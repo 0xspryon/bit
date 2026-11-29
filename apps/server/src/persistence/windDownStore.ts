@@ -20,6 +20,45 @@ import { DatabaseError, asDatabaseError } from "./sql";
 export const WindDownWhy = Schema.Literals(["paused", "ended", "completed"]);
 export type WindDownWhy = typeof WindDownWhy.Type;
 
+/**
+ * How an asked attempt's run ended (bug-forge B fix 1, migration 0025): `answered` — its turn
+ * ended, its answer is in its transcript; `force_stopped` — its window ran out; `stopped` —
+ * stopped while it started, or by the operator; `server_stopped` — the server stopped while
+ * it wound down (a shutdown, or a killed process the next start's sweep found); `lost` — its
+ * session ended or our wait for it broke. Only the first two are a wind-down that ran its
+ * course; the last two leave whatever it had in flight uncertain.
+ */
+export const WindDownEnd = Schema.Literals([
+  "answered",
+  "force_stopped",
+  "stopped",
+  "server_stopped",
+  "lost",
+]);
+export type WindDownEnd = typeof WindDownEnd.Type;
+
+/**
+ * How an asked attempt's run ended, from its settled row (bug-forge B fix 1, M1): what its
+ * settlement recorded, or — a row whose end nobody recorded — the server stopping under it,
+ * since only a process that went away leaves that.
+ */
+export const windDownEndOfRow = (attempt: {
+  readonly wind_down_end: WindDownEnd | null;
+  readonly force_stopped_at: number | null;
+}): WindDownEnd =>
+  attempt.wind_down_end ??
+  (attempt.force_stopped_at !== null ? "force_stopped" : "server_stopped");
+
+/** Whether a wind-down's end left what was in flight uncertain: the run was cut off. */
+export const windDownCutOff = (end: WindDownEnd): boolean =>
+  end === "server_stopped" || end === "lost";
+
+/** Several tool calls as one column: one per line (`uncertain_call`, `wind_down_open_calls`). */
+export const callLines = (calls: readonly string[]): string | null =>
+  calls.length === 0
+    ? null
+    : calls.map((call) => call.replace(/\s*\n\s*/gu, " ")).join("\n");
+
 type AppendEvent = (input: {
   readonly kind: string;
   readonly targetId: string;
@@ -188,11 +227,20 @@ export const makeWindDownOperations = Effect.fnUntraced(function* (deps: {
     readonly attemptId: string;
     readonly why: WindDownWhy;
     readonly message: string;
+    /**
+     * The harness would not take the request (review 1, L1): its answer. The attempt is
+     * recorded as asked all the same, so its chain step holds the intent in place.
+     */
+    readonly refused?: string | undefined;
+    /** Its tool calls without a result at the ask, one per line. */
+    readonly openCalls?: string | null | undefined;
   }) {
     const at = yield* Clock.currentTimeMillis;
     yield* query(
       sql`UPDATE attempts SET wind_down_at = ${at}, wind_down_why = ${input.why},
-            wind_down_message = ${input.message}
+            wind_down_message = ${input.message},
+            wind_down_refused = ${input.refused ?? null},
+            wind_down_open_calls = ${input.openCalls ?? null}
           WHERE id = ${input.attemptId} AND wind_down_at IS NULL`,
     );
     const rows = yield* query(
@@ -221,6 +269,42 @@ export const makeWindDownOperations = Effect.fnUntraced(function* (deps: {
           WHERE id = ${input.attemptId} AND force_stopped_at IS NULL`,
     );
     return at;
+  });
+
+  /**
+   * Keeps an asked attempt's open tool calls current while it winds down (bug-forge B fix 1),
+   * so a run the server's stop cuts off still names what was in flight. Not once it ended.
+   */
+  const recordAttemptOpenCalls = Effect.fn(
+    "ObservationStore.recordAttemptOpenCalls",
+  )(function* (input: {
+    readonly attemptId: string;
+    readonly openCalls: string | null;
+  }) {
+    yield* query(
+      sql`UPDATE attempts SET wind_down_open_calls = ${input.openCalls}
+          WHERE id = ${input.attemptId} AND wind_down_at IS NOT NULL
+            AND wind_down_end IS NULL`,
+    );
+  });
+
+  /**
+   * Records how an asked attempt's run ended (bug-forge B fix 1, M1), with the tool calls it
+   * left in flight — an uncertain outcome — when it did not end its own way. The first end
+   * recorded is kept, and so is an uncertain call a force-stop wrote.
+   */
+  const recordAttemptWindDownEnd = Effect.fn(
+    "ObservationStore.recordAttemptWindDownEnd",
+  )(function* (input: {
+    readonly attemptId: string;
+    readonly end: WindDownEnd;
+    readonly uncertainCalls: string | null;
+  }) {
+    yield* query(
+      sql`UPDATE attempts SET wind_down_end = COALESCE(wind_down_end, ${input.end}),
+            uncertain_call = COALESCE(uncertain_call, ${input.uncertainCalls})
+          WHERE id = ${input.attemptId} AND wind_down_at IS NOT NULL`,
+    );
   });
 
   /** A round's stage was asked to wind down: once per round, the first ask kept. */
@@ -291,6 +375,8 @@ export const makeWindDownOperations = Effect.fnUntraced(function* (deps: {
     finishWindDown,
     recordAttemptWindDown,
     recordAttemptForceStop,
+    recordAttemptOpenCalls,
+    recordAttemptWindDownEnd,
     recordRoundWindDown,
     recordRoundForceStop,
     roundWindDown,

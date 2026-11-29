@@ -29,7 +29,10 @@
 import { Clock, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { DEFAULT_TARGET_CONCURRENT } from "@bit/contracts";
+import {
+  DEFAULT_TARGET_CONCURRENT,
+  ModelOptionSelection,
+} from "@bit/contracts";
 
 import { DatabaseError, asDatabaseError } from "./sql";
 
@@ -74,7 +77,45 @@ export interface PauseHeld {
   readonly workerIndex: number;
   /** Whether that attempt was itself wound down, or finished before the pause held its chain. */
   readonly woundDown: boolean;
+  /**
+   * What the operator picked by hand on that attempt's Run (bug-forge B fix 1): the resumed
+   * attempt runs on it again. Only for an attempt that was itself wound down — the same chain
+   * worker resumes it — and only when the operator picked anything.
+   */
+  readonly pick?: OperatorPick | undefined;
 }
+
+/** An operator's own pick for one run (bug-forge B fix 1): only what they set. */
+export interface OperatorPick {
+  readonly instanceId: string | null;
+  readonly model: string | null;
+  readonly modelOptions: readonly ModelOptionSelection[] | null;
+}
+
+const PickPayload = Schema.Struct({
+  operatorPick: Schema.NullOr(
+    Schema.Struct({
+      instanceId: Schema.NullOr(Schema.String),
+      model: Schema.NullOr(Schema.String),
+      modelOptions: Schema.NullOr(Schema.Array(ModelOptionSelection)),
+    }),
+  ),
+});
+
+/** The operator's pick an `attempt.started` payload recorded, if any. */
+const pickOf = (payload: string | undefined): OperatorPick | undefined => {
+  if (payload === undefined) return undefined;
+  try {
+    const decoded = Schema.decodeUnknownOption(PickPayload)(
+      JSON.parse(payload),
+    );
+    return decoded._tag === "Some"
+      ? (decoded.value.operatorPick ?? undefined)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const pauseHeldOf = (payload: string | null): PauseHeld | undefined => {
   if (payload === null) return undefined;
@@ -271,7 +312,15 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
       row.kind !== "intent.chain.wound_down"
     )
       return undefined;
-    return pauseHeldOf(row.payload);
+    const held = pauseHeldOf(row.payload);
+    if (held === undefined || !held.woundDown) return held;
+    const started = yield* query(
+      sql<{ payload: string }>`SELECT payload FROM events
+          WHERE subject_id = ${held.resumeFrom} AND kind = 'attempt.started'
+          ORDER BY sequence LIMIT 1`,
+    );
+    const pick = pickOf(started[0]?.payload);
+    return pick === undefined ? held : { ...held, pick };
   });
 
   /** What is in flight under a goal. Usable inside a transaction: one read. */

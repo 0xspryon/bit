@@ -136,18 +136,21 @@ import {
   isInFlight,
   makeGoalLoopOperations,
   type GoalLoopOperations,
+  type OperatorPick,
 } from "./goalLoopStore";
 import {
   makeGoalSessionOperations,
   type GoalSessionOperations,
 } from "./goalSessionStore";
 import {
+  WindDownEnd,
   makeWindDownOperations,
   type WindDownOperations,
 } from "./windDownStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
+export type { OperatorPick } from "./goalLoopStore";
 
 /**
  * A rejected mutation.
@@ -817,6 +820,12 @@ export interface SeedInput {
    * server's workspace root as before.
    */
   readonly folder?: string | undefined;
+  /**
+   * What the operator picked by hand on Run — instance, model, options — over the chain
+   * worker's pill (bug-forge B fix 1): recorded on `attempt.started`, so an intent the pause
+   * held resumes on the same pick. Absent when nobody picked anything.
+   */
+  readonly operatorPick?: OperatorPick | undefined;
 }
 
 /**
@@ -1981,7 +1990,17 @@ const AttemptRow = Schema.Struct({
   wind_down_why: Schema.NullOr(Schema.String),
   wind_down_message: Schema.NullOr(Schema.String),
   force_stopped_at: Schema.NullOr(Schema.Finite),
+  /** Every tool call in flight at a force-stop or a server stop, one per line. */
   uncertain_call: Schema.NullOr(Schema.String),
+  /**
+   * How its run ended once asked (bug-forge B fix 1, migration 0025): `answered`,
+   * `force_stopped`, `stopped`, `server_stopped` or `lost`; null while it runs.
+   */
+  wind_down_end: Schema.NullOr(WindDownEnd),
+  /** Its tool calls without a result while it winds down, one per line (0025). */
+  wind_down_open_calls: Schema.NullOr(Schema.String),
+  /** The harness's answer when it would not take the wind-down request (0025). */
+  wind_down_refused: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2629,6 +2648,7 @@ const makeStore = Effect.fnUntraced(function* () {
                 harnessSessionId: input.harnessSessionId,
                 replacesAttemptId: null,
                 startedAutomatically: input.startedAutomatically === true,
+                operatorPick: input.operatorPick ?? null,
               },
               recordedAt: now,
             });
@@ -6627,6 +6647,17 @@ const makeStore = Effect.fnUntraced(function* () {
                   WHERE id = ${write.attemptId}`.pipe(
                 Effect.mapError(asDatabaseError("transaction")),
               );
+              // A run its goal's wind-down had asked, which the process died under (bug-forge
+              // B fix 1, M1): not a wind-down that ran its course. The server stopped while it
+              // wound down, and every call it had in flight is an uncertain outcome.
+              if (current === "running")
+                yield* sql`UPDATE attempts
+                    SET wind_down_end = 'server_stopped',
+                        uncertain_call = COALESCE(uncertain_call, wind_down_open_calls)
+                    WHERE id = ${write.attemptId} AND wind_down_at IS NOT NULL
+                      AND wind_down_end IS NULL`.pipe(
+                  Effect.mapError(asDatabaseError("transaction")),
+                );
             } else if (fenceAfter !== fenceBefore) {
               yield* sql`UPDATE attempts
                   SET write_fence = ${fenceAfter},
