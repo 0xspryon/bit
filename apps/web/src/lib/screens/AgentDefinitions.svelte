@@ -8,7 +8,11 @@
    * prompt. Each scan (10 s after launch, and Refresh) copies every file into bit's database
    * and **sessions run from the stored copy**. Nothing is authored here: the one action is
    * Delete…, and it is offered only once a definition's file is missing — bit never deletes
-   * a file (the operator's decision). A row opens the definition read-only (T5).
+   * a file (the operator's decision). While the file is in the folder the row menu's Delete…
+   * is disabled, with the hint to remove the file first (A10's updated T2). A file that is
+   * there but broken or unreadable is not missing: its agent is "not offered", keeps running
+   * on its stored text, and cannot be deleted (fix 1, M1). A row opens the definition
+   * read-only (T5).
    *
    * - **Status line** (T2/T3): when bit last looked, and what moved since the scan before —
    *   new (solid dot), changed (ring), and the warnings: file missing, name claimed twice,
@@ -18,7 +22,11 @@
    *
    * Hidden: Quotas and Briefs (phase E) are not in the settings nav.
    */
-  import type { AgentFolderView, LoadedAgentView } from "@bit/contracts";
+  import {
+    AGENT_DELETE_DISABLED_HINT,
+    type AgentFolderView,
+    type LoadedAgentView,
+  } from "@bit/contracts";
   import { ROLES, builtInAgent } from "@bit/prompts";
 
   import { dayText, fullDateText } from "../dates";
@@ -34,6 +42,7 @@
     IconEye,
     IconFile,
     IconFolder,
+    IconInfoCircle,
     IconLock,
     IconTrash,
     IconWarning,
@@ -94,17 +103,30 @@
     custom: "A definition you added",
   };
 
-  const rowMenu = (agent: LoadedAgentView) => [
-    { id: "open", label: "Open definition" },
-    {
-      id: "copy",
-      label: "Copy file path",
-      separator: agent.state === "file_missing",
-    },
-    ...(agent.state === "file_missing"
-      ? [{ id: "delete", label: "Delete…" }]
-      : []),
-  ];
+  /** Open, Copy file path, then Delete… — disabled, with why, unless the file is missing. */
+  const rowMenu = (agent: LoadedAgentView) => {
+    const missing = agent.state === "file_missing";
+    return [
+      { id: "open", label: "Open definition" },
+      { id: "copy", label: "Copy file path", separator: true },
+      {
+        id: "delete",
+        label: "Delete…",
+        disabled: !missing,
+        ...(missing
+          ? {}
+          : {
+              hint: AGENT_DELETE_DISABLED_HINT,
+              title: AGENT_DELETE_DISABLED_HINT,
+            }),
+      },
+    ];
+  };
+
+  /** Why a file that is still in the folder is not offered: its line in the problems. */
+  const notOfferedWhy = (agent: LoadedAgentView): string =>
+    view?.problems.find((problem) => problem.file === agent.file)?.problem ??
+    "it is not offered";
 
   const pick = (agent: LoadedAgentView, id: string) => {
     if (id === "open") app.openAgent(agent.name);
@@ -134,7 +156,8 @@
       </p>
       <p class="faint">
         The folder is a setting of {targetName}. Point other targets at the same
-        folder to share its definitions.
+        folder to share its definitions. Delete in bit never touches files, so a
+        shared folder stays safe.
       </p>
     </div>
     <button
@@ -329,6 +352,24 @@
         {#if folderState.detail !== ""}
           <p class="error-line" role="alert">{folderState.detail}</p>
         {/if}
+        {#if view.ignoredFiles.length > 0}
+          <!-- The old layout's files (orchestrator decision on open question 3): said once. -->
+          <p
+            class="ignored-line"
+            title={view.ignoredFiles.join(", ")}
+            data-testid="ignored-files"
+          >
+            <IconInfoCircle width="12" height="12" />
+            <span
+              >{view.ignoredFiles.length}
+              <span class="mono">.md</span>
+              {view.ignoredFiles.length === 1 ? "file" : "files"} directly in
+              <span class="mono">{view.folder}</span>
+              {view.ignoredFiles.length === 1 ? "is" : "are"} ignored: definitions
+              belong in <span class="mono">agents/</span>.</span
+            >
+          </p>
+        {/if}
       </section>
     </div>
 
@@ -349,7 +390,8 @@
             <p class="git">
               <strong>Keep the folder in git.</strong> Several targets can point at
               the same folder and share its definitions; history, review and undo
-              are git's, not bit's.
+              are git's, not bit's. Delete in bit never touches files, so a shared
+              folder stays safe.
             </p>
           </section>
         {/if}
@@ -400,12 +442,31 @@
                             )}
                           {/if}</span
                         >
+                        <span class="sub faint-line"
+                          >Removed from the folder. Other targets reading this
+                          folder see the same.</span
+                        >
+                      {:else if agent.state === "file_not_offered"}
+                        <span class="sub" title={notOfferedWhy(agent)}
+                          ><span class="mono">{agent.file}</span>
+                          · <span class="warn">not offered</span>: {notOfferedWhy(
+                            agent,
+                          )}</span
+                        >
+                        <span class="sub faint-line"
+                          >{#if agent.usedByShort !== null}<span class="warn"
+                              >Used by {agent.usedByShort}</span
+                            >
+                            ·{/if} it runs on the text loaded {dayText(
+                            agent.loadedAt,
+                          )} until the file is fixed</span
+                        >
                       {:else if agent.state === "claimed_twice"}
                         <span class="sub"
                           >{#if agent.usedByShort !== null}<span class="warn"
                               >Used by {agent.usedByShort}</span
-                            > ·
-                          {/if}it runs on the text loaded {dayText(
+                            >
+                            ·{/if} it runs on the text loaded {dayText(
                             agent.loadedAt,
                           )}</span
                         >
@@ -420,7 +481,8 @@
                       ></span
                     >
                     <span class="file mono"
-                      >{agent.state === "file_missing"
+                      >{agent.state === "file_missing" ||
+                      agent.state === "file_not_offered"
                         ? ""
                         : agent.state === "claimed_twice"
                           ? `${String(agent.claimedBy.length)} files`
@@ -793,6 +855,24 @@
     color: var(--state-fg-warning);
     font: 400 12px/16px var(--font-sans);
   }
+  .ignored-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--text-faint);
+    font: 400 12px/16px var(--font-sans);
+    white-space: nowrap;
+  }
+  .ignored-line > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ignored-line :global(svg) {
+    flex: none;
+  }
   .list-wrap {
     position: relative;
     display: flex;
@@ -941,6 +1021,9 @@
   .struck {
     color: var(--text-faint);
     text-decoration: line-through;
+  }
+  .faint-line {
+    color: var(--text-faint);
   }
   .label-cell {
     display: flex;

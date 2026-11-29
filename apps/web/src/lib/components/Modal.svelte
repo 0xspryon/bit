@@ -30,9 +30,16 @@
     width = 560,
     maxHeight = 640,
     opener = null,
+    heading,
   }: {
     /** The heading, and the dialog's accessible name. */
     title: string;
+    /**
+     * The heading drawn in place of `title`'s plain text, for a heading with marks beside it
+     * (A10 T7b: the name in mono, the role and file-missing chips inline). `title` stays the
+     * dialog's accessible name.
+     */
+    heading?: Snippet | undefined;
     onclose: () => void;
     body: Snippet;
     footer: Snippet;
@@ -136,7 +143,11 @@
           bind:this={panel}
         >
           <header>
-            <h2>{title}</h2>
+            {#if heading === undefined}
+              <h2>{title}</h2>
+            {:else}
+              <div class="heading">{@render heading()}</div>
+            {/if}
             {#if closeButton}
               <button
                 class="x"
@@ -214,6 +225,14 @@
   h2 {
     margin: 0;
     font: 530 15px/20px var(--font-sans);
+  }
+  .heading {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    min-width: 0;
   }
   .x {
     width: 26px;

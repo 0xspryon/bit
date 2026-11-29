@@ -26,6 +26,12 @@
   <span class="mark warning"
     ><IconWarning width="10" height="10" />name claimed twice</span
   >
+{:else if agent.state === "file_not_offered"}
+  <span
+    class="mark warning"
+    title="Its file is in the folder but is not offered"
+    ><IconWarning width="10" height="10" />not offered</span
+  >
 {:else if agent.mark === "new"}
   <span class="mark solid"><span class="dot" aria-hidden="true"></span>new</span
   >

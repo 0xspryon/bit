@@ -7,8 +7,13 @@
    * rows dropped, intent worker entries dropped, a required role falling back to bit's
    * default-named agent — or why the delete is refused. **Delete is offered only once the
    * agent's file is missing** (the operator's decision): bit removes the record from its
-   * database and never touches a file, so nothing on disk changes.
+   * database and never touches a file, so nothing on disk changes. Other targets reading the
+   * same folder are named: they show it as file missing too, and each deletes its own copy.
+   *
+   * The heading is A10 T7b's: "Delete <name>?" with the name in mono and the role and
+   * file-missing chips inline beside it (fix 1, N1).
    */
+  import { AGENT_DELETE_DISABLED_HINT } from "@bit/contracts";
   import { roleSpec } from "@bit/prompts";
 
   import Button from "./Button.svelte";
@@ -43,24 +48,36 @@
           ? `${plan.name} is not deleted`
           : `Delete ${plan.name}?`}
     onclose={close}
-    width={580}
+    width={600}
     maxHeight={720}
   >
+    {#snippet heading()}
+      <h2 class="title">
+        {#if plan === undefined}Delete{:else if refused !== null}Can't delete
+          <span class="mono">{plan.name}</span>{:else if !plan.deletable}<span
+            class="mono">{plan.name}</span
+          > is not deleted{:else}Delete <span class="mono">{plan.name}</span
+          >?{/if}
+      </h2>
+      {#if plan !== undefined}
+        <span class="role"
+          ><IconLock width="11" height="11" />{roleSpec(plan.role).label}</span
+        >
+        {#if plan.state === "file_missing"}
+          <span class="missing"
+            ><IconWarning width="11" height="11" />file missing</span
+          >
+        {:else if plan.state === "file_not_offered"}
+          <span class="missing"
+            ><IconWarning width="11" height="11" />not offered</span
+          >
+        {/if}
+      {/if}
+    {/snippet}
     {#snippet body()}
       {#if plan === undefined}
         <p class="text" role="alert">{folderState.planDetail}</p>
       {:else}
-        <div class="chips">
-          <span class="role"
-            ><IconLock width="10" height="10" />{roleSpec(plan.role)
-              .label}</span
-          >
-          {#if plan.state === "file_missing"}
-            <span class="missing"
-              ><IconWarning width="10" height="10" />file missing</span
-            >
-          {/if}
-        </div>
         {#if refused !== null}
           <p class="text">{refused.reason}</p>
           <div class="box warning">
@@ -79,16 +96,14 @@
           <p class="text">
             <span class="mono">{plan.file}</span> is still in
             <span class="mono">{plan.folder}</span>, so bit does not delete
-            <span class="mono strong">{plan.name}</span>: bit never deletes a
-            file, and Delete is offered only once the file is missing. Remove or
-            rename the file in your editor, then Refresh.
+            <span class="mono strong">{plan.name}</span>: bit never deletes or
+            edits a file. {AGENT_DELETE_DISABLED_HINT}
           </p>
         {:else}
           <p class="text">
             bit removes <span class="mono strong">{plan.name}</span> from its
-            database.
-            <span class="mono">{plan.file}</span> is already gone from
-            <span class="mono">{plan.folder}</span>, so nothing on disk changes.
+            database. Its file is already gone from
+            <span class="mono">{plan.folder}</span>; nothing on disk changes.
           </p>
           {#if plan.places.length > 0}
             <div class="box warning">
@@ -116,6 +131,13 @@
               Running work finishes on the text it started with; nothing new
               starts on it.
             </li>
+            {#if plan.otherTargets.length > 0}
+              <li>
+                Other targets that read this folder (<span class="mono strong"
+                  >{plan.otherTargets.join(", ")}</span
+                >) will show it as file missing too.
+              </li>
+            {/if}
             <li>
               This can't be undone in bit. Put a file named
               <span class="mono">{plan.name}</span> back in the folder and Refresh
@@ -150,29 +172,36 @@
 {/if}
 
 <style>
-  .chips {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 12px;
+  .title {
+    margin: 0;
+    color: var(--text-base);
+    font: 530 17px/24px var(--font-sans);
   }
   .role,
   .missing {
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: 5px;
-    height: 20px;
-    padding: 0 8px;
     box-sizing: border-box;
-    border-radius: 4px;
     font: 500 11px/16px var(--font-sans);
+    white-space: nowrap;
   }
   .role {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 4px;
     background: var(--bg-layer-02);
     color: var(--text-base);
   }
+  .role :global(svg) {
+    color: var(--icon-faint);
+  }
   .missing {
+    height: 20px;
+    padding: 0 7px 0 5px;
     border: 1px solid var(--state-border-warning);
-    border-radius: 9px;
+    border-radius: 10px;
     background: var(--state-bg-warning);
     color: var(--state-fg-warning);
   }

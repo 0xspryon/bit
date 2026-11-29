@@ -13,8 +13,11 @@
    *   with read_task — rendered by `@bit/prompts`' `agentPreview` against built-in mock data,
    *   with the server's briefing ceiling on the task alone.
    *
-   * Delete… is offered only once the file is missing (the operator's decision; T7b).
+   * Delete… is offered only once the file is missing (the operator's decision; T7b). While the
+   * file is in the folder the header's Delete… is disabled, its title saying to remove the
+   * file first (A10's updated T5/T6).
    */
+  import { AGENT_DELETE_DISABLED_HINT } from "@bit/contracts";
   import { agentPreview, roleSpec } from "@bit/prompts";
 
   import { dayText, fullDateText } from "../dates";
@@ -55,6 +58,12 @@
   );
   let tools = $derived(
     detail === undefined ? [] : roleSpec(detail.agent.role).tools,
+  );
+  /** Why a file still in the folder is not offered: its line in the folder's problems. */
+  let notOfferedWhy = $derived(
+    folderState.view?.problems.find(
+      (problem) => problem.file === detail?.agent.file,
+    )?.problem ?? "see the files not offered in Agents",
   );
   const n = (value: number) => value.toLocaleString("en-US");
 
@@ -170,6 +179,15 @@
               onclick={() => void folderState.askDelete(agent.name)}
               ><IconTrash width="12" height="12" />Delete…</button
             >
+          {:else}
+            <button
+              type="button"
+              class="delete-off"
+              disabled
+              aria-disabled="true"
+              title={AGENT_DELETE_DISABLED_HINT}
+              ><IconTrash width="12" height="12" />Delete…</button
+            >
           {/if}
         </div>
       </div>
@@ -194,6 +212,12 @@
                 Its file is gone from the folder. It keeps running on the text
                 below, loaded {dayText(agent.loadedAt)}, until the file comes
                 back — under any file name — or you delete it.
+              {:else if agent.state === "file_not_offered"}
+                {agent.file} is in the folder but is not offered: {notOfferedWhy}.
+                It keeps running on the text below, loaded {dayText(
+                  agent.loadedAt,
+                )}, until the file is fixed. Delete is offered only once a file
+                is missing.
               {:else}
                 {agent.claimedBy.join(" and ")} both name {agent.name}, so
                 neither is offered. It keeps running on the text below, loaded {dayText(
@@ -686,6 +710,22 @@
   }
   .delete:hover {
     background: var(--state-bg-danger);
+  }
+  /* Disabled while the file is in the folder (A10 T5/T6): its title says why. */
+  .delete-off {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-faint);
+    font: 500 12px/16px var(--font-sans);
+    white-space: nowrap;
+    cursor: not-allowed;
   }
   .description {
     margin: 0;

@@ -152,7 +152,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     ]);
   });
 
-  test("Delete… is offered only on a file-missing row: inline and in its menu; a loaded row's menu has none", async () => {
+  test("Delete… is offered only on a file-missing row: inline and in its menu; a loaded row's menu has it disabled, with the hint to remove the file first", async () => {
     const fake = new FakeServer();
     fake.onAgentFolder = (_b, targetId) => ok(folderWith(targetId));
     await open(fake);
@@ -167,10 +167,22 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     );
     await settle();
     const items = () =>
-      [...document.querySelectorAll("[role^='menuitem']")].map((item) =>
-        text(item),
+      [...document.querySelectorAll("[role^='menuitem']")].map(
+        (item) =>
+          `${text(item)}${item.hasAttribute("disabled") ? " [disabled]" : ""}`,
       );
-    expect(items()).toEqual(["Open definition", "Copy file path"]);
+    expect(items()).toEqual([
+      "Open definition",
+      "Copy file path",
+      "Delete… Remove the file from the folder first. Delete is offered once bit sees the file missing. [disabled]",
+    ]);
+    expect(
+      [...document.querySelectorAll("[role^='menuitem']")]
+        .map((item) => item.getAttribute("title") ?? "")
+        .at(-1),
+    ).toBe(
+      "Remove the file from the folder first. Delete is offered once bit sees the file missing.",
+    );
     // Close it before the next one opens.
     click(
       rowOf("timing").querySelector<HTMLElement>(
@@ -200,6 +212,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
         file: `${name}.md`,
         folder: "/home/me/agents/agents",
         deletable: true,
+        otherTargets: [],
         places: [
           {
             where: "Goal defaults · Planner chain",
@@ -221,9 +234,24 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
           document.createElement("div"),
       );
     expect(dialog()).toContain("Delete boundary?");
+    // The heading as A10 T7b draws it: the name in mono, the chips inline (fix 1, N1).
+    expect(
+      text(
+        document.querySelector("[role='dialog'] header") ??
+          document.createElement("div"),
+      ),
+    ).toBe("Delete boundary? Challenger file missing");
+    expect(
+      text(
+        document.querySelector("[role='dialog'] header h2 .mono") ??
+          document.createElement("div"),
+      ),
+    ).toBe("boundary");
     expect(dialog()).toContain(
-      "bit removes boundary from its database. boundary.md is already gone from /home/me/agents/agents, so nothing on disk changes.",
+      "bit removes boundary from its database. Its file is already gone from /home/me/agents/agents; nothing on disk changes.",
     );
+    // No other target reads this folder: no line naming them.
+    expect(dialog()).not.toContain("Other targets that read this folder");
     expect(dialog()).toContain(
       "Goal defaults · Planner chain The Challenger 1 row is dropped. New goals start without it.",
     );
@@ -245,6 +273,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
         file: `${name}.md`,
         folder: "/home/me/agents/agents",
         deletable: true,
+        otherTargets: [],
         places: [],
         refusal: {
           reason: "Deleting it would leave these settings with no main agent.",
@@ -263,6 +292,115 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
         .map((each) => text(each))
         .filter((each) => each !== ""),
     ).toEqual(["Close"]);
+  });
+
+  test("the dialog names the other targets reading the same folder (A10 T7b)", async () => {
+    const fake = new FakeServer();
+    fake.onAgentFolder = (_b, targetId) => ok(folderWith(targetId));
+    fake.onAgentDeletePlan = (_b, _t, name) =>
+      ok({
+        name,
+        role: "challenger",
+        state: "file_missing",
+        file: `${name}.md`,
+        folder: "/home/me/agents/agents",
+        deletable: true,
+        otherTargets: ["other_target"],
+        places: [],
+        refusal: null,
+      });
+    await open(fake);
+    click(
+      rowOf("boundary").querySelector<HTMLElement>(".inline-delete") ??
+        document.body,
+    );
+    await settle();
+    await settle();
+    expect(
+      text(
+        document.querySelector("[role='dialog']") ??
+          document.createElement("div"),
+      ),
+    ).toContain(
+      "Other targets that read this folder (other_target) will show it as file missing too.",
+    );
+  });
+
+  test("a file still in the folder but broken is not offered, never missing: its name is not struck, its reason is shown, and Delete stays disabled (fix 1, M1)", async () => {
+    const fake = new FakeServer();
+    const broken = loadedAgent(
+      { name: "edges", role: "challenger", description: "Edges." },
+      {
+        state: "file_not_offered",
+        usedBy: ["Goal defaults · planner chain"],
+        usedByShort: "Goal defaults",
+      },
+    );
+    fake.onAgentFolder = (_b, targetId) =>
+      ok(
+        agentFolderView({
+          targetId,
+          agents: [...agentFolderView().agents, broken],
+          summary: {
+            new: 0,
+            changed: 0,
+            fileMissing: 0,
+            claimedTwice: 0,
+            notOffered: 1,
+          },
+          problems: [
+            {
+              file: "edges.md",
+              problem: "the front matter is not valid YAML: unexpected end",
+            },
+          ],
+        }),
+      );
+    await open(fake);
+    const row = rowOf("edges");
+    expect(text(row)).toContain(
+      "edges not offered edges.md · not offered: the front matter is not valid YAML: unexpected end",
+    );
+    expect(text(row)).toContain(
+      "Used by Goal defaults · it runs on the text loaded",
+    );
+    expect(row.querySelectorAll(".struck").length).toBe(0);
+    expect(row.querySelector(".inline-delete") === null).toBe(true);
+    expect(text()).toContain("Since the last scan 1 not offered");
+    expect(text()).not.toContain("file missing");
+    click(
+      row.querySelector<HTMLElement>("button[aria-haspopup='menu']") ??
+        document.body,
+    );
+    await settle();
+    const del = [...document.querySelectorAll("[role^='menuitem']")].at(-1);
+    expect(
+      `${del === undefined ? "" : text(del)}:${String(del?.hasAttribute("disabled"))}`,
+    ).toBe(
+      "Delete… Remove the file from the folder first. Delete is offered once bit sees the file missing.:true",
+    );
+  });
+
+  test("the intro says Delete never touches files; the old layout's top-level files are said to be ignored, in one line", async () => {
+    const fake = new FakeServer();
+    fake.onAgentFolder = (_b, targetId) =>
+      ok(
+        agentFolderView({
+          targetId,
+          ignoredFiles: ["worker-old.md", "racer.md"],
+        }),
+      );
+    await open(fake);
+    expect(text()).toContain(
+      "Point other targets at the same folder to share its definitions. Delete in bit never touches files, so a shared folder stays safe.",
+    );
+    expect(
+      [...document.querySelectorAll("[data-testid='ignored-files']")].map(
+        (line) => `${text(line)} | ${line.getAttribute("title") ?? ""}`,
+      ),
+    ).toEqual([
+      "2 .md files directly in /work/acme/agent_definitions are ignored: definitions belong in agents/. | worker-old.md, racer.md",
+    ]);
   });
 
   test("Refresh scans again; a typed path is scanned with Refresh; a scan in flight says Checking…", async () => {
@@ -372,8 +510,12 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     expect(page).toContain(
       "Used by Goal defaults · planner chain2 goals · planner chain",
     );
-    // Delete… in the header: its file is missing.
-    expect(page).toContain("Delete…");
+    // Delete… in the header: its file is missing, so it is enabled.
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>(".head button")]
+        .filter((each) => text(each) === "Delete…")
+        .map((each) => `${each.className}:${String(each.disabled)}`),
+    ).toEqual([expect.stringMatching(/^delete(\s|:)/)]);
     click(button("What bit sends"));
     await settle();
     const parts = [...document.querySelectorAll(".part .part-title")].map(
@@ -389,6 +531,25 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     );
     expect(text()).toContain('<bit_message kind="planner-challenger">');
     expect(text()).toContain("/ 320,000");
+  });
+
+  test("a definition whose file is in the folder: the header's Delete… is disabled, its title saying to remove the file first; the footer says bit never edits or deletes it", async () => {
+    const fake = new FakeServer();
+    fake.onAgentFolder = (_b, targetId) => ok(folderWith(targetId));
+    const app = await open(fake);
+    app.openAgent("timing");
+    await settle();
+    await settle();
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>(".head button")]
+        .filter((each) => text(each) === "Delete…")
+        .map((each) => `${String(each.disabled)} | ${each.title}`),
+    ).toEqual([
+      "true | Remove the file from the folder first. Delete is offered once bit sees the file missing.",
+    ]);
+    expect(text()).toContain(
+      "Read-only · bit never edits or deletes this file.",
+    );
   });
 });
 
