@@ -48,7 +48,11 @@ import {
   type TerminalOutcome,
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
-import { historyLine, intentViewsOf } from "../http/intentViews";
+import {
+  attemptStartedBy,
+  historyLine,
+  intentViewsOf,
+} from "../http/intentViews";
 import { attemptWire } from "../mcp/attemptReads";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness } from "../harness/stubHarness";
@@ -1017,6 +1021,15 @@ describe("an intent's workers run one after another", () => {
         folderOf(first!.id),
         folderOf(second!.id),
       ]);
+      // The operator ran it (`POST /runs`), so its History credits them, not the loop;
+      // worker 2 is the chain moving on, the loop's (bug-forge C2).
+      const starts = (views[0]?.history ?? [])
+        .filter((line) => / started attempt /.test(line.text))
+        .map((line) => `${line.who}: ${line.text}`);
+      expect(starts).toEqual([
+        "you: Worker 1 started attempt 1.",
+        "loop: Worker 2 started attempt 2.",
+      ]);
       // Worker 1's session was ended once its summary was taken.
       expect(world.fake.ended).toContain(started.harnessSessionId);
       // The intent stays claimed between the two workers, held by worker 2 now.
@@ -1190,6 +1203,22 @@ describe("Stop worker… and Resume in another worker…", () => {
     } finally {
       await world.runtime.dispose();
     }
+  });
+});
+
+describe("who started an attempt, in its History (bug-forge C2)", () => {
+  const row = (
+    started_automatically: number,
+    chain_index: number | null,
+    resumed_from: string | null,
+  ) => ({ started_automatically, chain_index, resumed_from });
+  test("the operator's Run and Resume are theirs; the loop's dispatch, resume and next worker are the loop's", () => {
+    expect(attemptStartedBy(row(0, 0, null))).toBe("you");
+    expect(attemptStartedBy(row(0, null, null))).toBe("you");
+    expect(attemptStartedBy(row(0, 1, "att_1"))).toBe("you");
+    expect(attemptStartedBy(row(1, 0, null))).toBe("loop");
+    expect(attemptStartedBy(row(1, 1, "att_1"))).toBe("loop");
+    expect(attemptStartedBy(row(0, 1, null))).toBe("loop");
   });
 });
 
