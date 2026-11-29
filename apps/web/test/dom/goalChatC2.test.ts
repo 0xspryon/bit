@@ -320,6 +320,62 @@ describe("what a goal chat's replay says about itself", () => {
     expect(document.querySelector(".chat-shell .earlier")).toBeNull();
   });
 
+  test("a refused write shows the server's stated failure, not 'unresolved', and a tool shows its output (fix 2, M1)", async () => {
+    const goalId = "goal_1";
+    await openChat({
+      replay: {
+        items: [
+          replayItem(0, "turn.operator", "Message Worker 1.", { goalId }),
+          replayItem(1, "tool.call", "", {
+            goalId,
+            toolName: "read_task",
+            tool: "read_task",
+            callId: "call_read",
+            input: "{}",
+          }),
+          replayItem(2, "tool.result", "", {
+            goalId,
+            callId: "call_read",
+            outcome: "ok",
+            output: '{"objective":"Find the coupon bug"}',
+          }),
+          replayItem(3, "tool.call", "", {
+            goalId,
+            toolName: "message_worker",
+            tool: "message_worker",
+            callId: "call_refused",
+            input:
+              '{"attempt_id":"att_1","operation_id":"msg_1","message":"Go on","critical":false,"why":"nudge"}',
+          }),
+          replayItem(4, "tool.result", "", {
+            goalId,
+            callId: "call_refused",
+            outcome: "failed",
+            output: '{"_tag":"GoalToolRefused","reason":"not_running"}',
+          }),
+          replayItem(5, "turn.reply", "The worker is not running.", {
+            goalId,
+          }),
+        ],
+      },
+    });
+    // The tool rows sit in a collapsed run of commands: open every disclosure.
+    for (const each of document.querySelectorAll<HTMLButtonElement>(
+      ".chat-shell button[aria-expanded='false']",
+    ))
+      click(each);
+    await settle();
+    const thread = text(document.querySelector(".chat-shell"));
+    expect(thread).toContain("Find the coupon bug");
+    expect(thread).toContain(
+      "The harness reported this call failed, so nothing was written.",
+    );
+    expect(thread).toContain(
+      'failed: {"_tag":"GoalToolRefused","reason":"not_running"}',
+    );
+    expect(thread).not.toContain("neither a record nor a stated failure");
+  });
+
   test("a replay read while the harness held nothing yet, with rows since, carries no 'holds nothing' note (R7)", async () => {
     await openChat({
       replay: {

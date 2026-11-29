@@ -45,20 +45,35 @@ const sourceOf = (
 };
 
 /**
- * The rows' items, with each record no call claimed placed by when it was written (bug-forge
- * C2 fix 1, M1).
+ * The rows as the items they were built from — each row's call, record and result, in that
+ * order — with each record no call claimed placed by when it was written.
  *
- * The goal builder draws the replay first and this tab's feed after it, so after a reload
- * every record of the session comes after every replayed word. A record its call claimed is
- * drawn in the call's place already. One no call made — bit's delivery of a critical
- * message on Approve once — stayed at the end, under the turn's footer, though it was
- * written before what the agent said after it. It goes after the last item written at or
- * before it; one older than everything goes first.
+ * **Every item of a row, not the row's item alone** (bug-forge C2 fix 2, M1). The shared
+ * builder pairs and folds again, and it can only do that with what it is handed: a row's
+ * `item` is its record when a write was recorded and never its result, so handing over only
+ * that dropped every tool result (a refusal read "unresolved", no tool showed its output)
+ * and every call behind a record. The shared builder then paired those records again on
+ * whatever call was left — for a call the server refused and the agent retried under the
+ * same operation id, the refused one, whose result was no longer there to say it wrote
+ * nothing.
+ *
+ * **Placed by time** (bug-forge C2 fix 1, M1). The goal builder draws the replay first and
+ * this tab's feed after it, so after a reload every record of the session comes after every
+ * replayed word. A record its call claimed is drawn in the call's place already. One no
+ * call made — bit's delivery of a critical message on Approve once — stayed at the end,
+ * under the turn's footer, though it was written before what the agent said after it. It
+ * goes after the last item written at or before it; one older than everything goes first.
  */
 const byTime = (rows: GoalChatView["groups"][number]["rows"]): LiveItem[] => {
   const stray = (row: (typeof rows)[number]): boolean =>
     row.item.origin === "record" && row.proposedBy === null;
-  const placed = rows.filter((row) => !stray(row)).map((row) => row.item);
+  const placed = rows
+    .filter((row) => !stray(row))
+    .flatMap((row) =>
+      [row.proposedBy, row.item, row.result].filter(
+        (item): item is LiveItem => item !== null,
+      ),
+    );
   for (const row of rows) {
     if (!stray(row)) continue;
     const after = placed.findLastIndex((item) => item.at <= row.item.at);
@@ -96,6 +111,13 @@ export const goalThreadGroups = (
     items: [],
     working,
     agent: "goal agent",
+    // The goal builder's own pairing, which its rows already carry: the shared builder only
+    // cuts and draws them (bug-forge C2 fix 2, M1).
+    pairing: new Map(
+      group.rows.flatMap((row) =>
+        row.proposedBy === null ? [] : [[row.proposedBy.id, row.item] as const],
+      ),
+    ),
   });
   return openedByBit(groups, working);
 };
