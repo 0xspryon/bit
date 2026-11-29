@@ -254,6 +254,11 @@ const fakeHarness = (
      */
     readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
     /**
+     * Bug-forge C2 fix 2 (L4): reading the session's messages fails — `not_found` as a
+     * harness answers a session it deleted, `unreachable` as one that could not be asked.
+     */
+    readonly messagesFail?: "not_found" | "unreachable" | undefined;
+    /**
      * B1 (F review 2 L1): while `gate` is set, ending a session announces itself on
      * `entered` and parks on `gate`, so a test can hold a close in flight.
      */
@@ -384,21 +389,34 @@ const fakeHarness = (
               return { delivered: true };
             }),
     messages: (_sessionId, read) =>
-      Effect.sync(() => {
-        recorder.reads.push(read?.uploadsFolder);
-        return (
-          options?.messages ?? [
-            { type: "user", text: "what is happening?" },
-            { type: "assistant", text: "one round has run." },
-          ]
-        ).map((entry) => ({
-          ...entry,
-          error: undefined,
-          parts: [],
-          model: undefined,
-          at: undefined,
-        }));
-      }),
+      options?.messagesFail !== undefined
+        ? Effect.fail(
+            new HarnessTransportError({
+              operation: "session.messages",
+              status: options.messagesFail === "not_found" ? 404 : undefined,
+              tag:
+                options.messagesFail === "not_found"
+                  ? SESSION_NOT_FOUND_TAG
+                  : undefined,
+              detail: `scripted: ${options.messagesFail}`,
+              cause: undefined,
+            }),
+          )
+        : Effect.sync(() => {
+            recorder.reads.push(read?.uploadsFolder);
+            return (
+              options?.messages ?? [
+                { type: "user", text: "what is happening?" },
+                { type: "assistant", text: "one round has run." },
+              ]
+            ).map((entry) => ({
+              ...entry,
+              error: undefined,
+              parts: [],
+              model: undefined,
+              at: undefined,
+            }));
+          }),
     sessionEvents: () =>
       options?.events === undefined
         ? Stream.never
@@ -488,6 +506,7 @@ const world = (options?: {
       Effect.Effect<void, HarnessTransportError> | undefined;
     readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
     readonly harness?: AgentHarness["Service"] | undefined;
+    readonly messagesFail?: "not_found" | "unreachable" | undefined;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
@@ -642,7 +661,11 @@ describe("the first message on a goal", () => {
     // Nothing came before: the flag that would be true after a restart is false here, and
     // a flag that was always true would lose exactly that distinction.
     expect(accepted.priorUnavailable).toBe(false);
-    expect(accepted.note).toContain("first message");
+    // Past tense, one line (bug-forge C2 fix 2, L1): it stays above the box after the
+    // agent has read its task, so it says nothing that goes stale.
+    expect(accepted.note).toBe(
+      "This first message opened the goal's conversation.",
+    );
 
     const goalDirectory = join(root, "targets", TARGET, "goal", GOAL);
     // Its own directory, which is a sibling of `planning/` and of `evidence/` and is never
@@ -1426,7 +1449,9 @@ describe("a restart with a goal conversation live", () => {
     // The operator's words, below the same delimiter an opener uses, so a replay trims
     // this framing exactly as it trims an opening prompt's.
     expect(operatorTextOf(prompt)).toBe("are you still there?");
-    expect(after.note).toContain("took it back over");
+    expect(after.note).toBe(
+      "Picked up after a server restart: the agent keeps everything above.",
+    );
 
     const recorded = await second.runtime.runPromise(
       Effect.flatMap(TargetStores, (stores) =>
@@ -2013,7 +2038,7 @@ describe("what the replay says when there is nothing to show", () => {
     await first.runtime.dispose();
   });
 
-  test("a conversation that is over and said nothing is `none`, not forgotten", async () => {
+  test("a conversation that is over with nothing under its session is gone: Claude Code's answer for a deleted file (bug-forge C2)", async () => {
     const { first, make, ready } = world({ messages: [] });
     await ready;
     await sending(first.runtime, "hello");
@@ -2023,15 +2048,51 @@ describe("what the replay says when there is nothing to show", () => {
     const view = await replaying(second.runtime);
 
     /*
-     * The harness still knows the session and holds nothing under it, which is a different
-     * fact from the harness having deleted it — and the two call for different things from
-     * an operator. `forgotten` says there is nothing to wait for and nothing to read;
-     * `none` says this conversation genuinely produced nothing.
+     * The operator's first message opens every session, so a session that ran holds at
+     * least that: nothing under it is a transcript that is gone. Claude Code answers a
+     * session file it deleted with an empty list, not with not-found, so the chat must not
+     * say the session is still held.
      */
-    expect(view.source).toBe("none");
+    expect(view.source).toBe("forgotten");
     expect(view.live).toBe(false);
-    expect(view.note).toContain("produced nothing");
-    expect(view.note).toContain("not the same as the harness having forgotten");
+    // In one sentence (bug-forge C2 fix 1, L5).
+    expect(view.note).toBe(
+      "Scripted harness no longer has this conversation; your next message starts a new one.",
+    );
+
+    await second.runtime.dispose();
+  });
+
+  test("a conversation whose session the harness no longer has says so in one sentence (bug-forge C2 fix 2, L4)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    await first.runtime.dispose();
+
+    const second = make({ messagesFail: "not_found" });
+    const view = await replaying(second.runtime);
+
+    expect(view.source).toBe("forgotten");
+    expect(view.live).toBe(false);
+    expect(view.note).toBe(
+      "Scripted harness no longer has this conversation; your next message starts a new one.",
+    );
+
+    await second.runtime.dispose();
+  });
+
+  test("a harness that could not be asked is told apart from one that deleted the session (bug-forge C2 fix 2, L4)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    await first.runtime.dispose();
+
+    const second = make({ messagesFail: "unreachable" });
+    const view = await replaying(second.runtime);
+
+    expect(view.source).toBe("forgotten");
+    expect(view.note).toContain("could not be asked about session");
+    expect(view.note).not.toContain("no longer has this conversation");
 
     await second.runtime.dispose();
   });
@@ -2421,6 +2482,16 @@ describe("switching a goal conversation's model", () => {
       modelOptions: [{ id: "effort", value: "high" }],
       droppedModelOptionIds: ["thinking"],
     });
+    // The picker's row reads it back: the session's model and its options (bug-forge C2
+    // fix 1, the goal chat's pill).
+    const listed = await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.sessions({ targetId: TARGET, goalId: GOAL }),
+      ),
+    );
+    expect(
+      listed.sessions.map((each) => [each.model, each.modelOptions]),
+    ).toEqual([["scripted/model", [{ id: "effort", value: "high" }]]]);
 
     const other = await switching(first.runtime, "scripted/other");
     expect(other._tag).toBe("Success");

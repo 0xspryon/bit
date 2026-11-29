@@ -26,7 +26,6 @@ const FILES = [
   "components/SubagentCard.svelte",
   "components/ChatItem.svelte",
   "components/IntentList.svelte",
-  "components/ComposeBox.svelte",
 ] as const;
 const texts = new Map<string, string>(
   await Promise.all(
@@ -170,9 +169,6 @@ describe("each running surface takes its colour from them", () => {
       ".state.is-running",
       "var(--running-fg)",
     ],
-    // The run strip under Goals: "Running for 21s" and its pulse.
-    ["components/ComposeBox.svelte", ".status-text", "var(--running-fg)"],
-    ["components/ComposeBox.svelte", ".pulse", "var(--running-fg)"],
   ];
   for (const [path, selector, value] of cases) {
     test(`${path} ${selector}`, () => {

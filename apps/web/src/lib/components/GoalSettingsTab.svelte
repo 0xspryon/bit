@@ -11,6 +11,7 @@
    * No goal agent section and no title field: the goal agent's harness and model are picked
    * in the Chat tab's composer, and the title is the goal itself, on Overview.
    */
+  import { dayText } from "../dates";
   import {
     goalIsOpen,
     missingAgentDefinitions,
@@ -42,11 +43,8 @@
       : missingAgentDefinitions(view.settings, view.definitions),
   );
 
-  const day = (at: number) =>
-    new Date(at).toLocaleDateString(undefined, {
-      day: "numeric",
-      month: "short",
-    });
+  // The app's one date form (bug-forge C2 fix 1, build 3).
+  const day = (at: number) => dayText(at);
 
   const originText = (origin: SettingsOrigin) =>
     origin === "built_in"
@@ -244,6 +242,14 @@
   }
   .strip a {
     color: var(--text-base);
+  }
+  /* A9 H6: the two actions on one line each, never wrapped. */
+  .strip :global(.btn) {
+    min-height: 28px;
+    white-space: nowrap;
+    border-color: var(--border-base);
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
   }
   .grow {
     flex: 1;

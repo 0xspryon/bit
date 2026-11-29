@@ -3,6 +3,7 @@
  * built from each intent's status, the details with its chain, attempts, handoff summary,
  * steers and history, and the dialogs the menu and the attempts open.
  */
+import { dayText, fullDateText } from "../../src/lib/dates";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
@@ -965,8 +966,13 @@ describe("fix round 1", () => {
       });
     app.chooseRun("i-run");
     await settle();
-    await app.startRun();
+    // Run this intent is a dialog now (bug-forge C2); its Run sends the run.
+    const form = document.querySelector<HTMLFormElement>("#run-dialog-form");
+    expect(form).not.toBeNull();
+    form?.requestSubmit();
     for (let index = 0; index < 4; index += 1) await settle();
+    // Accepted: the dialog is gone and the new attempt has focus.
+    expect(document.querySelector("#run-dialog-form")).toBeNull();
     expect(document.activeElement?.getAttribute("data-attempt")).toBe(
       "att-new",
     );
@@ -977,38 +983,28 @@ describe("fix round 1", () => {
     const { app, fake } = await openIntents([
       intentView({ intentId: "i-run", status: "open" }),
     ]);
-    // Another goal's attempt is running on this target.
-    app.runs = [
-      {
-        attemptId: "att-other",
-        targetId: "acme-corp",
-        intentId: "i-other",
-        harnessSessionId: "ses_other",
-        startedAt: AT,
-      },
-    ];
+    // Another goal's attempt is running on this target: only the server knows, and its
+    // cap says so by name.
     const detail =
       "target 'acme-corp' runs at most 1 attempt at once across its goals, and 1 is running: attempt att-other (intent i-other, goal goal_2). Wait for one to end or stop it, or raise \"Run at most (whole target)\" in Target settings; nothing was started.";
     fake.onStartRun = () =>
       refused(new RunRefused({ reason: "target_at_capacity", detail }));
     app.chooseRun("i-run");
     await settle();
-    const start = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Start run"]',
-    );
-    // The form, not the other run's status strip (this fixture picks no ready harness, so
-    // the button itself waits on the picker; the run is sent as the L5 test sends it).
-    expect(start).not.toBeNull();
-    expect(
-      text(document.querySelector('[aria-label="Run an intent"]')),
-    ).toContain("Run this intent");
-    await app.startRun();
+    // The dialog, whatever else runs on the target.
+    const dialog = (): Element | null =>
+      document.querySelector('[role="dialog"][aria-label="Run this intent"]');
+    expect(text(dialog() ?? undefined)).toContain("Run this intent");
+    document
+      .querySelector<HTMLFormElement>("#run-dialog-form")
+      ?.requestSubmit();
     for (let index = 0; index < 3; index += 1) await settle();
     expect(fake.calls.some((call) => call.method === "startRun")).toBe(true);
     expect(app.runDetail).toBe(detail);
-    expect(
-      text(document.querySelector('[aria-label="Run an intent"]')),
-    ).toContain("att-other (intent i-other, goal goal_2)");
+    // The refusal stays in the dialog, in the server's words.
+    expect(text(dialog() ?? undefined)).toContain(
+      "att-other (intent i-other, goal goal_2)",
+    );
   });
 
   test("the Resume dialog marks the stopped worker 'again' when it was the last, and defaults to it", async () => {
@@ -1105,7 +1101,7 @@ describe("fix round 1", () => {
     expect(document.querySelector(".entry-type")).toBeNull();
   });
 
-  test("the run box's picker shows worker 1's pill while nothing is picked", async () => {
+  test("the Run dialog's pill shows worker 1's pill while nothing is picked", async () => {
     const { app } = await openIntents([
       intentView({
         intentId: "i-run",
@@ -1126,7 +1122,10 @@ describe("fix round 1", () => {
     ]);
     app.chooseRun("i-run");
     await settle();
-    const trigger = document.querySelector<HTMLElement>(".picker .trigger");
+    // The Run dialog's pill (bug-forge C2), the run strip's picker gone with the strip.
+    const trigger = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Run this intent"] button[aria-haspopup="dialog"]',
+    );
     expect(text(trigger)).toContain("glm-5.3-flash");
     expect(text(trigger)).toContain("high");
   });
@@ -1648,6 +1647,12 @@ describe("intent history in the pills' words (goal port P6, Q2)", () => {
     expect(lines[0]).not.toContain("pi-main");
     expect(lines[0]).not.toContain("{pill}");
     expect(lines[1]).toContain("Worker 1 started attempt 1.");
+    // Its date in the app's one form, the full date on hover (bug-forge C2 fix 1, build 3).
+    const when = document
+      .getElementById("intent-details-i-1")
+      ?.querySelector(".history li time");
+    expect(when?.textContent).toBe(dayText(AT));
+    expect(when?.getAttribute("title")).toBe(fullDateText(AT));
   });
 });
 

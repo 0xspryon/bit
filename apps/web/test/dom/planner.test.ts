@@ -19,6 +19,7 @@ import {
   intentView,
   ok,
   planRoundView,
+  replayItem,
   roundNarration,
   harnessInstance,
 } from "../fakeServer";
@@ -260,6 +261,185 @@ const openPlanner = async (
   return { app, fake };
 };
 
+describe("a stage's transcript in the chat's look (bug-forge C2, A9 H3)", () => {
+  test("its replay draws as the thread, and a tool the harness namespaced is said bare", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          items: [
+            replayItem(0, "turn.reply", "Three drafts came in.", { roundId }),
+            replayItem(1, "tool.call", "{}", {
+              roundId,
+              callId: "toolu_1",
+              toolName: `mcp__bit-${roundId}-s1__read_drafts`,
+              headline: "Called read_drafts",
+            }),
+          ],
+        }),
+      );
+    // Another stage of the round is read with the new answer.
+    void app;
+    click(document.querySelector(".stepper .step") as Element);
+    for (let index = 0; index < 4; index += 1) await settle();
+    const thread = document.querySelector(".stage-chat") ?? undefined;
+    expect(thread).toBeDefined();
+    expect(text(thread)).toContain("Three drafts came in.");
+    expect(text(thread?.querySelector(".run") ?? undefined)).toContain(
+      "read_drafts",
+    );
+    expect(text(thread)).not.toContain("mcp__bit-");
+  });
+});
+
+describe("a stage's turn footer names its model by its label (bug-forge C2 fix 1, N4)", () => {
+  test("the model the session reported, dated, reads as the catalogue's label", async () => {
+    const { fake } = await openPlanner();
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          items: [
+            replayItem(0, "turn.reply", "Promoted one draft.", {
+              roundId,
+              model: "claude-opus-5-20260101",
+            }),
+          ],
+        }),
+      );
+    click(button("Challenger 1"));
+    for (let index = 0; index < 3; index += 1) await settle();
+    click(button("Main agent"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const foot = text(
+      document.querySelector("#stage-panel .foot-text") ?? undefined,
+    );
+    expect(foot).toContain("Claude Opus 5");
+    expect(foot).not.toContain("20260101");
+  });
+});
+
+/**
+ * A running stage with nothing replayed yet (bug-forge C2 fix 1, L3): H3's marker and the
+ * challenger's brief over one short line, never the shell's empty heading or the harness's
+ * "From Pi, which may delete it…" note.
+ */
+describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
+  const RUNNING: PlanRoundView = planRoundView({
+    roundId: "rnd_3",
+    number: 3,
+    status: "running",
+    endedAt: null,
+    stages: [
+      stage({ stage: 1 }),
+      stage({
+        stage: 2,
+        definitionId: "challenger-boundary",
+        brief: "Try the account boundary.",
+        status: "running",
+        endedAt: null,
+        drafts: 0,
+        given: { drafts: 1, suggestions: 0 },
+      }),
+      stage({
+        stage: 3,
+        kind: "main",
+        definitionId: "main-agent",
+        brief: "",
+        status: "waiting",
+        ran: null,
+        startedAt: null,
+        endedAt: null,
+        harnessSessionId: null,
+        drafts: 0,
+      }),
+    ],
+  });
+  const empty = (roundId: string) =>
+    roundNarration({
+      roundId,
+      items: [],
+      note: "From Pi, which may delete it. This round narrated nothing that can be shown: everything it holds is the prompt we sent and 0 empty messages.",
+    });
+
+  test("its lead and brief, then only that nothing has come yet", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onGoalRounds = () => ok({ rounds: [RUNNING, CHAINED, QUIET] });
+    fake.onStageNarration = (_b, _t, _g, roundId) => ok(empty(roundId));
+    app.openGoal("goal_1", "planner");
+    for (let index = 0; index < 4; index += 1) await settle();
+    click(button("Challenger 2"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(
+      text(document.querySelector("#stage-panel .marker") ?? undefined),
+    ).toContain("Challenger 2");
+    expect(panel).toContain("Its brief: “Try the account boundary.”");
+    expect(panel).toContain("Nothing yet.");
+    expect(panel).not.toContain("which may delete it");
+    expect(panel).not.toContain("The stage's transcript");
+  });
+
+  test("a running stage whose harness holds nothing yet says only that nothing has come yet (fix 2, N4)", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onGoalRounds = () => ok({ rounds: [RUNNING, CHAINED, QUIET] });
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          source: "pending",
+          items: [],
+          note: "Pi holds nothing for this session yet.",
+        }),
+      );
+    app.openGoal("goal_1", "planner");
+    for (let index = 0; index < 4; index += 1) await settle();
+    click(button("Challenger 2"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(panel).toContain("Its brief: “Try the account boundary.”");
+    expect(panel).toContain("Nothing yet.");
+    expect(panel).not.toContain("holds nothing for this session yet");
+  });
+
+  test("a finished stage that narrated nothing says so in one line, without the harness's note", async () => {
+    const { fake } = await openPlanner();
+    fake.onStageNarration = (_b, _t, _g, roundId) => ok(empty(roundId));
+    click(button("Challenger 1"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(panel).toContain("Its brief: “Narrow each draft.”");
+    expect(panel).toContain("This stage narrated nothing that can be shown.");
+    expect(panel).not.toContain("which may delete it");
+  });
+
+  test("a running stage's words carry no harness note over them", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onGoalRounds = () => ok({ rounds: [RUNNING, CHAINED, QUIET] });
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          source: "pending",
+          note: "From Pi, which may delete it: this session is still being written.",
+          items: [
+            replayItem(0, "turn.reply", "Reading the account routes.", {
+              roundId,
+            }),
+          ],
+        }),
+      );
+    app.openGoal("goal_1", "planner");
+    for (let index = 0; index < 4; index += 1) await settle();
+    click(button("Challenger 2"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(panel).toContain("Reading the account routes.");
+    expect(panel).not.toContain("which may delete it");
+  });
+});
+
 describe("the round list says what started each round (slice 6c, goal port B1)", () => {
   test("Heartbeat, Intent completed with its intents, Plan next; a nothing-new round with work in flight says so; a round the loop could not start is named", async () => {
     const { app, fake } = await openPlanner();
@@ -292,19 +472,18 @@ describe("the round list says what started each round (slice 6c, goal port B1)",
       });
     await app.loadPlanRounds("goal_1");
     await settle();
+    // What started each round is the row's title (bug-forge C2: A9 H3 draws no line for it).
     const rounds = [...document.querySelectorAll(".rounds .round")].map(
-      (each) => text(each),
+      (each) => `${each.getAttribute("title") ?? ""} ${text(each)}`,
     );
     expect(rounds[0]).toContain("Intent completed · int_8, int_9");
     expect(rounds[1]).toContain("Heartbeat");
     expect(rounds[1]).toContain(
-      "Nothing new, work still in flight · 1 of 2 toward Not met",
+      "Nothing new work still in flight · 1 of 2 toward Not met",
     );
     // A round from before rounds recorded it says nothing about it.
     expect(
-      document
-        .querySelectorAll(".rounds .round")[2]
-        ?.querySelector(".round-trigger"),
+      document.querySelectorAll(".rounds .round")[2]?.getAttribute("title"),
     ).toBeNull();
     const refusal = text(document.querySelector(".loop-refusal") ?? undefined);
     expect(refusal).toContain("Plan automatically could not start a round");
@@ -345,7 +524,8 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     expect(rounds[0]).toContain("Round 2");
     expect(rounds[0]).toContain("3 stages · 1 skipped");
     expect(rounds[0]).toContain("1 of 3 promoted · 1 closed");
-    expect(rounds[1]).toContain("Nothing new · 1 of 2 toward Not met");
+    // A9 H3: the "Nothing new" chip, then the streak.
+    expect(rounds[1]).toContain("Nothing new 1 of 2 toward Not met");
     expect(
       [...document.querySelectorAll(".rounds .round")][0]?.querySelectorAll(
         ".segment",

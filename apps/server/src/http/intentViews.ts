@@ -287,7 +287,10 @@ export const historyLine = (
       return {
         at,
         who: "goal_agent",
-        text: `Messaged ${worker} from goal-agent session ${text(field(payload, "goalSessionId")) ?? "?"}${field(payload, "critical") === true ? ", with your approval" : ""}.`,
+        // The session as the design names a goal chat (bug-forge C2 fix 2, N3): by its
+        // label, never its raw id. bit keeps no title of its own for a session, so the
+        // label is "the goal chat"; the record's `goalSessionId` still says which.
+        text: `Messaged ${worker} from the goal chat${field(payload, "critical") === true ? ", with your approval" : ""}.`,
       };
     }
     case "intent.critical_action.requested": {
@@ -357,6 +360,23 @@ export const historyLine = (
       return undefined;
   }
 };
+
+/**
+ * Who started an attempt, for its History line (bug-forge C2): the loop when it started it
+ * by itself (automatic dispatch, a resume after a pause) or when the chain moved on to its
+ * next worker; otherwise the operator — Run this intent (`POST /runs`) and Resume in
+ * another worker… are theirs. An attempt from before worker chains (no chain index) was the
+ * operator's too: nothing else started one then.
+ */
+export const attemptStartedBy = (row: {
+  readonly started_automatically: number;
+  readonly chain_index: number | null;
+  readonly resumed_from: string | null;
+}): "you" | "loop" =>
+  row.started_automatically === 1 ||
+  ((row.chain_index ?? 0) > 0 && row.resumed_from === null)
+    ? "loop"
+    : "you";
 
 /** The `intent.*` events that move an intent's status (goal-loop slice 5b). */
 const STATUS_EVENTS: ReadonlySet<string> = new Set([
@@ -752,7 +772,7 @@ const intentViewOf = (
             : `Worker ${String(row.chain_index + 1)}`;
         return {
           at: row.started_at,
-          who: "loop",
+          who: attemptStartedBy(row),
           // A row whose start failed never ran (fix 2, M-1).
           text:
             row.start_refusal === null

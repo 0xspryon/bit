@@ -10,7 +10,7 @@
  * back with would have to go and run one.
  *
  * **Every answer is a function, and it takes the arguments.** `onTarget` is handed the
- * id, so the default can echo it back instead of a test having to restate it; `onRuns`
+ * id, so the default can echo it back instead of a test having to restate it; an answer
  * can close over a flag and answer differently before and after a stop. That is enough
  * sequencing for everything here without a queue, a matcher or a `.mockReturnValueOnce`.
  *
@@ -65,7 +65,6 @@ import type {
   RoundNarration,
   RunStarted,
   RunStopped,
-  RunningAttempt,
   RunningRound,
   ScopeImportView,
   ScopeView,
@@ -264,7 +263,7 @@ export const agentSessionView = (
   detail: null,
   tally: null,
   title: null,
-  surface: { section: "goals", place: "Conversation", gone: false },
+  surface: { section: "goals", place: "Chat", gone: false },
   lastActivityAt: over.startedAt ?? AT,
   activity: null,
   waiting: null,
@@ -835,17 +834,6 @@ export const runStarted = (over: Partial<RunStarted> = {}): RunStarted => ({
   ...over,
 });
 
-export const runningAttempt = (
-  over: Partial<RunningAttempt> = {},
-): RunningAttempt => ({
-  attemptId: "attempt-1",
-  targetId: "acme-corp",
-  intentId: "intent-1",
-  harnessSessionId: "harness-session-1",
-  startedAt: AT,
-  ...over,
-});
-
 export const runStopped = (over: Partial<RunStopped> = {}): RunStopped => ({
   attemptId: "attempt-1",
   targetId: "acme-corp",
@@ -1322,7 +1310,7 @@ export class FakeServer implements ServerClient {
     limit?: number,
   ) => Answer<"goalRounds"> = () => ok({ rounds: [] });
 
-  /** Nothing in flight by default, for the reason `onRuns` answers with nothing. */
+  /** Nothing in flight by default: a test that wants a round says so. */
   onRounds: (baseUrl: string) => Answer<"rounds"> = () => ok([]);
 
   onGoalConversation: (
@@ -1671,6 +1659,26 @@ export class FakeServer implements ServerClient {
       changed: true,
     });
 
+  /** A goal-agent session's switch, taken live: {@link onSwitchImporterModel}'s twin. */
+  onSwitchGoalModel: (
+    ...args: Parameters<ServerClient["switchGoalModel"]>
+  ) => Answer<"switchGoalModel"> = (
+    _baseUrl,
+    _targetId,
+    goalId,
+    _session,
+    draft,
+  ) =>
+    ok({
+      conversationId: goalId,
+      harnessInstanceId: "claude-code",
+      model: draft.model,
+      modelOptions: [...(draft.modelOptions ?? [])],
+      droppedModelOptionIds: [],
+      applied: "live",
+      changed: true,
+    });
+
   /**
    * What is running in one import's session (A6 U6), by default read the way the turn watch
    * read it before U6: a turn runs while {@link onScopeImport} says the import is `running`
@@ -1857,8 +1865,6 @@ export class FakeServer implements ServerClient {
     attemptId: string,
   ) => Answer<"attemptNarration"> = (_baseUrl, targetId, attemptId) =>
     ok(attemptNarration({ targetId, attemptId }));
-
-  onRuns: (baseUrl: string) => Answer<"runs"> = () => ok([]);
 
   /** Every live connection asked for, oldest first. See {@link FakeWatch}. */
   readonly watches: FakeWatch[] = [];
@@ -2182,6 +2188,9 @@ export class FakeServer implements ServerClient {
       this.onSwitchImporterModel(...args),
     );
 
+  switchGoalModel = (...args: Parameters<ServerClient["switchGoalModel"]>) =>
+    this.record("switchGoalModel", args, () => this.onSwitchGoalModel(...args));
+
   answerImporterQuestion = (
     ...args: Parameters<ServerClient["answerImporterQuestion"]>
   ) =>
@@ -2240,9 +2249,6 @@ export class FakeServer implements ServerClient {
       this.onAttemptNarration(baseUrl, targetId, attemptId),
     );
 
-  runs = (baseUrl: string) =>
-    this.record("runs", [baseUrl], () => this.onRuns(baseUrl));
-
   /**
    * Records the connection and hands back its stop function, delivering nothing by itself.
    *
@@ -2294,8 +2300,8 @@ export class FakeServer implements ServerClient {
    * Logs a call and answers it.
    *
    * The answer is produced *inside* the returned promise rather than before it, so a
-   * slot that reads mutable state — `onRuns` answering differently once a stop has
-   * happened — sees that state as of when the call is awaited.
+   * slot that reads mutable state — an answer that changes once a stop has happened —
+   * sees that state as of when the call is awaited.
    */
   private record<A>(
     method: keyof ServerClient,

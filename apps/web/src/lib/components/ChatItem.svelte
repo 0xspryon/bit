@@ -38,7 +38,7 @@
    *   reaches the screen only once the record arrives — which is exactly what a *pending*
    *   call cannot rely on.
    */
-  import type { LiveItem } from "@bit/contracts";
+  import { shownToolName, type LiveItem } from "@bit/contracts";
   import type { Snippet } from "svelte";
 
   import {
@@ -407,15 +407,32 @@
       title={call?.callId == null ? undefined : `call ${call.callId}`}
     >
       <span class="visually-hidden">{item.origin}</span>
-      <div class="sig mono">
+      <div
+        class={[
+          "sig mono",
+          call === null && item.kind !== "tool.result" && "one-line",
+        ]}
+      >
         {#if call !== null}
           <MarkedText text={callSignature(call)} code />
         {:else if item.kind === "tool.result"}
-          <MarkedText text={item.toolName ?? item.headline} code />
+          <MarkedText
+            text={shownToolName(item.toolName ?? item.headline)}
+            code
+          />
         {:else}
           <span class="what">{rowLabel(item)}</span>
           <!-- bit's own line says "bit" once (goal port P4, L3). -->
-          {#if !isBitLine(item)}<MarkedText text={item.headline} code />{/if}
+          <!--
+            One line, the whole of it on hover (bug-forge C2 fix 2, N1): a record's headline
+            can be an intent's whole question, several lines long, and the same question
+            heads every row about that intent. The body under it says what happened.
+          -->
+          {#if !isBitLine(item)}<span
+              class="headline-line"
+              title={item.headline}
+              ><MarkedText text={item.headline} code /></span
+            >{/if}
         {/if}
       </div>
       {#if call === null && item.kind !== "tool.result" && item.body !== ""}
@@ -428,6 +445,18 @@
         copy of what the tool returned, still one disclosure away under "Full call". A
         record with no body falls back to the result's line, then to the chip alone.
       -->
+      {#if call !== null && write === "recorded" && item.kind === "intent.chain"}
+        <!--
+          The intent a worker write was about, by its question (bug-forge C2 fix 1, build 2),
+          on one line with the whole of it on hover (fix 2, N1): the call's signature says
+          which attempt, and only the record says which intent that is.
+        -->
+        <div class="sig mono one-line about">
+          <span class="headline-line" title={item.headline}
+            ><MarkedText text={item.headline} code /></span
+          >
+        </div>
+      {/if}
       {#if write === "recorded"}
         <div class="ret mono">
           → <MarkedText
@@ -1043,6 +1072,24 @@
   .ret {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
+  }
+  .sig.one-line {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+  }
+  .sig.about {
+    color: var(--text-muted);
+  }
+  .sig.one-line .what {
+    flex: none;
+  }
+  .headline-line {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .what {
     margin-right: 6px;

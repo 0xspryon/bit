@@ -70,6 +70,7 @@
  * {@link strandedNote} — each of which is a fact about this screen or about a row the page
  * already holds, not an answer only the server could give.
  */
+import { dayText } from "./dates";
 import {
   CONVERSATION_MESSAGE_MAX_CHARS,
   type ConversationModelSwitched,
@@ -1098,6 +1099,14 @@ export interface ConversationChatInput {
   readonly taken?: Readonly<Record<string, LiveItem>>;
   /** The agent, by role, as the turns' notes name it: `importer`. */
   readonly agent: string;
+  /**
+   * Which record each write call produced, by the call's item id, when the caller has
+   * already paired the whole session itself: used as it is, instead of pairing again here
+   * ({@link claimedRecords}). The goal chat's builder pairs its conversation before this
+   * cuts it (bug-forge C2 fix 2, M1), and a second pairing could only disagree with the
+   * rows it handed over. Paired here when omitted.
+   */
+  readonly pairing?: ReadonlyMap<string, LiveItem>;
 }
 
 /**
@@ -1198,6 +1207,7 @@ const placedByCall = (
   replay: readonly LiveItem[],
   feed: readonly LiveItem[],
   cut: boolean,
+  given?: ReadonlyMap<string, LiveItem>,
 ): Placed => {
   const all = [...replay, ...feed];
   const firstSent = feed.findIndex((item) => item.kind === OPERATOR_TURN_KIND);
@@ -1206,7 +1216,7 @@ const placedByCall = (
     : firstSent < 0
       ? all.length
       : replay.length + firstSent;
-  const claimed = claimedRecords(all, orderFrom);
+  const claimed = given ?? claimedRecords(all, orderFrom);
   const moved = new Set([...claimed.values()].map((record) => record.id));
   // Only beside a replay: with none, there is no turn for such a record to be misfiled
   // under, and the feed's own order stands.
@@ -1311,6 +1321,7 @@ export const buildConversationChat = (
     history.items,
     input.items.filter((item) => item.kind !== TAKEN_KIND),
     history.truncated || (input.recordsSkipped ?? 0) > 0,
+    input.pairing,
   );
   // Folded before the cut: a background sub-agent can end turns after it started, and is
   // still one entry, where it started (A6 U14). A late result joins its call likewise, and
@@ -1514,25 +1525,9 @@ export const buildConversationChat = (
  * `now` is a parameter so the same instant is "Today" on one render and a date on the next
  * without reading a clock inside a function that is meant to be pure.
  */
-export const sessionWhen = (at: number, now: number): string => {
-  const time = new Date(at).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-  const day = new Date(at);
-  const today = new Date(now);
-  const same =
-    day.getFullYear() === today.getFullYear() &&
-    day.getMonth() === today.getMonth() &&
-    day.getDate() === today.getDate();
-  if (same) return `Today ${time}`;
-  const date = day.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-  return `${date}, ${time}`;
-};
+export const sessionWhen = (at: number, now: number): string =>
+  // The app's one date form (bug-forge C2 fix 1, build 3).
+  dayText(at, now);
 
 /**
  * Why a message over the importer's limit is not sent (U8 review 5), with both figures: the

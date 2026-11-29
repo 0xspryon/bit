@@ -507,10 +507,17 @@ describe("the Goals list (A8)", () => {
       }),
     );
     await open(many);
-    const size = document.querySelector<HTMLSelectElement>(".size select");
+    // A8 G1's dropdown (bug-forge C2), not a native select.
+    expect(document.querySelector(".pager select")).toBeNull();
+    const size = document.querySelector<HTMLElement>(".page-size");
     if (size === null) throw new Error("no page size");
-    size.value = "10";
-    size.dispatchEvent(new Event("change", { bubbles: true }));
+    click(size);
+    await settle();
+    const ten = [
+      ...document.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
+    ].find((each) => text(each.querySelector(".label") ?? each) === "10");
+    if (ten === undefined) throw new Error("no 10");
+    click(ten);
     await settle();
     expect(document.querySelectorAll("tr.row").length).toBe(10);
     expect(text(document.querySelector(".range") ?? document)).toBe(
@@ -844,7 +851,13 @@ describe("the goal page (A9)", () => {
 
   test("a completed goal shows how it finished, and the title bar its status", async () => {
     await open([REFUND], { goal: "goal_refund" });
-    expect(text()).toContain("Completed · Met · recorded by you");
+    // A9 H1c's record, and Archive and Delete still under it (not built yet).
+    expect(text()).toContain("Met · marked complete by you");
+    expect(
+      [...document.querySelectorAll(".overview .actions button")].map((b) =>
+        (b.textContent ?? "").trim(),
+      ),
+    ).toEqual(["Archive", "Delete"]);
     expect(text()).toContain(
       "“A refund restores the coupon on every path we tried.”",
     );
@@ -883,6 +896,16 @@ describe("the goal page (A9)", () => {
     );
     expect(rows.length).toBe(5);
     expect(rows[0]).toContain("Needs your attention");
+    // Each row's title, cut to one line, is whole on hover (bug-forge C2).
+    expect(
+      document
+        .querySelectorAll(".goal-option .goal-name")[1]
+        ?.getAttribute("title"),
+    ).toBe("Rounding check 0.");
+    // So is the target's crumb.
+    expect(
+      document.querySelector(".titlebar .crumb-text")?.getAttribute("title"),
+    ).toBe(app.selected?.name);
     expect(text()).toContain("All goals 7");
     const second =
       document.querySelectorAll<HTMLButtonElement>(".goal-option")[1];
@@ -1089,11 +1112,10 @@ describe("a goal's Settings tab (H6)", () => {
       ),
     );
     const words = text(field ?? document).replace(/\s+/g, " ");
+    // Said in one short line each (bug-forge C2: no long notes on the tabs).
+    expect(words).toContain("start open intents by themselves.");
     expect(words).toContain(
-      "Open intents start by themselves only while this is on.",
-    );
-    expect(words).toContain(
-      'an open intent waiting counts as work in flight: rounds are never idle, so "End as not met" never counts.',
+      "Off: open intents wait for your Run, and End as not met never counts.",
     );
   });
 
@@ -1559,11 +1581,14 @@ describe("fix round 3: row action failures, per-row busy, one source of warnings
     );
   });
 
-  test("T1's End as not met is the design's single line", async () => {
+  test("T1's End as not met is one line, with no quota clause (quotas are not built)", async () => {
     const { app } = await open([COUPON]);
     app.openTargetSettings();
     await settle();
-    expect(text()).toContain("A stage skipped for quota still counts.");
+    expect(text()).toContain(
+      "Rounds in which the whole chain found nothing new.",
+    );
+    expect(text()).not.toContain("quota");
     expect(text()).not.toContain("Nothing new: no stage drafted an intent");
   });
 });

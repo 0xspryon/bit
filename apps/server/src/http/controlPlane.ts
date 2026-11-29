@@ -68,6 +68,7 @@ import type { ScopeImportProgress } from "../import/progress";
 import type { GoalBriefingCeiling, GoalPlanning } from "../mcp/goalTools";
 import type { PlannerHarnesses } from "../mcp/plannerTools";
 import { TargetStores } from "../persistence/targetStores";
+import { logServerFaults } from "./serverFaults";
 
 /** The one path the health route answers on, under the shared API prefix. */
 export const HEALTH_PATH = apiPath("health");
@@ -310,7 +311,11 @@ export class ControlPlaneEndpoint extends Context.Service<
 
         const web = yield* Effect.acquireRelease(
           Effect.sync(() =>
-            HttpRouter.toWebHandler(application, { disableLogger: true }),
+            // No line per request; one per server fault (`serverFaults.ts`).
+            HttpRouter.toWebHandler(application, {
+              disableLogger: true,
+              middleware: logServerFaults,
+            }),
           ),
           (handler) => Effect.promise(() => handler.dispose()),
         );

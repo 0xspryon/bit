@@ -44,6 +44,7 @@ import type {
   LiveUsage,
   MessageAttachmentView,
 } from "@bit/contracts";
+import { shownToolName } from "@bit/contracts";
 import { NARRATION_FIELD_MAX, QUESTION_TOOL_NAMES } from "@bit/contracts";
 import { dispositionLabel } from "./goalFormat";
 
@@ -72,6 +73,11 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "goal.ended": "Goal ended",
   "intent.abandoned": "Intent abandoned",
   "intent.released": "Intent released",
+  /**
+   * A step of an intent's own history (`intent.*` chain events, a goal agent's message to a
+   * worker, a critical action asked or settled): its body is the history's sentence.
+   */
+  "intent.chain": "Intent",
   "plan.round.started": "Planner round",
   "plan.round.settled": "Planner round settled",
   "plan.round.steered": "Steered",
@@ -323,6 +329,15 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
    * question asked and a note resolved a round's main agent's.
    */
   send_planner_note: "plan.note.sent",
+  /**
+   * The goal agent's two worker writes (slice 6a): a message sent, or a critical one asked
+   * for, is one `intent.goal_message` or `intent.critical_action.requested`, projected as an
+   * intent's history step. Paired, the call shows its record's sentence in its own row
+   * (A9 H2's "Asked for approval message_worker · critical · waiting on you") instead of a
+   * second row naming the intent by its id (bug-forge C2).
+   */
+  message_worker: "intent.chain",
+  request_worker_stop: "intent.chain",
   answer_planner_question: "plan.question.answered",
   ask_operator: "plan.question.asked",
   resolve_planner_note: "plan.note.resolved",
@@ -475,7 +490,9 @@ const DISPOSITIONS: ReadonlySet<string> = new Set([
 export const callSignature = (
   call: Pick<LiveItem, "toolName" | "tool" | "headline" | "input">,
 ): string => {
-  const name = call.toolName ?? call.tool ?? call.headline;
+  // Said bare, as the run's folded line says it (bug-forge C2): a stage replay's names come
+  // namespaced (`mcp__bit-<round>-s1__read_drafts`).
+  const name = shownToolName(call.toolName ?? call.tool ?? call.headline);
   if (call.input === null) return `${name}()`;
   let parsed: unknown;
   try {
@@ -990,7 +1007,9 @@ const isToolRow = (row: ChatRow): boolean =>
 /** The name a tool row's line gives it: the call's reduced name, as its signature does. */
 const toolRowName = (row: ChatRow): string => {
   const call = row.proposedBy ?? row.item;
-  return call.toolName ?? call.tool ?? call.headline;
+  // A replay the server did not reduce (a planner stage's) still says it bare (bug-forge C2):
+  // `mcp__bit-<round>-s3__record_round` is `record_round`, as the live row says it.
+  return shownToolName(call.toolName ?? call.tool ?? call.headline);
 };
 
 /**
@@ -1129,11 +1148,11 @@ export const activityOrder = (item: LiveItem): number | undefined => {
  * The id a write call's record is known by, read off the call itself, or `undefined`.
  *
  * The other half of `LiveItem.writeId` (A6 F10 review): `add_scope_entry`'s **result** names
- * the entry it wrote or found (`entry_id`), and a `record_imported_asset` call is **sent**
- * with the `operation_id` its record carries. So an asset call is keyed from the moment it
- * is made and an entry call from the moment its result arrives. The planner's and goal
- * agent's writes have no such id — nothing joins an `add_intent` call to its intent — and
- * pair by order alone, as they always have.
+ * the entry it wrote or found (`entry_id`), and a `record_imported_asset`, `message_worker`
+ * or `request_worker_stop` call is **sent** with the `operation_id` its record carries. So
+ * those calls are keyed from the moment they are made and an entry call from the moment its
+ * result arrives. The planner's and the goal agent's other writes have no such id — nothing
+ * joins an `add_intent` call to its intent — and pair by order alone, as they always have.
  *
  * Read from capped JSON, so a field cut off by the server's cap reads as no id, and the
  * call falls back to order where order is allowed — never to another call's record.
@@ -1145,12 +1164,32 @@ const callWriteId = (
   switch (call.toolName) {
     case "add_scope_entry":
       return stringField(result?.output ?? null, "entry_id");
+    // The goal agent's worker writes too (bug-forge C2 fix 1, M1): the record of a critical
+    // action asked for, or of a message sent at once, carries the call's `operation_id`.
     case "record_imported_asset":
+    case "message_worker":
+    case "request_worker_stop":
       return stringField(call.input, "operation_id");
     default:
       return undefined;
   }
 };
+
+/**
+ * Write tools whose calls pair **by id only**, never by order (bug-forge C2 fix 1, M1).
+ *
+ * `message_worker` and `request_worker_stop` project to `intent.chain`, the kind every step
+ * of an intent's history shares, and bit writes one of those itself for every critical
+ * message the operator approves — its delivery, which no call made. Handing a call the
+ * oldest unclaimed `intent.chain` record of its session gave the next `message_worker`
+ * that delivery, so its row said "with your approval" while it waited on the operator, and
+ * its own request was drawn as a stray row after the turn. A call here whose record is not
+ * on the page is left unpaired.
+ */
+const PAIRED_BY_ID_ONLY: ReadonlySet<string> = new Set([
+  "message_worker",
+  "request_worker_stop",
+]);
 
 /**
  * What a write call's result says its record will say — `new` or `known`, in the record's
@@ -1293,6 +1332,7 @@ const pairWrites = (
         return;
       }
     }
+    if (PAIRED_BY_ID_ONLY.has(item.toolName)) return;
     if (position >= orderFrom) leftover.push({ call: item, kind: wanted, id });
   });
   for (const { call, kind, id } of leftover) {

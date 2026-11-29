@@ -134,6 +134,14 @@ const FRAMING_NOTE =
  * operator needs it whether the prose came back or not: this conversation is readable at
  * best and is not continuable.
  */
+/**
+ * A goal-agent session whose transcript the harness no longer has, in one sentence (bug-forge
+ * C2 fix 1, L5): the next message reopens it as a fresh conversation (`goalConversation.ts`,
+ * "a resume when the harness still holds it, else a fresh one").
+ */
+const goneNote = (displayName: string): string =>
+  `${displayName} no longer has this conversation; your next message starts a new one.`;
+
 const RESTART_NOTE =
   " This conversation was opened by a server process that is no longer running, so nothing can be said to it: its agent's authority died with that process. Your next message starts a new conversation, and the agent in it will not have read any of this.";
 
@@ -267,21 +275,30 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
       harnessSessionId: sessionId,
       live,
       source: "forgotten",
+      // One sentence (bug-forge C2 fix 1, L5): the next message reopens a session the
+      // harness no longer has as a fresh one, which is all the operator needs to know.
       note: deleted
-        ? `${displayName} no longer holds session ${sessionId}. Harnesses keep their own transcripts for a while and then delete them — Claude Code for about thirty days — so this is the normal answer for a conversation that has been left for a while.${restart}`
+        ? goneNote(displayName)
         : `${displayName} could not be asked about session ${sessionId} — ${failure.message} This is about reaching the harness, not about the conversation.${restart}`,
     });
   }
 
   if (fetched.success.length === 0) {
+    /*
+     * A conversation this process does not hold, with nothing under its session, is one
+     * whose transcript is gone (bug-forge C2), as an attempt's is: the operator's first
+     * message opens every goal-agent session, so a session that ran holds at least that.
+     * Claude Code answers a session file it no longer has with no messages rather than
+     * not-found, so this is where "gone" is said for it.
+     */
     return empty({
       ...base,
       harnessSessionId: sessionId,
       live,
-      source: live ? "pending" : "none",
+      source: live ? "pending" : "forgotten",
       note: live
         ? `${displayName} holds nothing for this conversation yet. What the agent says will appear here as it says it.`
-        : `${displayName} still holds session ${sessionId} and there are no messages under it: this conversation produced nothing. That is not the same as the harness having forgotten it.${restart}`,
+        : goneNote(displayName),
     });
   }
 

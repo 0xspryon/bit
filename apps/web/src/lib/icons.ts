@@ -26,6 +26,8 @@ export { default as IconTrash } from "line-awesome/svg/trash-alt-solid.svg?compo
 
 export { default as IconCog } from "line-awesome/svg/cog-solid.svg?component";
 export { default as IconHelp } from "line-awesome/svg/question-circle-solid.svg?component";
+/** A note sent to the planner (A9 H1, Notes to the planner). */
+export { default as IconComment } from "line-awesome/svg/comment-alt.svg?component";
 export { default as IconMoon } from "line-awesome/svg/moon-solid.svg?component";
 export { default as IconSun } from "line-awesome/svg/sun-solid.svg?component";
 

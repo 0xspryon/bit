@@ -488,6 +488,179 @@ describe("the pending-until-recorded merge rule", () => {
 
 /* ── The goal conversation ───────────────────────────────────────────────────── */
 
+/**
+ * The goal agent's worker writes pair with their own record by operation id, never by
+ * order (bug-forge C2 fix 1, M1).
+ *
+ * A review found a second critical `message_worker` row claiming "with your approval": bit
+ * writes an `intent.chain` delivery record for every critical message the operator
+ * approves, which no call made, and the order pass handed the next call that record. These
+ * are the brief's cases: two and three critical requests in a turn, an approval and a
+ * decline between them, and a message sent at once among them.
+ */
+describe("the goal agent's worker writes pair by operation id (M1)", () => {
+  const GOAL_SERVER = bitMcpServerName(GOAL);
+  const worker = (
+    callId: string,
+    operationId: string,
+    critical: boolean,
+    bare = "message_worker",
+  ) => {
+    const wire = claudeCodeToolName(GOAL_SERVER, bare);
+    return activity({
+      kind: "tool.call",
+      roundId: null,
+      goalId: GOAL,
+      tool: wire,
+      toolName: bareToolName(wire, GOAL_SERVER) ?? null,
+      callId,
+      headline: wire,
+      body: "",
+      input:
+        bare === "message_worker"
+          ? JSON.stringify({
+              operation_id: operationId,
+              attempt_id: "att_1",
+              message: `message ${operationId}`,
+              why: `why ${operationId}`,
+              critical,
+            })
+          : JSON.stringify({
+              operation_id: operationId,
+              attempt_id: "att_1",
+              reason: `reason ${operationId}`,
+            }),
+    });
+  };
+  const answered = (callId: string, output: string) =>
+    activity({
+      kind: "tool.result",
+      roundId: null,
+      goalId: GOAL,
+      toolName: "message_worker",
+      callId,
+      headline: "message_worker",
+      body: "",
+      output,
+      outcome: "ok",
+    });
+  /** A record of the intent's history, under the goal agent's scope. */
+  const chainRecord = (body: string, writeId?: string) =>
+    record({
+      kind: "intent.chain",
+      roundId: null,
+      goalId: GOAL,
+      headline: "Is the coupon bound to one cart?",
+      body,
+      ...(writeId === undefined ? {} : { writeId }),
+    });
+  const asked = (op: string) =>
+    chainRecord(
+      `Asked you to approve a critical message to Worker 1: why ${op}`,
+      op,
+    );
+  /** bit's delivery after Approve once: same operation id on the event, no writeId. */
+  const deliveredOnApproval = () =>
+    chainRecord("Messaged Worker 1 from the goal chat, with your approval.");
+  const sentAtOnce = (op: string) =>
+    chainRecord("Messaged Worker 1 from the goal chat.", op);
+
+  /** Each row as `<call id or -> → <body>`: what an operator reads, in order. */
+  const read = (items: readonly LiveItem[]): string[] =>
+    rowsFor(items, true).map(
+      (row) =>
+        `${row.proposedBy?.callId ?? row.item.callId ?? "-"} → ${row.item.body}`,
+    );
+
+  test("two critical requests with Approve once between them: the second asks, it does not claim the approval", () => {
+    const rows = read([
+      worker("c1", "op_a", true),
+      answered("c1", `{"status":"awaiting_operator"}`),
+      asked("op_a"),
+      deliveredOnApproval(),
+      worker("c2", "op_b", true),
+      answered("c2", `{"status":"awaiting_operator"}`),
+      asked("op_b"),
+    ]);
+    expect(rows).toEqual([
+      "c1 → Asked you to approve a critical message to Worker 1: why op_a",
+      "- → Messaged Worker 1 from the goal chat, with your approval.",
+      "c2 → Asked you to approve a critical message to Worker 1: why op_b",
+    ]);
+  });
+
+  test("before its own record arrives, the second call waits rather than taking the approval's delivery", () => {
+    const rows = rowsFor(
+      [
+        worker("c1", "op_a", true),
+        asked("op_a"),
+        deliveredOnApproval(),
+        worker("c2", "op_b", true),
+      ],
+      true,
+    );
+    const second = rows.find((row) => row.item.callId === "c2");
+    expect(second?.item.kind).toBe("tool.call");
+    expect(second?.write).toBe("pending");
+    expect(
+      rows.filter((row) => row.item.body.includes("with your approval")),
+    ).toHaveLength(1);
+  });
+
+  test("three critical requests, an approval and a decline between them, and a message sent at once among them", () => {
+    const rows = read([
+      worker("c1", "op_a", true),
+      asked("op_a"),
+      deliveredOnApproval(),
+      worker("c2", "op_b", true),
+      asked("op_b"),
+      // Declined: bit's settling is the operator's, under their scope, and not in this
+      // chat; nothing is delivered.
+      worker("c3", "op_c", false),
+      sentAtOnce("op_c"),
+      worker("c4", "op_d", true, "request_worker_stop"),
+      chainRecord("Asked you to stop Worker 1: reason op_d", "op_d"),
+    ]);
+    expect(rows).toEqual([
+      "c1 → Asked you to approve a critical message to Worker 1: why op_a",
+      "- → Messaged Worker 1 from the goal chat, with your approval.",
+      "c2 → Asked you to approve a critical message to Worker 1: why op_b",
+      "c3 → Messaged Worker 1 from the goal chat.",
+      "c4 → Asked you to stop Worker 1: reason op_d",
+    ]);
+  });
+
+  test("records that arrive before their calls (a replay's record feed) still pair by id", () => {
+    const rows = read([
+      asked("op_a"),
+      deliveredOnApproval(),
+      asked("op_b"),
+      worker("c1", "op_a", true),
+      worker("c2", "op_b", true),
+    ]);
+    expect(rows).toEqual([
+      "- → Messaged Worker 1 from the goal chat, with your approval.",
+      "c1 → Asked you to approve a critical message to Worker 1: why op_a",
+      "c2 → Asked you to approve a critical message to Worker 1: why op_b",
+    ]);
+  });
+
+  test("a call whose record is not on the page takes no other record of the kind", () => {
+    const rows = rowsFor(
+      [
+        worker("c1", "op_gone", true),
+        deliveredOnApproval(),
+        sentAtOnce("op_other"),
+      ],
+      true,
+    );
+    expect(rows.find((row) => row.item.callId === "c1")?.item.kind).toBe(
+      "tool.call",
+    );
+    expect(rows.filter((row) => row.item.origin === "record")).toHaveLength(2);
+  });
+});
+
 describe("the goal conversation", () => {
   const conversation = (
     over: Partial<GoalConversationView> = {},

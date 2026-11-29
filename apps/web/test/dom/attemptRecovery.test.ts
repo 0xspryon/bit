@@ -411,6 +411,22 @@ describe("the Goals list follows the record", () => {
     );
   });
 
+  /** C1 review 3, L-b (bug-forge C2): an intent's record and a run settling each re-read the list. */
+  for (const kind of ["intent.added", "run.settled"]) {
+    test(`a ${kind} record re-reads the list once`, async () => {
+      const { fake, clock } = await open({ listOnly: true });
+      fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+      await settle();
+      const before = fake.countOf("goals");
+      fake.watch.send(liveItem({ id: "record:e1", sequence: 1, kind }));
+      await settle();
+      expect(goalsTimer(clock)).toBeDefined();
+      goalsTimer(clock)?.fire();
+      await settle();
+      expect(fake.countOf("goals")).toBe(before + 1);
+    });
+  }
+
   test("records that move no row, narration, and history re-read nothing", async () => {
     const { fake, clock } = await open({ listOnly: true });
     // History, before the feed has caught up.

@@ -1,5 +1,5 @@
 /**
- * What the picker remembers of a model, and what a run is dispatched with.
+ * What a picker remembers of a model, and what a run and an import are dispatched with.
  *
  * ## Why these are here and not beside the contract
  *
@@ -73,82 +73,91 @@ const signedIn = async (): Promise<{ app: App; fake: FakeServer }> => {
   return { app, fake };
 };
 
-describe("what the model column offers", () => {
-  test("the picked model's descriptors are what is offered", async () => {
-    const { app } = await signedIn();
+/** Signed in, on a target, with the importer's model resolved by the server to Pi's `one`. */
+const readyToImport = async (): Promise<{ app: App; fake: FakeServer }> => {
+  const { app, fake } = await signedIn();
+  fake.onImporterModel = () =>
+    ok({
+      instanceId: "pi",
+      model: "openai/one",
+      origin: "preferred",
+      detail: "Pi offers openai/one",
+    });
+  await app.openTarget("acme-corp");
+  app.toSection("assets");
+  app.openImporter();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app.setProgramLink(
+    app.programLinks[0]?.id ?? 1,
+    "https://hackerone.com/acme/policy",
+  );
+  return { app, fake };
+};
 
-    expect(app.effectiveModel).toBe("openai/one");
-    expect(app.modelDescriptors.map((entry) => entry.id)).toEqual(["effort"]);
-
-    app.pickModel("openai/plain");
-    // A model that offers nothing offers nothing: the column says so rather than
-    // carrying the previous model's controls over.
-    expect(app.modelDescriptors).toEqual([]);
-  });
-
-  test("a model the catalogue does not list offers nothing, and is not refused", async () => {
-    const { app } = await signedIn();
-
-    app.pickModel("openai/never-heard-of-it");
-
-    expect(app.pickedModelView).toBeUndefined();
-    expect(app.modelDescriptors).toEqual([]);
-    // Still the model a run would use. Whether it runs is the harness's answer.
-    expect(app.effectiveModel).toBe("openai/never-heard-of-it");
-  });
-});
-
+/*
+ * The store's rules, asked of the importer's picker: the one picker that keeps choices
+ * per model (bug-forge C2 fix 1 took the run strip's twin out with the strip; the Run
+ * dialog's pill holds its own choice and sends it at once).
+ */
 describe("what a choice survives", () => {
   test("a choice is kept per model, and switching back restores it", async () => {
-    const { app } = await signedIn();
+    const { app } = await readyToImport();
 
-    app.pickModelOption("effort", "high");
-    expect(app.pickedModelOptions).toEqual([{ id: "effort", value: "high" }]);
+    app.pickImportModelOption("effort", "high");
+    expect(app.pickedImportModelOptions).toEqual([
+      { id: "effort", value: "high" },
+    ]);
 
     // Switching model does not carry it over...
-    app.pickModel("openai/plain");
-    expect(app.pickedModelOptions).toEqual([]);
+    app.pickImportModel("openai/plain");
+    expect(app.pickedImportModelOptions).toEqual([]);
 
     // ...and does not lose it either.
-    app.pickModel("openai/one");
-    expect(app.pickedModelOptions).toEqual([{ id: "effort", value: "high" }]);
+    app.pickImportModel("openai/one");
+    expect(app.pickedImportModelOptions).toEqual([
+      { id: "effort", value: "high" },
+    ]);
   });
 
   test("a choice is kept per instance, so switching harness cannot mix them", async () => {
-    const { app } = await signedIn();
+    const { app } = await readyToImport();
 
-    app.pickModelOption("effort", "high");
-    app.pickInstance("claude-code");
+    app.pickImportModelOption("effort", "high");
+    app.pickImportInstance("claude-code");
 
-    expect(app.effectiveModel).toBe("claude-sonnet-5");
+    expect(app.effectiveImportModel).toBe("claude-sonnet-5");
     // The same descriptor id on a different instance's model, and none of the other
     // instance's choice.
-    expect(app.modelDescriptors.map((entry) => entry.id)).toEqual(["effort"]);
-    expect(app.pickedModelOptions).toEqual([]);
+    expect(app.importModelDescriptors.map((entry) => entry.id)).toEqual([
+      "effort",
+    ]);
+    expect(app.pickedImportModelOptions).toEqual([]);
 
-    app.pickModelOption("effort", "low");
-    app.pickInstance("pi");
-    expect(app.pickedModelOptions).toEqual([{ id: "effort", value: "high" }]);
-  });
-
-  test("picking the model's own default takes the setting off", async () => {
-    const { app } = await signedIn();
-
-    app.pickModelOption("effort", "high");
-    app.pickModelOption("effort", "default");
-
-    // Stored as nothing rather than as `"default"`: the two are indistinguishable
-    // downstream, so keeping them apart would be a state with no consequence.
-    expect(app.pickedModelOptions).toEqual([]);
+    app.pickImportModelOption("effort", "low");
+    app.pickImportInstance("pi");
+    app.pickImportModel("openai/one");
+    expect(app.pickedImportModelOptions).toEqual([
+      { id: "effort", value: "high" },
+    ]);
   });
 
   test("an option the model does not offer cannot be set", async () => {
-    const { app } = await signedIn();
+    const { app } = await readyToImport();
 
-    app.pickModelOption("madeUp", "yes");
+    app.pickImportModelOption("madeUp", "yes");
 
-    expect(app.pickedModelOptions).toEqual([]);
-    expect(app.droppedModelOptions).toEqual([]);
+    expect(app.pickedImportModelOptions).toEqual([]);
+    expect(app.droppedImportModelOptions).toEqual([]);
+  });
+
+  test("a model the catalogue does not list offers nothing, and is not refused", async () => {
+    const { app } = await readyToImport();
+
+    app.pickImportModel("openai/never-heard-of-it");
+
+    expect(app.importModelView).toBeUndefined();
+    expect(app.importModelDescriptors).toEqual([]);
+    expect(app.effectiveImportModel).toBe("openai/never-heard-of-it");
   });
 });
 
@@ -185,14 +194,14 @@ describe("what the picker shows", () => {
   });
 });
 
+/**
+ * What a run sends: the Run dialog's pill when changed, nothing when not (bug-forge C2 fix
+ * 1, M2). A review found a level picked for one changed run riding along on every later
+ * unchanged one, recorded by the server as the operator's pick.
+ */
 describe("what a run is dispatched with", () => {
-  const dispatchedOptions = (fake: FakeServer): unknown => {
-    const call = fake.calls.find((entry) => entry.method === "startRun");
-    const pick = call?.args[3];
-    return pick === undefined || pick === null
-      ? undefined
-      : (pick as { modelOptions?: unknown }).modelOptions;
-  };
+  const sentPick = (fake: FakeServer, nth = 0): unknown =>
+    fake.calls.filter((entry) => entry.method === "startRun")[nth]?.args[3];
 
   const readyToRun = async (): Promise<{ app: App; fake: FakeServer }> => {
     const { app, fake } = await signedIn();
@@ -201,34 +210,61 @@ describe("what a run is dispatched with", () => {
     return { app, fake };
   };
 
-  test("nothing set sends no options at all", async () => {
+  const pill = (
+    harness: string | null,
+    model: string | null,
+    thinking: string | null,
+  ) => ({ harness, model, thinking });
+
+  test("an unchanged pill sends nothing at all", async () => {
     const { app, fake } = await readyToRun();
 
-    await app.startRun();
+    await app.startRunWith(pill("pi", "openai/one", "high"), false);
 
     expect(fake.countOf("startRun")).toBe(1);
-    // Absent, not `[]`: a harness handed nothing applies its own default, and an empty
-    // list would have claimed an opinion the operator never expressed.
-    expect(dispatchedOptions(fake)).toBeUndefined();
+    // Absent, not `[]` and not the pill: the chain decides what runs.
+    expect(sentPick(fake)).toEqual({});
   });
 
-  test("what was set is sent, and only that", async () => {
+  test("an unchanged pill after a changed run with a thinking level still sends nothing", async () => {
     const { app, fake } = await readyToRun();
 
-    app.pickModelOption("effort", "high");
-    await app.startRun();
+    // Run 1: the default instance's default model, changed to High.
+    await app.startRunWith(pill("pi", "openai/one", "high"), true);
+    expect(sentPick(fake, 0)).toEqual({
+      instanceId: "pi",
+      model: "openai/one",
+      modelOptions: [{ id: "effort", value: "high" }],
+    });
 
-    expect(dispatchedOptions(fake)).toEqual([{ id: "effort", value: "high" }]);
+    // Run 2: left unchanged. Nothing of run 1 rides along.
+    app.runIntentId = "intent-2";
+    await app.startRunWith(pill("pi", "openai/one", null), false);
+    expect(sentPick(fake, 1)).toEqual({});
   });
 
-  test("a choice made on another model is not sent with this one", async () => {
+  test("a changed pill sends its own parts, and only those it sets", async () => {
     const { app, fake } = await readyToRun();
 
-    app.pickModelOption("effort", "high");
-    app.pickModel("openai/plain");
-    await app.startRun();
+    await app.startRunWith(pill("claude-code", null, null), true);
 
-    expect(dispatchedOptions(fake)).toBeUndefined();
+    expect(sentPick(fake)).toEqual({ instanceId: "claude-code" });
+  });
+
+  test("a level is resolved against the pill's own model, so one it does not offer is not sent", async () => {
+    const { app, fake } = await readyToRun();
+
+    await app.startRunWith(pill("pi", "openai/plain", "high"), true);
+
+    expect(sentPick(fake)).toEqual({ instanceId: "pi", model: "openai/plain" });
+  });
+
+  test("the model's own default level is sent as nothing", async () => {
+    const { app, fake } = await readyToRun();
+
+    await app.startRunWith(pill("pi", "openai/one", "default"), true);
+
+    expect(sentPick(fake)).toEqual({ instanceId: "pi", model: "openai/one" });
   });
 });
 
@@ -246,26 +282,6 @@ describe("what an import is dispatched with", () => {
     );
     return (call?.args[2] as { importModel?: unknown } | undefined)
       ?.importModel;
-  };
-
-  const readyToImport = async (): Promise<{ app: App; fake: FakeServer }> => {
-    const { app, fake } = await signedIn();
-    fake.onImporterModel = () =>
-      ok({
-        instanceId: "pi",
-        model: "openai/one",
-        origin: "preferred",
-        detail: "Pi offers openai/one",
-      });
-    await app.openTarget("acme-corp");
-    app.toSection("assets");
-    app.openImporter();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    app.setProgramLink(
-      app.programLinks[0]?.id ?? 1,
-      "https://hackerone.com/acme/policy",
-    );
-    return { app, fake };
   };
 
   test("the server's resolved model offers its descriptors to the column", async () => {
@@ -308,13 +324,5 @@ describe("what an import is dispatched with", () => {
     app.pickImportModel("openai/plain");
     await app.startScopeImport();
     expect(sentImportModel(fake)).toEqual({ model: "openai/plain" });
-  });
-
-  test("a run's options and an import's are kept apart", async () => {
-    const { app } = await readyToImport();
-    app.pickModelOption("effort", "low");
-    expect(app.pickedImportModelOptions).toEqual([]);
-    app.pickImportModelOption("effort", "high");
-    expect(app.pickedModelOptions).toEqual([{ id: "effort", value: "low" }]);
   });
 });

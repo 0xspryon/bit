@@ -1,5 +1,6 @@
 /**
- * The run composer's harness picker, mounted through its prototype state.
+ * The importer's harness picker, mounted through its prototype state (the run composer's
+ * went with the run strip in bug-forge C2: Run this intent is a dialog with the settings pill).
  *
  * happy-dom does no layout, so nothing here measures the popover; what it pins is the
  * structure the narrow-window layout depends on. `HarnessChoice` moves only the rail above
@@ -51,46 +52,6 @@ const columns = (root: Element): string[][] => {
   );
 };
 
-describe("the run composer's picker", () => {
-  test("its prototype state opens the real picker, with both harnesses and the Reasoning column", async () => {
-    await show("run-picker");
-
-    const open = dialog();
-    expect(open.textContent).toContain("Pi");
-    expect(open.textContent).toContain("Claude Code");
-    expect(open.querySelectorAll(".model-row")).toHaveLength(7);
-    // The composer's own pinning sentence, in attempts' words.
-    expect(open.textContent).toContain(
-      "An attempt is pinned to the harness it starts on",
-    );
-    expect(open.querySelectorAll(".option-row")).toHaveLength(7);
-  });
-
-  test("the model list and the options column sit together under the rail", async () => {
-    await show("run-picker");
-
-    expect(columns(dialog())).toEqual([["rail"], ["models", "options"]]);
-  });
-
-  test("picking another harness in the rail lists its models", async () => {
-    const app = await show("run-picker");
-
-    const row = [
-      ...dialog().querySelectorAll<HTMLButtonElement>(".rail-row"),
-    ].find((each) => each.textContent?.includes("Claude Code"));
-    if (row === undefined) throw new Error("no Claude Code row");
-    click(row);
-    await settle();
-
-    expect(app.pickedInstanceId).toBe("claude-code");
-    expect(
-      [...dialog().querySelectorAll(".model-name")].map(
-        (each) => each.textContent,
-      ),
-    ).toEqual(["claude-sonnet-5", "claude-opus-5"]);
-  });
-});
-
 describe("a model's name, never its alias (follow-ups A review, L2)", () => {
   /** The app's catalogue with every model of every instance given a label. */
   const labelled = (app: App) => {
@@ -102,14 +63,6 @@ describe("a model's name, never its alias (follow-ups A review, L2)", () => {
       })),
     }));
   };
-
-  test("on the run composer's trigger", async () => {
-    const app = await show("run-picker");
-    labelled(app);
-    await settle();
-    const trigger = document.querySelector(".picker .trigger-model");
-    expect(trigger?.textContent?.trim()).toBe(`Label of ${app.effectiveModel}`);
-  });
 
   test("in the importer chip's accessible name", async () => {
     const app = await show("importer-first");
@@ -228,11 +181,5 @@ describe("Tab from a picked model with no reasoning options wraps inside the pic
     click(chip);
     await settle();
     await wrapsFrom(await onPickedRow());
-  });
-
-  test("in the run composer's popover", async () => {
-    const app = await show("run-picker");
-    await wrapsFrom(await onPickedRow());
-    expect(app.pickerOpen).toBe(true);
   });
 });

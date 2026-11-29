@@ -338,7 +338,13 @@
 </script>
 
 {#snippet bubble(group: ChatGroup<Subject>)}
-  {#if group.subject.message === null}
+  {#if group.subject.message === null && (group.subject.opener === true || group.rows.length === 0)}
+    <!--
+      bit opened the session: its own row heads the turn (fix 1, L5), no seam. Nor over a
+      leading group with no rows — a session whose words are gone says so in its note, and
+      a seam over nothing separates nothing.
+    -->
+  {:else if group.subject.message === null}
     <!--
       What came before the first message this page can see: a hairline and a few faint
       words, as D4 draws the seam between what scrolled away and what is here.

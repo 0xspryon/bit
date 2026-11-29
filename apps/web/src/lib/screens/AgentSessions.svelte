@@ -77,6 +77,7 @@
   import type { App } from "../app.svelte";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
+  import MenuButton from "../components/MenuButton.svelte";
   import PageFrame from "../components/PageFrame.svelte";
   import {
     IconAngleDown,
@@ -301,7 +302,7 @@
         class={["crumb", session.surface.gone && "gone"]}
         title={session.surface.gone
           ? "This place no longer exists; the session still opens."
-          : undefined}
+          : `${AGENT_SESSION_SECTION_LABEL[session.surface.section]} › ${isolated(session.surface.place)}`}
       >
         <span class="crumb-glyph"><SectionGlyph width="12" height="12" /></span>
         <span class="crumb-section"
@@ -579,25 +580,31 @@
           >
           {#if query.tab !== "active"}
             <span class="pager-right">
-              <label class="per-page">
-                Rows per page
-                <select
-                  aria-label="Rows per page"
-                  value={String(query.pageSize)}
-                  onchange={(event) => {
-                    const size = Number(event.currentTarget.value);
-                    const chosen = AGENT_SESSION_PAGE_SIZES.find(
-                      (each) => each === size,
-                    );
-                    if (chosen !== undefined)
-                      app.setAgentSessionsQuery({ pageSize: chosen });
-                  }}
-                >
-                  {#each AGENT_SESSION_PAGE_SIZES as size (size)}
-                    <option value={String(size)}>{size}</option>
-                  {/each}
-                </select>
-              </label>
+              <!-- A7's dropdown, as the Goals and Intents lists' (bug-forge C2). -->
+              <span class="per-page">Rows per page</span>
+              <MenuButton
+                label="Rows per page"
+                triggerClass="page-size"
+                align="end"
+                width={96}
+                items={AGENT_SESSION_PAGE_SIZES.map((size) => ({
+                  id: String(size),
+                  label: String(size),
+                  current: size === query.pageSize,
+                }))}
+                onpick={(id) => {
+                  const chosen = AGENT_SESSION_PAGE_SIZES.find(
+                    (each) => String(each) === id,
+                  );
+                  if (chosen !== undefined)
+                    app.setAgentSessionsQuery({ pageSize: chosen });
+                }}
+              >
+                {#snippet trigger()}
+                  <span>{query.pageSize}</span>
+                  <IconAngleDown width="10" height="10" aria-hidden="true" />
+                {/snippet}
+              </MenuButton>
               <nav class="pages" aria-label="Pages">
                 <button
                   class="page-step"
@@ -1145,14 +1152,19 @@
     align-items: center;
     gap: 8px;
   }
-  .per-page select {
+  .pager :global(.page-size) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
     height: 28px;
-    padding: 0 6px;
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-sm);
-    background: var(--bg-base);
+    padding: 0 8px;
+    border: 1px solid var(--border-base);
+    border-radius: 5px;
+    background: none;
     color: var(--text-base);
     font: 400 12px/16px var(--font-mono);
+    cursor: pointer;
   }
   .pages {
     display: inline-flex;

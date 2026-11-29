@@ -309,7 +309,7 @@ export const unionAgentSessions = (
       state: live ? "live" : endedHere ? "ended" : "dormant",
       detail: null,
       tally: null,
-      surface: { section: "goals", place: "Conversation", gone: false },
+      surface: { section: "goals", place: "Chat", gone: false },
       lastActivityAt: Math.max(goal.openedAt, doing?.at ?? 0),
       activity: doing,
       waiting:

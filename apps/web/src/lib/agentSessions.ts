@@ -6,6 +6,7 @@
  * whose harness this server no longer runs is *marked rather than hidden*, and
  * {@link placeOfSession}, which is where a row's destination became an address.
  */
+import { dayText } from "./dates";
 import type {
   AgentSessionKind,
   AgentSessionView,
@@ -163,13 +164,7 @@ export const sessionName = (
   if (session.kind !== "importer") return session.subject;
   const title = session.title?.trim() ?? "";
   if (title !== "") return title;
-  return `Session ${new Date(session.startedAt).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  })}`;
+  return `Session ${dayText(session.startedAt)}`;
 };
 
 const plural = (count: number, one: string, many: string): string =>
@@ -377,20 +372,8 @@ export const lastActivityLabel = (
     if (ago < 3_600_000) return `${String(Math.floor(ago / 60_000))} min`;
     if (ago < 86_400_000) return `${String(Math.floor(ago / 3_600_000))} h`;
   }
-  const when = new Date(at);
-  const today = new Date(now);
-  if (when.toDateString() === today.toDateString()) {
-    return when.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-  }
-  return when.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(when.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
-  });
+  // The app's one date form (bug-forge C2 fix 1, build 3).
+  return dayText(at, now);
 };
 
 /**

@@ -18,9 +18,8 @@
    * begun to disagree. What the header said that nothing else does — that the target could
    * not be read — is a one-line notice here, shown only when it is true.
    *
-   * {@link ComposeBox} sits beneath the Goals section: a run of an intent the operator has
-   * aimed it at can be started, and a running one stopped, against the open target, on a
-   * harness and model the operator picks.
+   * **No run strip** (bug-forge C2): Run this intent opens its own dialog on the goal page
+   * ({@link RunDialog}), and a running attempt's state is its card on the Intents tab.
    *
    * **No foot bar** (bug-forge C1): the "Live · N records" dock the target's event log used to
    * be is gone, as A9 draws none. The live connection is the app's (`App.watchLive`), and each
@@ -28,7 +27,6 @@
    * {@link AttemptTranscript}, on the path `/t/<target>/attempts/<attempt>`.
    */
   import Button from "../components/Button.svelte";
-  import ComposeBox from "../components/ComposeBox.svelte";
   import Goal from "./Goal.svelte";
   import TargetSettings from "./TargetSettings.svelte";
   import AgentSessions from "./AgentSessions.svelte";
@@ -154,15 +152,6 @@
           </dl>
         {/snippet}
       </PageFrame>
-    {/if}
-
-    <!--
-      The run box sits under the frame rather than inside it, on the Goals section only: a
-      run is started from an intent, but it is an action on the *target*. It renders nothing
-      until there is something to say — an intent aimed at, or a run going.
-    -->
-    {#if app.navItem === "goals"}
-      <ComposeBox {app} />
     {/if}
   </div>
 </div>

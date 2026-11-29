@@ -13,6 +13,7 @@
    * uses — is listed under the field with why, and not offered. A folder bit cannot read is
    * said beside the field, and the last loaded set stays.
    */
+  import { dayText } from "../dates";
   import { ROLES, roleSpec } from "@bit/prompts";
 
   import Banner from "../components/Banner.svelte";
@@ -39,14 +40,7 @@
   );
 
   const loadedLine = (at: number | null): string =>
-    at === null
-      ? "Not loaded yet."
-      : `Loaded ${new Date(at).toLocaleString(undefined, {
-          day: "numeric",
-          month: "short",
-          hour: "2-digit",
-          minute: "2-digit",
-        })}.`;
+    at === null ? "Not loaded yet." : `Loaded ${dayText(at)}.`;
 
   const save = async () => {
     await folderState.setFolder(path.trim());

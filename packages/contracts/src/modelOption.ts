@@ -246,7 +246,12 @@ export const catalogueEntryOf = (
 
 /**
  * What a screen calls a model (follow-ups A, 2026-11-11): its configured label, else the
- * provider's own name, else the name as given.
+ * provider's own name, else the catalogue's own spelling of it, else the name as given.
+ *
+ * The catalogue's spelling where the entry was found by another one (bug-forge C2 fix 1,
+ * N4): a turn's model is what the session *reported* — Claude Code's dated
+ * `claude-haiku-4-5-20251001`, a stage's `anthropic/claude-haiku-4-5` — and a footer said
+ * that where every pill says `claude-haiku-4-5`.
  *
  * **Display only.** The catalogue id stays what a run, a row and a switch name; this is the
  * one rule every screen that *names* a model goes through, so an aliasing instance's
@@ -260,7 +265,7 @@ export const modelDisplayName = (
 ): string => {
   const entry = catalogueEntryOf(models, model);
   if (entry === undefined) return model;
-  return entry.label ?? entry.reportedAs ?? model;
+  return entry.label ?? entry.reportedAs ?? entry.id;
 };
 
 /**

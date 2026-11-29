@@ -9972,19 +9972,6 @@ const makeStore = Effect.fnUntraced(function* () {
           LIMIT ${request.limit}`,
   });
 
-  /**
-   * Committed events in ascending sequence order after a cursor.
-   *
-   * This is the read §8 specifies, and it is here so that what Sprint 02 writes can be
-   * proven readable in order — including across a restart. It is **not** the durable
-   * consumer §8 describes: there is no stored cursor, no acknowledgement, no PubSub
-   * wake-up and no catch-up sweep. Those are Sprint 03, and this is the query they will
-   * be built on.
-   *
-   * `payload` is handed back as decoded JSON rather than a validated shape, because the
-   * event schema is ours and grows: a reader tolerates fields it does not declare
-   * (`unknownField`) instead of failing on an event a later build wrote.
-   */
   /** One stored event row as the reader's shape, its payload decoded as JSON. */
   const decodedEvent = (row: typeof EventRow.Type) =>
     Effect.map(
@@ -10017,6 +10004,19 @@ const makeStore = Effect.fnUntraced(function* () {
       }),
     );
 
+  /**
+   * Committed events in ascending sequence order after a cursor.
+   *
+   * This is the read §8 specifies, and it is here so that what Sprint 02 writes can be
+   * proven readable in order — including across a restart. It is **not** the durable
+   * consumer §8 describes: there is no stored cursor, no acknowledgement, no PubSub
+   * wake-up and no catch-up sweep. Those are Sprint 03, and this is the query they will
+   * be built on.
+   *
+   * `payload` is handed back as decoded JSON rather than a validated shape, because the
+   * event schema is ours and grows: a reader tolerates fields it does not declare
+   * (`unknownField`) instead of failing on an event a later build wrote.
+   */
   const eventsAfter = Effect.fn("ObservationStore.eventsAfter")(function* (
     after = 0,
     limit = 500,

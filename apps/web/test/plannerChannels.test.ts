@@ -15,6 +15,7 @@ import {
   noteToEdit,
   notesCarried,
 } from "../src/lib/plannerChannels";
+import { dayText } from "../src/lib/dates";
 
 const asked = (question: string, header: string | null = null) =>
   ({
@@ -164,11 +165,15 @@ describe("a note's state in words (fix 1, M1)", () => {
     expect(state.detail).not.toContain("Plan next");
   });
 
-  test("relative times, and the date past a day", () => {
-    const exact = () => "08.11.2026, 10:12";
-    expect(agoText(0, 30_000, exact)).toBe("just now");
-    expect(agoText(0, 6 * 60_000, exact)).toBe("6 min ago");
-    expect(agoText(0, 2 * 3_600_000, exact)).toBe("2 h ago");
-    expect(agoText(0, 30 * 3_600_000, exact)).toBe("08.11.2026, 10:12");
+  test("relative times, and the app's one date form past a day (fix 2, L3)", () => {
+    const now = new Date(2026, 10, 29, 12, 0).getTime();
+    expect(agoText(now - 30_000, now)).toBe("just now");
+    expect(agoText(now - 6 * 60_000, now)).toBe("6 min ago");
+    expect(agoText(now - 2 * 3_600_000, now)).toBe("2 h ago");
+    const yesterday = new Date(2026, 10, 28, 9, 24).getTime();
+    expect(agoText(yesterday, now)).toMatch(/^yesterday 09:24$/u);
+    expect(agoText(yesterday, now)).toBe(dayText(yesterday, now));
+    // Ahead of this tab's clock (the server's a little ahead): just now, never an age.
+    expect(agoText(now + 90_000, now)).toBe("just now");
   });
 });

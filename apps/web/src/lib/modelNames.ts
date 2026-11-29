@@ -54,10 +54,16 @@ export const modelNameIn = (
 ): string => {
   const own = instanceOf(harnesses, home);
   if (own !== undefined) return modelDisplayName(own.models, model);
-  const named = harnesses.find((entry) => {
-    const found = catalogueEntryOf(entry.models, model);
-    return found?.label !== undefined || found?.reportedAs !== undefined;
-  });
+  // A catalogue that names it, else any that lists it: its spelling, not a reported one
+  // (bug-forge C2 fix 1, N4).
+  const named =
+    harnesses.find((entry) => {
+      const found = catalogueEntryOf(entry.models, model);
+      return found?.label !== undefined || found?.reportedAs !== undefined;
+    }) ??
+    harnesses.find(
+      (entry) => catalogueEntryOf(entry.models, model) !== undefined,
+    );
   return modelDisplayName(named?.models, model);
 };
 

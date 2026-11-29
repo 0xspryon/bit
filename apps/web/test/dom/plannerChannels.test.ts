@@ -27,6 +27,7 @@ import {
   liveItem,
   ok,
   planRoundView,
+  replayItem,
   runningRound,
   unreachable,
 } from "../fakeServer";
@@ -629,6 +630,12 @@ describe("the goal chat (H2e)", () => {
         live: true,
         harnessSessionId: "ses_goal",
         question: DOCKED,
+        // The thread the question follows: the dock floats over a conversation (H2d).
+        items: [
+          replayItem(0, "turn.operator", "Pass my idea on to the planner.", {
+            goalId: "goal_1",
+          }),
+        ],
       },
     });
     const chat = document.querySelector(

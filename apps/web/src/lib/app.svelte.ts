@@ -25,10 +25,15 @@
  * rather than leaving the page waiting for an answer nothing will send.
  */
 
-import type { DefinitionAction } from "./modelPill";
+import {
+  resolvePill,
+  thinkingDescriptor,
+  type DefinitionAction,
+} from "./modelPill";
 import {
   droppedModelOptionIds,
   explicitModelOptionSelections,
+  MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
   type AssetView,
@@ -71,7 +76,6 @@ import {
   type ModelOptionSelection,
   type PlanRoundStarted,
   type PlanRoundView,
-  type RunningAttempt,
   type RunningRound,
   type ScopeImportView,
   type ScopeKind,
@@ -120,10 +124,12 @@ import {
   type ModelMemory,
 } from "./modelMemory";
 import { modelDescriptorsIn, modelNameIn } from "./modelNames";
+import { switchedNotice } from "./conversationChat";
+import { dayText } from "./dates";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { answerBriefLine } from "@bit/prompts";
-import { resumeWorkerIndex, whenText } from "./goalFormat";
+import { resumeWorkerIndex } from "./goalFormat";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
@@ -353,8 +359,8 @@ export const fromSummary = (summary: TargetSummary, now: number): Target => ({
 /**
  * One options store with one descriptor set, or taken off.
  *
- * The rule behind both {@link App.pickModelOption} and {@link App.pickImportModelOption},
- * written once because it is a rule rather than plumbing: picking the choice the model
+ * The rule behind {@link App.pickImportModelOption}, written as a function because it is
+ * a rule rather than plumbing: picking the choice the model
  * marks as its default **removes** the entry instead of storing `"default"` as a value, and
  * an id the model has no descriptor for is refused (`undefined`) rather than stored.
  */
@@ -376,6 +382,42 @@ export const withModelOptionPicked = (
   return {
     ...store,
     [key]: isDefault ? kept : [...kept, { id: descriptorId, value }],
+  };
+};
+
+/** What a start sends of harness, model and thinking: each part only when chosen. */
+export interface RunChoice {
+  readonly instanceId?: string;
+  readonly model?: string;
+  readonly modelOptions?: readonly ModelOptionSelection[];
+}
+
+/**
+ * The Run dialog's changed pill as a start's choice (bug-forge C2 fix 1, M2).
+ *
+ * A `null` part is the default and is left out, so the server resolves it. The thinking
+ * level is resolved against the pill's **own** instance and model — the one the run goes
+ * to — and is sent only when one is set and that model offers it; a level the model's
+ * default stands for (`default`) is sent as nothing, as every other pick is.
+ */
+export const runChoiceOf = (
+  pill: ModelPill,
+  harnesses: readonly HarnessInstanceView[],
+): RunChoice => {
+  const resolved = resolvePill(pill, harnesses, "worker");
+  const descriptor = thinkingDescriptor(resolved.descriptors);
+  const modelOptions =
+    descriptor === undefined ||
+    pill.thinking === null ||
+    pill.thinking === MODEL_OPTION_DEFAULT_CHOICE
+      ? undefined
+      : explicitModelOptionSelections(resolved.descriptors, [
+          { id: descriptor.id, value: pill.thinking },
+        ]);
+  return {
+    ...(pill.harness === null ? {} : { instanceId: pill.harness }),
+    ...(pill.model === null ? {} : { model: pill.model }),
+    ...(modelOptions === undefined ? {} : { modelOptions }),
   };
 };
 
@@ -672,24 +714,8 @@ export class App {
   } | null>(null);
   /** True from submitting until the server has answered, which is not the run's length. */
   starting = $state(false);
-  /** True from asking to stop until the server confirms it settled. */
-  stopping = $state(false);
-  /**
-   * Runs the server is supervising, as it last told us.
-   *
-   * Server-fed and process-wide, so a reloaded tab finds a run it started — the attempt id
-   * appears nowhere else that survives a refresh. Not a live feed: it is refreshed on
-   * open, on start and on stop, and the transcript that would make it live is the next
-   * slice's.
-   */
-  runs = $state<RunningAttempt[]>([]);
-  /** The server's own words for a refused start or stop. */
+  /** The server's own words for a refused start. */
   runDetail = $state("");
-
-  /** The run against the target currently on screen, if this server has one. */
-  activeRun = $derived(
-    this.runs.find((entry) => entry.targetId === this.viewTargetId),
-  );
 
   /* ── Goals ────────────────────────────────────────────────────────────────── */
   /**
@@ -1227,6 +1253,42 @@ export class App {
     return this.openGoalId === "" ? undefined : this.openGoalId;
   });
 
+  /**
+   * The goal chat's model switch (bug-forge C2 fix 1, the composer's pill): the goal-agent
+   * session whose switch is with the server, the refusal of one not yet dismissed, and the
+   * line said under the box once one is accepted — each kept with its session, so another
+   * session on screen shows none of them.
+   */
+  goalModelSwitching = $state<string | undefined>(undefined);
+  goalModelFailure = $state<
+    { readonly session: string; readonly notice: ErrorNotice } | undefined
+  >(undefined);
+  goalModelNotice = $state<
+    | {
+        readonly session: string;
+        readonly text: string;
+        /**
+         * The same line once the turn that was running when the switch was answered has
+         * ended (bug-forge C2 fix 2, L2), as the importer's `onceIdle`: the step it named
+         * as running no longer is. Absent when no turn was running.
+         */
+        readonly onceIdle?: string;
+        /**
+         * Whether a message has gone to the session since the switch: the notice goes once
+         * that message's turn has ended, since the next message it talks about has run.
+         */
+        readonly sent?: boolean;
+      }
+    | undefined
+  >(undefined);
+  /** {@link goalModelNotice}'s text when its session is the one shown, else "". */
+  goalModelNoticeShown = $derived(
+    this.goalModelNotice !== undefined &&
+      this.goalModelNotice.session === this.goalChatSession
+      ? this.goalModelNotice.text
+      : "",
+  );
+
   /** {@link goalAnswerNotice}'s text when its session is the one shown, else "". */
   goalAnswerNoticeShown = $derived(
     this.goalAnswerNotice !== undefined &&
@@ -1618,121 +1680,8 @@ export class App {
    * stand for "not read yet". A session's harness is only declared gone once this is true.
    */
   harnessesLoaded = $state(false);
-  /**
-   * Which instance the operator has picked, or `""` for the server's default.
-   *
-   * `""` is not the same as the default instance's id, and the difference is deliberate:
-   * it means "whatever this server would choose", so the request omits the field and the
-   * server's own preference order answers it. An operator who picks explicitly gets
-   * exactly that instance or a refusal, never a substitution.
-   */
-  pickedInstanceId = $state("");
-  /** Which model, or `""` for the picked instance's own default. */
-  pickedModel = $state("");
-  /** Whether the composer's picker popover is open. */
-  pickerOpen = $state(false);
-  /** What the model list is being filtered by. Reset when the popover closes. */
-  modelQuery = $state("");
-  /**
-   * What the operator has chosen *of* a model — reasoning depth, today — kept per model.
-   *
-   * **Keyed by instance *and* model, and that is the whole of three of the transition
-   * rules.** Switching model does not carry the outgoing model's choices over, because a
-   * different key is read; coming back to a model restores what was set on it, because
-   * the key is still there; and switching harness cannot mix one instance's options into
-   * another's, because the instance is in the key. None of that needs code to happen —
-   * which is the point of keying it this way rather than holding one "current options"
-   * list and trying to remember when to clear it.
-   *
-   * What is stored is only what an operator *set*. Picking a model's own default removes
-   * the entry rather than storing the default as a value: see {@link pickModelOption}.
-   */
-  modelOptionsByModel = $state<Record<string, readonly ModelOptionSelection[]>>(
-    {},
-  );
-
-  /** The instance a run would go to right now, as far as this tab can tell. */
-  pickedInstance = $derived(
-    this.harnesses.find(
-      (entry) =>
-        entry.instanceId ===
-        (this.pickedInstanceId === ""
-          ? (this.harnesses.find((candidate) => candidate.isDefault)
-              ?.instanceId ?? "")
-          : this.pickedInstanceId),
-    ),
-  );
-  /** The model a run would use, resolved through the instance's default. */
-  effectiveModel = $derived(
-    this.pickedModel === ""
-      ? (this.pickedInstance?.defaultModel ?? "")
-      : this.pickedModel,
-  );
-  /**
-   * That model's catalogue entry, when the instance lists it.
-   *
-   * Absent for a model an operator named that this server's catalogue does not have —
-   * which is allowed, because whether a model runs is the harness's answer. Such a model
-   * offers nothing to choose as far as this tab can tell, and the picker says so rather
-   * than offering controls it cannot stand behind.
-   */
-  pickedModelView = $derived(
-    this.pickedInstance?.models.find(
-      (entry) => entry.id === this.effectiveModel,
-    ),
-  );
-  /** What that model can be asked for beyond its name. Empty for most models. */
-  modelDescriptors = $derived(modelOptionDescriptors(this.pickedModelView));
-  /**
-   * The bucket {@link modelOptionsByModel} keeps this instance-and-model's choices in.
-   *
-   * Built from the *resolved* instance and model rather than the raw picks, so "the
-   * server's default instance" and that instance named explicitly are one bucket and not
-   * two. `\u0000` separates them because it cannot occur in either id.
-   */
-  modelOptionKey = $derived(
-    `${this.pickedInstance?.instanceId ?? ""}\u0000${this.effectiveModel}`,
-  );
-  /** What the operator has set on the model a run would use. Nothing, usually. */
-  pickedModelOptions = $derived(
-    this.modelOptionsByModel[this.modelOptionKey] ?? [],
-  );
-  /**
-   * Choices this model has no descriptor for, so they will be dropped.
-   *
-   * The signal T3Code's version does not have. It is normally empty; it fills when a
-   * harness comes back from a restart with a changed catalogue, and the picker renders it
-   * as a sentence rather than leaving a setting to stop working quietly.
-   */
-  droppedModelOptions = $derived(
-    droppedModelOptionIds(this.modelDescriptors, this.pickedModelOptions),
-  );
-  /**
-   * Whether anything on this server can run at all.
-   *
-   * Distinct from "the picked one is ready": the composer disables submission on this,
-   * and the picker explains the per-instance case. A server with two configured harnesses
-   * and neither usable shows both rows with both reasons.
-   */
-  anyHarnessReady = $derived(this.harnesses.some((entry) => entry.ready));
 
   /* ── Transcripts ──────────────────────────────────────────────────────────── */
-  /**
-   * The last attempt this tab started, per target.
-   *
-   * **The only handle a browser has on a settled attempt today**, and worth being honest
-   * about why. A run leaves {@link runs} the moment it settles — that list is what the
-   * server is *supervising* — so without this there would be nothing to ask a transcript
-   * about until the flow that lists an engagement's attempts exists, which is Flow B's.
-   * Keyed by target so switching tabs does not offer one target's attempt under another's.
-   *
-   * It does not survive a reload, and that is not papered over: the transcript is on the
-   * server either way, and inventing a list of past attempts here would be inventing the
-   * screen Flow B owns.
-   */
-  lastAttempts = $state<Record<string, string>>({});
-  /** The attempt a transcript can be read for on the open target, if this tab started one. */
-  readableAttemptId = $derived(this.lastAttempts[this.viewTargetId] ?? "");
 
   /**
    * The attempt transcript page's conversation (bug-forge C1): the attempt's harness session
@@ -2126,10 +2075,11 @@ export class App {
   /**
    * What the operator has set *of* the importer's model, kept per instance and model.
    *
-   * {@link modelOptionsByModel}'s twin and keyed the same way, for the same transition
-   * rules — but a store of its own, because a run's model and an import's are picked
-   * separately and a reasoning level set for one should not quietly ride along on the
-   * other. Only what was *set* is stored; see {@link pickImportModelOption}.
+   * Keyed by instance *and* model, and that is the whole of three of the transition rules:
+   * switching model does not carry the outgoing model's choices over, because a different
+   * key is read; coming back to a model restores what was set on it; and switching harness
+   * cannot mix one instance's options into another's, because the instance is in the key.
+   * Only what was *set* is stored; see {@link pickImportModelOption}.
    */
   importModelOptionsByModel = $state<
     Record<string, readonly ModelOptionSelection[]>
@@ -2144,7 +2094,12 @@ export class App {
   importModelDescriptors = $derived(
     modelOptionDescriptors(this.importModelView),
   );
-  /** {@link modelOptionKey}'s rule, over the import's resolved instance and model. */
+  /**
+   * The bucket {@link importModelOptionsByModel} keeps this instance-and-model's choices in:
+   * the *resolved* instance and model, so the server's default instance and that instance
+   * named explicitly are one bucket. `\u0000` separates them because it cannot occur in
+   * either id.
+   */
   importModelOptionKey = $derived(
     `${this.importInstance?.instanceId ?? ""}\u0000${this.effectiveImportModel}`,
   );
@@ -2161,11 +2116,8 @@ export class App {
   );
 
   /*
-   * There is no filtered model list here, and `modelQuery` has no sibling derivation
-   * either: **the filter lives in `HarnessChoice`**, once, for both the composer's picker
-   * and this screen's. It was written twice — identically, with nothing keeping the two
-   * the same — and a filter that means two things in two places is the kind of drift an
-   * operator meets as "the same control behaving differently". What stays here is
+   * There is no filtered model list here: **the filter lives in `HarnessChoice`**. What
+   * stays here is
    * `importModelQuery`, because the *query* is state that has to survive the picker being
    * closed and reopened; what was derived from it is the component's.
    */
@@ -2303,7 +2255,6 @@ export class App {
     this.counts = undefined;
     this.viewState = "empty";
     this.viewDetail = "";
-    this.runs = [];
     this.runIntentId = "";
     this.runFallback = null;
     this.runDetail = "";
@@ -2398,13 +2349,8 @@ export class App {
     this.#clearEstate();
     void this.refreshTarget(id);
     void this.loadGoals(id);
-    // Asked on every open, because a run started in another tab — or by this one before a
-    // reload — is a fact about the server that this screen has no other way to learn.
-    void this.loadRuns();
-    // And the live transcript, which is the other half of that: `loadRuns` says *that*
-    // something is running and this says what it is doing. Opened before the counts come
-    // back, so a run already in progress starts appearing while the header is still
-    // loading rather than after it.
+    // The live transcript, opened before the counts come back, so a run already in
+    // progress starts appearing while the header is still loading rather than after it.
     this.watchLive(id);
     // The rail's Agent sessions count (A7 E6), which is on screen on every section.
     void this.loadAgentSessionCounts(id);
@@ -2418,7 +2364,7 @@ export class App {
    * already names. That division is load-bearing rather than tidy-minded, because this
    * method used to assign `viewTargetId` as its first statement — which made the guard
    * below useless to anyone but itself. A guard cannot protect a value from the call
-   * that sets it, so `startRun` and `stopRun` refreshing at their tails could land a
+   * that sets it, so a start or a stop refreshing at its tail could land a
    * target the operator had already navigated away from: the header blanked, but the
    * composer went on showing *that* target's run, offering *that* target's transcript,
    * and pointing its Stop button at *that* target's attempt while a different target was
@@ -2671,9 +2617,8 @@ export class App {
    * needs: a section the operator chose names no attempt, and the Workers transcript panel
    * goes back to being what its own comment says it is, the attempt a *link* named.
    *
-   * The attempt itself is not forgotten — {@link lastAttempts} is untouched, so the Goals
-   * panel still offers "Read transcript" for the attempt this tab started. What is dropped
-   * is the reading, not the handle.
+   * The attempt itself is not forgotten: it is on its intent's attempt card, from which it
+   * is read again. What is dropped is the reading, not the attempt.
    */
   toSection(id: string) {
     this.#retireArrivalNote();
@@ -2819,6 +2764,8 @@ export class App {
     // Kept across a switch between the goal's sessions, where it shows under its own one
     // only (slice 6b); gone with the goal.
     this.goalAnswerNotice = undefined;
+    this.goalModelNotice = undefined;
+    this.goalModelFailure = undefined;
     this.goalSessionId = undefined;
     this.goalSessionAccepted = "";
     this.goalNewSession = false;
@@ -3846,6 +3793,138 @@ export class App {
     this.openGoalTab = tab;
   }
 
+  /**
+   * Moves the open goal-agent session onto another model of its harness (bug-forge C2 fix 1,
+   * A9 H2's composer pill), on the server's `switchGoalModel` route: one call with the model
+   * and its options together. The harness is the session's for good.
+   *
+   * A live session takes it from its next model call, a dormant one has its record changed
+   * for the next message to reopen on; either way the pill reads back the server's answer,
+   * and the line under the box says which happened (`switchedNotice`). A refusal opens the
+   * error dialog with the server's sentence and the sessions are read again, so the pill is
+   * the server's record, not this tab's guess.
+   */
+  async switchGoalModel(
+    model: string,
+    modelOptions: readonly ModelOptionSelection[] | undefined,
+  ): Promise<boolean> {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    const session = this.goalChatSession;
+    const view = this.goalChatSessionView;
+    if (targetId === "" || goalId === "" || session === undefined) return false;
+    if (view === undefined || view.harnessInstanceId === null) return false;
+    if (this.goalModelSwitching !== undefined) return false;
+    this.goalModelSwitching = session;
+    if (this.goalModelFailure?.session === session)
+      this.goalModelFailure = undefined;
+    if (this.goalModelNotice?.session === session)
+      this.goalModelNotice = undefined;
+    try {
+      const call = await this.client.switchGoalModel(
+        this.serverUrl,
+        targetId,
+        goalId,
+        session,
+        {
+          model,
+          ...(modelOptions === undefined ? {} : { modelOptions }),
+        },
+      );
+      if (this.viewTargetId !== targetId || this.openGoalId !== goalId)
+        return false;
+      if (call._tag === "Refused" && call.error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return false;
+      }
+      if (call._tag !== "Ok") {
+        this.goalModelFailure = {
+          session,
+          notice: {
+            title: "Model not switched",
+            sentence:
+              call._tag === "Unreachable"
+                ? "No server answered at this address."
+                : this.#refusalText(
+                    call.error as object,
+                    "The server refused the switch.",
+                  ),
+          },
+        };
+        void this.loadGoalSessions(goalId);
+        return false;
+      }
+      const switched = call.value;
+      const instanceId = switched.harnessInstanceId;
+      /*
+       * Whether a turn is running (bug-forge C2 fix 2, L2): the session's own state, which
+       * the list reads on every send and every turn's end, or a message of this tab's the
+       * agent has not started on yet. `goalAwaiting` alone is false from the turn's first
+       * word, so a switch made while the agent worked was told "your next message runs on
+       * it" with the step it was on still running on the old model.
+       */
+      const working =
+        this.goalAwaiting || this.goalChatSessionView?.state === "running";
+      const said = {
+        switched,
+        previous: view.model ?? "",
+        working,
+        agent: "goal agent",
+        name: (each: string) =>
+          modelNameIn(this.harnesses, { instanceId }, each),
+        descriptors: (each: string) =>
+          modelDescriptorsIn(this.harnesses, { instanceId }, each),
+      };
+      this.goalModelNotice = {
+        session,
+        text: switchedNotice(said),
+        ...(working
+          ? { onceIdle: switchedNotice({ ...said, turnEnded: true }) }
+          : {}),
+      };
+      this.goalSessions = this.goalSessions.map((each) =>
+        each.goalSessionId === session
+          ? {
+              ...each,
+              harnessInstanceId: instanceId,
+              model: switched.model,
+              modelOptions: [...switched.modelOptions],
+            }
+          : each,
+      );
+      return true;
+    } finally {
+      if (this.goalModelSwitching === session)
+        this.goalModelSwitching = undefined;
+    }
+  }
+
+  /**
+   * A goal-agent session's turn ended (bug-forge C2 fix 2, L2): the model switch's line
+   * under its box moves on. Once a message sent after the switch has run, the line has said
+   * what it was for and goes; before that, a line about a step still running is said in the
+   * past tense, as the importer's is.
+   */
+  #goalModelNoticeTurnEnded(frame: {
+    readonly goalId: string | null;
+    readonly goalSessionId?: string | null | undefined;
+  }) {
+    const notice = this.goalModelNotice;
+    if (notice === undefined || frame.goalId === null) return;
+    if ((frame.goalSessionId ?? frame.goalId) !== notice.session) return;
+    if (notice.sent === true) {
+      this.goalModelNotice = undefined;
+      return;
+    }
+    if (notice.onceIdle !== undefined)
+      this.goalModelNotice = { session: notice.session, text: notice.onceIdle };
+  }
+
+  /** Puts away the open session's refused switch. */
+  dismissGoalModelFailure() {
+    this.goalModelFailure = undefined;
+  }
+
   /** Reads the open goal's goal-agent sessions for the picker (slice 6a, A9 H2b). */
   async loadGoalSessions(goalId: string) {
     const targetId = this.viewTargetId;
@@ -4642,8 +4721,10 @@ export class App {
         from: "bit",
       },
     ];
-    this.goalSessionNote =
-      call.value.conversation === "continued" ? "" : call.value.note;
+    // No note (bug-forge C2 fix 2, L1): bit's own line, the session's first turn, already
+    // says what opened it, and the server's sentence about a first message is not true of
+    // a session bit opened with its brief.
+    this.goalSessionNote = "";
     this.goalAgentRuntime = {
       instanceId: call.value.instanceId,
       providerId: call.value.providerId,
@@ -4925,6 +5006,9 @@ export class App {
     // The session it landed in is the one on screen, and the URL's (slice 6a).
     if (fresh) this.goalNewSession = false;
     this.goalSessionId = call.value.goalSessionId;
+    // The model switch's line talks about this message: it goes once it has run (L2).
+    if (this.goalModelNotice?.session === call.value.goalSessionId)
+      this.goalModelNotice = { ...this.goalModelNotice, sent: true };
     this.goalSessionAccepted = call.value.goalSessionId;
     void this.loadGoalSessions(goalId);
     // Not on a `continued` turn, which changes nothing the operator can see. On an
@@ -5500,7 +5584,6 @@ export class App {
             at: Date.now(),
           };
         }
-        void this.loadRuns();
         void this.loadIntents(goalId);
       }
       this.#agentSessionsMoved(targetId);
@@ -5570,6 +5653,16 @@ export class App {
     this.runIntentId = intentId;
     this.runDetail = "";
     this.runFallback = null;
+  }
+
+  /**
+   * Starts the aimed intent's run from the Run dialog (bug-forge C2): its harness › model ›
+   * thinking pill, when the operator changed it from what would run anyway (`picked`), is the
+   * run's pick; otherwise nothing is picked and the intent's chain decides, worker 1 first,
+   * as a run with no pick always has.
+   */
+  async startRunWith(pill: ModelPill, picked: boolean) {
+    await this.startRun(picked ? runChoiceOf(pill, this.harnesses) : {});
   }
 
   /** Takes the run box off its intent without running anything. */
@@ -5978,8 +6071,9 @@ export class App {
   }
 
   /**
-   * Picks the importer's model. **The picker stays open**, for {@link pickModel}'s reason:
-   * the Reasoning column beside the list is about the model just picked.
+   * Picks the importer's model. **The picker stays open**: the Reasoning column beside the
+   * list is about the model just picked, and closing on the model would mean reopening to
+   * use it.
    */
   pickImportModel(model: string) {
     this.pickedImportModel = model;
@@ -6426,8 +6520,14 @@ export class App {
    * It does **not** wait for the run. The server answers when the run is going, and what
    * this method then does is refresh the running list so the screen shows a run in
    * progress rather than a submitted form.
+   *
+   * **What it sends is `choice`, and nothing else** (bug-forge C2 fix 1, M2): the Run
+   * dialog's pill when the operator changed it, `{}` when they did not, which leaves the
+   * choice to the intent's chain. Nothing is read from state another screen or an earlier
+   * run left behind: a level picked for one run used to ride along on every later one,
+   * and the server recorded it as the operator's pick.
    */
-  async startRun() {
+  async startRun(choice: RunChoice = {}) {
     const targetId = this.viewTargetId;
     const intentId = this.runIntentId;
     if (targetId === "" || intentId === "") return;
@@ -6440,25 +6540,7 @@ export class App {
         this.serverUrl,
         targetId,
         intentId,
-        // Omitted when the operator has not picked, which means "whatever this server
-        // would choose" rather than any particular instance. The response says which it
-        // used, so provenance comes back either way.
-        {
-          ...(this.pickedInstanceId === ""
-            ? {}
-            : { instanceId: this.pickedInstanceId }),
-          ...(this.pickedModel === "" ? {} : { model: this.pickedModel }),
-          // Normalised against the descriptors this tab is holding, and absent when
-          // nothing was set — the same function the server resolves with, so a run cannot
-          // be dispatched with a value the picker was not showing.
-          ...(() => {
-            const options = explicitModelOptionSelections(
-              this.modelDescriptors,
-              this.pickedModelOptions,
-            );
-            return options === undefined ? {} : { modelOptions: options };
-          })(),
-        },
+        choice,
       );
       this.#agentSessionsMoved(targetId);
       if (call._tag === "Unreachable") {
@@ -6494,26 +6576,6 @@ export class App {
         call.value.instanceFallback === null
           ? null
           : { ...call.value.instanceFallback, ranOn: call.value.instanceId };
-      // Remembered so its transcript is readable once it settles: a run leaves `runs` at
-      // settlement, and nothing else a browser holds survives that.
-      this.lastAttempts = {
-        ...this.lastAttempts,
-        [targetId]: call.value.attemptId,
-      };
-      // Pushed from the response rather than waited for in a list refresh: the run is
-      // going, and the screen should say so on the same tick the server said it.
-      this.runs = [
-        ...this.runs.filter(
-          (entry) => entry.attemptId !== call.value.attemptId,
-        ),
-        {
-          attemptId: call.value.attemptId,
-          targetId: call.value.targetId,
-          intentId: call.value.intentId,
-          harnessSessionId: call.value.harnessSessionId,
-          startedAt: call.value.startedAt,
-        },
-      ];
       // The counts moved: a run writes an attempt and an event before it is answered, so
       // the header would otherwise be stale until the next open. A refresh and not a
       // navigation — if the operator opened something else while the start was in flight,
@@ -6525,56 +6587,6 @@ export class App {
       if (this.openGoalId !== "") void this.loadIntents(this.openGoalId);
     } finally {
       this.starting = false;
-    }
-  }
-
-  /**
-   * Stops the run on the open target.
-   *
-   * The server settles the attempt and revokes its authority before it answers, so by the
-   * time this returns the run is over in every sense the database records. The running
-   * list is then refreshed from the server rather than edited here, because what stopping
-   * left behind is the server's answer and not ours to assume.
-   */
-  async stopRun() {
-    const running = this.activeRun;
-    if (running === undefined || this.stopping) return;
-    this.stopping = true;
-    this.runDetail = "";
-    try {
-      const call = await this.client.stopRun(
-        this.serverUrl,
-        running.targetId,
-        running.attemptId,
-      );
-      this.#agentSessionsMoved(running.targetId);
-      if (call._tag === "Unreachable") {
-        this.runDetail = "No server answered at this address.";
-        return;
-      }
-      if (call._tag === "Refused") {
-        const error = call.error;
-        if (error._tag === "Unauthenticated") {
-          this.signOut("expired");
-          return;
-        }
-        this.runDetail = this.#refusalText(
-          error,
-          "That run could not be stopped.",
-        );
-        // Refreshed anyway: the most likely refusal is `unknown_attempt`, which means
-        // this tab was holding a run the server has already finished, and the honest
-        // response is to stop showing it.
-        await this.loadRuns();
-        return;
-      }
-      // The goal agent's approved stop got there first (slice 6a fix 4, L4).
-      const first = call.value.alreadyStoppedAtGoalAgentRequest;
-      if (first !== undefined) this.runDetail = alreadyStoppedSentence(first);
-      await this.loadRuns();
-      await this.refreshTarget(running.targetId);
-    } finally {
-      this.stopping = false;
     }
   }
 
@@ -6598,78 +6610,6 @@ export class App {
     if (this.importerOpen) this.#useRememberedModel();
     // The Auto-load page names each session's harness, and may be showing the id until now.
     if (this.importerOpen) this.importer.syncIndexed(this.#indexedSessions());
-    // A picked instance the server no longer configures is dropped back to the default
-    // rather than kept and refused later: this runs on a fresh session, so the only way
-    // to be holding a stale id is a server that was reconfigured under us.
-    if (
-      this.pickedInstanceId !== "" &&
-      !this.harnesses.some(
-        (entry) => entry.instanceId === this.pickedInstanceId,
-      )
-    ) {
-      this.pickedInstanceId = "";
-      this.pickedModel = "";
-    }
-  }
-
-  /**
-   * Picks a harness instance, and resets the model with it.
-   *
-   * The model is cleared rather than carried across, because a model name is meaningful
-   * only inside one instance: `openai/gpt-5.6-luna` is Pi's and `claude-sonnet-5` is Claude
-   * Code's, and carrying one over would hand the new harness a name it will refuse.
-   * `""` means that instance's own default.
-   */
-  pickInstance(instanceId: string) {
-    this.pickedInstanceId = instanceId;
-    this.pickedModel = "";
-    this.modelQuery = "";
-  }
-
-  /**
-   * Picks a model inside the picked instance. `""` means the instance's default.
-   *
-   * **The popover stays open**, because the model is no longer the last thing chosen in
-   * it: the reasoning column to the right is about the model just picked, and closing on
-   * the model would mean reopening to use it. Choosing a reasoning level does not close it
-   * either — see {@link pickModelOption} — so the popover is dismissed the way it always
-   * was, by Escape or by clicking outside.
-   *
-   * Nothing is cleared here. Whatever was set on the *new* model is restored and whatever
-   * was set on the old one stays where it was, which is what keying the store by model
-   * buys: switching away and back is not a way to lose a choice.
-   */
-  pickModel(model: string) {
-    this.pickedModel = model;
-  }
-
-  /**
-   * Sets one of the picked model's options, or takes the setting off.
-   *
-   * Picking the choice the model marks as its default **removes** the entry instead of
-   * storing `"default"` as a value. The two are indistinguishable downstream — only what
-   * was explicitly set is dispatched, and the harness clients drop the default choice
-   * before it reaches a provider — so keeping them apart here would be a distinction with
-   * no effect, and one more state for the picker to render differently for no reason.
-   *
-   * An id this model has no descriptor for is refused rather than stored: the only way to
-   * reach that is a stale screen, and storing it would add to the pile this already has to
-   * report as dropped.
-   */
-  pickModelOption(descriptorId: string, value: string) {
-    const next = withModelOptionPicked(
-      this.modelOptionsByModel,
-      this.modelOptionKey,
-      this.modelDescriptors,
-      descriptorId,
-      value,
-    );
-    if (next !== undefined) this.modelOptionsByModel = next;
-  }
-
-  togglePicker() {
-    this.pickerOpen = !this.pickerOpen;
-    if (!this.pickerOpen) this.modelQuery = "";
   }
 
   /* ── The live transcript ──────────────────────────────────────────────────── */
@@ -7029,6 +6969,7 @@ export class App {
       // The picker's states (slice 6a): a session went idle.
       if (frame.goalId !== null && frame.goalId === this.openGoalId)
         void this.loadGoalSessions(frame.goalId);
+      this.#goalModelNoticeTurnEnded(frame);
       return;
     }
     if (frame._tag === "connection") {
@@ -7163,7 +7104,6 @@ export class App {
     ) {
       return;
     }
-    if (frame.kind === "run.settled") void this.loadRuns();
     if (this.openGoalId !== "") {
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
@@ -7330,10 +7270,6 @@ export class App {
   /**
    * Puts the read transcript away, with the refusal and the loading flag that belong to it.
    *
-   * {@link lastAttempts} is deliberately not touched: that is the *handle* on an attempt
-   * this tab started, which outlives any one look at it, and clearing it would take the
-   * Goals panel's offer away rather than close what the panel was showing.
-   *
    * Called by {@link toSection}, for the reason its comment gives, and by {@link reset}.
    * A read in flight is dropped by the same guard that drops an overtaken one —
    * {@link loadTranscript} re-checks {@link transcriptAttemptId} after its await — so
@@ -7398,17 +7334,6 @@ export class App {
       if (this.transcriptAttemptId === attemptId)
         this.transcriptLoading = false;
     }
-  }
-
-  /** Replaces the running list with what the server is supervising. */
-  async loadRuns() {
-    const call = await this.client.runs(this.serverUrl);
-    if (call._tag === "Refused") {
-      if (call.error._tag === "Unauthenticated") this.signOut("expired");
-      return;
-    }
-    if (call._tag === "Unreachable") return;
-    this.runs = call.value.map((entry) => ({ ...entry }));
   }
 
   toggleTheme() {
@@ -7481,11 +7406,9 @@ export class App {
     this.requestedTargetId = "";
     this.requestedPath = "";
     this.replayPath = "";
-    this.runs = [];
     this.runIntentId = "";
     this.runFallback = null;
     this.starting = false;
-    this.stopping = false;
     this.runDetail = "";
     /**
      * The live transcript goes, connection and all.
@@ -7499,18 +7422,7 @@ export class App {
      * is nothing to re-watch and nothing is reopened.
      */
     this.#forgetLive();
-    // The harness list is *not* cleared: it is this server's configuration, not a screen
-    // state, and a scenario that emptied it would make the composer claim a server has no
-    // harness when it has two. The *selection* is cleared, because that is a screen state.
-    this.pickedInstanceId = "";
-    this.pickedModel = "";
-    this.pickerOpen = false;
-    this.modelQuery = "";
-    this.modelOptionsByModel = {};
     this.#closeTranscript();
-    // And the handle as well, which `#closeTranscript` leaves alone: a scenario or a
-    // sign-out starts a tab that has run nothing, so there is no attempt to offer.
-    this.lastAttempts = {};
   }
 }
 
@@ -7610,56 +7522,6 @@ export const scenarios: Scenario[] = [
       a.reset();
       a.screen = "welcome";
       a.reconnecting = true;
-    },
-  },
-  {
-    id: "run-picker",
-    group: "Run composer",
-    label: "Harness picker open",
-    // The run composer's popover, open, against the importer's declared harnesses: no other
-    // state renders `ComposeBox`, which only appears with an intent aimed at, so without
-    // this its picker's layout could only be inferred from the CSS it shares.
-    apply: (a) => {
-      a.reset();
-      a.previewTarget("acme-corp");
-      a.navItem = "goals";
-      a.harnesses = mockHarnesses();
-      a.harnessesLoaded = true;
-      a.intents = [
-        {
-          intentId: "int_preview",
-          goalId: "goal_preview_open",
-          question: "Does the limiter key on the forwarded address?",
-          status: "open",
-          anchoredTo: [],
-          addressesDimension: null,
-          createdAt: 1_700_000_000_000,
-          claimedByAttemptId: null,
-          suggestion: { instanceId: null, model: null, modelOptions: null },
-          attempts: 0,
-          promotion: null,
-          workers: [],
-          closure: null,
-          rejection: null,
-          chain: [
-            {
-              definitionId: WORKER_DEFINITION_ID,
-              pill: { harness: null, model: null, thinking: null },
-              from: "default",
-              stage: null,
-            },
-          ],
-          chainNext: null,
-          attemptList: [],
-          history: [],
-          completedAt: null,
-          statusChangedAt: 1_700_000_000_000,
-        },
-      ];
-      a.intentsGoalId = "goal_preview_open";
-      a.intentsState = "ready";
-      a.runIntentId = "int_preview";
-      a.pickerOpen = true;
     },
   },
   {
@@ -7906,4 +7768,4 @@ export const scenarios: Scenario[] = [
  * stopped the worker first (slice 6a fix 4, L4): their stop and its reason were not recorded.
  */
 const alreadyStoppedSentence = (approvedAt: number): string =>
-  `Already stopped at the goal agent's request (your approval at ${whenText(approvedAt)}). Your own stop and its reason were not recorded.`;
+  `Already stopped at the goal agent's request (your approval ${dayText(approvedAt)}). Your own stop and its reason were not recorded.`;

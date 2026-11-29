@@ -48,6 +48,7 @@
     IconWarning,
   } from "../icons";
   import {
+    ageText,
     attentionLine,
     goalListOrder,
     statusLabel,
@@ -186,17 +187,7 @@
     return parts.length === 0 ? "No intents yet" : parts.join(" · ");
   };
 
-  const updatedText = (at: number): string => {
-    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-    if (minutes < 1) return "now";
-    if (minutes < 60) return `${String(minutes)} min`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return `${String(hours)} h`;
-    return new Date(at).toLocaleDateString(undefined, {
-      day: "2-digit",
-      month: "2-digit",
-    });
-  };
+  const updatedText = (at: number): string => ageText(at);
 
   /**
    * The row's Pause/Resume slot: Pause on running, Resume on paused — Start on a goal that
@@ -701,20 +692,28 @@
             {/if}
           </span>
           <span class="grow"></span>
-          <label class="size">
-            Rows per page
-            <select
-              value={pageSize}
-              onchange={(event) => {
-                pageSize = Number(event.currentTarget.value);
-                page = 1;
-              }}
-            >
-              {#each PAGE_SIZES as size (size)}
-                <option value={size}>{size}</option>
-              {/each}
-            </select>
-          </label>
+          <!-- A8 G1: the design's dropdown, as the Intents tab's (bug-forge C2). -->
+          <span class="size">Rows per page</span>
+          <MenuButton
+            label="Rows per page"
+            triggerClass="page-size"
+            align="end"
+            width={96}
+            items={PAGE_SIZES.map((size) => ({
+              id: String(size),
+              label: String(size),
+              current: size === pageSize,
+            }))}
+            onpick={(id) => {
+              pageSize = Number(id);
+              page = 1;
+            }}
+          >
+            {#snippet trigger()}
+              <span>{pageSize}</span>
+              <IconAngleDown width="10" height="10" aria-hidden="true" />
+            {/snippet}
+          </MenuButton>
           <nav class="pages" aria-label="Pages">
             <button
               type="button"
@@ -1090,7 +1089,8 @@
     display: -webkit-box;
     overflow: hidden;
     color: var(--text-base);
-    font: 600 13px/20px var(--font-sans);
+    /* A8 G1: 500, three lines at most. */
+    font: 500 13px/20px var(--font-sans);
     text-decoration: none;
     -webkit-line-clamp: 3;
     line-clamp: 3;
@@ -1235,14 +1235,19 @@
     color: var(--text-muted);
     font: 400 12px/1 var(--font-sans);
   }
-  .size select {
+  .pager :global(.page-size) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
     height: 28px;
-    padding: 0 6px;
+    padding: 0 8px;
     border: 1px solid var(--border-base);
-    border-radius: 6px;
-    background: transparent;
+    border-radius: 5px;
+    background: none;
     color: var(--text-base);
-    font: 400 12px/1 var(--font-mono);
+    font: 400 12px/16px var(--font-mono);
+    cursor: pointer;
   }
   .pages {
     display: inline-flex;

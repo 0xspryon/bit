@@ -282,6 +282,109 @@ const event = (over: Partial<RecordedEvent> = {}): RecordedEvent => ({
 });
 
 describe("projecting the record", () => {
+  /**
+   * The goal agent's worker records and the call each came from (bug-forge C2 fix 1, M1).
+   *
+   * A chat pairs a `message_worker` or `request_worker_stop` call with its record by the
+   * call's `operation_id`, and by nothing else. So the id is on exactly the two records a
+   * call writes — a critical action asked for, a message sent at once — and **not** on the
+   * delivery bit writes when the operator approves, which carries the same operation id
+   * but was no call's write.
+   */
+  describe("the goal agent's worker records", () => {
+    const GOAL_SCOPE = `${TARGET}/goal/goal_1/session/gs_1`;
+    const worker = (
+      kind: string,
+      payload: Record<string, unknown>,
+      operationId: string | null = "msg_op_1",
+    ) =>
+      projectEvent(
+        event({
+          kind,
+          callerScope: GOAL_SCOPE,
+          intentId: null,
+          attemptId: null,
+          operation: "message_worker",
+          operationId,
+          subjectId: "int_7",
+          payload: { goalId: "goal_1", goalSessionId: "gs_1", ...payload },
+        }),
+      );
+
+    test("a critical action asked for carries its call's operation id", () => {
+      const item = worker("intent.critical_action.requested", {
+        actionId: "cra_1",
+        kind: "message",
+        attemptId: "att_1",
+        why: "it changes another cart",
+        question: "Is the coupon bound to one cart?",
+      });
+      expect(item.kind).toBe("intent.chain");
+      expect(item.writeId).toBe("msg_op_1");
+    });
+
+    test("a message sent at once carries it; a delivery on the operator's approval does not", () => {
+      const atOnce = worker("intent.goal_message", {
+        attemptId: "att_1",
+        messageId: "m1",
+        critical: false,
+        actionId: null,
+      });
+      expect(atOnce.writeId).toBe("msg_op_1");
+      const approved = worker("intent.goal_message", {
+        attemptId: "att_1",
+        messageId: "m2",
+        critical: true,
+        actionId: "cra_1",
+      });
+      expect(approved.body).toContain("with your approval");
+      expect(approved.writeId).toBeUndefined();
+    });
+
+    test("a message's line names the session by its label, never its raw id (bug-forge C2 fix 2, N3)", () => {
+      const sent = worker("intent.goal_message", {
+        attemptId: "att_1",
+        messageId: "m2",
+        critical: true,
+        actionId: "cra_1",
+        goalSessionId: "goal_1a2279347a7001eQEEytBCEKnl",
+      });
+      expect(sent.body).toBe(
+        "Messaged a worker from the goal chat, with your approval.",
+      );
+      expect(sent.body).not.toContain("goal_1a2279347a7001eQEEytBCEKnl");
+    });
+
+    test("a settling carries none, and nor does any other step of the history", () => {
+      const settled = worker(
+        "intent.critical_action.settled",
+        {
+          actionId: "cra_1",
+          kind: "message",
+          state: "approved",
+          attemptId: "att_1",
+        },
+        null,
+      );
+      expect(settled.writeId).toBeUndefined();
+      const handoff = worker("intent.handoff", { attemptId: "att_1" });
+      expect(handoff.writeId).toBeUndefined();
+    });
+
+    test("the record names the intent by its question, and by its id on an event without one", () => {
+      expect(
+        worker("intent.critical_action.requested", {
+          kind: "message",
+          question: "Is the coupon bound to one cart?",
+        }).headline,
+      ).toBe("Is the coupon bound to one cart?");
+      expect(
+        worker("intent.critical_action.requested", { kind: "message" })
+          .headline,
+      ).toBe("Intent int_7");
+    });
+  });
+
   test("an attempt's own start and settle are attributed to that attempt", () => {
     // Both are host-originated — written before any credential for the attempt exists, or
     // by the sweep that reconciled the row — so the store leaves every caller-authority

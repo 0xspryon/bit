@@ -38,6 +38,7 @@
    * the accessibility tree while it is shut — so a reader is not narrated eight rows of
    * numbers every time a model call lands.
    */
+  import When from "./When.svelte";
   import {
     contextMeterLabel,
     groupDigits,
@@ -45,7 +46,6 @@
     type ContextMeter,
     type MeterFact,
   } from "../chat";
-  import { whenText } from "../goalFormat";
 
   let {
     meter,
@@ -149,7 +149,7 @@
       </div>
       <div class="pair">
         <dt>Measured</dt>
-        <dd>{whenText(meter.at)}</dd>
+        <dd><When at={meter.at} /></dd>
       </div>
       {#each facts as fact (fact.term)}
         <div class="pair">

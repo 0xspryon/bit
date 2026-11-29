@@ -10,7 +10,19 @@
    */
   import { IconCheck, IconCopy } from "../icons";
 
-  let { text, label }: { text: string; label: string } = $props();
+  let {
+    text,
+    label,
+    words,
+  }: {
+    text: string;
+    label: string;
+    /**
+     * A labelled, outlined button ("Copy", A9 H1's goal title) instead of the bare glyph.
+     * It then says what happened in its own words: "Copied", "Copy failed".
+     */
+    words?: string | undefined;
+  } = $props();
 
   /** How long the button says what happened before it is a copy button again. */
   const SAID_FOR_MS = 1500;
@@ -40,7 +52,7 @@
 </script>
 
 <button
-  class="copy"
+  class={["copy", words !== undefined && "worded"]}
   type="button"
   aria-label={label}
   title={said === "" ? label : said}
@@ -51,6 +63,7 @@
   {:else}
     <IconCopy width="13" height="13" aria-hidden="true" />
   {/if}
+  {#if words !== undefined}<span>{said === "" ? words : said}</span>{/if}
 </button>
 <span class="visually-hidden" role="status">{said}</span>
 
@@ -72,6 +85,20 @@
   }
   .copy:hover {
     color: var(--icon-base);
+  }
+  /* A9 H1's Copy: 28px, outlined, the word beside the glyph. */
+  .copy.worded {
+    gap: 6px;
+    width: auto;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+  }
+  .copy.worded:hover {
+    background: var(--overlay-hover);
   }
   .copy:focus-visible {
     outline: 1px solid var(--border-focus);

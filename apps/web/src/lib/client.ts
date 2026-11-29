@@ -1644,6 +1644,28 @@ export const server = {
     ),
 
   /**
+   * Moves one goal-agent session onto another model of its harness, or other options of its
+   * model (the goal chat's pill; bug-forge C2 fix 1). `session` is the goal-agent session;
+   * absent, the goal's newest. The harness is the session's for good.
+   */
+  switchGoalModel: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    session: string | undefined,
+    draft: ConversationModelDraft,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.switchGoalModel({
+          params: { targetId, goalId },
+          query: sessionQuery(session),
+          payload: draft,
+        }),
+      ),
+    ),
+
+  /**
    * One importer session's conversation, replayed from the harness (S6).
    *
    * {@link goalConversation}'s sibling for the importer, and the same promise: every answer
@@ -1717,15 +1739,6 @@ export const server = {
         }),
       ),
     ),
-
-  /**
-   * What the server is running right now, across every target.
-   *
-   * The only way a reloaded tab finds a run it started: the start response is the one
-   * other place an attempt id appears, and it does not survive a refresh.
-   */
-  runs: (baseUrl: string) =>
-    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.runs())),
 
   /**
    * Watches one target's live transcript, and hands back the way to stop.
