@@ -74,6 +74,7 @@ import {
   type AgentSessionActivity,
   type AssetScopeLabel,
   type AssetView,
+  type AttemptNarration,
   type AttemptTranscript,
   type GoalBriefingView,
   type GoalObservationView,
@@ -198,6 +199,7 @@ import { activityKey } from "../run/sessionActivity";
 import { waitingWords } from "../harness/questions";
 import { RunSupervisor } from "../run/supervisor";
 import { readTranscript } from "../run/transcript";
+import { attemptNarration } from "../run/attemptNarration";
 import {
   DEFAULT_UPLOAD_LIMITS,
   readStoredUpload,
@@ -2602,6 +2604,46 @@ const fleetHandlers = HttpApiBuilder.group(
           })),
           truncated: read.truncated,
         } satisfies AttemptTranscript;
+      }),
+
+      /**
+       * One attempt's conversation as chat items (bug-forge C1), for the attempt transcript
+       * page: the replay a round's stage gets, for a worker's session.
+       */
+      attemptNarration: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const attempt = yield* store.loadAttempt(
+              params.attemptId,
+              row.targetId,
+            );
+            if (attempt === undefined) return undefined;
+            const intent = yield* store.intent(attempt.intent_id);
+            return { attempt, goalId: intent?.goalId ?? "" };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined) {
+          return yield* new AttemptNotFound({
+            targetId: row.targetId,
+            attemptId: params.attemptId,
+          });
+        }
+        const read = yield* attemptNarration({
+          resolver: harnesses,
+          attemptId: params.attemptId,
+          harnessSessionId: found.attempt.harness_session_id,
+          harnessInstanceId: found.attempt.harness_instance_id,
+          running: found.attempt.status === "running",
+        });
+        return {
+          attemptId: params.attemptId,
+          targetId: row.targetId,
+          goalId: found.goalId,
+          intentId: found.attempt.intent_id,
+          harnessSessionId: found.attempt.harness_session_id,
+          ...read,
+        } satisfies AttemptNarration;
       }),
 
       /**

@@ -103,6 +103,7 @@ import {
   PlanRoundView,
   RoundDraftView,
   RoundNarration,
+  RoundNarrationSource,
   RoundNotFound,
   StageBriefingView,
   RunningRound,
@@ -112,7 +113,7 @@ import {
   PlannerQuestionRefused,
 } from "./plannerChannels";
 import { AgentSessionsQuery, AgentSessionsView } from "./agentSessions";
-import { LiveFrame } from "./live";
+import { LiveFrame, LiveItem } from "./live";
 import {
   QuestionAnswerRequest,
   QuestionRefused,
@@ -1405,6 +1406,37 @@ export const AttemptTranscript = Schema.Struct({
 export type AttemptTranscript = typeof AttemptTranscript.Type;
 
 /**
+ * One attempt's conversation, replayed from its harness session as the **same items the live
+ * stream carries** (bug-forge C1): what the attempt transcript page draws in the chat's look,
+ * read-only. {@link AttemptTranscript} is the flat log the same session reads as; this is
+ * the shape a chat renders, and the way a round's stage is replayed ({@link RoundNarration}).
+ *
+ * The four sources are a round's: `harness` (what is shown can disappear), `pending` (the
+ * attempt runs and nothing has come back yet), `forgotten` (the harness will not or cannot
+ * answer about the session) and `none` (it holds nothing, or there was never a session).
+ * `200` for all four; the attempt not being this target's is {@link AttemptNotFound}.
+ *
+ * Every item carries `attemptId`, so a live item of the same attempt joins the replay.
+ */
+export const AttemptNarration = Schema.Struct({
+  attemptId: Schema.String,
+  targetId: Schema.String,
+  /** The goal and intent it ran under: the page's header and its way back. */
+  goalId: Schema.String,
+  intentId: Schema.String,
+  harnessSessionId: Schema.NullOr(Schema.String),
+  source: RoundNarrationSource,
+  /** True only for `harness`. */
+  ephemeral: Schema.Boolean,
+  /** A sentence for the operator; the screen shows it only when there is nothing else. */
+  note: Schema.String,
+  items: Schema.Array(LiveItem),
+  /** Messages this answer stopped short of. */
+  truncated: Schema.Boolean,
+});
+export type AttemptNarration = typeof AttemptNarration.Type;
+
+/**
  * An attempt that is not in the target this request named.
  *
  * Its own refusal rather than an empty transcript, because the two are different mistakes:
@@ -2081,6 +2113,19 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       {
         params: { targetId: Schema.String, attemptId: Schema.String },
         success: AttemptTranscript,
+        error: [AttemptNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * One attempt's conversation as chat items (bug-forge C1): the attempt transcript page.
+     * `200` in every case but an attempt this target does not hold.
+     */
+    HttpApiEndpoint.get(
+      "attemptNarration",
+      "/targets/:targetId/attempts/:attemptId/narration",
+      {
+        params: { targetId: Schema.String, attemptId: Schema.String },
+        success: AttemptNarration,
         error: [AttemptNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
