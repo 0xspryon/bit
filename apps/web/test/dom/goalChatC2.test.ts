@@ -189,7 +189,7 @@ describe("the goal chat in the shared thread (A9 H2)", () => {
     await settle();
     const send = [
       ...(dock?.querySelectorAll<HTMLButtonElement>("button") ?? []),
-    ].find((each) => /^Send/.test(text(each)));
+    ].find((each) => text(each).startsWith("Send"));
     click(send as HTMLButtonElement);
     for (let index = 0; index < 4; index += 1) await settle();
     const call = fake.calls.find(
