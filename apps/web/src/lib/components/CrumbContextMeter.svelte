@@ -14,6 +14,7 @@
    * beside it do. Opening it asks for the categories (`onopen`), which Claude Code counts
    * only when asked.
    */
+  import When from "./When.svelte";
   import {
     crumbFigure,
     crumbLabel,
@@ -24,7 +25,6 @@
   } from "../crumbMeter";
   import { sameModel } from "@bit/contracts";
   import { groupDigits } from "../chat";
-  import { whenText } from "../goalFormat";
 
   let {
     meter,
@@ -235,9 +235,9 @@
           {harness}'s own count of each part. They add up close to the last
           model call's figure above, not exactly to it.
           {#if meter.categoriesStale && meter.categoriesAt !== null}
-            Counted before the latest call, {whenText(
-              meter.categoriesAt,
-            )}{counting ? "; counting again…" : "."}
+            Counted before the latest call, <When
+              at={meter.categoriesAt}
+            />{counting ? "; counting again…" : "."}
           {/if}
         </p>
       {:else if counting}
@@ -275,7 +275,7 @@
 
       {#if meter.at !== null && meter.at > 0}
         <p class="when">
-          {crumbSource(meter, modelName)}, {whenText(meter.at)}
+          {crumbSource(meter, modelName)}, <When at={meter.at} />
         </p>
       {/if}
     </div>

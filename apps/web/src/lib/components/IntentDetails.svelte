@@ -15,6 +15,8 @@
    * and Resume with Worker N… on the latest stopped, uncertain or failed one of an open
    * intent. An attempt with nothing but its transcript to offer shows Transcript ↗ (H4b).
    */
+  import When from "./When.svelte";
+  import { dayText } from "../dates";
   import { splitBitMessage } from "@bit/prompts";
   import { tick, untrack } from "svelte";
 
@@ -733,9 +735,9 @@
                     worker{" "}<span class="faint"
                       >· from the planner{attempt.stop.roundNumber == null
                         ? ""
-                        : ` · round ${String(attempt.stop.roundNumber)}`} · {whenText(
-                        attempt.stop.at,
-                      )}</span
+                        : ` · round ${String(attempt.stop.roundNumber)}`} · <When
+                        at={attempt.stop.at}
+                      /></span
                     ></summary
                   >
                   <p class="body">{attempt.stop.message}</p>
@@ -746,9 +748,9 @@
                     ? " at the goal agent's request"
                     : attempt.stop.reason === null
                       ? ""
-                      : ` — “${attempt.stop.reason}”`}, {whenText(
-                    attempt.stop.at,
-                  )}.
+                      : ` — “${attempt.stop.reason}”`}, <When
+                    at={attempt.stop.at}
+                  />.
                 </p>
                 {#if attempt.stop.atGoalAgentRequest === true && (attempt.stop.goalAgentReason ?? "") !== ""}
                   <!-- The goal agent's reason (slice 6a fix 4, L5). -->
@@ -765,12 +767,12 @@
                     ? "The goal was paused"
                     : wind.why === "ended"
                       ? "The goal was ended"
-                      : "The goal was completed"}: asked to wind down {whenText(
-                    wind.at,
-                  )}{attempt.status === "running"
+                      : "The goal was completed"}: asked to wind down <When
+                    at={wind.at}
+                  />{attempt.status === "running"
                     ? ". It is wrapping up."
                     : wind.forceStoppedAt !== null
-                      ? `, force-stopped ${whenText(wind.forceStoppedAt)} when its window ran out.`
+                      ? `, force-stopped ${dayText(wind.forceStoppedAt)} when its window ran out.`
                       : (wind.end ?? null) === "server_stopped"
                         ? ". The server stopped while it wound down, before it answered."
                         : (wind.end ?? null) === "lost"
@@ -805,7 +807,7 @@
                     <summary
                       ><IconAngleRight width="10" height="10" /> Wind-down request
                       to the worker{" "}<span class="faint"
-                        >· from bit · {whenText(wind.at)}</span
+                        >· from bit · <When at={wind.at} /></span
                       ></summary
                     >
                     <p class="body">
@@ -862,7 +864,7 @@
                           >{steer.roundNumber === null
                             ? "A round"
                             : `Round ${String(steer.roundNumber)}`} · main agent ·
-                          {whenText(steer.deliveredAt)}</span
+                          <When at={steer.deliveredAt} /></span
                         >
                         <p class="body">{steer.message}</p>
                       </li>
@@ -877,10 +879,10 @@
                     <li>
                       <span class="quiet"
                         >Message from the goal agent (session {message.sessionTitle ??
-                          message.goalSessionId}) · {whenText(
-                          message.deliveredAt,
-                        )}{message.critical
-                          ? ` · critical, approved by you once${message.approvedAt === null ? "" : ` ${whenText(message.approvedAt)}`}`
+                          message.goalSessionId}) · <When
+                          at={message.deliveredAt}
+                        />{message.critical
+                          ? ` · critical, approved by you once${message.approvedAt === null ? "" : ` ${dayText(message.approvedAt)}`}`
                           : ""}</span
                       >
                       <p class="body">{message.message}</p>
@@ -902,9 +904,9 @@
                           : request.state === "approved"
                             ? "Critical message from the goal agent, approved by you"
                             : "Critical message asked by the goal agent"} (session
-                        {request.sessionTitle ?? request.goalSessionId}) · {whenText(
-                          request.requestedAt,
-                        )} · {criticalOutcome(request)}</span
+                        {request.sessionTitle ?? request.goalSessionId}) · <When
+                          at={request.requestedAt}
+                        /> · {criticalOutcome(request)}</span
                       >
                       {#if request.message !== null}
                         <p class="body">{request.message}</p>
@@ -985,7 +987,7 @@
             >
             <span class="what"
               >{historyText(line, app.harnesses)}
-              <span class="faint">{whenText(line.at)}</span></span
+              <span class="faint"><When at={line.at} /></span></span
             >
           </li>
         {/each}

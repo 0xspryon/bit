@@ -70,6 +70,7 @@
  * {@link strandedNote} — each of which is a fact about this screen or about a row the page
  * already holds, not an answer only the server could give.
  */
+import { dayText } from "./dates";
 import {
   CONVERSATION_MESSAGE_MAX_CHARS,
   type ConversationModelSwitched,
@@ -1514,25 +1515,9 @@ export const buildConversationChat = (
  * `now` is a parameter so the same instant is "Today" on one render and a date on the next
  * without reading a clock inside a function that is meant to be pure.
  */
-export const sessionWhen = (at: number, now: number): string => {
-  const time = new Date(at).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-  const day = new Date(at);
-  const today = new Date(now);
-  const same =
-    day.getFullYear() === today.getFullYear() &&
-    day.getMonth() === today.getMonth() &&
-    day.getDate() === today.getDate();
-  if (same) return `Today ${time}`;
-  const date = day.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-  return `${date}, ${time}`;
-};
+export const sessionWhen = (at: number, now: number): string =>
+  // The app's one date form (bug-forge C2 fix 1, build 3).
+  dayText(at, now);
 
 /**
  * Why a message over the importer's limit is not sent (U8 review 5), with both figures: the

@@ -1204,7 +1204,7 @@ describe("intents", () => {
 
     expect(app.intentMoveDetailId).toBe("intent-a");
     expect(app.intentMoveDetail).toStartWith(
-      "Already stopped at the goal agent's request (your approval at ",
+      "Already stopped at the goal agent's request (your approval ",
     );
     expect(app.intentMoveDetail).toEndWith(
       "). Your own stop and its reason were not recorded.",

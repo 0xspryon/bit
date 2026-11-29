@@ -12,6 +12,7 @@
    * top and on its row: a goal created now copies the reference as it is rather than failing
    * or quietly substituting another agent, so this page is where the operator finds out.
    */
+  import { dayText } from "../dates";
   import {
     MAX_CONCURRENT,
     MIN_CONCURRENT,
@@ -52,11 +53,8 @@
       : missingAgentDefinitions(view.settings, view.definitions),
   );
 
-  const day = (at: number) =>
-    new Date(at).toLocaleDateString(undefined, {
-      day: "numeric",
-      month: "short",
-    });
+  // The app's one date form (bug-forge C2 fix 1, build 3).
+  const day = (at: number) => dayText(at);
 
   let versionLine = $derived(
     view === undefined

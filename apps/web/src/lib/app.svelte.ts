@@ -125,10 +125,11 @@ import {
 } from "./modelMemory";
 import { modelDescriptorsIn, modelNameIn } from "./modelNames";
 import { switchedNotice } from "./conversationChat";
+import { dayText } from "./dates";
 import { browserParkedStore, type ParkedStore } from "./conversationParked";
 import { noteState, noteToEdit, type NoteState } from "./plannerChannels";
 import { answerBriefLine } from "@bit/prompts";
-import { resumeWorkerIndex, whenText } from "./goalFormat";
+import { resumeWorkerIndex } from "./goalFormat";
 import type { ErrorNotice } from "./components/ErrorDialog.svelte";
 import {
   ImporterSessions,
@@ -7711,4 +7712,4 @@ export const scenarios: Scenario[] = [
  * stopped the worker first (slice 6a fix 4, L4): their stop and its reason were not recorded.
  */
 const alreadyStoppedSentence = (approvedAt: number): string =>
-  `Already stopped at the goal agent's request (your approval at ${whenText(approvedAt)}). Your own stop and its reason were not recorded.`;
+  `Already stopped at the goal agent's request (your approval ${dayText(approvedAt)}). Your own stop and its reason were not recorded.`;

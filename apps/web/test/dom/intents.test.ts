@@ -3,6 +3,7 @@
  * built from each intent's status, the details with its chain, attempts, handoff summary,
  * steers and history, and the dialogs the menu and the attempts open.
  */
+import { dayText, fullDateText } from "../../src/lib/dates";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
@@ -1646,6 +1647,12 @@ describe("intent history in the pills' words (goal port P6, Q2)", () => {
     expect(lines[0]).not.toContain("pi-main");
     expect(lines[0]).not.toContain("{pill}");
     expect(lines[1]).toContain("Worker 1 started attempt 1.");
+    // Its date in the app's one form, the full date on hover (bug-forge C2 fix 1, build 3).
+    const when = document
+      .getElementById("intent-details-i-1")
+      ?.querySelector(".history li time");
+    expect(when?.textContent).toBe(dayText(AT));
+    expect(when?.getAttribute("title")).toBe(fullDateText(AT));
   });
 });
 

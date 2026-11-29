@@ -16,6 +16,7 @@
    * wind-down, then the goal is over. The dialog says what stops, what is kept, and that the
    * goal chat stays open (the operator's decision, over A9's text).
    */
+  import When from "./When.svelte";
   import {
     goalIsOpen,
     goalNeverStarted,
@@ -35,12 +36,7 @@
     IconPlay,
     IconTrash,
   } from "../icons";
-  import {
-    goalTitle,
-    statusLabel,
-    whenText,
-    windDownLine,
-  } from "../goalFormat";
+  import { goalTitle, statusLabel, windDownLine } from "../goalFormat";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -209,7 +205,7 @@
               {:else}
                 {statusLabel(goal.status)} · recorded by {endedBy}
               {/if}
-              {#if goal.endedAt !== null}· {whenText(goal.endedAt)}{/if}
+              {#if goal.endedAt !== null}· <When at={goal.endedAt} />{/if}
             </p>
             <p class={["reason", (goal.endReason ?? "") === "" && "none"]}>
               {(goal.endReason ?? "") === ""

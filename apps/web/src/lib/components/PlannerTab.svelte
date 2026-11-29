@@ -24,6 +24,7 @@
    * is stopped, or on the round's heading when Plan next is not offered — never the page.
    * Not yet: the T9 opening preview.
    */
+  import When from "./When.svelte";
   import { goalNeverStarted, steerNotDeliveredWords } from "@bit/contracts";
   import { tick, untrack } from "svelte";
 
@@ -442,7 +443,7 @@
       <!-- A round Plan automatically could not start (goal port B1): said by name, retried on the next check. -->
       <p class="side-note loop-refusal" role="status">
         Plan automatically could not start a round
-        {whenText(app.planLoopRefusal.at)}: {app.planLoopRefusal.detail.replace(
+        <When at={app.planLoopRefusal.at} />: {app.planLoopRefusal.detail.replace(
           /[.\s]+$/u,
           "",
         )}. It tries again on its next check.
@@ -564,7 +565,7 @@
               : selected.status === "uncertain"
                 ? "ended"
                 : roundEndWord(selected)}
-            {whenText(selected.endedAt ?? selected.startedAt)}</span
+            <When at={selected.endedAt ?? selected.startedAt} /></span
           >
         </h3>
         {#if selected.notes.length > 0}

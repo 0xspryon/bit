@@ -741,7 +741,7 @@ describe("a session's name (S9, U8)", () => {
       const untitled = listed(title);
       expect(untitled.title).toBeUndefined();
       expect(sessionLabel(untitled)).toMatch(/^Session \d\d:\d\d$/u);
-      expect(sessionHover(untitled, AT)).toContain("started Today");
+      expect(sessionHover(untitled, AT)).toContain("started today");
     }
   });
 

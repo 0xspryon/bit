@@ -5,6 +5,7 @@
  * what a goal is *called*: a list row that read one way and the page it opens that read
  * another would be two names for one record.
  */
+import { dayText, fullDateText } from "./dates";
 import type {
   GoalStatus,
   GoalView,
@@ -90,12 +91,12 @@ export const countsLine = (counts: GoalView["counts"]): string =>
     .map(([count, one, many]) => plural(count, one, many))
     .join(" · ");
 
-/** A date and time in the reader's own locale, from epoch milliseconds. */
-export const whenText = (at: number): string =>
-  new Date(at).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+/**
+ * The full date and time in the reader's own locale: what a date's hover says
+ * (`dates.ts`'s {@link fullDateText}). A date shown on screen is `When.svelte`'s
+ * "today 09:24" form (bug-forge C2 fix 1, build 3).
+ */
+export const whenText = (at: number): string => fullDateText(at);
 
 /**
  * The words for an intent's status (goal-loop slice 5a, A9 H4).
@@ -700,30 +701,17 @@ export const ageText = (at: number, now: number = Date.now()): string => {
   if (minutes < 60) return `${String(minutes)} min`;
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${String(hours)} h`;
-  return new Date(at).toLocaleDateString(undefined, {
-    day: "2-digit",
-    month: "2-digit",
-  });
+  // Older: the app's one date form (bug-forge C2 fix 1, build 3).
+  return dayText(at, now);
 };
 
 /**
- * When a session was last active, as H2b says it: "today 05:39", "yesterday", or the date.
- * `now` is a parameter so a test can hold the day still.
+ * When a session was last active, as H2b says it: the app's one date form, "today 05:39",
+ * "yesterday 18:02", then the date (`dates.ts`). `now` is a parameter so a test can hold the
+ * day still.
  */
-export const sessionWhen = (at: number, now: number = Date.now()): string => {
-  const then = new Date(at);
-  const today = new Date(now);
-  const day = (date: Date) =>
-    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const days = Math.round((day(today) - day(then)) / 86_400_000);
-  if (days === 0)
-    return `today ${then.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
-  if (days === 1) return "yesterday";
-  return then.toLocaleDateString(undefined, {
-    day: "2-digit",
-    month: "2-digit",
-  });
-};
+export const sessionWhen = (at: number, now: number = Date.now()): string =>
+  dayText(at, now);
 
 /**
  * A goal-agent session's name in the picker: its title, or "Session N" by when it was
