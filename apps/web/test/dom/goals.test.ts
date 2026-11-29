@@ -507,10 +507,17 @@ describe("the Goals list (A8)", () => {
       }),
     );
     await open(many);
-    const size = document.querySelector<HTMLSelectElement>(".size select");
+    // A8 G1's dropdown (bug-forge C2), not a native select.
+    expect(document.querySelector(".pager select")).toBeNull();
+    const size = document.querySelector<HTMLElement>(".page-size");
     if (size === null) throw new Error("no page size");
-    size.value = "10";
-    size.dispatchEvent(new Event("change", { bubbles: true }));
+    click(size);
+    await settle();
+    const ten = [
+      ...document.querySelectorAll<HTMLElement>('[role^="menuitem"]'),
+    ].find((each) => text(each.querySelector(".label") ?? each) === "10");
+    if (ten === undefined) throw new Error("no 10");
+    click(ten);
     await settle();
     expect(document.querySelectorAll("tr.row").length).toBe(10);
     expect(text(document.querySelector(".range") ?? document)).toBe(

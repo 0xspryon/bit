@@ -711,7 +711,8 @@ describe("a page of the list", () => {
     expect(
       pageAgentSessions(
         union,
-        query({ tab: "active", q: "conversation" }),
+        // Where it lives: the goal's Chat tab (bug-forge C2).
+        query({ tab: "active", q: "chat" }),
       ).sessions.map((r) => r.kind),
     ).toEqual(["goal"]);
   });
@@ -776,6 +777,13 @@ describe("the full-access mark (slice 6b, goal port P8)", () => {
       ["worker", "w-none", true],
       ["planner", "g1", true],
     ]);
+    // A goal-agent session lives on the goal's Chat tab, named as the tab is (bug-forge C2,
+    // A9 H2b: "Every session also appears in Agent sessions under Goal › Chat").
+    expect(rows[0]?.surface).toEqual({
+      section: "goals",
+      place: "Chat",
+      gone: false,
+    });
   });
 });
 

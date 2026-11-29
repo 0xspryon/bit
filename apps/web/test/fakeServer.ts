@@ -264,7 +264,7 @@ export const agentSessionView = (
   detail: null,
   tally: null,
   title: null,
-  surface: { section: "goals", place: "Conversation", gone: false },
+  surface: { section: "goals", place: "Chat", gone: false },
   lastActivityAt: over.startedAt ?? AT,
   activity: null,
   waiting: null,

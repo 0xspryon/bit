@@ -257,7 +257,7 @@ describe("the Agent sessions list", () => {
     // The goal: dormant, its conversation on the goal page, no model it can know.
     expect(rows[1]).toContain("Find auth bypasses");
     expect(rows[1]).toContain("Goals");
-    expect(rows[1]).toContain("Conversation");
+    expect(rows[1]).toContain("Chat");
     expect(rows[1]).toContain("Goal agent");
     // A dormant goal recorded as completed is a met goal: no message carries it on.
     expect(rows[1]).toContain("Completed · goal met");
@@ -336,7 +336,7 @@ describe("the Agent sessions list", () => {
   test("a surface that is gone is struck through, and its row still opens", async () => {
     await openList([
       agentSessionView({
-        surface: { section: "goals", place: "Conversation", gone: true },
+        surface: { section: "goals", place: "Chat", gone: true },
       }),
     ]);
     expect(document.querySelector(".crumb.gone")).not.toBeNull();
@@ -654,11 +654,13 @@ describe("pages (A7 E5)", () => {
     await settle();
     expect(pageReads(fake).at(-1)).toMatchObject({ tab: "ended", page: 2 });
     expect(app.agentSessionsQuery.page).toBe(2);
-    choose(
-      document.querySelector(
-        'select[aria-label="Rows per page"]',
-      ) as HTMLSelectElement,
-      "50",
+    // A7's dropdown (bug-forge C2), not a native select.
+    click(document.querySelector(".page-size") as Element);
+    await settle();
+    click(
+      [...document.querySelectorAll('[role^="menuitem"]')].find(
+        (each) => (each.textContent ?? "").trim() === "50",
+      ) as Element,
     );
     await settle();
     expect(pageReads(fake).at(-1)).toMatchObject({ pageSize: 50, page: 1 });
