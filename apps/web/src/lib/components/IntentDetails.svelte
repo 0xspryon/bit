@@ -289,6 +289,13 @@
     const worker = intent.chain[index];
     return worker === undefined ? undefined : { index, worker };
   });
+  /** The newest attempt with a stored handoff summary: its summary is drawn open (H4b). */
+  let latestHandoffId = $derived(
+    intent.attemptList.findLast(
+      (attempt) =>
+        attempt.handoff?.state === "stored" && attempt.handoff.summary !== null,
+    )?.attemptId,
+  );
   let lastHandoff = $derived(
     intent.attemptList.at(-1)?.handoff?.state === "stored",
   );
@@ -628,7 +635,11 @@
               {/if}
               {#if attempt.handoff !== null}
                 {#if attempt.handoff.state === "stored" && attempt.handoff.summary !== null}
-                  <details class="fold boxed handoff">
+                  <!-- The newest summary is open (H4b): the note the next worker starts from. -->
+                  <details
+                    class="fold boxed handoff"
+                    open={attempt.attemptId === latestHandoffId}
+                  >
                     <summary
                       ><IconAngleRight width="10" height="10" /> Handoff summary{" "}<span
                         class="faint"

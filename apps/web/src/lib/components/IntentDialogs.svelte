@@ -78,16 +78,10 @@
         <p class="question mono">{intent.question}</p>
 
         {#if dialog.kind === "reject"}
-          <p>
-            Rejected is your call, not a result: the intent must not be tested
-            against the app. It keeps its history, is labelled rejected under
-            its test conditions, and nothing runs it unless you Reopen it.
-          </p>
           <label for="intent-dialog-text">Reason</label>
           <p class="quiet" id="intent-dialog-reason-help">
-            Good: "Writes to production billing — out of scope per the program
-            rules." Too vague: "Not promising." A reason closes only this
-            intent; to exclude a whole area, add a scope entry.
+            It closes only this intent; to exclude a whole area, add a scope
+            entry.
           </p>
           <textarea
             id="intent-dialog-text"
@@ -98,7 +92,7 @@
             bind:value={app.intentDialogText}
             disabled={app.intentDialogBusy}></textarea>
         {:else if dialog.kind === "suggest"}
-          <h4>Workers now</h4>
+          <h4 class="caps">Workers now</h4>
           <ol class="workers">
             {#each intent.chain as worker, index (index)}
               <li>
@@ -132,10 +126,6 @@
               onchange={(next) => (app.intentDialogPill = next)}
             />
           </div>
-          <p class="quiet">
-            The worker joins the end of the intent's chain: workers run one
-            after another, each continuing from the last one's handoff summary.
-          </p>
           <label for="intent-dialog-text"
             >Why <span class="quiet">Optional</span></label
           >
@@ -293,8 +283,17 @@
   }
   .workers li {
     display: flex;
-    gap: 8px;
+    gap: 12px;
     align-items: baseline;
+    padding: 7px 0;
+    border-top: 1px solid var(--border-muted);
+  }
+  /* A9 H4f's "WORKERS NOW": the details' own heading style. */
+  h4.caps {
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
   .number {
     color: var(--text-faint);

@@ -276,9 +276,8 @@ describe("a thinking row", () => {
     // Shut by default — a rendered `<details>` with no `open` attribute.
     expect(html).not.toContain("<details open");
     expect(html).toContain("The limiter is probably per-IP.");
-    // The sentence that stops it being read as the account of the run.
-    expect(html).toContain("not what it did");
-    expect(html).toContain("Not stored here");
+    // No explanatory note under the thought any more (bug-forge 8).
+    expect(html).not.toContain("Not stored here");
   });
 
   test("a thinking row with nothing in it renders no disclosure at all", () => {

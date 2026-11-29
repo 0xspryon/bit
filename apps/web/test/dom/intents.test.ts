@@ -863,7 +863,7 @@ describe("Reject… asks for a specific reason (thin briefing 4)", () => {
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
     expect(text(dialog ?? undefined)).toContain(
-      'Good: "Writes to production billing — out of scope per the program rules." Too vague: "Not promising." A reason closes only this intent; to exclude a whole area, add a scope entry.',
+      "It closes only this intent; to exclude a whole area, add a scope entry.",
     );
     const area = document.getElementById(
       "intent-dialog-text",
