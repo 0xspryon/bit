@@ -33,6 +33,7 @@ import { FleetStore } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { readAgentFolder } from "./agentFiles";
 import {
+  agentDeletePlan,
   agentDetail,
   agentFolderView,
   deleteAgent,
@@ -498,6 +499,189 @@ describe("a scan", () => {
     expect(older.newerDefault).toBe(
       BUILT_IN_AGENTS.find((agent) => agent.name === "worker")?.persona ?? "",
     );
+    await w.runtime.dispose();
+  });
+});
+
+describe("a file still in the folder is never missing (fix 1, M1)", () => {
+  test("a YAML typo: listed under not offered with its reason, the agent keeps running on its stored text, Delete is refused; fixed, it is loaded again with no mark", async () => {
+    const w = await world(true);
+    await w.refresh();
+    const agents = join(w.work, "agent_definitions", "agents");
+    const path = join(agents, "challenger.md");
+    const good = readFileSync(path, "utf8");
+    writeFileSync(path, good.replace("role: challenger", "role: [challenger"));
+    const broken = await w.refresh();
+    const challenger = broken.agents.find(
+      (agent) => agent.name === "challenger",
+    );
+    expect(
+      challenger === undefined
+        ? "none"
+        : `${row(challenger)}:${challenger.file}`,
+    ).toBe("challenger:default:-:file_not_offered:challenger.md");
+    expect(broken.summary).toMatchObject({ fileMissing: 0, notOffered: 1 });
+    expect(
+      broken.problems.map((problem) => `${problem.file}: ${problem.problem}`),
+    ).toEqual([
+      expect.stringContaining(
+        "challenger.md: the front matter is not valid YAML",
+      ),
+    ]);
+    // Still runs on its stored text where it is chosen; not offered for a new pick.
+    const persona = await w.run((_fleet, stores) =>
+      withTargetStore(stores, "acme", (store) => loadedAgents(store, "acme")),
+    );
+    expect(persona.find((agent) => agent.name === "challenger")?.persona).toBe(
+      BUILT_IN_AGENTS.find((agent) => agent.name === "challenger")?.persona,
+    );
+    const offered = await w.run((_fleet, stores) =>
+      withTargetStore(stores, "acme", (store) =>
+        agentDefinitionsFor(store, "acme"),
+      ),
+    );
+    expect(
+      offered
+        .filter((each) => each.id === "challenger")
+        .map((each) => `${each.id}:${each.state ?? ""}`),
+    ).toEqual(["challenger:file_not_offered"]);
+    // Not missing, so not deletable: the plan says so and Delete is refused.
+    const plan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "challenger"),
+    );
+    expect(`${plan.state}:${String(plan.deletable)}`).toBe(
+      "file_not_offered:false",
+    );
+    const refused = await w.attempt((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "challenger"),
+    );
+    expect(
+      refused._tag === "Failure" ? String(refused.failure.message) : "deleted",
+    ).toContain(
+      "Remove the file from the folder first. Delete is offered once bit sees the file missing.",
+    );
+    // Fixed: loaded again from the same file, and nothing marks it.
+    writeFileSync(path, good);
+    const fixed = await w.refresh();
+    expect(
+      fixed.agents.filter((agent) => agent.name === "challenger").map(row),
+    ).toEqual(["challenger:default:-:loaded"]);
+    expect(fixed.summary).toMatchObject({ fileMissing: 0, notOffered: 0 });
+    await w.runtime.dispose();
+  });
+
+  test("a file bit cannot read: not offered (EACCES), never missing, not deletable", async () => {
+    const w = await world(true);
+    await w.refresh();
+    const path = join(w.work, "agent_definitions", "agents", "worker.md");
+    chmodSync(path, 0o000);
+    try {
+      const view = await w.refresh();
+      expect(
+        view.agents.filter((agent) => agent.name === "worker").map(row),
+      ).toEqual(["worker:default:-:file_not_offered"]);
+      expect(
+        view.problems.map((problem) => `${problem.file}: ${problem.problem}`),
+      ).toEqual(["worker.md: could not be read (EACCES)"]);
+      expect(view.summary.fileMissing).toBe(0);
+      const plan = await w.run((fleet, stores) =>
+        agentDeletePlan(fleet, stores, "acme", "worker"),
+      );
+      expect(plan.deletable).toBe(false);
+    } finally {
+      chmodSync(path, 0o644);
+    }
+    await w.runtime.dispose();
+  });
+
+  test("a file that now names another agent no longer defines this one: that one is missing, the new name is new", async () => {
+    const w = await world(true);
+    await w.refresh();
+    const path = join(w.work, "agent_definitions", "agents", "challenger.md");
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replace("name: challenger", "name: edges"),
+    );
+    const view = await w.refresh();
+    expect(
+      view.agents
+        .filter(
+          (agent) => agent.name === "challenger" || agent.name === "edges",
+        )
+        .map(row)
+        .sort(),
+    ).toEqual(["challenger:default:-:file_missing", "edges:custom:new:loaded"]);
+    await w.runtime.dispose();
+  });
+});
+
+describe("labels, the newer default, and the folder (fix 1, L3 and the nits)", () => {
+  test("a default name whose file is the text bit seeded — an older default — is default, not edited (R01)", async () => {
+    const w = await world(true);
+    await w.refresh();
+    const path = join(w.work, "agent_definitions", "agents", "worker.md");
+    writeFileSync(
+      path,
+      `${readFileSync(path, "utf8")}\nAn older bit's last line.\n`,
+    );
+    const edited = await w.refresh();
+    expect(
+      edited.agents.filter((agent) => agent.name === "worker").map(row),
+    ).toEqual(["worker:edited:changed:loaded"]);
+    // As if an older bit had seeded exactly this text: its revision is the file's hash.
+    const db = new Database(w.paths.huntFile("acme"));
+    db.query(
+      "UPDATE agent_records SET seeded_revision = text_hash WHERE name = 'worker'",
+    ).run();
+    db.close();
+    const view = await w.run((fleet, stores) =>
+      agentFolderView(fleet, stores, "acme"),
+    );
+    expect(
+      view.agents.filter((agent) => agent.name === "worker").map(row),
+    ).toEqual(["worker:default:changed:loaded"]);
+    await w.runtime.dispose();
+  });
+
+  test("bit's newer default is not offered for a file that already holds bit's current default text (R06)", async () => {
+    const w = await world(true);
+    await w.refresh();
+    // Seeded by an older bit, but the file is today's default text.
+    const db = new Database(w.paths.huntFile("acme"));
+    db.query(
+      "UPDATE agent_records SET seeded_revision = 'older' WHERE name = 'worker'",
+    ).run();
+    db.close();
+    const detail = await w.run((fleet, stores) =>
+      agentDetail(fleet, stores, "acme", "worker"),
+    );
+    expect(`${detail.agent.label}:${String(detail.newerDefault)}`).toBe(
+      "default:null",
+    );
+    await w.runtime.dispose();
+  });
+
+  test("the old layout's top-level .md files are listed as ignored, and a typed path is stored normalised (N3)", async () => {
+    const w = await world(true);
+    const folder = join(w.work, "agent_definitions");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "worker-old.md"),
+      file("worker-old", "worker", "OLD."),
+    );
+    writeFileSync(join(folder, "notes.txt"), "not markdown");
+    const view = await w.refresh();
+    expect(view.ignoredFiles).toEqual(["worker-old.md"]);
+    const set = await w.run((fleet, stores) =>
+      setAgentFolder(
+        fleet,
+        stores,
+        "acme",
+        `  ${w.work}/./x/../agent_definitions//  `,
+      ),
+    );
+    expect(set.folder).toBe(folder);
+    expect((await w.stored())?.folder).toBe(folder);
     await w.runtime.dispose();
   });
 });

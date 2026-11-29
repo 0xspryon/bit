@@ -877,11 +877,17 @@ export const AgentDefinitionView = Schema.Struct({
   mark: Schema.optionalKey(Schema.NullOr(Schema.Literals(["new", "changed"]))),
   file: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /**
-   * `file_missing` or `claimed_twice` (A10 T7): it still runs on its stored text where it is
-   * already chosen, but pickers do not offer it for a new pick. `loaded` or absent: offered.
+   * `file_missing`, `claimed_twice` or `file_not_offered` (A10 T7): it still runs on its
+   * stored text where it is already chosen, but pickers do not offer it for a new pick.
+   * `loaded` or absent: offered.
    */
   state: Schema.optionalKey(
-    Schema.Literals(["loaded", "file_missing", "claimed_twice"]),
+    Schema.Literals([
+      "loaded",
+      "file_missing",
+      "claimed_twice",
+      "file_not_offered",
+    ]),
   ),
 });
 export type AgentDefinitionView = typeof AgentDefinitionView.Type;

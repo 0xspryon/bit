@@ -192,6 +192,22 @@ export const readAgentFolder = (folder: string): FolderRead => {
   };
 };
 
+/**
+ * The `.md` files directly in `folder` — the old layout's, outside `agents/` — by name. bit
+ * does not read them (no migration); Agents says they are ignored. Empty when the folder
+ * cannot be listed: that is said elsewhere.
+ */
+export const topLevelMarkdown = (folder: string): readonly string[] => {
+  try {
+    return readdirSync(folder, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    return [];
+  }
+};
+
 /** Where a target's own agent definitions folder is: its workspace's, else its data folder's. */
 export const defaultAgentFolder = (input: {
   readonly workspacePath: string | undefined;

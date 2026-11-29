@@ -17,9 +17,12 @@
  *    scan, not only the first — and records which revision of each default it wrote;
  * 4. reads every `.md` file in `agents/` (top-level files of the old layout are ignored);
  * 5. copies each definition into its record in one transaction (`writeAgentScan`):
- *    `new` and `changed` marks against the scan before, `file_missing` for a record no file
- *    names any more, `claimed_twice` for one two files now claim — both keep running on their
- *    stored text.
+ *    `new` and `changed` marks against the scan before, `claimed_twice` for one two files now
+ *    claim, `file_not_offered` for one whose file is still there but broken or unreadable
+ *    (listed under not offered with its reason), and `file_missing` only for one no file in
+ *    the folder defines any more — all three keep running on their stored text, and only a
+ *    missing one may be deleted. A file that now names another agent no longer defines this
+ *    one, so its record is missing: the definition was renamed away.
  *
  * A folder that cannot be read keeps the records it had and says why; nothing is marked.
  *
@@ -32,6 +35,7 @@
  */
 import {
   AGENTS_SUBFOLDER,
+  AGENT_DELETE_DISABLED_HINT,
   AgentDeleteRefused,
   AgentFolderInvalid,
   AgentNotFound,
@@ -54,8 +58,8 @@ import {
 } from "@bit/prompts";
 import { builtInGoalSettings } from "@bit/contracts";
 import { Clock, Effect, Semaphore } from "effect";
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { FleetStore } from "../persistence/fleet";
 import type {
@@ -73,6 +77,7 @@ import {
   defaultAgentFolder,
   readAgentFolder,
   seedAgentFolder,
+  topLevelMarkdown,
   writeNewAgentFiles,
   type FolderRead,
 } from "./agentFiles";
@@ -83,6 +88,32 @@ type Stores = TargetStores["Service"];
 
 /** How long after the server starts its one automatic scan runs (A10 T2). */
 export const LAUNCH_SCAN_DELAY_MS = 10_000;
+
+/**
+ * Whether **this process holds** an import's session (`ScopeImporter.holds`): its scope,
+ * credential and registration are live (bug-forge D fix 1, L2).
+ *
+ * An import session counts as using its importer — in Used by, and for a delete — only while
+ * it is held. A row with no `ended_at` that this process does not hold was left open by a
+ * crash (every close this process makes stamps the row): its authority went with the process
+ * that held it, and a message to it opens a successor under a new import id. So it neither
+ * blocks a delete nor is re-pointed, and like an ended session it keeps the agent name it ran
+ * under. Where the caller has no importer (the launch scan, a new target), none is held.
+ */
+export type ImportHolds = (importId: string) => Effect.Effect<boolean>;
+const holdsNone: ImportHolds = () => Effect.succeed(false);
+
+/** The import ids of `snapshot`'s sessions that are open and held by this process. */
+const heldImports = (snapshot: AgentUsageSnapshot, holds: ImportHolds) =>
+  Effect.map(
+    Effect.filter(
+      snapshot.importSessions
+        .filter((session) => !session.ended)
+        .map((session) => session.importId),
+      (id) => holds(id),
+    ),
+    (ids): ReadonlySet<string> => new Set(ids),
+  );
 
 /* ── One scan at a time per target ───────────────────────────────────────────── */
 
@@ -140,8 +171,9 @@ const labelOf = (agent: StoredAgent) =>
 export const agentView = (
   agent: StoredAgent,
   snapshot: AgentUsageSnapshot,
+  held: ReadonlySet<string>,
 ): LoadedAgentView => {
-  const usage = usageOf(snapshot, agent);
+  const usage = usageOf(snapshot, agent, held);
   return {
     name: agent.name,
     role: agent.role,
@@ -163,10 +195,13 @@ const viewOf = (
   defaultFolder: string,
   set: StoredAgentSet | undefined,
   snapshot: AgentUsageSnapshot,
+  held: ReadonlySet<string>,
 ): AgentFolderView => {
   const folder =
     set === undefined || set.folder === "" ? defaultFolder : set.folder;
-  const agents = (set?.agents ?? []).map((agent) => agentView(agent, snapshot));
+  const agents = (set?.agents ?? []).map((agent) =>
+    agentView(agent, snapshot, held),
+  );
   const seeded =
     set?.seededAt !== undefined &&
     set.seededAt === set.loadedAt &&
@@ -192,12 +227,18 @@ const viewOf = (
     },
     agents,
     problems: set?.problems ?? [],
+    ignoredFiles: set?.ignoredFiles ?? [],
     error: set?.error ?? null,
   };
 };
 
 /** The target's view, read from its store: no folder is read. */
-const readView = (fleet: Fleet, stores: Stores, targetId: string) =>
+const readView = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  holds: ImportHolds = holdsNone,
+) =>
   Effect.gen(function* () {
     const defaultFolder = yield* defaultFolderOf(fleet, targetId);
     const { set, snapshot } = yield* withTargetStore(
@@ -209,7 +250,8 @@ const readView = (fleet: Fleet, stores: Stores, targetId: string) =>
           snapshot: store.agentUsage(targetId),
         }),
     );
-    return viewOf(targetId, defaultFolder, set, snapshot);
+    const held = yield* heldImports(snapshot, holds);
+    return viewOf(targetId, defaultFolder, set, snapshot, held);
   });
 
 /** Target settings › Agents: the folder and the records bit holds. Reads no folder. */
@@ -217,7 +259,8 @@ export const agentFolderView = (
   fleet: Fleet,
   stores: Stores,
   targetId: string,
-) => readView(fleet, stores, targetId);
+  holds: ImportHolds = holdsNone,
+) => readView(fleet, stores, targetId, holds);
 
 /* ── The scan's pure part ────────────────────────────────────────────────────── */
 
@@ -276,13 +319,22 @@ export const reconcileScan = (input: {
         seededNow.get(agent.name) ?? prior?.seededRevision ?? adopted ?? null,
     });
   }
+  // Files that are in the folder but offer no agent: broken, unreadable, or a duplicate.
+  const notOffered = new Set(read.problems.map((problem) => problem.file));
   for (const prior of previous) {
     if (seen.has(prior.name)) continue;
     const claimed = read.claimed.get(prior.name);
     written.push({
       ...prior,
       mark: null,
-      state: claimed === undefined ? "file_missing" : "claimed_twice",
+      // Only a file that is gone is missing (fix 1, M1): a record whose file is still there
+      // but not offered keeps running on its stored text and cannot be deleted.
+      state:
+        claimed !== undefined
+          ? "claimed_twice"
+          : notOffered.has(prior.file)
+            ? "file_not_offered"
+            : "file_missing",
       claimedBy: claimed ?? [],
     });
   }
@@ -437,6 +489,7 @@ const scanFolder = (
             loadedAt: previous?.loadedAt,
             problems: previous?.problems ?? [],
             error: detail,
+            ignoredFiles: previous?.ignoredFiles ?? [],
           },
           [],
         ),
@@ -501,6 +554,7 @@ const scanFolder = (
           seededNow,
           exported,
           read: readAgentFolder(agentsFolder),
+          ignoredFiles: topLevelMarkdown(folder),
         };
       } catch (cause) {
         return {
@@ -547,6 +601,7 @@ const scanFolder = (
           seededAt: files.seeded.length > 0 ? now : undefined,
           seededCount:
             files.seeded.length > 0 ? files.seeded.length : undefined,
+          ignoredFiles: files.ignoredFiles,
         },
         records,
       ),
@@ -573,7 +628,12 @@ const folderOf = (fleet: Fleet, stores: Stores, targetId: string) =>
   });
 
 /** Refresh (and the launch scan, and a new target): scans the target's folder. */
-export const refreshAgents = (fleet: Fleet, stores: Stores, targetId: string) =>
+export const refreshAgents = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  holds: ImportHolds = holdsNone,
+) =>
   Effect.gen(function* () {
     yield* asScan(
       targetId,
@@ -581,8 +641,18 @@ export const refreshAgents = (fleet: Fleet, stores: Stores, targetId: string) =>
         scanFolder(fleet, stores, targetId, folder),
       ),
     );
-    return yield* readView(fleet, stores, targetId);
+    return yield* readView(fleet, stores, targetId, holds);
   });
+
+/**
+ * A typed folder as bit stores and shows it (fix 1, N3): surrounding spaces and trailing
+ * slashes gone, and `.`/`..` segments and doubled slashes resolved, so the setting reads as
+ * the folder it is. Not made absolute: a relative path is refused, not guessed at.
+ */
+export const normaliseFolder = (folder: string): string => {
+  const trimmed = folder.trim();
+  return isAbsolute(trimmed) ? resolve(trimmed) : trimmed;
+};
 
 /** Points the target at another folder and scans it, as Refresh does. */
 export const setAgentFolder = (
@@ -590,9 +660,10 @@ export const setAgentFolder = (
   stores: Stores,
   targetId: string,
   folder: string,
+  holds: ImportHolds = holdsNone,
 ) =>
   Effect.gen(function* () {
-    const trimmed = folder.trim().replace(/(.)\/+$/, "$1");
+    const trimmed = normaliseFolder(folder);
     if (!isAbsolute(trimmed))
       return yield* new AgentFolderInvalid({
         detail: `'${trimmed}' is not an absolute path: give the folder's whole path, starting with /`,
@@ -606,7 +677,7 @@ export const setAgentFolder = (
         detail: `'${trimmed}' is a file, not a folder.`,
       });
     yield* asScan(targetId, scanFolder(fleet, stores, targetId, trimmed));
-    return yield* readView(fleet, stores, targetId);
+    return yield* readView(fleet, stores, targetId, holds);
   });
 
 /**
@@ -658,9 +729,10 @@ export const agentDetail = (
   stores: Stores,
   targetId: string,
   name: string,
+  holds: ImportHolds = holdsNone,
 ) =>
   Effect.gen(function* () {
-    const view = yield* readView(fleet, stores, targetId);
+    const view = yield* readView(fleet, stores, targetId, holds);
     const { set, snapshot } = yield* withTargetStore(
       stores,
       targetId,
@@ -724,12 +796,48 @@ export const agentDetail = (
     } satisfies AgentDetailView;
   });
 
+/** A folder as a comparable key: its real path when it exists, else the path resolved. */
+const folderKey = (folder: string): string => {
+  try {
+    return realpathSync(folder);
+  } catch {
+    return resolve(folder);
+  }
+};
+
+/**
+ * The names of the other targets whose folder setting is `folder` (A10 T7b): they read the
+ * same files, so they show a missing file as missing too, and each deletes its own copy.
+ * One target whose store cannot be read is left out rather than failing the plan.
+ */
+const otherTargetsReading = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  folder: string,
+) =>
+  Effect.gen(function* () {
+    const key = folderKey(folder);
+    const targets = (yield* fleet.targets()).filter(
+      (target) =>
+        target.targetId !== targetId && target.archivedAt === undefined,
+    );
+    const names = yield* Effect.forEach(targets, (target) =>
+      folderOf(fleet, stores, target.targetId).pipe(
+        Effect.map((other) => (folderKey(other) === key ? [target.name] : [])),
+        Effect.orElseSucceed(() => []),
+      ),
+    );
+    return names.flat().sort((a, b) => a.localeCompare(b));
+  });
+
 /** What deleting `name` would do (A10 T7b). Changes nothing. */
 export const agentDeletePlan = (
   fleet: Fleet,
   stores: Stores,
   targetId: string,
   name: string,
+  holds: ImportHolds = holdsNone,
 ) =>
   Effect.gen(function* () {
     const folder = yield* folderOf(fleet, stores, targetId);
@@ -738,8 +846,18 @@ export const agentDeletePlan = (
     );
     const agent = snapshot.records.find((each) => each.name === name);
     if (agent === undefined) return yield* notFound(name);
-    return planAgentDelete(snapshot, agent, join(folder, AGENTS_SUBFOLDER))
-      .plan;
+    const held = yield* heldImports(snapshot, holds);
+    const otherTargets = yield* otherTargetsReading(
+      fleet,
+      stores,
+      targetId,
+      folder,
+    );
+    return planAgentDelete(snapshot, agent, {
+      folder: join(folder, AGENTS_SUBFOLDER),
+      held,
+      otherTargets,
+    }).plan;
   });
 
 /**
@@ -753,17 +871,29 @@ export const deleteAgent = (
   stores: Stores,
   targetId: string,
   name: string,
+  holds: ImportHolds = holdsNone,
 ) =>
   Effect.gen(function* () {
     const folder = yield* folderOf(fleet, stores, targetId);
     const agentsFolder = join(folder, AGENTS_SUBFOLDER);
+    // Which open import sessions this process holds, asked before the transaction: a
+    // session opened in between is not held yet, keeps its agent's name and runs on the
+    // system prompt it opened with (`ImportHolds`).
+    const before = yield* withTargetStore(stores, targetId, (store) =>
+      store.agentUsage(targetId),
+    );
+    const held = yield* heldImports(before, holds);
     const decision = yield* Semaphore.withPermit(lockOf(targetId))(
       withTargetStore(stores, targetId, (store) =>
         store.deleteAgentRecord<AgentDeletePlan>(
           targetId,
           name,
           (snapshot, agent) =>
-            planAgentDelete(snapshot, agent, agentsFolder).decision,
+            planAgentDelete(snapshot, agent, {
+              folder: agentsFolder,
+              held,
+              otherTargets: [],
+            }).decision,
         ),
       ),
     );
@@ -773,7 +903,7 @@ export const deleteAgent = (
       return yield* new AgentDeleteRefused({
         agentName: name,
         detail: !plan.deletable
-          ? `${name}'s file is still in the folder, so it is not deleted: bit never deletes a file. Remove ${plan.file} from ${agentsFolder} and Refresh first.`
+          ? `${name} is not deleted: ${plan.file} is still in ${agentsFolder}, and bit never deletes a file. ${AGENT_DELETE_DISABLED_HINT}`
           : `Can't delete ${name}. ${plan.refusal?.reason ?? ""} ${(plan.refusal?.places ?? []).map((place) => `${place.where}: ${place.what}`).join(" ")}`.trim(),
       });
     }
@@ -781,5 +911,5 @@ export const deleteAgent = (
       targetId,
       name,
     });
-    return yield* readView(fleet, stores, targetId);
+    return yield* readView(fleet, stores, targetId, holds);
   });

@@ -360,7 +360,7 @@ describe("deleting a file-missing agent", () => {
       agentDeletePlan(fleet, stores, "acme", "main-agent"),
     );
     expect(plan.refusal?.reason).toBe(
-      "Deleting it would leave these settings with no main agent: bit falls back to its default-named main agent, and that is main-agent itself. Pick another main agent in each, then delete.",
+      "Deleting it would leave these settings with no main agent: bit falls back to its default-named main agent, and that is main-agent itself. Pick another main agent in each, then delete. Or put main-agent.md back in the folder and Refresh to keep main-agent. Nothing on disk changes either way.",
     );
     expect(
       plan.refusal?.places.map((place) => `${place.where} | ${place.what}`),
@@ -410,6 +410,7 @@ describe("deleting a file-missing agent", () => {
       imports: [
         { id: "imp1", agent: "scope-reader" },
         { id: "imp2", agent: "scope-reader", ended: true },
+        { id: "imp3", agent: "scope-reader" },
       ],
     });
     db.close();
@@ -419,8 +420,10 @@ describe("deleting a file-missing agent", () => {
     await w.run((fleet, stores) =>
       deleteAgent(fleet, stores, "acme", "planner-x"),
     );
+    // imp1 is live in this process; imp2 ended; imp3 was left open by a crash.
+    const holds = (importId: string) => Effect.succeed(importId === "imp1");
     const importPlan = await w.run((fleet, stores) =>
-      agentDeletePlan(fleet, stores, "acme", "scope-reader"),
+      agentDeletePlan(fleet, stores, "acme", "scope-reader", holds),
     );
     expect(
       importPlan.places.map((place) => `${place.where} | ${place.what}`),
@@ -428,7 +431,7 @@ describe("deleting a file-missing agent", () => {
       "1 import session · Importer | Continue as importer, bit's default importer.",
     ]);
     await w.run((fleet, stores) =>
-      deleteAgent(fleet, stores, "acme", "scope-reader"),
+      deleteAgent(fleet, stores, "acme", "scope-reader", holds),
     );
     const goalPlan = await w.run((fleet, stores) =>
       agentDeletePlan(fleet, stores, "acme", "goal-agent"),
@@ -436,6 +439,11 @@ describe("deleting a file-missing agent", () => {
     expect(goalPlan.refusal?.places.map((place) => place.where)).toEqual([
       "1 goal · Goal chat",
     ]);
+    // No per-goal picker exists for the goal agent (L2): the advice is the definition that
+    // would then be chosen, or the file put back.
+    expect(goalPlan.refusal?.reason).toBe(
+      "Deleting it would leave these goals' chats with no goal agent: bit chooses the only definition with role goal, or the one named goal-agent, and none would be left. Add another definition with role goal to the folder and Refresh, then delete: as the only goal agent it is chosen. Or put goal-agent.md back in the folder and Refresh to keep goal-agent. Nothing on disk changes either way.",
+    );
     const after = w.db();
     const defaults = after
       .query("SELECT settings FROM goal_defaults")
@@ -448,8 +456,10 @@ describe("deleting a file-missing agent", () => {
         )
         .all(),
     ).toEqual([
+      // Only the session this process holds moves; history keeps its name (L1, L2).
       { import_id: "imp1", agent_id: "importer" },
-      { import_id: "imp2", agent_id: "importer" },
+      { import_id: "imp2", agent_id: "scope-reader" },
+      { import_id: "imp3", agent_id: "scope-reader" },
     ]);
     after.close();
     await w.runtime.dispose();
@@ -497,6 +507,120 @@ describe("deleting a file-missing agent", () => {
     expect(after.query("SELECT agent_id FROM import_sessions").get()).toEqual({
       agent_id: "scope",
     });
+    after.close();
+    await w.runtime.dispose();
+  });
+  test("an import session this process does not hold — ended, or left open by a crash — neither blocks deleting its importer nor is re-pointed; a held one refuses it, saying to end the sessions (L2)", async () => {
+    const w = await world([]);
+    const db = w.db();
+    seed(db, {
+      imports: [
+        { id: "imp-live", agent: "importer" },
+        { id: "imp-crashed", agent: "importer" },
+        { id: "imp-ended", agent: "importer", ended: true },
+      ],
+    });
+    db.close();
+    await w.lose("importer");
+    const live = (importId: string) => Effect.succeed(importId === "imp-live");
+    const refusedPlan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "importer", live),
+    );
+    expect(refusedPlan.refusal?.reason).toBe(
+      "Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and that is importer itself. An import session's importer cannot be changed: end those sessions, then delete. Or put importer.md back in the folder and Refresh to keep importer. Nothing on disk changes either way.",
+    );
+    expect(
+      refusedPlan.refusal?.places.map(
+        (place) => `${place.where} | ${place.what}`,
+      ),
+    ).toEqual(["1 import session · Importer | Opened as importer."]);
+    // Used by counts the held session only.
+    const view = await w.run((fleet, stores) =>
+      agentFolderView(fleet, stores, "acme", live),
+    );
+    expect(
+      view.agents
+        .filter((agent) => agent.name === "importer")
+        .map((agent) => agent.usedByShort),
+    ).toEqual(["1 import session"]);
+    const refused = await w.attempt((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "importer", live),
+    );
+    expect(refused._tag === "Failure" && refused.failure._tag).toBe(
+      "AgentDeleteRefused",
+    );
+    // Once that session is no longer held (it ended, or the server restarted), the delete goes.
+    const plan = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "importer"),
+    );
+    expect(`${String(plan.refusal)} ${String(plan.places.length)}`).toBe(
+      "null 0",
+    );
+    await w.run((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "importer"),
+    );
+    const after = w.db();
+    expect(
+      after
+        .query(
+          "SELECT import_id, agent_id FROM import_sessions ORDER BY import_id",
+        )
+        .all(),
+    ).toEqual([
+      { import_id: "imp-crashed", agent_id: "importer" },
+      { import_id: "imp-ended", agent_id: "importer" },
+      { import_id: "imp-live", agent_id: "importer" },
+    ]);
+    after.close();
+    await w.runtime.dispose();
+  });
+
+  test("delete never rewrites history: an ended attempt and an ended stage keep the agent they ran as (L1)", async () => {
+    const w = await world([
+      ["racer", file("racer", "worker", "RACE.")],
+      ["edges", file("edges", "challenger", "EDGES.")],
+    ]);
+    const db = w.db();
+    seed(db, {
+      goals: [
+        {
+          id: "g1",
+          title: "Coupon goal",
+          settings: settings({ challengers: ["edges"], worker: "racer" }),
+        },
+      ],
+      intents: [
+        {
+          id: "i1",
+          goal: "g1",
+          question: "Can a coupon be redeemed twice?",
+          workers: [worker("racer", null)],
+        },
+      ],
+    });
+    db.query(
+      "INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id, model_id, status, started_at, ended_at, definition_id) VALUES ('a1', 'i1', 'acme', 'w1', 'p', 'm', 'succeeded', 1, 2, 'racer')",
+    ).run();
+    db.query(
+      "INSERT INTO round_stages (round_id, stage, kind, definition_id, brief, status, started_at, ended_at) VALUES ('r1', 1, 'challenger', 'edges', 'b', 'done', 1, 2)",
+    ).run();
+    db.close();
+    await w.lose("racer");
+    await w.lose("edges");
+    await w.run((fleet, stores) => deleteAgent(fleet, stores, "acme", "racer"));
+    await w.run((fleet, stores) => deleteAgent(fleet, stores, "acme", "edges"));
+    const after = w.db();
+    expect(after.query("SELECT id, definition_id FROM attempts").all()).toEqual(
+      [{ id: "a1", definition_id: "racer" }],
+    );
+    expect(
+      after.query("SELECT round_id, definition_id FROM round_stages").all(),
+    ).toEqual([{ round_id: "r1", definition_id: "edges" }]);
+    // The settings that would start new work did move.
+    const goal = after.query("SELECT settings FROM goals").get() as {
+      settings: string;
+    };
+    expect(chainOf(goal.settings)).toBe("main-agent");
     after.close();
     await w.runtime.dispose();
   });

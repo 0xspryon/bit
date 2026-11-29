@@ -31,6 +31,13 @@ import { Schema } from "effect";
 
 import { PromptRole } from "./prompts";
 
+/**
+ * Why Delete… is disabled while a definition's file is in the folder (A10 T2, T5, T7): the
+ * hint under the row menu's item and the header button's title.
+ */
+export const AGENT_DELETE_DISABLED_HINT =
+  "Remove the file from the folder first. Delete is offered once bit sees the file missing.";
+
 /** An agent's name: a–z, 0–9 and hyphens, no leading or trailing hyphen, at most 64. */
 export const AGENT_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
@@ -69,14 +76,17 @@ export type AgentMark = typeof AgentMark.Type;
 
 /**
  * Where a record's file stands after the last scan (A10 T7): `loaded` — read from its file;
- * `file_missing` — no file in the folder names it any more; `claimed_twice` — two or more
- * files name it, so neither is offered. Either way but `loaded` it keeps running on the text
- * last loaded.
+ * `file_missing` — no file in the folder defines it any more; `claimed_twice` — two or more
+ * files name it, so neither is offered; `file_not_offered` — its file is still in the folder
+ * but broken or unreadable, so it is listed under not offered with its reason (bug-forge D
+ * fix 1, M1). Either way but `loaded` it keeps running on the text last loaded, and only
+ * `file_missing` may be deleted: a file that is still there is not missing.
  */
 export const AgentFileState = Schema.Literals([
   "loaded",
   "file_missing",
   "claimed_twice",
+  "file_not_offered",
 ]);
 export type AgentFileState = typeof AgentFileState.Type;
 
@@ -143,6 +153,11 @@ export const AgentFolderView = Schema.Struct({
   agents: Schema.Array(LoadedAgentView),
   problems: Schema.Array(AgentFileProblem),
   /**
+   * `.md` files the last scan found directly in {@link folder}, outside `agents/` — the old
+   * layout's. bit does not read them (no migration): Agents says so in one line.
+   */
+  ignoredFiles: Schema.Array(Schema.String),
+  /**
    * Why the last scan of {@link folder} read nothing — missing, not a folder, unreadable.
    * The agents above are the ones loaded before it. `null` when the last scan worked.
    */
@@ -196,6 +211,11 @@ export const AgentDeletePlan = Schema.Struct({
   folder: Schema.String,
   /** Delete is offered only once its file is missing. */
   deletable: Schema.Boolean,
+  /**
+   * The other targets whose folder setting is the same folder: they show the agent as file
+   * missing too, and each deletes its own copy (A10 T7b).
+   */
+  otherTargets: Schema.Array(Schema.String),
   places: Schema.Array(AgentDeletePlace),
   /** Set when the delete is refused: why, and the settings to change first. */
   refusal: Schema.NullOr(

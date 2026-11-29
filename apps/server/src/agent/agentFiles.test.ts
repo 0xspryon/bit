@@ -234,6 +234,18 @@ describe("seeding", () => {
     expect(readdirSync(notes).sort()).toEqual(["README.txt", "w.md"]);
   });
 
+  test("a seed never overwrites a file: each is written exclusively, so one that appears meanwhile is kept (fix 1, L3 R03)", () => {
+    const folder = join(scratch(), "agents");
+    // The same file twice in one seed stands in for a file another process wrote between the
+    // folder's listing and the write: the second write must find it taken and leave it.
+    const written = seedAgentFolder(folder, [
+      { file: "worker.md", text: "FIRST" },
+      { file: "worker.md", text: "SECOND" },
+    ]);
+    expect(written).toEqual(["worker.md"]);
+    expect(readFileSync(join(folder, "worker.md"), "utf8")).toBe("FIRST");
+  });
+
   test("a copy written beside a taken file has a name of its own, so neither file is refused as a duplicate (fix 1, F review L2)", () => {
     const dir = scratch();
     const file = (name: string, persona: string) =>

@@ -16,7 +16,17 @@
  * - Running attempts and stages finish on the text they started with: nothing here touches
  *   a session.
  *
- * An ended goal keeps the settings it ended with, so it neither counts nor changes.
+ * **Nothing here rewrites history** (bug-forge D fix 1, L1). An ended goal keeps the settings
+ * it ended with, so it neither counts nor changes. Attempts and planner stages record the
+ * agent they ran as, and nothing here writes them. An import session counts only while this
+ * process holds it (`ImportHolds` in `agentSets.ts`): one that ended, or that a crash left
+ * open, keeps the importer it ran under — continuing it later is refused by name if that
+ * importer is gone, which is the honest answer, and a fresh session is one click away.
+ *
+ * A refusal says what the operator can do about it (fix 1, L2), role by role: pick another
+ * main agent or default worker where a picker exists; for the goal agent — chosen by role,
+ * not picked — add or keep the goal-role definition that would then be chosen; for the
+ * importer, end the import sessions that hold it. Putting the file back always keeps it.
  */
 import {
   builtInGoalSettings,
@@ -110,10 +120,22 @@ const intentEntries = (
     (worker) => worker.definitionId === name,
   ).length;
 
+/** The import sessions of `snapshot` that run as `name` and that this process holds. */
+const heldSessionsOf = (
+  snapshot: AgentUsageSnapshot,
+  name: string,
+  held: ReadonlySet<string>,
+) =>
+  snapshot.importSessions.filter(
+    (session) =>
+      session.agentId === name && !session.ended && held.has(session.importId),
+  );
+
 /** Where `agent` is used: entries for T5's Used by, and the short form for a row (T7). */
 export const usageOf = (
   snapshot: AgentUsageSnapshot,
   agent: Pick<StoredAgent, "name" | "role">,
+  held: ReadonlySet<string>,
 ): { readonly usedBy: readonly string[]; readonly short: string | null } => {
   const usedBy: string[] = [];
   const short: string[] = [];
@@ -148,9 +170,7 @@ export const usageOf = (
     usedBy.push(`${count(intents.length, "intent")} · worker lists`);
     short.push(count(intents.length, "intent"));
   }
-  const imports = snapshot.importSessions.filter(
-    (session) => session.agentId === agent.name && !session.ended,
-  );
+  const imports = heldSessionsOf(snapshot, agent.name, held);
   if (imports.length > 0) {
     usedBy.push(`${count(imports.length, "import session")} · importer`);
     short.push(count(imports.length, "import session"));
@@ -172,6 +192,45 @@ const fallbackFor = (
     records.some((agent) => agent.name === fallback && agent.role === role)
     ? fallback
     : undefined;
+};
+
+/**
+ * Why a delete is refused, and what the operator can do about it (fix 1, L2): what each
+ * role's setting allows. A main agent and a default worker have pickers; the goal agent is
+ * chosen by role (the only goal-role definition, or the one named `goal-agent`), so the
+ * advice is the definition that would then be chosen; an import session's importer cannot
+ * be changed, so it is ending the sessions. Putting the file back keeps the agent.
+ */
+const refusalReason = (
+  snapshot: AgentUsageSnapshot,
+  agent: StoredAgent,
+): string => {
+  const name = agent.name;
+  const role = agent.role;
+  const words = ROLE_WORDS[role];
+  const fallback = ROLE_DEFINITION[role];
+  const itself =
+    fallback === name ? `that is ${name} itself` : `bit holds no ${fallback}`;
+  const back = `Or put ${agent.file} back in the folder and Refresh to keep ${name}. Nothing on disk changes either way.`;
+  const addNamed = `add a definition named ${fallback} with role ${role} to the folder and Refresh`;
+  switch (role) {
+    case "goal": {
+      const others = snapshot.records
+        .filter((each) => each.role === "goal" && each.name !== name)
+        .map((each) => each.name);
+      const what =
+        others.length === 0
+          ? "Add another definition with role goal to the folder and Refresh, then delete: as the only goal agent it is chosen."
+          : name === fallback
+            ? `Keep just one of ${listed(others)} in the folder and Refresh, then delete: the only goal agent is chosen.`
+            : `Name one of ${listed(others)} ${fallback}, or keep just one of them, and Refresh, then delete.`;
+      return `Deleting it would leave these goals' chats with no goal agent: bit chooses the only definition with role goal, or the one named ${fallback}, and none would be left. ${what} ${back}`;
+    }
+    case "importer":
+      return `Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and ${itself}. An import session's importer cannot be changed: end those sessions${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
+    default:
+      return `Deleting it would leave these settings with no ${words}: bit falls back to its default-named ${words}, and ${itself}. Pick another ${words} in each${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
+  }
 };
 
 /** A settings record with `name` taken out, or `undefined` where it needs a missing fallback. */
@@ -253,7 +312,14 @@ const withoutWorker = (
 export const planAgentDelete = (
   snapshot: AgentUsageSnapshot,
   agent: StoredAgent,
-  folder: string,
+  context: {
+    /** `agents/`'s path, for the dialog's words. */
+    readonly folder: string;
+    /** The open import sessions this process holds (`ImportHolds`). */
+    readonly held: ReadonlySet<string>;
+    /** Other targets reading the same folder, for the dialog. */
+    readonly otherTargets: readonly string[];
+  },
 ): {
   readonly plan: AgentDeletePlan;
   readonly decision: AgentDeleteDecision<AgentDeletePlan>;
@@ -398,12 +464,9 @@ export const planAgentDelete = (
     }
   }
 
-  // Import sessions.
+  // Import sessions this process holds; an ended or orphaned one keeps its name (L1, L2).
   const importFallback = fallbackFor(snapshot.records, "importer", name);
-  const imports = snapshot.importSessions.filter(
-    (session) => session.agentId === name,
-  );
-  const openImports = imports.filter((session) => !session.ended);
+  const openImports = heldSessionsOf(snapshot, name, context.held);
   if (openImports.length > 0)
     (importFallback === undefined ? refused : places).push({
       where: `${count(openImports.length, "import session")} · Importer`,
@@ -414,22 +477,18 @@ export const planAgentDelete = (
     });
 
   const deletable = agent.state === "file_missing";
-  const roleWords = ROLE_WORDS[agent.role];
-  const fallbackName = ROLE_DEFINITION[agent.role];
   const refusal =
     refused.length === 0
       ? null
-      : {
-          reason: `Deleting it would leave these settings with no ${roleWords}: bit falls back to its default-named ${roleWords}, and ${fallbackName === name ? `that is ${name} itself` : `bit holds no ${fallbackName}`}. Pick another ${roleWords} in each, then delete.`,
-          places: refused,
-        };
+      : { reason: refusalReason(snapshot, agent), places: refused };
   const plan: AgentDeletePlan = {
     name,
     role: agent.role,
     state: agent.state ?? "loaded",
     file: agent.file,
-    folder,
+    folder: context.folder,
     deletable,
+    otherTargets: context.otherTargets,
     places,
     refusal,
   };
@@ -455,7 +514,7 @@ export const planAgentDelete = (
       importSessions:
         importFallback === undefined
           ? []
-          : imports.map(
+          : openImports.map(
               (session) => [session.importId, importFallback] as const,
             ),
       payload: { name, role: agent.role, file: agent.file, places },

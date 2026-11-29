@@ -10,7 +10,8 @@
  * - **One record per agent, linked to its file.** A scan copies each definition into its
  *   record ({@link writeAgentScan}), in one transaction with the folder row, so a session
  *   never starts from half a scan. A scan never deletes a record: one whose file is gone is
- *   kept, marked `file_missing`, and still runs on its stored text.
+ *   kept, marked `file_missing`, and still runs on its stored text; one whose file is still
+ *   there but broken or unreadable is `file_not_offered` (`0027`), never missing.
  * - **Delete is the only way a record goes** ({@link deleteAgentRecord}): one transaction
  *   that re-reads everything that names the agent, asks the caller's pure plan what to do
  *   with each, and either refuses — changing nothing — or rewrites every setting, drops the
@@ -63,6 +64,8 @@ export interface StoredAgentSet {
   /** When the last scan that seeded the folder ran, and how many files it wrote. */
   readonly seededAt?: number | undefined;
   readonly seededCount?: number | undefined;
+  /** The old layout's `.md` files the last scan found outside `agents/` (`0027`). */
+  readonly ignoredFiles?: readonly string[] | undefined;
 }
 
 /** One edit the retired editor left, not yet written out as a file. */
@@ -103,7 +106,10 @@ export interface AgentUsageSnapshot {
     readonly suggestedWorkers: readonly IntentWorker[];
     readonly chainNext: number | null;
   }[];
-  /** Import sessions, with the agent each runs as. */
+  /**
+   * Import sessions, with the agent each runs as. `ended` is the row's; whether an open one is
+   * live is this process's to say (`ImportHolds`, `agentSets.ts`): a crash leaves rows open.
+   */
   readonly importSessions: readonly {
     readonly importId: string;
     readonly agentId: string;
@@ -158,6 +164,7 @@ const SetRow = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   seeded_at: Schema.NullOr(Schema.Finite),
   seeded_count: Schema.NullOr(Schema.Finite),
+  ignored_files: Schema.String,
 });
 
 const RecordRow = Schema.Struct({
@@ -279,7 +286,8 @@ export const makeAgentSetOperations = Effect.fnUntraced(function* (deps: {
     Request: Schema.String,
     Result: SetRow,
     execute: (targetId) =>
-      sql`SELECT target_id, folder, loaded_at, problems, error, seeded_at, seeded_count
+      sql`SELECT target_id, folder, loaded_at, problems, error, seeded_at, seeded_count,
+                 ignored_files
           FROM agent_sets WHERE target_id = ${targetId}`,
   });
 
@@ -382,19 +390,26 @@ export const makeAgentSetOperations = Effect.fnUntraced(function* (deps: {
           : (row.error ?? undefined),
       seededAt: row.seeded_at ?? undefined,
       seededCount: row.seeded_count ?? undefined,
+      ignoredFiles: Option.getOrElse(
+        decodeClaimed(row.ignored_files),
+        () => [],
+      ),
     } satisfies StoredAgentSet;
   });
 
   const upsertSet = (set: StoredAgentSet) =>
     query(sql`INSERT INTO agent_sets
-                (target_id, folder, loaded_at, agents, problems, error, seeded_at, seeded_count)
+                (target_id, folder, loaded_at, agents, problems, error, seeded_at, seeded_count,
+                 ignored_files)
               VALUES (${set.targetId}, ${set.folder}, ${set.loadedAt ?? null}, '[]',
                       ${encodeProblems(set.problems)}, ${set.error ?? null},
-                      ${set.seededAt ?? null}, ${set.seededCount ?? null})
+                      ${set.seededAt ?? null}, ${set.seededCount ?? null},
+                      ${encodeClaimed(set.ignoredFiles ?? [])})
               ON CONFLICT (target_id) DO UPDATE SET
                 folder = excluded.folder, loaded_at = excluded.loaded_at,
                 agents = '[]', problems = excluded.problems, error = excluded.error,
-                seeded_at = excluded.seeded_at, seeded_count = excluded.seeded_count`);
+                seeded_at = excluded.seeded_at, seeded_count = excluded.seeded_count,
+                ignored_files = excluded.ignored_files`);
 
   const upsertRecord = (targetId: string, agent: StoredAgent, now: number) =>
     query(sql`INSERT INTO agent_records

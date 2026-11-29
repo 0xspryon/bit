@@ -540,6 +540,7 @@ export const agentFolderView = (
   },
   agents: BUILT_IN_AGENTS.map((agent) => loadedAgent(agent)),
   problems: [],
+  ignoredFiles: [],
   error: null,
   ...over,
 });
@@ -1671,6 +1672,7 @@ export class FakeServer implements ServerClient {
       file: `${name}.md`,
       folder: "/work/acme/agent_definitions/agents",
       deletable: true,
+      otherTargets: [],
       places: [],
       refusal: null,
     } satisfies AgentDeletePlan);

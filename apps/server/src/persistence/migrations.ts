@@ -2194,6 +2194,54 @@ const agentRecords = statements(
 );
 
 /**
+ * `0027`: **a file still in the folder is never "missing"** (bug-forge D fix 1, M1), and the
+ * old layout's top-level files are remembered so Agents can say they are ignored.
+ *
+ * - `agent_records.state` gains `file_not_offered`: the record's file is still in `agents/`
+ *   but broken or unreadable, so it is listed under not offered with its reason. The record
+ *   keeps running on its stored text, as `claimed_twice` does, and — unlike `file_missing` —
+ *   cannot be deleted: only a file that is gone is missing.
+ * - `agent_sets.ignored_files`: the `.md` files the last scan found directly in the folder,
+ *   outside `agents/` (the old layout's), as a JSON list. bit does not read them.
+ *
+ * SQLite cannot change a column's `CHECK`, so `agent_records` is rebuilt as `0004` rebuilt
+ * `import_sessions`: renamed aside, created again under its name with every column `0026`
+ * gave it, filled from the old, the old dropped. Nothing references `agent_records` (no
+ * foreign key, trigger, view or index of its own beyond its key), so the rebuild moves
+ * nothing else and runs in the migrator's transaction.
+ */
+const agentFileNotOffered = statements(
+  `ALTER TABLE agent_records RENAME TO agent_records_0026`,
+  `CREATE TABLE agent_records (
+     target_id TEXT NOT NULL,
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     role TEXT NOT NULL CHECK (role IN ('importer', 'goal', 'main', 'challenger', 'worker')),
+     description TEXT NOT NULL,
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT,
+     text_hash TEXT NOT NULL DEFAULT '',
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     PRIMARY KEY (target_id, name)
+   )`,
+  `INSERT INTO agent_records (
+     target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+     first_seen_at, mark, state, claimed_by, seeded_revision
+   )
+   SELECT target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+          first_seen_at, mark, state, claimed_by, seeded_revision
+     FROM agent_records_0026`,
+  `DROP TABLE agent_records_0026`,
+  `ALTER TABLE agent_sets ADD COLUMN ignored_files TEXT NOT NULL DEFAULT '[]'`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2238,6 +2286,7 @@ export const MIGRATIONS: Record<
   "0024_goal_wind_down": goalWindDown,
   "0025_attempt_wind_down_end": attemptWindDownEnd,
   "0026_agent_records": agentRecords,
+  "0027_agent_file_not_offered": agentFileNotOffered,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

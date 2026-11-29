@@ -3135,9 +3135,12 @@ const fleetHandlers = HttpApiBuilder.group(
       /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
       agentFolder: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* agentFolderView(fleet, stores, row.targetId).pipe(
-          Effect.orDie,
-        );
+        return yield* agentFolderView(
+          fleet,
+          stores,
+          row.targetId,
+          importer.holds,
+        ).pipe(Effect.orDie);
       }),
 
       /** Points the target at another folder and loads it, as Refresh does. */
@@ -3148,6 +3151,7 @@ const fleetHandlers = HttpApiBuilder.group(
           stores,
           row.targetId,
           payload.folder,
+          importer.holds,
         ).pipe(
           Effect.catch((error) =>
             error._tag === "AgentFolderInvalid"
@@ -3160,9 +3164,12 @@ const fleetHandlers = HttpApiBuilder.group(
       /** Refresh: the only read of the folder. */
       refreshAgents: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* refreshAgents(fleet, stores, row.targetId).pipe(
-          Effect.orDie,
-        );
+        return yield* refreshAgents(
+          fleet,
+          stores,
+          row.targetId,
+          importer.holds,
+        ).pipe(Effect.orDie);
       }),
 
       /** One definition, read-only (A10 T5, T6). */
@@ -3173,6 +3180,7 @@ const fleetHandlers = HttpApiBuilder.group(
           stores,
           row.targetId,
           params.name,
+          importer.holds,
         ).pipe(
           Effect.catch((error) =>
             error._tag === "AgentNotFound"
@@ -3190,6 +3198,7 @@ const fleetHandlers = HttpApiBuilder.group(
           stores,
           row.targetId,
           params.name,
+          importer.holds,
         ).pipe(
           Effect.catch((error) =>
             error._tag === "AgentNotFound"
@@ -3207,6 +3216,7 @@ const fleetHandlers = HttpApiBuilder.group(
           stores,
           row.targetId,
           params.name,
+          importer.holds,
         ).pipe(
           Effect.catch((error) =>
             error._tag === "AgentNotFound" ||
