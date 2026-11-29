@@ -147,6 +147,13 @@
         ? `${next.name} queued next`
         : `${next.name} continued from it`;
     if (ended?.verdict === "positive") return "completed the intent";
+    // The last worker's own verdict ended the chain: what became of the intent.
+    if (
+      ended?.verdict != null &&
+      intent !== undefined &&
+      intent.status.startsWith("completed_")
+    )
+      return `completed the intent: ${verdictLabel(ended.verdict)}`;
     if (chip.lead !== "") return chip.lead;
     return chip.label;
   });
@@ -218,12 +225,27 @@
    */
   const isEndCall = (item: LiveItem): boolean =>
     /(^|_)end_attempt$/u.test(item.toolName ?? item.tool ?? "");
-  const shown = (item: LiveItem): boolean =>
+  const shownItem = (item: LiveItem): boolean =>
     !isEndCall(item) &&
     item.kind !== "run.started" &&
     item.kind !== "run.settled" &&
     // The harness's "taken" mark is for a chat's own queued rows; this page keeps none.
     item.kind !== "turn.taken";
+  /**
+   * The items a stream keeps: {@link shownItem}'s, and not the end_attempt call's result
+   * either — a result names its call only by id.
+   */
+  const shownOf = (items: readonly LiveItem[]): readonly LiveItem[] => {
+    const endCalls = new Set(
+      items
+        .filter((item) => isEndCall(item) && item.callId !== null)
+        .map((item) => item.callId),
+    );
+    return items.filter(
+      (item) =>
+        shownItem(item) && (item.callId === null || !endCalls.has(item.callId)),
+    );
+  };
 
   /**
    * A planner's stop message, as bit recorded it (A12 W3: "its message is the last thing in
@@ -295,7 +317,7 @@
             source: narration.source,
             note: narration.note,
             truncated: narration.truncated,
-            items: withStop(narration.items.filter(shown)),
+            items: withStop(shownOf(narration.items)),
             queued: [],
             question: null,
             at: Date.now(),
@@ -305,7 +327,7 @@
         },
   );
   let live = $derived<readonly LiveItem[]>(
-    app.liveTargetId === app.viewTargetId ? app.liveItems.filter(shown) : [],
+    app.liveTargetId === app.viewTargetId ? shownOf(app.liveItems) : [],
   );
 
   /** What the page says when the server sent only the newest of the attempt's records. */
@@ -373,7 +395,7 @@
         routeOf: (item) => item.attemptId ?? null,
         working: running,
         agent: "worker",
-        records: (narration?.records ?? []).filter(shown),
+        records: shownOf(narration?.records ?? []),
       }),
     label: "Worker transcript",
     empty: () =>

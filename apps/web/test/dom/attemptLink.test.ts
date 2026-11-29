@@ -355,7 +355,13 @@ describe("the stream (A12 W1–W3)", () => {
             toolName: "end_attempt",
             callId: "c-end",
           }),
-          replayItem(3, "turn.reply", "Done.", {
+          // Its result names the call only by id (live, on Claude Code): not drawn either.
+          replayItem(3, "tool.result", "", {
+            attemptId: ATTEMPT,
+            at: AT + 2_100,
+            callId: "c-end",
+          }),
+          replayItem(4, "turn.reply", "Done.", {
             attemptId: ATTEMPT,
             at: AT + 3_000,
           }),
@@ -391,6 +397,7 @@ describe("the stream (A12 W1–W3)", () => {
     );
     // The call's own row is not drawn: its name appears once, in the card.
     expect(thread().split("end_attempt").length - 1).toBe(1);
+    expect(thread()).not.toContain("Tool result");
     expect(
       card?.querySelector("details")?.hasAttribute("open") ?? false,
     ).toBe(true);
