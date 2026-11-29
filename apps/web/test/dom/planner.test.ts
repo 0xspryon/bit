@@ -19,6 +19,7 @@ import {
   intentView,
   ok,
   planRoundView,
+  replayItem,
   roundNarration,
   harnessInstance,
 } from "../fakeServer";
@@ -259,6 +260,38 @@ const openPlanner = async (
   await settle();
   return { app, fake };
 };
+
+describe("a stage's transcript in the chat's look (bug-forge C2, A9 H3)", () => {
+  test("its replay draws as the thread, and a tool the harness namespaced is said bare", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          items: [
+            replayItem(0, "turn.reply", "Three drafts came in.", { roundId }),
+            replayItem(1, "tool.call", "{}", {
+              roundId,
+              callId: "toolu_1",
+              toolName: `mcp__bit-${roundId}-s1__read_drafts`,
+              headline: "Called read_drafts",
+            }),
+          ],
+        }),
+      );
+    // Another stage of the round is read with the new answer.
+    void app;
+    click(document.querySelector(".stepper .step") as Element);
+    for (let index = 0; index < 4; index += 1) await settle();
+    const thread = document.querySelector(".stage-chat");
+    expect(thread).not.toBeNull();
+    expect(text(thread)).toContain("Three drafts came in.");
+    expect(text(thread?.querySelector(".run") ?? undefined)).toContain(
+      "read_drafts",
+    );
+    expect(text(thread)).not.toContain("mcp__bit-");
+  });
+});
 
 describe("the round list says what started each round (slice 6c, goal port B1)", () => {
   test("Heartbeat, Intent completed with its intents, Plan next; a nothing-new round with work in flight says so; a round the loop could not start is named", async () => {

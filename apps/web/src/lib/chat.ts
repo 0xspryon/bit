@@ -490,7 +490,9 @@ const DISPOSITIONS: ReadonlySet<string> = new Set([
 export const callSignature = (
   call: Pick<LiveItem, "toolName" | "tool" | "headline" | "input">,
 ): string => {
-  const name = call.toolName ?? call.tool ?? call.headline;
+  // Said bare, as the run's folded line says it (bug-forge C2): a stage replay's names come
+  // namespaced (`mcp__bit-<round>-s1__read_drafts`).
+  const name = shownToolName(call.toolName ?? call.tool ?? call.headline);
   if (call.input === null) return `${name}()`;
   let parsed: unknown;
   try {

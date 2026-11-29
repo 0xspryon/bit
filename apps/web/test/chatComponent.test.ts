@@ -1060,6 +1060,29 @@ describe("the goal agent's own half of the chat", () => {
       expect(html).toContain("a directive was delivered");
     });
 
+    test("a critical message asked for is one row: the call and its intent record (bug-forge C2)", async () => {
+      const { html } = await withLive([
+        liveGoalAgentCall("message_worker", {
+          goalId: "goal_1",
+          over: { callId: "toolu_msg" },
+        }),
+        liveItem({
+          id: "record:evt-critical",
+          sequence: 11,
+          kind: "intent.chain",
+          attemptId: null,
+          roundId: null,
+          goalId: "goal_1",
+          headline: "Intent int_1",
+          body: "Asked you to approve a critical message to Worker 1: it changes another customer's order.",
+          outcome: null,
+        }),
+      ]);
+      expect(rowCount(html)).toBe(1);
+      expect(html).toContain('data-origin="record"');
+      expect(html).toContain("Asked you to approve a critical message");
+    });
+
     test("a goal ending is one row too", async () => {
       const { html } = await withLive([
         liveGoalAgentCall("end_goal", {

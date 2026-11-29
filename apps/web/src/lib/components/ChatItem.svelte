@@ -38,7 +38,7 @@
    *   reaches the screen only once the record arrives — which is exactly what a *pending*
    *   call cannot rely on.
    */
-  import type { LiveItem } from "@bit/contracts";
+  import { shownToolName, type LiveItem } from "@bit/contracts";
   import type { Snippet } from "svelte";
 
   import {
@@ -411,7 +411,10 @@
         {#if call !== null}
           <MarkedText text={callSignature(call)} code />
         {:else if item.kind === "tool.result"}
-          <MarkedText text={item.toolName ?? item.headline} code />
+          <MarkedText
+            text={shownToolName(item.toolName ?? item.headline)}
+            code
+          />
         {:else}
           <span class="what">{rowLabel(item)}</span>
           <!-- bit's own line says "bit" once (goal port P4, L3). -->
