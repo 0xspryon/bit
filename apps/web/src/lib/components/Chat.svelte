@@ -969,7 +969,18 @@
   }
   /* Nothing under the box now the footnote is gone (bug-forge 8): the page's own edge. */
   .thread .floating-composer {
-    padding-bottom: 14px;
+    --edge: 14px;
+    padding-bottom: var(--edge);
+  }
+  /*
+   * A docked question's sticky foot sticks to the scroller's padding edge, not its bottom
+   * edge, so the dock's own options showed in the strip of padding under it (bug-forge C2
+   * fix 1, L4). Pulled down by that padding, it sits on the window's edge while the dock
+   * scrolls and covers the strip; at the end of the dock it rests in place with the page's
+   * edge under it, as before. The importer's chat is this thread too.
+   */
+  .thread .floating-composer.afloat.docked :global(.question-dock > .foot) {
+    bottom: calc(-1 * var(--edge));
   }
   /*
    * A floating thread. The stage spans the page, as the log does, so the log's bar stays on
