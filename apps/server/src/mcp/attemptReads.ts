@@ -97,6 +97,19 @@ export const AttemptWire = Schema.Struct({
    * (bug-forge B fix 1): whether any took effect is unknown. Absent when there were none.
    */
   uncertain_calls: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * How its worker ended it with end_attempt (bug-forge C3): the verdict (null for an end
+   * without one while the goal wound down), the reason and the handoff summary. Absent when
+   * it did not call it.
+   */
+  ended_by_worker: Schema.optional(
+    Schema.Struct({
+      verdict: Schema.NullOr(Schema.String),
+      reason: Schema.String,
+      handoff_summary: Schema.NullOr(Schema.String),
+      at: Schema.String,
+    }),
+  ),
 });
 export type AttemptWire = typeof AttemptWire.Type;
 
@@ -242,7 +255,10 @@ export const attemptWire = (
   definition: row.definition_id ?? definitionOfWorker(row.worker),
   started_at: new Date(row.started_at).toISOString(),
   ended_at: iso(row.ended_at),
-  result: resultOf(observations.map((observation) => observation.outcome)),
+  // Its worker's own verdict (bug-forge C3) when it gave one; else what it recorded.
+  result:
+    row.end_verdict ??
+    resultOf(observations.map((observation) => observation.outcome)),
   observation_count: observations.length,
   // Other agents' words, with bit's tag made inert (fix 1, M1).
   handoff_summary:
@@ -261,6 +277,18 @@ export const attemptWire = (
   resumed_from: row.resumed_from,
   folder: row.folder,
   // Its own commands, with bit's tag made inert like every other agent-written field.
+  ...(row.end_at === null
+    ? {}
+    : {
+        ended_by_worker: {
+          verdict: row.end_verdict,
+          // The worker's own words, with bit's tag made inert.
+          reason: neutraliseTag(row.end_reason ?? ""),
+          handoff_summary:
+            row.end_summary === null ? null : neutraliseTag(row.end_summary),
+          at: new Date(row.end_at).toISOString(),
+        },
+      }),
   ...(row.uncertain_call === null
     ? {}
     : {

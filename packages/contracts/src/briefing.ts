@@ -202,6 +202,19 @@ export const GoalBriefingIntent = Schema.Struct({
   ),
   /** For a rejected intent (goal-loop slice 5a): the operator's reason. */
   rejectionReason: Schema.optionalKey(Schema.String),
+  /**
+   * For a completed intent (bug-forge C3): how each of its workers that called end_attempt
+   * ended its attempt — the verdict (null: none, while the goal wound down) and the reason.
+   */
+  workerEnds: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        attemptId: Schema.String,
+        verdict: Schema.NullOr(Schema.String),
+        reason: Schema.String,
+      }),
+    ),
+  ),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 
