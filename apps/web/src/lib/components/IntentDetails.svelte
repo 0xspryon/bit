@@ -1146,6 +1146,7 @@
     flex: none;
     width: 72px;
     color: var(--text-muted);
+    white-space: nowrap;
   }
   .live .label,
   .live .who {
@@ -1350,7 +1351,7 @@
    */
   @container (max-width: 820px) {
     .label {
-      width: 64px;
+      width: 68px;
     }
     .chip-cell {
       width: 112px;
