@@ -16,7 +16,16 @@ import {
 } from "../agent/testAgents";
 import { builtInGoalSettings, RunRefused } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -4885,6 +4894,37 @@ describe("the wind-down of a running worker (slice 6d)", () => {
     }
   });
 
+  test("a start force-stopped under End says the goal was ended, not paused (bug-forge B fix 1, review 1 N3)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const park = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = park;
+      const starting = world.runtime.runPromise(
+        Effect.result(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        ),
+      );
+      await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
+      const attemptId = (await attemptsOf(world, intentId))[0]?.id ?? "";
+      await world.run(
+        Effect.flatMap(RunSupervisor, (runs) =>
+          runs.forceStop(attemptId, "ended"),
+        ),
+      );
+      await starting;
+      await Effect.runPromise(Deferred.succeed(park, undefined));
+      const row = await until(
+        () => onStore(world, (store) => store.loadAttempt(attemptId, TARGET)),
+        (value) => value?.start_refusal !== null,
+      );
+      expect(row?.start_refusal).toContain("because the goal was ended");
+      expect(row?.start_refusal).not.toContain("paused");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("Stop worker… during the wind-down is the operator's stop: Stopped by you, the chain paused for the operator", async () => {
     const world = newWorld();
     try {
@@ -5163,6 +5203,381 @@ describe("a goal's wind-down, driven (slice 6d)", () => {
       ]);
     } finally {
       await second.runtime.dispose();
+    }
+  });
+});
+
+/* ── A wind-down that does not end the normal way (bug-forge B fix 1) ─────────── */
+
+describe("a wind-down cut off, refused or with several calls in flight (bug-forge B fix 1)", () => {
+  const FILE = (base: string) =>
+    join(base, "fleet", "targets", TARGET, "hunt.sqlite");
+
+  /** Drives the chain step a restart drives, as `main.ts` does after the sweep. */
+  const resumeChains = (world: World) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        s.resumeChains([
+          { targetId: TARGET, workspace: world.workspace, title: "bit: shop" },
+        ]),
+      ),
+    );
+
+  const attemptView = async (world: World, intentId: string, index = 0) => {
+    const views = await onStore(world, (store) =>
+      Effect.flatMap(store.intent(intentId), (intent) =>
+        intentViewsOf(store, intent === undefined ? [] : [intent]),
+      ),
+    );
+    return views[0]?.attemptList[index];
+  };
+
+  /** Starts the one worker, puts a tool call in flight and asks it to wind down. */
+  const busyAndAsked = async (world: World) => {
+    const intentId = await seed(world, 0);
+    const started = await world.run(
+      Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+    );
+    world.fake.session(started.harnessSessionId).windDownSilent = true;
+    await Bun.sleep(30);
+    await narrate(world, started.harnessSessionId, {
+      _tag: "toolCall",
+      callId: "c-loop",
+      tool: "Bash",
+      input: JSON.stringify({ command: "for i in 1 2 3; do curl /loop; done" }),
+    });
+    await Bun.sleep(30);
+    await pauseGoal(world);
+    const asked = await askWindDown(world, started.attemptId);
+    expect(asked._tag).toBe("delivered");
+    return { intentId, started };
+  };
+
+  /** What a restart's chain step and resume must say of an attempt the server cut off. */
+  const expectCutOffRecord = async (
+    world: World,
+    intentId: string,
+    attemptId: string,
+  ) => {
+    const row = await onStore(world, (store) =>
+      store.loadAttempt(attemptId, TARGET),
+    );
+    expect(row?.wind_down_end).toBe("server_stopped");
+    expect(row?.uncertain_call).toContain("curl /loop");
+    // What read_attempt hands the worker that resumes it.
+    if (row === undefined) throw new Error("no attempt");
+    expect(attemptWire(row, 1, []).uncertain_calls?.[0]).toContain(
+      "curl /loop",
+    );
+    expect(row.handoff_state).toBe("missing");
+    expect(row?.handoff_reason).toBe(
+      "the server stopped while it wound down, before it answered the wind-down request; whether its last tool calls took effect is unknown",
+    );
+    const held = (await eventsOf(world, intentId)).find(
+      (event) => event.kind === "intent.chain.wound_down",
+    );
+    expect(held?.payload).toMatchObject({
+      resumeFrom: attemptId,
+      woundDown: true,
+      end: "server_stopped",
+    });
+    const history = await historyOf(world, intentId);
+    expect(history).toContain(
+      "The server stopped while its worker wound down (the goal was paused); whether its last tool calls took effect is unknown. It is open again and keeps its place: when the goal resumes, Worker 1 starts a new attempt from it.",
+    );
+    expect(history.join("\n")).not.toContain("Its worker wound down");
+    const view = await attemptView(world, intentId);
+    expect(view?.windDown?.end).toBe("server_stopped");
+    expect(view?.windDown?.uncertainCall).toContain("curl /loop");
+
+    // The resumed worker is told the attempt was cut off, and to read it.
+    await pauseGoal(world, false);
+    const resumed = await world.run(
+      Effect.flatMap(RunSupervisor, (runs) =>
+        runs.resume({
+          targetId: TARGET,
+          intentId,
+          fromAttemptId: attemptId,
+          workerIndex: 0,
+          workspace: world.workspace,
+          title: "bit: shop",
+          startedAutomatically: true,
+        }),
+      ),
+    );
+    const brief = await world.briefing(
+      resumed.attemptId,
+      resumed.harnessSessionId,
+    );
+    expect(brief).toContain('kind="worker-resume"');
+    expect(brief).toContain("was cut off before it answered");
+    expect(brief).toContain(
+      "No summary: the server stopped while it wound down, before it answered the wind-down request",
+    );
+    expect(brief).toContain(`read_attempt("${attemptId}")`);
+    expect(brief).not.toContain("answered the wind-down request with nothing");
+    await release(world, resumed.harnessSessionId);
+  };
+
+  test("SIGTERM mid-wind-down: the shutdown records the server's stop and the call in flight; the restart's chain step, history, view and resume brief say so", async () => {
+    const first = newWorld();
+    const { intentId, started } = await busyAndAsked(first);
+    // The server stops: its shutdown settles the run, and drives no chain step.
+    await first.runtime.dispose();
+    const second = newWorld(first.base);
+    try {
+      const settled = await onStore(second, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(settled?.status).toBe("interrupted");
+      expect(settled?.wind_down_end).toBe("server_stopped");
+      expect(settled?.force_stopped_at).toBeNull();
+      expect(settled?.uncertain_call).toContain("curl /loop");
+      expect(await resumeChains(second)).toBe(1);
+      await second.run(
+        Effect.flatMap(GoalWindDowns, (windDowns) => windDowns.begin),
+      );
+      await until(
+        () => onStore(second, (store) => store.loadGoal("goal-1")),
+        (goal) => goal?.windDown === null,
+      );
+      await expectCutOffRecord(second, intentId, started.attemptId);
+    } finally {
+      await second.runtime.dispose();
+    }
+  });
+
+  test("SIGKILL mid-wind-down: the sweep records the server's stop and every call kept on the row while it wound down; the chain step, history, view and resume brief say so", async () => {
+    const first = newWorld();
+    const { intentId, started } = await busyAndAsked(first);
+    // A call made after the request is kept on the row too (the narration path).
+    await narrate(first, started.harnessSessionId, {
+      _tag: "toolCall",
+      callId: "c-after",
+      tool: "Bash",
+      input: JSON.stringify({ command: "curl /after-the-request" }),
+    });
+    await until(
+      () =>
+        onStore(first, (store) => store.loadAttempt(started.attemptId, TARGET)),
+      (row) => row?.wind_down_open_calls?.includes("/after-the-request") ?? false,
+    );
+    // The process is killed: no finalizer runs. Its file is what a snapshot taken now holds.
+    const killed = mkdtempSync(join(tmpdir(), "bit-chain-killed-"));
+    directories.push(killed);
+    const snapshot = join(killed, "snapshot.sqlite");
+    const raw = new Database(FILE(first.base));
+    raw.exec(`VACUUM INTO '${snapshot}'`);
+    raw.close();
+    await first.runtime.dispose();
+    cpSync(first.base, killed, { recursive: true });
+    for (const suffix of ["-wal", "-shm"])
+      if (existsSync(`${FILE(killed)}${suffix}`))
+        unlinkSync(`${FILE(killed)}${suffix}`);
+    copyFileSync(snapshot, FILE(killed));
+
+    const second = newWorld(killed);
+    try {
+      const left = await onStore(second, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(left?.status).toBe("running");
+      expect(left?.wind_down_end).toBeNull();
+      // The startup sweep: the harness knows the session and runs nothing on it.
+      await onStore(second, (store) =>
+        store.recordRecovery({
+          attemptId: started.attemptId,
+          observed: "abandoned",
+          proposedStatus: "uncertain",
+          detail: "no turn in flight after a restart",
+        }),
+      );
+      const swept = await onStore(second, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(swept?.status).toBe("uncertain");
+      expect(swept?.wind_down_end).toBe("server_stopped");
+      expect(swept?.uncertain_call?.split("\n")).toEqual([
+        expect.stringContaining("curl /loop"),
+        expect.stringContaining("curl /after-the-request"),
+      ]);
+      expect(await resumeChains(second)).toBe(1);
+      await expectCutOffRecord(second, intentId, started.attemptId);
+    } finally {
+      await second.runtime.dispose();
+    }
+  });
+
+  test("a harness that will not take the request: recorded as asked with its refusal, force-stopped at the deadline, the intent held in place for Resume", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await pauseGoal(world);
+      world.fake.refuseSteers(true);
+      const asked = await askWindDown(world, started.attemptId);
+      expect(asked._tag).toBe("undelivered");
+      const recorded = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(recorded?.wind_down_at).not.toBeNull();
+      expect(recorded?.wind_down_refused).toContain(
+        "the harness would not take it",
+      );
+      await world.run(
+        Effect.flatMap(RunSupervisor, (runs) =>
+          runs.forceStop(started.attemptId),
+        ),
+      );
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.status).toBe("interrupted");
+      expect(row?.wind_down_end).toBe("force_stopped");
+      expect(row?.handoff_reason).toBe(
+        "its harness would not take the wind-down request, and it was force-stopped when the window ran out",
+      );
+      const kinds = (await eventsOf(world, intentId)).map((each) => each.kind);
+      expect(kinds).toContain("intent.chain.wound_down");
+      expect(kinds).not.toContain("intent.chain.paused");
+      expect(
+        await onStore(world, (store) => store.pauseHeld(intentId)),
+      ).toMatchObject({ resumeFrom: started.attemptId, workerIndex: 0 });
+      const history = await historyOf(world, intentId);
+      expect(history).toContain(
+        "Its worker's harness would not take the wind-down request, and it was force-stopped when the wind-down ran out (the goal was paused). It is open again and keeps its place: when the goal resumes, Worker 1 starts a new attempt from it.",
+      );
+      expect(history.join("\n")).not.toContain("the server stopped");
+      const view = await attemptView(world, intentId);
+      expect(view?.windDown?.refused).toContain("the harness would not take it");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a force-stop with parallel calls in flight records every one of them as uncertain", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(started.harnessSessionId).windDownSilent = true;
+      await Bun.sleep(30);
+      for (const [callId, path] of [
+        ["c-1", "/one"],
+        ["c-2", "/two"],
+        ["c-3", "/three"],
+      ] as const)
+        await narrate(world, started.harnessSessionId, {
+          _tag: "toolCall",
+          callId,
+          tool: "Bash",
+          input: JSON.stringify({ command: `curl ${path}` }),
+        });
+      await narrate(world, started.harnessSessionId, {
+        _tag: "toolResult",
+        callId: "c-2",
+        tool: "Bash",
+        output: "200",
+        failed: false,
+      });
+      await Bun.sleep(30);
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await world.run(
+        Effect.flatMap(RunSupervisor, (runs) =>
+          runs.forceStop(started.attemptId),
+        ),
+      );
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.uncertain_call?.split("\n")).toEqual([
+        expect.stringContaining("curl /one"),
+        expect.stringContaining("curl /three"),
+      ]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a resume keeps the model the operator picked by hand on Run; a resume at another worker does not", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.start({ ...input(world, intentId), model: "picked-by-hand" }),
+        ),
+      );
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      expect(
+        (await onStore(world, (store) => store.pauseHeld(intentId)))?.pick,
+      ).toEqual({ instanceId: null, model: "picked-by-hand", modelOptions: null });
+      await pauseGoal(world, false);
+      const resumed = await world.run(
+        Effect.flatMap(RunSupervisor, (runs) =>
+          runs.resume({
+            targetId: TARGET,
+            intentId,
+            fromAttemptId: started.attemptId,
+            workerIndex: 0,
+            workspace: world.workspace,
+            title: "bit: shop",
+            startedAutomatically: true,
+          }),
+        ),
+      );
+      const rows = await attemptsOf(world, intentId);
+      expect(rows.map((row) => row.model_id)).toEqual([
+        "picked-by-hand",
+        "picked-by-hand",
+      ]);
+      // A second pause and resume keeps it too: the resumed attempt recorded the pick.
+      await pauseGoal(world);
+      await askWindDown(world, resumed.attemptId);
+      await release(world, resumed.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      // The operator resumes it at worker 2 instead: that worker's own pill.
+      const other = await world.run(
+        Effect.flatMap(RunSupervisor, (runs) =>
+          runs.resume({
+            targetId: TARGET,
+            intentId,
+            fromAttemptId: resumed.attemptId,
+            workerIndex: 1,
+            workspace: world.workspace,
+            title: "bit: shop",
+          }),
+        ),
+      );
+      expect(
+        (await attemptsOf(world, intentId)).map((row) => row.model_id),
+      ).toEqual(["picked-by-hand", "picked-by-hand", "model-2"]);
+      await release(world, other.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
     }
   });
 });

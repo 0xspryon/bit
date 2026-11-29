@@ -21,6 +21,7 @@ import {
 import { Effect, Option } from "effect";
 
 import { observationConditions } from "../mcp/attemptReads";
+import { windDownEndOfRow } from "../persistence/windDownStore";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import {
   definitionOfWorker,
@@ -201,12 +202,26 @@ export const historyLine = (
             ? "the goal was completed"
             : "the goal was paused";
       const worker = workerName(field(payload, "workerIndex"));
+      // How its run ended (bug-forge B fix 1, M1): a server stop is not a wind-down.
+      const end = text(field(payload, "end"));
+      const how =
+        end === "server_stopped"
+          ? `The server stopped while its worker wound down (${event}); whether its last tool calls took effect is unknown`
+          : end === "lost"
+            ? `Its worker's session ended while it wound down (${event}); whether its last tool calls took effect is unknown`
+            : field(payload, "forceStopped") === true || end === "force_stopped"
+              ? field(payload, "refused") === true
+                ? `Its worker's harness would not take the wind-down request, and it was force-stopped when the wind-down ran out (${event})`
+                : `Its worker was force-stopped when the wind-down ran out (${event})`
+              : end === "stopped"
+                ? `Its worker was stopped before it answered the wind-down request (${event})`
+                : `Its worker wound down (${event})`;
       return {
         at,
         who: "loop",
         text:
           field(payload, "woundDown") === true
-            ? `${field(payload, "forceStopped") === true ? `Its worker was force-stopped when the wind-down ran out (${event})` : `Its worker wound down (${event})`}. It is open again and keeps its place: ${why === "paused" || why === null ? `when the goal resumes, ${worker} starts a new attempt from it` : "its chain does not go on"}.`
+            ? `${how}. It is open again and keeps its place: ${why === "paused" || why === null ? `when the goal resumes, ${worker} starts a new attempt from it` : "its chain does not go on"}.`
             : `${event.charAt(0).toUpperCase()}${event.slice(1)} as the chain moved on, so ${worker} did not start. It is open again and keeps its place: ${worker} starts when the goal resumes.`,
       };
     }
@@ -606,6 +621,8 @@ const intentViewOf = (
                   message: "",
                   forceStoppedAt: row.force_stopped_at,
                   uncertainCall: row.uncertain_call,
+                  end: "force_stopped" as const,
+                  refused: null,
                 }
             : {
                 why:
@@ -617,6 +634,10 @@ const intentViewOf = (
                 message: row.wind_down_message ?? "",
                 forceStoppedAt: row.force_stopped_at,
                 uncertainCall: row.uncertain_call,
+                // How its run ended (bug-forge B fix 1): null while it still runs.
+                end:
+                  row.status === "running" ? null : windDownEndOfRow(row),
+                refused: row.wind_down_refused,
               },
         failure: row.failure,
         resumedFrom: row.resumed_from,

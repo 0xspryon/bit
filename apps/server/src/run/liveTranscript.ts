@@ -824,7 +824,9 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         headline: "Wind-down finished",
         body: restart
           ? "The server restarted while the goal's agents wound down; nothing of it runs any more, and its worker and planner sessions are ended."
-          : `Every worker and planner stage the goal asked to wrap up has ended${forced > 0 ? `, ${String(forced)} of them force-stopped when the window ran out` : ""}; their sessions are ended. The goal chat stays open.`,
+          : // Said as what is known when it is written (review 1, N1): a worker's chain step
+            // may still be ending its session for a few seconds after its turn ended.
+            `Every worker and planner stage the goal asked to wrap up has stopped working${forced > 0 ? `, ${String(forced)} of them force-stopped when the window ran out` : ""}; their sessions are ended as each one lets go. The goal chat stays open.`,
         outcome: null,
       };
     }

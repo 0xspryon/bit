@@ -222,7 +222,7 @@ export class GoalWindDowns extends Context.Service<
                 if (!activeIds.has(attemptId)) continue;
                 if (Date.now() >= deadline && !stopped.has(attemptId)) {
                   stopped.add(attemptId);
-                  yield* runs.forceStop(attemptId);
+                  yield* runs.forceStop(attemptId, windDown.why);
                 }
               }
               for (const [roundId, deadline] of rounds) {

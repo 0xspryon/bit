@@ -110,4 +110,20 @@ describe("the Resume after pause brief", () => {
       'No summary: the worker did not write it in time. Read the attempt itself with read_attempt("att-9").',
     );
   });
+
+  test("an attempt the server's stop cut off is said to be, never to have stopped in time (bug-forge B fix 1, M1)", () => {
+    if (resume === undefined) throw new Error("no brief");
+    const text = resumeAfterPauseBriefText(resume.builtIn, {
+      ...base,
+      woundDown: true,
+      cutOff: true,
+      summaryMissing:
+        "the server stopped while it wound down, before it answered the wind-down request; whether its last tool calls took effect is unknown",
+    });
+    expect(text).toContain(
+      "was cut off before it answered — the server stopped, or its session ended, while it wound down — so whether its last tool calls took effect is unknown.",
+    );
+    expect(text).not.toContain("and stopped.");
+    expect(text).toContain('read_attempt("att-9")');
+  });
 });

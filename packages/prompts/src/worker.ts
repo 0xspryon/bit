@@ -499,6 +499,11 @@ export const windDownRequestValues = (input: WindDownRequestInput) => ({
 export interface ResumeAfterPauseInput extends HandoffBriefInput {
   /** The attempt before this one was itself asked to wind down (it did not finish its turn). */
   readonly woundDown: boolean;
+  /**
+   * Its wind-down was cut off before it answered (bug-forge B fix 1): the server stopped, or
+   * its session ended. What it had in flight is uncertain, and it is to be read, not trusted.
+   */
+  readonly cutOff?: boolean | undefined;
 }
 
 export const RESUME_AFTER_PAUSE_SPEC: TemplateSpec = {
@@ -510,7 +515,7 @@ export const RESUME_AFTER_PAUSE_SPEC: TemplateSpec = {
       name: "pause_story",
       required: false,
       description:
-        "How the attempt before this one ended at the pause: asked to wind down and stopped, or finished before the pause and its chain held",
+        "How the attempt before this one ended at the pause: asked to wind down and stopped, cut off by the server stopping while it wound down, or finished before the pause and its chain held",
       mock: "was asked to wind down when the operator paused this goal, and stopped",
     },
   ],
@@ -554,9 +559,12 @@ export const resumeAfterPauseValues = (input: ResumeAfterPauseInput) => {
   return {
     variables: {
       ...variables,
-      pause_story: input.woundDown
-        ? "was asked to wind down when the operator paused this goal, and stopped"
-        : `ended ${input.outcome} before the pause, and the next worker was held until now`,
+      pause_story:
+        input.woundDown && input.cutOff === true
+          ? "was asked to wind down when the operator paused this goal, and was cut off before it answered — the server stopped, or its session ended, while it wound down — so whether its last tool calls took effect is unknown"
+          : input.woundDown
+            ? "was asked to wind down when the operator paused this goal, and stopped"
+            : `ended ${input.outcome} before the pause, and the next worker was held until now`,
     },
     blocks: handoff.blocks,
   };

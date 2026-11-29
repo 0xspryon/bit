@@ -145,12 +145,19 @@ import {
   type ClaimMode,
   type ClaimResult,
   type ObservationStore,
+  type OperatorPick,
   type StoredIntent,
   type StoredIntentSuggestion,
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import type { HandoffRecord } from "../persistence/workerChainStore";
-import type { WindDownWhy } from "../persistence/windDownStore";
+import {
+  callLines,
+  windDownCutOff,
+  windDownEndOfRow,
+  type WindDownEnd,
+  type WindDownWhy,
+} from "../persistence/windDownStore";
 import {
   sessionPermissions,
   attemptSteerMessage,
@@ -525,6 +532,8 @@ interface Dispatch extends RunInput {
    * about what one attempt did.
    */
   readonly replaces?: string | undefined;
+  /** What the operator picked by hand on Run (bug-forge B fix 1); recorded on its start. */
+  readonly operatorPick?: OperatorPick | undefined;
   /**
    * The attempt's own folder, `<workspace>/attempts/<attempt-id>/` (goal port W1): its
    * session's cwd. Absent for a target without a folder of its own: it runs in `workspace`.
@@ -797,11 +806,15 @@ export class RunSupervisor extends Context.Service<
      */
     readonly windDown: (input: WindDownInput) => Effect.Effect<WindDownAsked>;
     /**
-     * Stops one attempt by force when its wind-down's window ran out (slice 6d): the tool
-     * call in flight, if any, is recorded as an uncertain outcome, then the attempt is
+     * Stops one attempt by force when its wind-down's window ran out (slice 6d): every tool
+     * call in flight is recorded as an uncertain outcome, then the attempt is
      * interrupted on the operator's path without being called "Stopped by you". Never fails.
      */
-    readonly forceStop: (attemptId: string) => Effect.Effect<void>;
+    readonly forceStop: (
+      attemptId: string,
+      /** The wind-down's reason, for a start it stops (absent: a pause). */
+      why?: WindDownWhy | undefined,
+    ) => Effect.Effect<void>;
     /**
      * Ends every worker session of a goal this process still holds whose run is over, and
      * revokes every credential of its settled attempts (slice 6d): what a wind-down does last.
@@ -1524,6 +1537,7 @@ const make = Effect.fnUntraced(function* (options?: {
             definitionId: input.definitionId,
             startedAutomatically: input.startedAutomatically === true,
             folder: input.folder,
+            operatorPick: input.operatorPick,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1679,6 +1693,61 @@ const make = Effect.fnUntraced(function* (options?: {
    * the attempt's tool calls and keeps its last few, for the round briefing's "Running now"
    * (goal-loop slice 5a, {@link WorkerActivity}).
    */
+  /**
+   * How an asked attempt's run ended (bug-forge B fix 1, M1), for {@link settle}: `undefined`
+   * for one no wind-down asked. Its turn ending is an answer; a force-stop, the operator's
+   * stop or the stop of a start is a stop; the server closing under it is not a wind-down
+   * that ran its course, and neither is a session lost or a wait that broke.
+   */
+  const windDownEndOf = (
+    held: Supervised | undefined,
+    end: SupervisionEnd,
+    openCalls: ReadonlyMap<string, string>,
+  ):
+    | { readonly end: WindDownEnd; readonly openCalls: readonly string[] }
+    | undefined => {
+    if (held?.windingDown === undefined) return undefined;
+    const how: WindDownEnd =
+      end._tag === "waited"
+        ? "answered"
+        : held.forceStopping
+          ? "force_stopped"
+          : held.stopRequested
+            ? "stopped"
+            : closing
+              ? "server_stopped"
+              : end._tag === "stopped"
+                ? "stopped"
+                : "lost";
+    return { end: how, openCalls: [...openCalls.values()] };
+  };
+
+  /**
+   * Writes an asked attempt's open tool calls to its row (bug-forge B fix 1, M1). One short
+   * statement per tool call or result while it winds down, and never fatal: a call that could
+   * not be kept is only one a killed server cannot name afterwards.
+   */
+  const keepOpenCalls = (
+    targetId: string,
+    attemptId: string,
+    calls: ReadonlyMap<string, string>,
+  ): Effect.Effect<void> =>
+    Effect.scoped(
+      Effect.flatMap(stores.open(targetId), (store) =>
+        store.recordAttemptOpenCalls({
+          attemptId,
+          openCalls: callLines([...calls.values()]),
+        }),
+      ),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          "a winding-down attempt's open tool calls could not be kept on its row",
+          { attemptId, cause },
+        ),
+      ),
+    );
+
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
     attemptId: string,
@@ -1703,22 +1772,35 @@ const make = Effect.fnUntraced(function* (options?: {
             : Effect.void,
           Effect.suspend(() => {
             if (entry.outcome !== undefined) report.narrated = entry.outcome;
+            let callsMoved = false;
             if (report.openCalls !== undefined) {
-              if (entry.detail._tag === "toolCall")
+              if (entry.detail._tag === "toolCall") {
                 report.openCalls.set(
                   entry.detail.callId,
                   `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 300)}`,
                 );
-              else if (entry.detail._tag === "toolResult")
-                report.openCalls.delete(entry.detail.callId);
+                callsMoved = true;
+              } else if (entry.detail._tag === "toolResult")
+                callsMoved = report.openCalls.delete(entry.detail.callId);
             }
-            return entry.detail._tag === "toolCall"
-              ? activity.toolCall(
-                  attemptId,
-                  // Its bare name, on Claude Code and Pi alike (goal port D1).
-                  `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 160)}`,
-                )
-              : Effect.void;
+            // While it winds down its open calls are kept on its row (bug-forge B fix 1,
+            // M1): a server stop that cuts it off still names what was in flight.
+            const kept =
+              callsMoved &&
+              report.openCalls !== undefined &&
+              supervised.get(attemptId)?.windingDown !== undefined
+                ? keepOpenCalls(targetId, attemptId, report.openCalls)
+                : Effect.void;
+            return Effect.andThen(
+              kept,
+              entry.detail._tag === "toolCall"
+                ? activity.toolCall(
+                    attemptId,
+                    // Its bare name, on Claude Code and Pi alike (goal port D1).
+                    `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 160)}`,
+                  )
+                : Effect.void,
+            );
           }),
         ),
       ),
@@ -1757,11 +1839,19 @@ const make = Effect.fnUntraced(function* (options?: {
        */
       readonly stoppedByPlanner?: boolean | undefined;
       /**
-       * Its goal's wind-down asked it to wrap up (slice 6d): `interrupted`, first-hand,
-       * whether it answered in time or was stopped — the turn the harness last reports on is
-       * the wind-down request's, not the work's.
+       * Its goal's wind-down asked it to wrap up (slice 6d), and how its run then ended
+       * (bug-forge B fix 1, M1). One that answered, was force-stopped or was stopped settles
+       * `interrupted`, first-hand — the turn the harness last reports on is the wind-down
+       * request's, not the work's. One the server's stop cut off, or whose session was lost,
+       * settles as any run would, and what it had in flight is an uncertain outcome.
        */
-      readonly woundDown?: boolean | undefined;
+      readonly windDown?:
+        | {
+            readonly end: WindDownEnd;
+            /** Its tool calls without a result when it ended. */
+            readonly openCalls: readonly string[];
+          }
+        | undefined;
     },
   ) {
     const harness = yield* AgentHarness;
@@ -1770,16 +1860,41 @@ const make = Effect.fnUntraced(function* (options?: {
     );
     const harnessSaid =
       asked._tag === "Success" ? asked.success.outcome : undefined;
+    const ranItsCourse =
+      input.windDown !== undefined &&
+      (input.windDown.end === "answered" ||
+        input.windDown.end === "force_stopped" ||
+        input.windDown.end === "stopped");
     const status: AttemptTerminalStatus =
       (input.stoppedByPlanner === true && input.end._tag === "stopped") ||
-      (input.woundDown === true &&
-        (input.end._tag === "stopped" || input.end._tag === "waited"))
+      ranItsCourse
         ? "interrupted"
         : settlementFor({
             end: input.end,
             narrated: input.narrated,
             harness: harnessSaid,
           });
+
+    // How its wind-down ended, before the settlement: the chain step and the views read it.
+    // A run cut off leaves every call it had in flight uncertain; one that ran its course
+    // left none (a force-stop wrote its own already).
+    if (input.windDown !== undefined)
+      yield* store
+        .recordAttemptWindDownEnd({
+          attemptId: input.attemptId,
+          end: input.windDown.end,
+          uncertainCalls: ranItsCourse
+            ? null
+            : callLines(input.windDown.openCalls),
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "how a wound-down attempt's run ended could not be recorded; it reads as cut off by the server",
+              { attemptId: input.attemptId, cause },
+            ),
+          ),
+        );
 
     const settlement = yield* Effect.result(
       store.settleAttempt(input.attemptId, status),
@@ -2087,6 +2202,11 @@ const make = Effect.fnUntraced(function* (options?: {
             : undefined,
       lastRequests,
       woundDown: attempt.wind_down_at !== null,
+      // The server's stop cut its wind-down off (bug-forge B fix 1, M1): the resumed worker
+      // is told so, and to read it, not that it wrapped up.
+      cutOff:
+        attempt.wind_down_at !== null &&
+        windDownCutOff(windDownEndOfRow(attempt)),
     } satisfies HandoffSource;
   });
 
@@ -2342,8 +2462,11 @@ const make = Effect.fnUntraced(function* (options?: {
               narrated: report.narrated,
               stoppedByPlanner:
                 supervised.get(ids.attemptId)?.plannerStopping === true,
-              woundDown:
-                supervised.get(ids.attemptId)?.windingDown !== undefined,
+              windDown: windDownEndOf(
+                supervised.get(ids.attemptId),
+                ending,
+                report.openCalls,
+              ),
             });
             remember(ids.attemptId, settled);
             const waitingStop = settledAnswers.get(ids.attemptId);
@@ -2984,6 +3107,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   summaryMissing: start.handoff.summaryMissing,
                   lastRequests: start.handoff.lastRequests,
                   woundDown: start.handoff.woundDown,
+                  cutOff: start.handoff.cutOff,
                   scopeBlock,
                   folders,
                 })
@@ -3021,6 +3145,18 @@ const make = Effect.fnUntraced(function* (options?: {
           folder,
           model: choice.model,
           modelOptions,
+          // The operator's own pick, as they made it (bug-forge B fix 1): what a resume after
+          // a pause runs on again.
+          operatorPick:
+            input.instanceId === undefined &&
+            input.model === undefined &&
+            input.modelOptions === undefined
+              ? undefined
+              : {
+                  instanceId: input.instanceId ?? null,
+                  model: input.model ?? null,
+                  modelOptions: input.modelOptions ?? null,
+                },
           goal: claim.goal,
           question: claim.question,
           task,
@@ -3450,8 +3586,11 @@ const make = Effect.fnUntraced(function* (options?: {
     intent: StoredIntent,
     attempt: AttemptRow,
   ) {
+    const end = windDownEndOfRow(attempt);
     if (attempt.handoff_state !== "stored") {
       const entries = yield* readMessages(attempt);
+      // An answer after the request counts however the run ended; a run cut off before it
+      // answered is said to be, never "answered with nothing" (bug-forge B fix 1, M1).
       const summary =
         entries === undefined ? "" : summaryAfterWindDown(entries);
       yield* store.recordHandoff(
@@ -3461,12 +3600,11 @@ const make = Effect.fnUntraced(function* (options?: {
           : {
               state: "missing",
               summary: null,
-              reason:
-                entries === undefined
-                  ? "its transcript could not be read after the wind-down"
-                  : attempt.force_stopped_at !== null
-                    ? "it was force-stopped before it answered the wind-down request"
-                    : "it answered the wind-down request with nothing",
+              reason: missingWindDownAnswer(
+                end,
+                entries === undefined,
+                attempt,
+              ),
             },
       );
     }
@@ -3483,6 +3621,9 @@ const make = Effect.fnUntraced(function* (options?: {
           workerIndex: attempt.chain_index ?? 0,
           woundDown: true,
           forceStopped: attempt.force_stopped_at !== null,
+          // How its run ended (bug-forge B fix 1): what the history line says.
+          end,
+          refused: attempt.wind_down_refused !== null,
           status: attempt.status,
         },
       })
@@ -3493,6 +3634,7 @@ const make = Effect.fnUntraced(function* (options?: {
         intentId: intent.intentId,
         attemptId: attempt.id,
         forceStopped: attempt.force_stopped_at !== null,
+        end,
       },
     );
   });
@@ -3988,6 +4130,13 @@ const make = Effect.fnUntraced(function* (options?: {
         }),
       ),
     ).pipe(Effect.mapError(refuse));
+    const afterPause = held?.resumeFrom === input.fromAttemptId;
+    // The operator ran the held attempt on a pick of their own (bug-forge B fix 1): the same
+    // chain worker resuming it runs on that pick again, not on the worker's pill.
+    const pick =
+      afterPause && held?.workerIndex === input.workerIndex
+        ? held.pick
+        : undefined;
     return yield* operatorClaim(
       input.intentId,
       begin(
@@ -3998,6 +4147,17 @@ const make = Effect.fnUntraced(function* (options?: {
           targetFolder: input.targetFolder,
           title: input.title,
           startedAutomatically: input.startedAutomatically,
+          ...(pick === undefined
+            ? {}
+            : {
+                ...(pick.instanceId === null
+                  ? {}
+                  : { instanceId: pick.instanceId }),
+                ...(pick.model === null ? {} : { model: pick.model }),
+                ...(pick.modelOptions === null
+                  ? {}
+                  : { modelOptions: pick.modelOptions }),
+              }),
         },
         {
           mode: { _tag: "continue", index: input.workerIndex },
@@ -4006,7 +4166,7 @@ const make = Effect.fnUntraced(function* (options?: {
           definitionId: input.definitionId,
           // The pause held this intent's work at this attempt (slice 6d): "Resume after
           // pause", whoever resumes it.
-          afterPause: held?.resumeFrom === input.fromAttemptId,
+          afterPause,
         },
       ),
     );
@@ -4633,25 +4793,22 @@ const make = Effect.fnUntraced(function* (options?: {
                 })
                 .pipe(Effect.timeout(askTimeout)),
             );
-            if (delivered._tag === "Failure") {
-              const at = Date.now();
-              held.windingDown = { why: input.why, at };
-              yield* Effect.logWarning(
-                "a harness would not take a wind-down request; the attempt is force-stopped when its window runs out",
-                {
-                  attemptId: input.attemptId,
-                  detail: String(delivered.failure),
-                },
-              );
-              return { _tag: "undelivered", at } as const;
-            }
-            held.steered = true;
+            // Recorded either way (review 1, L1): an attempt the harness would not take the
+            // request into is still one its goal's wind-down asked, so its chain step holds
+            // its intent in place for Resume — the refusal said beside the message.
+            const refused =
+              delivered._tag === "Failure"
+                ? delivered.failure.message
+                : undefined;
+            if (delivered._tag === "Success") held.steered = true;
             const at = yield* Effect.scoped(
               Effect.flatMap(stores.open(input.targetId), (store) =>
                 store.recordAttemptWindDown({
                   attemptId: input.attemptId,
                   why: input.why,
                   message,
+                  refused,
+                  openCalls: callLines([...held.openCalls.values()]),
                 }),
               ),
             ).pipe(
@@ -4666,6 +4823,13 @@ const make = Effect.fnUntraced(function* (options?: {
               ),
             );
             held.windingDown = { why: input.why, at };
+            if (delivered._tag === "Failure") {
+              yield* Effect.logWarning(
+                "a harness would not take a wind-down request; the attempt is force-stopped when its window runs out",
+                { attemptId: input.attemptId, detail: refused },
+              );
+              return { _tag: "undelivered", at } as const;
+            }
             yield* Effect.logInfo("a worker attempt was asked to wind down", {
               attemptId: input.attemptId,
               goalId: input.goalId,
@@ -4678,20 +4842,26 @@ const make = Effect.fnUntraced(function* (options?: {
       }),
     );
 
-  const forceStop: RunSupervisor["Service"]["forceStop"] = (attemptId) =>
+  const forceStop: RunSupervisor["Service"]["forceStop"] = (
+    attemptId,
+    why = "paused",
+  ) =>
     detached(
       Effect.gen(function* () {
         const fiber = yield* FiberMap.get(fibers, attemptId);
         if (Option.isNone(fiber)) return;
         const held = supervised.get(attemptId);
         if (held === undefined || !held.started) {
-          yield* stopStartForWindDown(attemptId, "paused");
+          // Said with the wind-down's own reason (review 1, N3): an End or a completion is
+          // not a pause.
+          yield* stopStartForWindDown(attemptId, why);
           return;
         }
         if (held.forceStopping) return;
         held.forceStopping = true;
-        // The call in flight, if any: whether it took effect is not known, and is said so.
-        const uncertainCall = [...held.openCalls.values()].at(-1) ?? null;
+        // Every call in flight — Claude Code runs parallel tool calls (review 1, L2): whether
+        // any of them took effect is not known, and each is said so.
+        const uncertainCall = callLines([...held.openCalls.values()]);
         yield* Effect.scoped(
           Effect.flatMap(stores.open(held.targetId), (store) =>
             store.recordAttemptForceStop({ attemptId, uncertainCall }),
@@ -4826,6 +4996,8 @@ interface HandoffSource {
   readonly lastRequests: string;
   /** It was asked to wind down by its goal's pause (slice 6d). */
   readonly woundDown: boolean;
+  /** Its wind-down was cut off by the server's stop or a lost session (bug-forge B fix 1). */
+  readonly cutOff: boolean;
 }
 
 /**
@@ -4844,6 +5016,34 @@ export const summaryAfterRequest = (
       from = index;
   });
   return lastAssistantText(from < 0 ? [] : entries.slice(from + 1)).trim();
+};
+
+/**
+ * Why a wound-down attempt has no handoff summary (bug-forge B fix 1, M1): said from how its
+ * run ended. A run the server's stop cut off answered nothing, and the next worker is told to
+ * read it rather than that it said nothing.
+ */
+export const missingWindDownAnswer = (
+  end: WindDownEnd,
+  unreadable: boolean,
+  attempt: { readonly wind_down_refused: string | null },
+): string => {
+  switch (end) {
+    case "server_stopped":
+      return "the server stopped while it wound down, before it answered the wind-down request; whether its last tool calls took effect is unknown";
+    case "lost":
+      return "its session ended while it wound down, before it answered the wind-down request; whether its last tool calls took effect is unknown";
+    case "force_stopped":
+      return attempt.wind_down_refused !== null
+        ? "its harness would not take the wind-down request, and it was force-stopped when the window ran out"
+        : "it was force-stopped before it answered the wind-down request";
+    case "stopped":
+      return "it was stopped before it answered the wind-down request";
+    case "answered":
+      return unreadable
+        ? "its transcript could not be read after the wind-down"
+        : "it answered the wind-down request with nothing";
+  }
 };
 
 /**
