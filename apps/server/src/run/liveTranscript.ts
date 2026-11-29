@@ -802,12 +802,32 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
               : "Goal resumed",
         body:
           event.kind === "goal.paused"
-            ? "The goal was paused: no new planner rounds or attempts start until it is resumed."
+            ? "The goal was paused: no new planner rounds or attempts start until it is resumed, and what runs is asked to wrap up."
             : (event.payload as { first?: unknown } | null)?.first === true
               ? "The goal was started: planner rounds and attempts may start."
               : "The goal was resumed: planner rounds and attempts may start again.",
         outcome: null,
       };
+    // A goal's wind-down finished (slice 6d): every worker and planner stage it asked has
+    // ended, and their sessions with them. Its goal-agent chats were never part of it.
+    case "goal.wound_down": {
+      const why = text(event.payload, "why");
+      const forced = count(event.payload, "forceStopped");
+      const restart = text(event.payload, "settledBy") === "restart";
+      return {
+        ...base,
+        kind: "record.other",
+        goalStatus: {
+          goalId: event.subjectId,
+          status: why === "paused" ? "paused" : "ended",
+        },
+        headline: "Wind-down finished",
+        body: restart
+          ? "The server restarted while the goal's agents wound down; nothing of it runs any more, and its worker and planner sessions are ended."
+          : `Every worker and planner stage the goal asked to wrap up has ended${forced > 0 ? `, ${String(forced)} of them force-stopped when the window ran out` : ""}; their sessions are ended. The goal chat stays open.`,
+        outcome: null,
+      };
+    }
     case "goal.defaults.saved":
       return {
         ...base,

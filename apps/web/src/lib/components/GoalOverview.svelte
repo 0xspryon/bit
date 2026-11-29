@@ -6,12 +6,15 @@
    * questions and the notes sent to it (slice 4b); then At a glance and Recent intent
    * changes (slice 5b, `GoalGlance`).
    *
-   * **Pause, this slice:** no new planner rounds and no new attempts; nothing running is
-   * stopped. The 5-minute wind-down is slice 6's.
+   * **Pause** (slice 6d, bug-forge B): no new planner rounds and no new attempts, and every
+   * running worker and the round in flight are asked to wrap up, then force-stopped when
+   * their window runs out (five minutes); then their sessions are ended. While that runs the
+   * actions say so: "Pausing · 2 agents winding down · 4:12 left" (A9 H1). Goal-agent chats
+   * are never ended.
    *
-   * **Ending is one-way and says what it does before it is confirmed (H1b).** It records that
-   * the goal is over, closes the goal agent's session and stops new planner rounds; it does
-   * not stop a run already going, which the dialog says rather than promising more.
+   * **Ending is one-way and says what it does before it is confirmed (H1b).** The same
+   * wind-down, then the goal is over. The dialog says what stops, what is kept, and that the
+   * goal chat stays open (the operator's decision, over A9's text).
    */
   import {
     goalIsOpen,
@@ -32,12 +35,31 @@
     IconPlay,
     IconTrash,
   } from "../icons";
-  import { goalTitle, statusLabel, whenText } from "../goalFormat";
+  import {
+    goalTitle,
+    statusLabel,
+    whenText,
+    windDownLine,
+  } from "../goalFormat";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
 
   let goal = $derived(app.openGoalView);
+
+  /** The clock the wind-down's time left is read against: ticks only while one runs. */
+  let now = $state(Date.now());
+  let windingDown = $derived(goal?.windDown != null);
+  $effect(() => {
+    if (!windingDown) return;
+    let cancel = (): void => undefined;
+    const tick = (): void => {
+      now = Date.now();
+      cancel = app.countdown.after(1000, tick);
+    };
+    tick();
+    return () => cancel();
+  });
 
   /** Who recorded the ending, as the record's subject. */
   let endedBy = $derived(
@@ -92,7 +114,7 @@
               variant="outline"
               size="sm"
               loading={app.goalPausing.includes(goal.goalId)}
-              title="Pause: no new planner rounds or attempts start until you resume"
+              title="Pause: no new planner rounds or attempts start until you resume, and what runs is asked to wrap up"
               onclick={() => void app.pauseGoal(goal.goalId, true)}
             >
               <IconPause width="11" height="11" />
@@ -130,14 +152,21 @@
             Delete
           </Button>
         </div>
+        {#if goal.windDown != null}
+          <!-- The wind-down (slice 6d, A9 H1): what still runs, and until when at the latest. -->
+          <p class="wind-down" role="status">
+            {windDownLine(goal.windDown, now)}
+          </p>
+        {/if}
         {#if goalNeverStarted(goal)}
           <p class="hint">
             Not started: no planner rounds or attempts run until you start it.
           </p>
         {:else if goal.status === "paused"}
           <p class="hint">
-            Paused: no new planner rounds or attempts start. Work that was
-            already running is not stopped.
+            Paused: no new planner rounds or attempts start. Running workers and
+            planner stages were asked to wrap up within 5 minutes, then stopped;
+            the goal chat stays open.
           </p>
         {/if}
         {#if app.goalPauseDetail !== ""}
@@ -180,6 +209,11 @@
             {/if}
           </div>
         </div>
+        {#if goal.windDown != null}
+          <p class="wind-down" role="status">
+            {windDownLine(goal.windDown, now)}
+          </p>
+        {/if}
         {#if app.goalEndDetail !== ""}
           <p class="hint" role="status">{app.goalEndDetail}</p>
         {/if}
@@ -204,17 +238,19 @@
           <p class="quoted">{title}</p>
           {#if ending}
             <p>
-              Ending is one-way. The goal agent's session closes and no new
-              planner rounds start; a run already going keeps going until you
-              stop it. The goal moves to <strong>Ended by operator</strong> and keeps
-              everything recorded so far. If it was achieved, mark it complete instead.
+              Ending is one-way. No new rounds start. Running workers and
+              planner stages get 5 minutes to wrap up, then every worker and
+              planner session is ended; your goal-agent chats stay open. The
+              goal becomes <strong>Ended by operator</strong> and keeps everything
+              recorded so far. If it was achieved, mark it complete instead.
             </p>
           {:else}
             <p>
-              Completing is one-way. The goal agent's session closes and no new
-              planner rounds start; a run already going keeps going until you
-              stop it. The goal moves to <strong>Completed · Met</strong> and keeps
-              everything recorded so far.
+              Completing is one-way. No new rounds start. Running workers and
+              planner stages get 5 minutes to wrap up, then every worker and
+              planner session is ended; your goal-agent chats stay open. The
+              goal becomes <strong>Completed · Met</strong> and keeps everything recorded
+              so far.
             </p>
           {/if}
           <label for="goal-end-reason">
@@ -347,6 +383,13 @@
     margin: 0;
     color: var(--text-muted);
     font: 400 12px/16px var(--font-sans);
+  }
+  /* The wind-down in progress (slice 6d): a state line, in the warning tone. */
+  .wind-down {
+    margin: 0;
+    color: var(--state-fg-warning);
+    font: 500 12px/16px var(--font-sans);
+    font-variant-numeric: tabular-nums;
   }
   .dialog {
     display: flex;

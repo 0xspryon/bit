@@ -369,11 +369,45 @@ export const intentActionLabel = (
   }
 };
 
+/** Why a goal's agents wind down, as two words (slice 6d): the attempt card's reason. */
+export const windDownReasonLabel = (
+  why: "paused" | "ended" | "completed",
+): string =>
+  why === "paused"
+    ? "Goal paused"
+    : why === "ended"
+      ? "Goal ended"
+      : "Goal completed";
+
+/** What the goal is doing while its agents wind down: "Pausing", "Ending", "Completing". */
+export const windDownVerb = (why: "paused" | "ended" | "completed"): string =>
+  why === "paused" ? "Pausing" : why === "ended" ? "Ending" : "Completing";
+
+/** Minutes and seconds left, "4:12"; "0:00" once the deadline has passed. */
+export const clockLeft = (deadlineAt: number, now: number): string => {
+  const seconds = Math.max(0, Math.ceil((deadlineAt - now) / 1000));
+  return `${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
+};
+
+/**
+ * A goal's wind-down in one line (slice 6d, A9 H1): "Pausing · 2 agents winding down · 4:12
+ * left", or "Pausing · winding down" while the server has not counted them yet.
+ */
+export const windDownLine = (
+  windDown: NonNullable<GoalView["windDown"]>,
+  now: number,
+): string =>
+  windDown.agents === 0
+    ? `${windDownVerb(windDown.why)} · winding down`
+    : `${windDownVerb(windDown.why)} · ${plural(windDown.agents, "agent", "agents")} winding down · ${clockLeft(windDown.deadlineAt, now)} left`;
+
 /** An attempt's own state as its chip says it (H4g). */
 export const attemptStateLabel = (
   attempt: IntentView["attemptList"][number],
 ): string => {
-  if (attempt.status === "running") return "Running";
+  // Asked to wrap up by its goal's wind-down (slice 6d), and still at it.
+  if (attempt.status === "running")
+    return attempt.windDown == null ? "Running" : "Winding down";
   // A start whose row was written but that never ran (fix 2, M-1).
   if (attempt.startRefusal !== null) return "Could not start";
   // A planner round's stop (slice 6c, H4g): "Stopped by planner · <its two words>".
@@ -382,6 +416,11 @@ export const attemptStateLabel = (
       ? "Stopped by planner"
       : `Stopped by planner · ${attempt.stop.reason}`;
   if (attempt.stop !== null) return "Stopped by you";
+  // Its goal's wind-down (slice 6d): the two-word reason, or the force-stop.
+  if (attempt.windDown != null)
+    return attempt.windDown.forceStoppedAt !== null
+      ? "Force-stopped"
+      : windDownReasonLabel(attempt.windDown.why);
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "uncertain") return "Outcome unknown";
   if (attempt.status === "interrupted") return "Interrupted";
@@ -491,8 +530,6 @@ export const attemptsText = (attempts: number): string =>
 export const notRunnableBecause = (
   intent: Pick<IntentView, "status" | "claimedByAttemptId">,
   goalStatus: GoalStatus | undefined,
-  /** The goal is paused because it has never run (bug-forge 5): "start", not "resume". */
-  neverStarted = false,
 ): string | null => {
   if (intent.status === "claimed") {
     return `Its workers are running it${
@@ -514,11 +551,10 @@ export const notRunnableBecause = (
     return "The planner closed it, citing attempts that answer it; reopen it to run it.";
   if (intent.status === "proposed")
     return "It waits for your approval before it can run.";
-  if (goalStatus === "paused") {
-    return neverStarted
-      ? "This goal has not started, and nothing runs under it until you start it."
-      : "This goal is paused, and nothing new runs under it until it is resumed.";
-  }
+  // Run is offered only on a running goal, so a goal that has never started — paused until
+  // its first Start — never reaches here with its own sentence (bug-forge B, phase A review 2).
+  if (goalStatus === "paused")
+    return "This goal is paused, and nothing new runs under it until it is resumed.";
   if (goalStatus !== undefined && goalStatus !== "running") {
     return `This goal is ${statusLabel(goalStatus)}, and nothing new runs under a goal that has ended.`;
   }

@@ -76,8 +76,6 @@
    * pointer event, so the reason would be unreadable by exactly the two routes it has to
    * be readable by. Nothing is wired to it, so activating it does nothing at all.
    */
-  import { goalNeverStarted } from "@bit/contracts";
-
   import Button from "./Button.svelte";
   import HarnessPicker from "./HarnessPicker.svelte";
   import { IconArrowUp, IconPlus } from "../icons";
@@ -149,11 +147,7 @@
   let blocked = $derived(
     intent === undefined
       ? null
-      : notRunnableBecause(
-          intent,
-          app.openGoalView?.status,
-          app.openGoalView !== undefined && goalNeverStarted(app.openGoalView),
-        ),
+      : notRunnableBecause(intent, app.openGoalView?.status),
   );
   let suggested = $derived(
     intent === undefined

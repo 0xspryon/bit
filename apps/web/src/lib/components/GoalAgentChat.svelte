@@ -55,12 +55,10 @@
   let groups = $derived(app.goalConversationChat.groups);
   let goal = $derived(app.openGoalView);
   /**
-   * Whether the goal will take a message at all.
-   *
-   * An ended goal's agent has no authority left: every write it made would be refused by
-   * the store, and the server refuses to open a conversation on one. So the composer goes
-   * away rather than submitting into a refusal — and the sentence that replaces it says
-   * which, because a box that is simply gone is a question.
+   * Whether the goal is still open. An ended goal's chat still takes messages (bug-forge B,
+   * the operator's decision 2: goal chats are never ended by End or completion): the operator
+   * talks the result over with the goal agent, whose writes the server refuses and whose
+   * reads still work. The box stays, with a line saying so.
    */
   let goalOpen = $derived(goal === undefined || goalIsOpen(goal.status));
   /**
@@ -70,7 +68,7 @@
   let sessionEnded = $derived(
     !app.goalNewSession && app.goalChatSessionView?.state === "ended",
   );
-  let active = $derived(goalOpen && !sessionEnded && !app.goalSessionMissing);
+  let active = $derived(!sessionEnded && !app.goalSessionMissing);
   /**
    * Words, or files: a message of files alone is let through to Send, which refuses it in
    * the dialog with the reason (A6 U13) rather than leaving the arrow dead without one.
@@ -286,7 +284,7 @@
 >
   <!-- The session picker above the transcript (A9 H2b, goal-loop slice 6a). -->
   <div class="session-bar">
-    <GoalSessionPicker {app} disabled={!goalOpen} />
+    <GoalSessionPicker {app} />
   </div>
   <Chat
     label="Goal conversation"
@@ -446,14 +444,14 @@
     {/snippet}
 
     {#snippet controls()}
-      {#if goalOpen && app.goalSessionMissing}
+      {#if app.goalSessionMissing}
         <!-- A link naming a session this goal does not have (fix 1). -->
         <p class="hint" role="status">
           This session doesn't exist on this goal, so there is nothing to show
           or send to. Pick one of the goal's sessions above, or start a new one
           with +.
         </p>
-      {:else if goalOpen && sessionEnded}
+      {:else if sessionEnded}
         <!-- An ended session (slice 6a): its credential is revoked; another session talks. -->
         <p class="hint">
           This session was ended: its harness session ended and its credential
@@ -461,16 +459,11 @@
           for as long as the harness keeps it. Open another session, or start a
           new one with +.
         </p>
-      {:else if !active}
-        <!--
-        No composer, and a sentence instead of a disabled box. An ended goal's agent has no
-        authority left, so a box that submitted into a refusal would be worse than one that
-        explains itself — the same argument the end control on this page makes.
-      -->
+      {:else if !goalOpen && !app.goalAwaiting}
+        <!-- An ended goal's chat stays open (bug-forge B): said once, under the box. -->
         <p class="hint">
-          This goal has ended, so its agent has no authority left: nothing new
-          is dispatched under it and no planner round is opened on it. What was
-          said is above for as long as the harness keeps it.
+          This goal has ended. Its agent can still talk it over with you and
+          read what was recorded; anything it would change or start is refused.
         </p>
       {:else if app.goalAwaiting}
         <!--

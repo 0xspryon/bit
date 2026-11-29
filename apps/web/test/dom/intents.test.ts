@@ -528,6 +528,83 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     expect(words).toContain("stopped by planner · Out of scope");
   });
 
+  test("a wind-down on the attempt cards: Winding down while it runs, then the two-word reason or Force-stopped, the request folded in full and a call in flight said as unknown (slice 6d)", async () => {
+    const request =
+      '<bit_message kind="wind-down-request">\nThe operator paused this goal, so the work in this session is winding down now.\n</bit_message>';
+    await openIntents([
+      intentView({
+        intentId: "i-w",
+        status: "open",
+        attemptList: [
+          attempt({
+            status: "interrupted",
+            result: null,
+            windDown: {
+              why: "paused",
+              at: AT + 10_000,
+              message: request,
+              forceStoppedAt: AT + 310_000,
+              uncertainCall: "Bash: curl -s http://lab/slow",
+            },
+          }),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            status: "interrupted",
+            result: null,
+            windDown: {
+              why: "ended",
+              at: AT + 20_000,
+              message: request,
+              forceStoppedAt: null,
+              uncertainCall: null,
+            },
+          }),
+        ],
+      }),
+      intentView({
+        intentId: "i-r",
+        status: "claimed",
+        attemptList: [
+          attempt({
+            status: "running",
+            result: null,
+            endedAt: null,
+            windDown: {
+              why: "paused",
+              at: AT + 10_000,
+              message: request,
+              forceStoppedAt: null,
+              uncertainCall: null,
+            },
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-w").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-w");
+    const words = text(details);
+    expect(words).toContain("Force-stopped");
+    expect(words).toContain("Goal ended");
+    expect(words).toContain(
+      "In flight when it was stopped, outcome unknown: Bash: curl -s http://lab/slow",
+    );
+    expect(words).toContain("The intent keeps its place for the next attempt.");
+    const fold = details?.querySelector(".stop-message");
+    expect(text(fold?.querySelector("summary"))).toBe(
+      "Wind-down request to the worker",
+    );
+    // bit's words, without the tag round them.
+    expect(text(fold)).toContain("The operator paused this goal");
+    expect(text(fold)).not.toContain("bit_message");
+    click(row("i-r").querySelector("button.expand") ?? document.body);
+    await settle();
+    const running = text(document.getElementById("intent-details-i-r"));
+    expect(running).toContain("Winding down");
+    expect(running).toContain("It is wrapping up.");
+  });
+
   test("an intent the loop started says so on its row while it runs", async () => {
     await openIntents([
       intentView({

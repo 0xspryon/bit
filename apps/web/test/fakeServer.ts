@@ -471,6 +471,7 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   openPlannerQuestions: 0,
   pendingCriticalActions: 0,
   updatedAt: AT,
+  windDown: null,
   ...over,
 });
 

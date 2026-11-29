@@ -465,7 +465,10 @@
   <div class="right">
     {#if goal !== undefined}
       <!-- The goal's status, running included: a running goal's chip is green (bug-forge 6). -->
-      <GoalStatusChip status={goal.status} />
+      <GoalStatusChip
+        status={goal.status}
+        windingDown={goal.windDown != null}
+      />
     {/if}
     {#if importerShown}
       <CrumbContextMeter

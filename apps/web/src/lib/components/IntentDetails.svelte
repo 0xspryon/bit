@@ -13,6 +13,7 @@
    * attempt, and Resume in another worker… on the latest stopped, uncertain or failed one of
    * an open intent (H4g). Both open the tab's dialogs; the server says what it did.
    */
+  import { splitBitMessage } from "@bit/prompts";
   import { tick, untrack } from "svelte";
 
   import type { IntentView } from "@bit/contracts";
@@ -398,6 +399,41 @@
                 <p class="quiet stop-reason">
                   Its reason: {attempt.stop.goalAgentReason}
                 </p>
+              {/if}
+            {/if}
+            {#if attempt.windDown != null && attempt.stop === null}
+              {@const wind = attempt.windDown}
+              <!-- Its goal's wind-down (slice 6d): when it was asked, and the message in full. -->
+              <p class="quiet stop-line">
+                {wind.why === "paused"
+                  ? "The goal was paused"
+                  : wind.why === "ended"
+                    ? "The goal was ended"
+                    : "The goal was completed"}: asked to wind down {whenText(
+                  wind.at,
+                )}{wind.forceStoppedAt === null
+                  ? attempt.status === "running"
+                    ? ". It is wrapping up."
+                    : ". It wrapped up in time."
+                  : `, force-stopped ${whenText(wind.forceStoppedAt)} when its window ran out.`}
+                {#if attempt.status !== "running"}The intent keeps its place for
+                  the next attempt.{/if}
+              </p>
+              {#if wind.uncertainCall !== null}
+                <!-- A call in flight at the force-stop: whether it took effect is unknown. -->
+                <p class="quiet stop-reason">
+                  In flight when it was stopped, outcome unknown: <span
+                    class="mono">{wind.uncertainCall}</span
+                  >
+                </p>
+              {/if}
+              {#if wind.message !== ""}
+                <details class="fold stop-message">
+                  <summary>Wind-down request to the worker</summary>
+                  <p class="summary">
+                    {splitBitMessage(wind.message)?.framing ?? wind.message}
+                  </p>
+                </details>
               {/if}
             {/if}
             {#if attempt.startRefusal !== null}

@@ -6,12 +6,18 @@
    * The word carries the meaning. **Running is green**, dot and word, as every live running
    * state is (bug-forge 6, 2026-11-28: it was monochrome and absent while running); the
    * other statuses stay monochrome.
+   *
+   * **While the goal's agents wind down** (slice 6d) the chip says so after its status:
+   * "Paused · winding down", "Ended by operator · winding down".
    */
   import type { GoalStatus } from "@bit/contracts";
   import { IconCheck, IconFlag, IconPause } from "../icons";
   import { statusLabel } from "../goalFormat";
 
-  let { status }: { status: GoalStatus } = $props();
+  let {
+    status,
+    windingDown = false,
+  }: { status: GoalStatus; windingDown?: boolean } = $props();
 </script>
 
 <span class={["chip", status]}>
@@ -24,7 +30,7 @@
   {:else}
     <IconFlag width="11" height="11" />
   {/if}
-  {statusLabel(status)}
+  {statusLabel(status)}{windingDown ? " · winding down" : ""}
 </span>
 
 <style>
