@@ -192,6 +192,12 @@ export const DEFAULT_AGENT_QUERY: AgentSessionsQueryState = {
  */
 export const AGENT_SESSIONS_REFRESH_MS = 2_500;
 
+/**
+ * How long the record frames that move a goal's row settle before the open Goals list is
+ * read again (bug-forge C1 fix 2, L1): a round that adds five intents is one read, not five.
+ */
+export const GOALS_REFRESH_MS = 500;
+
 /** How long a failed planner-channels read waits before it is tried again (slice 4b L3). */
 export const PLANNER_CHANNELS_RETRY_MS = 5_000;
 
@@ -799,6 +805,8 @@ export class App {
   #agentSessionsRead = 0;
   /** A refresh scheduled by live frames, or `undefined` (A7 U8b). */
   #agentSessionsRefresh: (() => void) | undefined;
+  /** A Goals list re-read scheduled by live record frames, or `undefined` (C1 fix 2, L1). */
+  #goalsRefresh: (() => void) | undefined;
   /**
    * The order the rail's counts were asked for in, by every read that carries them — the
    * page's and the rail's own — and the newest whose answer has been applied. An answer
@@ -7121,6 +7129,7 @@ export class App {
     // And words from a session this tab thinks idle start its turn watch (A6 U6).
     this.importer.noteActivity(frame);
     this.#refreshIntentsFor(targetId, frame);
+    this.#refreshGoalsListFor(targetId, frame);
     this.#refreshGoalStatusFor(targetId, frame);
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
@@ -7159,6 +7168,44 @@ export class App {
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
     }
+  }
+
+  /**
+   * Re-reads the Goals list, while it is the screen, when the record says a goal's row moved
+   * (bug-forge C1 fix 2, L1): an attempt started or settled, or an intent changed, anywhere —
+   * through the API, the goal loop or another tab. The row's "Outcome unknown on N intents"
+   * and its counts come from that read, and the Overview already follows the same records
+   * through {@link #refreshIntentsFor}.
+   *
+   * Only the list on screen: a goal's own page re-reads its goal there, and a list nobody is
+   * looking at is read on entry. Debounced by {@link GOALS_REFRESH_MS}, and only once the
+   * history has arrived, for {@link #refreshIntentsFor}'s reason.
+   */
+  #refreshGoalsListFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record") return;
+    if (
+      frame.kind !== "run.started" &&
+      frame.kind !== "run.settled" &&
+      !frame.kind.startsWith("intent.")
+    )
+      return;
+    if (!this.#goalsListShown(targetId)) return;
+    if (this.#goalsRefresh !== undefined) return;
+    this.#goalsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#goalsRefresh = undefined;
+      if (this.#goalsListShown(targetId)) void this.loadGoals(targetId);
+    });
+  }
+
+  /** Whether the open screen is `targetId`'s Goals list. */
+  #goalsListShown(targetId: string): boolean {
+    return (
+      this.screen === "target" &&
+      this.viewTargetId === targetId &&
+      this.navItem === "goals" &&
+      this.openGoalId === ""
+    );
   }
 
   /**

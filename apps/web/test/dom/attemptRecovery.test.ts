@@ -11,7 +11,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import type { GoalView, IntentView, TargetView } from "@bit/contracts";
 
-import { App } from "../../src/lib/app.svelte";
+import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import type { GoalTab } from "../../src/lib/place";
@@ -21,6 +21,7 @@ import {
   goalView,
   intentView,
   liveCursor,
+  liveItem,
   ok,
   targetSummary,
   targetView,
@@ -287,5 +288,153 @@ describe("the live feed's state, without the bar", () => {
     expect(text(document.querySelector(".titlebar .right"))).not.toContain(
       "Live feed reconnecting",
     );
+  });
+});
+
+/**
+ * Review 2's surviving mutants W04, W07 and W09 (bug-forge C1 fix 2, L3): each line is about
+ * one goal, or one target's feed, and another's must not reach it.
+ */
+describe("each notice is about its own goal and its own feed", () => {
+  /** Another goal's attempts, which startup recovery settled or found still running. */
+  const ELSEWHERE: TargetView["recoveries"] = [
+    {
+      attemptId: "att_elsewhere_settled",
+      intentId: "intent-elsewhere",
+      goalId: "goal_2",
+      status: "succeeded",
+      disposition: "settled",
+      observedStatus: "succeeded",
+      detail: "session ses_9 reported outcome 'succeeded'",
+      reconciledAt: AT,
+    },
+    {
+      attemptId: "att_elsewhere_running",
+      intentId: "intent-elsewhere",
+      goalId: "goal_2",
+      status: "running",
+      disposition: "still_running",
+      observedStatus: "running",
+      detail: "",
+      reconciledAt: AT,
+    },
+  ];
+
+  test("Overview counts only this goal's reconciled attempts (W04)", async () => {
+    await open({
+      tab: "overview",
+      recoveries: [...RECOVERIES, ...ELSEWHERE],
+    });
+    const words = text(document.querySelector("section.check"));
+    expect(words).toContain("1 attempt reconciled after a restart");
+    expect(words).not.toContain("2 attempts reconciled");
+    expect(words).not.toContain("ses_9");
+  });
+
+  test("the Goals row counts only its own goal's unsupervised attempts (W07)", async () => {
+    await open({
+      listOnly: true,
+      goal: { unknownOutcomes: 0 },
+      recoveries: ELSEWHERE,
+    });
+    expect(text(document.querySelector("tr.row"))).not.toContain(
+      "unsupervised",
+    );
+  });
+
+  test("the feed chip is about the target on screen, not another target's feed (W09)", async () => {
+    const { app } = await open({ tab: "intents" });
+    const right = () => text(document.querySelector(".titlebar .right"));
+    app.liveReconnecting = true;
+    app.liveTargetId = "another-target";
+    await settle();
+    expect(right()).not.toContain("Live feed reconnecting");
+    // The same state on this target's feed is the chip: the guard is what kept it away.
+    app.liveTargetId = app.viewTargetId;
+    await settle();
+    expect(right()).toContain("Live feed reconnecting…");
+  });
+});
+
+/**
+ * Bug-forge C1 fix 2, L1: an attempt started or settled outside this tab — through the API,
+ * by the goal loop, in another tab — moves a goal's row, so the open Goals list is read
+ * again on its record, once for a burst of them.
+ */
+describe("the Goals list follows the record", () => {
+  const goalsTimer = (clock: FakeCountdown) =>
+    clock.live.find((armed) => armed.ms === GOALS_REFRESH_MS);
+
+  test("an attempt started elsewhere refreshes the row's unknown-outcome line", async () => {
+    const { fake, clock } = await open({
+      listOnly: true,
+      goal: { unknownOutcomes: 2 },
+    });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(text(document.querySelector("tr.row"))).toContain(
+      "Outcome unknown on 2 intents",
+    );
+    const before = fake.countOf("goals");
+    fake.onGoals = () =>
+      ok({
+        goals: [
+          goalView({ goalId: "goal_1", status: "running", unknownOutcomes: 1 }),
+        ],
+      });
+    // A burst: one re-read for all of it.
+    fake.watch.send(
+      liveItem({ id: "record:e1", sequence: 1, kind: "run.started" }),
+    );
+    fake.watch.send(
+      liveItem({ id: "record:e2", sequence: 2, kind: "intent.chain" }),
+    );
+    await settle();
+    expect(fake.countOf("goals")).toBe(before);
+    expect(
+      clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS),
+    ).toHaveLength(1);
+    goalsTimer(clock)?.fire();
+    await settle();
+    expect(fake.countOf("goals")).toBe(before + 1);
+    expect(text(document.querySelector("tr.row"))).toContain(
+      "Outcome unknown on 1 intent",
+    );
+  });
+
+  test("records that move no row, narration, and history re-read nothing", async () => {
+    const { fake, clock } = await open({ listOnly: true });
+    // History, before the feed has caught up.
+    fake.watch.send(
+      liveItem({ id: "record:e1", sequence: 1, kind: "run.settled" }),
+    );
+    await settle();
+    expect(goalsTimer(clock)).toBeUndefined();
+    fake.watch.send(liveCursor({ sequence: 1, caughtUp: true }));
+    await settle();
+    fake.watch.send(
+      liveItem({ id: "record:e2", sequence: 2, kind: "observation.recorded" }),
+    );
+    fake.watch.send(
+      liveItem({
+        id: "activity:3",
+        origin: "activity",
+        sequence: null,
+        kind: "intent.added",
+      }),
+    );
+    await settle();
+    expect(goalsTimer(clock)).toBeUndefined();
+  });
+
+  test("on a goal's own page the list is not read", async () => {
+    const { fake, clock } = await open({ tab: "overview" });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    fake.watch.send(
+      liveItem({ id: "record:e1", sequence: 1, kind: "run.settled" }),
+    );
+    await settle();
+    expect(goalsTimer(clock)).toBeUndefined();
   });
 });
