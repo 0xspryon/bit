@@ -141,11 +141,13 @@ import {
   type HarnessCandidate,
 } from "./harness/resolver";
 import {
+  claudeCodeScopePrefix,
   piScopePrefix,
   probeUserScopes,
   reapUserScopes,
   renderScopeReapOutcome,
   serverScopeId,
+  withScopePrefix,
   type ScopeAvailability,
 } from "./harness/userScopes";
 import { ScopeImportProgress } from "./import/progress";
@@ -320,15 +322,16 @@ const fleet = FleetStore.layer(HUNT_ROOT);
 const OWNED_PROCESSES = ownedProcessDirectory(HUNT_ROOT);
 
 /**
- * Every Pi scope this installation starts is named `bit-pi-<id>-…`, `<id>` a hash of the
- * fleet root (`harness/userScopes.ts`): the reaper below stops only these, never another
- * bit server's on this machine.
+ * Every Pi scope this installation starts is named `bit-pi-<id>-…`, and every Claude Code
+ * scope `bit-cc-<id>-…`, `<id>` a hash of the fleet root (`harness/userScopes.ts`): the
+ * reaper below stops only these, never another bit server's on this machine.
  */
 const PI_SCOPES = piScopePrefix(serverScopeId(HUNT_ROOT));
+const CLAUDE_CODE_SCOPES = claudeCodeScopePrefix(serverScopeId(HUNT_ROOT));
 
 /**
- * Ends harness processes a previous run of this process left behind: the Pi processes it
- * recorded, and the systemd scopes its Pi sessions ran in.
+ * Ends harness processes a previous run of this process left behind: the Pi processes and
+ * Claude Code CLIs it recorded, and the systemd scopes their sessions ran in.
  *
  * It exists because of one measured fact: `bun --watch` restarts us *in place*, reusing
  * the pid, and tears the old JavaScript context down in the same tick as the `SIGTERM` it
@@ -357,13 +360,17 @@ const reapOrphanedHarnesses = Effect.gen(function* () {
       else console.log(line);
     }
   }
-  // The Pi scopes a killed run left, with what its agents had running in the background.
-  // Looked for whether or not Pi is configured now: an instance removed from the file after
-  // a crash still left its scopes behind.
-  const scopes = yield* reapUserScopes(PI_SCOPES);
-  if (scopes.length > 0) {
+  // The agent scopes a killed run left, with what its agents had running in them. Looked
+  // for whether or not the driver is configured now: an instance removed from the file
+  // after a crash still left its scopes behind.
+  for (const [name, prefix] of [
+    ["pi", PI_SCOPES],
+    ["claude code", CLAUDE_CODE_SCOPES],
+  ] as const) {
+    const scopes = yield* reapUserScopes(prefix);
+    if (scopes.length === 0) continue;
     console.log(
-      `pi scopes: ${String(scopes.length)} left by a previous run of this process`,
+      `${name} scopes: ${String(scopes.length)} left by a previous run of this process`,
     );
     for (const outcome of scopes) {
       const line = `  ${renderScopeReapOutcome(outcome)}`;
@@ -374,22 +381,22 @@ const reapOrphanedHarnesses = Effect.gen(function* () {
 });
 
 /**
- * Whether Pi sessions get a systemd user scope each, probed once, after the reap and
- * before any harness layer is built (`piCandidate` reads it as its layer is built, which
- * the boot's order puts after this). Not probed when no Pi instance is configured.
+ * Whether agent sessions get a systemd user scope each, probed once, after the reap and
+ * before any harness layer is built (`piCandidate` and `claudeCodeCandidate` read it as
+ * their layers are built, which the boot's order puts after this). One probe for every
+ * driver; each names its scopes with its own prefix ({@link withScopePrefix}).
  */
-let piContainment: ScopeAvailability = {
+let agentContainment: ScopeAvailability = {
   _tag: "unavailable",
   reason: "the startup check did not run",
 };
 
-const checkPiContainment = Effect.gen(function* () {
-  if (!(INSTANCE_CONFIG ?? []).some((config) => config.driver === "pi")) return;
-  piContainment = yield* probeUserScopes(PI_SCOPES);
+const checkAgentContainment = Effect.gen(function* () {
+  agentContainment = yield* probeUserScopes(PI_SCOPES);
   console.log(
-    piContainment._tag === "available"
-      ? `pi containment: one systemd user scope per session (${PI_SCOPES}*.scope)`
-      : `pi containment: none — ${piContainment.reason}; a job a Pi agent leaves running in the background can outlive its session`,
+    agentContainment._tag === "available"
+      ? `agent containment: one systemd user scope per session (${PI_SCOPES}*.scope, ${CLAUDE_CODE_SCOPES}*.scope), ended with the session or with this server`
+      : `agent containment: none — ${agentContainment.reason}; a job an agent leaves running in the background can outlive its session, and after this server is killed outright a Claude Code CLI runs on until the next start ends it`,
   );
 });
 
@@ -577,9 +584,9 @@ const INSTANCE_CONFIG = ((): readonly InstanceConfig[] | undefined => {
 /**
  * One Claude Code instance, over the Claude Agent SDK.
  *
- * **No process of ours, and no `cwd` here.** The SDK spawns and owns the CLI per session,
- * and the directory is a per-session argument, so this layer has no long-lived process to
- * set up. The stock instance reads the user's own Claude Code login; a configured one reads
+ * **No long-lived process of ours, and no `cwd` here.** A CLI is spawned per session (by
+ * the harness, in a scope of its own when {@link agentContainment} allows), and the
+ * directory is a per-session argument, so this layer has no long-lived process to set up. The stock instance reads the user's own Claude Code login; a configured one reads
  * the login or provider settings in its own config folder, which bit passes as a path and
  * never opens.
  *
@@ -620,6 +627,10 @@ const claudeCodeCandidate = (
           HUNT_ROOT,
           config.instanceId,
         ),
+        // Contained like Pi's (bug-forge B fix 2): a scope per CLI, ended with this
+        // server, and a record the next boot ends it by.
+        recordDirectory: OWNED_PROCESSES,
+        containment: withScopePrefix(agentContainment, CLAUDE_CODE_SCOPES),
       }),
     ),
     modelLabels: modelLabelsOf(config),
@@ -661,7 +672,7 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
         instanceId: config.id,
         displayName: config.displayName,
         recordDirectory: OWNED_PROCESSES,
-        containment: piContainment,
+        containment: agentContainment,
         ...(config.memoryMax === undefined
           ? {}
           : { memoryMax: config.memoryMax }),
@@ -1654,7 +1665,7 @@ const booted = await Effect.runPromiseExit(
     Effect.raceFirst(
       Effect.andThen(
         Effect.andThen(
-          Effect.andThen(reapOrphanedHarnesses, checkPiContainment),
+          Effect.andThen(reapOrphanedHarnesses, checkAgentContainment),
           Effect.andThen(
             prepareFleet.pipe(Effect.provide(fleet)),
             Effect.andThen(

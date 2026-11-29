@@ -203,12 +203,21 @@ import {
 } from "./questions";
 import { claudeCodeMessageId } from "./messageId";
 import {
+  forgetOwnedProcess,
   leadsOwnGroup,
+  recordOwnedProcess,
   stopOwnedChild,
   trackProcessTree,
   type ProcessTree,
   type StopBounds,
 } from "./ownedProcesses";
+import {
+  scopedCommand,
+  scopeHandle,
+  scopeUnitFor,
+  type ScopeAvailability,
+  type ScopeHandle,
+} from "./userScopes";
 import { workerHistorySdk } from "./claudeHistory";
 import {
   defaultClaudeConfigDir,
@@ -1079,6 +1088,18 @@ interface OwnedCli {
    */
   readonly tree: ProcessTree;
   /**
+   * The systemd user scope the CLI runs in, when the server can give one
+   * ({@link ClaudeCodeHarnessOptions.containment}): then {@link tree} is this scope, which
+   * holds everything the CLI ever starts, and its watcher ends it when the server dies
+   * (`userScopes.ts`, bug-forge B fix 2).
+   */
+  readonly scope: ScopeHandle | undefined;
+  /**
+   * The owned-process record of the CLI (`ownedProcesses.ts`), so the next boot ends a CLI
+   * this server left running; dropped once the CLI and its tree are gone.
+   */
+  readonly record: string | undefined;
+  /**
    * The stop under way, if one is. A second asker — `endSession` arriving while the exit
    * handler stops what a dead CLI left — waits for it rather than starting another, so
    * "gone when the end returns" still holds and the tree is not read twice per poll.
@@ -1172,6 +1193,28 @@ export interface ClaudeCodeHarnessOptions {
    * started is known before it can be orphaned. Tests shorten it.
    */
   readonly cliTreeRefresh?: number;
+  /**
+   * Whether each CLI starts in a systemd user scope of its own (`userScopes.ts`), as the
+   * server's startup probe found it, under this harness's own prefix (`bit-cc-<server>-`).
+   * Absent: no scope, the process-tree tracker alone, as before — for tests of that path.
+   *
+   * Why (phase B review 2, M1): a CLI does not exit on its stdin's EOF in the middle of a
+   * turn, so after a lone `SIGKILL` of the server it ran its tool to the end and went on
+   * with the turn, unsupervised, for 10+ minutes. The scope's watcher ends it with the
+   * server instead, about 1.5 s after.
+   */
+  readonly containment?: ScopeAvailability;
+  /**
+   * The owned-process record directory (`ownedProcesses.ts`): every CLI is recorded there
+   * while it runs, so the next boot's reaper ends one this server left behind (a
+   * `bun --watch` restart, or no user scope to end it). Absent: none recorded.
+   */
+  readonly recordDirectory?: string;
+  /**
+   * The pid whose exit ends a CLI's scope: this server's. Tests pass a stand-in's, since a
+   * test cannot kill its own process. Defaults to `process.pid`.
+   */
+  readonly serverPid?: number;
   /**
    * How long after a Stop all, in milliseconds, a turn the CLI opens on its own about a
    * sub-agent a card's Stop stopped is stopped too. Defaults to
@@ -3749,6 +3792,11 @@ export const claudeCodeHarness = (
       const controlTimeout = options.controlTimeout ?? DEFAULT_CONTROL_TIMEOUT;
       const cliStopBounds = options.cliStopBounds ?? DEFAULT_CLI_STOP_BOUNDS;
       const cliTreeRefresh = options.cliTreeRefresh ?? DEFAULT_CLI_TREE_REFRESH;
+      const scopes =
+        options.containment?._tag === "available"
+          ? options.containment.scopes
+          : undefined;
+      const serverPid = options.serverPid ?? process.pid;
       const notificationQuellMillis =
         options.notificationQuellMillis ?? DEFAULT_NOTIFICATION_QUELL_MILLIS;
       const taskStopTimeout =
@@ -3921,9 +3969,11 @@ export const claudeCodeHarness = (
             cliStopBounds,
           );
           // Nothing of it is left, so nothing is ever signalled for it again — its pid may
-          // already be someone else's. A survivor is kept, for the finalizer to try again.
-          if (outcome !== "survived" && record.cli === cli) {
-            record.cli = undefined;
+          // already be someone else's. A survivor is kept, for the finalizer to try again,
+          // and so is its owned-process record, for the next boot.
+          if (outcome !== "survived") {
+            if (record.cli === cli) record.cli = undefined;
+            yield* released(cli);
           }
           forgetIfFinished(record);
           if (outcome === "survived") {
@@ -3937,6 +3987,17 @@ export const claudeCodeHarness = (
               { sessionId: record.sessionId, pid: child.pid },
             );
           }
+        });
+
+      /**
+       * What a CLI held outside this process, let go once it and everything it started are
+       * gone: its owned-process record (the next boot has nothing of it to end), and its
+       * scope, cleared from the user manager if it ended `failed`. Never fails.
+       */
+      const released = (cli: OwnedCli): Effect.Effect<void> =>
+        Effect.suspend(() => {
+          if (cli.record !== undefined) forgetOwnedProcess(cli.record);
+          return cli.scope === undefined ? Effect.void : cli.scope.release;
         });
 
       /**
@@ -3973,15 +4034,45 @@ export const claudeCodeHarness = (
        * that a custom one does not: reading stderr. It is drained here, because an unread
        * pipe fills and stalls the CLI, and logged as before.
        *
-       * Known limit of detaching, as for Pi (`piClient.ts`): the CLI no longer gets the terminal's `SIGINT` with the server, so it is stopped by this layer's
-       * finalizer, and if the server is killed outright it sees its stdin close, and its
-       * MCP calls into bit fail with the server gone. (It used to find its policy gate
-       * unreachable as well, which refused every tool call; the gate was removed on
-       * 2026-11-06, the plan's "Policy gate removed" entry.)
+       * Detached, the CLI no longer gets the terminal's `SIGINT` with the server, so it is
+       * stopped by this layer's finalizer. **A server killed outright runs no finalizer**,
+       * and a CLI in the middle of a turn does not exit on its stdin's EOF: it finished its
+       * tool (up to CC's own 600 s limit) and went on with the turn, unsupervised, for 10+
+       * minutes (phase B review 2, M1). So, as for Pi (`piClient.ts`):
+       *
+       * - **a systemd user scope per CLI** when the server can give one
+       *   ({@link ClaudeCodeHarnessOptions.containment}): `systemd-run` `exec`s the CLI in
+       *   place, so the pid and the pipes the SDK talks over are the CLI's own; the scope
+       *   holds every tool it starts, a Bash tool in a session of its own included, and its
+       *   watcher ends the whole scope about 1.5 s after this server's pid goes
+       *   (`SCOPE_SCRIPT`). That is the prompt end; and
+       * - **an owned-process record** of the CLI while it runs
+       *   ({@link ClaudeCodeHarnessOptions.recordDirectory}), so the next boot ends one that
+       *   is still there — a `bun --watch` restart keeps the server's pid, so the watcher does
+       *   not fire, and a server without a user manager has no scope at all. The record's
+       *   command names the session, never the CLI's argv: that carries its MCP
+       *   configuration.
+       *
+       * Its MCP calls into bit fail with the server gone either way: the credential dies
+       * with the process that issued it.
        */
       const spawnOwnedCli =
         (record: SessionRecord) => (spawnOptions: SpawnOptions) => {
-          const child = spawnChild(spawnOptions.command, spawnOptions.args, {
+          const unit =
+            scopes === undefined
+              ? undefined
+              : scopeUnitFor(scopes, record.sessionId);
+          const launched =
+            unit === undefined
+              ? { file: spawnOptions.command, args: spawnOptions.args }
+              : scopedCommand(unit, {
+                  description: `bit Claude Code session ${record.sessionId}`,
+                  memoryMax: undefined,
+                  watchedPid: serverPid,
+                  file: spawnOptions.command,
+                  args: spawnOptions.args,
+                });
+          const child = spawnChild(launched.file, launched.args, {
             ...(spawnOptions.cwd === undefined
               ? {}
               : { cwd: spawnOptions.cwd }),
@@ -3993,13 +4084,26 @@ export const claudeCodeHarness = (
           });
           const pid = child.pid;
           const ownsGroup = pid !== undefined && leadsOwnGroup(pid);
+          const scope =
+            unit === undefined || scopes === undefined || pid === undefined
+              ? undefined
+              : scopeHandle(scopes, unit);
           const cli: OwnedCli | undefined =
             pid === undefined
               ? undefined
               : {
                   child,
                   ownsGroup,
-                  tree: trackProcessTree(pid, ownsGroup),
+                  // The scope holds everything the CLI starts; the tracker is the fallback.
+                  tree: scope ?? trackProcessTree(pid, ownsGroup),
+                  scope,
+                  record:
+                    options.recordDirectory === undefined
+                      ? undefined
+                      : recordOwnedProcess(options.recordDirectory, {
+                          pid,
+                          command: `Claude Code CLI of session ${record.sessionId}${unit === undefined ? "" : ` (${unit})`}`,
+                        }),
                   stopping: undefined,
                 };
           record.cli = cli;
@@ -4049,13 +4153,25 @@ export const claudeCodeHarness = (
                 if (!cli.tree.alive()) {
                   record.cli = undefined;
                   forgetIfFinished(record);
+                  void Effect.runPromise(released(cli)).catch(() => undefined);
                 } else if (cli.stopping === undefined) {
                   void Effect.runPromise(
                     Effect.andThen(
-                      Effect.logWarning(
-                        "a Claude Code CLI exited and left processes it started running; stopping them",
-                        { sessionId: record.sessionId, pid, code, signal },
-                      ),
+                      // A scope always holds its watchers for a moment after the CLI, so
+                      // only a tracked tree's leftovers are news.
+                      cli.scope === undefined
+                        ? Effect.logWarning(
+                            "a Claude Code CLI exited and left processes it started running; stopping them",
+                            { sessionId: record.sessionId, pid, code, signal },
+                          )
+                        : Effect.logDebug(
+                            "a Claude Code CLI exited; stopping its scope",
+                            {
+                              sessionId: record.sessionId,
+                              pid,
+                              unit: cli.scope.unit,
+                            },
+                          ),
                       stopCli(record),
                     ),
                   ).catch(() => undefined);
@@ -4075,7 +4191,7 @@ export const claudeCodeHarness = (
               ).catch(() => undefined);
             }
           });
-          if (pid !== undefined && !ownsGroup) {
+          if (pid !== undefined && !ownsGroup && scope === undefined) {
             void Effect.runPromise(
               Effect.logWarning(
                 "could not verify a Claude Code CLI leads its own process group; ending its session stops the CLI only, not the tools it started",
