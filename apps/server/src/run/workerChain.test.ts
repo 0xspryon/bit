@@ -5275,6 +5275,42 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
     return { intentId, started };
   };
 
+  /**
+   * The process is killed (no finalizer runs; its file is what a snapshot taken now holds),
+   * and a new one starts on that file and runs the startup sweep over the attempt, as the
+   * harness knows the session and runs nothing on it.
+   */
+  const killedAndSwept = async (first: World, attemptId: string) => {
+    const killed = mkdtempSync(join(tmpdir(), "bit-chain-killed-"));
+    directories.push(killed);
+    const snapshot = join(killed, "snapshot.sqlite");
+    const raw = new Database(FILE(first.base));
+    raw.exec(`VACUUM INTO '${snapshot}'`);
+    raw.close();
+    await first.runtime.dispose();
+    cpSync(first.base, killed, { recursive: true });
+    for (const suffix of ["-wal", "-shm"])
+      if (existsSync(`${FILE(killed)}${suffix}`))
+        unlinkSync(`${FILE(killed)}${suffix}`);
+    copyFileSync(snapshot, FILE(killed));
+
+    const second = newWorld(killed);
+    const left = await onStore(second, (store) =>
+      store.loadAttempt(attemptId, TARGET),
+    );
+    expect(left?.status).toBe("running");
+    expect(left?.wind_down_end).toBeNull();
+    await onStore(second, (store) =>
+      store.recordRecovery({
+        attemptId,
+        observed: "abandoned",
+        proposedStatus: "uncertain",
+        detail: "no turn in flight after a restart",
+      }),
+    );
+    return second;
+  };
+
   /** What a restart's chain step and resume must say of an attempt the server cut off. */
   const expectCutOffRecord = async (
     world: World,
@@ -5387,36 +5423,8 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
       (row) =>
         row?.wind_down_open_calls?.includes("/after-the-request") ?? false,
     );
-    // The process is killed: no finalizer runs. Its file is what a snapshot taken now holds.
-    const killed = mkdtempSync(join(tmpdir(), "bit-chain-killed-"));
-    directories.push(killed);
-    const snapshot = join(killed, "snapshot.sqlite");
-    const raw = new Database(FILE(first.base));
-    raw.exec(`VACUUM INTO '${snapshot}'`);
-    raw.close();
-    await first.runtime.dispose();
-    cpSync(first.base, killed, { recursive: true });
-    for (const suffix of ["-wal", "-shm"])
-      if (existsSync(`${FILE(killed)}${suffix}`))
-        unlinkSync(`${FILE(killed)}${suffix}`);
-    copyFileSync(snapshot, FILE(killed));
-
-    const second = newWorld(killed);
+    const second = await killedAndSwept(first, started.attemptId);
     try {
-      const left = await onStore(second, (store) =>
-        store.loadAttempt(started.attemptId, TARGET),
-      );
-      expect(left?.status).toBe("running");
-      expect(left?.wind_down_end).toBeNull();
-      // The startup sweep: the harness knows the session and runs nothing on it.
-      await onStore(second, (store) =>
-        store.recordRecovery({
-          attemptId: started.attemptId,
-          observed: "abandoned",
-          proposedStatus: "uncertain",
-          detail: "no turn in flight after a restart",
-        }),
-      );
       const swept = await onStore(second, (store) =>
         store.loadAttempt(started.attemptId, TARGET),
       );
@@ -5425,6 +5433,35 @@ describe("a wind-down cut off, refused or with several calls in flight (bug-forg
       expect(swept?.uncertain_call?.split("\n")).toEqual([
         expect.stringContaining("curl /loop"),
         expect.stringContaining("curl /after-the-request"),
+      ]);
+      expect(await resumeChains(second)).toBe(1);
+      await expectCutOffRecord(second, intentId, started.attemptId);
+    } finally {
+      await second.runtime.dispose();
+    }
+  });
+
+  test("SIGKILL mid-wind-down with no call after the request: the call still open at the ask was written then, and the sweep makes it uncertain (review 2, L1)", async () => {
+    // The common case live (review 2's R2, all three harnesses): a worker stuck in one long
+    // foreground tool that never narrates again after the request. Only the write made at
+    // the ask can carry its call across the kill; nothing rewrites it afterwards.
+    const first = newWorld();
+    const { intentId, started } = await busyAndAsked(first);
+    const asked = await onStore(first, (store) =>
+      store.loadAttempt(started.attemptId, TARGET),
+    );
+    expect(asked?.wind_down_open_calls?.split("\n")).toEqual([
+      expect.stringContaining("curl /loop"),
+    ]);
+    const second = await killedAndSwept(first, started.attemptId);
+    try {
+      const swept = await onStore(second, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(swept?.status).toBe("uncertain");
+      expect(swept?.wind_down_end).toBe("server_stopped");
+      expect(swept?.uncertain_call?.split("\n")).toEqual([
+        expect.stringContaining("for i in 1 2 3; do curl /loop; done"),
       ]);
       expect(await resumeChains(second)).toBe(1);
       await expectCutOffRecord(second, intentId, started.attemptId);

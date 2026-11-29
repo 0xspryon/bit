@@ -649,8 +649,29 @@ describe("an intent its goal's pause held (bug-forge B fix 1, review 1 L4)", () 
             end: "answered",
           },
         });
-        // A chain that moved on as the goal paused: its next worker is held, no pick.
-        yield* seedRunning(store, "i-next", "a-next");
+        // A chain that moved on as the goal paused: its next worker is held, and carries no
+        // pick, even though the attempt it resumes from was started on one (review 2, L2):
+        // that pick was the *previous* worker's, and `resume()` applies a hold's pick to
+        // whichever worker sits at the hold's index.
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "g",
+          goal: "Coupons are single use.",
+          intentId: "i-next",
+          question: "Question i-next?",
+          attemptId: "a-next",
+          workerId: "w",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-previous-workers-pick",
+          modelOptions: null,
+          harnessSessionId: "ses_a-next",
+          operatorPick: {
+            instanceId: "pi",
+            model: "gpt-previous-workers-pick",
+            modelOptions: null,
+          },
+        });
         yield* store.endChain({
           intentId: "i-next",
           heldBy: null,

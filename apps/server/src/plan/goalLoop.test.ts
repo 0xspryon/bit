@@ -1216,6 +1216,36 @@ describe("Resume on a goal planned by hand (bug-forge B fix 1, review 1 M2)", ()
     );
   });
 
+  test("after a restart, a running goal planned by hand resumes what a pause held with no other signal (review 2, L3)", async () => {
+    // A held intent not yet resumed when the server stopped (refused at capacity, say):
+    // startup is the only signal it gets until something else happens on the goal.
+    const world = makeWorld({
+      g1: goal({
+        planAutomatically: false,
+        intents: [
+          {
+            intentId: "int-held",
+            status: "open",
+            pauseHeld: { resumeFrom: "att-old", workerIndex: 1 },
+          },
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.resumed).toEqual([
+          { intentId: "int-held", fromAttemptId: "att-old", workerIndex: 1 },
+        ]);
+        // Planned by hand: no heartbeat was armed, so no round follows.
+        expect(yield* loop.armed).toEqual([]);
+        yield* advance(HEARTBEAT * 2);
+        expect(world.opened).toHaveLength(0);
+      }),
+    );
+  });
+
   test("a paused goal planned by hand resumes nothing until it runs again", async () => {
     const world = makeWorld({
       g1: goal({
