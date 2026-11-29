@@ -50,6 +50,7 @@
   import ToolRun from "./ToolRun.svelte";
   import {
     SUBAGENT_KIND,
+    criticalDecisions,
     lastProse,
     threadEntries,
     type ChatGroup,
@@ -210,6 +211,14 @@
      */
     questionLive?: boolean | undefined;
   } = $props();
+
+  /**
+   * The operator's decision on each critical action, read from bit's lines across the whole
+   * thread (bug-forge D, L2): a request and bit's answer are usually in different turns.
+   */
+  let decisions = $derived(
+    criticalDecisions(groups.flatMap((group) => group.rows)),
+  );
 
   /**
    * The scroll container, for the one thing this component does to the DOM by hand.
@@ -506,7 +515,7 @@
               kind, time and ids, which is what a panel among other things on a page is for.
             -->
             <ol class="items">
-              {#each threadEntries(group.rows, questionLive) as entry (entry.key)}
+              {#each threadEntries(group.rows, questionLive, decisions) as entry (entry.key)}
                 {#if entry._tag === "tools"}
                   <ToolRun rows={entry.rows} summary={entry.summary} />
                 {:else if subagent !== undefined && entry.row.item.kind === SUBAGENT_KIND}
@@ -521,6 +530,7 @@
                     write={entry.row.write}
                     summary={entry.row.summary}
                     stream={entry.row.stream}
+                    critical={entry.critical}
                     narrated
                     footer={place?._tag === "row" && place.key === entry.key
                       ? closing

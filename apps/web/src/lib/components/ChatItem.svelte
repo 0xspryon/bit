@@ -77,6 +77,7 @@
     narrated = false,
     footer,
     stream = undefined,
+    critical = undefined,
   }: {
     item: LiveItem;
     proposedBy?: LiveItem | null;
@@ -103,6 +104,11 @@
      * one, a partial is `writing`, or `shortened` past the cap — what the item alone says.
      */
     stream?: StreamState | undefined;
+    /**
+     * A goal agent's critical request drawn as its own row (A9 H2, bug-forge D L2): where it
+     * stands — "waiting on you", the option the operator chose, "declined", "withdrawn".
+     */
+    critical?: string | undefined;
   } = $props();
 
   /**
@@ -454,6 +460,14 @@
         <div class="sig mono one-line about">
           <span class="headline-line" title={item.headline}
             ><MarkedText text={item.headline} code /></span
+          >
+        </div>
+      {/if}
+      {#if critical !== undefined}
+        <div class="critical-line">
+          <span class="chip" data-tint="warning">critical</span>
+          <span class={["decision", critical === "waiting on you" && "waiting"]}
+            >{critical}</span
           >
         </div>
       {/if}
@@ -1222,5 +1236,18 @@
     margin: 0;
     color: var(--text-muted);
     font: 400 11px/16px var(--font-sans);
+  }
+  .critical-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 2px;
+    font: 500 12px/16px var(--font-sans);
+  }
+  .critical-line .decision {
+    color: var(--text-base);
+  }
+  .critical-line .decision.waiting {
+    color: var(--state-fg-warning);
   }
 </style>

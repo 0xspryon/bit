@@ -7,7 +7,12 @@ import { expect, test } from "bun:test";
 
 import type { LiveItem } from "@bit/contracts";
 
-import { buildGoalConversation } from "../src/lib/chat";
+import {
+  BIT_LINE_HEADLINE,
+  buildGoalConversation,
+  criticalDecisions,
+  threadEntries,
+} from "../src/lib/chat";
 import { goalThreadGroups } from "../src/lib/goalChatThread";
 import { goalConversationView, replayItem } from "./fakeServer";
 
@@ -275,4 +280,102 @@ test("a write the goal builder paired by order stays paired when the replay was 
     true,
   );
   expect(rowLines(groups)).toEqual(["plan.note.sent call_note recorded ok"]);
+});
+
+test("a Pi-style repeat of a recorded write under the same operation id is a plain call with its answer, never unresolved (bug-forge D, C2 review 3 L1)", () => {
+  const groups = threadOf(
+    [
+      replayItem(0, "turn.operator", "ask the worker, critically, twice", {
+        goalId: GOAL,
+        at: AT,
+      }),
+      call(1, "message_worker", "call_first", ASK),
+      result(
+        2,
+        "call_first",
+        "ok",
+        JSON.stringify({ status: "awaiting_operator", replayed: false }),
+      ),
+      call(3, "message_worker", "call_again", ASK),
+      result(
+        4,
+        "call_again",
+        "ok",
+        JSON.stringify({
+          status: "answered",
+          replayed: true,
+          said: "This critical message (cra_1) was already answered: approved — delivered. Nothing more was sent.",
+        }),
+      ),
+      replayItem(5, "turn.reply", "It was already answered.", {
+        goalId: GOAL,
+        at: AT + 5,
+      }),
+    ],
+    [
+      record(
+        "Asked you to approve a critical message to a worker: it deletes another account order.",
+        AT + 2,
+        "msg_1",
+      ),
+    ],
+  );
+  expect(rowLines(groups)).toEqual([
+    "intent.chain call_first recorded ok",
+    "tool.call call_again - ok",
+    "turn.reply - - no result",
+  ]);
+});
+
+test("a critical request is its own row, not folded into Ran N commands, and says where it stands: waiting, then what the operator chose (bug-forge D, C2 review 3 L2)", () => {
+  const asked = (decided: boolean) =>
+    threadOf(
+      [
+        replayItem(0, "turn.operator", "ask the worker, critically", {
+          goalId: GOAL,
+          at: AT,
+        }),
+        call(1, "read_task", "call_read", {}),
+        result(2, "call_read", "ok", '{"revision":1}'),
+        call(3, "message_worker", "call_ask", ASK),
+        result(
+          4,
+          "call_ask",
+          "ok",
+          JSON.stringify({ status: "awaiting_operator", action_id: "cra_7", replayed: false }),
+        ),
+        call(5, "list_attempts", "call_list", {}),
+        result(6, "call_list", "ok", "[]"),
+        ...(decided
+          ? [
+              replayItem(7, "turn.other", "bit told the goal agent: The operator answered your critical action cra_7: a message to Worker 1. They chose Approve once: it was delivered.", {
+                goalId: GOAL,
+                at: AT + 7,
+                headline: BIT_LINE_HEADLINE,
+              }),
+            ]
+          : []),
+      ],
+      [
+        record(
+          "Asked you to approve a critical message to a worker: it deletes another account order.",
+          AT + 4,
+          "msg_1",
+        ),
+      ],
+    );
+  const entries = (groups: ReturnType<typeof threadOf>) =>
+    groups.flatMap((group) =>
+      threadEntries(group.rows, true, criticalDecisions(groups.flatMap((each) => each.rows))).map((entry) =>
+        entry._tag === "tools"
+          ? `tools:${String(entry.summary.count)}`
+          : `${entry.row.item.kind}${entry.critical === undefined ? "" : ` critical: ${entry.critical}`}`,
+      ),
+    );
+  expect(entries(asked(false))).toEqual([
+    "tools:1",
+    "intent.chain critical: waiting on you",
+    "tools:1",
+  ]);
+  expect(entries(asked(true))).toContain("intent.chain critical: approve once");
 });

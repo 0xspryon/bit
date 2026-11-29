@@ -431,6 +431,53 @@ describe("what a goal chat's replay says about itself", () => {
     );
   });
 
+  test("a worker write folded with its call names its intent by the question on one line, the whole of it on hover (bug-forge D, C2 review 3 N2)", async () => {
+    const question =
+      "Does a second session see the first one's cart when both switch accounts at once, and does the total follow the cart or the account?";
+    await openChat({
+      replay: {
+        items: [
+          replayItem(0, "turn.operator", "Nudge the worker.", {
+            goalId: "goal_1",
+          }),
+          replayItem(1, "tool.call", "", {
+            goalId: "goal_1",
+            toolName: "message_worker",
+            tool: "message_worker",
+            callId: "call_plain",
+            input:
+              '{"attempt_id":"att_1","operation_id":"msg_9","message":"Read the export route too.","critical":false,"why":"the operator asked"}',
+          }),
+          replayItem(2, "tool.result", "", {
+            goalId: "goal_1",
+            callId: "call_plain",
+            outcome: "ok",
+            output: '{"status":"delivered","delivered":true,"replayed":false}',
+          }),
+          replayItem(3, "intent.chain", "Messaged Worker 1 from the goal chat.", {
+            goalId: "goal_1",
+            origin: "record",
+            headline: question,
+            writeId: "msg_9",
+          }),
+        ],
+      },
+    });
+    for (const each of document.querySelectorAll<HTMLButtonElement>(
+      ".chat-shell button[aria-expanded='false']",
+    ))
+      click(each);
+    for (const each of document.querySelectorAll<HTMLElement>(
+      ".chat-shell details:not([open]) > summary",
+    ))
+      click(each);
+    await settle();
+    const line = document.querySelector<HTMLElement>(
+      ".chat-shell .sig.about .headline-line",
+    );
+    expect(line?.getAttribute("title") ?? "no question line").toBe(question);
+  });
+
   test("a replay read while the harness held nothing yet, with rows since, carries no 'holds nothing' note (R7)", async () => {
     await openChat({
       replay: {
@@ -605,9 +652,15 @@ describe("the goal chat's model pill", () => {
     const reason =
       "A goal session stays on Claude Code: a session on Pi opens from the goal's goal-agent pill in Settings.";
     expect(piRow?.getAttribute("title")).toBe(reason);
+    // Said once under the rail, muted, however many harnesses are locked (bug-forge D, N3).
     expect(
-      text([...document.querySelectorAll('[role="dialog"]')].at(-1)),
-    ).toContain(reason);
+      [...document.querySelectorAll('[role="dialog"] .rail-locked')].map((each) =>
+        text(each),
+      ),
+    ).toEqual([
+      "A goal session stays on Claude Code: a session on another harness opens from the goal's goal-agent pill in Settings.",
+    ]);
+    expect(document.querySelectorAll('[role="dialog"] .rail-reason')).toHaveLength(0);
     const ownRow = dialogRows(".rail-row").find((row) =>
       text(row).includes(" Claude Code "),
     );
