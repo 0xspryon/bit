@@ -1182,3 +1182,61 @@ describe("the first Start and a pause's held intents (slice 6d)", () => {
     );
   });
 });
+
+describe("Resume on a goal planned by hand (bug-forge B fix 1, review 1 M2)", () => {
+  test("with Plan automatically off, Resume restarts what the pause held — and only that: a never-started intent waits for the operator", async () => {
+    const world = makeWorld({
+      g1: goal({
+        planAutomatically: false,
+        maxConcurrent: 3,
+        intents: [
+          {
+            intentId: "int-held",
+            status: "open",
+            pauseHeld: { resumeFrom: "att-old", workerIndex: 0 },
+          },
+          { intentId: "int-new", status: "open" },
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop, signal, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        yield* settle;
+        expect(world.resumed).toEqual([
+          { intentId: "int-held", fromAttemptId: "att-old", workerIndex: 0 },
+        ]);
+        expect(world.started).toEqual([]);
+        // Nor does it plan: no round, no heartbeat.
+        yield* advance(HEARTBEAT * 2);
+        expect(world.opened).toHaveLength(0);
+        expect(world.started).toEqual([]);
+      }),
+    );
+  });
+
+  test("a paused goal planned by hand resumes nothing until it runs again", async () => {
+    const world = makeWorld({
+      g1: goal({
+        status: "paused",
+        planAutomatically: false,
+        intents: [
+          {
+            intentId: "int-held",
+            status: "open",
+            pauseHeld: { resumeFrom: "att-old", workerIndex: 0 },
+          },
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        yield* settle;
+        expect(world.resumed).toEqual([]);
+      }),
+    );
+  });
+});

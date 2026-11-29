@@ -89,7 +89,14 @@ interface Pending {
 
 /** What a goal is, as the loop reads it before acting: whether it may act at all. */
 interface GoalState {
+  /** It plans and runs by itself: running, with Plan automatically on. */
   readonly eligible: boolean;
+  /**
+   * It runs, whatever Plan automatically says (bug-forge B fix 1, review 1 M2): the intents
+   * its pause held are resumed on Resume, since resuming them undoes the pause rather than
+   * plans anything. Plan automatically governs only never-started intents and new rounds.
+   */
+  readonly running: boolean;
   /** Ended, or gone: its heartbeat is disarmed rather than left checking it. */
   readonly ended: boolean;
   readonly maxConcurrent: number;
@@ -166,12 +173,14 @@ export class GoalLoop extends Context.Service<
                 if (goal === undefined || goal.status !== "running")
                   return {
                     eligible: false,
+                    running: false,
                     ended: goal === undefined || goal.status !== "paused",
                     maxConcurrent: 0,
                   } satisfies GoalState;
                 const stored = yield* store.goalSettings(goalId);
                 return {
                   eligible: stored.settings.planAutomatically,
+                  running: true,
                   ended: false,
                   maxConcurrent: Math.max(
                     0,
@@ -189,6 +198,7 @@ export class GoalLoop extends Context.Service<
                 ),
                 {
                   eligible: false,
+                  running: false,
                   ended: false,
                   maxConcurrent: 0,
                 } satisfies GoalState,
@@ -421,9 +431,13 @@ export class GoalLoop extends Context.Service<
               ),
             );
             const caps = new Map<string, number>();
+            /** Running goals planned by hand: only what their pause held is resumed. */
+            const heldOnly = new Set<string>();
             for (const goalId of read.goals) {
               const state = yield* goalState(targetId, goalId);
-              if (state.eligible) caps.set(goalId, state.maxConcurrent);
+              if (!state.running) continue;
+              caps.set(goalId, state.maxConcurrent);
+              if (!state.eligible) heldOnly.add(goalId);
             }
             if (caps.size === 0) return;
             const busy = yield* inFlight(targetId);
@@ -445,7 +459,9 @@ export class GoalLoop extends Context.Service<
                   store.dispatchableIntents(goalId),
                 ),
               );
-              for (const intent of intents) waiting.push({ goalId, ...intent });
+              for (const intent of intents)
+                if (!heldOnly.has(goalId) || intent.resume !== undefined)
+                  waiting.push({ goalId, ...intent });
             }
             // Oldest first across the target's goals: they share its cap.
             waiting.sort(
@@ -720,7 +736,9 @@ export class GoalLoop extends Context.Service<
               yield* arm(row.targetId, goalId);
             }
             goals += eligible;
-            if (eligible > 0) yield* requestCheck(row.targetId);
+            // Every running goal, planned by hand or not: what a pause held is resumed
+            // (bug-forge B fix 1, M2).
+            if (running.length > 0) yield* requestCheck(row.targetId);
           }
           yield* Effect.logInfo(
             "the goal loop is running: heartbeats armed from startup",
