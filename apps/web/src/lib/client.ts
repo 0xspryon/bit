@@ -219,6 +219,7 @@ export const REFUSAL_TAGS = new Set([
   // Starting and stopping a run: every reason the server gives is an answer the compose
   // box shows next to itself, not transport trouble.
   "RunRefused",
+  "AttemptMessageRefused",
   // Asking for a transcript: an attempt this target does not hold is an answer. A
   // transcript the harness has purged, or could not be asked about, is *not* in this list,
   // because it is not an error at all — it comes back `200` with `source: "absent"` or
@@ -1746,6 +1747,25 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.attemptNarration({ params: { targetId, attemptId } }),
+      ),
+    ),
+
+  /**
+   * The operator's message to a running worker (bug-forge C3, A12 W2). Nothing of it is
+   * stored by the server: the harness's transcript holds it.
+   */
+  messageAttempt: (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+    message: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.messageAttempt({
+          params: { targetId, attemptId },
+          payload: { message },
+        }),
       ),
     ),
 

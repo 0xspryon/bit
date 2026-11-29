@@ -1,42 +1,63 @@
 <script lang="ts">
   /**
-   * One worker attempt's conversation, read-only, in the chat's look (bug-forge C1).
+   * One worker attempt, read like a chat (bug-forge C3, A12 W1–W4): the Worker transcript.
    *
-   * `/t/<target>/attempts/<attempt>`: reached from an attempt's Transcript ↗ or View
-   * transcript on the Intents tab, from a claimed intent's Open worker, and from Agent
-   * sessions. The design has no frame of its own for it, so it follows A9 H2's chat — the
-   * same thread, message, tool-row and thinking components the goal chat draws, through
-   * {@link ChatShell} — with **no composer**: a worker's transcript is never typed into.
+   * **Under its goal**, on the Intents tab: `/t/<t>/goals/<g>/intents/<i>/attempts/<a>`,
+   * the crumbs `Goals › goal › Intents › intent › Attempt N · Worker N`, back to the open
+   * intent. Reached from Transcript ↗, View transcript, a claimed intent's Open worker, the
+   * Overview links and an older `/t/<t>/attempts/<a>` link, which the read renames.
    *
-   * **The header names where it ran**: the goal and the intent (the intent a link back to
-   * its row on the Intents tab, the attempt in view), the attempt with its chip, its worker
-   * as `instance › model › thinking`, and how long it ran. The conversation is the
-   * harness's, replayed by the server as the live stream's own items
-   * (`GET …/attempts/<id>/narration`), and a running attempt's live items join it at the
-   * floor the request was sent at, so a watched worker reads as the goal chat does.
+   * **The header** names the worker, its state chip and how long it ran; the sub-line says
+   * which attempt on which question, and either when it was claimed and from which round or
+   * when it ended and why. Its ⋯ menu holds H4g's attempt actions: Stop worker… (off once it
+   * finished) and Resume in another worker….
    *
-   * **Its records come with the replay** (bug-forge C1 fix 2, M1): Run started, what the
-   * worker recorded and Run settled are read by the same request from the target's file, and
-   * the live feed adds only what is committed after it. The feed keeps a target's newest
-   * 500 items, so on a busy target an older attempt's records are long gone from it.
+   * **The stream** is the chat's: worker prose, tool calls folded to a line each, and the
+   * messages it got — the operator's, the goal chat's and the planner's, in the same bubble,
+   * the last two led by their sender's word (`Goal chat:`, `Planner:`) and with only their
+   * time under them. **No start or end markers**: the header carries the state, so the run's
+   * own Run started / Run settled records are left out. The one tool call drawn as a card is
+   * `end_attempt` (W4), always last: the verdict, the reason, the handoff summary and the
+   * worker that continues from it.
+   *
+   * **The composer** floats as the goal chat's (A9 H2c): the agent pill, disabled (the
+   * definition the planner chose; it never changes mid-attempt), the instance pill held,
+   * and send. It messages the running worker on top of its current step — bit stores nothing
+   * of it: the words reach this page on the live stream as they are sent, and from the
+   * harness's own transcript after a reload. Disabled once the attempt ended ("This attempt
+   * has ended") or a Pause or End wind-down reached it.
    */
-  import type { LiveItem } from "@bit/contracts";
+  import type { IntentView, LiveItem } from "@bit/contracts";
 
-  import ChatShell from "../components/ChatShell.svelte";
+  import AgentPill from "../components/AgentPill.svelte";
   import AttemptChip from "../components/AttemptChip.svelte";
-  import type { ThreadTurn } from "../chatShell";
+  import ChatShell from "../components/ChatShell.svelte";
+  import IntentDialogs from "../components/IntentDialogs.svelte";
+  import MarkedText from "../components/MarkedText.svelte";
+  import MenuButton from "../components/MenuButton.svelte";
+  import ModelChip from "../components/ModelChip.svelte";
+  import StreamCursor from "../components/StreamCursor.svelte";
+  import CopyButton from "../components/CopyButton.svelte";
+  import {
+    clockLabel,
+    type ChatComposerSource,
+    type ThreadTurn,
+  } from "../chatShell";
+  import type { ChatGroup } from "../chat";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
   import { modelNameIn } from "../modelNames";
   import type { ConversationReplayView } from "../conversationChat";
   import {
     attemptChip,
     durationText,
-    goalTitle,
-    pillWords,
+    pillParts,
+    resumableAttempt,
+    resumeWorkerIndex,
+    verdictLabel,
     whenText,
   } from "../goalFormat";
-  import { IconAngleLeft } from "../icons";
-  import { applyPlace, pathOf } from "../place";
+  import { IconAngleLeft, IconEllipsisH, IconFlag } from "../icons";
+  import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
 
@@ -49,25 +70,28 @@
       : undefined,
   );
   /** The goal's intent this attempt ran under, once the goal's intents are read. */
-  let intent = $derived(
-    narration === undefined
-      ? app.intents.find((each) =>
-          each.attemptList.some((attempt) => attempt.attemptId === attemptId),
-        )
-      : app.intents.find((each) => each.intentId === narration.intentId),
+  let intent = $derived<IntentView | undefined>(
+    app.intents.find((each) =>
+      narration === undefined
+        ? each.attemptList.some((attempt) => attempt.attemptId === attemptId)
+        : each.intentId === narration.intentId,
+    ),
   );
   let attempt = $derived(
     intent?.attemptList.find((each) => each.attemptId === attemptId),
   );
-  let goal = $derived(
-    intent !== undefined && app.openGoalId === intent.goalId
-      ? app.openGoalView
-      : undefined,
-  );
   let running = $derived(attempt?.status === "running");
+  let windingDown = $derived(running && attempt?.windDown != null);
   let chip = $derived(attempt === undefined ? undefined : attemptChip(attempt));
+  let workerName = $derived(
+    attempt?.chainIndex === null || attempt?.chainIndex === undefined
+      ? "Worker"
+      : `Worker ${String(attempt.chainIndex + 1)}`,
+  );
+  /** Its worker's own end (end_attempt), when it called it. */
+  let ended = $derived(attempt?.end ?? undefined);
 
-  /** Ticks while it runs, so the duration moves. */
+  /** Ticks while it runs, so the elapsed time moves. */
   let now = $state(Date.now());
   $effect(() => {
     if (!running) return;
@@ -76,6 +100,126 @@
     }, 1000);
     return () => clearInterval(timer);
   });
+
+  /** The round that made its intent: "Round 3", or `undefined` for one the operator added. */
+  let fromRound = $derived.by(() => {
+    const roundId = intent?.promotion?.roundId;
+    if (roundId === undefined) return undefined;
+    const round = app.planRounds.find((each) => each.roundId === roundId);
+    return round === undefined ? "a planner round" : `Round ${String(round.number)}`;
+  });
+
+  /**
+   * The worker that continues from this attempt (A12 W4: "Next: Worker 2 · … · queued"): its
+   * chain's next worker, as the attempt that ran it or as still to come.
+   */
+  let next = $derived.by(() => {
+    if (intent === undefined || attempt === undefined) return undefined;
+    if (attempt.chainIndex === null) return undefined;
+    const index = attempt.chainIndex + 1;
+    const worker = intent.chain[index];
+    if (worker === undefined) return undefined;
+    const ran = intent.attemptList.find(
+      (each) => each.chainIndex === index && each.startedAt >= attempt.startedAt,
+    );
+    const parts = pillParts(ran?.pill ?? worker.pill, app.harnesses);
+    return {
+      name: `Worker ${String(index + 1)}`,
+      pill: [parts.harness, parts.model].filter((part) => part !== "").join(" · "),
+      state:
+        ran === undefined
+          ? intent.status === "claimed" || intent.status === "open"
+            ? "queued, continues from this summary"
+            : ""
+          : ran.status === "running"
+            ? "running, continued from this summary"
+            : "continued from this summary",
+    };
+  });
+
+  /** The sub-line's last clause: why it ended, or what comes next (A12 W3/W4). */
+  let endedWhy = $derived.by(() => {
+    if (attempt === undefined || chip === undefined) return "";
+    if (attempt.stop?.by === "planner")
+      return attempt.stop.reason ?? "Stopped by planner";
+    if (ended !== undefined && ended.verdict !== "positive" && next !== undefined)
+      return next.state.startsWith("queued")
+        ? `${next.name} queued next`
+        : `${next.name} continued from it`;
+    if (ended?.verdict === "positive") return "completed the intent";
+    if (chip.lead !== "") return chip.lead;
+    return chip.label;
+  });
+
+  let subLine = $derived.by(() => {
+    if (attempt === undefined) return "";
+    if (running)
+      return [
+        `claimed ${durationText(attempt.startedAt, now)} ago`,
+        ...(fromRound === undefined ? [] : [`intent from ${fromRound}`]),
+      ].join(" · ");
+    return [
+      ...(attempt.endedAt === null ? [] : [`ended ${clockLabel(attempt.endedAt)}`]),
+      ...(endedWhy === "" ? [] : [endedWhy]),
+    ].join(" · ");
+  });
+
+  /** The ⋯ menu (H4g's actions): Stop worker… while it runs, Resume in another worker…. */
+  let resumable = $derived(
+    intent === undefined ? undefined : resumableAttempt(intent),
+  );
+  let goalRunning = $derived(app.openGoalView?.status === "running");
+  let menu = $derived(
+    attempt === undefined || intent === undefined
+      ? []
+      : [
+          {
+            id: "stop",
+            label: "Stop worker…",
+            disabled: !running,
+            ...(running ? {} : { title: "This attempt has ended." }),
+          },
+          {
+            id: "resume",
+            label: "Resume in another worker…",
+            disabled: !(resumable?.attemptId === attempt.attemptId && goalRunning),
+            hint: `A new worker continues from where this attempt left off${resumable?.attemptId === attempt.attemptId ? ` (Worker ${String(resumeWorkerIndex(intent, attempt) + 1)} by default)` : ""}.`,
+            ...(resumable?.attemptId === attempt.attemptId && goalRunning
+              ? {}
+              : {
+                  title: running
+                    ? "It is still running."
+                    : goalRunning
+                      ? "Its intent has moved on: nothing waits on this attempt."
+                      : "The goal is not running.",
+                }),
+          },
+        ],
+  );
+  const pick = (id: string): void => {
+    if (intent === undefined || attempt === undefined) return;
+    if (id === "stop")
+      app.openIntentDialog({
+        kind: "stop",
+        intentId: intent.intentId,
+        attemptId: attempt.attemptId,
+      });
+    else if (id === "resume")
+      app.openIntentDialog({
+        kind: "resume",
+        intentId: intent.intentId,
+        attemptId: attempt.attemptId,
+      });
+  };
+
+  /**
+   * What the stream leaves out: the run's own start and end records (no markers, A12) and
+   * the `end_attempt` call, which is drawn once as its card, last.
+   */
+  const isEndCall = (item: LiveItem): boolean =>
+    /(^|_)end_attempt$/u.test(item.toolName ?? item.tool ?? "");
+  const shown = (item: LiveItem): boolean =>
+    !isEndCall(item) && item.kind !== "run.started" && item.kind !== "run.settled";
 
   /** The replay as a chat's history: the server's items, nothing queued, nothing asked. */
   let replay = $derived<
@@ -89,7 +233,7 @@
             source: narration.source,
             note: narration.note,
             truncated: narration.truncated,
-            items: narration.items,
+            items: narration.items.filter(shown),
             queued: [],
             question: null,
             at: Date.now(),
@@ -99,34 +243,64 @@
         },
   );
   let live = $derived<readonly LiveItem[]>(
-    app.liveTargetId === app.viewTargetId ? app.liveItems : [],
+    app.liveTargetId === app.viewTargetId ? app.liveItems.filter(shown) : [],
   );
 
-  /**
-   * What the page says when the server sent only the newest of the attempt's records
-   * (bug-forge C1 fix 2, M1): a gap the operator is told about, never a silent one.
-   */
+  /** What the page says when the server sent only the newest of the attempt's records. */
   const recordsMarker = (omitted: number): string =>
     omitted === 0
       ? ""
       : `This attempt's ${String(omitted)} oldest record${omitted === 1 ? " is" : "s are"} not shown: only its newest are.`;
 
+  // Read once by the shell's session: the worker's own name is in the placeholder.
   const WORDS = {
     working: "The worker is working.",
     copyReply: "Copy the worker's reply",
     stopTurn: "",
     stopBackground: "",
-    messageLabel: "",
-    sendLabel: "",
-    sendTitle: "",
-    sendQueuedTitle: "",
-    countTitle: "",
-    elapsedLead: "Running for",
+    messageLabel: "Message the worker",
+    sendLabel: "Send to the worker",
+    sendTitle: "Send to the worker: it reads this on top of its current step",
+    sendQueuedTitle:
+      "Send to the worker: it reads this on top of its current step",
+    countTitle: "Characters in this message",
     questionsAsked: (count: number) =>
       count === 1
         ? "The worker asks a question"
         : `The worker asks ${String(count)} questions`,
   };
+
+  /** The box: the operator's message to the running worker, or the same box disabled. */
+  let composer = $derived.by<ChatComposerSource>(() => {
+    const blocked = !running || windingDown;
+    return {
+      get draft() {
+        return app.attemptDraft;
+      },
+      set draft(value: string) {
+        app.attemptDraft = value;
+      },
+      sending: app.attemptSending,
+      blocked,
+      placeholder: !running
+        ? "This attempt has ended"
+        : windingDown
+          ? "This attempt is winding down"
+          : `Message ${workerName}…`,
+      send: () => void app.sendAttemptMessage(),
+      notices:
+        app.attemptSendDetail === ""
+          ? []
+          : [
+              {
+                key: "send",
+                text: app.attemptSendDetail,
+                tone: "alert" as const,
+                kind: "refusal" as const,
+              },
+            ],
+    };
+  });
 
   const session = readOnlyChat({
     groups: () =>
@@ -137,9 +311,9 @@
         routeOf: (item) => item.attemptId ?? null,
         working: running,
         agent: "worker",
-        records: narration?.records ?? [],
+        records: (narration?.records ?? []).filter(shown),
       }),
-    label: "Attempt transcript",
+    label: "Worker transcript",
     empty: () =>
       narration === undefined
         ? app.transcriptDetail !== ""
@@ -154,10 +328,10 @@
     }),
     marker: () => recordsMarker(narration?.recordsOmitted ?? 0),
     words: WORDS,
+    composer: () => composer,
     footer: () => ({
-      agent: "Worker",
+      agent: workerName,
       model: attempt?.pill.model ?? "",
-      // A turn's own model, as the session reported it, by its label (fix 1, N4).
       name: (model: string) =>
         modelNameIn(
           app.harnesses,
@@ -180,72 +354,188 @@
           attempt: attemptId,
         },
   );
+
+  /** The instance pill, held: what this worker runs on. */
+  let pill = $derived(
+    attempt === undefined ? undefined : pillParts(attempt.pill, app.harnesses),
+  );
+
+  /** A message from the goal chat or the planner: led by its sender, only its time under it. */
+  const fromAgent = (message: string): boolean =>
+    message.startsWith("Goal chat: ") || message.startsWith("Planner: ");
 </script>
+
+{#snippet bubble(group: ChatGroup<ThreadTurn>)}
+  {#if group.subject.message !== null}
+    <div class="you">
+      <div class="bubble"><MarkedText text={group.subject.message} /></div>
+      <div class="said">
+        <span class="when"
+          >{fromAgent(group.subject.message)
+            ? ""
+            : `You${group.subject.at === null ? "" : " · "}`}{group.subject
+            .at === null
+            ? ""
+            : clockLabel(group.subject.at)}</span
+        >
+        <CopyButton text={group.subject.message} label="Copy this message" />
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet endCard()}
+  {#if ended !== undefined}
+    <!-- end_attempt (A12 W4): the one tool call drawn as a card, always last. -->
+    <section class="end-card" aria-label="Ended the attempt">
+      <header class="end-head">
+        <IconFlag width="13" height="13" aria-hidden="true" />
+        <span class="end-title">Ended the attempt</span>
+        <span class="end-tool mono">end_attempt</span>
+        <span class="end-time mono" title={whenText(ended.at)}
+          >{clockLabel(ended.at)}</span
+        >
+      </header>
+      <dl class="end-body">
+        <dt>Verdict</dt>
+        <dd>
+          {#if ended.verdict === null}
+            <AttemptChip label="No verdict" kind="paused" />
+          {:else}
+            <AttemptChip
+              label={verdictLabel(ended.verdict)}
+              kind={ended.verdict}
+            />
+          {/if}
+        </dd>
+        <dt>Reason</dt>
+        <dd class="reason"><MarkedText text={ended.reason} /></dd>
+        {#if ended.verdict !== "positive" && ended.summary !== null}
+          <dd class="wide">
+            <details class="summary" open>
+              <summary>
+                <span class="summary-title">Handoff summary</span>
+                <span class="faint">· for the next worker</span>
+              </summary>
+              <div class="summary-text"><MarkedText text={ended.summary} /></div>
+            </details>
+            {#if next !== undefined}
+              <p class="next">
+                Next: {next.name}{next.pill === "" ? "" : ` · ${next.pill}`}{next.state ===
+                ""
+                  ? ""
+                  : ` · ${next.state}`}
+              </p>
+            {/if}
+          </dd>
+        {/if}
+      </dl>
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet tail(group: ChatGroup<ThreadTurn>)}
+  {#if group.subject.working}
+    <span class="visually-hidden" role="status">The worker is working.</span>
+    {#if !group.rows.some((row) => row.write === "pending" || row.stream === "writing" || row.stream === "shortened")}
+      <div class="streaming"><StreamCursor /></div>
+    {/if}
+  {/if}
+  {#if group.key === session.groups.at(-1)?.key}
+    {@render endCard()}
+  {/if}
+{/snippet}
+
+{#snippet strip()}
+  <AgentPill
+    name={attempt?.definitionId ?? ""}
+    title="The worker definition this attempt runs as, which the planner chose. It never changes mid-attempt."
+  />
+  {#if pill !== undefined}
+    <ModelChip
+      kind="held"
+      harness={pill.harness}
+      model={pill.modelId}
+      modelLabel={pill.model}
+      thinking={pill.thinking === "" ? undefined : pill.thinking}
+      fullAccess={pill.fullAccess}
+      title="What this worker runs on. It cannot be changed mid-attempt."
+    />
+  {/if}
+{/snippet}
 
 <div class="attempt-page">
   <header class="head">
-    <div class="trail">
+    <div class="line">
       {#if back !== undefined}
         <a
           class="back"
           href={pathOf(back)}
+          aria-label="Back to the intent"
+          title="Back to the intent"
           onclick={(event) => {
-            if (!routedInApp(event)) return;
+            if (!routedInApp(event) || intent === undefined) return;
             event.preventDefault();
-            void applyPlace(app, back);
+            app.showIntent(intent.intentId, undefined, attemptId);
           }}
         >
-          <IconAngleLeft width="11" height="11" aria-hidden="true" />
-          Back to the intent
+          <IconAngleLeft width="13" height="13" aria-hidden="true" />
         </a>
       {/if}
-      {#if goal !== undefined}
-        <span class="goal" title={goalTitle(goal)}>{goalTitle(goal)}</span>
-      {/if}
-    </div>
-    {#if intent !== undefined}
-      <h1 class="question mono" title={intent.question}>{intent.question}</h1>
-    {/if}
-    <div class="facts">
-      <span class="label mono"
-        >{attempt === undefined
-          ? "Attempt"
-          : `Attempt ${String(attempt.number)}`}</span
-      >
+      <h1 class="worker">{workerName}</h1>
       {#if chip !== undefined}
         <AttemptChip label={chip.label} kind={chip.kind} />
       {/if}
       {#if attempt !== undefined}
-        <span class="who">
-          {#if chip !== undefined && chip.lead !== ""}{chip.lead} ·
-          {/if}{attempt.chainIndex === null
-            ? "Worker"
-            : `Worker ${String(attempt.chainIndex + 1)}`}{" "}<span
-            class="faint">·</span
-          >
-          <span class="mono pill">{pillWords(attempt.pill, app.harnesses)}</span
-          >
-        </span>
-        <span class="time mono" title={whenText(attempt.startedAt)}
-          >{running ? "running for " : "ran "}{durationText(
+        <span class="elapsed mono" title={whenText(attempt.startedAt)}
+          >{running ? "" : "ran "}{durationText(
             attempt.startedAt,
             attempt.endedAt ?? now,
           )}</span
         >
       {/if}
+      <span class="grow"></span>
+      {#if menu.length > 0}
+        <MenuButton
+          items={menu}
+          label="Attempt actions"
+          title="Attempt actions"
+          align="end"
+          width={280}
+          triggerClass="attempt-menu"
+          onpick={pick}
+        >
+          {#snippet trigger()}
+            <IconEllipsisH width="14" height="14" aria-hidden="true" />
+          {/snippet}
+        </MenuButton>
+      {/if}
     </div>
+    {#if attempt !== undefined && intent !== undefined}
+      <p class="sub">
+        Attempt {attempt.number} on <span
+          class="mono question"
+          title={intent.question}>{intent.question}</span
+        >{subLine === "" ? "" : ` · ${subLine}`}
+      </p>
+    {/if}
   </header>
 
   <div class="thread">
     {#key attemptId}
       <ChatShell
         session={session as never}
-        id="attempt-transcript"
+        id="attempt"
         rootClass="attempt-chat"
         floating
+        separator={bubble as never}
+        tail={tail as never}
+        {strip}
       />
     {/key}
   </div>
+  <!-- Stop worker… and Resume in another worker… from the ⋯ menu (H4g's dialogs). -->
+  <IntentDialogs {app} />
 </div>
 
 <style>
@@ -256,80 +546,62 @@
     min-width: 0;
     min-height: 0;
   }
-  /* The session strip of A9 H2, holding what A7's session header says. */
+  /* A12 W1's header: back, the worker, its chip and time, the ⋯ menu; the sub-line under. */
   .head {
     display: flex;
     flex: none;
     flex-direction: column;
     gap: 6px;
-    padding: 14px 32px 12px;
+    padding: 14px 32px 12px 24px;
     border-bottom: 1px solid var(--border-base);
   }
-  .trail {
+  .line {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     min-width: 0;
-    font: 400 12px/16px var(--font-sans);
   }
   .back {
     display: inline-flex;
     flex: none;
     align-items: center;
-    gap: 5px;
-    color: var(--text-muted);
-    text-decoration: none;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    color: var(--icon-muted);
   }
   .back:hover {
+    background: var(--overlay-hover);
     color: var(--text-base);
   }
-  .goal {
-    min-width: 0;
-    overflow: hidden;
+  .worker {
+    margin: 0;
+    color: var(--text-base);
+    font: 530 16px/22px var(--font-sans);
+    white-space: nowrap;
+  }
+  .elapsed {
+    flex: none;
     color: var(--text-faint);
+    font-size: 11px;
+  }
+  .grow {
+    flex: 1;
+  }
+  .sub {
+    margin: 0 0 0 34px;
+    overflow: hidden;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .question {
-    margin: 0;
-    overflow: hidden;
     color: var(--text-base);
-    font: 400 14px/20px var(--font-mono);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .mono {
     font-family: var(--font-mono);
-  }
-  .facts {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-    color: var(--text-muted);
-    font: 400 12px/16px var(--font-sans);
-  }
-  .label {
-    flex: none;
-    color: var(--text-base);
-  }
-  .who {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .faint {
-    color: var(--text-faint);
-  }
-  .pill {
-    color: var(--text-muted);
-  }
-  .time {
-    flex: none;
-    margin-left: auto;
-    color: var(--text-faint);
-    font-size: 11px;
   }
   .thread {
     display: flex;
@@ -337,5 +609,113 @@
     flex-direction: column;
     min-height: 0;
     padding: 0 32px 16px;
+  }
+  /* The bubble, as the shell's own (D3), with the sender's line under it. */
+  .you {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    margin: 4px 0 12px;
+  }
+  .bubble {
+    max-width: min(560px, 85%);
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: var(--surface-raised, var(--overlay-hover));
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .said {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
+  }
+  .streaming {
+    margin: 6px 0;
+  }
+  /* W4's card: the one tool call drawn as a card. */
+  .end-card {
+    margin: 12px 0 8px;
+    border: 1px solid var(--border-base);
+    border-radius: 8px;
+    background: var(--surface-base, transparent);
+  }
+  .end-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-base);
+    color: var(--text-base);
+    font: 500 13px/18px var(--font-sans);
+  }
+  .end-head :global(svg) {
+    color: var(--icon-muted);
+  }
+  .end-tool {
+    color: var(--text-faint);
+    font-size: 11px;
+    font-weight: 400;
+  }
+  .end-time {
+    margin-left: auto;
+    color: var(--text-faint);
+    font-size: 11px;
+    font-weight: 400;
+  }
+  .end-body {
+    display: grid;
+    grid-template-columns: 74px 1fr;
+    gap: 10px 0;
+    margin: 0;
+    padding: 12px 14px 14px;
+    font: 400 13px/20px var(--font-sans);
+  }
+  .end-body dt {
+    color: var(--text-muted);
+  }
+  .end-body dd {
+    margin: 0;
+    min-width: 0;
+    color: var(--text-base);
+  }
+  .end-body dd.wide {
+    grid-column: 2;
+  }
+  .summary {
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    padding: 8px 12px;
+  }
+  .summary summary {
+    cursor: pointer;
+    color: var(--text-base);
+    font: 500 12px/18px var(--font-sans);
+  }
+  .faint {
+    color: var(--text-faint);
+    font-weight: 400;
+  }
+  .summary-text {
+    margin-top: 6px;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .next {
+    margin: 8px 0 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 </style>

@@ -146,19 +146,21 @@
       app.liveReconnecting,
   );
   /**
-   * An attempt's transcript page (bug-forge C1): `target › Goals › goal › Attempt N`, the
-   * goal crumb its goal's once the page has read which goal that is.
+   * An attempt's worker transcript (bug-forge C3, A12 W1): under its goal, so the crumbs run
+   * `target › Goals › goal › Intents › intent › Attempt N · Worker N`.
    */
-  let attemptShown = $derived(
-    app.screen === "target" &&
-      app.navItem === "workers" &&
-      app.transcriptAttemptId !== "",
+  let attemptShown = $derived(app.screen === "target" && app.attemptPageOpen);
+  let attemptIntent = $derived(
+    attemptShown
+      ? app.intents.find((each) => each.intentId === app.transcriptIntentId)
+      : undefined,
   );
   let attemptLabel = $derived.by(() => {
     const id = app.transcriptAttemptId;
     for (const intent of app.intents) {
       const found = intent.attemptList.find((each) => each.attemptId === id);
-      if (found !== undefined) return `Attempt ${String(found.number)}`;
+      if (found !== undefined)
+        return `Attempt ${String(found.number)}${found.chainIndex === null ? "" : ` · Worker ${String(found.chainIndex + 1)}`}`;
     }
     return "Attempt";
   });
@@ -187,12 +189,7 @@
   );
   let SectionGlyph = $derived(navGlyphs[section?.icon ?? ""]);
   let goal = $derived(
-    app.navItem === "goals" ||
-      (attemptShown &&
-        app.transcript !== undefined &&
-        app.transcript.goalId === app.openGoalId)
-      ? app.openGoalView
-      : undefined,
+    app.navItem === "goals" ? app.openGoalView : undefined,
   );
   let goalName = $derived(goal === undefined ? "" : goalTitle(goal));
 
@@ -214,8 +211,8 @@
     goalOpen = false;
     if (attemptShown) {
       // From an attempt's page, to the goal's intents: the tab the attempt is listed on.
-      app.toSection("goals");
-      app.openGoal(goalId, "intents");
+      if (goalId === app.openGoalId) app.showAllIntents();
+      else app.openGoal(goalId, "intents");
       return;
     }
     if (goalId !== app.openGoalId) app.openGoal(goalId, app.openGoalTab);
@@ -466,14 +463,32 @@
         {/snippet}
       </CrumbPicker>
       <IconAngleRight class="sep" width="12" height="12" />
-      <span class="crumb-leaf" aria-current="page"
-        >{attemptShown
-          ? attemptLabel
-          : (TAB_LABELS[app.openGoalTab] ?? "Overview")}</span
-      >
-    {:else if attemptShown}
-      <IconAngleRight class="sep" width="12" height="12" />
-      <span class="crumb-leaf" aria-current="page">{attemptLabel}</span>
+      {#if attemptShown}
+        <!-- A12 W1: Intents, then the intent, lead back; the attempt is the leaf. -->
+        <button
+          type="button"
+          class="crumb-plain"
+          onclick={() => app.showAllIntents()}>Intents</button
+        >
+        {#if attemptIntent !== undefined}
+          {@const back = attemptIntent}
+          <IconAngleRight class="sep" width="12" height="12" />
+          <button
+            type="button"
+            class="crumb-plain crumb-intent mono"
+            title={back.question}
+            onclick={() =>
+              app.showIntent(back.intentId, undefined, app.transcriptAttemptId)}
+            >{back.question}</button
+          >
+        {/if}
+        <IconAngleRight class="sep" width="12" height="12" />
+        <span class="crumb-leaf" aria-current="page">{attemptLabel}</span>
+      {:else}
+        <span class="crumb-leaf" aria-current="page"
+          >{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span
+        >
+      {/if}
     {/if}
 
     {#if settingsShown}
@@ -871,6 +886,17 @@
     color: var(--text-muted);
     font: 400 12px/16px var(--font-sans);
     cursor: pointer;
+  }
+  /* The attempt page's intent crumb (A12 W1): the question in mono, cut by CSS. */
+  .crumb-plain.crumb-intent {
+    display: inline-block;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 300px;
+    overflow: hidden;
+    font: 400 12px/26px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .crumb-plain:hover {
     background: var(--overlay-hover);

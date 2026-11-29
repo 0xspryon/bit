@@ -1,16 +1,27 @@
 /**
- * A link to an attempt transcript, from the path to the words on the screen (bug-forge C1).
+ * The Worker transcript (bug-forge C3, A12 W1–W4), from a link to the words on the screen.
  *
- * `/t/<targetId>/attempts/<attemptId>` is the attempt transcript page: the attempt's
- * conversation, replayed by the server as chat items, drawn read-only in the chat's look
- * with **no composer**, under a header naming its goal, intent and attempt and a way back to
- * the intent. It is reached from the Intents tab (Transcript ↗, View transcript, Open worker)
- * and from Agent sessions; the rail stays on Workers, which the path does not say.
+ * An attempt's page lives under its goal, on the Intents tab:
+ * `/t/<t>/goals/<g>/intents/<i>/attempts/<a>`, with the crumbs `Goals › goal › Intents ›
+ * intent › Attempt N · Worker N`. An older `/t/<t>/attempts/<a>` link lands on it. The header
+ * names the worker, its chip and time, with a sub-line and a ⋯ menu; the stream has no start
+ * or end markers; messages from the goal chat and the planner are bubbles like the
+ * operator's; `end_attempt` is a card, last; the composer messages a running worker and is
+ * disabled once the attempt ended or winds down.
+ *
+ * Strings only: never a node or an array of nodes in an assertion (AGENTS.md).
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
+import type {
+  AttemptNarration,
+  IntentAttemptView,
+  LiveItem,
+} from "@bit/contracts";
+
 import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
+import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import { applyPlace, parsePath, pathOf, placeOf } from "../../src/lib/place";
 import { FakeCountdown } from "../fakeCountdown";
 import {
@@ -23,7 +34,6 @@ import {
   ok,
   replayItem,
 } from "../fakeServer";
-import type { AttemptNarration } from "@bit/contracts";
 import { mountInto, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -35,13 +45,50 @@ afterEach(() => {
 const T = "acme-corp";
 const ATTEMPT = "att_7";
 const LINK = "/t/acme-corp/attempts/att_7";
+const PAGE = "/t/acme-corp/goals/goal_1/intents/intent-1/attempts/att_7";
+const QUESTION = "Does the login form trust the role field?";
 
 const text = (): string =>
   (document.body.textContent ?? "").replace(/\s+/g, " ");
+const page = () => document.querySelector(".attempt-page");
+const thread = (): string =>
+  (page()?.querySelector("ol.groups")?.textContent ?? "").replace(/\s+/g, " ");
 
-/** The app signed in, with the shell up, and the server answering about one transcript. */
+const attemptOf = (
+  over: Partial<IntentAttemptView> = {},
+): IntentAttemptView => ({
+  attemptId: ATTEMPT,
+  number: 1,
+  status: "succeeded",
+  chainIndex: 0,
+  pill: { harness: null, model: "claude-haiku-4-5", thinking: null },
+  definitionId: "race-conditions",
+  harnessSessionId: "ses_1",
+  startedAt: AT - 120_000,
+  endedAt: AT,
+  result: "negative",
+  observationCount: 0,
+  conditions: "",
+  handoff: null,
+  stop: null,
+  failure: null,
+  resumedFrom: null,
+  startRefusal: null,
+  steers: [],
+  goalMessages: [],
+  criticalRequests: [],
+  ...over,
+});
+
+/** The app signed in, the shell up, the server answering about one attempt; then the link. */
 const arrived = async (
-  over: Partial<AttemptNarration> = {},
+  input: {
+    readonly narration?: Partial<AttemptNarration>;
+    readonly attempt?: Partial<IntentAttemptView>;
+    readonly chain?: number;
+    readonly link?: string;
+    readonly arrange?: (fake: FakeServer) => void;
+  } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
   fake.onAttemptNarration = () =>
@@ -54,115 +101,138 @@ const arrived = async (
         ephemeral: true,
         note: "From Pi.",
         items: [
-          // bit's brief, as the server replays a worker's messages (fix 1, L3).
-          replayItem(
-            0,
-            "turn.other",
-            "Your task is ready: test the role field.",
-            {
-              attemptId: ATTEMPT,
-              headline: "bit",
-            },
-          ),
           replayItem(1, "turn.reply", "read the login form", {
             attemptId: ATTEMPT,
           }),
         ],
-        ...over,
+        ...input.narration,
       }),
     );
-  fake.onGoals = () => ok({ goals: [goalView({ goalId: "goal_1" })] });
+  fake.onGoals = () =>
+    ok({ goals: [goalView({ goalId: "goal_1", status: "running" })] });
   fake.onIntents = () =>
     ok({
       intents: [
         intentView({
           intentId: "intent-1",
-          question: "Does the login form trust the role field?",
+          question: QUESTION,
+          status: "claimed",
           attempts: 1,
-          attemptList: [
-            {
-              attemptId: ATTEMPT,
-              number: 1,
-              status: "succeeded",
-              chainIndex: 0,
-              pill: {
-                harness: null,
-                model: "claude-haiku-4-5",
-                thinking: null,
-              },
-              definitionId: "worker",
-              harnessSessionId: "ses_1",
-              startedAt: 1_700_000_000_000,
-              endedAt: 1_700_000_120_000,
-              result: "negative",
-              observationCount: 0,
-              conditions: "",
-              handoff: null,
-              stop: null,
-              failure: null,
-              resumedFrom: null,
-              startRefusal: null,
-              steers: [],
-              goalMessages: [],
-              criticalRequests: [],
-            },
-          ],
+          chain: Array.from({ length: input.chain ?? 1 }, () => ({
+            definitionId: "worker",
+            pill: { harness: null, model: "claude-haiku-4-5", thinking: null },
+            from: "default" as const,
+            stage: null,
+          })),
+          attemptList: [attemptOf(input.attempt)],
         }),
       ],
     });
+  input.arrange?.(fake);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
+  mounted.push(mountInto(TitleBar, { app }));
   mounted.push(mountInto(Target, { app }));
   await settle();
   // What the route does with a held place once there is a session: parse, and apply.
-  applyPlace(app, parsePath(LINK));
+  await applyPlace(app, parsePath(input.link ?? LINK));
   await settle();
   await settle();
   return { app, fake };
 };
 
-describe("a link to an attempt transcript", () => {
-  test("opens that transcript, read-only in the chat's look, under a header naming where it ran", async () => {
+describe("the worker transcript's place (A12 W1)", () => {
+  test("an older link opens the attempt's page under its goal, on the Intents tab, with its own path and crumbs", async () => {
     const { app, fake } = await arrived();
-
-    expect(app.viewTargetId).toBe(T);
-    // The one place the grammar is not uniform: `attempts` is a resource collection, so
-    // the rail is set here and the path never says so.
-    expect(app.navItem).toBe("workers");
-    expect(app.transcriptAttemptId).toBe(ATTEMPT);
+    expect(app.navItem).toBe("goals");
+    expect(app.openGoalId).toBe("goal_1");
+    expect(app.openGoalTab).toBe("intents");
+    expect(app.attemptPageOpen).toBe(true);
     expect(fake.countOf("attemptNarration")).toBe(1);
-    // The conversation, in the chat's thread.
-    const page = document.querySelector(".attempt-page");
-    expect(page?.querySelector("ol.groups")?.textContent ?? "").toContain(
-      "read the login form",
-    );
-    // The brief is bit's line, as the goal chat draws one, not a harness box (fix 1, L3).
-    const thread = page?.querySelector("ol.groups")?.textContent ?? "";
-    expect(thread).toContain("Your task is ready: test the role field.");
-    expect(thread).not.toContain("Harness");
-    expect(thread).not.toContain("user");
-    // Read-only: no box, no send, no note about durability.
-    expect(page?.querySelector("textarea")).toBeNull();
-    expect(page?.querySelector(".composer")).toBeNull();
-    expect(text()).not.toContain("From the harness, may be gone");
-    // The header: the intent, the attempt and its worker, and the way back.
-    const head = page?.querySelector("header.head")?.textContent ?? "";
-    expect(head.replace(/\s+/g, " ")).toContain(
-      "Does the login form trust the role field?",
-    );
-    expect(head).toContain("Attempt 1");
-    expect(head).toContain("Negative");
-    expect(head).toContain("Worker 1");
-    expect(head).toContain("Back to the intent");
+    expect(pathOf(placeOf(app))).toBe(PAGE);
+    // The goal's frame around it: its tab bar with Intents selected.
+    expect(
+      document.querySelector('[role="tab"][aria-selected="true"]')
+        ?.textContent ?? "",
+    ).toContain("Intents");
+    // Goals › goal › Intents › intent › Attempt 1 · Worker 1.
+    const crumbs = (
+      document.querySelector("header.titlebar")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(crumbs).toContain(`Intents ${QUESTION} Attempt 1 · Worker 1`);
   });
 
-  /**
-   * Bug-forge C1 fix 2, M1: the attempt's records come with the narration, so a reloaded
-   * attempt on a target whose live window has long moved past them still reads Run started
-   * first, its observation after the call that wrote it, and Run settled last.
-   */
-  test("draws the attempt's records the server read, in time order, with no live feed holding them", async () => {
+  test("its own path lands on it too, and Back to the intent opens the intent with the attempt in view", async () => {
+    const { app } = await arrived({ link: PAGE });
+    expect(app.attemptPageOpen).toBe(true);
+    const back = document.querySelector<HTMLAnchorElement>(
+      ".attempt-page a.back",
+    );
+    expect(back?.getAttribute("href")).toBe(
+      `/t/acme-corp/goals/goal_1/intents?intent=intent-1&attempt=${ATTEMPT}`,
+    );
+    back?.click();
+    await settle();
+    expect(app.attemptPageOpen).toBe(false);
+    expect(app.openGoalTab).toBe("intents");
+    expect(app.intentExpanded).toBe("intent-1");
+    expect(page()).toBeNull();
+  });
+});
+
+describe("the header and its menu (A12 W1, W3)", () => {
+  test("a running attempt: worker, Running, time; claimed … ago; Stop worker… offered", async () => {
+    await arrived({
+      attempt: { status: "running", endedAt: null, result: null },
+    });
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Worker 1");
+    expect(head).toContain("Running");
+    expect(head).toContain(`Attempt 1 on ${QUESTION} · claimed`);
+    expect(head).not.toContain("ended");
+    page()
+      ?.querySelector<HTMLButtonElement>("header.head button[aria-haspopup]")
+      ?.click();
+    await settle();
+    const stop = [...document.querySelectorAll('[role="menuitem"]')].find(
+      (item) => item.textContent?.includes("Stop worker…") === true,
+    );
+    expect((stop as HTMLButtonElement | undefined)?.disabled).toBe(false);
+    expect(text()).toContain("Resume in another worker…");
+  });
+
+  test("a finished attempt: its outcome chip, ran …, ended HH:MM and why; Stop worker… disabled", async () => {
+    await arrived({
+      attempt: {
+        stop: {
+          reason: "Premise disproven",
+          at: AT,
+          by: "planner",
+        },
+      },
+    });
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Premise disproven");
+    expect(head).toContain("ran 2 min");
+    expect(head).toMatch(/· ended \d\d:\d\d · Premise disproven/u);
+    page()
+      ?.querySelector<HTMLButtonElement>("header.head button[aria-haspopup]")
+      ?.click();
+    await settle();
+    const stop = [...document.querySelectorAll('[role="menuitem"]')].find(
+      (item) => item.textContent?.includes("Stop worker…") === true,
+    );
+    expect((stop as HTMLButtonElement | undefined)?.disabled).toBe(true);
+  });
+});
+
+describe("the stream (A12 W1–W3)", () => {
+  test("no start or end markers: the run's own records are left out, the rest kept in time order", async () => {
     const record = (n: number, kind: string, headline: string, ms: number) =>
       liveItem({
         id: `record:evt-${String(n)}`,
@@ -174,138 +244,213 @@ describe("a link to an attempt transcript", () => {
         attemptId: ATTEMPT,
         outcome: null,
       });
-    const { app } = await arrived({
-      items: [
-        replayItem(
-          0,
-          "turn.other",
-          "Your task is ready: test the role field.",
-          {
+    await arrived({
+      narration: {
+        items: [
+          replayItem(1, "turn.reply", "read the login form", {
             attemptId: ATTEMPT,
-            headline: "bit",
-            at: AT + 1_000,
-          },
-        ),
-        replayItem(1, "turn.reply", "read the login form", {
-          attemptId: ATTEMPT,
-          at: AT + 2_000,
-        }),
-        replayItem(2, "turn.reply", "the role field is trusted", {
-          attemptId: ATTEMPT,
-          at: AT + 4_000,
-        }),
-      ],
-      records: [
-        record(1, "run.started", "Run started", 0),
-        record(2, "observation.recorded", "Observation recorded", 3_000),
-        record(3, "run.settled", "Run settled", 6_000),
-      ],
+            at: AT + 2_000,
+          }),
+        ],
+        records: [
+          record(1, "run.started", "Run started", 0),
+          record(2, "observation.recorded", "Observation recorded", 3_000),
+          record(3, "run.settled", "Run settled", 6_000),
+        ],
+      },
     });
-    // Nothing of this attempt's is in the browser's live window.
-    expect(app.liveItems.some((item) => item.attemptId === ATTEMPT)).toBe(
-      false,
-    );
-    const thread =
-      document.querySelector(".attempt-page ol.groups")?.textContent ?? "";
-    const where = (words: string) => thread.indexOf(words);
-    expect(where("Run started")).toBeGreaterThan(-1);
-    expect(where("Run started")).toBeLessThan(where("Your task is ready"));
-    expect(where("read the login form")).toBeLessThan(
-      where("Observation recorded"),
-    );
-    expect(where("Observation recorded")).toBeLessThan(
-      where("the role field is trusted"),
-    );
-    expect(where("the role field is trusted")).toBeLessThan(
-      where("Run settled"),
-    );
-    expect(text()).not.toContain("oldest record");
+    const said = thread();
+    expect(said).toContain("read the login form");
+    expect(said).not.toContain("Run started");
+    expect(said).not.toContain("Run settled");
+    expect(said).toContain("Observation recorded");
   });
 
-  test("says so when the server sent only the attempt's newest records", async () => {
-    await arrived({ recordsOmitted: 3 });
+  test("the goal chat's and the planner's messages are bubbles with only their time; the operator's says You", async () => {
+    const bubble = (n: number, headline: string, body: string): LiveItem =>
+      replayItem(n, "turn.operator", body, {
+        attemptId: ATTEMPT,
+        headline,
+        at: AT + n * 1_000,
+      });
+    await arrived({
+      narration: {
+        items: [
+          bubble(1, "Goal chat", "Goal chat: Change one memo."),
+          replayItem(2, "turn.reply", "Doing that now.", {
+            attemptId: ATTEMPT,
+            at: AT + 2_000,
+          }),
+          bubble(3, "You", "Try the memo route first."),
+          replayItem(4, "turn.reply", "Memo route first.", {
+            attemptId: ATTEMPT,
+            at: AT + 4_000,
+          }),
+          bubble(5, "Planner", "Planner: Stopping you now."),
+        ],
+      },
+    });
+    const bubbles = [...(page()?.querySelectorAll(".you") ?? [])].map((each) =>
+      (each.textContent ?? "").replace(/\s+/g, " ").trim(),
+    );
+    expect(bubbles).toHaveLength(3);
+    expect(bubbles[0]).toMatch(/^Goal chat: Change one memo\. \d\d:\d\d/u);
+    expect(bubbles[0]).not.toContain("You");
+    expect(bubbles[1]).toMatch(/^Try the memo route first\. You · \d\d:\d\d/u);
+    expect(bubbles[2]).toMatch(/^Planner: Stopping you now\. \d\d:\d\d/u);
+    // The planner's stop is the last thing in the stream (W3).
+    expect(thread().trim().endsWith("Stopping you now.")).toBe(false);
+    expect(thread().lastIndexOf("Planner: Stopping you now.")).toBeGreaterThan(
+      thread().lastIndexOf("Memo route first."),
+    );
+  });
+
+  test("end_attempt is one card, last: verdict, reason, the handoff summary and the worker that continues (W4)", async () => {
+    await arrived({
+      chain: 2,
+      narration: {
+        items: [
+          replayItem(1, "turn.reply", "Checked fourteen routes.", {
+            attemptId: ATTEMPT,
+            at: AT + 1_000,
+          }),
+          // The call itself is not drawn as a row: it is the card.
+          replayItem(2, "turn.tool", "end_attempt", {
+            attemptId: ATTEMPT,
+            at: AT + 2_000,
+            tool: "mcp__bit__end_attempt",
+            toolName: "end_attempt",
+            callId: "c-end",
+          }),
+          replayItem(3, "turn.reply", "Done.", {
+            attemptId: ATTEMPT,
+            at: AT + 3_000,
+          }),
+        ],
+      },
+      attempt: {
+        result: "inconclusive",
+        end: {
+          verdict: "inconclusive",
+          reason: "Twelve routes refuse the altered token; two answer anyway.",
+          summary: "Repeat both with an expired token and with no token.",
+          at: AT + 2_000,
+        },
+      },
+    });
+    const card = page()?.querySelector(".end-card");
+    const said = (card?.textContent ?? "").replace(/\s+/g, " ");
+    expect(said).toContain("Ended the attempt end_attempt");
+    expect(said).toContain("Verdict ? Inconclusive");
+    expect(said).toContain(
+      "Reason Twelve routes refuse the altered token; two answer anyway.",
+    );
+    expect(said).toContain(
+      "Handoff summary · for the next worker Repeat both with an expired token and with no token.",
+    );
+    expect(said).toContain("Next: Worker 2");
+    expect(said).toContain("queued, continues from this summary");
+    // Last in the stream, after the reply that followed the call; the call is not a row.
+    const all = (page()?.querySelector(".log, ol.groups")?.parentElement
+      ?.textContent ?? "").replace(/\s+/g, " ");
+    expect(all.lastIndexOf("Ended the attempt")).toBeGreaterThan(
+      all.lastIndexOf("Done."),
+    );
+    // The call's own row is not drawn: its name appears once, in the card.
+    expect(thread().split("end_attempt").length - 1).toBe(1);
+    expect(
+      card?.querySelector("details")?.hasAttribute("open") ?? false,
+    ).toBe(true);
+  });
+
+  test("a Positive card has no handoff summary", async () => {
+    await arrived({
+      attempt: {
+        result: "positive",
+        end: {
+          verdict: "positive",
+          reason: "obs_000003 shows the second redeem landing.",
+          summary: null,
+          at: AT,
+        },
+      },
+    });
+    const said = (
+      page()?.querySelector(".end-card")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(said).toContain("Verdict + Positive");
+    expect(said).not.toContain("Handoff summary");
+  });
+});
+
+describe("the composer (A12 W1–W3)", () => {
+  test("a running attempt: the agent pill disabled, the instance pill held, Message Worker 1…; a send goes to the server and the box empties", async () => {
+    const { app, fake } = await arrived({
+      attempt: { status: "running", endedAt: null, result: null },
+    });
+    const box = page()?.querySelector<HTMLTextAreaElement>("textarea");
+    expect(box?.getAttribute("placeholder")).toBe("Message Worker 1…");
+    expect(box?.disabled).toBe(false);
+    const pill = page()?.querySelector(".agent-pill");
+    expect(pill?.getAttribute("aria-disabled")).toBe("true");
+    expect(pill?.textContent ?? "").toContain("race-conditions");
+    expect(page()?.querySelector(".agent-pill button")).toBeNull();
+    app.attemptDraft = "Try the memo route first.";
+    await app.sendAttemptMessage();
+    await settle();
+    expect(fake.countOf("messageAttempt")).toBe(1);
+    expect(app.attemptDraft).toBe("");
+  });
+
+  test("a refused send says why above the box and keeps the draft", async () => {
+    const { app } = await arrived({
+      attempt: { status: "running", endedAt: null, result: null },
+      arrange: (fake) => {
+        fake.onMessageAttempt = () =>
+          ({
+            _tag: "Refused",
+            error: {
+              _tag: "AttemptMessageRefused",
+              reason: "winding_down",
+              detail: "attempt att_7 is winding down; nothing was sent",
+            },
+          }) as never;
+      },
+    });
+    app.attemptDraft = "hello";
+    await app.sendAttemptMessage();
+    await settle();
+    expect(app.attemptDraft).toBe("hello");
     expect(text()).toContain(
-      "This attempt's 3 oldest records are not shown: only its newest are.",
+      "Not sent: attempt att_7 is winding down; nothing was sent",
     );
   });
 
-  test("its way back opens the intent on the Intents tab with this attempt in view", async () => {
-    const { app } = await arrived();
-    const back = document.querySelector<HTMLAnchorElement>(
-      ".attempt-page a.back",
+  test("a finished attempt: the box disabled, This attempt has ended; winding down: disabled too", async () => {
+    await arrived();
+    const box = page()?.querySelector<HTMLTextAreaElement>("textarea");
+    expect(box?.getAttribute("placeholder")).toBe("This attempt has ended");
+    expect(box?.disabled).toBe(true);
+    for (const each of mounted) each.destroy();
+    mounted = [];
+    await arrived({
+      attempt: {
+        status: "running",
+        endedAt: null,
+        result: null,
+        windDown: {
+          why: "paused",
+          at: AT,
+          message: "wrap up",
+          forceStoppedAt: null,
+          uncertainCall: null,
+        },
+      },
+    });
+    const winding = page()?.querySelector<HTMLTextAreaElement>("textarea");
+    expect(winding?.getAttribute("placeholder")).toBe(
+      "This attempt is winding down",
     );
-    expect(back?.getAttribute("href")).toBe(
-      `/t/acme-corp/goals/goal_1/intents?intent=intent-1&attempt=${ATTEMPT}`,
-    );
-    back?.click();
-    await settle();
-    await settle();
-    expect(app.navItem).toBe("goals");
-    expect(app.openGoalTab).toBe("intents");
-    expect(app.intentExpanded).toBe("intent-1");
-  });
-
-  test("keeps the address it was opened with, so a reload lands again", async () => {
-    const { app } = await arrived();
-    // The reflection the route writes from. It emits this path exactly when an attempt's
-    // transcript is what is on screen on Workers — which, after this arrival, it is.
-    expect(pathOf(placeOf(app))).toBe(LINK);
-  });
-
-  test("does not follow the operator to the next section, or back", async () => {
-    /*
-     * The symmetry `toSection` was missing, and the defect S4 found by needing it.
-     *
-     * `transcriptAttemptId` used to be cleared only by `reset()`, so a transcript read
-     * here went on being the *addressable place* of the Workers section for the rest of
-     * the visit — `placeOf` reads `navItem === "workers" && transcriptAttemptId !== ""`.
-     * The URL therefore claimed `/t/acme-corp/attempts/att_7` over a section holding no
-     * attempt, and with history navigation that was worse than untidy: traversing onto a
-     * plain `/t/acme-corp/workers` entry reflected the stale attempt straight back, so
-     * Back could not pass that entry.
-     *
-     * A transcript is a record showing inside a section, exactly as an open goal is, so
-     * leaving the section puts it away.
-     */
-    const { app } = await arrived();
-    expect(text()).toContain("read the login form");
-
-    app.toSection("findings");
-    await settle();
-    expect(app.transcriptAttemptId).toBe("");
-    expect(document.querySelector(".attempt-page")).toBeNull();
-
-    app.toSection("workers");
-    await settle();
-
-    // The section the operator chose names no attempt, so there is no panel and the path
-    // is the section's own. This is the assertion Back depends on.
-    expect(document.querySelector(".attempt-page")).toBeNull();
-    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/workers");
-  });
-
-  test("the Goals section draws no transcript of its own any more", async () => {
-    // The inline transcript panel is gone (bug-forge C1): an attempt's transcript is its page.
-    const { app } = await arrived();
-    app.toSection("goals");
-    await settle();
-    expect(document.querySelector(".attempt-page")).toBeNull();
-    expect(text()).not.toContain("Read transcript");
-  });
-
-  test("an attempt nobody linked to draws no panel on Workers", async () => {
-    // The usual case: the section is a placeholder and nothing has read a transcript, so
-    // there is nothing to show and nothing is drawn.
-    const app = new App(new FakeServer(), new FakeCountdown());
-    app.password = "correct-horse";
-    await app.connect();
-    app.openTarget(T);
-    await settle();
-    app.toSection("workers");
-    mounted.push(mountInto(Target, { app }));
-    await settle();
-
-    expect(document.querySelector(".attempt-page")).toBeNull();
-    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/workers");
+    expect(winding?.disabled).toBe(true);
   });
 });

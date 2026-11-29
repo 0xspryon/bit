@@ -1091,12 +1091,12 @@ describe("fix round 1", () => {
       ) ?? document.body,
     );
     for (let index = 0; index < 3; index += 1) await settle();
-    expect(app.navItem).toBe("workers");
+    // The worker transcript under its goal (bug-forge C3, A12): on the Intents tab.
+    expect(app.navItem).toBe("goals");
+    expect(app.attemptPageOpen).toBe(true);
     expect(app.transcriptAttemptId).toBe("att-1");
     const page = document.querySelector(".attempt-page");
     expect(text(page?.querySelector("ol.groups") ?? null)).toContain("On it.");
-    // Read-only: a worker is never typed into.
-    expect(page?.querySelector("textarea")).toBeNull();
     // Nothing of it is drawn inline on the Intents tab any more.
     expect(document.querySelector(".entry-type")).toBeNull();
   });

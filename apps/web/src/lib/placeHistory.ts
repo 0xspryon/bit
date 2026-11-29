@@ -129,6 +129,13 @@ export const historyWrite = (
   if (arrived.kind === "newChat" && became !== undefined && next === became) {
     return "replace";
   }
+  // An older attempt link (`/t/<t>/attempts/<a>`) becoming the attempt's own path under its
+  // goal (bug-forge C3, A12): the same page, renamed — a redirect, not a new entry.
+  if (arrived.kind === "attempt" && arrived.goalId === undefined) {
+    const to = placeArrivedAt(pathnameOf(next), "");
+    if (to.kind === "attempt" && to.attemptId === arrived.attemptId)
+      return "replace";
+  }
   const held = pathOf(arrived);
   return pathnameOf(held) === pathnameOf(next) ? "replace" : "push";
 };

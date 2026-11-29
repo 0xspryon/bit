@@ -22,6 +22,7 @@
   import GoalOverview from "../components/GoalOverview.svelte";
   import GoalSettingsTab from "../components/GoalSettingsTab.svelte";
   import IntentList from "../components/IntentList.svelte";
+  import AttemptTranscript from "./AttemptTranscript.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
   import RunDialog from "../components/RunDialog.svelte";
   import { attentionLine } from "../goalFormat";
@@ -146,8 +147,12 @@
       {:else if tab === "planner"}
         <PlannerTab {app} />
       {:else if tab === "intents"}
-        <!-- Full width (A9 H4): the toolbar, the table and its footer. -->
-        <IntentList {app} />
+        {#if app.transcriptAttemptId !== ""}
+          <!-- An attempt's worker transcript, under its goal (bug-forge C3, A12 W1–W4). -->
+          <AttemptTranscript {app} />
+        {:else}
+          <IntentList {app} />
+        {/if}
       {:else if tab === "briefing"}
         <GoalBriefingPanel {app} />
       {:else}
