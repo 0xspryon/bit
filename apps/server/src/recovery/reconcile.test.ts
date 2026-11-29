@@ -263,6 +263,64 @@ describe("reconciling an attempt a previous process left running", () => {
     });
   }
 
+  // bug-forge C3 fix 1, L1: a worker that ended its attempt with a verdict before the
+  // process died has a durable result; the sweep trusts it.
+  for (const observed of ["abandoned", "interrupted", "missing"] as const) {
+    test(`an attempt its worker ended Negative before the process died is succeeded, not ${mapObserved(observed)}, when the harness says ${observed}`, async () => {
+      const path = newDatabasePath();
+      const outcome = await withRecovery(
+        path,
+        { [SESSION]: observed },
+        (store) =>
+          Effect.gen(function* () {
+            yield* seed(store, "attempt-1");
+            yield* store.recordAttemptEnd(caller("attempt-1", 0), {
+              operationId: "end-1",
+              verdict: "negative",
+              reason: "Every route refused the replayed coupon.",
+              handoffSummary: "Tried POST /redeem twice: 409 both times.",
+            });
+            yield* reconcileUnsettledAttempts();
+            return {
+              attempt: yield* store.loadAttempt("attempt-1", TARGET),
+              records: yield* store.recoveriesForAttempt("attempt-1"),
+              unsettled: yield* store.unsettledAttempts(),
+            };
+          }),
+      );
+      expect(outcome.attempt?.status).toBe("succeeded");
+      expect(outcome.attempt?.end_verdict).toBe("negative");
+      expect(outcome.attempt?.end_summary).toBe(
+        "Tried POST /redeem twice: 409 both times.",
+      );
+      expect(outcome.attempt?.write_fence).toBe(1);
+      expect(outcome.records[0]?.observed_status).toBe(observed);
+      expect(outcome.records[0]?.resulting_status).toBe("succeeded");
+      expect(outcome.records[0]?.detail).toContain(
+        "its worker ended the attempt negative with end_attempt",
+      );
+      expect(outcome.unsettled).toHaveLength(0);
+    });
+  }
+
+  test("an ended attempt whose session the harness still reports running is left alone", async () => {
+    const path = newDatabasePath();
+    const status = await withRecovery(path, { [SESSION]: "running" }, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* store.recordAttemptEnd(caller("attempt-1", 0), {
+          operationId: "end-1",
+          verdict: "inconclusive",
+          reason: "Could not tell.",
+          handoffSummary: "Tried GET /a.",
+        });
+        yield* reconcileUnsettledAttempts();
+        return (yield* store.loadAttempt("attempt-1", TARGET))?.status;
+      }),
+    );
+    expect(status).toBe("running");
+  });
+
   test("an attempt with no session recorded is uncertain, and says why", async () => {
     // A process that died between creating a session and recording its id leaves this.
     // There is nothing to ask, and that is not the same as nothing having happened.

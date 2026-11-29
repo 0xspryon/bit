@@ -132,13 +132,29 @@ export const reconcileAttempt = Effect.fn("reconcileAttempt")(function* (
     attempt.harness_session_id,
     attempt.harness_instance_id,
   );
-  const proposed = mapObserved(report.observed);
+  /*
+   * Its worker ended it with a verdict before the process died (bug-forge C3 fix 1, L1): the
+   * end is durable, so the attempt is `succeeded` — what the harness says now is about the
+   * turn after it, which the dead process would have cut. Its chain step then reads the
+   * verdict, reason and summary as a live run's does. A wind-down's end (its verdict
+   * optional) is left to the wind-down's own rules, and a session still live is left alone.
+   */
+  const endedWithVerdict =
+    attempt.end_at !== null &&
+    attempt.end_verdict !== null &&
+    attempt.wind_down_at === null;
+  const mapped = mapObserved(report.observed);
+  const proposed =
+    endedWithVerdict && mapped !== "running" ? "succeeded" : mapped;
 
   const outcome = yield* store.recordRecovery({
     attemptId: attempt.id,
     observed: report.observed,
     proposedStatus: proposed,
-    detail: report.detail,
+    detail:
+      proposed === mapped
+        ? report.detail
+        : `its worker ended the attempt ${attempt.end_verdict ?? ""} with end_attempt before it was cut off, and that end stands; the harness said: ${report.detail}`,
   });
 
   // Only once the durable fence has moved. Revoking first would open a window where

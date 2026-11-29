@@ -113,7 +113,7 @@ import {
   Redacted,
   Semaphore,
   Stream,
-  type Duration,
+  Duration,
 } from "effect";
 
 import {
@@ -121,6 +121,7 @@ import {
   lastAssistantText,
   oneLine,
   toolInputLine,
+  type HarnessNarration,
   type MessageEntry,
   type SessionRef,
   type TerminalOutcome,
@@ -641,7 +642,24 @@ interface Supervised extends RunningAttempt {
   forceStopping: boolean;
   /** Its tool calls without a result yet, by call id: what a force-stop leaves uncertain. */
   readonly openCalls: Map<string, string>;
+  /**
+   * When bit saw its worker's `end_attempt` result reach the worker (bug-forge C3 fix 1,
+   * M1), set under {@link lock}: from then on it takes no message, steer, stop message or
+   * wind-down request, and its turn is ended after {@link WORKER_END_GRACE} — or at its
+   * next tool call, whichever comes first.
+   */
+  workerEnded: number | undefined;
+  /** When bit asked the harness to end that turn (M1): asked once. */
+  endCutAt: number | undefined;
 }
+
+/**
+ * How long a worker that ended its attempt with `end_attempt` keeps its turn (bug-forge C3
+ * fix 1, M1): long enough for its closing words to land, then bit ends the turn — at once if
+ * it starts another tool call first. The tool's result already told it to start nothing more;
+ * live, a cooperative worker stops within 2–4 s of the call by itself.
+ */
+export const WORKER_END_GRACE: Duration.Input = "3 seconds";
 
 /**
  * What continuing one interrupted attempt needs (S7.3).
@@ -891,6 +909,8 @@ export class RunSupervisor extends Context.Service<
     readonly askTimeout: Duration.Input;
     /** How long a finishing worker gets to write its handoff summary. */
     readonly summaryTimeout?: Duration.Input | undefined;
+    /** {@link WORKER_END_GRACE}, shorter for a suite. */
+    readonly endGrace?: Duration.Input | undefined;
   }): Layer.Layer<
     RunSupervisor,
     never,
@@ -1136,9 +1156,11 @@ const refuse = (
 const make = Effect.fnUntraced(function* (options?: {
   readonly askTimeout?: Duration.Input | undefined;
   readonly summaryTimeout?: Duration.Input | undefined;
+  readonly endGrace?: Duration.Input | undefined;
 }) {
   const askTimeout = options?.askTimeout ?? SETTLEMENT_ASK_TIMEOUT;
   const summaryTimeout = options?.summaryTimeout ?? HANDOFF_SUMMARY_TIMEOUT;
+  const endGrace = options?.endGrace ?? WORKER_END_GRACE;
   /**
    * The only thing in this file that knows there is more than one harness.
    *
@@ -1776,6 +1798,129 @@ const make = Effect.fnUntraced(function* (options?: {
       ),
     );
 
+  /* ── A worker that ended its own attempt (bug-forge C3 fix 1, M1) ───────── */
+
+  /**
+   * Whether the attempt's worker has ended it with `end_attempt`: what bit already saw, or
+   * else its row — the durable record, read for the moment between the end being written and
+   * its result reaching the narration. A row that cannot be read is not an end.
+   */
+  const endRecorded = (held: Supervised): Effect.Effect<boolean> =>
+    held.workerEnded !== undefined
+      ? Effect.succeed(true)
+      : Effect.scoped(
+          Effect.flatMap(stores.open(held.targetId), (store) =>
+            store.loadAttempt(held.attemptId, held.targetId),
+          ),
+        ).pipe(
+          Effect.map((row) => row !== undefined && row.end_at !== null),
+          Effect.orElseSucceed(() => false),
+        );
+
+  /**
+   * Ends the turn of a worker that ended its attempt (M1): the harness's own Stop — Claude
+   * Code's `interrupt()` (its background tasks too), Pi's `abort` — so its wait returns and
+   * the run settles with the recorded verdict. Asked once. A turn that still does not end
+   * within {@link askTimeout} is stopped as a Stop stops it, without being called one: the
+   * run's finalizer ends the session and settles it.
+   */
+  const cutAfterEnd = Effect.fnUntraced(function* (
+    held: Supervised,
+    why: "grace" | "tool_call" | "stop",
+  ) {
+    const now = Date.now();
+    const go = yield* held.lock.withPermit(
+      Effect.sync(() => {
+        if (held.ending || held.endCutAt !== undefined) return false;
+        held.endCutAt = now;
+        return true;
+      }),
+    );
+    if (!go) return;
+    const asked = yield* Effect.result(
+      Effect.timeout(
+        held.harness.interruptSession(held.harnessSessionId),
+        askTimeout,
+      ),
+    );
+    yield* Effect.logInfo("a worker ended its attempt; bit ended its turn", {
+      attemptId: held.attemptId,
+      why,
+      msSinceEnd:
+        held.workerEnded === undefined ? null : now - held.workerEnded,
+      harnessInterrupted:
+        asked._tag === "Success"
+          ? asked.success
+          : `could not ask: ${asked.failure.message}`,
+    });
+    yield* Effect.sleep(askTimeout);
+    if (held.ending) return;
+    const fiber = yield* FiberMap.get(fibers, held.attemptId);
+    if (Option.isNone(fiber)) return;
+    yield* Effect.logWarning(
+      "a worker's turn did not end after its end_attempt and bit's Stop; its run is stopped",
+      { attemptId: held.attemptId },
+    );
+    yield* Effect.forkDetach(Fiber.interrupt(fiber.value));
+  });
+
+  /**
+   * The `end_attempt` result reached the worker (M1): from now on the attempt takes nothing
+   * more, and after {@link endGrace} its turn is ended.
+   */
+  const noticeWorkerEnd = Effect.fnUntraced(function* (attemptId: string) {
+    const held = supervised.get(attemptId);
+    if (held === undefined || held.workerEnded !== undefined) return;
+    if (!(yield* endRecorded(held))) return;
+    const fresh = yield* held.lock.withPermit(
+      Effect.sync(() => {
+        if (held.ending || held.workerEnded !== undefined) return false;
+        held.workerEnded = Date.now();
+        return true;
+      }),
+    );
+    if (!fresh) return;
+    yield* Effect.logInfo(
+      "a worker ended its attempt with end_attempt; bit ends its turn after a short grace",
+      { attemptId, graceMs: Duration.toMillis(endGrace) },
+    );
+    yield* Effect.sleep(endGrace);
+    yield* cutAfterEnd(held, "grace");
+  });
+
+  /**
+   * The narration's half of M1: an `end_attempt` result — the tool's answer reaching the
+   * worker — starts the grace; a tool call after it ends the turn at once. Each is forked off
+   * the narrator, so it never holds the stream up, and dies with the run's narration.
+   */
+  const watchForWorkerEnd = (
+    attemptId: string,
+    entry: HarnessNarration,
+    callTools: Map<string, string>,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const detail = entry.detail;
+      if (detail._tag === "toolCall") {
+        if (detail.tool !== undefined)
+          callTools.set(detail.callId, shownToolName(detail.tool));
+        const held = supervised.get(attemptId);
+        return held?.workerEnded !== undefined
+          ? Effect.asVoid(Effect.forkChild(cutAfterEnd(held, "tool_call")))
+          : Effect.void;
+      }
+      if (detail._tag === "toolResult") {
+        const tool =
+          detail.tool === undefined
+            ? callTools.get(detail.callId)
+            : shownToolName(detail.tool);
+        callTools.delete(detail.callId);
+        // Refused or not: the row says whether the attempt has an end.
+        if (tool === "end_attempt")
+          return Effect.asVoid(Effect.forkChild(noticeWorkerEnd(attemptId)));
+      }
+      return Effect.void;
+    });
+
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
     attemptId: string,
@@ -1787,54 +1932,59 @@ const make = Effect.fnUntraced(function* (options?: {
     },
   ) {
     const harness = yield* AgentHarness;
+    // Each call's tool, by call id: a result does not always name its own (M1 below).
+    const callTools = new Map<string, string>();
     const outcome = yield* Effect.result(
       Stream.runForEach(harness.sessionEvents(harnessSessionId), (entry) =>
         Effect.andThen(
-          narratesOnSharedBus(entry)
-            ? narrations.publish({
-                targetId,
-                subject: { _tag: "attempt", attemptId },
-                harnessSessionId,
-                entry,
-              })
-            : Effect.void,
-          Effect.suspend(() => {
-            if (entry.outcome !== undefined) report.narrated = entry.outcome;
-            let callsMoved = false;
-            // Frozen once the server starts closing or a force-stop began (bug-forge B fix 1,
-            // live): what was in flight then stays uncertain, even when the harness then
-            // reports the call it aborted as returned — Pi does, as its process is ended.
-            const frozen =
-              closing || supervised.get(attemptId)?.forceStopping === true;
-            if (report.openCalls !== undefined && !frozen) {
-              if (entry.detail._tag === "toolCall") {
-                report.openCalls.set(
-                  entry.detail.callId,
-                  `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 300)}`,
-                );
-                callsMoved = true;
-              } else if (entry.detail._tag === "toolResult")
-                callsMoved = report.openCalls.delete(entry.detail.callId);
-            }
-            // While it winds down its open calls are kept on its row (bug-forge B fix 1,
-            // M1): a server stop that cuts it off still names what was in flight.
-            const kept =
-              callsMoved &&
-              report.openCalls !== undefined &&
-              supervised.get(attemptId)?.windingDown !== undefined
-                ? keepOpenCalls(targetId, attemptId, report.openCalls)
-                : Effect.void;
-            return Effect.andThen(
-              kept,
-              entry.detail._tag === "toolCall"
-                ? activity.toolCall(
-                    attemptId,
-                    // Its bare name, on Claude Code and Pi alike (goal port D1).
-                    `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 160)}`,
-                  )
-                : Effect.void,
-            );
-          }),
+          watchForWorkerEnd(attemptId, entry, callTools),
+          Effect.andThen(
+            narratesOnSharedBus(entry)
+              ? narrations.publish({
+                  targetId,
+                  subject: { _tag: "attempt", attemptId },
+                  harnessSessionId,
+                  entry,
+                })
+              : Effect.void,
+            Effect.suspend(() => {
+              if (entry.outcome !== undefined) report.narrated = entry.outcome;
+              let callsMoved = false;
+              // Frozen once the server starts closing or a force-stop began (bug-forge B fix 1,
+              // live): what was in flight then stays uncertain, even when the harness then
+              // reports the call it aborted as returned — Pi does, as its process is ended.
+              const frozen =
+                closing || supervised.get(attemptId)?.forceStopping === true;
+              if (report.openCalls !== undefined && !frozen) {
+                if (entry.detail._tag === "toolCall") {
+                  report.openCalls.set(
+                    entry.detail.callId,
+                    `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 300)}`,
+                  );
+                  callsMoved = true;
+                } else if (entry.detail._tag === "toolResult")
+                  callsMoved = report.openCalls.delete(entry.detail.callId);
+              }
+              // While it winds down its open calls are kept on its row (bug-forge B fix 1,
+              // M1): a server stop that cuts it off still names what was in flight.
+              const kept =
+                callsMoved &&
+                report.openCalls !== undefined &&
+                supervised.get(attemptId)?.windingDown !== undefined
+                  ? keepOpenCalls(targetId, attemptId, report.openCalls)
+                  : Effect.void;
+              return Effect.andThen(
+                kept,
+                entry.detail._tag === "toolCall"
+                  ? activity.toolCall(
+                      attemptId,
+                      // Its bare name, on Claude Code and Pi alike (goal port D1).
+                      `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 160)}`,
+                    )
+                  : Effect.void,
+              );
+            }),
+          ),
         ),
       ),
     );
@@ -1861,6 +2011,7 @@ const make = Effect.fnUntraced(function* (options?: {
     store: ObservationStore["Service"],
     input: {
       readonly attemptId: string;
+      readonly targetId: string;
       readonly harnessSessionId: string;
       readonly end: SupervisionEnd;
       readonly narrated: TerminalOutcome | undefined;
@@ -1898,9 +2049,22 @@ const make = Effect.fnUntraced(function* (options?: {
       (input.windDown.end === "answered" ||
         input.windDown.end === "force_stopped" ||
         input.windDown.end === "stopped");
-    const status: AttemptTerminalStatus =
-      (input.stoppedByPlanner === true && input.end._tag === "stopped") ||
-      ranItsCourse
+    /*
+     * Its worker ended it with end_attempt (bug-forge C3 fix 1, M1), outside a wind-down:
+     * `succeeded`, first-hand — the end is durable, and whatever the harness says now is about
+     * the turn bit cut after it (`interrupted`) or the tail the worker ran on, not the work.
+     * A wind-down's end keeps the wind-down's own settlement, which its chain step reads.
+     */
+    const ownEnd =
+      input.windDown === undefined &&
+      (yield* store.loadAttempt(input.attemptId, input.targetId).pipe(
+        Effect.map((row) => row !== undefined && row.end_at !== null),
+        Effect.orElseSucceed(() => false),
+      ));
+    const status: AttemptTerminalStatus = ownEnd
+      ? "succeeded"
+      : (input.stoppedByPlanner === true && input.end._tag === "stopped") ||
+          ranItsCourse
         ? "interrupted"
         : settlementFor({
             end: input.end,
@@ -1950,6 +2114,7 @@ const make = Effect.fnUntraced(function* (options?: {
       end: renderEnd(input.end),
       harnessSaid: harnessSaid ?? "nothing definite",
       narrationSaid: input.narrated ?? "nothing definite",
+      endedByWorker: ownEnd,
       status,
       changed:
         settlement._tag === "Success" ? settlement.success.changed : "unknown",
@@ -2490,6 +2655,7 @@ const make = Effect.fnUntraced(function* (options?: {
             }
             const settled = yield* settle(store, {
               attemptId: ids.attemptId,
+              targetId: input.targetId,
               harnessSessionId,
               end: ending,
               narrated: report.narrated,
@@ -2640,6 +2806,8 @@ const make = Effect.fnUntraced(function* (options?: {
           windingDown: undefined,
           forceStopping: false,
           openCalls: report.openCalls,
+          workerEnded: undefined,
+          endCutAt: undefined,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -2706,6 +2874,12 @@ const make = Effect.fnUntraced(function* (options?: {
               // end is the stop's, so the run waits for the interrupt rather than settling
               // as if the worker had finished.
               if (entry.plannerStopping) return "plannerStop" as const;
+              // Its worker ended the attempt (bug-forge C3 fix 1, M1): whatever its turn was
+              // doing after that, the run is over — no steer's turn, no reminder.
+              if (entry.workerEnded !== undefined) {
+                entry.ending = true;
+                return false;
+              }
               if (entry.steered) {
                 entry.steered = false;
                 return true;
@@ -3554,12 +3728,15 @@ const make = Effect.fnUntraced(function* (options?: {
         //     last, to the intent's outcome under the usual rules.
         const plannerStopped =
           attempt.stopped_at !== null && attempt.stopped_by === "planner";
-        // 2. A stop, or an attempt nobody can say finished, does not advance the chain.
+        // 2. A stop, or an attempt nobody can say finished, does not advance the chain —
+        //    unless its worker ended it with a verdict (bug-forge C3 fix 1, L1): that is
+        //    its result whatever became of the turn after it.
         if (
           !plannerStopped &&
           (attempt.stopped_at !== null ||
-            attempt.status === "interrupted" ||
-            attempt.status === "uncertain")
+            ((attempt.status === "interrupted" ||
+              attempt.status === "uncertain") &&
+              ended?.verdict == null))
         ) {
           const why =
             attempt.stopped_at !== null
@@ -4348,6 +4525,13 @@ const make = Effect.fnUntraced(function* (options?: {
               detail: `attempt ${input.attemptId} is finishing, so the steer could not reach it; nothing was sent or recorded`,
             });
           }
+          // Its worker ended it with end_attempt (bug-forge C3 fix 1, M1).
+          if (yield* endRecorded(held)) {
+            return yield* new AttemptSteerRefused({
+              reason: "not_running",
+              detail: `attempt ${input.attemptId} was ended by its worker with end_attempt, and bit is ending its session; nothing was sent or recorded`,
+            });
+          }
           const store = yield* stores.open(input.targetId).pipe(
             Effect.mapError(
               (failure) =>
@@ -4466,6 +4650,13 @@ const make = Effect.fnUntraced(function* (options?: {
             return yield* new AttemptSteerRefused({
               reason: "not_running",
               detail: `attempt ${input.attemptId} is finishing, so the message could not reach it; nothing was sent or recorded`,
+            });
+          }
+          // Its worker ended it with end_attempt (bug-forge C3 fix 1, M1).
+          if (yield* endRecorded(held)) {
+            return yield* new AttemptSteerRefused({
+              reason: "not_running",
+              detail: `attempt ${input.attemptId} was ended by its worker with end_attempt, and bit is ending its session; nothing was sent or recorded`,
             });
           }
           const store = yield* stores.open(input.targetId).pipe(
@@ -4611,6 +4802,13 @@ const make = Effect.fnUntraced(function* (options?: {
               detail: `attempt ${input.attemptId} is ${held.started ? "ending" : "still starting"}, so the message could not reach its worker; nothing was sent`,
             });
           }
+          // Its worker ended it with end_attempt (bug-forge C3 fix 1, M1): it has ended.
+          if (yield* endRecorded(held)) {
+            return yield* new AttemptMessageRefused({
+              reason: "finishing",
+              detail: `this attempt has ended: its worker ended attempt ${input.attemptId} with end_attempt, and bit is ending its session; nothing was sent`,
+            });
+          }
           const messageId = derivedMessageId(
             `${input.attemptId}/operator`,
             String(Date.now()),
@@ -4701,13 +4899,21 @@ const make = Effect.fnUntraced(function* (options?: {
     // Until its half-made session is ended it keeps its place, as a stopped start (L2).
     if (held === undefined && startingRuns.has(attemptId))
       releasingStarts.add(attemptId);
+    /*
+     * Its worker already ended it with end_attempt (bug-forge C3 fix 1, M1): the verdict
+     * stands, so the Stop is not recorded as the operator's and does not pause the chain — it
+     * only ends the session now rather than after the grace (the run's finalizer interrupts
+     * it, and the settlement reads the end). A run already in its chain step is left to it.
+     */
+    const endedByWorker = held !== undefined && (yield* endRecorded(held));
     // After its turn, the attempt is taking its handoff summary (fix 1, H1): the stop ends
     // that, records the summary missing and pauses the chain.
-    if (held !== undefined && held.ending) held.handoffStopped = true;
-    if (held !== undefined) held.stopRequested = true;
+    if (held !== undefined && held.ending && !endedByWorker)
+      held.handoffStopped = true;
+    if (held !== undefined && !endedByWorker) held.stopRequested = true;
     // The operator's stop is recorded before the interrupt, so the settlement and the chain
     // after it read it as "Stopped by you": the chain does not advance.
-    if (held !== undefined && !held.ending) {
+    if (held !== undefined && !held.ending && !endedByWorker) {
       yield* Effect.scoped(
         Effect.flatMap(stores.open(held.targetId), (store) =>
           store.recordAttemptStop(attemptId, trimmed === "" ? null : trimmed),
@@ -4741,6 +4947,8 @@ const make = Effect.fnUntraced(function* (options?: {
           }),
         ),
       );
+    } else if (endedByWorker && held?.ending === true) {
+      yield* Fiber.await(fiber.value);
     } else {
       yield* Fiber.interrupt(fiber.value);
     }
@@ -4799,7 +5007,13 @@ const make = Effect.fnUntraced(function* (options?: {
     const recorded = yield* held.lock.withPermit(
       Effect.scoped(
         Effect.gen(function* () {
-          if (held.ending || held.stopRequested || held.plannerStopping) {
+          if (
+            held.ending ||
+            held.stopRequested ||
+            held.plannerStopping ||
+            // Its worker ended it with end_attempt (bug-forge C3 fix 1, M1).
+            (yield* endRecorded(held))
+          ) {
             return yield* new AttemptStopRefused({
               reason: held.plannerStopping ? "already_stopped" : "not_running",
               detail: held.plannerStopping
@@ -5032,6 +5246,9 @@ const make = Effect.fnUntraced(function* (options?: {
           Effect.gen(function* () {
             // Its turn already ended: its chain step runs, and its result counts as usual.
             if (held.ending) return { _tag: "finishing" } as const;
+            // Its worker ended it with end_attempt (bug-forge C3 fix 1, M1): nothing is asked,
+            // and it settles with its own verdict as bit ends its turn.
+            if (yield* endRecorded(held)) return { _tag: "finishing" } as const;
             if (held.windingDown !== undefined)
               return { _tag: "delivered", at: held.windingDown.at } as const;
             // Delivered as a steer, preemptively: at the worker's next step boundary, after
