@@ -286,6 +286,25 @@ describe("a finished attempt reloaded (bug-forge C1 fix 1, M2)", () => {
     expect(ids.indexOf("record:evt-9")).toBeLessThan(ids.indexOf("replay:3"));
   });
 
+  /** C1 review 3, L-c (bug-forge C2): two records in the same millisecond keep the store's order. */
+  test("two records committed in the same millisecond are drawn in sequence order", () => {
+    const groups = readOnlyGroups({
+      replay: { view: replayed, floor: 10 },
+      conversationId: ATTEMPT,
+      routeOf: (item: LiveItem) => item.attemptId,
+      working: false,
+      agent: "worker",
+      live: [],
+      // Handed over newest sequence first, both at the same instant.
+      records: [
+        record(12, "observation.recorded", "Observation recorded", 2_500),
+        record(11, "asset.recorded", "Asset recorded", 2_500),
+      ],
+    });
+    const ids = order(groups).filter((id) => id.startsWith("record:"));
+    expect(ids).toEqual(["record:evt-11", "record:evt-12"]);
+  });
+
   test("a record both the server read and the live window hold is drawn once", () => {
     const groups = readOnlyGroups({
       replay: { view: replayed, floor: 10 },

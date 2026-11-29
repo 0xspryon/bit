@@ -58,6 +58,7 @@ import {
   ImporterModelUnavailable,
   IntentNotFound,
   IntentRefused,
+  type LiveItem,
   MESSAGE_FIELD,
   MessageUploadRefused,
   UploadedFileRefused,
@@ -625,6 +626,28 @@ const ownedGoal = Effect.fnUntraced(function* (
  * its start, what it recorded, its end — so this is a bound on a runaway worker, not a page.
  */
 export const ATTEMPT_RECORDS_SENT = 1000;
+
+/**
+ * An attempt's records as the narration route sends them: projected as the live feed
+ * projects them, kept only where that projection says the item is about this attempt (the
+ * one rule both channels share), and the ones the cap left out counted — never dropped
+ * silently (bug-forge C1 fix 2, M1; tested on its own in C2, review 3 L-a).
+ */
+export const attemptRecordsOf = (
+  recorded: {
+    readonly events: ReadonlyArray<Parameters<typeof projectEvent>[0]>;
+    readonly total: number;
+  },
+  attemptId: string,
+): {
+  readonly records: ReadonlyArray<LiveItem>;
+  readonly recordsOmitted: number;
+} => ({
+  records: recorded.events
+    .map(projectEvent)
+    .filter((item) => item.attemptId === attemptId),
+  recordsOmitted: Math.max(0, recorded.total - recorded.events.length),
+});
 
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
@@ -2657,15 +2680,7 @@ const fleetHandlers = HttpApiBuilder.group(
           intentId: found.attempt.intent_id,
           harnessSessionId: found.attempt.harness_session_id,
           ...read,
-          // Projected as the live feed projects them, and kept only where that projection
-          // says the item is about this attempt: the one rule both channels share.
-          records: found.recorded.events
-            .map(projectEvent)
-            .filter((item) => item.attemptId === params.attemptId),
-          recordsOmitted: Math.max(
-            0,
-            found.recorded.total - found.recorded.events.length,
-          ),
+          ...attemptRecordsOf(found.recorded, params.attemptId),
         } satisfies AttemptNarration;
       }),
 

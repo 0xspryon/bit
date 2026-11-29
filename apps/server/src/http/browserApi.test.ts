@@ -63,6 +63,7 @@ import {
 import {
   rejectRefusal,
   addIntentRefusal,
+  attemptRecordsOf,
   browserApiRoutes,
   goalRefusal,
   guardDrainBudget,
@@ -2386,6 +2387,50 @@ describe("reading an attempt's transcript", () => {
         (record) => record.kind,
       ),
     ).toEqual(["run.started", "observation.recorded"]);
+  });
+});
+
+describe("the narration route's records and the count it left out (bug-forge C2, C1 review 3 L-a)", () => {
+  const event = (sequence: number, attemptId: string) => ({
+    eventId: `ev_${String(sequence)}`,
+    sequence,
+    targetId: "t",
+    kind: "observation.recorded",
+    payload: { testedClaim: `claim ${String(sequence)}` },
+    callerScope: `t/${attemptId}`,
+    intentId: "in_1",
+    attemptId,
+    operation: "record_observation",
+    operationId: `op_${String(sequence)}`,
+    subjectId: `obs_${String(sequence)}`,
+    recordedAt: 1_000 + sequence,
+  });
+
+  test("a capped read sends what it read and counts the rest as left out", () => {
+    // The store read the newest 3 of the attempt's 1 003: the route sends those 3 and says
+    // 1 000 were not sent, so the page marks the gap instead of drawing a partial record.
+    const sent = attemptRecordsOf(
+      {
+        events: [event(10, "att_1"), event(11, "att_1"), event(12, "att_1")],
+        total: 1_003,
+      },
+      "att_1",
+    );
+    expect(sent.records.map((record) => record.id)).toEqual([
+      "record:ev_10",
+      "record:ev_11",
+      "record:ev_12",
+    ]);
+    expect(sent.recordsOmitted).toBe(1_000);
+  });
+
+  test("an uncapped read leaves nothing out, and another attempt's record is not sent", () => {
+    const sent = attemptRecordsOf(
+      { events: [event(1, "att_1"), event(2, "att_2")], total: 2 },
+      "att_1",
+    );
+    expect(sent.records.map((record) => record.id)).toEqual(["record:ev_1"]);
+    expect(sent.recordsOmitted).toBe(0);
   });
 });
 
