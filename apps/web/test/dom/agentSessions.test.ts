@@ -840,6 +840,21 @@ describe("A7 U8b review: marks, agent text and long names", () => {
     expect(name?.getAttribute("title")?.endsWith("\u2069")).toBe(true);
   });
 
+  test("a crumb cut short says all of it on hover (bug-forge C2)", async () => {
+    const place =
+      "Confirm that each shop customer only ever sees their own orders, whatever the token and the id say";
+    await openList([
+      agentSessionView({
+        kind: "goal",
+        key: "goal:long",
+        state: "ended",
+        surface: { section: "goals", place, gone: false },
+      }),
+    ]);
+    const crumb = document.querySelector(".rows .row-item .crumb");
+    expect(crumb?.getAttribute("title")).toBe(`Goals › \u2068${place}\u2069`);
+  });
+
   test("a long name is capped, so where it lives keeps its room", async () => {
     await openList([
       agentSessionView({

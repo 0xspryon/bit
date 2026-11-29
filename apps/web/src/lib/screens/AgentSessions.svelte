@@ -301,7 +301,7 @@
         class={["crumb", session.surface.gone && "gone"]}
         title={session.surface.gone
           ? "This place no longer exists; the session still opens."
-          : undefined}
+          : `${AGENT_SESSION_SECTION_LABEL[session.surface.section]} › ${isolated(session.surface.place)}`}
       >
         <span class="crumb-glyph"><SectionGlyph width="12" height="12" /></span>
         <span class="crumb-section"

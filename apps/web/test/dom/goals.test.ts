@@ -883,6 +883,16 @@ describe("the goal page (A9)", () => {
     );
     expect(rows.length).toBe(5);
     expect(rows[0]).toContain("Needs your attention");
+    // Each row's title, cut to one line, is whole on hover (bug-forge C2).
+    expect(
+      document
+        .querySelectorAll(".goal-option .goal-name")[1]
+        ?.getAttribute("title"),
+    ).toBe("Rounding check 0.");
+    // So is the target's crumb.
+    expect(
+      document.querySelector(".titlebar .crumb-text")?.getAttribute("title"),
+    ).toBe(app.selected?.name);
     expect(text()).toContain("All goals 7");
     const second =
       document.querySelectorAll<HTMLButtonElement>(".goal-option")[1];

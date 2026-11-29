@@ -255,7 +255,9 @@
     >
       {#snippet trigger()}
         <Badge name={app.selected?.name ?? "?"} size={16} tone="current" />
-        <span class="crumb-text">{app.selected?.name ?? ""}</span>
+        <span class="crumb-text" title={app.selected?.name ?? ""}
+          >{app.selected?.name ?? ""}</span
+        >
       {/snippet}
       {#snippet rows()}
         {#each targetRows as target (target.id)}
@@ -416,7 +418,10 @@
               <span class="option-mark" aria-hidden="true">
                 {#if current}<IconCheck width="12" height="12" />{/if}
               </span>
-              <span class={["option-name", "goal-name", ended && "dim"]}>
+              <span
+                class={["option-name", "goal-name", ended && "dim"]}
+                title={goalTitle(row)}
+              >
                 {goalTitle(row)}
               </span>
               {#if row.attention.needed}
