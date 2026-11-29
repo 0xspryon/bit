@@ -208,11 +208,12 @@ describe("critical actions and goal-agent messages (slice 6a)", () => {
     expect(
       outcome.forIntent.map((action) => [action.actionId, action.state]),
     ).toEqual([["cra_1", "read_only"]]);
+    // One request, carrying the intent's question for its record (bug-forge C2 fix 1).
     expect(
-      outcome.events.filter(
-        (event) => event.kind === "intent.critical_action.requested",
-      ),
-    ).toHaveLength(1);
+      outcome.events
+        .filter((event) => event.kind === "intent.critical_action.requested")
+        .map((event) => (event.payload as { question?: unknown }).question),
+    ).toEqual(["Does the Account header override the token?"]);
     expect(
       outcome.events.filter(
         (event) => event.kind === "intent.critical_action.settled",
@@ -407,9 +408,16 @@ describe("critical actions and goal-agent messages (slice 6a)", () => {
         const byId = yield* store.attemptGoalMessageById("m-1");
         const listed = yield* store.attemptGoalMessagesForIntent("intent-a");
         const host = yield* store.loadGoal(GOAL);
-        return { at, again, byId, listed, host };
+        const events = yield* store.intentEvents("intent-a");
+        return { at, again, byId, listed, host, events };
       }),
     );
+    // Its record names the intent by its question (bug-forge C2 fix 1).
+    expect(
+      outcome.events
+        .filter((event) => event.kind === "intent.goal_message")
+        .map((event) => (event.payload as { question?: unknown }).question),
+    ).toEqual(["Does the Account header override the token?"]);
     expect(outcome.again).toBe(outcome.at);
     expect(outcome.byId?.goalSessionId).toBe(GOAL);
     expect(outcome.listed).toHaveLength(1);

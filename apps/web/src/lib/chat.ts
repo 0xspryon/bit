@@ -1148,11 +1148,11 @@ export const activityOrder = (item: LiveItem): number | undefined => {
  * The id a write call's record is known by, read off the call itself, or `undefined`.
  *
  * The other half of `LiveItem.writeId` (A6 F10 review): `add_scope_entry`'s **result** names
- * the entry it wrote or found (`entry_id`), and a `record_imported_asset` call is **sent**
- * with the `operation_id` its record carries. So an asset call is keyed from the moment it
- * is made and an entry call from the moment its result arrives. The planner's and goal
- * agent's writes have no such id — nothing joins an `add_intent` call to its intent — and
- * pair by order alone, as they always have.
+ * the entry it wrote or found (`entry_id`), and a `record_imported_asset`, `message_worker`
+ * or `request_worker_stop` call is **sent** with the `operation_id` its record carries. So
+ * those calls are keyed from the moment they are made and an entry call from the moment its
+ * result arrives. The planner's and the goal agent's other writes have no such id — nothing
+ * joins an `add_intent` call to its intent — and pair by order alone, as they always have.
  *
  * Read from capped JSON, so a field cut off by the server's cap reads as no id, and the
  * call falls back to order where order is allowed — never to another call's record.
@@ -1165,11 +1165,31 @@ const callWriteId = (
     case "add_scope_entry":
       return stringField(result?.output ?? null, "entry_id");
     case "record_imported_asset":
+    // The goal agent's worker writes (bug-forge C2 fix 1, M1): the record of a critical
+    // action asked for, or of a message sent at once, carries the call's `operation_id`.
+    case "message_worker":
+    case "request_worker_stop":
       return stringField(call.input, "operation_id");
     default:
       return undefined;
   }
 };
+
+/**
+ * Write tools whose calls pair **by id only**, never by order (bug-forge C2 fix 1, M1).
+ *
+ * `message_worker` and `request_worker_stop` project to `intent.chain`, the kind every step
+ * of an intent's history shares, and bit writes one of those itself for every critical
+ * message the operator approves — its delivery, which no call made. Handing a call the
+ * oldest unclaimed `intent.chain` record of its session gave the next `message_worker`
+ * that delivery, so its row said "with your approval" while it waited on the operator, and
+ * its own request was drawn as a stray row after the turn. A call here whose record is not
+ * on the page is left unpaired.
+ */
+const PAIRED_BY_ID_ONLY: ReadonlySet<string> = new Set([
+  "message_worker",
+  "request_worker_stop",
+]);
 
 /**
  * What a write call's result says its record will say — `new` or `known`, in the record's
@@ -1312,6 +1332,7 @@ const pairWrites = (
         return;
       }
     }
+    if (PAIRED_BY_ID_ONLY.has(item.toolName)) return;
     if (position >= orderFrom) leftover.push({ call: item, kind: wanted, id });
   });
   for (const { call, kind, id } of leftover) {

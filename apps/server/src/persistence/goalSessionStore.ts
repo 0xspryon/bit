@@ -642,6 +642,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
               ${input.goalSessionId}, ${input.kind}, ${input.attemptId}, ${input.intentId},
               ${input.callerScope}, ${input.operationId}, ${input.message}, ${input.why},
               ${at})`);
+        const question = yield* inTx(intentQuestion(input.intentId));
         yield* inTx(
           deps.appendEvent({
             kind: "intent.critical_action.requested",
@@ -660,6 +661,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
               goalSessionId: input.goalSessionId,
               attemptId: input.attemptId,
               why: input.why,
+              question,
             },
             recordedAt: at,
           }),
@@ -820,6 +822,18 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     return rows.map(toAction);
   });
 
+  /**
+   * The intent's question, carried on the goal agent's worker events so their record names
+   * the intent by what it asks rather than its id (bug-forge C2 fix 1). An intent that is
+   * not found carries `""`, and its record falls back to the id.
+   */
+  const intentQuestion = (intentId: string) =>
+    SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: Schema.Struct({ question: Schema.String }),
+      execute: () => sql`SELECT question FROM intents WHERE id = ${intentId}`,
+    })(undefined).pipe(Effect.map((rows) => rows[0]?.question ?? ""));
+
   /* ── Worker messages ──────────────────────────────────────────────────── */
 
   /** A message one caller scope sent at once under one operation id (not a critical one). */
@@ -914,6 +928,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
               ${input.targetId}, ${input.goalSessionId}, ${input.callerScope},
               ${input.operationId}, ${input.message}, ${input.why},
               ${input.actionId === null ? 0 : 1}, ${input.actionId}, ${at})`);
+        const question = yield* inTx(intentQuestion(input.intentId));
         yield* inTx(
           deps.appendEvent({
             kind: "intent.goal_message",
@@ -931,6 +946,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
               messageId: input.messageId,
               critical: input.actionId !== null,
               actionId: input.actionId,
+              question,
             },
             recordedAt: at,
           }),

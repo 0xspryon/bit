@@ -1060,27 +1060,93 @@ describe("the goal agent's own half of the chat", () => {
       expect(html).toContain("a directive was delivered");
     });
 
+    /** A `message_worker` call sent with `operation_id`, as the goal agent sends it. */
+    const workerCall = (callId: string, operationId: string) =>
+      liveGoalAgentCall("message_worker", {
+        goalId: "goal_1",
+        over: {
+          callId,
+          input: JSON.stringify({
+            operation_id: operationId,
+            attempt_id: "att_1",
+            message: "apply the coupon to cart 2",
+            why: "it changes another customer's order",
+            critical: true,
+          }),
+        },
+      });
+    const chainRecord = (
+      sequence: number,
+      body: string,
+      writeId: string | undefined,
+    ) =>
+      liveItem({
+        id: `record:evt-${String(sequence)}`,
+        sequence,
+        kind: "intent.chain",
+        attemptId: null,
+        roundId: null,
+        goalId: "goal_1",
+        headline: "Is the coupon bound to one cart?",
+        body,
+        outcome: null,
+        ...(writeId === undefined ? {} : { writeId }),
+      });
+
     test("a critical message asked for is one row: the call and its intent record (bug-forge C2)", async () => {
       const { html } = await withLive([
-        liveGoalAgentCall("message_worker", {
-          goalId: "goal_1",
-          over: { callId: "toolu_msg" },
-        }),
-        liveItem({
-          id: "record:evt-critical",
-          sequence: 11,
-          kind: "intent.chain",
-          attemptId: null,
-          roundId: null,
-          goalId: "goal_1",
-          headline: "Intent int_1",
-          body: "Asked you to approve a critical message to Worker 1: it changes another customer's order.",
-          outcome: null,
-        }),
+        workerCall("toolu_msg", "op_1"),
+        chainRecord(
+          11,
+          "Asked you to approve a critical message to Worker 1: it changes another customer's order.",
+          "op_1",
+        ),
       ]);
       expect(rowCount(html)).toBe(1);
       expect(html).toContain('data-origin="record"');
       expect(html).toContain("Asked you to approve a critical message");
+      // Named by the intent's question, not its id (bug-forge C2 fix 1).
+      expect(html).toContain("Is the coupon bound to one cart?");
+      expect(html).not.toContain("int_1");
+    });
+
+    test("a second critical message after Approve once asks; the approval's delivery is its own row before it (bug-forge C2 fix 1, M1)", async () => {
+      const { html } = await withLive([
+        workerCall("toolu_msg_1", "op_1"),
+        chainRecord(
+          11,
+          "Asked you to approve a critical message to Worker 1: first.",
+          "op_1",
+        ),
+        chainRecord(
+          12,
+          "Messaged Worker 1 from goal-agent session gs_1, with your approval.",
+          undefined,
+        ),
+        workerCall("toolu_msg_2", "op_2"),
+        chainRecord(
+          13,
+          "Asked you to approve a critical message to Worker 1: second.",
+          "op_2",
+        ),
+      ]);
+      // Three rows, in order: the first ask, bit's delivery, the second ask.
+      const bodies = [
+        ...html.matchAll(
+          /(Asked you to approve a critical message to Worker 1: \w+\.|with your approval)/g,
+        ),
+      ].map((match) => match[1]);
+      expect(bodies).toEqual([
+        "Asked you to approve a critical message to Worker 1: first.",
+        "with your approval",
+        "Asked you to approve a critical message to Worker 1: second.",
+      ]);
+      expect(rowCount(html)).toBe(3);
+      // Nothing is drawn after the turn's footer: the last request is in its call's row.
+      const footer = html.lastIndexOf('class="foot');
+      expect(footer === -1 || !html.slice(footer).includes("second.")).toBe(
+        true,
+      );
     });
 
     test("a goal ending is one row too", async () => {

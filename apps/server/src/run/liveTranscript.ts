@@ -750,10 +750,32 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         },
         () => null,
       );
+      /*
+       * The id the goal agent's own call is known by (bug-forge C2 fix 1, M1): the
+       * `operation_id` its `message_worker` or `request_worker_stop` was sent with. Only on
+       * the two records a call writes — a critical action asked for, and a message sent at
+       * once. A critical message's delivery after the operator's approval carries the same
+       * operation id but no call wrote it (bit did, on Approve once), so it carries none and
+       * is never folded into a call: without this, a later call took it by position and its
+       * row said "with your approval" while it was still waiting on the operator.
+       */
+      const writtenByCall =
+        event.kind === "intent.critical_action.requested" ||
+        (event.kind === "intent.goal_message" &&
+          field(event.payload, "critical") !== true);
+      const question = text(event.payload, "question");
       return {
         ...base,
         kind: "intent.chain",
-        headline: `Intent ${text(event.payload, "intentId") || event.subjectId}`,
+        ...(writtenByCall && event.operationId !== null
+          ? { writeId: event.operationId }
+          : {}),
+        // The intent by its question where the event carries it (bug-forge C2 fix 1),
+        // its id otherwise: events written before the question was carried.
+        headline:
+          question === ""
+            ? `Intent ${text(event.payload, "intentId") || event.subjectId}`
+            : question,
         body: line?.text ?? event.kind,
         outcome:
           event.kind === "intent.completed"

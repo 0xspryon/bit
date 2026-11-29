@@ -656,7 +656,11 @@ export const LiveItem = Schema.Struct({
    * client can join the record to its call by content rather than by position (A6 F10
    * review): the entry id on `scope.entry.added` — the `entry_id` its `add_scope_entry`
    * call's result carries — and the operation id on `asset.imported` — the `operation_id`
-   * its `record_imported_asset` call was sent with.
+   * its `record_imported_asset` call was sent with — and on the two `intent.chain` records
+   * a goal agent's call writes: a critical action asked for, and a message sent at once,
+   * each carrying its `message_worker` or `request_worker_stop` call's `operation_id`
+   * (bug-forge C2 fix 1). A critical message delivered on the operator's approval has none:
+   * bit wrote it, not a call.
    *
    * Pairing by position alone mis-files a record as soon as either side is cut short: a
    * replay that keeps only the newest items and a record feed that opens part way back are
