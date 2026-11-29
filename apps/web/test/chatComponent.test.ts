@@ -115,10 +115,6 @@ const separator = createRawSnippet<[ChatRound]>((group) => ({
   render: () => `<span data-probe="sep">${group().key}</span>`,
 }));
 
-const footnote = createRawSnippet(() => ({
-  render: () => `<span data-probe="footnote">record and activity</span>`,
-}));
-
 /** The committed record a write collapsed into: the row, and the durable half of it. */
 const committed = (): LiveItem => ({
   _tag: "item",
@@ -184,7 +180,7 @@ const controls = createRawSnippet(() => ({
 const body = (
   props: Omit<
     ComponentProps<typeof Chat<ChatRound["subject"]>>,
-    "label" | "empty" | "separator" | "footnote"
+    "label" | "empty" | "separator"
   >,
 ): string => {
   /*
@@ -198,7 +194,6 @@ const body = (
     label: "Planner conversation",
     empty: "Nothing yet.",
     separator,
-    footnote,
     ...props,
   } satisfies ComponentProps<typeof Chat<ChatRound["subject"]>>;
   return render(Chat<ChatRound["subject"]>, { props: all }).body;
@@ -447,12 +442,10 @@ describe("the separator, which the caller owns", () => {
     expect(html).not.toContain("Added work worth running");
   });
 
-  test("the durability footnote is the caller's too, and is not optional", () => {
-    // Required rather than optional: a chat mixing committed records with in-process
-    // narration and saying nothing about the difference is what `live.ts` exists to prevent.
-    expect(body({ groups: [], readonly: true })).toContain(
-      `data-probe="footnote"`,
-    );
+  test("draws no durability footnote (bug-forge 8: the explanatory notes are gone)", () => {
+    const html = body({ groups: [], readonly: true });
+    expect(html).not.toContain(`class="footnote`);
+    expect(html).not.toContain("committed event");
   });
 
   test("a group whose prose the harness has forgotten keeps its heading and says so", () => {

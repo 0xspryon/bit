@@ -277,9 +277,6 @@
   };
 </script>
 
-{#snippet footnote()}
-  <span>footnote</span>
-{/snippet}
 {#snippet ask(asked: ChatQuestion)}
   <div class="fake-question">
     <p>Which host first?</p>
@@ -312,7 +309,6 @@
     {session}
     id="fake"
     {floating}
-    {footnote}
     dock={dock ? ask : undefined}
     controls={stopAll ? stopEvery : undefined}
     aside={panel ? subagents : undefined}

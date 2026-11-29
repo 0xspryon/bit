@@ -44,9 +44,6 @@
 {#snippet separator(group: ChatGroup<string>)}
   <span>{group.subject}</span>
 {/snippet}
-{#snippet footnote()}
-  <span>footnote</span>
-{/snippet}
 {#snippet composer()}
   {#if dock}
     <!-- The dock's shape: a header band, its body, a footer band (with Send). -->
@@ -64,7 +61,6 @@
   label="Floating"
   {groups}
   {separator}
-  {footnote}
   {composer}
   {layout}
   floating

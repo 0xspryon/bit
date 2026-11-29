@@ -66,7 +66,6 @@
     readonly,
     count = "",
     note = "",
-    footnote,
     controls,
     composer,
     meter,
@@ -130,13 +129,6 @@
     count?: string;
     /** A sentence about what this chat is not showing. The caller composes it. */
     note?: string;
-    /**
-     * The durability footnote, which the caller owns because it is about the caller's
-     * channels. Required, not optional: a chat mixing committed records with in-process
-     * narration and saying nothing about the difference is the one thing `live.ts` exists
-     * to prevent.
-     */
-    footnote: Snippet;
     /** The strip where a composer would be: the subject's own controls. */
     controls?: Snippet;
     /** The composer. Rendered only when {@link readonly} is false. */
@@ -168,7 +160,7 @@
      * newest turn at the bottom of the space the page has and the composer pinned under it.
      *
      * It is a layout and nothing else. Both arrange the same groups and run the same rules;
-     * `thread` differs in that the heading, the empty sentence and the footnote are placed
+     * `thread` differs in that the heading and the empty sentence are placed
      * for a page rather than a panel, a group's rows read as a transcript
      * ({@link ChatItem}'s `narrated`) rather than as a ledger, and nothing is boxed. See
      * the style block for what each does.
@@ -182,8 +174,8 @@
      * padding follows its height, so nothing is ever hidden under it for good. The view follows new messages only
      * while it is at the bottom; scrolled up, "↓ Latest" brings it back.
      *
-     * Either layout. A panel puts its footnote above the log; a thread keeps it under the
-     * box, inside the floating surface. An empty thread is its lead with the box under it
+     * Either layout. There is no durability footnote any more (bug-forge 8: the operator
+     * removed the explanatory notes everywhere). An empty thread is its lead with the box under it
      * as before: nothing floats until there is a log to float over.
      */
     floating?: boolean;
@@ -445,10 +437,6 @@
     is what this list is. What it must not do is read the payloads out, which is why every
     tool argument and result is in a collapsed `<details>` inside {@link ChatItem}.
   -->
-  {#if floating && !thread}
-    <!-- A floating panel's footnote goes above the log, which runs under the composer. -->
-    <p class="footnote">{@render footnote()}</p>
-  {/if}
 
   <div
     class={["stage", float && "floating-stage"]}
@@ -603,23 +591,10 @@
           {#if !readonly && composer !== undefined}
             <div class="composer">{@render composer()}</div>
           {/if}
-          {#if thread && anything}
-            <!-- A thread's footnote stays under the box, on the floating surface. -->
-            <p class="footnote">{@render footnote()}</p>
-          {/if}
         </div>
       {/if}
     {/if}
   </div>
-
-  <!--
-    Under the composer on a page, where it reads as a footnote to the whole thread; above it
-    in a panel, where the composer is the last thing. The same sentence either way, and
-    required either way.
-  -->
-  {#if !thread && !floating}
-    <p class="footnote">{@render footnote()}</p>
-  {/if}
 
   {#if controls !== undefined && !floating}
     <div class="controls">{@render controls()}</div>
@@ -627,15 +602,6 @@
 
   {#if !readonly && composer !== undefined && !floating}
     <div class="composer">{@render composer()}</div>
-  {/if}
-
-  <!--
-    Not on an empty page. The footnote tells a recorded call from narration, and a thread
-    with no turns has neither: D2 draws the lead, the composer and its starters, and nothing
-    under them.
-  -->
-  {#if thread && anything && !floating}
-    <p class="footnote">{@render footnote()}</p>
   {/if}
 </section>
 
@@ -681,7 +647,6 @@
    */
   .note,
   .empty,
-  .footnote,
   .detail,
   .status {
     margin: 0;
@@ -777,7 +742,7 @@
   .stage {
     display: contents;
   }
-  /* The box's own column: its controls, the box, and (in a thread) the footnote. */
+  /* The box's own column: its controls and the box. */
   .floating-composer {
     display: flex;
     flex-direction: column;
@@ -1002,8 +967,8 @@
   .thread .composer {
     padding: 0;
   }
-  .thread .footnote {
-    text-align: center;
+  /* Nothing under the box now the footnote is gone (bug-forge 8): the page's own edge. */
+  .thread .floating-composer {
     padding-bottom: 14px;
   }
   /*

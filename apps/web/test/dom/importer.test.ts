@@ -291,7 +291,7 @@ describe("D2: what a new session shows, and what the first message turns it into
     );
   });
 
-  test("once a filled starter is sent the page is the conversation: no lead, no starters, the footnote", async () => {
+  test("once a filled starter is sent the page is the conversation: no lead, no starters, no footnote", async () => {
     await show("importer-first");
     click(button("Read a HackerOne or Bugcrowd program page"));
     await settle();
@@ -307,9 +307,9 @@ describe("D2: what a new session shows, and what the first message turns it into
     expect(headings()).toEqual([
       "Read the program page at https://hackerone.com/acme",
     ]);
-    expect(chat()?.querySelector(".footnote")?.textContent).toContain(
-      "A call marked recorded is a committed event",
-    );
+    // No durability footnote any more (bug-forge 8).
+    expect(chat()?.querySelector(".footnote")).toBeNull();
+    expect(chat()?.textContent ?? "").not.toContain("committed event");
     expect(composer().placeholder).toBe(
       "Correct it, or add what the pages do not say…",
     );
@@ -532,7 +532,7 @@ describe("S3: nothing labels what the importer says", () => {
 });
 
 describe("the page layout", () => {
-  test("is a thread, not a panel: no caption, no frame, the footnote under the composer", async () => {
+  test("is a thread, not a panel: no caption, no frame, nothing under the composer", async () => {
     await show("importer-complete");
 
     const chat = document.querySelector(
@@ -542,12 +542,9 @@ describe("the page layout", () => {
     // The panel's caption strip is the planner's and the goal agent's.
     expect(chat?.querySelector(".head")).toBeNull();
     const composerRow = chat?.querySelector(".composer");
-    const footnote = chat?.querySelector(".footnote");
     expect(composerRow).not.toBeNull();
-    expect(
-      composerRow!.compareDocumentPosition(footnote!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    // The footnote that sat under it is gone (bug-forge 8).
+    expect(chat?.querySelector(".footnote")).toBeNull();
   });
 
   test("an empty session leads with the heading and the composer, and the log is out of the way", async () => {

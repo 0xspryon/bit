@@ -10,8 +10,4 @@
   let { chat }: { chat: ChatSession<ThreadTurn> } = $props();
 </script>
 
-<ChatShell session={chat} id="probe" rootClass="probe">
-  {#snippet footnote()}
-    <p>Probe footnote.</p>
-  {/snippet}
-</ChatShell>
+<ChatShell session={chat} id="probe" rootClass="probe" />
