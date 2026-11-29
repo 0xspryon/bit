@@ -19,7 +19,7 @@
    * Hidden: Quotas and Briefs (phase E) are not in the settings nav.
    */
   import type { AgentFolderView, LoadedAgentView } from "@bit/contracts";
-  import { ROLES } from "@bit/prompts";
+  import { ROLES, builtInAgent } from "@bit/prompts";
 
   import { dayText, fullDateText } from "../dates";
   import Banner from "../components/Banner.svelte";
@@ -58,7 +58,15 @@
   let byRole = $derived(
     ROLES.map((role) => ({
       role,
-      agents: (view?.agents ?? []).filter((agent) => agent.role === role.id),
+      // bit's default-named definition first, then the rest by name (A10 T2's order).
+      agents: (view?.agents ?? [])
+        .filter((agent) => agent.role === role.id)
+        .toSorted(
+          (a, b) =>
+            Number(builtInAgent(b.name) !== undefined) -
+              Number(builtInAgent(a.name) !== undefined) ||
+            a.name.localeCompare(b.name),
+        ),
     })),
   );
   let empty = $derived(view !== undefined && view.agents.length === 0);
