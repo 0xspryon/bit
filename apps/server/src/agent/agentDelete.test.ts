@@ -553,9 +553,9 @@ describe("deleting a file-missing agent", () => {
     const plan = await w.run((fleet, stores) =>
       agentDeletePlan(fleet, stores, "acme", "importer"),
     );
-    expect(`${String(plan.refusal)} ${String(plan.places.length)}`).toBe(
-      "null 0",
-    );
+    expect(
+      `${plan.refusal === null ? "no refusal" : "refused"} ${String(plan.places.length)}`,
+    ).toBe("no refusal 0");
     await w.run((fleet, stores) =>
       deleteAgent(fleet, stores, "acme", "importer"),
     );
