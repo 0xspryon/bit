@@ -361,6 +361,39 @@ describe("the list's facts", () => {
     expect(needed("ended", counts(3, 0, 0))).toBe(false);
   });
 
+  test("the one derivation's three reasons (bug-forge B, decision 5): approvals, an open planner question, a pending critical action — each alone, all at once, and none off a running goal", () => {
+    const quiet = {
+      proposed: 0,
+      open: 1,
+      claimed: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
+      closedByPlanner: 0,
+      rejected: 0,
+    };
+    expect(goalAttention("running", quiet)).toEqual({
+      needed: false,
+      reasons: [],
+    });
+    expect(goalAttention("running", quiet, 1, 0)).toEqual({
+      needed: true,
+      reasons: ["planner_questions"],
+    });
+    expect(goalAttention("running", quiet, 0, 2)).toEqual({
+      needed: true,
+      reasons: ["critical_actions"],
+    });
+    expect(
+      goalAttention("running", { ...quiet, proposed: 3 }, 1, 1).reasons,
+    ).toEqual(["approvals", "planner_questions", "critical_actions"]);
+    for (const status of ["paused", "ended", "completed_met"] as const)
+      expect(goalAttention(status, { ...quiet, proposed: 3 }, 1, 1)).toEqual({
+        needed: false,
+        reasons: [],
+      });
+  });
+
   test("a goal row carries its intents by status, its attention, its pin and when it last moved", async () => {
     const outcome = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {

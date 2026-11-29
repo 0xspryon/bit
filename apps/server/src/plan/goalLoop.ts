@@ -670,7 +670,10 @@ export class GoalLoop extends Context.Service<
               return;
             }
             const failure = opened.failure;
-            if (failure._tag === "PlanRefused" && failure.reason === "goal_busy")
+            if (
+              failure._tag === "PlanRefused" &&
+              failure.reason === "goal_busy"
+            )
               return;
             yield* recordRefusal({
               targetId,

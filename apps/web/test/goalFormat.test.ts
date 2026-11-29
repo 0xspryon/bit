@@ -10,6 +10,7 @@ import {
   attemptStateLabel,
   clockLeft,
   notRunnableBecause,
+  resumeWorkerIndex,
   windDownLine,
 } from "../src/lib/goalFormat";
 
@@ -94,5 +95,29 @@ describe("a goal's wind-down in words (slice 6d)", () => {
         attempt({ windDown: wind, stop: { reason: null, at: 2 } }),
       ),
     ).toBe("Stopped by you");
+  });
+});
+
+describe("where a resume starts after a wind-down (slice 6d)", () => {
+  const intent = { chain: [{}, {}] } as unknown as IntentView;
+  test("a wound-down attempt keeps its place: its own worker carries on; a finished one hands on", () => {
+    const wound = {
+      chainIndex: 0,
+      stop: null,
+      windDown: {
+        why: "paused" as const,
+        at: 1,
+        message: "",
+        forceStoppedAt: null,
+        uncertainCall: null,
+      },
+    } as unknown as IntentView["attemptList"][number];
+    expect(resumeWorkerIndex(intent, wound)).toBe(0);
+    expect(
+      resumeWorkerIndex(intent, {
+        ...wound,
+        windDown: null,
+      } as IntentView["attemptList"][number]),
+    ).toBe(1);
   });
 });

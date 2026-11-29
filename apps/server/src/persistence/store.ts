@@ -1642,7 +1642,9 @@ const GoalRow = Schema.Struct({
   updated_at: Schema.Finite,
   /** The wind-down (slice 6d, migration 0024): in progress while started and not finished. */
   wind_down_started_at: Schema.NullOr(Schema.Finite),
-  wind_down_why: Schema.NullOr(Schema.Literals(["paused", "ended", "completed"])),
+  wind_down_why: Schema.NullOr(
+    Schema.Literals(["paused", "ended", "completed"]),
+  ),
   wind_down_round_id: Schema.NullOr(Schema.String),
   wind_down_finished_at: Schema.NullOr(Schema.Finite),
 });

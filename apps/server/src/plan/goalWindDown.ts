@@ -178,7 +178,8 @@ export class GoalWindDowns extends Context.Service<
                 (run) => run.targetId === targetId && run.goalId === goalId,
               );
               const inFlight = (yield* planner.running).filter(
-                (round) => round.targetId === targetId && round.goalId === goalId,
+                (round) =>
+                  round.targetId === targetId && round.goalId === goalId,
               );
               if (notRunning) {
                 for (const run of active) {
@@ -238,7 +239,8 @@ export class GoalWindDowns extends Context.Service<
                 (run) => run.targetId === targetId && run.goalId === goalId,
               );
               const stillRunning = (yield* planner.running).filter(
-                (round) => round.targetId === targetId && round.goalId === goalId,
+                (round) =>
+                  round.targetId === targetId && round.goalId === goalId,
               );
               const waiting =
                 stillActive.filter(
@@ -290,7 +292,9 @@ export class GoalWindDowns extends Context.Service<
               statuses.set(goalId, {
                 agents: waiting,
                 deadlineAt:
-                  deadlines.length === 0 ? goalDeadline : Math.max(...deadlines),
+                  deadlines.length === 0
+                    ? goalDeadline
+                    : Math.max(...deadlines),
               });
               yield* Effect.sleep(tickMs);
             }
@@ -312,9 +316,14 @@ export class GoalWindDowns extends Context.Service<
           startup = false,
         ): Effect.Effect<void> =>
           Effect.asVoid(
-            FiberMap.run(drivers, `${targetId}/${goalId}`, drive(targetId, goalId, startup), {
-              onlyIfMissing: true,
-            }),
+            FiberMap.run(
+              drivers,
+              `${targetId}/${goalId}`,
+              drive(targetId, goalId, startup),
+              {
+                onlyIfMissing: true,
+              },
+            ),
           );
 
         // Every goalChanged is a poke: Pause and End from the browser, Met from the planner's
@@ -344,8 +353,11 @@ export class GoalWindDowns extends Context.Service<
               Effect.flatMap(stores.open(row.targetId), (store) =>
                 store.unfinishedWindDowns(),
               ),
-            ).pipe(Effect.orElseSucceed(() => [] as readonly WindDownInProgress[]));
-            for (const entry of left) yield* request(row.targetId, entry.goalId, true);
+            ).pipe(
+              Effect.orElseSucceed(() => [] as readonly WindDownInProgress[]),
+            );
+            for (const entry of left)
+              yield* request(row.targetId, entry.goalId, true);
           }
         });
 

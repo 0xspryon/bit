@@ -889,7 +889,13 @@ const make = Effect.fnUntraced(function* (options?: {
      * prompted, which the request goes into.
      */
     readonly wind: {
-      asked: { readonly why: WindDownWhy; readonly at: number; readonly minutes: number } | undefined;
+      asked:
+        | {
+            readonly why: WindDownWhy;
+            readonly at: number;
+            readonly minutes: number;
+          }
+        | undefined;
       delivered: boolean;
       stage:
         | {
@@ -941,7 +947,11 @@ const make = Effect.fnUntraced(function* (options?: {
       if (sent._tag === "Failure")
         yield* Effect.logWarning(
           "a planner stage would not take its wind-down request; it is stopped when the window runs out",
-          { roundId: ctx.roundId, stage: stage.stage, detail: String(sent.failure) },
+          {
+            roundId: ctx.roundId,
+            stage: stage.stage,
+            detail: String(sent.failure),
+          },
         );
       yield* store
         .recordRoundWindDown({ roundId: ctx.roundId, why: asked.why, message })

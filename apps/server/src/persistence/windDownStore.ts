@@ -54,9 +54,7 @@ const InProgressRow = Schema.Struct({
   wind_down_round_id: Schema.NullOr(Schema.String),
 });
 
-const toInProgress = (
-  row: typeof InProgressRow.Type,
-): WindDownInProgress => ({
+const toInProgress = (row: typeof InProgressRow.Type): WindDownInProgress => ({
   goalId: row.id,
   targetId: row.target_id,
   goalStatus: row.status,
@@ -155,22 +153,22 @@ export const makeWindDownOperations = Effect.fnUntraced(function* (deps: {
             const row = finished[0];
             if (row === undefined) return false;
             yield* deps.appendEvent({
-          kind: "goal.wound_down",
-          targetId: row.target_id,
-          callerScope: null,
-          intentId: null,
-          attemptId: null,
-          operation: "wind_down",
-          operationId: null,
-          subjectId: input.goalId,
-          payload: {
-            goalId: input.goalId,
-            why: row.wind_down_why,
-            startedAt: input.startedAt,
-            settledBy: input.settledBy,
-            forceStopped: input.forceStopped,
-          },
-          recordedAt: at,
+              kind: "goal.wound_down",
+              targetId: row.target_id,
+              callerScope: null,
+              intentId: null,
+              attemptId: null,
+              operation: "wind_down",
+              operationId: null,
+              subjectId: input.goalId,
+              payload: {
+                goalId: input.goalId,
+                why: row.wind_down_why,
+                startedAt: input.startedAt,
+                settledBy: input.settledBy,
+                forceStopped: input.forceStopped,
+              },
+              recordedAt: at,
             });
             return true;
           }),
@@ -274,7 +272,10 @@ export const makeWindDownOperations = Effect.fnUntraced(function* (deps: {
     );
     const row = rows[0];
     return {
-      at: row?.wind_down_at === null || row === undefined ? null : Number(row.wind_down_at),
+      at:
+        row?.wind_down_at === null || row === undefined
+          ? null
+          : Number(row.wind_down_at),
       why: row?.wind_down_why ?? null,
       message: row?.wind_down_message ?? null,
       forceStoppedAt:

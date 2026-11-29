@@ -2927,9 +2927,7 @@ describe("a target's goals", () => {
     const started = heard.all.filter(
       (signal) => signal._tag === "goalStarted" && signal.goalId === goalId,
     );
-    expect(started).toEqual([
-      { _tag: "goalStarted", targetId: first, goalId },
-    ]);
+    expect(started).toEqual([{ _tag: "goalStarted", targetId: first, goalId }]);
     // Nothing of it runs in this suite, so its wind-down reads no agents, with its window.
     expect(heard.paused.body["windDown"]).toMatchObject({
       why: "paused",

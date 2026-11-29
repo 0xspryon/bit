@@ -1631,7 +1631,9 @@ describe("a worker that cannot start (fix 1, H2)", () => {
         const paused = events.find(
           (event) =>
             event.kind ===
-            (how === "paused" ? "intent.chain.wound_down" : "intent.chain.paused"),
+            (how === "paused"
+              ? "intent.chain.wound_down"
+              : "intent.chain.paused"),
         );
         if (how === "paused")
           expect(paused?.payload).toMatchObject({
@@ -4650,9 +4652,7 @@ describe("the wind-down of a running worker (slice 6d)", () => {
       );
       expect(world.fake.ended).toContain(started.harnessSessionId);
       // The intent is the loop's to resume, from the wound-down attempt.
-      const resume = await onStore(world, (store) =>
-        store.pauseHeld(intentId),
-      );
+      const resume = await onStore(world, (store) => store.pauseHeld(intentId));
       expect(resume).toEqual({
         resumeFrom: started.attemptId,
         workerIndex: 0,
@@ -4967,7 +4967,12 @@ describe("a goal's wind-down, driven (slice 6d)", () => {
         await onStore(world, (store) => store.eventsAfter(0, 10_000))
       ).filter((event) => event.kind === "goal.wound_down");
       expect(wound.map((event) => event.payload)).toMatchObject([
-        { goalId: "goal-1", why: "paused", settledBy: "drained", forceStopped: 0 },
+        {
+          goalId: "goal-1",
+          why: "paused",
+          settledBy: "drained",
+          forceStopped: 0,
+        },
       ]);
     } finally {
       await world.runtime.dispose();
@@ -5094,8 +5099,8 @@ describe("a goal's wind-down, driven (slice 6d)", () => {
     const second = newWorld(first.base);
     try {
       expect(
-        (await onStore(second, (store) => store.loadGoal("goal-1")))
-          ?.windDown?.why,
+        (await onStore(second, (store) => store.loadGoal("goal-1")))?.windDown
+          ?.why,
       ).toBe("paused");
       await second.run(
         Effect.flatMap(GoalWindDowns, (windDowns) => windDowns.begin),

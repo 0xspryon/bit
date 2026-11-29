@@ -486,7 +486,9 @@ export const windDownRequestValues = (input: WindDownRequestInput) => ({
   },
   blocks: {
     wind_down_steps:
-      input.role === "worker" ? WORKER_WIND_DOWN_STEPS : PLANNER_WIND_DOWN_STEPS,
+      input.role === "worker"
+        ? WORKER_WIND_DOWN_STEPS
+        : PLANNER_WIND_DOWN_STEPS,
   },
 });
 
@@ -543,7 +545,9 @@ on. Record what you observe with record_observation, as always.
 /** The "Resume after pause" brief's values. */
 export const resumeAfterPauseValues = (input: ResumeAfterPauseInput) => {
   const handoff = handoffBriefValues(input);
-  const { attempt_outcome: _outcome, ...variables } = handoff.variables;
+  // The brief has no `attempt_outcome`: the pause story says how the attempt ended.
+  const variables: Record<string, string> = { ...handoff.variables };
+  delete variables["attempt_outcome"];
   return {
     variables: {
       ...variables,

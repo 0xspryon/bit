@@ -80,8 +80,11 @@ const makeWorld = (
   const opened: RoundRequest[] = [];
   const started: RunInput[] = [];
   /** Every resume the loop asked for (slice 6d), with where from. */
-  const resumed: { intentId: string; fromAttemptId: string; workerIndex: number }[] =
-    [];
+  const resumed: {
+    intentId: string;
+    fromAttemptId: string;
+    workerIndex: number;
+  }[] = [];
   const refusals: {
     readonly goalId: string;
     readonly intentId?: string | undefined;
@@ -290,7 +293,7 @@ const makeWorld = (
           readonly fromAttemptId: string;
           readonly workerIndex: number;
         }) =>
-          Effect.gen(function* () {
+          Effect.sync(() => {
             resumed.push({
               intentId: input.intentId,
               fromAttemptId: input.fromAttemptId,
@@ -1174,9 +1177,7 @@ describe("the first Start and a pause's held intents (slice 6d)", () => {
         expect(world.resumed).toEqual([
           { intentId: "int-held", fromAttemptId: "att-old", workerIndex: 1 },
         ]);
-        expect(world.started.map((each) => each.intentId)).toEqual([
-          "int-new",
-        ]);
+        expect(world.started.map((each) => each.intentId)).toEqual(["int-new"]);
       }),
     );
   });

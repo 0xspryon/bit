@@ -2988,20 +2988,20 @@ const make = Effect.fnUntraced(function* (options?: {
                   folders,
                 })
               : handoffBriefText(template, {
-                thesis: claim.question,
-                conditions: drafts
-                  .map((draft) => draft.conditions)
-                  .filter((text) => text.trim() !== "")
-                  .join("\n"),
-                attemptNumber: start.handoff.attemptNumber,
-                attemptId: start.handoff.attemptId,
-                outcome: start.handoff.outcome,
-                summary: start.handoff.summary,
-                summaryMissing: start.handoff.summaryMissing,
-                lastRequests: start.handoff.lastRequests,
-                scopeBlock,
-                folders,
-              });
+                  thesis: claim.question,
+                  conditions: drafts
+                    .map((draft) => draft.conditions)
+                    .filter((text) => text.trim() !== "")
+                    .join("\n"),
+                  attemptNumber: start.handoff.attemptNumber,
+                  attemptId: start.handoff.attemptId,
+                  outcome: start.handoff.outcome,
+                  summary: start.handoff.summary,
+                  summaryMissing: start.handoff.summaryMissing,
+                  lastRequests: start.handoff.lastRequests,
+                  scopeBlock,
+                  folders,
+                });
         const task = taskReadyMessage(
           start.handoff === undefined
             ? "worker-attempt"

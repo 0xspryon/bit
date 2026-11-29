@@ -304,12 +304,18 @@ export const resumableAttempt = (
 
 /**
  * Which chain worker a resume runs by default (0-based): the one after the attempt's, or the
- * same one again when it was the last.
+ * same one again when it was the last — or when its goal's wind-down stopped it (slice 6d):
+ * a paused-stop keeps the intent's place in the chain, so its own worker carries on.
  */
 export const resumeWorkerIndex = (
   intent: IntentView,
   attempt: IntentView["attemptList"][number] | undefined,
 ): number => {
+  if (attempt?.windDown != null && attempt.stop === null)
+    return Math.min(
+      Math.max(0, attempt.chainIndex ?? 0),
+      Math.max(0, intent.chain.length - 1),
+    );
   const next = (attempt?.chainIndex ?? -1) + 1;
   return next < intent.chain.length
     ? next
