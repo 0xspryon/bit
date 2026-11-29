@@ -3728,15 +3728,14 @@ const make = Effect.fnUntraced(function* (options?: {
         //     last, to the intent's outcome under the usual rules.
         const plannerStopped =
           attempt.stopped_at !== null && attempt.stopped_by === "planner";
-        // 2. A stop, or an attempt nobody can say finished, does not advance the chain —
-        //    unless its worker ended it with a verdict (bug-forge C3 fix 1, L1): that is
-        //    its result whatever became of the turn after it.
+        // 2. A stop, or an attempt nobody can say finished, does not advance the chain. (An
+        //    attempt its worker ended with a verdict is settled `succeeded`, live and by the
+        //    startup sweep alike — bug-forge C3 fix 1, M1 and L1 — so it does not come here.)
         if (
           !plannerStopped &&
           (attempt.stopped_at !== null ||
-            ((attempt.status === "interrupted" ||
-              attempt.status === "uncertain") &&
-              ended?.verdict == null))
+            attempt.status === "interrupted" ||
+            attempt.status === "uncertain")
         ) {
           const why =
             attempt.stopped_at !== null
