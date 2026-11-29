@@ -1419,10 +1419,12 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     expect(
       document.querySelector('[role="menu"]')?.classList.contains("fixed"),
     ).toBe(true);
-    // A10 T1's header row, above the entries and not one of them (bug-forge D fix 1, N2).
-    const heading = document.querySelector('[role="menu"] > .heading');
-    expect(heading?.previousElementSibling === null).toBe(true);
-    expect(text(heading).replace(/\d+/, "N")).toBe("Worker N role: worker");
+    // No header row (bug-forge C3, A9 H4): the menu opens on its Search agents field.
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu?.querySelector(".heading")).toBeNull();
+    const search = menu?.querySelector<HTMLInputElement>("input[type=search]");
+    expect(search?.getAttribute("placeholder")).toBe("Search agents");
+    expect(document.activeElement === search).toBe(true);
     click(
       [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
         (each) => text(each).startsWith("worker-race"),
