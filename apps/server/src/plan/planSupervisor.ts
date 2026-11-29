@@ -1349,9 +1349,11 @@ const make = Effect.fnUntraced(function* (options?: {
         );
       }
 
-      // The goal is winding down (slice 6d): a stage not yet prompted does not start.
-      if (ctx.wind.asked !== undefined)
-        return yield* skip(windDownSkip(ctx.wind.asked.why));
+      // The goal is winding down (slice 6d): a stage not yet prompted does not start. Read
+      // afresh — a wind-down may have landed while this stage was being built.
+      const askedSince = windAskedOf(ctx);
+      if (askedSince !== undefined)
+        return yield* skip(windDownSkip(askedSince.why));
 
       // 6. The prompt — a trigger pointing at its task (slice F). Never resubmitted.
       const prompted = yield* Effect.result(
@@ -2385,6 +2387,11 @@ const make = Effect.fnUntraced(function* (options?: {
     forceStop,
   });
 });
+
+/** A round's wind-down as it stands now: a read the type checker does not narrow. */
+const windAskedOf = (ctx: {
+  readonly wind: { readonly asked: { readonly why: WindDownWhy } | undefined };
+}): { readonly why: WindDownWhy } | undefined => ctx.wind.asked;
 
 /** Why a stage never started (slice 6d): its goal's wind-down came first. */
 const windDownSkip = (why: WindDownWhy): string =>
