@@ -239,9 +239,18 @@ export const catalogueEntryOf = (
   // that names models without their provider — Claude Code's `claude-haiku-4-5` — is the
   // model after the provider (goal port D1). Pi's ids carry the provider and matched above.
   const slash = model.indexOf("/");
-  return slash > 0 && !model.slice(slash + 1).includes("/")
-    ? catalogueEntryOf(models, model.slice(slash + 1))
-    : undefined;
+  if (slash > 0 && !model.slice(slash + 1).includes("/"))
+    return catalogueEntryOf(models, model.slice(slash + 1));
+  // The other way round (bug-forge D, C2 review 3 N1): a bare id a live turn reports —
+  // Pi's `gpt-5.6-luna` — against a catalogue that names its models with their provider,
+  // `openai/gpt-5.6-luna`. Only when exactly one entry ends in it, so two providers'
+  // models of one name are never confused.
+  if (slash >= 0) return undefined;
+  const bare = models.filter((entry) => {
+    const at = entry.id.lastIndexOf("/");
+    return at > 0 && modelKey(entry.id.slice(at + 1)) === key;
+  });
+  return bare.length === 1 ? bare[0] : undefined;
 };
 
 /**
