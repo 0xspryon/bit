@@ -381,6 +381,28 @@ describe("a running stage with nothing yet (bug-forge C2 fix 1, L3)", () => {
     expect(panel).not.toContain("The stage's transcript");
   });
 
+  test("a running stage whose harness holds nothing yet says only that nothing has come yet (fix 2, N4)", async () => {
+    const { fake, app } = await openPlanner();
+    fake.onGoalRounds = () => ok({ rounds: [RUNNING, CHAINED, QUIET] });
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          source: "pending",
+          items: [],
+          note: "Pi holds nothing for this session yet.",
+        }),
+      );
+    app.openGoal("goal_1", "planner");
+    for (let index = 0; index < 4; index += 1) await settle();
+    click(button("Challenger 2"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = text(document.querySelector("#stage-panel") ?? undefined);
+    expect(panel).toContain("Its brief: “Try the account boundary.”");
+    expect(panel).toContain("Nothing yet.");
+    expect(panel).not.toContain("holds nothing for this session yet");
+  });
+
   test("a finished stage that narrated nothing says so in one line, without the harness's note", async () => {
     const { fake } = await openPlanner();
     fake.onStageNarration = (_b, _t, _g, roundId) => ok(empty(roundId));

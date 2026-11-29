@@ -378,6 +378,17 @@
         ),
     }),
   });
+
+  /**
+   * Whether the stage's thread has nothing to draw (bug-forge C2 fix 2, N4): no turns, or
+   * only a group with no rows and no message — what a harness that holds nothing yet
+   * answers with. Its one short line is said then, not an empty thread under the lead.
+   */
+  let stageNothing = $derived(
+    stageChat.groups.every(
+      (group) => group.rows.length === 0 && group.subject.message === null,
+    ),
+  );
 </script>
 
 <section class="planner" aria-labelledby="planner-heading">
@@ -752,7 +763,7 @@
               {/if}
               {#if view.narration?.key === stageKey && view.narration.state === "failed"}
                 <p class="error">{view.narration.detail}</p>
-              {:else if stageChat.groups.length === 0}
+              {:else if stageNothing}
                 <!--
                   Nothing to show yet, or nothing at all: the lead H3 draws over a running
                   stage, then one short line (fix 1, L3) — not the shell's empty heading.
