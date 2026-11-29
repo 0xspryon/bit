@@ -235,9 +235,14 @@ const refusalReason = (
       // session whose importer is gone is then not continued.
       return `Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and ${itself}. An import session's importer cannot be changed, and it counts while this server holds the session: after the server restarts it no longer does, and the delete goes through (a session whose importer is gone is not continued; a new one starts on another importer)${fallback === name ? "" : `. Or ${addNamed}, then delete`}. ${back}`;
     default: {
-      // "Pick another" only where the picker has another to pick (bug-forge C3, D review 2 N-2).
+      // "Pick another" only where the picker has another to pick (bug-forge C3, D review 2 N-2):
+      // a picker offers only a loaded record, never a file-missing, not-offered or
+      // claimed-twice one (`agentMenu.ts`; bug-forge C3 fix 1, N2).
       const pickable = snapshot.records.some(
-        (each) => each.role === role && each.name !== name,
+        (each) =>
+          each.role === role &&
+          each.name !== name &&
+          (each.state ?? "loaded") === "loaded",
       );
       const what = role === "worker" ? "default worker" : words;
       const pick = pickable

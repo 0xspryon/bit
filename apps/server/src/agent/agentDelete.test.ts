@@ -527,6 +527,18 @@ describe("deleting a file-missing agent", () => {
         )
       ).refusal?.reason,
     ).toContain("Pick another main agent in each");
+    // Its file gone, boss is file missing: no picker offers it, so there is nothing to pick
+    // (bug-forge C3 fix 1, N2).
+    await w.lose("boss");
+    const unpickable = (
+      await w.run((fleet, stores) =>
+        agentDeletePlan(fleet, stores, "acme", "main-agent"),
+      )
+    ).refusal?.reason;
+    expect(unpickable).not.toContain("Pick another");
+    expect(unpickable).toContain(
+      "Add another definition with role main to the folder, Refresh and pick it",
+    );
     await w.runtime.dispose();
   });
 
