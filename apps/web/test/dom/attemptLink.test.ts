@@ -42,7 +42,6 @@ afterEach(() => {
   mounted = [];
 });
 
-const T = "acme-corp";
 const ATTEMPT = "att_7";
 const LINK = "/t/acme-corp/attempts/att_7";
 const PAGE = "/t/acme-corp/goals/goal_1/intents/intent-1/attempts/att_7";
