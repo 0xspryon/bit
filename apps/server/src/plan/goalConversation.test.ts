@@ -2013,7 +2013,7 @@ describe("what the replay says when there is nothing to show", () => {
     await first.runtime.dispose();
   });
 
-  test("a conversation that is over and said nothing is `none`, not forgotten", async () => {
+  test("a conversation that is over with nothing under its session is gone: Claude Code's answer for a deleted file (bug-forge C2)", async () => {
     const { first, make, ready } = world({ messages: [] });
     await ready;
     await sending(first.runtime, "hello");
@@ -2023,15 +2023,15 @@ describe("what the replay says when there is nothing to show", () => {
     const view = await replaying(second.runtime);
 
     /*
-     * The harness still knows the session and holds nothing under it, which is a different
-     * fact from the harness having deleted it — and the two call for different things from
-     * an operator. `forgotten` says there is nothing to wait for and nothing to read;
-     * `none` says this conversation genuinely produced nothing.
+     * The operator's first message opens every session, so a session that ran holds at
+     * least that: nothing under it is a transcript that is gone. Claude Code answers a
+     * session file it deleted with an empty list, not with not-found, so the chat must not
+     * say the session is still held.
      */
-    expect(view.source).toBe("none");
+    expect(view.source).toBe("forgotten");
     expect(view.live).toBe(false);
-    expect(view.note).toContain("produced nothing");
-    expect(view.note).toContain("not the same as the harness having forgotten");
+    expect(view.note).toContain("transcript is gone");
+    expect(view.note).not.toContain("still holds");
 
     await second.runtime.dispose();
   });

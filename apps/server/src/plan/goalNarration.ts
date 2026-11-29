@@ -274,14 +274,21 @@ export const goalConversationNarration = Effect.fnUntraced(function* (input: {
   }
 
   if (fetched.success.length === 0) {
+    /*
+     * A conversation this process does not hold, with nothing under its session, is one
+     * whose transcript is gone (bug-forge C2), as an attempt's is: the operator's first
+     * message opens every goal-agent session, so a session that ran holds at least that.
+     * Claude Code answers a session file it no longer has with no messages rather than
+     * not-found, so this is where "gone" is said for it.
+     */
     return empty({
       ...base,
       harnessSessionId: sessionId,
       live,
-      source: live ? "pending" : "none",
+      source: live ? "pending" : "forgotten",
       note: live
         ? `${displayName} holds nothing for this conversation yet. What the agent says will appear here as it says it.`
-        : `${displayName} still holds session ${sessionId} and there are no messages under it: this conversation produced nothing. That is not the same as the harness having forgotten it.${restart}`,
+        : `${displayName} no longer has anything under session ${sessionId}: this conversation's transcript is gone. Harnesses delete their own transcripts after a while — Claude Code after about thirty days — so this is the normal answer for a conversation that has been left for a while.${restart}`,
     });
   }
 
