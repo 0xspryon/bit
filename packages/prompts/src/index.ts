@@ -29,4 +29,5 @@ export * from "./channels";
 export * from "./worker";
 export * from "./catalogue";
 export * from "./mock";
+export * from "./roleSystemPrompt";
 export * from "./agentPreview";

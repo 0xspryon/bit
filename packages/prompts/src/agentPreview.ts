@@ -8,7 +8,8 @@
  * 3. **The task**, read with `bit_read_task`: the round's or the attempt's work, filled by bit.
  *    The server's briefing ceiling applies to it alone.
  *
- * Every part is built with the **same** builders the server sends with (`systemPromptText`,
+ * Every part is built with the **same** builders the server sends with (`roleSystemPrompt`
+ * and `roleProtocolText` for part 1 — the very functions the server's sessions open with —
  * `stageMessage`, `workerBriefText`, the task bodies of `task.ts`), from mock inputs only, so
  * the preview cannot drift from what is sent. It never reads a goal.
  *
@@ -18,7 +19,6 @@ import type { PromptRole } from "@bit/contracts";
 
 import { TASK_POINTER } from "./agents";
 import {
-  goalProtocolText,
   goalTaskReadyMessage,
   importerOpeningMessage,
   stageMessage,
@@ -41,7 +41,11 @@ import {
   ROUND_BRIEF,
 } from "./round";
 import {
-  TASK_PROTOCOL,
+  roleProtocolText,
+  roleSystemPrompt,
+  type RoleProtocolInput,
+} from "./roleSystemPrompt";
+import {
   goalTaskBody,
   plannerTaskBody,
   readTaskText,
@@ -50,7 +54,7 @@ import {
   type TaskGoal,
   type TaskIntent,
 } from "./task";
-import { WORKER_ASSET_LINKS_PROTOCOL, WORKER_BRIEF } from "./worker";
+import { WORKER_BRIEF } from "./worker";
 
 /** One labelled sample value the side panel lists. */
 export interface PreviewSample {
@@ -111,12 +115,13 @@ const SAMPLE_ROUND = {
   scopeBlock: SAMPLE_SCOPE_BLOCK,
 };
 
-/** The whole system prompt: body, role rules, pointer — as `systemPromptText` joins them. */
-const join = (parts: readonly string[]): string =>
-  parts
-    .map((part) => part.trim())
-    .filter((part) => part !== "")
-    .join("\n\n");
+/** Part 1 for `body` under `input`: the server's own builder, split for the view. */
+const systemPromptOf = (body: string, input: RoleProtocolInput) => ({
+  body: body.trim(),
+  roleRules: roleProtocolText(input),
+  pointer: input.role === "importer" ? "" : TASK_POINTER,
+  text: roleSystemPrompt(body, input),
+});
 
 /** What bit sends an agent of `role` whose file body is `body`, against mock data. */
 export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
@@ -145,18 +150,15 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
         drafts: challenger ? SAMPLE_DRAFTS : "",
       },
     );
-    const roleRules = join([message.opening ?? "", TASK_PROTOCOL]);
     const briefing = message.brief ?? "";
     return {
       scenario: challenger
         ? `Sample round 4 · stage ${String(stage)} of ${String(stage + 1)}`
         : "Sample round 4 · the main agent, alone in its chain",
-      systemPrompt: {
-        body: body.trim(),
-        roleRules,
-        pointer: TASK_POINTER,
-        text: join([body, roleRules, TASK_POINTER]),
-      },
+      systemPrompt: systemPromptOf(body, {
+        role,
+        opening: message.opening ?? "",
+      }),
       opening: taskReadyMessage(
         challenger ? "planner-challenger" : "planner-round",
       ),
@@ -194,19 +196,13 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
   }
   if (role === "worker") {
     const question = SAMPLE_INTENTS[1]?.question ?? "";
-    const roleRules = join([TASK_PROTOCOL, WORKER_ASSET_LINKS_PROTOCOL]);
     const briefing = workerBriefText(WORKER_BRIEF, {
       question,
       scopeBlock: SAMPLE_SCOPE_BLOCK,
     });
     return {
       scenario: "Sample attempt · a worker claims int-8",
-      systemPrompt: {
-        body: body.trim(),
-        roleRules,
-        pointer: TASK_POINTER,
-        text: join([body, roleRules, TASK_POINTER]),
-      },
+      systemPrompt: systemPromptOf(body, { role: "worker" }),
       opening: taskReadyMessage("worker-attempt"),
       task: {
         text: readTaskText(
@@ -227,14 +223,6 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
     };
   }
   if (role === "goal") {
-    const roleRules = join([
-      goalProtocolText(GOAL_OPENING, {
-        goalId: SAMPLE_GOAL_ID,
-        targetName: SAMPLE_TARGET,
-        objective: SAMPLE_GOAL,
-      }),
-      TASK_PROTOCOL,
-    ]);
     const task = goalTaskBody({
       targetName: SAMPLE_TARGET,
       goal: SAMPLE_TASK_GOAL,
@@ -242,12 +230,15 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
     });
     return {
       scenario: "Sample goal chat · a new session",
-      systemPrompt: {
-        body: body.trim(),
-        roleRules,
-        pointer: TASK_POINTER,
-        text: join([body, roleRules, TASK_POINTER]),
-      },
+      systemPrompt: systemPromptOf(body, {
+        role: "goal",
+        opening: GOAL_OPENING,
+        goal: {
+          goalId: SAMPLE_GOAL_ID,
+          targetName: SAMPLE_TARGET,
+          objective: SAMPLE_GOAL,
+        },
+      }),
       opening: goalTaskReadyMessage(),
       task: { text: readTaskText(1, task), briefing: task.briefing },
       samples: goalSamples,
@@ -260,12 +251,7 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
   ];
   return {
     scenario: "Sample import · two program pages",
-    systemPrompt: {
-      body: body.trim(),
-      roleRules: "",
-      pointer: "",
-      text: join([body]),
-    },
+    systemPrompt: systemPromptOf(body, { role: "importer" }),
     opening: importerOpeningMessage(IMPORTER_OPENING, {
       targetName: SAMPLE_TARGET,
       links,

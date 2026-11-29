@@ -1,0 +1,120 @@
+/**
+ * A session's system prompt by role (bug-forge D fix 1, L3): the one builder the server's
+ * sessions open with and Target settings' "What bit sends" renders part 1 with. Each role's
+ * part 1 is pinned here — the body, the role's protocol, the `bit_read_task` pointer, in that
+ * order — so dropping a piece from either side fails a test rather than drifting silently.
+ */
+import { describe, expect, test } from "bun:test";
+
+import {
+  GOAL_OPENING,
+  TASK_POINTER,
+  TASK_PROTOCOL,
+  WORKER_ASSET_LINKS_PROTOCOL,
+  agentPreview,
+  goalProtocolText,
+  roleProtocolText,
+  roleSystemPrompt,
+} from "./index";
+
+const BODY = "You are the file's body. Stay in scope.";
+
+/** Where each piece sits in `text`, or -1: an order a failing assertion prints whole. */
+const order = (text: string, pieces: readonly string[]): string =>
+  pieces.map((piece) => String(text.indexOf(piece.trim()))).join(" < ");
+
+const ascending = (text: string, pieces: readonly string[]): boolean => {
+  const at = pieces.map((piece) => text.indexOf(piece.trim()));
+  return at.every(
+    (value, index) =>
+      value >= 0 && (index === 0 || value > (at[index - 1] ?? -1)),
+  );
+};
+
+describe("roleSystemPrompt", () => {
+  test("a worker: the body, the task protocol, what its observations link, the read_task pointer", () => {
+    const text = roleSystemPrompt(BODY, { role: "worker" });
+    const pieces = [
+      BODY,
+      TASK_PROTOCOL,
+      WORKER_ASSET_LINKS_PROTOCOL,
+      TASK_POINTER,
+    ];
+    expect(`${order(text, pieces)} ${String(ascending(text, pieces))}`).toMatch(
+      / true$/,
+    );
+    expect(text.endsWith(TASK_POINTER)).toBe(true);
+  });
+
+  test("a planner stage: the body, the stage's opening, the task protocol, the pointer", () => {
+    for (const role of ["main", "challenger"] as const) {
+      const text = roleSystemPrompt(BODY, { role, opening: "STAGE OPENING." });
+      expect(text).toBe(
+        [BODY, "STAGE OPENING.", TASK_PROTOCOL.trim(), TASK_POINTER].join(
+          "\n\n",
+        ),
+      );
+    }
+    // No opening: no empty paragraph.
+    expect(roleProtocolText({ role: "main", opening: "" })).toBe(TASK_PROTOCOL);
+  });
+
+  test("the goal agent: the body, its goal's rendered opening, the task protocol, the pointer", () => {
+    const goal = { goalId: "g-1", targetName: "shop", objective: "Coupons" };
+    const text = roleSystemPrompt(BODY, {
+      role: "goal",
+      opening: GOAL_OPENING,
+      goal,
+    });
+    const pieces = [
+      BODY,
+      goalProtocolText(GOAL_OPENING, goal),
+      TASK_PROTOCOL,
+      TASK_POINTER,
+    ];
+    expect(`${order(text, pieces)} ${String(ascending(text, pieces))}`).toMatch(
+      / true$/,
+    );
+  });
+
+  test("the importer: the body alone — no protocol, and no pointer, since bit holds no task for it", () => {
+    expect(roleSystemPrompt(`  ${BODY}  `, { role: "importer" })).toBe(BODY);
+  });
+});
+
+describe("the preview's part 1 is the server's", () => {
+  test("for every role, What bit sends' system prompt is roleSystemPrompt over the preview's own inputs, and its role rules are roleProtocolText's", () => {
+    for (const role of [
+      "worker",
+      "main",
+      "challenger",
+      "goal",
+      "importer",
+    ] as const) {
+      const part = agentPreview(role, BODY).systemPrompt;
+      expect(part.body).toBe(BODY);
+      // The whole part is the three pieces as the server joins them.
+      expect(part.text).toBe(
+        [part.body, part.roleRules, part.pointer]
+          .filter((each) => each !== "")
+          .join("\n\n"),
+      );
+      expect(part.pointer).toBe(role === "importer" ? "" : TASK_POINTER);
+    }
+    expect(agentPreview("worker", BODY).systemPrompt.text).toBe(
+      roleSystemPrompt(BODY, { role: "worker" }),
+    );
+    expect(agentPreview("worker", BODY).systemPrompt.roleRules).toContain(
+      WORKER_ASSET_LINKS_PROTOCOL.trim(),
+    );
+    expect(agentPreview("goal", BODY).systemPrompt.roleRules).toContain(
+      TASK_PROTOCOL.trim(),
+    );
+    for (const role of ["main", "challenger"] as const)
+      expect(
+        agentPreview(role, BODY).systemPrompt.roleRules.endsWith(
+          TASK_PROTOCOL.trim(),
+        ),
+      ).toBe(true);
+  });
+});

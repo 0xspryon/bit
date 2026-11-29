@@ -163,14 +163,12 @@ import {
   attemptSteerMessage,
   attemptStopMessage,
   goalAgentWorkerMessage,
-  TASK_PROTOCOL,
-  WORKER_ASSET_LINKS_PROTOCOL,
   handoffBriefText,
   renderScopeBlock,
   resumeAfterPauseBriefText,
   summaryRequestMessage,
   windDownRequestMessage,
-  systemPromptText,
+  roleSystemPrompt,
   taskReadyMessage,
   workerBriefText,
   type HandoffAttemptOutcome,
@@ -3138,11 +3136,10 @@ const make = Effect.fnUntraced(function* (options?: {
               ? "worker-resume"
               : "worker-handoff",
         );
-        const systemPrompt = systemPromptText({
-          persona: agent.success.persona,
-          // The task protocol, then what a worker's observations link (goal port G1).
-          protocol: [TASK_PROTOCOL, WORKER_ASSET_LINKS_PROTOCOL].join("\n\n"),
-          readsTask: true,
+        // The task protocol, then what a worker's observations link (goal port G1): the
+        // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
+        const systemPrompt = roleSystemPrompt(agent.success.persona, {
+          role: "worker",
         });
 
         const dispatch: Dispatch = {
