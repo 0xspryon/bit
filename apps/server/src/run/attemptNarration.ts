@@ -110,14 +110,20 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
     );
   }
   if (fetched.success.length === 0) {
+    /*
+     * A finished attempt with nothing under its session is a transcript that is gone, not
+     * one the harness holds empty (bug-forge C1 fix 1, L2): bit's brief opens every attempt,
+     * so a session that ran holds at least that. Claude Code answers a session file it no
+     * longer has with no messages rather than not-found, so this is where "gone" is said.
+     */
     return input.running
       ? empty(
           "pending",
           `${displayName} holds nothing for this attempt yet; what it says appears here as it says it.`,
         )
       : empty(
-          "none",
-          `${displayName} holds this attempt's session and there are no messages under it.`,
+          "forgotten",
+          `${displayName} no longer has anything under this attempt's session: its transcript is gone. Harnesses delete their own transcripts after a while, so this is the normal answer for an older attempt.`,
         );
   }
   // bit's messages read by their framing, as a round's steers do: the tag is bit's envelope.
@@ -138,15 +144,21 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
     users: "other",
     fallbackAt: Date.now(),
   });
+  /*
+   * The newest items, as the goal chat keeps them (bug-forge C1 fix 1, L1): an attempt is
+   * read to see how it went and how it ended, which is at its end, and a running one's live
+   * items join that end. Cutting the front keeps both; cutting the end hid the ending and
+   * left a gap before the live tail.
+   */
   const limit = input.limit ?? ATTEMPT_NARRATION_READ_LIMIT;
-  const kept = items.slice(0, limit);
+  const kept = items.length > limit ? items.slice(items.length - limit) : items;
   return {
     source: "harness",
     ephemeral: true,
     note:
       items.length === 0
         ? `${displayName} holds this attempt's session, and nothing in it can be shown.`
-        : `From ${displayName}.${items.length > kept.length ? " Shortened: not every item is shown." : ""}`,
+        : `From ${displayName}.${items.length > kept.length ? ` Shortened to the most recent ${String(kept.length)} items.` : ""}`,
     items: kept,
     truncated: items.length > kept.length,
   } satisfies AttemptNarrationRead;

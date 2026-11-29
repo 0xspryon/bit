@@ -80,16 +80,22 @@ describe("an attempt the harness still holds", () => {
     expect(said).toContain("Looking at the cart.");
   });
 
-  test("a long one is shortened and says so", async () => {
-    const answer = await read({ limit: 1 }, () =>
+  test("a long one keeps its newest items, so its ending shows, and says so (bug-forge C1 fix 1, L1)", async () => {
+    const answer = await read({ limit: 2 }, () =>
       Effect.succeed([
         { type: "assistant", text: "one", error: undefined },
         { type: "assistant", text: "two", error: undefined },
+        { type: "assistant", text: "the ending", error: undefined },
       ]),
     );
-    expect(answer.items.length).toBe(1);
+    expect(answer.items.map((item) => item.body)).toEqual([
+      "two",
+      "the ending",
+    ]);
     expect(answer.truncated).toBe(true);
-    expect(answer.note).toContain("Shortened");
+    expect(answer.note).toBe(
+      "From Scripted harness. Shortened to the most recent 2 items.",
+    );
   });
 });
 
@@ -101,9 +107,12 @@ describe("an attempt with nothing to show says which nothing", () => {
     expect((await read({ harnessSessionId: null })).source).toBe("none");
   });
 
-  test("an empty session: pending while it runs, none after", async () => {
+  test("an empty session: pending while it runs; after, its transcript is gone, not held (bug-forge C1 fix 1, L2)", async () => {
     expect((await read({ running: true })).source).toBe("pending");
-    expect((await read({})).source).toBe("none");
+    const settled = await read({});
+    expect(settled.source).toBe("forgotten");
+    expect(settled.note).toContain("its transcript is gone");
+    expect(settled.note).not.toContain("holds this attempt's session");
   });
 
   test("a session the harness deleted, or an instance not configured here: forgotten", async () => {
