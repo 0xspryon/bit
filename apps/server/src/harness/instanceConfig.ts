@@ -75,8 +75,8 @@
  *   or `models`. It beats a name the driver reports (Pi names every model it lists), but a
  *   `models` entry's own `label` wins. It only labels: a model it names that the catalogue
  *   lacks is not added. Nothing in code labels a model by name.
- * - `memoryMax` (Pi): a cap on each session's systemd scope — Pi and everything it starts —
- *   in systemd's spelling (`2G`, `512M`: a whole number, then K, M, G or T), with no swap.
+ * - `memoryMax` (either driver): a cap on each session's systemd scope — the Pi process or
+ *   the Claude Code CLI, and everything it starts — in systemd's spelling (`2G`, `512M`: a whole number, then K, M, G or T), with no swap.
  *   A session over it is stopped whole and ends as a process death that says so
  *   (`userScopes.ts`). Absent: no cap. Not applied when the server runs without systemd.
  *
@@ -115,6 +115,14 @@ export type ConfiguredModel = typeof ConfiguredModel.Type;
  */
 const ModelLabels = Schema.Record(Trimmed, Trimmed);
 
+/** A scope's memory cap in systemd's whole-number spelling (`2G`), for either driver. */
+const MemoryMax = Trimmed.check(
+  Schema.isPattern(/^[1-9][0-9]*[KMGT]?$/, {
+    message:
+      "a memory limit is a whole number of bytes, or of K, M, G or T, like 2G",
+  }),
+);
+
 const ClaudeCodeEntry = Schema.Struct({
   id: InstanceId,
   driver: Schema.Literal("claude-code"),
@@ -127,6 +135,7 @@ const ClaudeCodeEntry = Schema.Struct({
   maxRetries: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   ),
+  memoryMax: Schema.optionalKey(MemoryMax),
 });
 
 /** A Pi model: `provider/model`, as Pi's `--model` takes it. */
@@ -149,14 +158,7 @@ const PiEntry = Schema.Struct({
   agentDir: Schema.optionalKey(Trimmed),
   models: Schema.optionalKey(Schema.NonEmptyArray(PiModel)),
   defaultModel: Schema.optionalKey(Trimmed),
-  memoryMax: Schema.optionalKey(
-    Trimmed.check(
-      Schema.isPattern(/^[1-9][0-9]*[KMGT]?$/, {
-        message:
-          "a memory limit is a whole number of bytes, or of K, M, G or T, like 2G",
-      }),
-    ),
-  ),
+  memoryMax: Schema.optionalKey(MemoryMax),
 });
 
 /** The file's outer shape. Entries are decoded one at a time, by driver, for the sentence. */
@@ -174,6 +176,8 @@ export interface ClaudeCodeInstanceConfig {
   readonly models: readonly ConfiguredModel[] | undefined;
   readonly defaultModel: string | undefined;
   readonly maxRetries: number | undefined;
+  /** The cap on each CLI's scope (`2G`), as Pi's; `undefined` for none. */
+  readonly memoryMax?: string | undefined;
   /** Labels by model id over the instance's catalogue (`modelLabels`); empty for none. */
   readonly modelLabels?: Readonly<Record<string, string>> | undefined;
 }
@@ -376,6 +380,7 @@ export const decodeInstanceConfig = (
         models,
         defaultModel: entry.defaultModel ?? models?.[0]?.id,
         maxRetries: entry.maxRetries,
+        memoryMax: entry.memoryMax,
         modelLabels: entry.modelLabels,
       });
     } else if (driver === PI_DRIVER) {

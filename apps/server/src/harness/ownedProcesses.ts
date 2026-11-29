@@ -849,23 +849,25 @@ export const reapOwnedProcesses = Effect.fnUntraced(function* (
       return [] as string[];
     }
   });
-  const outcomes: ReapOutcome[] = [];
-  for (const name of records) {
-    const outcome = yield* reapRecord(join(directory, name), bounds).pipe(
-      Effect.catchCause((cause) =>
-        Effect.as(
-          Effect.logError("failed to reap a recorded harness process", cause),
-          {
-            record: join(directory, name),
-            pid: undefined,
-            state: "survived",
-            detail:
-              "the reap itself failed; its record is kept for the next boot",
-          } satisfies ReapOutcome,
+  // All at once (phase B review 3, L3): one at a time, each live one costs its grace in
+  // turn while the rest run on.
+  return yield* Effect.forEach(
+    records,
+    (name) =>
+      reapRecord(join(directory, name), bounds).pipe(
+        Effect.catchCause((cause) =>
+          Effect.as(
+            Effect.logError("failed to reap a recorded harness process", cause),
+            {
+              record: join(directory, name),
+              pid: undefined,
+              state: "survived",
+              detail:
+                "the reap itself failed; its record is kept for the next boot",
+            } satisfies ReapOutcome,
+          ),
         ),
       ),
-    );
-    outcomes.push(outcome);
-  }
-  return outcomes;
+    { concurrency: "unbounded" },
+  );
 });

@@ -128,11 +128,15 @@ import {
   learnedModelNamesFile,
   readLearnedModelNames,
 } from "./harness/learnedModelNames";
+import {
+  claudeCodeContainment,
+  piContainment,
+  reapLeftovers,
+} from "./harness/agentContainment";
 import { piHarness } from "./harness/piClient";
 import {
   ownedProcessDirectory,
   reapNeedsAttention,
-  reapOwnedProcesses,
   renderReapOutcome,
 } from "./harness/ownedProcesses";
 import {
@@ -144,10 +148,8 @@ import {
   claudeCodeScopePrefix,
   piScopePrefix,
   probeUserScopes,
-  reapUserScopes,
   renderScopeReapOutcome,
   serverScopeId,
-  withScopePrefix,
   type ScopeAvailability,
 } from "./harness/userScopes";
 import { ScopeImportProgress } from "./import/progress";
@@ -326,8 +328,9 @@ const OWNED_PROCESSES = ownedProcessDirectory(HUNT_ROOT);
  * scope `bit-cc-<id>-…`, `<id>` a hash of the fleet root (`harness/userScopes.ts`): the
  * reaper below stops only these, never another bit server's on this machine.
  */
-const PI_SCOPES = piScopePrefix(serverScopeId(HUNT_ROOT));
-const CLAUDE_CODE_SCOPES = claudeCodeScopePrefix(serverScopeId(HUNT_ROOT));
+const SERVER_SCOPE_ID = serverScopeId(HUNT_ROOT);
+const PI_SCOPES = piScopePrefix(SERVER_SCOPE_ID);
+const CLAUDE_CODE_SCOPES = claudeCodeScopePrefix(SERVER_SCOPE_ID);
 
 /**
  * Ends harness processes a previous run of this process left behind: the Pi processes and
@@ -349,32 +352,31 @@ const CLAUDE_CODE_SCOPES = claudeCodeScopePrefix(serverScopeId(HUNT_ROOT));
  * untidy; a boot that refuses because it could not tidy up is unusable.
  */
 const reapOrphanedHarnesses = Effect.gen(function* () {
-  const outcomes = yield* reapOwnedProcesses(OWNED_PROCESSES);
-  if (outcomes.length > 0) {
+  // Scopes first, all at once, then the records (`harness/agentContainment.ts`). The
+  // scopes are looked for whether or not the driver is configured now: an instance removed
+  // from the file after a crash still left its scopes behind.
+  const reaped = yield* reapLeftovers({
+    serverId: SERVER_SCOPE_ID,
+    recordDirectory: OWNED_PROCESSES,
+  });
+  for (const { name, outcomes } of reaped.scopes) {
+    if (outcomes.length === 0) continue;
     console.log(
-      `harness processes: ${String(outcomes.length)} record(s) left by a previous run of this process`,
+      `${name} scopes: ${String(outcomes.length)} left by a previous run of this process`,
     );
     for (const outcome of outcomes) {
-      const line = `  ${renderReapOutcome(outcome)}`;
-      if (reapNeedsAttention(outcome)) console.error(line);
+      const line = `  ${renderScopeReapOutcome(outcome)}`;
+      if (outcome.state === "survived") console.error(line);
       else console.log(line);
     }
   }
-  // The agent scopes a killed run left, with what its agents had running in them. Looked
-  // for whether or not the driver is configured now: an instance removed from the file
-  // after a crash still left its scopes behind.
-  for (const [name, prefix] of [
-    ["pi", PI_SCOPES],
-    ["claude code", CLAUDE_CODE_SCOPES],
-  ] as const) {
-    const scopes = yield* reapUserScopes(prefix);
-    if (scopes.length === 0) continue;
+  if (reaped.records.length > 0) {
     console.log(
-      `${name} scopes: ${String(scopes.length)} left by a previous run of this process`,
+      `harness processes: ${String(reaped.records.length)} record(s) left by a previous run of this process`,
     );
-    for (const outcome of scopes) {
-      const line = `  ${renderScopeReapOutcome(outcome)}`;
-      if (outcome.state === "survived") console.error(line);
+    for (const outcome of reaped.records) {
+      const line = `  ${renderReapOutcome(outcome)}`;
+      if (reapNeedsAttention(outcome)) console.error(line);
       else console.log(line);
     }
   }
@@ -384,7 +386,7 @@ const reapOrphanedHarnesses = Effect.gen(function* () {
  * Whether agent sessions get a systemd user scope each, probed once, after the reap and
  * before any harness layer is built (`piCandidate` and `claudeCodeCandidate` read it as
  * their layers are built, which the boot's order puts after this). One probe for every
- * driver; each names its scopes with its own prefix ({@link withScopePrefix}).
+ * driver; each names its scopes with its own prefix (`harness/agentContainment.ts`).
  */
 let agentContainment: ScopeAvailability = {
   _tag: "unavailable",
@@ -603,6 +605,7 @@ const claudeCodeCandidate = (
     models: undefined,
     defaultModel: undefined,
     maxRetries: undefined,
+    memoryMax: undefined,
   },
 ): HarnessCandidate => {
   const defaultModel =
@@ -629,8 +632,12 @@ const claudeCodeCandidate = (
         ),
         // Contained like Pi's (bug-forge B fix 2): a scope per CLI, ended with this
         // server, and a record the next boot ends it by.
-        recordDirectory: OWNED_PROCESSES,
-        containment: withScopePrefix(agentContainment, CLAUDE_CODE_SCOPES),
+        ...claudeCodeContainment({
+          serverId: SERVER_SCOPE_ID,
+          availability: agentContainment,
+          recordDirectory: OWNED_PROCESSES,
+          memoryMax: config.memoryMax,
+        }),
       }),
     ),
     modelLabels: modelLabelsOf(config),
@@ -671,11 +678,12 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
       piHarness({
         instanceId: config.id,
         displayName: config.displayName,
-        recordDirectory: OWNED_PROCESSES,
-        containment: agentContainment,
-        ...(config.memoryMax === undefined
-          ? {}
-          : { memoryMax: config.memoryMax }),
+        ...piContainment({
+          serverId: SERVER_SCOPE_ID,
+          availability: agentContainment,
+          recordDirectory: OWNED_PROCESSES,
+          memoryMax: config.memoryMax,
+        }),
         ...(config.binary === undefined ? {} : { binary: config.binary }),
         ...(config.agentDir === undefined ? {} : { agentDir: config.agentDir }),
         ...(config.models === undefined ? {} : { models: config.models }),

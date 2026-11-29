@@ -491,6 +491,11 @@ export interface ScopeHandle extends ProcessTree {
    * manager's verdict on the unit (`Result=oom-kill`).
    */
   readonly outOfMemory: Effect.Effect<boolean>;
+  /**
+   * The cgroup's own `oom_kill` count alone, read now: for an exit handler, which runs while
+   * the scope's watchers still hold its cgroup open. `false` once it is gone.
+   */
+  readonly outOfMemoryNow: () => boolean;
   /** Clears a scope that ended `failed` from the user manager. Never fails. */
   readonly release: Effect.Effect<void>;
 }
@@ -542,6 +547,7 @@ export const scopeHandle = (scopes: UserScopes, unit: string): ScopeHandle => {
     look,
     alive: populated,
     signal,
+    outOfMemoryNow: noteOom,
     // A scope holds everything already; there is no group to adopt.
     adoptOrphanedGroup: () => undefined,
     outOfMemory: Effect.suspend(() =>
@@ -632,69 +638,72 @@ export const reapUserScopes = (
       .split("\n")
       .map((line) => line.trim().split(/\s+/)[0] ?? "")
       .filter((unit) => unit.startsWith(prefix) && unit.endsWith(".scope"));
-    const outcomes: ScopeReapOutcome[] = [];
-    for (const unit of units) {
-      const shown = yield* Effect.result(
-        run("systemctl", [
-          "--user",
-          "show",
-          "--property=ActiveState,ControlGroup,Result",
-          unit,
-        ]),
-      );
-      const props =
-        shown._tag === "Success"
-          ? properties(shown.success.stdout)
-          : new Map<string, string>();
-      const state = props.get("ActiveState") ?? "unknown";
-      const group = props.get("ControlGroup") ?? "";
-      if (state === "failed" || state === "inactive") {
+    // Every unit at once (phase B review 3, L3): each stop can take the scope's 3 s
+    // TimeoutStopSec, and the agents in the ones not yet reached run on meanwhile.
+    const reapOne = (unit: string): Effect.Effect<ScopeReapOutcome> =>
+      Effect.gen(function* () {
+        const shown = yield* Effect.result(
+          run("systemctl", [
+            "--user",
+            "show",
+            "--property=ActiveState,ControlGroup,Result",
+            unit,
+          ]),
+        );
+        const props =
+          shown._tag === "Success"
+            ? properties(shown.success.stdout)
+            : new Map<string, string>();
+        const state = props.get("ActiveState") ?? "unknown";
+        const group = props.get("ControlGroup") ?? "";
+        if (state === "failed" || state === "inactive") {
+          yield* Effect.ignore(
+            run("systemctl", ["--user", "reset-failed", unit]),
+          );
+          return {
+            unit,
+            state: "cleared",
+            detail: `it had already ended (${props.get("Result") ?? state}); its record was cleared`,
+          } satisfies ScopeReapOutcome;
+        }
+        const held =
+          group === ""
+            ? "its processes"
+            : describeMembers(join(CGROUP_ROOT, group));
+        const stopped = yield* Effect.result(
+          run("systemctl", ["--user", "stop", unit]),
+        );
         yield* Effect.ignore(
           run("systemctl", ["--user", "reset-failed", unit]),
         );
-        outcomes.push({
-          unit,
-          state: "cleared",
-          detail: `it had already ended (${props.get("Result") ?? state}); its record was cleared`,
-        });
-        continue;
-      }
-      const held =
-        group === ""
-          ? "its processes"
-          : describeMembers(join(CGROUP_ROOT, group));
-      const stopped = yield* Effect.result(
-        run("systemctl", ["--user", "stop", unit]),
-      );
-      yield* Effect.ignore(run("systemctl", ["--user", "reset-failed", unit]));
-      const after = yield* Effect.result(
-        run("systemctl", [
-          "--user",
-          "show",
-          "--property=ActiveState",
-          "--value",
-          unit,
-        ]),
-      );
-      const still =
-        after._tag === "Success" &&
-        ["active", "activating", "deactivating"].includes(
-          after.success.stdout.trim(),
+        const after = yield* Effect.result(
+          run("systemctl", [
+            "--user",
+            "show",
+            "--property=ActiveState",
+            "--value",
+            unit,
+          ]),
         );
-      outcomes.push(
-        stopped._tag === "Success" && stopped.success.code === 0 && !still
-          ? { unit, state: "stopped", detail: `stopped ${held}` }
-          : {
-              unit,
-              state: "survived",
-              detail: `could not stop ${held}: ${
-                stopped._tag === "Failure"
-                  ? stopped.failure
-                  : stopped.success.stderr.trim() ||
-                    `exit ${String(stopped.success.code)}`
-              }`,
-            },
-      );
-    }
-    return outcomes;
+        const still =
+          after._tag === "Success" &&
+          ["active", "activating", "deactivating"].includes(
+            after.success.stdout.trim(),
+          );
+        return (
+          stopped._tag === "Success" && stopped.success.code === 0 && !still
+            ? { unit, state: "stopped", detail: `stopped ${held}` }
+            : {
+                unit,
+                state: "survived",
+                detail: `could not stop ${held}: ${
+                  stopped._tag === "Failure"
+                    ? stopped.failure
+                    : stopped.success.stderr.trim() ||
+                      `exit ${String(stopped.success.code)}`
+                }`,
+              }
+        ) satisfies ScopeReapOutcome;
+      });
+    return yield* Effect.forEach(units, reapOne, { concurrency: "unbounded" });
   });
