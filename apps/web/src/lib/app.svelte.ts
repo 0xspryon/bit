@@ -7432,10 +7432,12 @@ export class App {
   }
   #setAttemptDraft(attemptId: string, value: string) {
     if (attemptId === "") return;
-    const { [attemptId]: _dropped, ...others } = this.attemptDrafts;
-    this.attemptDrafts =
-      value === "" ? others : { ...others, [attemptId]: value };
+    const drafts = { ...this.attemptDrafts };
+    if (value === "") delete drafts[attemptId];
+    else drafts[attemptId] = value;
+    this.attemptDrafts = drafts;
   }
+
   /** A message to the worker is with the server. */
   attemptSending = $state(false);
   /** Why the last message to the worker was not sent, or `""`. */
