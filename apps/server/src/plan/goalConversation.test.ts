@@ -254,6 +254,11 @@ const fakeHarness = (
      */
     readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
     /**
+     * Bug-forge C2 fix 2 (L4): reading the session's messages fails — `not_found` as a
+     * harness answers a session it deleted, `unreachable` as one that could not be asked.
+     */
+    readonly messagesFail?: "not_found" | "unreachable" | undefined;
+    /**
      * B1 (F review 2 L1): while `gate` is set, ending a session announces itself on
      * `entered` and parks on `gate`, so a test can hold a close in flight.
      */
@@ -384,21 +389,34 @@ const fakeHarness = (
               return { delivered: true };
             }),
     messages: (_sessionId, read) =>
-      Effect.sync(() => {
-        recorder.reads.push(read?.uploadsFolder);
-        return (
-          options?.messages ?? [
-            { type: "user", text: "what is happening?" },
-            { type: "assistant", text: "one round has run." },
-          ]
-        ).map((entry) => ({
-          ...entry,
-          error: undefined,
-          parts: [],
-          model: undefined,
-          at: undefined,
-        }));
-      }),
+      options?.messagesFail !== undefined
+        ? Effect.fail(
+            new HarnessTransportError({
+              operation: "session.messages",
+              status: options.messagesFail === "not_found" ? 404 : undefined,
+              tag:
+                options.messagesFail === "not_found"
+                  ? SESSION_NOT_FOUND_TAG
+                  : undefined,
+              detail: `scripted: ${options.messagesFail}`,
+              cause: undefined,
+            }),
+          )
+        : Effect.sync(() => {
+            recorder.reads.push(read?.uploadsFolder);
+            return (
+              options?.messages ?? [
+                { type: "user", text: "what is happening?" },
+                { type: "assistant", text: "one round has run." },
+              ]
+            ).map((entry) => ({
+              ...entry,
+              error: undefined,
+              parts: [],
+              model: undefined,
+              at: undefined,
+            }));
+          }),
     sessionEvents: () =>
       options?.events === undefined
         ? Stream.never
@@ -488,6 +506,7 @@ const world = (options?: {
       Effect.Effect<void, HarnessTransportError> | undefined;
     readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
     readonly harness?: AgentHarness["Service"] | undefined;
+    readonly messagesFail?: "not_found" | "unreachable" | undefined;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
@@ -2040,6 +2059,40 @@ describe("what the replay says when there is nothing to show", () => {
     expect(view.note).toBe(
       "Scripted harness no longer has this conversation; your next message starts a new one.",
     );
+
+    await second.runtime.dispose();
+  });
+
+  test("a conversation whose session the harness no longer has says so in one sentence (bug-forge C2 fix 2, L4)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    await first.runtime.dispose();
+
+    const second = make({ messagesFail: "not_found" });
+    const view = await replaying(second.runtime);
+
+    expect(view.source).toBe("forgotten");
+    expect(view.live).toBe(false);
+    expect(view.note).toBe(
+      "Scripted harness no longer has this conversation; your next message starts a new one.",
+    );
+
+    await second.runtime.dispose();
+  });
+
+  test("a harness that could not be asked is told apart from one that deleted the session (bug-forge C2 fix 2, L4)", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await sending(first.runtime, "hello");
+    await first.runtime.dispose();
+
+    const second = make({ messagesFail: "unreachable" });
+    const view = await replaying(second.runtime);
+
+    expect(view.source).toBe("forgotten");
+    expect(view.note).toContain("could not be asked about session");
+    expect(view.note).not.toContain("no longer has this conversation");
 
     await second.runtime.dispose();
   });
