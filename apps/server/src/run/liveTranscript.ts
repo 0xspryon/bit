@@ -1168,7 +1168,13 @@ export type ReplayUserEntries =
   /** A conversation's: the operator's own words, a `turn.operator` item each. */
   | "operator"
   /** A planner round's: a steer it was sent, a `turn.other` item labelled `user`. */
-  | "other";
+  | "other"
+  /**
+   * A worker attempt's (bug-forge C1 fix 1, L3): every message is bit's — its brief, a
+   * steer, a stop or wind-down request — so each is a line of bit's own, a `turn.other`
+   * item labelled `bit`, which the chat draws as bit's message as the goal chat does.
+   */
+  | "bit";
 
 /** What {@link projectReplay} made of a session's stored messages. */
 export interface ReplayProjection {
@@ -1307,7 +1313,7 @@ export const projectReplay = (input: {
               : { attachments: entry.attachments }),
           });
         } else {
-          note(at, "user", entry.text, false);
+          note(at, input.users === "bit" ? "bit" : "user", entry.text, false);
         }
       }
     } else if (entry.type !== "assistant" && entry.text.trim() !== "") {

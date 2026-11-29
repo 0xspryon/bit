@@ -78,6 +78,9 @@ describe("an attempt the harness still holds", () => {
     expect(said).toContain("Test whether the cart trusts the price field.");
     expect(said).not.toContain("<bit_message");
     expect(said).toContain("Looking at the cart.");
+    // bit's message, as the chat draws one of bit's own lines (bug-forge C1 fix 1, L3).
+    expect(answer.items[0]?.kind).toBe("turn.other");
+    expect(answer.items[0]?.headline).toBe("bit");
   });
 
   test("a long one keeps its newest items, so its ending shows, and says so (bug-forge C1 fix 1, L1)", async () => {

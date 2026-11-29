@@ -49,7 +49,17 @@ const arrived = async (): Promise<{ app: App; fake: FakeServer }> => {
         ephemeral: true,
         note: "From Pi.",
         items: [
-          replayItem(0, "turn.reply", "read the login form", {
+          // bit's brief, as the server replays a worker's messages (fix 1, L3).
+          replayItem(
+            0,
+            "turn.other",
+            "Your task is ready: test the role field.",
+            {
+              attemptId: ATTEMPT,
+              headline: "bit",
+            },
+          ),
+          replayItem(1, "turn.reply", "read the login form", {
             attemptId: ATTEMPT,
           }),
         ],
@@ -121,6 +131,11 @@ describe("a link to an attempt transcript", () => {
     expect(page?.querySelector("ol.groups")?.textContent ?? "").toContain(
       "read the login form",
     );
+    // The brief is bit's line, as the goal chat draws one, not a harness box (fix 1, L3).
+    const thread = page?.querySelector("ol.groups")?.textContent ?? "";
+    expect(thread).toContain("Your task is ready: test the role field.");
+    expect(thread).not.toContain("Harness");
+    expect(thread).not.toContain("user");
     // Read-only: no box, no send, no note about durability.
     expect(page?.querySelector("textarea")).toBeNull();
     expect(page?.querySelector(".composer")).toBeNull();

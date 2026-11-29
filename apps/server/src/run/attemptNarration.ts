@@ -141,7 +141,7 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
     entries,
     subject: { _tag: "attempt", attemptId: input.attemptId },
     harnessSessionId: sessionId,
-    users: "other",
+    users: "bit",
     fallbackAt: Date.now(),
   });
   /*
