@@ -1545,6 +1545,34 @@ describe("settling an attempt", () => {
     expect(refined[0]?.disposition).toBe("refined");
   });
 
+  test("an uncertain recovery names its intent and goal, and counts on the goal until a newer attempt runs (bug-forge C1 fix 1, M1)", async () => {
+    const path = newDatabasePath();
+    await withStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-lost");
+        yield* store.recordRecovery({
+          attemptId: "attempt-lost",
+          observed: "missing",
+          proposedStatus: "uncertain",
+          detail: "session not found",
+        });
+      }),
+    );
+    const notices = await withStore(path, (store) => store.recentRecoveries());
+    expect(notices.map((notice) => [notice.intent_id, notice.goal_id])).toEqual(
+      [["intent-1", "goal-1"]],
+    );
+    const before = await withStore(path, (store) => store.loadGoal("goal-1"));
+    expect(before?.unknownOutcomes).toBe(1);
+    // The list reads the same count.
+    const listed = await withStore(path, (store) => store.goals());
+    expect(listed.map((goal) => goal.unknownOutcomes)).toEqual([1]);
+    // A newer attempt on the same intent supersedes the unknown outcome.
+    await withStore(path, (store) => seed(store, "attempt-zz-newer"));
+    const after = await withStore(path, (store) => store.loadGoal("goal-1"));
+    expect(after?.unknownOutcomes).toBe(0);
+  });
+
   test("a later ordinary settlement does not display a stale running recovery", async () => {
     const path = newDatabasePath();
     await withStore(path, (store) =>

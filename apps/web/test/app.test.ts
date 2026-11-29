@@ -2737,6 +2737,8 @@ describe("the live transcript", () => {
         recoveries: [
           {
             attemptId: "attempt-unknown",
+            intentId: "intent-1",
+            goalId: "goal_1",
             status: "uncertain",
             disposition: "uncertain",
             observedStatus: "missing",
@@ -2745,6 +2747,8 @@ describe("the live transcript", () => {
           },
           {
             attemptId: "attempt-confirmed",
+            intentId: "intent-1",
+            goalId: "goal_1",
             status: "succeeded",
             disposition: "settled",
             observedStatus: "succeeded",

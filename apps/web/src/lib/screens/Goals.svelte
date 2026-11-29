@@ -47,7 +47,12 @@
     IconTrash,
     IconWarning,
   } from "../icons";
-  import { attentionLine, goalListOrder, statusLabel } from "../goalFormat";
+  import {
+    attentionLine,
+    goalListOrder,
+    statusLabel,
+    unknownOutcomeLine,
+  } from "../goalFormat";
   import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -56,6 +61,17 @@
 
   /** Only this target's rows, whatever else the store holds from an earlier visit. */
   let goals = $derived(app.goalsTargetId === app.viewTargetId ? app.goals : []);
+  /**
+   * A goal's attempts that startup recovery found still running in their harness, which this
+   * server has not taken back (bug-forge C1 fix 1, M1): work nobody is supervising.
+   */
+  const unsupervised = (goalId: string): number =>
+    app.liveRecoveries.filter(
+      (recovery) =>
+        recovery.goalId === goalId &&
+        recovery.disposition === "still_running" &&
+        recovery.status === "running",
+    ).length;
 
   /** What the New goal dialog's footer says about the settings the goal will copy. */
   let defaults = $derived(
@@ -298,6 +314,19 @@
         <span class="attention">
           <IconWarning width="11" height="11" />
           {attentionLine(goal)}
+        </span>
+      {/if}
+      {#if goal.unknownOutcomes > 0}
+        <!-- Intents whose last attempt's outcome bit could not learn (bug-forge C1 fix 1, M1). -->
+        <span class="attention unknown">
+          <IconWarning width="11" height="11" />
+          {unknownOutcomeLine(goal.unknownOutcomes)}
+        </span>
+      {/if}
+      {#if unsupervised(goal.goalId) > 0}
+        <span class="attention unknown">
+          <IconWarning width="11" height="11" />
+          {unsupervised(goal.goalId)} running unsupervised after a restart
         </span>
       {/if}
     </td>

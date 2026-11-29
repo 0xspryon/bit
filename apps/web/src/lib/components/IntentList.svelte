@@ -44,6 +44,7 @@
     resumableAttempt,
     resumeWorkerIndex,
     startedAutomatically,
+    hasUnknownOutcome,
     type IntentAction,
   } from "../goalFormat";
   import {
@@ -304,6 +305,15 @@
     ),
   );
 
+  /** Whether startup recovery reconciled this intent's newest attempt (M1). */
+  const reconciled = (intent: IntentView): boolean => {
+    const newest = intent.attemptList.at(-1)?.attemptId;
+    return (
+      newest !== undefined &&
+      app.liveRecoveries.some((recovery) => recovery.attemptId === newest)
+    );
+  };
+
   /** The status filter's entries (H4): All statuses, a rule, then every status. */
   let filterItems = $derived<readonly MenuItem[]>([
     {
@@ -548,6 +558,13 @@
               </td>
               <td class="status-cell">
                 <IntentStatusMark status={intent.status} />
+                {#if hasUnknownOutcome(intent)}
+                  <!-- Its newest attempt's outcome is unknown (bug-forge C1 fix 1, M1):
+                       an open intent that is not simply open. -->
+                  <span class="aside warn">outcome unknown · last attempt</span>
+                {:else if reconciled(intent)}
+                  <span class="aside">reconciled after a restart</span>
+                {/if}
                 {#if intent.status === "claimed" && startedAutomatically(intent)}
                   <span class="aside">started automatically</span>
                 {/if}
@@ -1000,6 +1017,9 @@
     font: 400 11px/15px var(--font-sans);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .aside.warn {
+    color: var(--state-fg-warning);
   }
   .num {
     padding: 0 12px;

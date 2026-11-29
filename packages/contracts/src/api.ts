@@ -393,6 +393,9 @@ export const TargetView = Schema.Struct({
   recoveries: Schema.Array(
     Schema.Struct({
       attemptId: Schema.String,
+      /** The intent and goal it ran under, so a page can say it where the work is. */
+      intentId: Schema.String,
+      goalId: Schema.NullOr(Schema.String),
       status: Schema.String,
       disposition: Schema.String,
       observedStatus: Schema.String,

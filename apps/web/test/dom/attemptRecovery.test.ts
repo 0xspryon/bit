@@ -1,0 +1,291 @@
+/**
+ * Where the records bar's notices live now (bug-forge C1 fix 1, M1).
+ *
+ * The bar at the foot of every target page was the only place three things showed: the live
+ * feed broken, attempts with an unknown outcome, and attempts startup recovery reconciled
+ * after a restart. Without it: a quiet title-bar chip while the feed is down, and the
+ * attempts said where the work is — the Goals list row, the goal's Overview, and the
+ * Intents tab's row and attempt.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+
+import type { GoalView, IntentView, TargetView } from "@bit/contracts";
+
+import { App } from "../../src/lib/app.svelte";
+import TitleBar from "../../src/lib/components/TitleBar.svelte";
+import Target from "../../src/lib/screens/Target.svelte";
+import type { GoalTab } from "../../src/lib/place";
+import { FakeCountdown } from "../fakeCountdown";
+import {
+  FakeServer,
+  goalView,
+  intentView,
+  liveCursor,
+  ok,
+  targetSummary,
+  targetView,
+} from "../fakeServer";
+import { click, mountInto, settle, type Mounted } from "./dom";
+
+let mounted: Mounted[] = [];
+afterEach(() => {
+  for (const each of mounted) each.destroy();
+  mounted = [];
+});
+
+const AT = 1_790_000_000_000;
+
+const text = (root: ParentNode | null = document.body): string =>
+  (root?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+type Attempt = IntentView["attemptList"][number];
+
+const attempt = (over: Partial<Attempt>): Attempt => ({
+  attemptId: "att_1",
+  number: 1,
+  status: "succeeded",
+  chainIndex: 0,
+  pill: { harness: null, model: "claude-haiku-4-5", thinking: null },
+  definitionId: "worker",
+  harnessSessionId: "ses_1",
+  startedAt: AT,
+  endedAt: AT + 60_000,
+  result: null,
+  observationCount: 0,
+  conditions: "",
+  handoff: null,
+  stop: null,
+  failure: null,
+  resumedFrom: null,
+  startRefusal: null,
+  steers: [],
+  goalMessages: [],
+  criticalRequests: [],
+  ...over,
+});
+
+/** An open intent whose only attempt the server could not settle after a restart. */
+const LOST = intentView({
+  intentId: "intent-lost",
+  question: "Does the coupon endpoint replay a used code?",
+  status: "open",
+  attempts: 1,
+  attemptList: [
+    attempt({
+      attemptId: "att_lost",
+      status: "uncertain",
+      endedAt: null,
+    }),
+  ],
+});
+/** A finished intent whose attempt recovery settled from what the harness said. */
+const SETTLED = intentView({
+  intentId: "intent-settled",
+  question: "Does the refund route check the order's owner?",
+  status: "completed_negative",
+  attempts: 1,
+  attemptList: [attempt({ attemptId: "att_settled", result: "negative" })],
+});
+
+const RECOVERIES: TargetView["recoveries"] = [
+  {
+    attemptId: "att_lost",
+    intentId: "intent-lost",
+    goalId: "goal_1",
+    status: "uncertain",
+    disposition: "uncertain",
+    observedStatus: "missing",
+    detail: "the harness does not know session ses_1: not found",
+    reconciledAt: AT,
+  },
+  {
+    attemptId: "att_settled",
+    intentId: "intent-settled",
+    goalId: "goal_1",
+    status: "succeeded",
+    disposition: "settled",
+    observedStatus: "succeeded",
+    detail: "session ses_2 reported outcome 'succeeded'",
+    reconciledAt: AT,
+  },
+];
+
+const open = async (
+  options: {
+    readonly goal?: Partial<GoalView>;
+    readonly tab?: GoalTab;
+    readonly listOnly?: boolean;
+    readonly recoveries?: TargetView["recoveries"];
+    readonly intents?: readonly IntentView[];
+  } = {},
+): Promise<{ app: App; fake: FakeServer; clock: FakeCountdown }> => {
+  const fake = new FakeServer();
+  const goal = goalView({
+    goalId: "goal_1",
+    status: "running",
+    unknownOutcomes: 1,
+    ...options.goal,
+  });
+  fake.onTarget = () =>
+    ok({
+      ...targetView(targetSummary()),
+      recoveries: [...(options.recoveries ?? RECOVERIES)],
+    });
+  fake.onGoals = () => ok({ goals: [goal] });
+  fake.onGoal = () => ok(goal);
+  fake.onIntents = () =>
+    ok({ intents: [...(options.intents ?? [LOST, SETTLED])] });
+  const clock = new FakeCountdown();
+  const app = new App(fake, clock);
+  app.password = "correct-horse";
+  await app.connect();
+  app.openTarget("acme-corp");
+  await settle();
+  if (options.listOnly !== true) app.openGoal("goal_1", options.tab);
+  await settle();
+  mounted.push(mountInto(TitleBar, { app }));
+  mounted.push(mountInto(Target, { app }));
+  await settle();
+  await settle();
+  return { app, fake, clock };
+};
+
+describe("unknown and reconciled attempts are said where the work is", () => {
+  test("the Goals list row says how many intents' outcomes are unknown", async () => {
+    await open({ listOnly: true });
+    const row = text(document.querySelector("tr.row"));
+    expect(row).toContain("Outcome unknown on 1 intent");
+    // A settled reconciliation is not news on the list; it is on the goal.
+    expect(row).not.toContain("reconciled");
+  });
+
+  test("a goal with none says nothing of it", async () => {
+    await open({
+      listOnly: true,
+      goal: { unknownOutcomes: 0 },
+      recoveries: [],
+    });
+    expect(text(document.querySelector("tr.row"))).not.toContain("unknown");
+  });
+
+  test("an attempt the harness still runs unsupervised is on the row", async () => {
+    await open({
+      listOnly: true,
+      goal: { unknownOutcomes: 0 },
+      recoveries: [
+        {
+          attemptId: "att_live",
+          intentId: "intent-lost",
+          goalId: "goal_1",
+          status: "running",
+          disposition: "still_running",
+          observedStatus: "running",
+          detail: "",
+          reconciledAt: AT,
+        },
+      ],
+    });
+    expect(text(document.querySelector("tr.row"))).toContain(
+      "1 running unsupervised after a restart",
+    );
+  });
+
+  test("Overview names each intent to check, and what recovery found, linking to the attempt", async () => {
+    await open({ tab: "overview" });
+    const check = document.querySelector("section.check");
+    const words = text(check);
+    expect(words).toContain("Outcome unknown on 1 intent");
+    expect(words).toContain(LOST.question);
+    expect(words).toContain(
+      "Attempt 1 · Reconciled after a restart: its outcome is unknown.",
+    );
+    expect(words).toContain("1 attempt reconciled after a restart");
+    expect(words).toContain(SETTLED.question);
+    expect(words).toContain(
+      "Reconciled after a restart: succeeded, from what the harness reported.",
+    );
+    const links = [
+      ...(check?.querySelectorAll<HTMLAnchorElement>("a.check-row") ?? []),
+    ].map((each) => each.getAttribute("href"));
+    expect(links).toEqual([
+      "/t/acme-corp/goals/goal_1/intents?intent=intent-lost&attempt=att_lost",
+      "/t/acme-corp/goals/goal_1/intents?intent=intent-settled&attempt=att_settled",
+    ]);
+  });
+
+  test("Overview's link opens the intent with that attempt", async () => {
+    const { app } = await open({ tab: "overview" });
+    click(document.querySelector("section.check a.check-row") ?? document.body);
+    await settle();
+    expect(app.openGoalTab).toBe("intents");
+    expect(app.intentExpanded).toBe("intent-lost");
+  });
+
+  test("Overview says nothing when nothing needs a look", async () => {
+    await open({
+      tab: "overview",
+      goal: { unknownOutcomes: 0 },
+      recoveries: [],
+      intents: [SETTLED],
+    });
+    expect(document.querySelector("section.check")).toBeNull();
+  });
+
+  test("on the Intents tab the open intent is not just Open, and its attempt says what recovery found", async () => {
+    const { app } = await open({ tab: "intents" });
+    const status = (intentId: string) =>
+      text(
+        document.querySelector(`tr[data-intent="${intentId}"] .status-cell`),
+      );
+    expect(status("intent-lost")).toContain("outcome unknown · last attempt");
+    expect(status("intent-settled")).toContain("reconciled after a restart");
+    app.intentExpanded = "intent-lost";
+    await settle();
+    const line = document.querySelector(
+      '[data-attempt="att_lost"] .recovery-line',
+    );
+    expect(text(line)).toContain(
+      "Reconciled after a restart: its outcome is unknown. Its old write access is cut off, and no prompt was replayed. Harness: the harness does not know session ses_1: not found.",
+    );
+  });
+});
+
+describe("the live feed's state, without the bar", () => {
+  test("a quiet title-bar chip while the feed is down, gone once it is back", async () => {
+    const { fake } = await open({ tab: "intents" });
+    const right = () => text(document.querySelector(".titlebar .right"));
+    expect(right()).not.toContain("Live feed reconnecting");
+    fake.watch.close({ _tag: "failed", detail: "Failed to fetch" });
+    await settle();
+    expect(right()).toContain("Live feed reconnecting…");
+    expect(
+      document.querySelector(".titlebar .chip.feed")?.getAttribute("title"),
+    ).toContain("cannot be replayed");
+  });
+
+  test("back after a gap, the goal's lists are read again, so a restart's recovery shows", async () => {
+    const { fake, clock } = await open({ tab: "intents" });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const counts = () => [
+      fake.countOf("goals"),
+      fake.countOf("goal"),
+      fake.countOf("intents"),
+    ];
+    // A first catch-up re-reads none of them: nothing was missed.
+    const first = counts();
+    fake.watch.close({ _tag: "failed", detail: "Failed to fetch" });
+    await settle();
+    clock.fire();
+    await settle();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const after = counts();
+    expect(after.map((count, index) => count - (first[index] ?? 0))).toEqual([
+      1, 1, 1,
+    ]);
+    expect(text(document.querySelector(".titlebar .right"))).not.toContain(
+      "Live feed reconnecting",
+    );
+  });
+});

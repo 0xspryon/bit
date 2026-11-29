@@ -143,6 +143,12 @@
    * An attempt's transcript page (bug-forge C1): `target › Goals › goal › Attempt N`, the
    * goal crumb its goal's once the page has read which goal that is.
    */
+  /** Whether this target's live feed broke and is being retried (bug-forge C1 fix 1, M1). */
+  let feedBroken = $derived(
+    app.screen === "target" &&
+      app.liveTargetId === app.viewTargetId &&
+      app.liveReconnecting,
+  );
   let attemptShown = $derived(
     app.screen === "target" &&
       app.navItem === "workers" &&
@@ -500,8 +506,12 @@
   {/if}
 
   <div class="right">
-    {#if goal !== undefined}
-      <!-- The goal's status, running included: a running goal's chip is green (bug-forge 6). -->
+    {#if goal !== undefined && (goal.status !== "running" || goal.windDown != null)}
+      <!--
+        The goal's status, but not while it runs (A9 H1: "No chips while the goal is
+        running — the tabs say it"; bug-forge C1 fix 1). Paused, winding down and ended keep
+        theirs.
+      -->
       <GoalStatusChip
         status={goal.status}
         windingDown={goal.windDown != null}
@@ -664,6 +674,15 @@
     {/if}
     {#if app.reconnecting}
       <span class="chip" role="status">Reconnecting…</span>
+    {:else if feedBroken}
+      <!--
+        The target's live feed is down and being retried (bug-forge C1 fix 1, M1): the one
+        thing the records bar said about the connection that the operator needs. Nothing
+        while the feed is healthy; the full sentence on hover.
+      -->
+      <span class="chip feed" role="status" title={app.liveDetail}
+        >Live feed reconnecting…</span
+      >
     {/if}
     <button
       class="theme"
@@ -1027,5 +1046,12 @@
     background: var(--state-bg-danger);
     color: var(--state-fg-danger);
     font-size: 11px;
+  }
+  /* Quieter than a dead server: the page still works, live activity waits. */
+  .chip.feed {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+    white-space: nowrap;
   }
 </style>

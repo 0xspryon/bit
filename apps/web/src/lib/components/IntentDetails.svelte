@@ -37,6 +37,8 @@
     suggestionWords,
     historyText,
     pillParts,
+    recoveryWords,
+    type AttemptRecovery,
   } from "../goalFormat";
   import {
     IconAngleRight,
@@ -289,6 +291,10 @@
     const worker = intent.chain[index];
     return worker === undefined ? undefined : { index, worker };
   });
+  /** What startup recovery did with an attempt, if the target's view lists it (M1). */
+  const recoveryOf = (attemptId: string): AttemptRecovery | undefined =>
+    app.liveRecoveries.find((recovery) => recovery.attemptId === attemptId);
+
   /** The newest attempt with a stored handoff summary: its summary is drawn open (H4b). */
   let latestHandoffId = $derived(
     intent.attemptList.findLast(
@@ -530,6 +536,19 @@
             </div>
 
             <div class="under">
+              {#if recoveryOf(attempt.attemptId) !== undefined}
+                {@const recovery = recoveryOf(attempt.attemptId)}
+                <!-- What startup recovery did with it (bug-forge C1 fix 1, M1): the
+                     records bar's notice, on the attempt it is about. -->
+                <p class="quiet recovery-line" data-recovery={recovery?.status}>
+                  {recovery === undefined ? "" : recoveryWords(recovery)}
+                </p>
+              {:else if attempt.status === "uncertain" && intent.attemptList.at(-1)?.attemptId === attempt.attemptId && (intent.status === "open" || intent.status === "claimed")}
+                <p class="quiet recovery-line" data-recovery="uncertain">
+                  bit could not learn how this attempt ended. Resume it with a
+                  worker, or Reopen the intent.
+                </p>
+              {/if}
               {#if (attempt.folder ?? null) !== null}
                 <!-- Where its session ran (goal port W1). -->
                 <p class="quiet folder-line">
@@ -1130,5 +1149,9 @@
     flex: 1;
     color: var(--text-muted);
     text-wrap: pretty;
+  }
+  /* An unknown outcome (M1): a fact the operator acts on. Other verdicts stay quiet. */
+  .recovery-line[data-recovery="uncertain"] {
+    color: var(--state-fg-warning);
   }
 </style>

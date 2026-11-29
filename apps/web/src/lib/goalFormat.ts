@@ -14,6 +14,7 @@ import type {
   PlanRoundView,
   RoundDisposition,
   RoundStatus,
+  TargetView,
 } from "@bit/contracts";
 
 import { pillText, resolvePill } from "./modelPill";
@@ -751,6 +752,44 @@ export const attentionLine = (
   return parts.length === 0
     ? "Needs your attention"
     : `Needs your attention · ${parts.join(" · ")}`;
+};
+
+/** One attempt startup recovery reconciled, as the target's view lists it. */
+export type AttemptRecovery = TargetView["recoveries"][number];
+
+/**
+ * Whether an intent waits on the operator because bit could not learn how its newest attempt
+ * ended (bug-forge C1 fix 1, M1): still open, and that attempt `uncertain` — a server stop
+ * or a restart's recovery found no outcome, and nothing has run on it since. The rule the
+ * server counts a goal's `unknownOutcomes` by.
+ */
+export const hasUnknownOutcome = (intent: IntentView): boolean =>
+  (intent.status === "open" || intent.status === "claimed") &&
+  intent.attemptList.at(-1)?.status === "uncertain";
+
+/** The Goals list's and Overview's line for {@link GoalView.unknownOutcomes}. */
+export const unknownOutcomeLine = (count: number): string =>
+  `Outcome unknown on ${String(count)} ${count === 1 ? "intent" : "intents"}`;
+
+/** How many attempts startup recovery reconciled, as a line. */
+export const reconciledLine = (count: number): string =>
+  `${String(count)} ${count === 1 ? "attempt" : "attempts"} reconciled after a restart`;
+
+/**
+ * What startup recovery did with one attempt, in words (the records bar's sentence, moved
+ * to the attempt it is about): the verdict, then what the harness said.
+ */
+export const recoveryWords = (recovery: AttemptRecovery): string => {
+  const verdict =
+    recovery.status === "uncertain"
+      ? "Reconciled after a restart: its outcome is unknown. Its old write access is cut off, and no prompt was replayed."
+      : recovery.disposition === "still_running"
+        ? "Reconciled after a restart: the harness still reports the session running, and this server has not taken its supervision back."
+        : `Reconciled after a restart: ${recovery.status}, from what the harness reported. No prompt was replayed.`;
+  const detail = recovery.detail.trim();
+  return detail === ""
+    ? verdict
+    : `${verdict} Harness: ${detail.replace(/\.$/u, "")}.`;
 };
 
 /**

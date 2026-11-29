@@ -960,6 +960,11 @@ export interface StoredGoal {
   readonly openPlannerQuestions: number;
   /** Critical actions waiting on the operator in its goal-agent sessions (slice 6a). */
   readonly pendingCriticalActions: number;
+  /**
+   * Open intents whose newest attempt ended `uncertain` (bug-forge C1 fix 1, M1): nothing
+   * has superseded an outcome bit could not learn, so they wait on the operator's look.
+   */
+  readonly unknownOutcomes: number;
   /** The latest moment the goal, an intent, an attempt or a round under it moved. */
   readonly updatedAt: number;
   /** The planner round that finished it, when the planner did (goal-loop slice 4a). */
@@ -1651,6 +1656,7 @@ const GoalRow = Schema.Struct({
   closed_count: Schema.Int,
   open_questions_count: Schema.Int,
   pending_critical_count: Schema.Int,
+  unknown_outcome_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
   /** The wind-down (slice 6d, migration 0024): in progress while started and not finished. */
@@ -1710,6 +1716,12 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        AND planner_questions.state = 'open') AS open_questions_count,
     (SELECT COUNT(*) FROM goal_critical_actions WHERE goal_critical_actions.goal_id = goals.id
        AND goal_critical_actions.state = 'pending') AS pending_critical_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status IN ('open', 'claimed')
+       AND (SELECT latest.status FROM attempts AS latest
+              WHERE latest.intent_id = intents.id
+              ORDER BY latest.started_at DESC, latest.id DESC LIMIT 1) = 'uncertain'
+    ) AS unknown_outcome_count,
     goals.pinned AS pinned,
     goals.wind_down_started_at AS wind_down_started_at,
     goals.wind_down_why AS wind_down_why,
@@ -1781,6 +1793,7 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
     ),
     openPlannerQuestions: row.open_questions_count,
     pendingCriticalActions: row.pending_critical_count,
+    unknownOutcomes: row.unknown_outcome_count,
     updatedAt: row.updated_at,
   };
 };
@@ -2176,6 +2189,8 @@ const recoveryColumns = Object.keys(AttemptRecoveryRow.fields).join(", ");
 
 const RecentRecoveryRow = Schema.Struct({
   attempt_id: Schema.String,
+  intent_id: Schema.String,
+  goal_id: Schema.NullOr(Schema.String),
   status: Schema.String,
   disposition: Schema.String,
   observed_status: Schema.String,
@@ -7521,9 +7536,10 @@ const makeStore = Effect.fnUntraced(function* () {
     Result: RecentRecoveryRow,
     // The latest reconciliation per attempt, only while its resulting status is still
     // current. A run that later settled normally must not keep a "still running" notice.
-    execute: () => sql`SELECT r.attempt_id, a.status, r.disposition,
-        r.observed_status, r.detail, r.last_reconciled_at
+    execute: () => sql`SELECT r.attempt_id, a.intent_id, i.goal_id, a.status,
+        r.disposition, r.observed_status, r.detail, r.last_reconciled_at
       FROM attempt_recoveries AS r JOIN attempts AS a ON a.id = r.attempt_id
+        LEFT JOIN intents AS i ON i.id = a.intent_id
       WHERE r.rowid = (SELECT r2.rowid FROM attempt_recoveries AS r2
         WHERE r2.attempt_id = r.attempt_id
         ORDER BY r2.last_reconciled_at DESC, r2.rowid DESC LIMIT 1)

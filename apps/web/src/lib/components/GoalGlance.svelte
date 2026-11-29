@@ -14,7 +14,15 @@
    */
   import { GLANCE_STATUSES, type IntentStatus } from "@bit/contracts";
 
-  import { intentStatusLabel, whenText } from "../goalFormat";
+  import {
+    hasUnknownOutcome,
+    intentStatusLabel,
+    reconciledLine,
+    recoveryWords,
+    unknownOutcomeLine,
+    whenText,
+  } from "../goalFormat";
+  import { IconWarning } from "../icons";
   import { pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -86,7 +94,127 @@
   };
   const plural = (count: number, one: string, many: string): string =>
     count === 1 ? one : many;
+
+  /*
+   * What needs a look after a server stop or restart (bug-forge C1 fix 1, M1): the notices
+   * the records bar carried, on the goal they are about. The count is the server's
+   * (`unknownOutcomes`); the intents are this goal's list, once it is read.
+   */
+  let goal = $derived(app.openGoalView);
+  let intents = $derived(
+    app.intentsGoalId === app.openGoalId && app.openGoalId !== ""
+      ? app.intents
+      : [],
+  );
+  let unknown = $derived(intents.filter(hasUnknownOutcome));
+  let unknownCount = $derived(
+    Math.max(goal?.unknownOutcomes ?? 0, unknown.length),
+  );
+  /** Startup recovery's other verdicts on this goal's attempts: settled, or still running. */
+  let reconciled = $derived(
+    app.liveRecoveries.filter(
+      (recovery) =>
+        recovery.goalId === app.openGoalId && recovery.status !== "uncertain",
+    ),
+  );
+  const recoveryOf = (attemptId: string | undefined) =>
+    attemptId === undefined
+      ? undefined
+      : app.liveRecoveries.find((recovery) => recovery.attemptId === attemptId);
+  /** An attempt on the Intents tab, its intent open and it in view. */
+  const attemptHref = (intentId: string, attemptId: string): string =>
+    pathOf({
+      kind: "goal",
+      targetId: app.viewTargetId,
+      goalId: app.openGoalId,
+      tab: "intents",
+      intent: intentId,
+      attempt: attemptId,
+    });
+  const attemptLabel = (intentId: string, attemptId: string): string => {
+    const found = intents
+      .find((intent) => intent.intentId === intentId)
+      ?.attemptList.find((attempt) => attempt.attemptId === attemptId);
+    return found === undefined
+      ? "An attempt"
+      : `Attempt ${String(found.number)}`;
+  };
+  const questionOf = (intentId: string): string =>
+    intents.find((intent) => intent.intentId === intentId)?.question ?? "";
 </script>
+
+{#if unknownCount > 0 || reconciled.length > 0}
+  <section class="check" aria-labelledby="goal-check">
+    {#if unknownCount > 0}
+      <h2 id="goal-check" class="warn">
+        <IconWarning width="12" height="12" />
+        {unknownOutcomeLine(unknownCount)}
+      </h2>
+      <p class="hint">
+        bit could not learn how their last attempts ended: the server stopped
+        while they ran, or a stop could not be confirmed. Resume each with a
+        worker, or Reopen it.
+      </p>
+      {#if unknown.length > 0}
+        <ol class="changes">
+          {#each unknown as intent (intent.intentId)}
+            {@const last = intent.attemptList.at(-1)}
+            {@const recovery = recoveryOf(last?.attemptId)}
+            <li>
+              <a
+                class="check-row"
+                href={attemptHref(intent.intentId, last?.attemptId ?? "")}
+                onclick={(event) => {
+                  if (!routedInApp(event)) return;
+                  event.preventDefault();
+                  app.showIntent(intent.intentId, undefined, last?.attemptId);
+                }}
+              >
+                <span class="question">{intent.question}</span>
+                <span class="said"
+                  >Attempt {last?.number ?? ""}{recovery === undefined
+                    ? " · outcome unknown"
+                    : ` · ${recoveryWords(recovery)}`}</span
+                >
+              </a>
+            </li>
+          {/each}
+        </ol>
+      {/if}
+    {/if}
+    {#if reconciled.length > 0}
+      <h2 id={unknownCount > 0 ? undefined : "goal-check"}>
+        {reconciledLine(reconciled.length)}
+      </h2>
+      <ol class="changes">
+        {#each reconciled as recovery (recovery.attemptId)}
+          <li>
+            <a
+              class="check-row"
+              href={attemptHref(recovery.intentId, recovery.attemptId)}
+              onclick={(event) => {
+                if (!routedInApp(event)) return;
+                event.preventDefault();
+                app.showIntent(
+                  recovery.intentId,
+                  undefined,
+                  recovery.attemptId,
+                );
+              }}
+            >
+              <span class="question">{questionOf(recovery.intentId)}</span>
+              <span class="said"
+                >{attemptLabel(recovery.intentId, recovery.attemptId)} · {recoveryWords(
+                  recovery,
+                )}</span
+              >
+            </a>
+          </li>
+        {/each}
+      </ol>
+    {/if}
+  </section>
+{/if}
 
 <section class="glance" aria-labelledby="goal-glance">
   <h2 id="goal-glance">At a glance</h2>
@@ -350,5 +478,40 @@
     .pulse {
       animation: none;
     }
+  }
+  /* After a server stop or restart (M1): what needs a look, above the counts. */
+  .check {
+    gap: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--border-base);
+    border-radius: 10px;
+  }
+  .check h2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .check h2.warn {
+    color: var(--state-fg-warning);
+  }
+  .check-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .check-row:hover {
+    background: var(--overlay-hover);
+  }
+  .check-row:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+  .said {
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
   }
 </style>

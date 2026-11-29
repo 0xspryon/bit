@@ -6706,6 +6706,7 @@ export class App {
     this.stopLive();
     this.liveTargetId = targetId;
     if (!sameTarget) {
+      this.#feedGap = false;
       this.liveItems = [];
       this.liveCursor = 0;
       this.liveUsage = {};
@@ -6743,10 +6744,25 @@ export class App {
         if (generation !== this.#liveGeneration) return;
         if (frame._tag === "cursor" && frame.caughtUp) {
           const wasCatchingUp = !this.liveCaughtUp;
+          const afterGap = this.#feedGap;
+          this.#feedGap = false;
           this.#reconnectFailures = 0;
           this.liveReconnecting = false;
           this.liveDetail = "";
           if (wasCatchingUp) void this.refreshTarget(targetId);
+          /*
+           * Back after a gap (bug-forge C1 fix 1, M1): what changed meanwhile arrived as
+           * history, which refreshes nothing, and a server restart's recovery is exactly
+           * that — attempts it settled or left with an unknown outcome. So the lists that
+           * say so are read again once, here.
+           */
+          if (wasCatchingUp && afterGap) {
+            if (this.goalsTargetId === targetId) void this.loadGoals(targetId);
+            if (this.openGoalId !== "") {
+              void this.refreshGoal(this.openGoalId);
+              void this.loadIntents(this.openGoalId);
+            }
+          }
         }
         this.applyLiveFrame(targetId, frame);
       },
@@ -6785,6 +6801,7 @@ export class App {
 
   #scheduleReconnect(targetId: string, reason = "The live connection ended.") {
     if (this.liveTargetId !== targetId) return;
+    this.#feedGap = true;
     this.liveReconnecting = true;
     this.liveCaughtUp = false;
     this.liveDetail = `${reason} Reconnecting to the committed record. Live activity during the gap cannot be replayed.`;
@@ -6869,6 +6886,9 @@ export class App {
     if (targetId !== undefined && targetId === this.liveTargetId)
       this.watchLive(targetId);
   }
+
+  /** Whether the live feed broke since it last caught up: the next catch-up re-reads. */
+  #feedGap = false;
 
   /** The target {@link pageHidden} stopped watching, for {@link pageShown}. */
   #watchOnShow: string | undefined = undefined;

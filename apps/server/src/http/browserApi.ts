@@ -692,6 +692,7 @@ const goalViewOf = (
   intentStatus: goal.intentStatus,
   openPlannerQuestions: goal.openPlannerQuestions,
   pendingCriticalActions: goal.pendingCriticalActions,
+  unknownOutcomes: goal.unknownOutcomes,
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,
@@ -1729,6 +1730,8 @@ const fleetHandlers = HttpApiBuilder.group(
           } satisfies TargetCounts,
           recoveries: recoveries.map((recovery) => ({
             attemptId: recovery.attempt_id,
+            intentId: recovery.intent_id,
+            goalId: recovery.goal_id,
             status: recovery.status,
             disposition: recovery.disposition,
             observedStatus: recovery.observed_status,
