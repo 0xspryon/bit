@@ -2137,6 +2137,63 @@ const attemptWindDownEnd = statements(
 );
 
 /**
+ * `0026`: **agent definitions as records** (A10 T1–T8, bug-forge D, 2026-11-29).
+ *
+ * `0016` kept a target's loaded agents as one JSON list on its `agent_sets` row, replaced
+ * whole by every Refresh. The A10 design gives each definition a record of its own, linked to
+ * its file: a scan copies each file into its record and sessions run from the stored copy, so
+ * a file that disappears leaves its record — marked file missing — still running, until the
+ * operator deletes it.
+ *
+ * - **`agent_records`**, one row per agent a target holds: its front matter, its `body` (the
+ *   stored text sessions run from), the raw file text it was read from, the file name
+ *   (relative to `agents/`), the display hash of that text (`text_hash`: new/changed marks and
+ *   default/edited, never what runs), the scan's `mark`, its `state` (`loaded`,
+ *   `file_missing`, `claimed_twice` with the files in `claimed_by`), and `seeded_revision`, the
+ *   revision of bit's default text bit seeded into its file (null: bit did not seed it, or
+ *   cannot tell).
+ * - `agent_sets` gains when the last scan seeded the folder and how many files it wrote
+ *   (`seeded_at`, `seeded_count`).
+ *
+ * **Backfilled** from each `agent_sets.agents` list, as `loaded` with an empty `text_hash`
+ * (unknown: the next scan stores the hash without calling the file changed), and the list is
+ * then emptied: the records are the one copy.
+ */
+const agentRecords = statements(
+  `CREATE TABLE agent_records (
+     target_id TEXT NOT NULL,
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     role TEXT NOT NULL CHECK (role IN ('importer', 'goal', 'main', 'challenger', 'worker')),
+     description TEXT NOT NULL,
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT,
+     text_hash TEXT NOT NULL DEFAULT '',
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     PRIMARY KEY (target_id, name)
+   )`,
+  `ALTER TABLE agent_sets ADD COLUMN seeded_at INTEGER`,
+  `ALTER TABLE agent_sets ADD COLUMN seeded_count INTEGER`,
+  `INSERT OR IGNORE INTO agent_records
+     (target_id, name, role, description, body, file, text_hash, loaded_at, first_seen_at)
+   SELECT s.target_id, json_extract(a.value, '$.name'), json_extract(a.value, '$.role'),
+          json_extract(a.value, '$.description'), json_extract(a.value, '$.persona'),
+          json_extract(a.value, '$.file'), '', COALESCE(s.loaded_at, 0),
+          COALESCE(s.loaded_at, 0)
+     FROM agent_sets s, json_each(s.agents) a
+    WHERE json_valid(s.agents)
+      AND json_extract(a.value, '$.role') IN ('importer', 'goal', 'main', 'challenger', 'worker')
+      AND length(json_extract(a.value, '$.name')) > 0`,
+  `UPDATE agent_sets SET agents = '[]'`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2180,6 +2237,7 @@ export const MIGRATIONS: Record<
   "0023_goal_started_at": goalStartedAt,
   "0024_goal_wind_down": goalWindDown,
   "0025_attempt_wind_down_end": attemptWindDownEnd,
+  "0026_agent_records": agentRecords,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -1,35 +1,69 @@
 /**
- * A target's agent definitions folder and the set bit last loaded from it (goal port slice
- * F): Target settings › Agents' reads and writes, the seeding of a new target's folder, and
- * the startup step that writes the retired editor's edits out as files.
+ * A target's agent definitions folder and the records bit holds from it (goal port slice F;
+ * A10 T1–T8, bug-forge D): the scan, Target settings › Agents' reads, the read-only view of
+ * one definition, and Delete.
  *
- * **Refresh is the only read** of a folder ({@link refreshAgents}, and {@link setAgentFolder},
- * which loads the new path the same way). What it found is stored whole in the target's
- * `agent_sets` row, and every session starts from that row — so an agent editing files in
- * the folder changes nothing until the operator presses Refresh. A folder that cannot be read
- * keeps the last loaded set and records why, which Target settings shows beside the field.
+ * ## The scan
  *
- * **Seeding** happens only when bit makes the folder: the default
- * `<workspace>/agent_definitions/` (or `<data>/targets/<id>/agent_definitions/` for a target
- * with no workspace), with bit's built-in agents. A folder that already exists is the
- * operator's, and nothing is written into it — except, once, the edits the retired editor
- * left, under names that never replace a file.
+ * **A scan is the only read of a folder**, and it runs 10 s after the server starts
+ * ({@link scanEveryTargetsAgents}, from `main.ts`), when the operator presses Refresh, when a
+ * new path is set, and once when a target is created — never in between. One scan, under the
+ * target's own lock so a Refresh and the launch scan never interleave:
  *
- * Every filesystem step here runs outside any SQL transaction (AGENTS.md): the files are
- * written first, then the row.
+ * 1. makes the folder if it is missing and its parent exists (a typo deep in a path is
+ *    refused rather than built);
+ * 2. writes the retired editor's edits out once, if migration `0016` left any;
+ * 3. **seeds `agents/`** with bit's default definitions when it holds no `.md` file — on any
+ *    scan, not only the first — and records which revision of each default it wrote;
+ * 4. reads every `.md` file in `agents/` (top-level files of the old layout are ignored);
+ * 5. copies each definition into its record in one transaction (`writeAgentScan`):
+ *    `new` and `changed` marks against the scan before, `file_missing` for a record no file
+ *    names any more, `claimed_twice` for one two files now claim — both keep running on their
+ *    stored text.
+ *
+ * A folder that cannot be read keeps the records it had and says why; nothing is marked.
+ *
+ * ## Writes
+ *
+ * bit writes to the folder **only to seed it**, and never deletes a file: Delete is offered
+ * only once an agent's file is missing, so a folder several targets share is never touched by
+ * another target's delete. Every filesystem step here runs outside any SQL transaction
+ * (AGENTS.md): the files are written first, then the records.
  */
 import {
+  AGENTS_SUBFOLDER,
+  AgentDeleteRefused,
   AgentFolderInvalid,
+  AgentNotFound,
+  SEEDED_COMMENT,
+  type AgentDeletePlan,
+  type AgentDetailView,
   type AgentFolderView,
+  type AgentModelUse,
+  type LoadedAgentView,
   type PromptTemplate,
 } from "@bit/contracts";
-import { BUILT_IN_AGENTS, type AgentFileSpec } from "@bit/prompts";
-import { Effect } from "effect";
-import { isAbsolute } from "node:path";
+import {
+  BUILT_IN_AGENTS,
+  agentLabel,
+  agentTextHash,
+  builtInAgent,
+  defaultAgentRevision,
+  seededAgentText,
+  type AgentFileSpec,
+} from "@bit/prompts";
+import { builtInGoalSettings } from "@bit/contracts";
+import { Clock, Effect, Semaphore } from "effect";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 
 import type { FleetStore } from "../persistence/fleet";
-import type { StoredAgentSet } from "../persistence/agentSetStore";
-import type { RetiredPromptEdit } from "../persistence/agentSetStore";
+import type {
+  AgentUsageSnapshot,
+  RetiredPromptEdit,
+  StoredAgent,
+  StoredAgentSet,
+} from "../persistence/agentSetStore";
 import {
   withTargetStore,
   type TargetStores,
@@ -40,10 +74,47 @@ import {
   readAgentFolder,
   seedAgentFolder,
   writeNewAgentFiles,
+  type FolderRead,
 } from "./agentFiles";
+import { planAgentDelete, usageOf } from "./agentUsage";
 
 type Fleet = FleetStore["Service"];
 type Stores = TargetStores["Service"];
+
+/** How long after the server starts its one automatic scan runs (A10 T2). */
+export const LAUNCH_SCAN_DELAY_MS = 10_000;
+
+/* ── One scan at a time per target ───────────────────────────────────────────── */
+
+/**
+ * The per-target lock, and which targets are scanning now (the view's `scanning`). In the
+ * process, like the session registries: a scan is a few file reads and one transaction.
+ */
+const locks = new Map<string, Semaphore.Semaphore>();
+const scanning = new Map<string, number>();
+const lockOf = (targetId: string): Semaphore.Semaphore => {
+  let lock = locks.get(targetId);
+  if (lock === undefined) {
+    lock = Semaphore.makeUnsafe(1);
+    locks.set(targetId, lock);
+  }
+  return lock;
+};
+
+/** Runs `effect` holding the target's lock, counted as a scan while it runs. */
+const asScan = <A, E, R>(targetId: string, effect: Effect.Effect<A, E, R>) =>
+  Semaphore.withPermit(lockOf(targetId))(
+    Effect.acquireUseRelease(
+      Effect.sync(() => scanning.set(targetId, (scanning.get(targetId) ?? 0) + 1)),
+      () => effect,
+      () =>
+        Effect.sync(() => {
+          const left = (scanning.get(targetId) ?? 1) - 1;
+          if (left <= 0) scanning.delete(targetId);
+          else scanning.set(targetId, left);
+        }),
+    ),
+  );
 
 /** The default folder of one registered target. */
 const defaultFolderOf = (fleet: Fleet, targetId: string) =>
@@ -54,121 +125,161 @@ const defaultFolderOf = (fleet: Fleet, targetId: string) =>
     }),
   );
 
-/** What Target settings shows of a set. */
-const viewOf = (
-  targetId: string,
-  defaultFolder: string,
-  set: StoredAgentSet | undefined,
-): AgentFolderView => ({
-  targetId,
-  folder: set?.folder ?? defaultFolder,
-  defaultFolder,
-  loadedAt: set?.loadedAt ?? null,
-  agents: (set?.agents ?? []).map((agent) => ({
+/* ── Records and their views ─────────────────────────────────────────────────── */
+
+const labelOf = (agent: StoredAgent) =>
+  agentLabel({
+    name: agent.name,
+    textHash: agent.textHash ?? "",
+    seededRevision: agent.seededRevision ?? undefined,
+  });
+
+/** One record as Target settings lists it. */
+export const agentView = (
+  agent: StoredAgent,
+  snapshot: AgentUsageSnapshot,
+): LoadedAgentView => {
+  const usage = usageOf(snapshot, agent);
+  return {
     name: agent.name,
     role: agent.role,
     description: agent.description,
     file: agent.file,
-  })),
-  problems: set?.problems ?? [],
-  error: set?.error ?? null,
-});
+    label: labelOf(agent),
+    mark: agent.mark ?? null,
+    state: agent.state ?? "loaded",
+    claimedBy: agent.claimedBy ?? [],
+    loadedAt: agent.loadedAt ?? 0,
+    usedBy: usage.usedBy,
+    usedByShort: usage.short,
+  };
+};
 
-/** Reads `folder` and stores what it found; an unreadable folder keeps the last set. */
-const load = (
-  stores: Stores,
+/** What Target settings shows of a target's folder and records. */
+const viewOf = (
   targetId: string,
-  folder: string,
-  previous: StoredAgentSet | undefined,
-) =>
-  withTargetStore(stores, targetId, (store) =>
-    Effect.gen(function* () {
-      const read = readAgentFolder(folder);
-      const next: StoredAgentSet =
-        read._tag === "read"
-          ? {
-              targetId,
-              folder,
-              loadedAt: Date.now(),
-              agents: read.agents,
-              problems: read.problems,
-              error: undefined,
-            }
-          : {
-              targetId,
-              folder,
-              loadedAt: previous?.loadedAt,
-              agents: previous?.agents ?? [],
-              problems: previous?.problems ?? [],
-              error: `${read.detail}. The agents below are the set loaded before.`,
-            };
-      yield* store.saveAgentSet(next);
-      yield* Effect.logInfo(
-        read._tag === "read"
-          ? "a target's agent definitions were loaded"
-          : "a target's agent definitions folder could not be read; the last loaded set stays",
-        {
-          targetId,
-          folder,
-          agents: next.agents.length,
-          problems: next.problems.length,
-          ...(read._tag === "read" ? {} : { detail: read.detail }),
-        },
-      );
-      return next;
-    }),
-  );
+  defaultFolder: string,
+  set: StoredAgentSet | undefined,
+  snapshot: AgentUsageSnapshot,
+): AgentFolderView => {
+  const folder = set === undefined || set.folder === "" ? defaultFolder : set.folder;
+  const agents = (set?.agents ?? []).map((agent) => agentView(agent, snapshot));
+  const seeded =
+    set?.seededAt !== undefined &&
+    set.seededAt === set.loadedAt &&
+    (set.seededCount ?? 0) > 0
+      ? { count: set.seededCount ?? 0, at: set.seededAt }
+      : null;
+  return {
+    targetId,
+    folder,
+    defaultFolder,
+    agentsFolder: join(folder, AGENTS_SUBFOLDER),
+    loadedAt: set?.loadedAt ?? null,
+    scanning: scanning.has(targetId),
+    seeded,
+    summary: {
+      new: agents.filter((agent) => agent.mark === "new").length,
+      changed: agents.filter((agent) => agent.mark === "changed").length,
+      fileMissing: agents.filter((agent) => agent.state === "file_missing").length,
+      claimedTwice: agents.filter((agent) => agent.state === "claimed_twice").length,
+      notOffered: set?.problems.length ?? 0,
+    },
+    agents,
+    problems: set?.problems ?? [],
+    error: set?.error ?? null,
+  };
+};
 
-/** Target settings › Agents: the folder and the set last loaded. Reads no folder. */
+/** The target's view, read from its store: no folder is read. */
+const readView = (fleet: Fleet, stores: Stores, targetId: string) =>
+  Effect.gen(function* () {
+    const defaultFolder = yield* defaultFolderOf(fleet, targetId);
+    const { set, snapshot } = yield* withTargetStore(stores, targetId, (store) =>
+      Effect.all({
+        set: store.agentSet(targetId),
+        snapshot: store.agentUsage(targetId),
+      }),
+    );
+    return viewOf(targetId, defaultFolder, set, snapshot);
+  });
+
+/** Target settings › Agents: the folder and the records bit holds. Reads no folder. */
 export const agentFolderView = (
   fleet: Fleet,
   stores: Stores,
   targetId: string,
-) =>
-  Effect.gen(function* () {
-    const defaultFolder = yield* defaultFolderOf(fleet, targetId);
-    const set = yield* withTargetStore(stores, targetId, (store) =>
-      store.agentSet(targetId),
-    );
-    return viewOf(targetId, defaultFolder, set);
-  });
+) => readView(fleet, stores, targetId);
 
-/** Refresh: reads the target's folder again. */
-export const refreshAgents = (fleet: Fleet, stores: Stores, targetId: string) =>
-  Effect.gen(function* () {
-    const defaultFolder = yield* defaultFolderOf(fleet, targetId);
-    const previous = yield* withTargetStore(stores, targetId, (store) =>
-      store.agentSet(targetId),
-    );
-    const next = yield* load(
-      stores,
-      targetId,
-      previous?.folder ?? defaultFolder,
-      previous,
-    );
-    return viewOf(targetId, defaultFolder, next);
-  });
+/* ── The scan's pure part ────────────────────────────────────────────────────── */
 
-/** Points the target at another folder and loads it, as Refresh does. */
-export const setAgentFolder = (
-  fleet: Fleet,
-  stores: Stores,
-  targetId: string,
-  folder: string,
-) =>
-  Effect.gen(function* () {
-    const trimmed = folder.trim();
-    if (!isAbsolute(trimmed))
-      return yield* new AgentFolderInvalid({
-        detail: `'${trimmed}' is not an absolute path: give the folder's whole path, starting with /`,
-      });
-    const defaultFolder = yield* defaultFolderOf(fleet, targetId);
-    const previous = yield* withTargetStore(stores, targetId, (store) =>
-      store.agentSet(targetId),
-    );
-    const next = yield* load(stores, targetId, trimmed, previous);
-    return viewOf(targetId, defaultFolder, next);
-  });
+const SEEDED_LINE = `# ${SEEDED_COMMENT}`;
+
+/**
+ * Every record a scan writes (this module's header, step 5), from the records held before
+ * it and what it read. Pure, so a test can run it over any pair.
+ *
+ * `seededNow` holds the revision of each default this scan seeded into its file.
+ */
+export const reconcileScan = (input: {
+  readonly previous: readonly StoredAgent[];
+  readonly read: Extract<FolderRead, { _tag: "read" }>;
+  readonly seededNow: ReadonlyMap<string, string>;
+  readonly now: number;
+}): readonly StoredAgent[] => {
+  const { previous, read, seededNow, now } = input;
+  const before = new Map(previous.map((agent) => [agent.name, agent]));
+  const written: StoredAgent[] = [];
+  const seen = new Set<string>();
+  for (const agent of read.agents) {
+    seen.add(agent.name);
+    const prior = before.get(agent.name);
+    const textHash = agentTextHash(agent.text);
+    const priorHash = prior?.textHash ?? "";
+    const changed =
+      prior !== undefined &&
+      (prior.role !== agent.role ||
+        (priorHash !== "" && priorHash !== textHash) ||
+        (priorHash === "" && prior.persona.trim() !== agent.persona.trim()));
+    const textMoved = prior === undefined || changed || priorHash !== textHash;
+    // A file another target seeded (a shared folder), still bit's text: adopt the revision,
+    // so this target can tell later when bit's default moves on.
+    const current = defaultAgentRevision(agent.name);
+    const adopted =
+      current !== undefined &&
+      textHash === current &&
+      agent.text.split(/\r?\n/).some((line) => line.trim() === SEEDED_LINE)
+        ? current
+        : undefined;
+    written.push({
+      name: agent.name,
+      role: agent.role,
+      description: agent.description,
+      persona: agent.persona,
+      file: agent.file,
+      fileText: agent.text,
+      textHash,
+      loadedAt: textMoved ? now : (prior?.loadedAt ?? now),
+      firstSeenAt: prior?.firstSeenAt ?? now,
+      mark: prior === undefined ? "new" : changed ? "changed" : null,
+      state: "loaded",
+      claimedBy: [],
+      seededRevision:
+        seededNow.get(agent.name) ?? prior?.seededRevision ?? adopted ?? null,
+    });
+  }
+  for (const prior of previous) {
+    if (seen.has(prior.name)) continue;
+    const claimed = read.claimed.get(prior.name);
+    written.push({
+      ...prior,
+      mark: null,
+      state: claimed === undefined ? "file_missing" : "claimed_twice",
+      claimedBy: claimed ?? [],
+    });
+  }
+  return written;
+};
 
 /* ── Seeding, and the retired editor's edits ─────────────────────────────────── */
 
@@ -228,9 +339,7 @@ const retiredFiles = (edits: readonly RetiredPromptEdit[]) => {
           `## '${edit.recordId}', ${moment} message (bit's messages are code now; this edit is no longer sent)\n\n${text}`,
         );
     }
-    const builtIn = BUILT_IN_AGENTS.find(
-      (agent) => agent.name === edit.recordId,
-    );
+    const builtIn = builtInAgent(edit.recordId);
     if (builtIn !== undefined) {
       if (opening !== undefined || edit.description !== undefined)
         overrides.set(builtIn.name, {
@@ -271,54 +380,89 @@ const retiredFiles = (edits: readonly RetiredPromptEdit[]) => {
   return { overrides, customs, rest };
 };
 
+/** Why a folder cannot be used, or `undefined`: made when missing and its parent exists. */
+const prepareFolder = (folder: string): string | undefined => {
+  try {
+    if (existsSync(folder))
+      return statSync(folder).isDirectory()
+        ? undefined
+        : `'${folder}' is not a folder`;
+    if (!existsSync(dirname(folder)))
+      return `'${folder}' does not exist, and neither does the folder it would go in`;
+    mkdirSync(folder);
+    return undefined;
+  } catch (cause) {
+    return `'${folder}' could not be made (${(cause as { code?: string }).code ?? String(cause)})`;
+  }
+};
+
 /**
- * Gives one target its agents if it has none yet, and writes out the retired editor's edits
- * once: seeds the default folder when bit makes it (with an edited built-in's text in its
- * file), writes custom definitions as files and every other edit — an **archived** custom
- * definition's file text included, so it is not offered again — into
- * `retired-prompt-edits.txt` there — never over an existing file — stamps the edits
- * written, and loads the folder. A target that already has a set and nothing retired is
- * left alone. Run at a target's creation and, for every target, at startup.
+ * One scan of `folder` for the target (this module's header). Answers the view. Never fails
+ * for a folder it cannot read: that is said in the view's `error`.
  */
-export const initialiseAgents = (
+const scanFolder = (
   fleet: Fleet,
   stores: Stores,
   targetId: string,
+  folder: string,
 ) =>
   Effect.gen(function* () {
-    const { set, retired } = yield* withTargetStore(stores, targetId, (store) =>
+    const now = yield* Clock.currentTimeMillis;
+    const { previous, retired } = yield* withTargetStore(stores, targetId, (store) =>
       Effect.all({
-        set: store.agentSet(targetId),
+        previous: store.agentSet(targetId),
         retired: Effect.map(store.retiredPromptEdits(), (rows) =>
           rows.filter((row) => row.targetId === targetId),
         ),
       }),
     );
-    if (set !== undefined && retired.length === 0) return;
-    const folder = yield* defaultFolderOf(fleet, targetId);
-    const { overrides, customs, rest } = retiredFiles(retired);
-    const seedFiles = BUILT_IN_AGENTS.map((agent) => ({
-      file: `${agent.name}.md`,
-      text: agentFileText(
-        overrides.get(agent.name) ?? agent,
-        overrides.has(agent.name)
-          ? [
-              "Seeded by bit with this target's edit of the built-in from the in-app editor.",
-            ]
-          : ["Seeded by bit. This file is yours: bit never writes it again."],
-      ),
-    }));
-    const written = yield* Effect.try({
-      try: () => {
-        const seeded =
-          set === undefined ? seedAgentFolder(folder, seedFiles) : "exists";
+    const agentsFolder = join(folder, AGENTS_SUBFOLDER);
+    const keep = (detail: string) =>
+      withTargetStore(stores, targetId, (store) =>
+        store.writeAgentScan(
+          {
+            targetId,
+            folder,
+            loadedAt: previous?.loadedAt,
+            problems: previous?.problems ?? [],
+            error: detail,
+          },
+          [],
+        ),
+      );
+
+    // 1–3: the folder, the retired edits, the seed — files first, then the records.
+    const prepared = prepareFolder(folder);
+    const files = yield* Effect.sync(() => {
+      if (prepared !== undefined) return { _tag: "unusable" as const, detail: prepared };
+      // A folder that is there but cannot be read is never seeded over: it keeps its list.
+      if (existsSync(agentsFolder)) {
+        const first = readAgentFolder(agentsFolder);
+        if (first._tag === "unreadable")
+          return { _tag: "unusable" as const, detail: first.detail };
+      }
+      try {
+        const { overrides, customs, rest } = retiredFiles(retired);
+        const seedFiles = BUILT_IN_AGENTS.map((agent) => {
+          const override = overrides.get(agent.name);
+          return {
+            name: agent.name,
+            file: `${agent.name}.md`,
+            text:
+              override === undefined
+                ? seededAgentText(agent)
+                : agentFileText(override, [
+                    "Seeded by bit with this target's edit of the built-in from the in-app editor.",
+                  ]),
+            override: override !== undefined,
+          };
+        });
+        const seeded = seedAgentFolder(agentsFolder, seedFiles);
         const extra = [
           ...customs,
-          // An edited built-in that could not be seeded (the folder was there already).
-          ...(seeded === "exists"
-            ? seedFiles.filter((file) =>
-                overrides.has(file.file.replace(/\.md$/, "")),
-              )
+          // An edited built-in that could not be seeded (the folder held files already).
+          ...(seeded.length === 0
+            ? seedFiles.filter((file) => file.override)
             : []),
           ...(rest.length === 0
             ? []
@@ -329,45 +473,153 @@ export const initialiseAgents = (
                 },
               ]),
         ];
+        const exported =
+          retired.length === 0 || extra.length === 0
+            ? []
+            : writeNewAgentFiles(agentsFolder, extra);
+        const seededNow = new Map<string, string>();
+        for (const file of seedFiles)
+          if (!file.override && seeded.includes(file.file)) {
+            const revision = defaultAgentRevision(file.name);
+            if (revision !== undefined) seededNow.set(file.name, revision);
+          }
         return {
+          _tag: "ok" as const,
           seeded,
-          extra: extra.length === 0 ? [] : writeNewAgentFiles(folder, extra),
+          seededNow,
+          exported,
+          read: readAgentFolder(agentsFolder),
         };
-      },
-      catch: (cause) =>
-        new AgentFolderInvalid({
-          detail: `bit could not write the agent definitions folder ${folder}: ${String(cause)}`,
-        }),
+      } catch (cause) {
+        return {
+          _tag: "unusable" as const,
+          detail: `bit could not seed ${agentsFolder}: ${String(cause)}`,
+        };
+      }
     });
+    if (files._tag === "unusable") {
+      yield* keep(files.detail);
+      yield* Effect.logWarning(
+        "a target's agent definitions folder could not be used; the records loaded before stay",
+        { targetId, folder, detail: files.detail },
+      );
+      return;
+    }
     if (retired.length > 0)
       yield* withTargetStore(stores, targetId, (store) =>
-        store.markRetiredWritten(targetId, Date.now()),
+        store.markRetiredWritten(targetId, now),
       );
-    yield* Effect.logInfo("a target's agent definitions folder was prepared", {
+    if (files.read._tag === "unreadable") {
+      yield* keep(files.read.detail);
+      yield* Effect.logWarning(
+        "a target's agent definitions folder could not be read; the records loaded before stay",
+        { targetId, folder, detail: files.read.detail },
+      );
+      return;
+    }
+    // 5: the records, in one transaction with the folder row.
+    const records = reconcileScan({
+      previous: previous?.agents ?? [],
+      read: files.read,
+      seededNow: files.seededNow,
+      now,
+    });
+    yield* withTargetStore(stores, targetId, (store) =>
+      store.writeAgentScan(
+        {
+          targetId,
+          folder,
+          loadedAt: now,
+          problems: files.read._tag === "read" ? files.read.problems : [],
+          error: undefined,
+          seededAt: files.seeded.length > 0 ? now : undefined,
+          seededCount: files.seeded.length > 0 ? files.seeded.length : undefined,
+        },
+        records,
+      ),
+    );
+    yield* Effect.logInfo("a target's agent definitions were scanned", {
       targetId,
       folder,
-      seeded: written.seeded,
-      retiredWritten: written.extra,
+      agents: records.length,
+      problems: files.read.problems.length,
+      seeded: files.seeded,
+      retiredWritten: files.exported,
     });
-    if (set === undefined) yield* load(stores, targetId, folder, undefined);
-    else if (written.extra.length > 0)
-      yield* Effect.logWarning(
-        "the retired editor's edits were written into this target's default agent folder; it reads another folder, so they are not loaded until it is pointed there",
-        { targetId, folder, current: set.folder },
-      );
   });
 
-/** Every target's {@link initialiseAgents}, at startup. One target's failure is logged and skipped. */
-export const initialiseEveryTargetsAgents = (fleet: Fleet, stores: Stores) =>
+/** The folder a target reads: its setting, or its default folder before it has one. */
+const folderOf = (fleet: Fleet, stores: Stores, targetId: string) =>
+  Effect.gen(function* () {
+    const set = yield* withTargetStore(stores, targetId, (store) =>
+      store.agentSet(targetId),
+    );
+    return set !== undefined && set.folder !== ""
+      ? set.folder
+      : yield* defaultFolderOf(fleet, targetId);
+  });
+
+/** Refresh (and the launch scan, and a new target): scans the target's folder. */
+export const refreshAgents = (fleet: Fleet, stores: Stores, targetId: string) =>
+  Effect.gen(function* () {
+    yield* asScan(
+      targetId,
+      Effect.flatMap(folderOf(fleet, stores, targetId), (folder) =>
+        scanFolder(fleet, stores, targetId, folder),
+      ),
+    );
+    return yield* readView(fleet, stores, targetId);
+  });
+
+/** Points the target at another folder and scans it, as Refresh does. */
+export const setAgentFolder = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  folder: string,
+) =>
+  Effect.gen(function* () {
+    const trimmed = folder.trim().replace(/(.)\/+$/, "$1");
+    if (!isAbsolute(trimmed))
+      return yield* new AgentFolderInvalid({
+        detail: `'${trimmed}' is not an absolute path: give the folder's whole path, starting with /`,
+      });
+    if (!existsSync(trimmed) && !existsSync(dirname(trimmed)))
+      return yield* new AgentFolderInvalid({
+        detail: `'${trimmed}' does not exist, and neither does the folder it would go in. Make the folder, or check the path.`,
+      });
+    if (existsSync(trimmed) && !statSync(trimmed).isDirectory())
+      return yield* new AgentFolderInvalid({
+        detail: `'${trimmed}' is a file, not a folder.`,
+      });
+    yield* asScan(targetId, scanFolder(fleet, stores, targetId, trimmed));
+    return yield* readView(fleet, stores, targetId);
+  });
+
+/**
+ * A new target's agents (A10 decision): its default folder filled in, seeded and scanned at
+ * creation, so it works with no setup.
+ */
+export const initialiseAgents = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+) => Effect.asVoid(refreshAgents(fleet, stores, targetId));
+
+/**
+ * The launch scan (A10 T2): every target's folder, {@link LAUNCH_SCAN_DELAY_MS} after the
+ * server starts. One target's failure is logged and skipped.
+ */
+export const scanEveryTargetsAgents = (fleet: Fleet, stores: Stores) =>
   Effect.gen(function* () {
     const targets = yield* fleet.targets();
     yield* Effect.forEach(
       targets.filter((target) => target.archivedAt === undefined),
       (target) =>
-        initialiseAgents(fleet, stores, target.targetId).pipe(
+        refreshAgents(fleet, stores, target.targetId).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(
-              "a target's agent definitions could not be prepared; its sessions are refused by name until its folder is loaded",
+              "a target's agent definitions could not be scanned; it keeps the records it holds",
               { targetId: target.targetId, cause },
             ),
           ),
@@ -378,3 +630,133 @@ export const initialiseEveryTargetsAgents = (fleet: Fleet, stores: Stores) =>
 
 export const isBuiltInAgentName = (name: string): boolean =>
   BUILT_IN_NAMES.has(name);
+
+/* ── One definition, and Delete ──────────────────────────────────────────────── */
+
+const notFound = (name: string) =>
+  new AgentNotFound({
+    name,
+    detail: `bit holds no agent named '${name}' for this target.`,
+  });
+
+/** The read-only view of one definition (A10 T5). */
+export const agentDetail = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  name: string,
+) =>
+  Effect.gen(function* () {
+    const view = yield* readView(fleet, stores, targetId);
+    const { set, snapshot } = yield* withTargetStore(stores, targetId, (store) =>
+      Effect.all({
+        set: store.agentSet(targetId),
+        snapshot: store.agentUsage(targetId),
+      }),
+    );
+    const agent = set?.agents.find((each) => each.name === name);
+    if (agent === undefined) return yield* notFound(name);
+    const text = agent.fileText ?? "";
+    const front = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+    const comments = front
+      .split(/\r?\n/)
+      .filter((line) => line.trimStart().startsWith("#"))
+      .map((line) => line.trimStart().replace(/^#\s?/, ""));
+    const builtIn = builtInAgent(name);
+    const current = defaultAgentRevision(name);
+    const newerDefault =
+      builtIn !== undefined &&
+      current !== undefined &&
+      agent.seededRevision !== null &&
+      agent.seededRevision !== undefined &&
+      agent.seededRevision !== current &&
+      agent.textHash !== current
+        ? builtIn.persona
+        : null;
+    const models: AgentModelUse[] = [];
+    const defaults = snapshot.defaults?.settings ?? builtInGoalSettings();
+    const pillsOf = (
+      settings: typeof defaults,
+    ): readonly (typeof defaults.defaultWorker.pill)[] => [
+      ...settings.plannerChain
+        .filter((each) => each.definitionId === name)
+        .map((each) => each.pill),
+      ...(settings.defaultWorker.definitionId === name
+        ? [settings.defaultWorker.pill]
+        : []),
+    ];
+    for (const pill of pillsOf(defaults))
+      models.push({ where: "Goal defaults", ...pill });
+    for (const goal of snapshot.goals)
+      for (const pill of pillsOf(goal.settings))
+        models.push({ where: goal.title, ...pill });
+    if (agent.role === "goal")
+      models.push({ where: "Goal defaults · goal agent", ...defaults.goalAgent });
+    const shown = view.agents.find((each) => each.name === name);
+    if (shown === undefined) return yield* notFound(name);
+    return {
+      targetId,
+      agent: shown,
+      path: join(view.agentsFolder, agent.file),
+      comments,
+      body: agent.persona,
+      newerDefault,
+      models,
+    } satisfies AgentDetailView;
+  });
+
+/** What deleting `name` would do (A10 T7b). Changes nothing. */
+export const agentDeletePlan = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  name: string,
+) =>
+  Effect.gen(function* () {
+    const folder = yield* folderOf(fleet, stores, targetId);
+    const snapshot = yield* withTargetStore(stores, targetId, (store) =>
+      store.agentUsage(targetId),
+    );
+    const agent = snapshot.records.find((each) => each.name === name);
+    if (agent === undefined) return yield* notFound(name);
+    return planAgentDelete(snapshot, agent, join(folder, AGENTS_SUBFOLDER)).plan;
+  });
+
+/**
+ * Deletes `name` (A10 T7b): only once its file is missing, and only when every setting that
+ * must have an agent of its role has a fallback. One transaction removes the record and
+ * rewrites every setting; bit never touches a file. Under the target's scan lock, so a scan
+ * cannot write the record back in between.
+ */
+export const deleteAgent = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  name: string,
+) =>
+  Effect.gen(function* () {
+    const folder = yield* folderOf(fleet, stores, targetId);
+    const agentsFolder = join(folder, AGENTS_SUBFOLDER);
+    const decision = yield* Semaphore.withPermit(lockOf(targetId))(
+      withTargetStore(stores, targetId, (store) =>
+        store.deleteAgentRecord<AgentDeletePlan>(targetId, name, (snapshot, agent) =>
+          planAgentDelete(snapshot, agent, agentsFolder).decision,
+        ),
+      ),
+    );
+    if (decision === undefined) return yield* notFound(name);
+    if (decision._tag === "refused") {
+      const plan = decision.refusal;
+      return yield* new AgentDeleteRefused({
+        name,
+        detail: !plan.deletable
+          ? `${name}'s file is still in the folder, so it is not deleted: bit never deletes a file. Remove ${plan.file} from ${agentsFolder} and Refresh first.`
+          : `Can't delete ${name}. ${plan.refusal?.reason ?? ""} ${(plan.refusal?.places ?? []).map((place) => `${place.where}: ${place.what}`).join(" ")}`.trim(),
+      });
+    }
+    yield* Effect.logInfo("an agent definition was deleted", {
+      targetId,
+      name,
+    });
+    return yield* readView(fleet, stores, targetId);
+  });

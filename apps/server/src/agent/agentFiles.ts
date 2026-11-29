@@ -1,17 +1,18 @@
 /**
- * Agent definition files: reading a folder, and seeding one (goal port slice F).
+ * Agent definition files: reading `agents/`, and seeding it (goal port slice F; A10 T2–T4,
+ * bug-forge D).
  *
  * A file is `*.md` with YAML front matter — `name`, `role`, `description` — and its body is
- * the agent's persona. Nothing else in the front matter is read: a `model` or `tools` key is
- * refused rather than ignored, so a file cannot look as if it chose either (the pill picks
- * the model; the role, in code, decides the tools and the credential).
+ * the agent's standing instructions, its system prompt. Nothing else in the front matter is
+ * read: a `model` or `tools` key is refused rather than ignored, so a file cannot look as if
+ * it chose either (the pill picks the model; the role, in code, decides the tools and the
+ * credential). Comment lines (`# …`) in the front matter are kept for the read-only view.
  *
- * **A folder is read only when the operator asks** (Refresh, or a new path): this module is
- * the read, `agentSets.ts` keeps what it found. Reading never writes, and seeding never
- * overwrites: a folder that already exists is the operator's and bit writes nothing into it.
+ * **A folder is read only by a scan** (10 s after launch, Refresh, a new path): this module
+ * is the read, `agentSets.ts` keeps what it found. Reading never writes; seeding writes only
+ * into an `agents/` folder with no `.md` file, and each file exclusively, never over one.
  */
 import {
-  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -27,12 +28,16 @@ import {
   PromptRole,
   type AgentFileProblem,
 } from "@bit/contracts";
-import type { AgentFileSpec } from "@bit/prompts";
+import { agentFileText, type AgentFileSpec } from "@bit/prompts";
 import { Schema } from "effect";
 
-/** One agent of a loaded set: its fields and its persona, and the file it came from. */
+export { agentFileText };
+
+/** One agent read from a file: its fields, its body, the file and the file's whole text. */
 export interface LoadedAgent extends AgentFileSpec {
   readonly file: string;
+  /** The file's text as read, for the hashes and the read-only view. */
+  readonly text: string;
 }
 
 /** What reading a folder found. */
@@ -41,6 +46,10 @@ export type FolderRead =
       readonly _tag: "read";
       readonly agents: readonly LoadedAgent[];
       readonly problems: readonly AgentFileProblem[];
+      /** Names two or more files claim, with those files: none of them is offered. */
+      readonly claimed: ReadonlyMap<string, readonly string[]>;
+      /** How many `.md` files the folder holds, valid or not. */
+      readonly markdownFiles: number;
     }
   | { readonly _tag: "unreadable"; readonly detail: string };
 
@@ -60,7 +69,7 @@ export const parseAgentFile = (
   if (match === null)
     return {
       problem:
-        "no front matter: the file must start with a line '---', then name, role and description, then '---'",
+        "no front matter: a definition starts with front matter naming its name, role and description",
     };
   let front: unknown;
   try {
@@ -85,10 +94,15 @@ export const parseAgentFile = (
     };
   if (typeof role !== "string" || !isRole(role))
     return {
-      problem: `role ${typeof role === "string" ? `'${role}' is not one of bit's roles` : "is missing"}: worker, challenger, main, goal or importer`,
+      problem:
+        typeof role === "string"
+          ? `role '${role}': a role is importer, goal, main, challenger or worker`
+          : "no role: front matter needs name, role and description",
     };
   if (typeof description !== "string" || description.trim() === "")
-    return { problem: "description is missing" };
+    return {
+      problem: "no description: front matter needs name, role and description",
+    };
   const oneLine = description.trim().replace(/\s+/g, " ");
   if (oneLine.length > MAX_AGENT_DESCRIPTION_CHARS)
     return {
@@ -96,8 +110,10 @@ export const parseAgentFile = (
     };
   const persona = (match[2] ?? "").trim();
   if (persona === "")
-    return { problem: "the body is empty: it is the agent's persona" };
-  return { name, role, description: oneLine, persona, file };
+    return {
+      problem: "the body is empty: it is the agent's standing instructions",
+    };
+  return { name, role, description: oneLine, persona, file, text };
 };
 
 /**
@@ -130,11 +146,13 @@ export const readAgentFolder = (folder: string): FolderRead => {
   }
   const parsed: LoadedAgent[] = [];
   const problems: AgentFileProblem[] = [];
+  let markdownFiles = 0;
   for (const file of names) {
     let text: string;
     try {
       const path = join(folder, file);
       if (!statSync(path).isFile()) continue;
+      markdownFiles += 1;
       text = readFileSync(path, "utf8");
     } catch (cause) {
       problems.push({
@@ -147,38 +165,32 @@ export const readAgentFolder = (folder: string): FolderRead => {
     if ("problem" in one) problems.push({ file, problem: one.problem });
     else parsed.push(one);
   }
-  const counts = new Map<string, number>();
+  const byName = new Map<string, string[]>();
   for (const agent of parsed)
-    counts.set(agent.name, (counts.get(agent.name) ?? 0) + 1);
+    byName.set(agent.name, [...(byName.get(agent.name) ?? []), agent.file]);
   const agents: LoadedAgent[] = [];
+  const claimed = new Map<string, readonly string[]>();
   for (const agent of parsed) {
-    if ((counts.get(agent.name) ?? 0) > 1) {
+    const files = byName.get(agent.name) ?? [];
+    if (files.length > 1) {
+      claimed.set(agent.name, files);
+      const others = files.filter((file) => file !== agent.file);
+      const first = files[0] === agent.file;
       problems.push({
         file: agent.file,
-        problem: `the name '${agent.name}' is used by ${String(counts.get(agent.name))} files: none of them is offered until one name is left`,
+        problem: `duplicate name '${agent.name}': ${others.join(", ")} ${others.length === 1 ? "claims" : "claim"} it too.${first ? " Neither is offered until one changes." : ""}`,
       });
     } else agents.push(agent);
   }
   problems.sort((a, b) => a.file.localeCompare(b.file));
-  return { _tag: "read", agents, problems };
+  return {
+    _tag: "read",
+    agents,
+    problems,
+    claimed,
+    markdownFiles,
+  };
 };
-
-/** One agent as a file's text: front matter, then the persona. `comment` goes in as YAML comments. */
-export const agentFileText = (
-  agent: AgentFileSpec,
-  comment?: readonly string[],
-): string =>
-  [
-    "---",
-    ...(comment ?? []).map((line) => `# ${line}`),
-    `name: ${agent.name}`,
-    `role: ${agent.role}`,
-    `description: ${JSON.stringify(agent.description)}`,
-    "---",
-    "",
-    agent.persona.trim(),
-    "",
-  ].join("\n");
 
 /** Where a target's own agent definitions folder is: its workspace's, else its data folder's. */
 export const defaultAgentFolder = (input: {
@@ -188,25 +200,28 @@ export const defaultAgentFolder = (input: {
   join(input.workspacePath ?? input.dataDirectory, AGENT_FOLDER_NAME);
 
 /**
- * Makes `folder` and writes `files` into it — **only when the folder does not exist yet**.
- * An existing folder is the operator's: nothing is written into it, whatever it holds.
- * Each file is written exclusively, so even a folder made between the check and the write
- * keeps what it has. Throws on a filesystem failure; the caller says what it was.
+ * Seeds `agents/` (A10 T4): makes it if needed and, **only when it holds no `.md` file**,
+ * writes `files` into it. A folder holding any `.md` file — valid or not — is the
+ * operator's, and nothing is written. Each file is written exclusively, so a file made
+ * between the check and the write is kept. Answers the files written (empty: not seeded).
+ * Throws on a filesystem failure; the caller says what it was.
  */
 export const seedAgentFolder = (
   folder: string,
   files: readonly { readonly file: string; readonly text: string }[],
-): "seeded" | "exists" => {
-  if (existsSync(folder)) return "exists";
+): readonly string[] => {
   mkdirSync(folder, { recursive: true });
+  if (readdirSync(folder).some((name) => name.endsWith(".md"))) return [];
+  const written: string[] = [];
   for (const { file, text } of files) {
     try {
       writeFileSync(join(folder, file), text, { flag: "wx" });
+      written.push(file);
     } catch (cause) {
       if ((cause as { code?: string }).code !== "EEXIST") throw cause;
     }
   }
-  return "seeded";
+  return written;
 };
 
 /**

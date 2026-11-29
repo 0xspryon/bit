@@ -868,6 +868,21 @@ export const AgentDefinitionView = Schema.Struct({
   role: AgentDefinitionRole,
   /** What the agent does, from its file, for the pickers. */
   description: Schema.String,
+  /**
+   * What a picker's row shows beside it (A10 T1, bug-forge D): `default`, `edited` or
+   * `custom` (`AgentLabel`), the scan's `new`/`changed` mark, and the file it was read from.
+   * Absent where the server did not say.
+   */
+  label: Schema.optionalKey(Schema.Literals(["default", "edited", "custom"])),
+  mark: Schema.optionalKey(Schema.NullOr(Schema.Literals(["new", "changed"]))),
+  file: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * `file_missing` or `claimed_twice` (A10 T7): it still runs on its stored text where it is
+   * already chosen, but pickers do not offer it for a new pick. `loaded` or absent: offered.
+   */
+  state: Schema.optionalKey(
+    Schema.Literals(["loaded", "file_missing", "claimed_twice"]),
+  ),
 });
 export type AgentDefinitionView = typeof AgentDefinitionView.Type;
 

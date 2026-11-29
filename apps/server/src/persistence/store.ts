@@ -2864,7 +2864,7 @@ const makeStore = Effect.fnUntraced(function* () {
     appendEvent,
   });
   /** This target's loaded agent set and the retired editor's edits (`agentSetStore.ts`). */
-  const agentSetOperations = yield* makeAgentSetOperations();
+  const agentSetOperations = yield* makeAgentSetOperations({ appendEvent });
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
   const chainOperations = yield* makeChainOperations({ appendEvent });
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */

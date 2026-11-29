@@ -1748,7 +1748,7 @@ describe("a target's agents and prompts (goal-loop slice 3)", () => {
   });
 });
 
-describe("a target's agent definitions folder (goal port slice F)", () => {
+describe("a target's agent definitions folder (A10, bug-forge D)", () => {
   const targetId = "agents-files";
   const workspace = () => join(workspaceRoot, targetId);
   const seeded = () => join(workspace(), "agent_definitions");
@@ -1773,8 +1773,8 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
     expect(created.status).toBe(200);
   });
 
-  test("a new target's workspace gets agent_definitions/, seeded with bit's agents, and loaded", async () => {
-    expect(readdirSync(seeded()).sort()).toEqual([
+  test("a new target's folder is filled in, its agents/ seeded with bit's defaults and scanned", async () => {
+    expect(readdirSync(join(seeded(), "agents")).sort()).toEqual([
       "challenger.md",
       "goal-agent.md",
       "importer.md",
@@ -1786,24 +1786,27 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
     );
     expect(view.status).toBe(200);
     expect(view.body["folder"]).toBe(seeded());
+    expect(view.body["agentsFolder"]).toBe(join(seeded(), "agents"));
     expect(view.body["defaultFolder"]).toBe(seeded());
     expect(view.body["error"]).toBeNull();
     expect(view.body["problems"]).toEqual([]);
+    expect(view.body["seeded"]).toMatchObject({ count: 5 });
     expect(
-      (view.body["agents"] as { name: string; role: string }[]).map(
-        (agent) => `${agent.role}:${agent.name}`,
-      ),
+      (
+        view.body["agents"] as { name: string; role: string; label: string; mark: string }[]
+      ).map((agent) => `${agent.role}:${agent.name}:${agent.label}:${agent.mark}`),
     ).toEqual([
-      "challenger:challenger",
-      "goal:goal-agent",
-      "importer:importer",
-      "main:main-agent",
-      "worker:worker",
+      "challenger:challenger:default:new",
+      "goal:goal-agent:default:new",
+      "importer:importer:default:new",
+      "main:main-agent:default:new",
+      "worker:worker:default:new",
     ]);
   });
 
-  test("pointing it at another folder loads it: a custom worker is offered, a bad file and a duplicate name are listed and not offered", async () => {
-    mkdirSync(external(), { recursive: true });
+  test("pointing it at another folder scans it: a custom worker is offered, a bad file and a duplicate name are listed and not offered", async () => {
+    const agents = join(external(), "agents");
+    mkdirSync(agents, { recursive: true });
     for (const [name, text] of [
       ["main-agent.md", file("main-agent", "main", "Decides.", "You decide.")],
       ["worker.md", file("worker", "worker", "Tests.", "You test.")],
@@ -1821,7 +1824,7 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
       ["twin-b.md", file("twin", "challenger", "Two.", "b")],
       ["notes.txt", "not an agent"],
     ] as const)
-      writeFileSync(join(external(), name), text);
+      writeFileSync(join(agents, name), text);
     const loaded = await read(
       await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
         method: "PUT",
@@ -1830,9 +1833,19 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
     );
     expect(loaded.status).toBe(200);
     expect(loaded.body["folder"]).toBe(external());
+    // The agents of the first folder stay, file missing: they were never deleted.
     expect(
-      (loaded.body["agents"] as { name: string }[]).map((agent) => agent.name),
-    ).toEqual(["main-agent", "racer", "worker"]);
+      (loaded.body["agents"] as { name: string; state: string }[]).map(
+        (agent) => `${agent.name}:${agent.state}`,
+      ),
+    ).toEqual([
+      "challenger:file_missing",
+      "goal-agent:file_missing",
+      "importer:file_missing",
+      "main-agent:loaded",
+      "racer:loaded",
+      "worker:loaded",
+    ]);
     const problems = loaded.body["problems"] as {
       file: string;
       problem: string;
@@ -1844,11 +1857,13 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
       "twin-a.md",
       "twin-b.md",
     ]);
-    expect(problems[0]?.problem).toContain(
-      "'hacker' is not one of bit's roles",
+    expect(problems[0]?.problem).toBe(
+      "role 'hacker': a role is importer, goal, main, challenger or worker",
     );
     expect(problems[1]?.problem).toContain("'model'");
-    expect(problems[3]?.problem).toContain("used by 2 files");
+    expect(problems[3]?.problem).toBe(
+      "duplicate name 'twin': twin-b.md claims it too. Neither is offered until one changes.",
+    );
     // The pickers list what was loaded: the custom worker by name, with its description.
     const defaults = await read(
       await signedIn(`/targets/${targetId}/goal-defaults`),
@@ -1866,9 +1881,9 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
     ).toEqual(["racer: Races two requests.", "worker: Tests."]);
   });
 
-  test("an edit in the folder changes nothing until Refresh, which is the only read", async () => {
+  test("an edit in the folder changes nothing until Refresh, which stores it and marks it changed", async () => {
     writeFileSync(
-      join(external(), "racer.md"),
+      join(external(), "agents", "racer.md"),
       file(
         "racer",
         "worker",
@@ -1890,29 +1905,63 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
       }),
     );
     expect(refreshed.status).toBe(200);
-    expect(
-      (
-        refreshed.body["agents"] as { name: string; description: string }[]
-      ).find((each) => each.name === "racer")?.description,
-    ).toBe("Races three requests.");
+    const racer = (
+      refreshed.body["agents"] as { name: string; description: string; mark: string }[]
+    ).find((each) => each.name === "racer");
+    expect(`${racer?.description ?? ""} ${racer?.mark ?? ""}`).toBe(
+      "Races three requests. changed",
+    );
   });
 
-  test("a folder that cannot be read is said beside the field, and the last loaded set stays", async () => {
-    const missing = join(base, "no-such-agents");
+  test("one definition reads back read-only, and Delete is refused while its file is there, offered once it is missing", async () => {
+    const detail = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/agents/racer`),
+    );
+    expect(detail.status).toBe(200);
+    expect(detail.body["path"]).toBe(join(external(), "agents", "racer.md"));
+    expect(detail.body["body"]).toBe("RACER persona, edited.");
+    const unknown = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/agents/nobody`),
+    );
+    expect(unknown.status).toBe(404);
+    const refused = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/agents/racer`, {
+        method: "DELETE",
+      }),
+    );
+    expect(refused.status).toBe(409);
+    expect(refused.body["_tag"]).toBe("AgentDeleteRefused");
+    const plan = await read(
+      await signedIn(
+        `/targets/${targetId}/agent-definitions/agents/importer/delete-plan`,
+      ),
+    );
+    expect(plan.body).toMatchObject({ name: "importer", deletable: true, refusal: null });
+    const deleted = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/agents/challenger`, {
+        method: "DELETE",
+      }),
+    );
+    expect(deleted.status).toBe(200);
+    expect(
+      (deleted.body["agents"] as { name: string }[]).map((agent) => agent.name),
+    ).not.toContain("challenger");
+  });
+
+  test("a typed folder whose parent does not exist is refused, and nothing changes", async () => {
+    const missing = join(base, "no-such", "agents-folder");
     const answered = await read(
       await signedIn(`/targets/${targetId}/agent-definitions/folder`, {
         method: "PUT",
         body: { folder: missing },
       }),
     );
-    expect(answered.status).toBe(200);
-    expect(answered.body["folder"]).toBe(missing);
-    expect(String(answered.body["error"])).toContain("does not exist");
-    expect(
-      (answered.body["agents"] as { name: string }[]).map(
-        (agent) => agent.name,
-      ),
-    ).toEqual(["main-agent", "racer", "worker"]);
+    expect(answered.status).toBe(400);
+    expect(answered.body["_tag"]).toBe("AgentFolderInvalid");
+    const view = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions`),
+    );
+    expect(view.body["folder"]).toBe(external());
   });
 
   test("a path that is not absolute is refused, and nothing changes", async () => {
@@ -1926,9 +1975,9 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
     expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
   });
 
-  test("a workspace that already has agent_definitions/ is not written into", async () => {
+  test("a workspace whose agents/ already holds a .md file is not seeded", async () => {
     const id = "agents-existing";
-    const folder = join(workspaceRoot, id, "agent_definitions");
+    const folder = join(workspaceRoot, id, "agent_definitions", "agents");
     mkdirSync(folder, { recursive: true });
     writeFileSync(
       join(folder, "mine.md"),

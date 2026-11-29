@@ -61,6 +61,16 @@ describe("one file", () => {
       description: "Races two requests.",
       persona: "RACER: send everything twice.",
       file: "racer.md",
+      text: front(
+        [
+          "name: racer",
+          "role: worker",
+          "description: >",
+          "  Races two",
+          "  requests.",
+        ],
+        "RACER: send everything twice.",
+      ),
     });
   });
 
@@ -77,9 +87,13 @@ describe("one file", () => {
     [
       "a role bit does not have",
       front(["name: x", "role: hacker", "description: d"]),
-      "'hacker' is not one of bit's roles",
+      "role 'hacker': a role is importer, goal, main, challenger or worker",
     ],
-    ["no role", front(["name: x", "description: d"]), "role is missing"],
+    [
+      "no role",
+      front(["name: x", "description: d"]),
+      "no role: front matter needs name, role and description",
+    ],
     [
       "a name that is not a name",
       front(["name: Big Racer", "role: worker", "description: d"]),
@@ -88,7 +102,7 @@ describe("one file", () => {
     [
       "no description",
       front(["name: x", "role: worker"]),
-      "description is missing",
+      "no description: front matter needs name, role and description",
     ],
     [
       "a model",
@@ -153,6 +167,13 @@ describe("a folder", () => {
       "c1.md",
       "c2.md",
     ]);
+    // A duplicate names the other file, and both are held back (A10 T7).
+    expect(read.problems.map((problem) => problem.problem).slice(1)).toEqual([
+      "duplicate name 'twin': c2.md claims it too. Neither is offered until one changes.",
+      "duplicate name 'twin': c1.md claims it too.",
+    ]);
+    expect([...read.claimed.entries()]).toEqual([["twin", ["c1.md", "c2.md"]]]);
+    expect(read.markdownFiles).toBe(4);
   });
 
   test("a folder that is missing, a file, or a relative path reads nothing and says why", () => {
@@ -192,17 +213,25 @@ describe("a folder", () => {
 });
 
 describe("seeding", () => {
-  test("writes only into a folder bit makes; an existing folder is left as it is", () => {
-    const made = join(scratch(), "agent_definitions");
-    expect(seedAgentFolder(made, [{ file: "w.md", text: "seeded" }])).toBe(
-      "seeded",
-    );
+  test("writes only into a folder with no .md file, made if missing; one holding any .md file is left as it is", () => {
+    const made = join(scratch(), "agent_definitions", "agents");
+    expect(seedAgentFolder(made, [{ file: "w.md", text: "seeded" }])).toEqual([
+      "w.md",
+    ]);
     expect(readFileSync(join(made, "w.md"), "utf8")).toBe("seeded");
     writeFileSync(join(made, "w.md"), "the operator's");
-    expect(seedAgentFolder(made, [{ file: "w.md", text: "again" }])).toBe(
-      "exists",
+    expect(seedAgentFolder(made, [{ file: "w.md", text: "again" }])).toEqual(
+      [],
     );
     expect(readFileSync(join(made, "w.md"), "utf8")).toBe("the operator's");
+    // An existing folder with no .md file (only notes) is seeded, notes kept.
+    const notes = join(scratch(), "agents");
+    mkdirSync(notes);
+    writeFileSync(join(notes, "README.txt"), "notes");
+    expect(seedAgentFolder(notes, [{ file: "w.md", text: "seeded" }])).toEqual(
+      ["w.md"],
+    );
+    expect(readdirSync(notes).sort()).toEqual(["README.txt", "w.md"]);
   });
 
   test("a copy written beside a taken file has a name of its own, so neither file is refused as a duplicate (fix 1, F review L2)", () => {

@@ -5,8 +5,8 @@
  * intent with a suggested custom worker.
  *
  * Runs only when `BIT_P8_FIXTURE` names that fleet's folder (the evidence of slice F holds
- * one); it is copied, never written in place. What it checks: `0016` applies, the startup
- * step writes every custom out as a file of its role into the target's own folder — an
+ * one); it is copied, never written in place. What it checks: `0016` applies, the launch
+ * scan (bug-forge D) writes every custom out as a file of its role into the target's own folder — an
  * archived one into `retired-prompt-edits.txt` instead, so it is not offered again (fix 1,
  * F review L1) — and the other edits there too, and the settings that named the customs by
  * id now name loaded agents — the names are the ids.
@@ -30,7 +30,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { FleetStore } from "../persistence/fleet";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { agentDefinitionsFor } from "./promptTexts";
-import { initialiseEveryTargetsAgents } from "./agentSets";
+import { scanEveryTargetsAgents } from "./agentSets";
 
 const FIXTURE = process.env["BIT_P8_FIXTURE"];
 const roots: string[] = [];
@@ -65,9 +65,9 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
           const registry = yield* FleetStore;
           const stores = yield* TargetStores;
           const swept = yield* registry.migrateFleet();
-          yield* initialiseEveryTargetsAgents(registry, stores);
-          // Twice, as two restarts would: nothing is written twice.
-          yield* initialiseEveryTargetsAgents(registry, stores);
+          yield* scanEveryTargetsAgents(registry, stores);
+          // Twice, as two launch scans would: nothing is written twice.
+          yield* scanEveryTargetsAgents(registry, stores);
           const acme = yield* withTargetStore(stores, "acme", (store) =>
             Effect.all({
               definitions: agentDefinitionsFor(store, "acme"),
@@ -83,7 +83,8 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
         "ready",
         "ready",
       ]);
-      const acme = join(root, "ws", "acme", "agent_definitions");
+      // bug-forge D: the definitions are in the folder's `agents/` half.
+      const acme = join(root, "ws", "acme", "agent_definitions", "agents");
       expect(readdirSync(acme).sort()).toEqual([
         "challenger-skeptic.md",
         "challenger.md",
@@ -111,7 +112,7 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
       );
       expect(retired).toContain("name: worker-racer");
       expect(
-        readdirSync(join(root, "ws", "beta", "agent_definitions")),
+        readdirSync(join(root, "ws", "beta", "agent_definitions", "agents")),
       ).toHaveLength(5);
 
       const names = outcome.acme.definitions.map(
