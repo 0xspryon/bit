@@ -590,7 +590,10 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     expect(words).toContain(
       "In flight when it was stopped, outcome unknown: Bash: curl -s http://lab/slow",
     );
-    expect(words).toContain("The intent keeps its place for the next attempt.");
+    // Said once: for the paused attempt, not for the one its goal's end stopped.
+    expect(
+      words.split("The intent keeps its place for the next attempt."),
+    ).toHaveLength(2);
     const fold = details?.querySelector(".stop-message");
     expect(text(fold?.querySelector("summary"))).toBe(
       "Wind-down request to the worker",

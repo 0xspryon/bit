@@ -416,8 +416,9 @@
                     ? ". It is wrapping up."
                     : ". It wrapped up in time."
                   : `, force-stopped ${whenText(wind.forceStoppedAt)} when its window ran out.`}
-                {#if attempt.status !== "running"}The intent keeps its place for
-                  the next attempt.{/if}
+                <!-- Only a pause resumes it: an ended or completed goal starts nothing more. -->
+                {#if attempt.status !== "running" && wind.why === "paused"}The
+                  intent keeps its place for the next attempt.{/if}
               </p>
               {#if wind.uncertainCall !== null}
                 <!-- A call in flight at the force-stop: whether it took effect is unknown. -->
