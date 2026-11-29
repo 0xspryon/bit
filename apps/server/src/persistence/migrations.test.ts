@@ -2739,6 +2739,101 @@ describe("0027: agent records rebuilt for file_not_offered (bug-forge D review 2
 });
 
 describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
+  test("upgrading a database that already holds attempts keeps every one as it was, with no end (fix 1, L2)", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 28,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const rows = [
+      {
+        id: "att-done",
+        status: "succeeded",
+        started_at: 11,
+        ended_at: 21,
+        handoff_state: "stored",
+        handoff_summary: "Tried GET /a: 200.",
+        chain_index: 0,
+      },
+      {
+        id: "att-stopped",
+        status: "interrupted",
+        started_at: 12,
+        ended_at: 22,
+        handoff_state: "not_asked",
+        handoff_summary: null,
+        chain_index: 1,
+      },
+      {
+        id: "att-running",
+        status: "running",
+        started_at: 13,
+        ended_at: null,
+        handoff_state: null,
+        handoff_summary: null,
+        chain_index: 2,
+      },
+    ];
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        // The attempts alone are under test: the intent they would name is not seeded.
+        yield* sql.unsafe("PRAGMA foreign_keys = OFF");
+        yield* Effect.forEach(
+          rows,
+          (row) =>
+            sql`INSERT INTO attempts (
+                  id, intent_id, target_id, worker_id, provider_id, model_id, status,
+                  started_at, ended_at, handoff_state, handoff_summary, chain_run,
+                  chain_index
+                ) VALUES (
+                  ${row.id}, 'int-1', 'acme', 'w', 'p', 'm', ${row.status},
+                  ${row.started_at}, ${row.ended_at}, ${row.handoff_state},
+                  ${row.handoff_summary}, 1, ${row.chain_index}
+                )`,
+          { discard: true },
+        );
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          rows: yield* sql<
+            Record<string, unknown>
+          >`SELECT id, status, started_at, ended_at, handoff_state, handoff_summary,
+              chain_index
+            FROM attempts ORDER BY id`,
+          ends: yield* sql<
+            Record<string, unknown>
+          >`SELECT end_at, end_verdict, end_reason, end_summary, end_operation_id
+            FROM attempts ORDER BY id`,
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    expect(after.rows).toEqual(
+      [...rows].sort((a, b) => a.id.localeCompare(b.id)),
+    );
+    expect(after.ends).toEqual(
+      rows.map(() => ({
+        end_at: null,
+        end_verdict: null,
+        end_reason: null,
+        end_summary: null,
+        end_operation_id: null,
+      })),
+    );
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+  });
+
   test("an attempt has five end columns, null until it ends; the verdict takes only the three outcomes, or null", async () => {
     const path = newDatabasePath();
     expect(
