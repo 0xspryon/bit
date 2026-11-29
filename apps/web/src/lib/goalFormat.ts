@@ -691,6 +691,22 @@ export const sessionStateLabel = (
 };
 
 /**
+ * How long ago, as A8's Updated column and A9 H3's round list say it: "now", "4 min", "2 h",
+ * or the date. `now` is a parameter so a test can hold the clock still.
+ */
+export const ageText = (at: number, now: number = Date.now()): string => {
+  const minutes = Math.max(0, Math.round((now - at) / 60_000));
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${String(hours)} h`;
+  return new Date(at).toLocaleDateString(undefined, {
+    day: "2-digit",
+    month: "2-digit",
+  });
+};
+
+/**
  * When a session was last active, as H2b says it: "today 05:39", "yesterday", or the date.
  * `now` is a parameter so a test can hold the day still.
  */

@@ -197,8 +197,15 @@
                   : "rounds in a row"} with nothing new · round {goal
                   .endedInRound.number}
               {:else if goal.endedBy === "planner" && goal.endedInRound !== null}
-                {statusLabel(goal.status)} · recorded by the planner · round {goal
+                {goal.status === "completed_met"
+                  ? "Met"
+                  : statusLabel(goal.status)} · recorded by the planner · round {goal
                   .endedInRound.number}
+              {:else if goal.status === "completed_met"}
+                <!-- A9 H1c: "Met · marked complete by you". -->
+                Met · marked complete by {endedBy}
+              {:else if goal.status === "ended"}
+                Ended by {endedBy}
               {:else}
                 {statusLabel(goal.status)} · recorded by {endedBy}
               {/if}
@@ -216,6 +223,27 @@
               </p>
             {/if}
           </div>
+        </div>
+        <!-- A9 H1c: Archive and Delete stay under the record, not built yet. -->
+        <div class="actions">
+          <Button
+            variant="outline"
+            size="sm"
+            unavailable="Not available yet"
+            title="Archive goal · not available yet"
+          >
+            <IconArchive width="12" height="12" />
+            Archive
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            unavailable="Not available yet"
+            title="Delete goal · not available yet"
+          >
+            <IconTrash width="12" height="12" />
+            Delete
+          </Button>
         </div>
         {#if goal.windDown != null}
           <p class="wind-down" role="status">

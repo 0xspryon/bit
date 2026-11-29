@@ -41,7 +41,7 @@
   import CopyButton from "./CopyButton.svelte";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
   import Markdown from "./Markdown.svelte";
-  import { whenText, workersText } from "../goalFormat";
+  import { ageText, whenText, workersText } from "../goalFormat";
   import { carriedLine, notesCarried } from "../plannerChannels";
   import {
     PlannerView,
@@ -456,7 +456,9 @@
                 <span class={["round-status", round.status]}
                   >{roundEndWord(round)}</span
                 >
-                <span class="when">{whenText(round.startedAt)}</span>
+                <span class="when" title={whenText(round.startedAt)}
+                  >{ageText(round.startedAt)}</span
+                >
               </span>
               <span class="round-line">
                 <span class="strip" aria-hidden="true">
@@ -1434,24 +1436,29 @@
     justify-content: space-between;
     gap: 8px;
   }
+  /* A9 H3b's cards: the question in mono, the facts under a rule at the left. */
   .draft {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px 12px;
+    gap: 8px;
+    padding: 12px 16px;
     border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
-    background: var(--bg-layer-01);
+    border-radius: 8px;
+    background: var(--bg-deep);
   }
   .thesis {
-    font: 530 13px/var(--lh-base) var(--font-sans);
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-mono);
   }
   .facts {
     display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-columns: 128px minmax(0, 1fr);
     gap: 4px 12px;
     margin: 0;
+    padding-left: 14px;
+    border-left: 1px solid var(--border-base);
     font-size: 12px;
+    line-height: 18px;
   }
   .facts dt {
     color: var(--text-faint);
@@ -1472,20 +1479,23 @@
   }
   .chip {
     flex: none;
-    padding: 1px 8px;
-    border: 1px solid var(--border-base);
-    border-radius: 99px;
+    padding: 1px 0;
+    border: 0;
+    border-radius: 0;
     font: 530 11px/var(--lh-compact) var(--font-sans);
     white-space: nowrap;
   }
   .chip.approval {
-    border-color: var(--state-border-warning, var(--border-base));
-    background: var(--state-bg-warning, transparent);
     color: var(--state-fg-warning, var(--text-base));
   }
+  .chip.approval::before {
+    content: "⚠ ";
+  }
   .chip.closed {
-    background: var(--bg-layer-02);
     color: var(--text-muted);
+  }
+  .chip.closed::before {
+    content: "⊘ ";
   }
   .footer {
     display: flex;

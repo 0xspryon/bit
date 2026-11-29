@@ -7,6 +7,7 @@ import { describe, expect, test } from "bun:test";
 import type { IntentView } from "@bit/contracts";
 
 import {
+  ageText,
   attemptStateLabel,
   clockLeft,
   hasUnknownOutcome,
@@ -193,5 +194,16 @@ describe("hasUnknownOutcome", () => {
       false,
     );
     expect(hasUnknownOutcome(withLast("open", "succeeded"))).toBe(false);
+  });
+});
+
+describe("ageText (bug-forge C2: A8's Updated column and A9 H3's rounds)", () => {
+  const NOW = 1_800_000_000_000;
+  test("now, minutes, hours, then the date", () => {
+    expect(ageText(NOW - 20_000, NOW)).toBe("now");
+    expect(ageText(NOW - 4 * 60_000, NOW)).toBe("4 min");
+    expect(ageText(NOW - 2 * 3_600_000, NOW)).toBe("2 h");
+    expect(ageText(NOW - 3 * 86_400_000, NOW)).toMatch(/\d/);
+    expect(ageText(NOW - 3 * 86_400_000, NOW)).not.toContain("h");
   });
 });

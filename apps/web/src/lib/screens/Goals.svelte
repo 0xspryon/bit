@@ -48,6 +48,7 @@
     IconWarning,
   } from "../icons";
   import {
+    ageText,
     attentionLine,
     goalListOrder,
     statusLabel,
@@ -186,17 +187,7 @@
     return parts.length === 0 ? "No intents yet" : parts.join(" · ");
   };
 
-  const updatedText = (at: number): string => {
-    const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-    if (minutes < 1) return "now";
-    if (minutes < 60) return `${String(minutes)} min`;
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return `${String(hours)} h`;
-    return new Date(at).toLocaleDateString(undefined, {
-      day: "2-digit",
-      month: "2-digit",
-    });
-  };
+  const updatedText = (at: number): string => ageText(at);
 
   /**
    * The row's Pause/Resume slot: Pause on running, Resume on paused — Start on a goal that

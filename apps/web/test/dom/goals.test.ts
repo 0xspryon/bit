@@ -851,7 +851,13 @@ describe("the goal page (A9)", () => {
 
   test("a completed goal shows how it finished, and the title bar its status", async () => {
     await open([REFUND], { goal: "goal_refund" });
-    expect(text()).toContain("Completed · Met · recorded by you");
+    // A9 H1c's record, and Archive and Delete still under it (not built yet).
+    expect(text()).toContain("Met · marked complete by you");
+    expect(
+      [...document.querySelectorAll(".overview .actions button")].map((b) =>
+        (b.textContent ?? "").trim(),
+      ),
+    ).toEqual(["Archive", "Delete"]);
     expect(text()).toContain(
       "“A refund restores the coupon on every path we tried.”",
     );
