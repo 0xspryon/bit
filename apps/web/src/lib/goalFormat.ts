@@ -397,15 +397,22 @@ export const clockLeft = (deadlineAt: number, now: number): string => {
 
 /**
  * A goal's wind-down in one line (slice 6d, A9 H1): "Pausing · 2 agents winding down · 4:12
- * left", or "Pausing · winding down" while the server has not counted them yet.
+ * left", or "Pausing · winding down" while the server has not counted them yet. A goal the
+ * operator resumed inside the window says so (bug-forge B fix 1, L3): "Resumed · 2 agents
+ * still winding down · 0:44 left" — what was asked still finishes or is force-stopped.
  */
 export const windDownLine = (
   windDown: NonNullable<GoalView["windDown"]>,
   now: number,
-): string =>
-  windDown.agents === 0
-    ? `${windDownVerb(windDown.why)} · winding down`
-    : `${windDownVerb(windDown.why)} · ${plural(windDown.agents, "agent", "agents")} winding down · ${clockLeft(windDown.deadlineAt, now)} left`;
+  status?: GoalView["status"],
+): string => {
+  const resumed = status === "running";
+  const verb = resumed ? "Resumed" : windDownVerb(windDown.why);
+  const still = resumed ? "still winding down" : "winding down";
+  return windDown.agents === 0
+    ? `${verb} · ${still}`
+    : `${verb} · ${plural(windDown.agents, "agent", "agents")} ${still} · ${clockLeft(windDown.deadlineAt, now)} left`;
+};
 
 /** An attempt's own state as its chip says it (H4g). */
 export const attemptStateLabel = (
@@ -422,13 +429,18 @@ export const attemptStateLabel = (
       ? "Stopped by planner"
       : `Stopped by planner · ${attempt.stop.reason}`;
   if (attempt.stop !== null) return "Stopped by you";
-  // Its goal's wind-down (slice 6d): the two-word reason, or the force-stop.
-  if (attempt.windDown != null)
+  // Nobody can say how it ended: that beats any reason it was given (bug-forge B fix 1, M1).
+  if (attempt.status === "uncertain") return "Outcome unknown";
+  // Its goal's wind-down (slice 6d): the two-word reason, the force-stop, or what cut it off.
+  if (attempt.windDown != null) {
+    const end = attempt.windDown.end ?? null;
+    if (end === "server_stopped") return "Server stopped";
+    if (end === "lost") return "Session lost";
     return attempt.windDown.forceStoppedAt !== null
       ? "Force-stopped"
       : windDownReasonLabel(attempt.windDown.why);
+  }
   if (attempt.status === "failed") return "Failed";
-  if (attempt.status === "uncertain") return "Outcome unknown";
   if (attempt.status === "interrupted") return "Interrupted";
   if (attempt.result === "positive") return "Positive";
   if (attempt.result === "inconclusive") return "Inconclusive";

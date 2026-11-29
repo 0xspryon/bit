@@ -587,9 +587,10 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     const words = text(details);
     expect(words).toContain("Force-stopped");
     expect(words).toContain("Goal ended");
-    expect(words).toContain(
-      "In flight when it was stopped, outcome unknown: Bash: curl -s http://lab/slow",
-    );
+    expect(words).toContain("In flight when it was stopped, outcome unknown:");
+    expect(
+      text(details?.querySelector(".uncertain-calls li") ?? null),
+    ).toBe("Bash: curl -s http://lab/slow");
     // Said once: for the paused attempt, not for the one its goal's end stopped.
     expect(
       words.split("The intent keeps its place for the next attempt."),
@@ -606,6 +607,80 @@ describe("a planner's stop and the loop's own starts (slice 6c, goal port B1)", 
     const running = text(document.getElementById("intent-details-i-r"));
     expect(running).toContain("Winding down");
     expect(running).toContain("It is wrapping up.");
+  });
+
+  test("a wind-down cut off by the server's stop, a refused request and several calls in flight, each said as it was (bug-forge B fix 1, M1/L1/L2)", async () => {
+    const request =
+      '<bit_message kind="wind-down-request">\nThe operator paused this goal.\n</bit_message>';
+    await openIntents([
+      intentView({
+        intentId: "i-cut",
+        status: "open",
+        attemptList: [
+          attempt({
+            status: "uncertain",
+            result: null,
+            windDown: {
+              why: "paused",
+              at: AT + 10_000,
+              message: request,
+              forceStoppedAt: null,
+              uncertainCall: "Bash: curl /loop\nBash: curl /after",
+              end: "server_stopped",
+              refused: null,
+            },
+          }),
+          attempt({
+            attemptId: "att-2",
+            number: 2,
+            status: "interrupted",
+            result: null,
+            windDown: {
+              why: "paused",
+              at: AT + 20_000,
+              message: request,
+              forceStoppedAt: AT + 80_000,
+              uncertainCall: null,
+              end: "force_stopped",
+              refused: "the harness would not take it",
+            },
+          }),
+          attempt({
+            attemptId: "att-3",
+            number: 3,
+            status: "interrupted",
+            result: null,
+            windDown: {
+              why: "paused",
+              at: AT + 30_000,
+              message: request,
+              forceStoppedAt: null,
+              uncertainCall: null,
+              end: "answered",
+              refused: null,
+            },
+          }),
+        ],
+      }),
+    ]);
+    click(row("i-cut").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-cut");
+    const words = text(details);
+    expect(words).toContain("Outcome unknown");
+    expect(words).toContain(
+      "The server stopped while it wound down, before it answered.",
+    );
+    // Only the attempt that answered wrapped up in time.
+    expect(words.split("It wrapped up in time.")).toHaveLength(2);
+    const calls = [...(details?.querySelectorAll(".uncertain-calls li") ?? [])];
+    expect(calls.map((call) => call.textContent?.trim())).toEqual([
+      "Bash: curl /loop",
+      "Bash: curl /after",
+    ]);
+    expect(words).toContain(
+      "Its harness would not take the request: the harness would not take it",
+    );
   });
 
   test("an intent the loop started says so on its row while it runs", async () => {

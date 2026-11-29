@@ -155,7 +155,7 @@
         {#if goal.windDown != null}
           <!-- The wind-down (slice 6d, A9 H1): what still runs, and until when at the latest. -->
           <p class="wind-down" role="status">
-            {windDownLine(goal.windDown, now)}
+            {windDownLine(goal.windDown, now, goal.status)}
           </p>
         {/if}
         {#if goalNeverStarted(goal)}
@@ -163,10 +163,17 @@
             Not started: no planner rounds or attempts run until you start it.
           </p>
         {:else if goal.status === "paused"}
+          <!-- Said from what is happening (bug-forge B fix 1, N2): the wind-down's own
+               line above carries its real deadline. -->
           <p class="hint">
-            Paused: no new planner rounds or attempts start. Running workers and
-            planner stages were asked to wrap up within 5 minutes, then stopped;
-            the goal chat stays open.
+            {#if goal.windDown != null}
+              Paused: no new planner rounds or attempts start. Its running
+              workers and planner stage were asked to wrap up, and are stopped
+              when their time runs out; the goal chat stays open.
+            {:else}
+              Paused: no new planner rounds or attempts start. Resume carries on
+              the work the pause held; the goal chat stays open.
+            {/if}
           </p>
         {/if}
         {#if app.goalPauseDetail !== ""}
@@ -211,7 +218,7 @@
         </div>
         {#if goal.windDown != null}
           <p class="wind-down" role="status">
-            {windDownLine(goal.windDown, now)}
+            {windDownLine(goal.windDown, now, goal.status)}
           </p>
         {/if}
         {#if app.goalEndDetail !== ""}

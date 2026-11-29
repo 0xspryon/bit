@@ -52,6 +52,28 @@ describe("a goal's wind-down in words (slice 6d)", () => {
       ),
     ).toBe("Completing · winding down");
     expect(clockLeft(at, at + 10_000)).toBe("0:00");
+    // Resumed inside the window (bug-forge B fix 1, L3): not "Pausing" any more.
+    expect(
+      windDownLine(
+        { why: "paused", startedAt: at, agents: 2, deadlineAt: at + 44_000 },
+        at,
+        "running",
+      ),
+    ).toBe("Resumed · 2 agents still winding down · 0:44 left");
+    expect(
+      windDownLine(
+        { why: "paused", startedAt: at, agents: 0, deadlineAt: at },
+        at,
+        "running",
+      ),
+    ).toBe("Resumed · still winding down");
+    expect(
+      windDownLine(
+        { why: "paused", startedAt: at, agents: 1, deadlineAt: at + 5_000 },
+        at,
+        "paused",
+      ),
+    ).toBe("Pausing · 1 agent winding down · 0:05 left");
   });
 
   const attempt = (
@@ -95,6 +117,33 @@ describe("a goal's wind-down in words (slice 6d)", () => {
         attempt({ windDown: wind, stop: { reason: null, at: 2 } }),
       ),
     ).toBe("Stopped by you");
+  });
+
+  test("a wind-down the server's stop cut off is never a two-word reason it was given (bug-forge B fix 1, M1)", () => {
+    // Nobody can say how it ended: Outcome unknown beats the wind-down.
+    expect(
+      attemptStateLabel(
+        attempt({
+          status: "uncertain",
+          windDown: { ...wind, end: "server_stopped" },
+        }),
+      ),
+    ).toBe("Outcome unknown");
+    expect(
+      attemptStateLabel(attempt({ status: "uncertain", windDown: wind })),
+    ).toBe("Outcome unknown");
+    // A shutdown settled it interrupted: said as the server's stop.
+    expect(
+      attemptStateLabel(
+        attempt({ windDown: { ...wind, end: "server_stopped" } }),
+      ),
+    ).toBe("Server stopped");
+    expect(
+      attemptStateLabel(attempt({ windDown: { ...wind, end: "lost" } })),
+    ).toBe("Session lost");
+    expect(
+      attemptStateLabel(attempt({ windDown: { ...wind, end: "answered" } })),
+    ).toBe("Goal paused");
   });
 });
 

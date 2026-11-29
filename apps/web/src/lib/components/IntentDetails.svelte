@@ -411,21 +411,41 @@
                     ? "The goal was ended"
                     : "The goal was completed"}: asked to wind down {whenText(
                   wind.at,
-                )}{wind.forceStoppedAt === null
-                  ? attempt.status === "running"
-                    ? ". It is wrapping up."
-                    : ". It wrapped up in time."
-                  : `, force-stopped ${whenText(wind.forceStoppedAt)} when its window ran out.`}
+                )}{attempt.status === "running"
+                  ? ". It is wrapping up."
+                  : wind.forceStoppedAt !== null
+                    ? `, force-stopped ${whenText(wind.forceStoppedAt)} when its window ran out.`
+                    : (wind.end ?? null) === "server_stopped"
+                      ? ". The server stopped while it wound down, before it answered."
+                      : (wind.end ?? null) === "lost"
+                        ? ". Its session ended while it wound down, before it answered."
+                        : (wind.end ?? null) === "stopped"
+                          ? ". It was stopped before it answered."
+                          : ". It wrapped up in time."}
                 <!-- Only a pause resumes it: an ended or completed goal starts nothing more. -->
                 {#if attempt.status !== "running" && wind.why === "paused"}The
                   intent keeps its place for the next attempt.{/if}
               </p>
-              {#if wind.uncertainCall !== null}
-                <!-- A call in flight at the force-stop: whether it took effect is unknown. -->
+              {#if (wind.refused ?? null) !== null}
+                <!-- The harness would not take the request (bug-forge B fix 1, L1). -->
                 <p class="quiet stop-reason">
-                  In flight when it was stopped, outcome unknown: <span
-                    class="mono">{wind.uncertainCall}</span
-                  >
+                  Its harness would not take the request: {wind.refused}
+                </p>
+              {/if}
+              {#if wind.uncertainCall !== null}
+                <!-- Every call in flight at the force-stop or the server's stop, one per line:
+                     whether any took effect is unknown (bug-forge B fix 1, L2). -->
+                <div class="quiet stop-reason uncertain-calls">
+                  In flight when it was stopped, outcome unknown:
+                  <ul>
+                    {#each wind.uncertainCall.split("\n") as call, index (index)}
+                      <li class="mono">{call}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {:else if (wind.end ?? null) === "server_stopped" || (wind.end ?? null) === "lost"}
+                <p class="quiet stop-reason">
+                  Whether its last tool calls took effect is unknown.
                 </p>
               {/if}
               {#if wind.message !== ""}
@@ -688,6 +708,11 @@
   .quiet {
     color: var(--text-muted);
     font-size: 12px;
+  }
+  /* Every call in flight when it was stopped, one per line (bug-forge B fix 1, L2). */
+  .uncertain-calls ul {
+    margin: 2px 0 0;
+    padding-left: 16px;
   }
   .box {
     display: flex;

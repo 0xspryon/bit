@@ -689,9 +689,13 @@ describe("the goal page (A9)", () => {
       "Not started: no planner rounds or attempts run until you start it.",
     );
     expect(fresh).not.toContain("Paused: no new planner rounds");
-    expect(await words(PAUSED, "overview")).toContain(
-      "Paused: no new planner rounds or attempts start.",
+    const paused = await words(PAUSED, "overview");
+    expect(paused).toContain("Paused: no new planner rounds or attempts start.");
+    // Nothing winds down: the hint says no wrap-up happened (bug-forge B fix 1, N2).
+    expect(paused).toContain(
+      "Resume carries on the work the pause held; the goal chat stays open.",
     );
+    expect(paused).not.toContain("asked to wrap up");
 
     const freshPlanner = await words(FRESH, "planner");
     expect(freshPlanner).toContain(
@@ -730,7 +734,7 @@ describe("the goal page (A9)", () => {
     expect(words).toContain("Pausing · 2 agents winding down · 4:12 left");
     expect(words).toContain("Paused · winding down");
     expect(words).toContain(
-      "Running workers and planner stages were asked to wrap up within 5 minutes, then stopped; the goal chat stays open.",
+      "Its running workers and planner stage were asked to wrap up, and are stopped when their time runs out; the goal chat stays open.",
     );
     app.openGoalEnd();
     app.goalEndStatus = "ended";
@@ -739,6 +743,24 @@ describe("the goal page (A9)", () => {
       "Running workers and planner stages get 5 minutes to wrap up, then every worker and planner session is ended; your goal-agent chats stay open.",
     );
     expect(text()).not.toContain("The goal agent's session closes");
+  });
+
+  test("a goal resumed while its agents still wind down says Resumed on Overview, not Pausing (bug-forge B fix 1, L3)", async () => {
+    const resumed = goalView({
+      ...PAUSED,
+      status: "running",
+      windDown: {
+        why: "paused",
+        startedAt: Date.now() - 16_000,
+        agents: 2,
+        deadlineAt: Date.now() + 43_500,
+      },
+    });
+    await open([resumed], { goal: resumed.goalId, tab: "overview" });
+    const words = text();
+    expect(words).toContain("Resumed · 2 agents still winding down · 0:44 left");
+    expect(words).not.toContain("Pausing");
+    expect(words).toContain("Running · winding down");
   });
 
   test("a waiting note's card on Overview says start on a goal that never ran, resume on one that ran (bug-forge B, phase A review 2)", async () => {
