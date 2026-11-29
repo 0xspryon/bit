@@ -141,6 +141,7 @@ import {
 import { Clock, Context, Deferred, Effect, Layer, type Duration } from "effect";
 
 import {
+  agentDeletedDetail,
   agentUnavailableDetail,
   IMPORT_SESSION_ROLE,
   importerConversation,
@@ -153,7 +154,11 @@ import { sessionPermissions, type ImporterPromptInput } from "@bit/prompts";
 import { operatorPages } from "./operatorPages";
 import { importerSessionTitle } from "./importerTitle";
 import { ScopeImportProgress, widenPages } from "./progress";
-import { agentNamed, definitionText } from "../agent/promptTexts";
+import {
+  agentNamed,
+  definitionText,
+  importerAgentHeld,
+} from "../agent/promptTexts";
 import { IMPORTER_DEFINITION_ID, roleSystemPrompt } from "@bit/prompts";
 import { IMPORTER_AGENT, type AgentDefinition } from "../agent/registry";
 import {
@@ -754,6 +759,12 @@ export class ScopeImporter extends Context.Service<
             ),
           ),
         );
+
+      /** Whether the target still holds an import's importer (L-A). Never fails. */
+      const importerHeld = (targetId: string, agentId: string) =>
+        withTargetStore(stores, targetId, (store) =>
+          importerAgentHeld(store, targetId, agentId),
+        ).pipe(Effect.orElseSucceed(() => true));
 
       /** One import's row, as the conversation core reads it. */
       const importRow = (targetId: string, importId: string) =>
@@ -1506,6 +1517,18 @@ export class ScopeImporter extends Context.Service<
           });
         }
         /*
+         * The target must still hold the agent (bug-forge C3, phase D review 2 L-A): an
+         * import a crash left open, whose importer was deleted since, is not continued as
+         * the deleted agent — resumed or fresh. A new session starts on one it has.
+         */
+        const held = yield* importerHeld(input.targetId, row.agentId);
+        if (!held) {
+          return yield* new ImporterConversationRefused({
+            reason: "agent_unavailable",
+            detail: agentDeletedDetail(input.conversationId, row.agentId),
+          });
+        }
+        /*
          * The earlier session's pages, carried forward: they were the operator's, and this
          * is the same conversation. From memory when this process still holds the old
          * import's list (a refused prompt), and from the row (`0029`) when it does not.
@@ -1595,6 +1618,10 @@ export class ScopeImporter extends Context.Service<
       const replay: ScopeImporter["Service"]["replay"] = Effect.fn(
         "ScopeImporter.replay",
       )(function* (input) {
+        // Whether its importer is still the target's (L-A): the send checks the same.
+        const agentHeld =
+          input.recorded.agentHeld ??
+          (yield* importerHeld(input.targetId, input.recorded.agentId));
         const { view, queued, question } = yield* conversations.replay({
           id: input.importId,
           fromTranscript: (read: ImporterConversationView) => read.question,
@@ -1603,7 +1630,7 @@ export class ScopeImporter extends Context.Service<
               resolver,
               targetId: input.targetId,
               importId: input.importId,
-              recorded: input.recorded,
+              recorded: { ...input.recorded, agentHeld },
               liveSessionId: held?.sessionId,
               liveDirectory: held?.directory,
               importDirectory: fleet.paths.importDirectory,

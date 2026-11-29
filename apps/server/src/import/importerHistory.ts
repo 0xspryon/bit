@@ -127,6 +127,12 @@ export interface RecordedImportSession {
   readonly confirmedAt: number | null;
   /** The agent the session runs as (`0002`). See {@link importSessionAgent}. */
   readonly agentId: string;
+  /**
+   * Whether the target still holds an agent record of that name and role (bug-forge C3,
+   * phase D review 2 L-A): `false` once its importer was deleted. Absent: not checked, as
+   * before. A session whose agent is gone is not continued — resumed or fresh.
+   */
+  readonly agentHeld?: boolean | undefined;
 }
 
 /**
@@ -164,6 +170,16 @@ export const agentUnavailableDetail = (
   agentId: string,
 ): string =>
   `Import ${importId}'s session runs as the agent '${agentId}', which this server does not define as an importer, so it cannot be continued. Start a new session to carry on.`;
+
+/**
+ * Why a session whose importer was deleted from its target is not continued (bug-forge C3,
+ * phase D review 2 L-A): the send and the replay say the same.
+ */
+export const agentDeletedDetail = (
+  importId: string,
+  agentId: string,
+): string =>
+  `Import ${importId}'s session runs as the importer '${agentId}', which was deleted from this target's agents, so it cannot be continued. Start a new session to carry on.`;
 
 /**
  * What a message to an import this process does not hold will do.
@@ -448,15 +464,25 @@ export const importerConversation = Effect.fnUntraced(function* (input: {
    */
   const refusalOf: ImporterContinuationRefusal | null = ended
     ? { reason: "import_ended", detail: ENDED_NOTE }
-    : live || importSessionAgent(input.recorded.agentId) !== undefined
+    : live
       ? null
-      : {
-          reason: "agent_unavailable",
-          detail: agentUnavailableDetail(
-            input.importId,
-            input.recorded.agentId,
-          ),
-        };
+      : importSessionAgent(input.recorded.agentId) === undefined
+        ? {
+            reason: "agent_unavailable",
+            detail: agentUnavailableDetail(
+              input.importId,
+              input.recorded.agentId,
+            ),
+          }
+        : input.recorded.agentHeld === false
+          ? {
+              reason: "agent_unavailable",
+              detail: agentDeletedDetail(
+                input.importId,
+                input.recorded.agentId,
+              ),
+            }
+          : null;
   const refused = refusalOf !== null;
   /*
    * The refusal's sentence as the tail of a note, and as the view's own field. Both,

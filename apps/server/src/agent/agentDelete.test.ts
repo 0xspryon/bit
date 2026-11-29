@@ -360,7 +360,9 @@ describe("deleting a file-missing agent", () => {
       agentDeletePlan(fleet, stores, "acme", "main-agent"),
     );
     expect(plan.refusal?.reason).toBe(
-      "Deleting it would leave these settings with no main agent: bit falls back to its default-named main agent, and that is main-agent itself. Pick another main agent in each, then delete. Or put main-agent.md back in the folder and Refresh to keep main-agent. Nothing on disk changes either way.",
+      // No other main-role definition: the picker would be empty, so it says to add one
+      // first (bug-forge C3, D review 2 N-2).
+      "Deleting it would leave these settings with no main agent: bit falls back to its default-named main agent, and that is main-agent itself. Add another definition with role main to the folder, Refresh and pick it as the main agent in each, then delete. Or put main-agent.md back in the folder and Refresh to keep main-agent. Nothing on disk changes either way.",
     );
     expect(
       plan.refusal?.places.map((place) => `${place.where} | ${place.what}`),
@@ -465,6 +467,69 @@ describe("deleting a file-missing agent", () => {
     await w.runtime.dispose();
   });
 
+  test("each refusal's advice can be followed, and the delete then goes through (bug-forge C3, D review 2 L-B, N-2)", async () => {
+    const w = await world([
+      ["g2", file("g2", "goal", "G2.")],
+      ["g3", file("g3", "goal", "G3.")],
+    ]);
+    const db = w.db();
+    seed(db, {
+      goals: [{ id: "g1", title: "Coupon goal", settings: settings({}) }],
+      imports: [{ id: "imp-live", agent: "importer" }],
+    });
+    db.close();
+    // The goal agent with two other goal-role definitions: none would be chosen.
+    await w.lose("goal-agent");
+    const refused = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "goal-agent"),
+    );
+    expect(refused.refusal?.reason).toContain(
+      "remove all but one of g2 and g3 from the folder, Refresh, and delete the records of the ones removed once they show file missing",
+    );
+    expect(refused.refusal?.reason).not.toContain("none would be left");
+    // Followed: g3's file goes, then its missing record is deleted; then goal-agent deletes.
+    await w.lose("g3");
+    await w.run((fleet, stores) => deleteAgent(fleet, stores, "acme", "g3"));
+    const followed = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "goal-agent"),
+    );
+    expect(followed.refusal ?? null).toBeNull();
+    await w.run((fleet, stores) =>
+      deleteAgent(fleet, stores, "acme", "goal-agent"),
+    );
+    // The importer a held session runs as: refused while held; after a restart (nothing
+    // held), the delete goes through, as its advice says.
+    await w.lose("importer");
+    const held = (importId: string) => Effect.succeed(importId === "imp-live");
+    expect(
+      (
+        await w.run((fleet, stores) =>
+          agentDeletePlan(fleet, stores, "acme", "importer", held),
+        )
+      ).refusal?.reason,
+    ).toContain("after the server restarts it no longer does");
+    const restarted = () => Effect.succeed(false);
+    expect(
+      (
+        await w.run((fleet, stores) =>
+          agentDeletePlan(fleet, stores, "acme", "importer", restarted),
+        )
+      ).refusal ?? null,
+    ).toBeNull();
+    // A main agent with another main-role definition to pick: "Pick another".
+    await w.lose("main-agent");
+    writeFileSync(join(w.agents, "boss.md"), file("boss", "main", "BOSS."));
+    await w.run((fleet, stores) => refreshAgents(fleet, stores, "acme"));
+    expect(
+      (
+        await w.run((fleet, stores) =>
+          agentDeletePlan(fleet, stores, "acme", "main-agent"),
+        )
+      ).refusal?.reason,
+    ).toContain("Pick another main agent in each");
+    await w.runtime.dispose();
+  });
+
   test("the transaction is all or nothing: a write that fails leaves the record and every setting as they were", async () => {
     const w = await world([
       ["boundary", file("boundary", "challenger", "EDGES.")],
@@ -527,7 +592,9 @@ describe("deleting a file-missing agent", () => {
       agentDeletePlan(fleet, stores, "acme", "importer", live),
     );
     expect(refusedPlan.refusal?.reason).toBe(
-      "Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and that is importer itself. An import session's importer cannot be changed: end those sessions, then delete. Or put importer.md back in the folder and Refresh to keep importer. Nothing on disk changes either way.",
+      // No control ends a held import session (bug-forge C3, D review 2 L-B): the advice is
+      // what actually frees it.
+      "Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and that is importer itself. An import session's importer cannot be changed, and it counts while this server holds the session: after the server restarts it no longer does, and the delete goes through (a session whose importer is gone is not continued; a new one starts on another importer). Or put importer.md back in the folder and Refresh to keep importer. Nothing on disk changes either way.",
     );
     expect(
       refusedPlan.refusal?.places.map(
