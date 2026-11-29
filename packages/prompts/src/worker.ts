@@ -397,6 +397,179 @@ export const summaryRequestValues = (input: SummaryRequestInput) => ({
   blocks: {},
 });
 
+/* ── Pause, End and finishing a goal (slice 6d, bug-forge B) ─────────────── */
+
+/**
+ * Why a goal's running agents are winding down, as the wind-down request and the resumed
+ * attempt's brief say it. One wind-down per goal: Pause starts it, End or completion
+ * escalates it without restarting its clock.
+ */
+export type WindDownWhy = "paused" | "ended" | "completed";
+
+/** The goal's event, as a sentence's subject: "The operator paused this goal". */
+export const windDownEventWords = (why: WindDownWhy): string =>
+  why === "paused"
+    ? "The operator paused this goal"
+    : why === "ended"
+      ? "The operator ended this goal"
+      : "This goal was completed";
+
+/** Who a wind-down request goes to: a worker's attempt, or a planner round's running stage. */
+export type WindDownRole = "worker" | "planner";
+
+/** What the "Pause wind-down request" brief is built from. */
+export interface WindDownRequestInput {
+  readonly why: WindDownWhy;
+  /** Whole minutes the session has left before it is stopped, at least 1. */
+  readonly minutes: number;
+  readonly role: WindDownRole;
+}
+
+export const WIND_DOWN_REQUEST_SPEC: TemplateSpec = {
+  variables: [
+    {
+      name: "goal_event",
+      required: true,
+      description:
+        "What happened to the goal: The operator paused this goal · The operator ended this goal · This goal was completed",
+      mock: "The operator paused this goal",
+    },
+    {
+      name: "time_left",
+      required: true,
+      description:
+        "How long the session has before bit stops it, in whole minutes (5 minutes by default)",
+      mock: "5 minutes",
+    },
+  ],
+  blocks: [
+    {
+      id: "wind_down_steps",
+      label: "What to finish",
+      why: "Inserted by the app for the session's role: a worker records what it has not recorded and writes a handoff summary; a planner stage records what it has already worked out and drafts nothing new.",
+    },
+  ],
+};
+
+export const WIND_DOWN_REQUEST_BRIEF = [
+  text(`{{ V.goal_event }}, so the work in this session is winding down now. You have at
+most {{ V.time_left }}; after that bit stops this session, whatever it is doing.
+`),
+  block("wind_down_steps"),
+  text(`Then stop: start no new request, command or tool call beyond these. Your tools stay
+yours until you have answered or the time is up.`),
+];
+
+/** The steps a worker is asked for: record, then the handoff summary the resumed attempt gets. */
+const WORKER_WIND_DOWN_STEPS = `Finish only the step you are in the middle of, then:
+
+- Record anything you observed and have not recorded yet, with record_observation, as
+  always. Record nothing you have not seen.
+- Answer with a handoff summary for the worker who resumes this intent later: a few
+  sentences, as a note to a colleague — what you tried, naming the requests and the
+  endpoints; what you saw, with the observation ids you recorded; what you could not tell;
+  and what you would try next.
+`;
+
+/** The steps a planner stage is asked for: keep what it worked out, start nothing new. */
+const PLANNER_WIND_DOWN_STEPS = `Finish only the step you are in the middle of, then:
+
+- Record what you have already worked out with your tools, as always — a draft you were
+  about to save, or this round's disposition if you are the main agent. Draft nothing new.
+- Answer with a short note of what you recorded and what you left undone.
+`;
+
+export const windDownRequestValues = (input: WindDownRequestInput) => ({
+  variables: {
+    goal_event: windDownEventWords(input.why),
+    time_left: (() => {
+      const minutes = Math.max(1, Math.round(input.minutes));
+      return `${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}`;
+    })(),
+  },
+  blocks: {
+    wind_down_steps:
+      input.role === "worker"
+        ? WORKER_WIND_DOWN_STEPS
+        : PLANNER_WIND_DOWN_STEPS,
+  },
+});
+
+/** What the "Resume after pause" brief is built from: the handoff's facts, and the pause. */
+export interface ResumeAfterPauseInput extends HandoffBriefInput {
+  /** The attempt before this one was itself asked to wind down (it did not finish its turn). */
+  readonly woundDown: boolean;
+  /**
+   * Its wind-down was cut off before it answered (bug-forge B fix 1): the server stopped, or
+   * its session ended. What it had in flight is uncertain, and it is to be read, not trusted.
+   */
+  readonly cutOff?: boolean | undefined;
+}
+
+export const RESUME_AFTER_PAUSE_SPEC: TemplateSpec = {
+  variables: [
+    ...HANDOFF_BRIEF_SPEC.variables.filter(
+      (variable) => variable.name !== "attempt_outcome",
+    ),
+    {
+      name: "pause_story",
+      required: false,
+      description:
+        "How the attempt before this one ended at the pause: asked to wind down and stopped, cut off by the server stopping while it wound down, or finished before the pause and its chain held",
+      mock: "was asked to wind down when the operator paused this goal, and stopped",
+    },
+  ],
+  blocks: HANDOFF_BRIEF_SPEC.blocks,
+};
+
+export const RESUME_AFTER_PAUSE_BRIEF = [
+  text(`The operator paused this goal, and has now resumed it. Attempt {{ V.attempt_number }} on this
+intent {{ V.pause_story }}. You resume the intent as a new attempt.
+
+The intent:
+{{ V.intent_thesis }}
+
+Its conditions:
+{{ V.intent_conditions }}
+`),
+  block("scope"),
+  text(`What the attempt before you tried and saw:
+{{ V.attempt_summary }}
+
+Its last requests:
+{{ V.attempt_last_requests }}
+
+You can read every earlier attempt of this intent yourself: list_attempts lists them, and
+read_attempt(attempt_id) gives one attempt's status, worker, handoff summary, observations
+and transcript as far as bit can read it. When an attempt's transcript is gone, read_attempt
+says so: carry on from what it recorded. Don't repeat what was already tried; start from
+where the work stopped, and say in your first note which of its requests you are building
+on. Record what you observe with record_observation, as always.
+`),
+  block("folders"),
+  block("data_rule"),
+];
+
+/** The "Resume after pause" brief's values. */
+export const resumeAfterPauseValues = (input: ResumeAfterPauseInput) => {
+  const handoff = handoffBriefValues(input);
+  // The brief has no `attempt_outcome`: the pause story says how the attempt ended.
+  const variables: Record<string, string> = { ...handoff.variables };
+  delete variables["attempt_outcome"];
+  return {
+    variables: {
+      ...variables,
+      pause_story:
+        input.woundDown && input.cutOff === true
+          ? "was asked to wind down when the operator paused this goal, and was cut off before it answered — the server stopped, or its session ended, while it wound down — so whether its last tool calls took effect is unknown"
+          : input.woundDown
+            ? "was asked to wind down when the operator paused this goal, and stopped"
+            : `ended ${input.outcome} before the pause, and the next worker was held until now`,
+    },
+    blocks: handoff.blocks,
+  };
+};
+
 /**
  * A steer from the planner's main agent into a running worker attempt (decision 4): bit's
  * framing and the main agent's message, in one `attempt-steer` tag. The message is the main

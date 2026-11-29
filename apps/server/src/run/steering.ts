@@ -209,7 +209,10 @@ export class WorkerStopping extends Context.Service<
  *   during its start, or an operator's start that failed): a dispatch check of every goal of
  *   its target (goal port D1, W1 review L1).
  * - `intentOpened` — an intent became open (promotion, approval, reopen): a dispatch check.
- * - `goalChanged` — a goal's settings or status changed: re-arm and check.
+ * - `goalChanged` — a goal's settings or status changed: re-arm and check; and drive its
+ *   wind-down if one is in progress (slice 6d).
+ * - `goalStarted` — the operator's first Start of a goal that had never run (bug-forge B):
+ *   its first planner round opens at once, not at the heartbeat.
  */
 export type LoopSignal =
   | {
@@ -232,7 +235,7 @@ export type LoopSignal =
       readonly intentId: string;
     }
   | {
-      readonly _tag: "goalChanged";
+      readonly _tag: "goalChanged" | "goalStarted";
       readonly targetId: string;
       readonly goalId: string;
     };

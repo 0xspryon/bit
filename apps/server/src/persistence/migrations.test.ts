@@ -1412,6 +1412,8 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [21, "round_briefed_at"],
       [22, "observation_result_line"],
       [23, "goal_started_at"],
+      [24, "goal_wind_down"],
+      [25, "attempt_wind_down_end"],
     ]);
     expect(read.goals).toEqual([
       {

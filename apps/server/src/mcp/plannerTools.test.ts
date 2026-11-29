@@ -37,6 +37,7 @@ import {
   Exit,
   Layer,
   ManagedRuntime,
+  PubSub,
   Redacted,
   Scope,
 } from "effect";
@@ -61,7 +62,12 @@ import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
 import { McpCallCounter } from "./server";
 import { SessionTasks } from "../agent/sessionTasks";
-import { WorkerStopping, type AttemptStopInput } from "../run/steering";
+import {
+  LoopSignals,
+  WorkerStopping,
+  type AttemptStopInput,
+  type LoopSignal,
+} from "../run/steering";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { AgentHarness } from "../harness/agentHarness";
 import { InstanceId } from "../harness/identity";
@@ -427,25 +433,34 @@ const taskRegistry = ManagedRuntime.make(SessionTasks.layer).runSync(
  */
 const storeLayer = ObservationStore.layer(databaseFile);
 
+/** The goal loop's signals the planner's tools announce (slice 6d: Met's wind-down). */
+const loopHub = Effect.runSync(PubSub.unbounded<LoopSignal>());
+const loopHeard = Effect.runSync(
+  PubSub.subscribe(loopHub).pipe(Scope.provide(Effect.runSync(Scope.make()))),
+);
+
 const testLayer = Layer.mergeAll(
   ControlPlaneEndpoint.layer({
     harnesses: HARNESSES,
     tasks: Layer.succeed(SessionTasks, taskRegistry),
     // A supervisor that stops whatever it is asked to: what the handler hands it is the test.
-    workers: Layer.succeed(WorkerStopping, {
-      stop: (input) =>
-        Effect.sync(() => {
-          stopsMade.push(input);
-          return {
-            attemptId: input.attemptId,
-            intentId: "intent-1",
-            messageId: input.messageId,
-            stoppedAt: 1_000,
-            messageDelivered: true,
-            status: "interrupted",
-          };
-        }),
-    }),
+    workers: Layer.mergeAll(
+      Layer.succeed(LoopSignals, LoopSignals.of({ published: loopHub })),
+      Layer.succeed(WorkerStopping, {
+        stop: (input) =>
+          Effect.sync(() => {
+            stopsMade.push(input);
+            return {
+              attemptId: input.attemptId,
+              intentId: "intent-1",
+              messageId: input.messageId,
+              stoppedAt: 1_000,
+              messageDelivered: true,
+              status: "interrupted",
+            };
+          }),
+      }),
+    ),
   }),
   Seeded.layer,
   McpCredentials.layer,
@@ -1078,6 +1093,12 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     );
     expect(outcome.isError).toBe(false);
     expect(outcome.data["goal_ended"]).toBe(true);
+    // Met ended it: the goal's wind-down is told (slice 6d), so its other agents wrap up.
+    expect(
+      [...Effect.runSync(PubSub.takeAll(loopHeard))].filter(
+        (signal) => signal._tag === "goalChanged" && signal.goalId === GOAL_MET,
+      ),
+    ).toHaveLength(1);
 
     const goal = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) => store.loadGoal(GOAL_MET)),

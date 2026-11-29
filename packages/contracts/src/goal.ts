@@ -205,6 +205,22 @@ export const GoalAttention = Schema.Struct({
 });
 export type GoalAttention = typeof GoalAttention.Type;
 
+/** Why a goal's agents wind down (slice 6d): what happened to the goal. */
+export const WindDownWhy = Schema.Literals(["paused", "ended", "completed"]);
+export type WindDownWhy = typeof WindDownWhy.Type;
+
+/** A goal's wind-down as the goal page shows it: "Pausing · 2 agents winding down · 4:12 left". */
+export const GoalWindDownView = Schema.Struct({
+  why: WindDownWhy,
+  /** When it started: its clock. End during a pause's wind-down keeps it. */
+  startedAt: EpochMillis,
+  /** Workers and planner stages of the goal still winding down. */
+  agents: Schema.Int,
+  /** When the last of them is force-stopped, at the latest. */
+  deadlineAt: EpochMillis,
+});
+export type GoalWindDownView = typeof GoalWindDownView.Type;
+
 /** What a browser reads about one goal. */
 export const GoalView = Schema.Struct({
   goalId: Schema.String,
@@ -259,6 +275,13 @@ export const GoalView = Schema.Struct({
   pendingCriticalActions: Schema.Int,
   /** The latest moment anything under the goal moved: its own row, an intent, an attempt or a round. */
   updatedAt: EpochMillis,
+  /**
+   * The goal's wind-down while it runs (slice 6d, bug-forge B), or null: Pause, End goal,
+   * Mark as complete or the planner's Met / Not met asked its running workers and planner
+   * stage to wrap up. `agents` is how many still run under it, `deadlineAt` when the last of
+   * them is force-stopped at the latest. Goal-agent chats are never part of it.
+   */
+  windDown: Schema.NullOr(GoalWindDownView),
 });
 export type GoalView = typeof GoalView.Type;
 

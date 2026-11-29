@@ -71,6 +71,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     openPlannerQuestions: 0,
     pendingCriticalActions: 0,
     updatedAt: 1_700_000_000_000,
+    windDown: null,
   },
   {
     goalId: "goal_preview_met",
@@ -99,6 +100,7 @@ export const previewGoals = (targetId: string): GoalView[] => [
     openPlannerQuestions: 0,
     pendingCriticalActions: 0,
     updatedAt: 1_699_500_000_000,
+    windDown: null,
   },
 ];
 

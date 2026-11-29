@@ -361,6 +361,68 @@ describe("the list's facts", () => {
     expect(needed("ended", counts(3, 0, 0))).toBe(false);
   });
 
+  test("the one derivation's three reasons (bug-forge B, decision 5): approvals, an open planner question, a pending critical action — each alone, all at once, and none off an ended goal", () => {
+    const quiet = {
+      proposed: 0,
+      open: 1,
+      claimed: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
+      closedByPlanner: 0,
+      rejected: 0,
+    };
+    expect(goalAttention("running", quiet)).toEqual({
+      needed: false,
+      reasons: [],
+    });
+    expect(goalAttention("running", quiet, 1, 0)).toEqual({
+      needed: true,
+      reasons: ["planner_questions"],
+    });
+    expect(goalAttention("running", quiet, 0, 2)).toEqual({
+      needed: true,
+      reasons: ["critical_actions"],
+    });
+    expect(
+      goalAttention("running", { ...quiet, proposed: 3 }, 1, 1).reasons,
+    ).toEqual(["approvals", "planner_questions", "critical_actions"]);
+    for (const status of ["ended", "completed_met"] as const)
+      expect(goalAttention(status, { ...quiet, proposed: 3 }, 1, 1)).toEqual({
+        needed: false,
+        reasons: [],
+      });
+  });
+
+  test("a paused goal needs attention for an open planner question or a pending critical action, never for approvals (bug-forge B fix 1, settled)", () => {
+    const waiting = {
+      proposed: 3,
+      open: 1,
+      claimed: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
+      closedByPlanner: 0,
+      rejected: 0,
+    };
+    expect(goalAttention("paused", waiting)).toEqual({
+      needed: false,
+      reasons: [],
+    });
+    expect(goalAttention("paused", waiting, 1, 0)).toEqual({
+      needed: true,
+      reasons: ["planner_questions"],
+    });
+    expect(goalAttention("paused", waiting, 0, 1)).toEqual({
+      needed: true,
+      reasons: ["critical_actions"],
+    });
+    expect(goalAttention("paused", waiting, 2, 1).reasons).toEqual([
+      "planner_questions",
+      "critical_actions",
+    ]);
+  });
+
   test("a goal row carries its intents by status, its attention, its pin and when it last moved", async () => {
     const outcome = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
@@ -1035,18 +1097,19 @@ describe("pause and resume", () => {
     );
     expect(outcome.created?.status).toBe("paused");
     expect(outcome.created?.startedAt).toBeNull();
-    expect(outcome.pausedNew).toEqual({ changed: false });
-    expect(outcome.started).toEqual({ changed: true });
+    expect(outcome.pausedNew).toEqual({ changed: false, first: false });
+    // The first start says so (bug-forge B): the loop opens the goal's first round at once.
+    expect(outcome.started).toEqual({ changed: true, first: true });
     expect(outcome.afterStart?.status).toBe("running");
     const startedAt = outcome.afterStart?.startedAt;
     expect(typeof startedAt).toBe("number");
     // Recorded once: a later resume keeps the first start.
     expect(outcome.afterResume?.startedAt).toBe(startedAt);
     expect(outcome.whilePaused?.startedAt).toBe(startedAt);
-    expect(outcome.paused).toEqual({ changed: true });
-    expect(outcome.again).toEqual({ changed: false });
+    expect(outcome.paused).toEqual({ changed: true, first: false });
+    expect(outcome.again).toEqual({ changed: false, first: false });
     expect(outcome.whilePaused?.status).toBe("paused");
-    expect(outcome.resumed).toEqual({ changed: true });
+    expect(outcome.resumed).toEqual({ changed: true, first: false });
     expect(outcome.afterResume?.status).toBe("running");
     expect(outcome.refused).toMatchObject({ reason: "conflict" });
     expect(outcome.missing).toMatchObject({ reason: "invalid" });

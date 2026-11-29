@@ -64,6 +64,7 @@
 import { Context, Effect, FiberMap, Layer, PubSub } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
+import type { PauseHeld } from "../persistence/goalLoopStore";
 import { TargetStores } from "../persistence/targetStores";
 import { RunSupervisor } from "../run/supervisor";
 import { LoopSignals, type LoopSignal } from "../run/steering";
@@ -88,7 +89,14 @@ interface Pending {
 
 /** What a goal is, as the loop reads it before acting: whether it may act at all. */
 interface GoalState {
+  /** It plans and runs by itself: running, with Plan automatically on. */
   readonly eligible: boolean;
+  /**
+   * It runs, whatever Plan automatically says (bug-forge B fix 1, review 1 M2): the intents
+   * its pause held are resumed on Resume, since resuming them undoes the pause rather than
+   * plans anything. Plan automatically governs only never-started intents and new rounds.
+   */
+  readonly running: boolean;
   /** Ended, or gone: its heartbeat is disarmed rather than left checking it. */
   readonly ended: boolean;
   readonly maxConcurrent: number;
@@ -165,12 +173,14 @@ export class GoalLoop extends Context.Service<
                 if (goal === undefined || goal.status !== "running")
                   return {
                     eligible: false,
+                    running: false,
                     ended: goal === undefined || goal.status !== "paused",
                     maxConcurrent: 0,
                   } satisfies GoalState;
                 const stored = yield* store.goalSettings(goalId);
                 return {
                   eligible: stored.settings.planAutomatically,
+                  running: true,
                   ended: false,
                   maxConcurrent: Math.max(
                     0,
@@ -188,6 +198,7 @@ export class GoalLoop extends Context.Service<
                 ),
                 {
                   eligible: false,
+                  running: false,
                   ended: false,
                   maxConcurrent: 0,
                 } satisfies GoalState,
@@ -420,9 +431,13 @@ export class GoalLoop extends Context.Service<
               ),
             );
             const caps = new Map<string, number>();
+            /** Running goals planned by hand: only what their pause held is resumed. */
+            const heldOnly = new Set<string>();
             for (const goalId of read.goals) {
               const state = yield* goalState(targetId, goalId);
-              if (state.eligible) caps.set(goalId, state.maxConcurrent);
+              if (!state.running) continue;
+              caps.set(goalId, state.maxConcurrent);
+              if (!state.eligible) heldOnly.add(goalId);
             }
             if (caps.size === 0) return;
             const busy = yield* inFlight(targetId);
@@ -433,6 +448,7 @@ export class GoalLoop extends Context.Service<
               readonly goalId: string;
               readonly intentId: string;
               readonly createdAt: number;
+              readonly resume?: PauseHeld | undefined;
             }[] = [];
             for (const [goalId, cap] of caps) {
               const slots = cap - (busy.byGoal.get(goalId)?.size ?? 0);
@@ -443,7 +459,9 @@ export class GoalLoop extends Context.Service<
                   store.dispatchableIntents(goalId),
                 ),
               );
-              for (const intent of intents) waiting.push({ goalId, ...intent });
+              for (const intent of intents)
+                if (!heldOnly.has(goalId) || intent.resume !== undefined)
+                  waiting.push({ goalId, ...intent });
             }
             // Oldest first across the target's goals: they share its cap.
             waiting.sort(
@@ -451,19 +469,28 @@ export class GoalLoop extends Context.Service<
                 a.createdAt - b.createdAt ||
                 a.intentId.localeCompare(b.intentId),
             );
-            for (const { goalId, intentId } of waiting) {
+            for (const { goalId, intentId, resume } of waiting) {
               if (targetSlots <= 0) return;
               if ((goalSlots.get(goalId) ?? 0) <= 0) continue;
               if (busy.all.has(intentId)) continue;
+              const placement = {
+                targetId,
+                intentId,
+                workspace: row.workspacePath ?? options?.workspaceRoot ?? "",
+                targetFolder: row.workspacePath !== undefined,
+                title: `bit: ${row.name}`,
+                startedAutomatically: true,
+              };
+              // An intent its goal's pause held (slice 6d) resumes where its chain was, with
+              // the "Resume after pause" brief about the attempt the pause stopped at.
               const started = yield* Effect.result(
-                runs.start({
-                  targetId,
-                  intentId,
-                  workspace: row.workspacePath ?? options?.workspaceRoot ?? "",
-                  targetFolder: row.workspacePath !== undefined,
-                  title: `bit: ${row.name}`,
-                  startedAutomatically: true,
-                }),
+                resume === undefined
+                  ? runs.start(placement)
+                  : runs.resume({
+                      ...placement,
+                      fromAttemptId: resume.resumeFrom,
+                      workerIndex: resume.workerIndex,
+                    }),
               );
               if (started._tag === "Success") {
                 targetSlots -= 1;
@@ -619,8 +646,71 @@ export class GoalLoop extends Context.Service<
                 reconsider(targetId, goalId),
                 requestCheck(targetId),
               );
+            // The first Start of a goal that had never run (bug-forge B): its first round
+            // opens now, in a fiber of its own, rather than at the heartbeat.
+            case "goalStarted":
+              return Effect.asVoid(
+                Effect.forkIn(openFirstRound(targetId, goalId), layerScope),
+              );
           }
         };
+
+        /**
+         * Opens a goal's first round at its first Start (bug-forge B, phase A review), when
+         * it plans by itself and no round of it runs: opened as the operator's Plan next is
+         * — the Start is the operator's — so it carries no heartbeat opening and never counts
+         * toward Not met. A refusal is recorded like any round the loop could not start, and
+         * the heartbeat stays the next try.
+         */
+        const openFirstRound = (
+          targetId: string,
+          goalId: string,
+        ): Effect.Effect<void> =>
+          Effect.gen(function* () {
+            const state = yield* goalState(targetId, goalId);
+            if (!state.eligible) return;
+            const rounds = yield* planner.running;
+            if (rounds.some((round) => round.goalId === goalId)) return;
+            const opened = yield* Effect.result(
+              opener.open({
+                targetId,
+                goalId,
+                trigger: { startedBy: "plan_next", intentIds: [] },
+              }),
+            );
+            if (opened._tag === "Success") {
+              yield* Effect.logInfo(
+                "the goal loop opened a goal's first round at its first Start",
+                { targetId, goalId, roundId: opened.success.roundId },
+              );
+              return;
+            }
+            const failure = opened.failure;
+            if (
+              failure._tag === "PlanRefused" &&
+              failure.reason === "goal_busy"
+            )
+              return;
+            yield* recordRefusal({
+              targetId,
+              goalId,
+              trigger: "plan_next",
+              reason:
+                failure._tag === "PlanRefused" ? failure.reason : failure._tag,
+              detail:
+                failure._tag === "PlanRefused"
+                  ? failure.detail
+                  : failure.message,
+            });
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError("a goal's first round could not be opened", {
+                targetId,
+                goalId,
+                cause,
+              }),
+            ),
+          );
 
         const begin = Effect.gen(function* () {
           if (begun) return;
@@ -646,7 +736,9 @@ export class GoalLoop extends Context.Service<
               yield* arm(row.targetId, goalId);
             }
             goals += eligible;
-            if (eligible > 0) yield* requestCheck(row.targetId);
+            // Every running goal, planned by hand or not: what a pause held is resumed
+            // (bug-forge B fix 1, M2).
+            if (running.length > 0) yield* requestCheck(row.targetId);
           }
           yield* Effect.logInfo(
             "the goal loop is running: heartbeats armed from startup",

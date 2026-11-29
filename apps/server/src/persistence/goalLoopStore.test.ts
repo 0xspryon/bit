@@ -603,3 +603,123 @@ describe("what changed since the goal's previous round", () => {
     );
   });
 });
+
+describe("an intent its goal's pause held (bug-forge B fix 1, review 1 L4)", () => {
+  test("is read back with where it resumes from and the operator's pick; a later reopen makes it a plain open intent again", async () => {
+    const read = await withStore((store, sql) =>
+      Effect.gen(function* () {
+        yield* openStartedGoal(store, HOST, {
+          operationId: "op-g",
+          goalId: "g",
+          title: "Coupons are single use.",
+        });
+        yield* add(store, "i-held");
+        yield* add(store, "i-plain");
+        yield* add(store, "i-next");
+        // A run the operator started on a pick of their own, then wound down.
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "g",
+          goal: "Coupons are single use.",
+          intentId: "i-held",
+          question: "Question i-held?",
+          attemptId: "a-held",
+          workerId: "w",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-picked",
+          modelOptions: null,
+          harnessSessionId: "ses_a-held",
+          operatorPick: {
+            instanceId: "pi",
+            model: "gpt-picked",
+            modelOptions: [{ id: "thinking", value: "high" }],
+          },
+        });
+        yield* store.endChain({
+          intentId: "i-held",
+          heldBy: null,
+          status: "open",
+          kind: "intent.chain.wound_down",
+          payload: {
+            why: "paused",
+            resumeFrom: "a-held",
+            workerIndex: 1,
+            woundDown: true,
+            end: "answered",
+          },
+        });
+        // A chain that moved on as the goal paused: its next worker is held, and carries no
+        // pick, even though the attempt it resumes from was started on one (review 2, L2):
+        // that pick was the *previous* worker's, and `resume()` applies a hold's pick to
+        // whichever worker sits at the hold's index.
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "g",
+          goal: "Coupons are single use.",
+          intentId: "i-next",
+          question: "Question i-next?",
+          attemptId: "a-next",
+          workerId: "w",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-previous-workers-pick",
+          modelOptions: null,
+          harnessSessionId: "ses_a-next",
+          operatorPick: {
+            instanceId: "pi",
+            model: "gpt-previous-workers-pick",
+            modelOptions: null,
+          },
+        });
+        yield* store.endChain({
+          intentId: "i-next",
+          heldBy: null,
+          status: "open",
+          kind: "intent.chain.wound_down",
+          payload: {
+            why: "paused",
+            resumeFrom: "a-next",
+            workerIndex: 2,
+            woundDown: false,
+          },
+        });
+        const held = yield* store.dispatchableIntents("g");
+        const pauseHeld = yield* store.pauseHeld("i-held");
+        const nextHeld = yield* store.pauseHeld("i-next");
+        // Completed, then reopened by the operator: no longer the pause's to resume.
+        yield* sql`UPDATE intents SET status = 'completed_negative' WHERE id = 'i-held'`;
+        yield* store.reopenIntent(HOST, "i-held");
+        const reopened = yield* store.dispatchableIntents("g");
+        const afterReopen = yield* store.pauseHeld("i-held");
+        return { held, pauseHeld, nextHeld, reopened, afterReopen };
+      }),
+    );
+    const byId = (rows: typeof read.held) =>
+      Object.fromEntries(rows.map((row) => [row.intentId, row.resume]));
+    expect(byId(read.held)).toEqual({
+      "i-held": { resumeFrom: "a-held", workerIndex: 1, woundDown: true },
+      "i-plain": undefined,
+      "i-next": { resumeFrom: "a-next", workerIndex: 2, woundDown: false },
+    });
+    expect(read.pauseHeld).toEqual({
+      resumeFrom: "a-held",
+      workerIndex: 1,
+      woundDown: true,
+      pick: {
+        instanceId: "pi",
+        model: "gpt-picked",
+        modelOptions: [{ id: "thinking", value: "high" }],
+      },
+    });
+    expect(read.nextHeld).toEqual({
+      resumeFrom: "a-next",
+      workerIndex: 2,
+      woundDown: false,
+    });
+    expect(read.nextHeld?.pick).toBeUndefined();
+    expect(byId(read.reopened)["i-held"]).toBeUndefined();
+    expect(read.reopened.map((row) => row.intentId)).toContain("i-held");
+    expect(read.afterReopen).toBeUndefined();
+  });
+});

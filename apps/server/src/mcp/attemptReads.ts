@@ -92,6 +92,11 @@ export const AttemptWire = Schema.Struct({
    * it with their own file tools; nothing of the worker's is copied into their folders.
    */
   folder: Schema.NullOr(Schema.String),
+  /**
+   * The tool calls it had in flight when it was force-stopped or the server stopped under it
+   * (bug-forge B fix 1): whether any took effect is unknown. Absent when there were none.
+   */
+  uncertain_calls: Schema.optional(Schema.Array(Schema.String)),
 });
 export type AttemptWire = typeof AttemptWire.Type;
 
@@ -255,6 +260,14 @@ export const attemptWire = (
   failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,
   folder: row.folder,
+  // Its own commands, with bit's tag made inert like every other agent-written field.
+  ...(row.uncertain_call === null
+    ? {}
+    : {
+        uncertain_calls: row.uncertain_call
+          .split("\n")
+          .map((call) => neutraliseTag(call)),
+      }),
 });
 
 /**

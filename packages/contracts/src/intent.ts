@@ -470,6 +470,43 @@ export const IntentAttemptView = Schema.Struct({
       goalAgentReason: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
+  /**
+   * Its goal's wind-down (slice 6d, bug-forge B): when it was asked to wrap up and why — the
+   * goal paused, ended or completed — with the full message it got (the intent page shows
+   * it); when its window ran out and it was force-stopped; and the tool calls in flight then
+   * or when the server stopped under it, one per line, whose effect is unknown. Absent or null
+   * for an attempt no wind-down asked.
+   */
+  windDown: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        why: Schema.Literals(["paused", "ended", "completed"]),
+        at: EpochMillis,
+        message: Schema.String,
+        forceStoppedAt: Schema.NullOr(EpochMillis),
+        uncertainCall: Schema.NullOr(Schema.String),
+        /**
+         * How its run ended once asked (bug-forge B fix 1): `answered` — it wrapped up in
+         * time; `force_stopped` — its window ran out; `stopped` — stopped before it answered;
+         * `server_stopped` — the server stopped while it wound down; `lost` — its session
+         * ended. Null (or absent) while it still runs.
+         */
+        end: Schema.optional(
+          Schema.NullOr(
+            Schema.Literals([
+              "answered",
+              "force_stopped",
+              "stopped",
+              "server_stopped",
+              "lost",
+            ]),
+          ),
+        ),
+        /** The harness would not take the request: its answer (bug-forge B fix 1, L1). */
+        refused: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
   /** Why it failed, for an attempt that failed for a technical reason. */
   failure: Schema.NullOr(Schema.String),
   /** The stopped or uncertain attempt this one resumed, with Resume in another worker…. */

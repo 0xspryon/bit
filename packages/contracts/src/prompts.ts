@@ -42,6 +42,7 @@ export const PROMPT_BLOCK_IDS = [
   "folders",
   "record_rules",
   "worker_files",
+  "wind_down_steps",
 ] as const;
 export const PromptBlockId = Schema.Literals(PROMPT_BLOCK_IDS);
 export type PromptBlockId = typeof PromptBlockId.Type;
@@ -95,6 +96,8 @@ export const PromptBriefId = Schema.Literals([
   "answer-question",
   "next-worker-handoff",
   "handoff-summary-request",
+  "pause-wind-down-request",
+  "resume-after-pause",
 ]);
 export type PromptBriefId = typeof PromptBriefId.Type;
 

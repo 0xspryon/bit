@@ -635,8 +635,9 @@ describe("the goal page (A9)", () => {
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
     expect(text(dialog ?? document)).toContain("End this goal?");
+    // What ending does now (slice 6d): what runs winds down; the goal chat stays.
     expect(text(dialog ?? document)).toContain(
-      "a run already going keeps going until you stop it",
+      "Running workers and planner stages get 5 minutes to wrap up",
     );
     click(button("End goal", dialog ?? document));
     await settle();
@@ -688,9 +689,15 @@ describe("the goal page (A9)", () => {
       "Not started: no planner rounds or attempts run until you start it.",
     );
     expect(fresh).not.toContain("Paused: no new planner rounds");
-    expect(await words(PAUSED, "overview")).toContain(
+    const paused = await words(PAUSED, "overview");
+    expect(paused).toContain(
       "Paused: no new planner rounds or attempts start.",
     );
+    // Nothing winds down: the hint says no wrap-up happened (bug-forge B fix 1, N2).
+    expect(paused).toContain(
+      "Resume carries on the work the pause held; the goal chat stays open.",
+    );
+    expect(paused).not.toContain("asked to wrap up");
 
     const freshPlanner = await words(FRESH, "planner");
     expect(freshPlanner).toContain(
@@ -709,6 +716,102 @@ describe("the goal page (A9)", () => {
     expect(await words(PAUSED, "intents")).toContain(
       "add one, and it can run once you resume the goal.",
     );
+  });
+
+  test("while its agents wind down the goal says so: Overview's line with the time left, the title bar's chip; End's dialog says the goal chat stays open (slice 6d)", async () => {
+    const winding = goalView({
+      ...PAUSED,
+      windDown: {
+        why: "paused",
+        startedAt: Date.now() - 48_000,
+        agents: 2,
+        deadlineAt: Date.now() + 251_500,
+      },
+    });
+    const { app } = await open([winding], {
+      goal: winding.goalId,
+      tab: "overview",
+    });
+    const words = text();
+    expect(words).toContain("Pausing · 2 agents winding down · 4:12 left");
+    expect(words).toContain("Paused · winding down");
+    expect(words).toContain(
+      "Its running workers and planner stage were asked to wrap up, and are stopped when their time runs out; the goal chat stays open.",
+    );
+    app.openGoalEnd();
+    app.goalEndStatus = "ended";
+    await settle();
+    expect(text()).toContain(
+      "Running workers and planner stages get 5 minutes to wrap up, then every worker and planner session is ended; your goal-agent chats stay open.",
+    );
+    expect(text()).not.toContain("The goal agent's session closes");
+  });
+
+  test("a goal resumed while its agents still wind down says Resumed on Overview, not Pausing (bug-forge B fix 1, L3)", async () => {
+    const resumed = goalView({
+      ...PAUSED,
+      status: "running",
+      windDown: {
+        why: "paused",
+        startedAt: Date.now() - 16_000,
+        agents: 2,
+        deadlineAt: Date.now() + 43_500,
+      },
+    });
+    await open([resumed], { goal: resumed.goalId, tab: "overview" });
+    const words = text();
+    expect(words).toContain(
+      "Resumed · 2 agents still winding down · 0:44 left",
+    );
+    expect(words).not.toContain("Pausing");
+    expect(words).toContain("Running · winding down");
+  });
+
+  test("a waiting note's card on Overview says start on a goal that never ran, resume on one that ran (bug-forge B, phase A review 2)", async () => {
+    const waiting = (fake: FakeServer) => {
+      fake.onPlannerChannels = (_baseUrl, _targetId, goalId) =>
+        ok({
+          goalId,
+          questions: [],
+          notes: [
+            {
+              noteId: "pn_1",
+              goalId,
+              number: 1,
+              text: "Try the export route with the account header.",
+              intentIds: [],
+              harnessSessionId: null,
+              chatTitle: null,
+              sentAt: NOW - 60_000,
+              state: "waiting",
+              resolution: null,
+              rounds: [],
+            },
+          ],
+        });
+    };
+    const words = async (goal: GoalView) => {
+      for (const each of mounted.splice(0)) each.destroy();
+      const { app } = await open([goal], {
+        goal: goal.goalId,
+        tab: "overview",
+        before: waiting,
+      });
+      return { app, text: text() };
+    };
+    const fresh = await words(FRESH);
+    expect(fresh.text).toContain(
+      "The goal has not started, so no round starts until you start it.",
+    );
+    // The card the chat draws reads the same state, from the app.
+    expect(fresh.app.plannerNote(1)?.state.detail).toBe(
+      "The goal has not started, so no round starts until you start it.",
+    );
+    const paused = await words(PAUSED);
+    expect(paused.text).toContain(
+      "The goal is paused, so no round starts until it is resumed.",
+    );
+    expect(paused.text).not.toContain("has not started");
   });
 
   test("New intent is offered on a paused goal as on a running one, and not on an ended one (bug-forge 5)", async () => {

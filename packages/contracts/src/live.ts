@@ -501,7 +501,8 @@ export const LiveItem = Schema.Struct({
    */
   goalSessionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /**
-   * On the `record.other` item of a goal being paused, started or resumed: which goal, and
+   * On the `record.other` item of a goal being paused, started or resumed, or of its wind-down
+   * finishing (slice 6d): which goal, and
    * the status it moved to (bug-forge A fix 1). A reader that re-reads a goal when its
    * status moves keys on this, never on `headline`, which is display text and has changed
    * once already ("Goal started" for a first resume). Not `goalId`, which names the goal
@@ -512,7 +513,8 @@ export const LiveItem = Schema.Struct({
   goalStatus: Schema.optionalKey(
     Schema.Struct({
       goalId: Schema.String,
-      status: Schema.Literals(["running", "paused"]),
+      // `ended` on a finished wind-down of an ended or completed goal (slice 6d).
+      status: Schema.Literals(["running", "paused", "ended"]),
     }),
   ),
   /**

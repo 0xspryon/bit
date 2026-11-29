@@ -2092,9 +2092,10 @@ describe("what the replay says when there is nothing to show", () => {
 /* ── Refusals, and giving up on a conversation ───────────────────────────────── */
 
 describe("when a conversation may not be had", () => {
-  test("an ended goal is refused by name, with nothing opened for it", async () => {
+  test("an ended goal's chat still takes a message (bug-forge B: goal chats are never ended by End or completion)", async () => {
     const { first, ready } = world();
     await ready;
+    const before = await sending(first.runtime, "before the end");
     await first.runtime.runPromise(
       Effect.flatMap(TargetStores, (stores) =>
         withTargetStore(stores, TARGET, (store) =>
@@ -2104,8 +2105,6 @@ describe("when a conversation may not be had", () => {
               operationId: "op_end",
               goalId: GOAL,
               status: "ended",
-              // The operator ending it through the browser, which is the ordinary way a
-              // goal ends under a conversation that is open.
               endedBy: "operator",
               reason: "Out of scope.",
             },
@@ -2114,25 +2113,12 @@ describe("when a conversation may not be had", () => {
       ).pipe(Effect.orDie),
     );
 
-    const refusal = await first.runtime.runPromise(
-      Effect.result(
-        Effect.flatMap(GoalConversations, (conversations) =>
-          conversations.send({
-            targetId: TARGET,
-            goalId: GOAL,
-            text: "anything",
-          }),
-        ),
-      ),
-    );
-
-    expect(refusal._tag).toBe("Failure");
-    if (refusal._tag === "Failure") {
-      expect(refusal.failure.reason).toBe("goal_not_active");
-      expect(refusal.failure.detail).toContain("is ended");
-    }
-    // Nothing was built for it: no session, no directory, no credential.
-    expect(first.recorder.created).toEqual([]);
+    // The session the goal had is the one that takes it: nothing was closed or reopened.
+    const after = await sending(first.runtime, "what did we learn?");
+    expect(after.goalSessionId).toBe(before.goalSessionId);
+    expect(after.harnessSessionId).toBe(before.harnessSessionId);
+    expect(first.recorder.created).toHaveLength(1);
+    expect(first.recorder.prompts.at(-1)?.text).toContain("what did we learn?");
 
     await first.runtime.dispose();
   });

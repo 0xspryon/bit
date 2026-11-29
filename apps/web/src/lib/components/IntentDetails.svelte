@@ -13,6 +13,7 @@
    * attempt, and Resume in another worker… on the latest stopped, uncertain or failed one of
    * an open intent (H4g). Both open the tab's dialogs; the server says what it did.
    */
+  import { splitBitMessage } from "@bit/prompts";
   import { tick, untrack } from "svelte";
 
   import type { IntentView } from "@bit/contracts";
@@ -400,6 +401,62 @@
                 </p>
               {/if}
             {/if}
+            {#if attempt.windDown != null && attempt.stop === null}
+              {@const wind = attempt.windDown}
+              <!-- Its goal's wind-down (slice 6d): when it was asked, and the message in full. -->
+              <p class="quiet stop-line">
+                {wind.why === "paused"
+                  ? "The goal was paused"
+                  : wind.why === "ended"
+                    ? "The goal was ended"
+                    : "The goal was completed"}: asked to wind down {whenText(
+                  wind.at,
+                )}{attempt.status === "running"
+                  ? ". It is wrapping up."
+                  : wind.forceStoppedAt !== null
+                    ? `, force-stopped ${whenText(wind.forceStoppedAt)} when its window ran out.`
+                    : (wind.end ?? null) === "server_stopped"
+                      ? ". The server stopped while it wound down, before it answered."
+                      : (wind.end ?? null) === "lost"
+                        ? ". Its session ended while it wound down, before it answered."
+                        : (wind.end ?? null) === "stopped"
+                          ? ". It was stopped before it answered."
+                          : ". It wrapped up in time."}
+                <!-- Only a pause resumes it: an ended or completed goal starts nothing more. -->
+                {#if attempt.status !== "running" && wind.why === "paused"}The
+                  intent keeps its place for the next attempt.{/if}
+              </p>
+              {#if (wind.refused ?? null) !== null}
+                <!-- The harness would not take the request (bug-forge B fix 1, L1). -->
+                <p class="quiet stop-reason">
+                  Its harness would not take the request: {wind.refused}
+                </p>
+              {/if}
+              {#if wind.uncertainCall !== null}
+                <!-- Every call in flight at the force-stop or the server's stop, one per line:
+                     whether any took effect is unknown (bug-forge B fix 1, L2). -->
+                <div class="quiet stop-reason uncertain-calls">
+                  In flight when it was stopped, outcome unknown:
+                  <ul>
+                    {#each wind.uncertainCall.split("\n") as call, index (index)}
+                      <li class="mono">{call}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {:else if (wind.end ?? null) === "server_stopped" || (wind.end ?? null) === "lost"}
+                <p class="quiet stop-reason">
+                  Whether its last tool calls took effect is unknown.
+                </p>
+              {/if}
+              {#if wind.message !== ""}
+                <details class="fold stop-message">
+                  <summary>Wind-down request to the worker</summary>
+                  <p class="summary">
+                    {splitBitMessage(wind.message)?.framing ?? wind.message}
+                  </p>
+                </details>
+              {/if}
+            {/if}
             {#if attempt.startRefusal !== null}
               <p class="quiet">Could not start: {attempt.startRefusal}</p>
             {:else if attempt.failure !== null}
@@ -651,6 +708,11 @@
   .quiet {
     color: var(--text-muted);
     font-size: 12px;
+  }
+  /* Every call in flight when it was stopped, one per line (bug-forge B fix 1, L2). */
+  .uncertain-calls ul {
+    margin: 2px 0 0;
+    padding-left: 16px;
   }
   .box {
     display: flex;

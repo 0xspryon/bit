@@ -1945,6 +1945,15 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                         input.rationale,
                       ),
                   );
+                  // Met ended the goal (slice 6d): its wind-down asks every other agent of it
+                  // to wrap up. This round's main agent is the one finishing its turn, and is
+                  // not asked.
+                  if (recorded.goalEnded)
+                    yield* announce(signals, {
+                      _tag: "goalChanged",
+                      targetId: caller.targetId,
+                      goalId: caller.goalId,
+                    });
                   return {
                     round_id: recorded.roundId,
                     goal_id: caller.goalId,

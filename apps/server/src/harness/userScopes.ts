@@ -1,7 +1,7 @@
 /**
  * One systemd **user scope** per agent process: a cgroup that holds the process and
  * everything it ever starts, so ending the session can end all of it (operator decision,
- * 2026-11-10, for Pi; slice 2 review M1).
+ * 2026-11-10, for Pi; slice 2 review M1; for Claude Code since bug-forge B fix 2).
  *
  * ## Why a cgroup, and why this one
  *
@@ -28,9 +28,9 @@
  *   **outside the server's own cgroup**. A memory cap on the server's unit no longer covers
  *   the agent (that is what {@link scopedCommand}'s `memoryMax` is for), and stopping the
  *   server's unit no longer kills its agents — the server's finalizers do on a `SIGTERM`;
- *   after a `SIGKILL` the agent exits on its stdin's EOF and the scope's own watcher
- *   ({@link SCOPE_SCRIPT}) ends the rest, and the startup reaper ({@link reapUserScopes})
- *   is left only a scope whose watcher was itself killed.
+ *   after a `SIGKILL` the scope's own watchers ({@link SCOPE_SCRIPT}) end it, one when the
+ *   server's pid goes and one when the agent's does, and the startup reaper
+ *   ({@link reapUserScopes}) is left only a scope whose watchers were themselves killed.
  *
  * The command `systemd-run` `exec`s is a short `/bin/sh` that starts that watcher and then
  * `exec`s the agent, so every property above holds of the agent itself
@@ -46,7 +46,8 @@
  *
  * ## Stopping, and what is ours
  *
- * Unit names are `bit-pi-<server>-<session>-<nonce>.scope`. `<server>` is a short hash of
+ * Unit names are `bit-pi-<server>-<session>-<nonce>.scope` (Pi) and
+ * `bit-cc-<server>-<session>-<nonce>.scope` (Claude Code, bug-forge B fix 2). `<server>` is a short hash of
  * this installation's fleet root ({@link serverScopeId}), so the several bit servers on one
  * machine (worktrees, data folders) never list or stop each other's scopes; `<nonce>` is per
  * process, so a session resumed while its previous process is still being stopped never
@@ -87,6 +88,9 @@ const CGROUP_ROOT = "/sys/fs/cgroup";
 /** Every Pi scope of every bit server starts with this: `systemctl --user list-units 'bit-pi-*'`. */
 export const PI_SCOPE_PREFIX = "bit-pi-";
 
+/** Every Claude Code scope of every bit server starts with this (bug-forge B fix 2). */
+export const CLAUDE_CODE_SCOPE_PREFIX = "bit-cc-";
+
 /**
  * How long the user manager gives a scope's processes after `SIGTERM` when *it* stops the
  * scope (the reaper's `systemctl stop`), before `SIGKILL`. Its default is 90 s.
@@ -115,6 +119,23 @@ export const serverScopeId = (huntRoot: string): string => {
 /** The prefix of every Pi scope one installation starts: `bit-pi-<server>-`. */
 export const piScopePrefix = (serverId: string): string =>
   `${PI_SCOPE_PREFIX}${serverId}-`;
+
+/** The prefix of every Claude Code scope one installation starts: `bit-cc-<server>-`. */
+export const claudeCodeScopePrefix = (serverId: string): string =>
+  `${CLAUDE_CODE_SCOPE_PREFIX}${serverId}-`;
+
+/**
+ * The same probe's answer under another prefix: one probe at startup decides for every
+ * driver, and each driver names its scopes with its own prefix, so a listing of one never
+ * shows the other's.
+ */
+export const withScopePrefix = (
+  availability: ScopeAvailability,
+  prefix: string,
+): ScopeAvailability =>
+  availability._tag === "available"
+    ? { _tag: "available", scopes: { ...availability.scopes, prefix } }
+    : availability;
 
 /** What a working probe found: everything a scope needs, decided once at startup. */
 export interface UserScopes {
@@ -241,7 +262,7 @@ export const probeUserScopes = (
     const unit = `${prefix}probe-${nonce()}.scope`;
     const ran = yield* Effect.result(
       run("systemd-run", [
-        ...scopeFlags(unit, "bit: can Pi sessions be contained", []),
+        ...scopeFlags(unit, "bit: can agent sessions be contained", []),
         "--",
         "cat",
         "/proc/self/cgroup",
@@ -298,8 +319,8 @@ export const scopeUnitFor = (scopes: UserScopes, sessionId: string): string =>
 const WATCH_GRACE_SECONDS = 1;
 
 /**
- * The shell every scope runs first: it starts a **watcher** in the scope and then `exec`s
- * the agent in its own place (follow-ups B, item 3).
+ * The shell every scope runs first: it starts one or two **watchers** in the scope and then
+ * `exec`s the agent in its own place (follow-ups B, item 3; bug-forge B fix 2).
  *
  * ## Why
  *
@@ -311,18 +332,32 @@ const WATCH_GRACE_SECONDS = 1;
  * other process in the scope `SIGTERM`, gives them {@link WATCH_GRACE_SECONDS}, then kills
  * the whole cgroup (`cgroup.kill`; one by one before Linux 5.14). The emptied scope unloads.
  *
+ * **The second watcher waits for the server** (`$1`, the pid {@link scopedCommand} is given
+ * as `watchedPid`; `-` for none) and does the same when *it* goes. An agent that does not
+ * exit on its stdin's EOF needs it: a Claude Code CLI whose server was `SIGKILL`ed in the
+ * middle of a turn finished the tool it was running (up to its own 600 s limit) and then
+ * went on with the turn — more model calls, more shell commands against the target, files
+ * written into its attempt's folder — with nobody supervising it, for 10+ minutes (phase B
+ * review 2, M1, measured on CC haiku and the z.ai instance). Watching the server ends that
+ * scope about 1.5 s after the kill, whatever the agent does with its stdin. The server is
+ * the agent's parent, so this is the parent-death signal Bun's `spawn` cannot ask for, and
+ * it reaches every process in the scope rather than the agent alone. A `bun --watch`
+ * restart keeps the server's pid, so it does not fire there; the startup reaper
+ * ({@link reapUserScopes}) and the owned-process records cover that case.
+ *
  * ## What it keeps
  *
  * The agent is `exec`ed by the shell `systemd-run` itself `exec`s, so it is still **the
  * process this server spawned**: the same pid (the owned-process record and its start-time
  * identity), the same stdin/stdout/stderr pipes, the same fd 3 (the credential), its own
- * process title, and its own exit code or signal. The watcher is a fork of the shell from
+ * process title, and its own exit code or signal. Each watcher is a fork of the shell from
  * before the `exec`, so it is the agent's child, in the scope from its first instruction;
  * it holds **none** of the agent's descriptors (`</dev/null >/dev/null 2>&1 3>&-`), so the
  * credential pipe, Pi's stdout and its stderr close when Pi's own copies do.
  *
  * The cgroup is read from `/proc/self/cgroup` before anything is forked, so the watcher
- * kills the scope it was started in and nothing else. A server alive when the agent dies
+ * kills the scope it was started in and nothing else. Whichever watcher fires first kills
+ * the other with the rest. A server alive when the agent dies
  * still stops the scope itself (`stopOwnedChild` over {@link scopeHandle}), as before; the
  * two converge, and whichever comes second finds less to do. A watcher killed by hand
  * leaves the scope to the startup reaper ({@link reapUserScopes}), as before.
@@ -332,9 +367,9 @@ const WATCH_GRACE_SECONDS = 1;
 export const SCOPE_SCRIPT = [
   'cg=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)',
   "main=$$",
-  "(",
-  '  tail --pid="$main" -s 0.5 -f /dev/null 2>/dev/null ||',
-  '    while kill -0 "$main" 2>/dev/null; do sleep 0.5; done',
+  "watched=$1",
+  "shift",
+  "end() {",
   "  self=$(exec sh -c 'echo $PPID')",
   '  for pid in $(cat "$cg/cgroup.procs" 2>/dev/null); do',
   '    [ "$pid" = "$self" ] || kill -TERM "$pid" 2>/dev/null',
@@ -342,7 +377,19 @@ export const SCOPE_SCRIPT = [
   `  sleep ${String(WATCH_GRACE_SECONDS)}`,
   '  echo 1 > "$cg/cgroup.kill" 2>/dev/null ||',
   '    kill -KILL $(cat "$cg/cgroup.procs" 2>/dev/null) 2>/dev/null',
+  "}",
+  "(",
+  '  tail --pid="$main" -s 0.5 -f /dev/null 2>/dev/null ||',
+  '    while kill -0 "$main" 2>/dev/null; do sleep 0.5; done',
+  "  end",
   ") </dev/null >/dev/null 2>&1 3>&- &",
+  'if [ "$watched" != - ]; then',
+  "  (",
+  '    tail --pid="$watched" -s 0.5 -f /dev/null 2>/dev/null ||',
+  '      while kill -0 "$watched" 2>/dev/null; do sleep 0.5; done',
+  "    end",
+  "  ) </dev/null >/dev/null 2>&1 3>&- &",
+  "fi",
   'exec "$@"',
 ].join("\n");
 
@@ -350,8 +397,9 @@ export const SCOPE_SCRIPT = [
 const SCOPE_SHELL_NAME = "bit-scope";
 
 /**
- * The command that runs `file args…` in a new scope `unit`, under the watcher that ends the
- * scope when `file` ends ({@link SCOPE_SCRIPT}). With `memoryMax` (systemd's syntax: `2G`),
+ * The command that runs `file args…` in a new scope `unit`, under the watchers that end the
+ * scope when `file` ends or when `watchedPid` (the server: `process.pid`) does
+ * ({@link SCOPE_SCRIPT}). With `memoryMax` (systemd's syntax: `2G`),
  * the scope is capped there with no swap, and **stopped whole** when the kernel kills
  * anything in it for memory (`OOMPolicy=stop`): an agent whose shell was killed under it
  * would otherwise carry on, its tool failing for a reason nobody is told.
@@ -361,6 +409,8 @@ export const scopedCommand = (
   input: {
     readonly description: string;
     readonly memoryMax: string | undefined;
+    /** The process whose exit also ends the scope; none when `undefined`. */
+    readonly watchedPid: number | undefined;
     readonly file: string;
     readonly args: readonly string[];
   },
@@ -379,6 +429,7 @@ export const scopedCommand = (
     "-c",
     SCOPE_SCRIPT,
     SCOPE_SHELL_NAME,
+    input.watchedPid === undefined ? "-" : String(input.watchedPid),
     input.file,
     ...input.args,
   ],
@@ -546,11 +597,11 @@ const properties = (text: string): ReadonlyMap<string, string> =>
 
 /**
  * Stops every scope whose name starts with `prefix` — at startup, all of them were left by
- * an earlier run of this installation (a `SIGKILL`ed server, a `bun --watch` restart). Its
- * Pi exited on its stdin's EOF and the scope's watcher ({@link SCOPE_SCRIPT}) normally ended
- * the rest within a second or two; what is left here is a scope whose watcher was killed
- * too (by the agent, or with the whole user session), still holding what Pi's agent left
- * running in the background, or one whose processes outlived the watcher's `SIGKILL`.
+ * an earlier run of this installation (a `SIGKILL`ed server, a `bun --watch` restart). After
+ * a `SIGKILL` the scope's watchers ({@link SCOPE_SCRIPT}) normally ended it within a second
+ * or two; what is left here is a scope whose watchers were killed too (by the agent, or with
+ * the whole user session), one a `bun --watch` restart left (the server kept its pid, so the
+ * watcher on it never fired), or one whose processes outlived the watcher's `SIGKILL`.
  * Failed scopes (an OOM kill nobody cleared) are cleared.
  *
  * **Before anything of this run's is spawned**, as for the owned-process records: a scope

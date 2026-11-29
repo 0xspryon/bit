@@ -141,11 +141,13 @@ import {
   type HarnessCandidate,
 } from "./harness/resolver";
 import {
+  claudeCodeScopePrefix,
   piScopePrefix,
   probeUserScopes,
   reapUserScopes,
   renderScopeReapOutcome,
   serverScopeId,
+  withScopePrefix,
   type ScopeAvailability,
 } from "./harness/userScopes";
 import { ScopeImportProgress } from "./import/progress";
@@ -173,6 +175,7 @@ import {
   WorkerStopping,
 } from "./run/steering";
 import { GoalLoop } from "./plan/goalLoop";
+import { GoalWindDowns } from "./plan/goalWindDown";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
@@ -319,15 +322,16 @@ const fleet = FleetStore.layer(HUNT_ROOT);
 const OWNED_PROCESSES = ownedProcessDirectory(HUNT_ROOT);
 
 /**
- * Every Pi scope this installation starts is named `bit-pi-<id>-…`, `<id>` a hash of the
- * fleet root (`harness/userScopes.ts`): the reaper below stops only these, never another
- * bit server's on this machine.
+ * Every Pi scope this installation starts is named `bit-pi-<id>-…`, and every Claude Code
+ * scope `bit-cc-<id>-…`, `<id>` a hash of the fleet root (`harness/userScopes.ts`): the
+ * reaper below stops only these, never another bit server's on this machine.
  */
 const PI_SCOPES = piScopePrefix(serverScopeId(HUNT_ROOT));
+const CLAUDE_CODE_SCOPES = claudeCodeScopePrefix(serverScopeId(HUNT_ROOT));
 
 /**
- * Ends harness processes a previous run of this process left behind: the Pi processes it
- * recorded, and the systemd scopes its Pi sessions ran in.
+ * Ends harness processes a previous run of this process left behind: the Pi processes and
+ * Claude Code CLIs it recorded, and the systemd scopes their sessions ran in.
  *
  * It exists because of one measured fact: `bun --watch` restarts us *in place*, reusing
  * the pid, and tears the old JavaScript context down in the same tick as the `SIGTERM` it
@@ -356,13 +360,17 @@ const reapOrphanedHarnesses = Effect.gen(function* () {
       else console.log(line);
     }
   }
-  // The Pi scopes a killed run left, with what its agents had running in the background.
-  // Looked for whether or not Pi is configured now: an instance removed from the file after
-  // a crash still left its scopes behind.
-  const scopes = yield* reapUserScopes(PI_SCOPES);
-  if (scopes.length > 0) {
+  // The agent scopes a killed run left, with what its agents had running in them. Looked
+  // for whether or not the driver is configured now: an instance removed from the file
+  // after a crash still left its scopes behind.
+  for (const [name, prefix] of [
+    ["pi", PI_SCOPES],
+    ["claude code", CLAUDE_CODE_SCOPES],
+  ] as const) {
+    const scopes = yield* reapUserScopes(prefix);
+    if (scopes.length === 0) continue;
     console.log(
-      `pi scopes: ${String(scopes.length)} left by a previous run of this process`,
+      `${name} scopes: ${String(scopes.length)} left by a previous run of this process`,
     );
     for (const outcome of scopes) {
       const line = `  ${renderScopeReapOutcome(outcome)}`;
@@ -373,22 +381,22 @@ const reapOrphanedHarnesses = Effect.gen(function* () {
 });
 
 /**
- * Whether Pi sessions get a systemd user scope each, probed once, after the reap and
- * before any harness layer is built (`piCandidate` reads it as its layer is built, which
- * the boot's order puts after this). Not probed when no Pi instance is configured.
+ * Whether agent sessions get a systemd user scope each, probed once, after the reap and
+ * before any harness layer is built (`piCandidate` and `claudeCodeCandidate` read it as
+ * their layers are built, which the boot's order puts after this). One probe for every
+ * driver; each names its scopes with its own prefix ({@link withScopePrefix}).
  */
-let piContainment: ScopeAvailability = {
+let agentContainment: ScopeAvailability = {
   _tag: "unavailable",
   reason: "the startup check did not run",
 };
 
-const checkPiContainment = Effect.gen(function* () {
-  if (!(INSTANCE_CONFIG ?? []).some((config) => config.driver === "pi")) return;
-  piContainment = yield* probeUserScopes(PI_SCOPES);
+const checkAgentContainment = Effect.gen(function* () {
+  agentContainment = yield* probeUserScopes(PI_SCOPES);
   console.log(
-    piContainment._tag === "available"
-      ? `pi containment: one systemd user scope per session (${PI_SCOPES}*.scope)`
-      : `pi containment: none — ${piContainment.reason}; a job a Pi agent leaves running in the background can outlive its session`,
+    agentContainment._tag === "available"
+      ? `agent containment: one systemd user scope per session (${PI_SCOPES}*.scope, ${CLAUDE_CODE_SCOPES}*.scope), ended with the session or with this server`
+      : `agent containment: none — ${agentContainment.reason}; a job an agent leaves running in the background can outlive its session, and after this server is killed outright a Claude Code CLI runs on until the next start ends it`,
   );
 });
 
@@ -576,9 +584,9 @@ const INSTANCE_CONFIG = ((): readonly InstanceConfig[] | undefined => {
 /**
  * One Claude Code instance, over the Claude Agent SDK.
  *
- * **No process of ours, and no `cwd` here.** The SDK spawns and owns the CLI per session,
- * and the directory is a per-session argument, so this layer has no long-lived process to
- * set up. The stock instance reads the user's own Claude Code login; a configured one reads
+ * **No long-lived process of ours, and no `cwd` here.** A CLI is spawned per session (by
+ * the harness, in a scope of its own when {@link agentContainment} allows), and the
+ * directory is a per-session argument, so this layer has no long-lived process to set up. The stock instance reads the user's own Claude Code login; a configured one reads
  * the login or provider settings in its own config folder, which bit passes as a path and
  * never opens.
  *
@@ -619,6 +627,10 @@ const claudeCodeCandidate = (
           HUNT_ROOT,
           config.instanceId,
         ),
+        // Contained like Pi's (bug-forge B fix 2): a scope per CLI, ended with this
+        // server, and a record the next boot ends it by.
+        recordDirectory: OWNED_PROCESSES,
+        containment: withScopePrefix(agentContainment, CLAUDE_CODE_SCOPES),
       }),
     ),
     modelLabels: modelLabelsOf(config),
@@ -660,7 +672,7 @@ const piCandidate = (config: PiInstanceConfig): HarnessCandidate => {
         instanceId: config.id,
         displayName: config.displayName,
         recordDirectory: OWNED_PROCESSES,
-        containment: piContainment,
+        containment: agentContainment,
         ...(config.memoryMax === undefined
           ? {}
           : { memoryMax: config.memoryMax }),
@@ -839,11 +851,7 @@ const agent =
         // supervisor; everything else it needs is a service below. `FleetStore` is a
         // requirement `RunSupervisor` does not have, because a round runs in a directory
         // this installation lays out rather than in the operator's own folder.
-        // The goal conversations are provided so a goal the planner finishes (Met, or Not met
-        // after its nothing-new rounds) has its goal-agent sessions closed. The same layer
-        // value as the one merged below, so the build memoises one instance.
         PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }).pipe(
-          Layer.provide(GoalConversations.layer),
           // The same instance as the one merged below: a goal the planner finishes has its
           // pending critical actions withdrawn (slice 6a fix 1).
           Layer.provide(goalCriticalActionsLayer),
@@ -905,6 +913,20 @@ const agent =
         // the MCP middleware writes. See `callCounter`.
         Layer.provide(callCounter),
       );
+
+/**
+ * The agent graph with the goals' wind-down on top (slice 6d, bug-forge B): it drives both
+ * supervisors, so it sits above them, and the browser API reads its status and pokes it as
+ * the one instance — handed across the listener's memo-map boundary with the others.
+ */
+const agentGraph = (
+  configured.length === 0
+    ? GoalWindDowns.none
+    : GoalWindDowns.layer({ windowMs: SETTINGS.windDownMs }).pipe(
+        Layer.provide(targetStores),
+        Layer.provide(fleet),
+      )
+).pipe(Layer.provideMerge(agent));
 
 /**
  * The listener, with the browser API's routes on it and the services it shares with the
@@ -993,6 +1015,9 @@ const endpoint = Layer.unwrap(
       // What running workers have done (goal-loop slice 5a): the browser's briefing panel
       // shows "Running now" from the one registry the run supervisor writes.
       | WorkerActivity
+      // The goals' wind-down (slice 6d): Pause and End poke the one driver, and the goal's
+      // view reads its status.
+      | GoalWindDowns
     >(),
     (shared) =>
       ControlPlaneEndpoint.layer({
@@ -1523,6 +1548,9 @@ const program = Effect.gen(function* () {
   // The chain survives a restart (goal-loop slice 5a): every intent whose chain waits on a
   // settled attempt is driven on from its stored position.
   yield* resumeWorkerChains;
+  // Every wind-down a stopped server left (slice 6d): the sweep settled what ran and the
+  // chains are driven on, so each finds nothing of its goal running and finishes.
+  yield* (yield* GoalWindDowns).begin;
   // Then the goal loop (slice 6c): heartbeats armed from startup and one dispatch check per
   // goal, only now the sweep is done and the chains are driven on — nothing it starts can
   // race them, and nothing starts twice.
@@ -1637,7 +1665,7 @@ const booted = await Effect.runPromiseExit(
     Effect.raceFirst(
       Effect.andThen(
         Effect.andThen(
-          Effect.andThen(reapOrphanedHarnesses, checkPiContainment),
+          Effect.andThen(reapOrphanedHarnesses, checkAgentContainment),
           Effect.andThen(
             prepareFleet.pipe(Effect.provide(fleet)),
             Effect.andThen(
@@ -1682,7 +1710,7 @@ const booted = await Effect.runPromiseExit(
                     briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
                   }).pipe(
                     Layer.provideMerge(
-                      Layer.mergeAll(agent, targetStores, fleet),
+                      Layer.mergeAll(agentGraph, targetStores, fleet),
                     ),
                   ),
                 ),

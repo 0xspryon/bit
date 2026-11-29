@@ -802,12 +802,37 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
               : "Goal resumed",
         body:
           event.kind === "goal.paused"
-            ? "The goal was paused: no new planner rounds or attempts start until it is resumed."
+            ? "The goal was paused: no new planner rounds or attempts start until it is resumed, and what runs is asked to wrap up."
             : (event.payload as { first?: unknown } | null)?.first === true
               ? "The goal was started: planner rounds and attempts may start."
               : "The goal was resumed: planner rounds and attempts may start again.",
         outcome: null,
       };
+    // A goal's wind-down finished (slice 6d): every worker and planner stage it asked has
+    // ended, and their sessions with them. Its goal-agent chats were never part of it.
+    case "goal.wound_down": {
+      const why = text(event.payload, "why");
+      const forced = count(event.payload, "forceStopped");
+      const restart = text(event.payload, "settledBy") === "restart";
+      return {
+        ...base,
+        kind: "record.other",
+        goalStatus: {
+          goalId: event.subjectId,
+          status: why === "paused" ? "paused" : "ended",
+        },
+        headline: "Wind-down finished",
+        body: restart
+          ? // Only what this server knows (bug-forge B fix 2): it holds none of the sessions,
+            // and the startup reaper ran before this was written. Whether a process the
+            // killed server left would not stop is the reaper's line, not this record's.
+            "The server stopped while the goal's agents wound down, cutting it short; this server holds none of the goal's worker or planner sessions. Agent processes the stopped server left behind were ended when it started again, and its startup log names any that would not stop."
+          : // Said as what is known when it is written (review 1, N1): a worker's chain step
+            // may still be ending its session for a few seconds after its turn ended.
+            `Every worker and planner stage the goal asked to wrap up has stopped working${forced > 0 ? `, ${String(forced)} of them force-stopped when the window ran out` : ""}; their sessions are ended as each one lets go. The goal chat stays open.`,
+        outcome: null,
+      };
+    }
     case "goal.defaults.saved":
       return {
         ...base,

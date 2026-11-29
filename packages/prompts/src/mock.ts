@@ -31,7 +31,9 @@ import { SCOPE_BLOCK_MARKER } from "./scope";
 import type { RenderValues } from "./template";
 import {
   handoffBriefValues,
+  resumeAfterPauseValues,
   summaryRequestValues,
+  windDownRequestValues,
   workerBriefValues,
 } from "./worker";
 
@@ -399,6 +401,53 @@ export const briefScenarios = (
           ...base,
           outcome: "when the operator stopped it",
           summaryMissing: "the attempt was stopped by the operator",
+        }),
+      },
+    ];
+  }
+  if (id === "pause-wind-down-request") {
+    return [
+      {
+        id: "worker",
+        label: "A running worker",
+        detail: "You paused the goal while worker 1 ran att-31.",
+        values: windDownRequestValues({
+          why: "paused",
+          minutes: 5,
+          role: "worker",
+        }),
+      },
+      {
+        id: "planner",
+        label: "A planner stage",
+        detail: "You ended the goal while round 4's main agent ran.",
+        values: windDownRequestValues({
+          why: "ended",
+          minutes: 5,
+          role: "planner",
+        }),
+      },
+    ];
+  }
+  if (id === "resume-after-pause") {
+    return [
+      {
+        id: "wound-down",
+        label: "Resumed after a wind-down",
+        detail:
+          "Attempt 1 was asked to wind down at the pause and wrote its summary.",
+        values: resumeAfterPauseValues({
+          thesis: question,
+          conditions: "one buyer account · lab · SAVE10 unused",
+          attemptNumber: 1,
+          attemptId: "att-31",
+          outcome: "with its outcome uncertain",
+          woundDown: true,
+          summary:
+            "Sent two concurrent POST /coupons/SAVE10/redeem requests from one session; both answered 200 (observation obs-12). I was about to repeat it with two sessions when the goal was paused. Next: two sessions of the same buyer, then read the order history.",
+          lastRequests:
+            "- http_request: POST /coupons/SAVE10/redeem\n- http_request: GET /orders/8812",
+          scopeBlock: SAMPLE_SCOPE_BLOCK,
         }),
       },
     ];

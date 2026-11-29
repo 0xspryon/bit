@@ -844,6 +844,7 @@ export const piHarness = (
             : scopedCommand(scopeUnitFor(scopes, purpose), {
                 description: `bit Pi ${purpose}`,
                 memoryMax,
+                watchedPid: process.pid,
                 file: command.file,
                 args: command.args,
               });
@@ -1447,6 +1448,8 @@ export const piHarness = (
               : scopedCommand(unit, {
                   description: `bit Pi session ${record.sessionId}`,
                   memoryMax,
+                  // Ended with the server too, not only when Pi exits (bug-forge B fix 2).
+                  watchedPid: process.pid,
                   file: binary,
                   args,
                 });

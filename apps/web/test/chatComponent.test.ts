@@ -919,7 +919,7 @@ describe("the goal agent's own half of the chat", () => {
     expect(html).toContain("no longer running");
   });
 
-  test("an ended goal has no composer and a sentence in its place", async () => {
+  test("an ended goal's chat keeps its composer, with a line saying the goal has ended (bug-forge B: goal chats are never ended by End or completion)", async () => {
     const ended = (targetId: string) =>
       goalView({
         targetId,
@@ -936,10 +936,13 @@ describe("the goal agent's own half of the chat", () => {
       fake.onGoal = (_baseUrl, targetId) => ok(ended(targetId));
     });
 
-    // Not a disabled box: an ended goal's agent has no authority left, and a control that
-    // cannot be pressed and does not say so is a question rather than an answer.
-    expect(html).not.toContain("<textarea");
-    expect(html).toContain("has ended, so its agent has no authority left");
+    // The operator talks the result over with the goal agent: the box stays, and a line
+    // says what the agent can no longer do.
+    expect(html).toContain("<textarea");
+    expect(html.replace(/\s+/g, " ")).toContain(
+      "This goal has ended. Its agent can still talk it over with you and read what was recorded; anything it would change or start is refused.",
+    );
+    expect(html).not.toContain("has no authority left");
   });
 
   test("the conversation's panel counts the messages the harness holds", async () => {
@@ -1230,7 +1233,7 @@ describe("the goal agent's own half of the chat", () => {
     expect(app.goalFiles.refusal?.sentence).toContain("'empty.txt' is empty");
   });
 
-  test("an ended goal has no composer, so there is nothing to attach to", async () => {
+  test("an ended goal's chat still takes files, as its composer stays (bug-forge B)", async () => {
     const ended = (targetId: string) =>
       goalView({
         targetId,
@@ -1247,10 +1250,8 @@ describe("the goal agent's own half of the chat", () => {
       fake.onGoal = (_baseUrl, targetId) => ok(ended(targetId));
     });
 
-    // The composer goes away whole, the attach control with it: an ended goal's agent has
-    // no authority left, and a file control that submitted into a refusal would be worse
-    // than a sentence that explains itself.
-    expect(html).not.toContain('type="file"');
+    // The composer stays whole, its attach control with it.
+    expect(html).toContain('type="file"');
     expect(html).toContain("This goal has ended");
   });
 });
