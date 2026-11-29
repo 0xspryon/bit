@@ -305,6 +305,39 @@ describe("the stream (A12 W1–W3)", () => {
     );
   });
 
+  test("a planner's stop message the harness never took is drawn from bit's record, last (W3)", async () => {
+    await arrived({
+      narration: {
+        items: [
+          replayItem(1, "turn.reply", "Probing the root page.", {
+            attemptId: ATTEMPT,
+            at: AT - 30_000,
+          }),
+        ],
+      },
+      attempt: {
+        status: "interrupted",
+        result: null,
+        stop: {
+          reason: "Premise disproven",
+          at: AT - 10_000,
+          by: "planner",
+          message: "Stopping you now: the root page says nothing about orders.",
+        },
+      },
+    });
+    const bubbles = [...(page()?.querySelectorAll(".you") ?? [])].map((each) =>
+      (each.textContent ?? "").replace(/\s+/g, " ").trim(),
+    );
+    expect(bubbles).toHaveLength(1);
+    expect(bubbles[0]).toMatch(
+      /^Planner: Stopping you now: the root page says nothing about orders\. \d\d:\d\d/u,
+    );
+    expect(
+      thread().indexOf("Planner: Stopping you now"),
+    ).toBeGreaterThan(thread().indexOf("Probing the root page."));
+  });
+
   test("end_attempt is one card, last: verdict, reason, the handoff summary and the worker that continues (W4)", async () => {
     await arrived({
       chain: 2,

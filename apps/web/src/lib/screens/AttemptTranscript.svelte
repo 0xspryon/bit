@@ -219,7 +219,69 @@
   const isEndCall = (item: LiveItem): boolean =>
     /(^|_)end_attempt$/u.test(item.toolName ?? item.tool ?? "");
   const shown = (item: LiveItem): boolean =>
-    !isEndCall(item) && item.kind !== "run.started" && item.kind !== "run.settled";
+    !isEndCall(item) &&
+    item.kind !== "run.started" &&
+    item.kind !== "run.settled" &&
+    // The harness's "taken" mark is for a chat's own queued rows; this page keeps none.
+    item.kind !== "turn.taken";
+
+  /**
+   * A planner's stop message, as bit recorded it (A12 W3: "its message is the last thing in
+   * the stream"), when the harness's transcript does not hold it: a stop ends the session
+   * right after its message goes in, and Pi takes a steer into its transcript only at its
+   * next step. The message is bit's own record of an agent's words, never the operator's.
+   */
+  const stopBubble = (items: readonly LiveItem[]): readonly LiveItem[] => {
+    const stop = attempt?.stop;
+    if (
+      stop === null ||
+      stop === undefined ||
+      stop.by !== "planner" ||
+      stop.message === undefined ||
+      stop.message === null ||
+      stop.message === ""
+    )
+      return [];
+    const message = stop.message;
+    if (
+      items.some(
+        (item) => item.kind === "turn.operator" && item.body.includes(message),
+      )
+    )
+      return [];
+    return [
+      {
+        _tag: "item",
+        id: `record:stop:${attemptId}`,
+        origin: "activity",
+        sequence: null,
+        kind: "turn.operator",
+        at: stop.at,
+        attemptId,
+        roundId: null,
+        goalId: null,
+        importId: null,
+        headline: "Planner",
+        body: `Planner: ${message}`,
+        tool: null,
+        toolName: null,
+        input: null,
+        output: null,
+        callId: null,
+        outcome: null,
+      },
+    ];
+  };
+
+  /** The replay's items with the stop's bubble in its place by time, the rest kept in order. */
+  const withStop = (items: readonly LiveItem[]): readonly LiveItem[] => {
+    const [bubble] = stopBubble(items);
+    if (bubble === undefined) return items;
+    const at = items.findIndex((item) => item.at > bubble.at);
+    return at < 0
+      ? [...items, bubble]
+      : [...items.slice(0, at), bubble, ...items.slice(at)];
+  };
 
   /** The replay as a chat's history: the server's items, nothing queued, nothing asked. */
   let replay = $derived<
@@ -233,7 +295,7 @@
             source: narration.source,
             note: narration.note,
             truncated: narration.truncated,
-            items: narration.items.filter(shown),
+            items: withStop(narration.items.filter(shown)),
             queued: [],
             question: null,
             at: Date.now(),
@@ -512,11 +574,13 @@
       {/if}
     </div>
     {#if attempt !== undefined && intent !== undefined}
+      <!-- The question gives way first, so the tail — when, why — always shows. -->
       <p class="sub">
-        Attempt {attempt.number} on <span
-          class="mono question"
-          title={intent.question}>{intent.question}</span
-        >{subLine === "" ? "" : ` · ${subLine}`}
+        <span class="sub-lead">Attempt {attempt.number} on</span>
+        <span class="mono question" title={intent.question}
+          >{intent.question}</span
+        >
+        {#if subLine !== ""}<span class="sub-tail">· {subLine}</span>{/if}
       </p>
     {/if}
   </header>
@@ -590,15 +654,29 @@
     flex: 1;
   }
   .sub {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
     margin: 0 0 0 34px;
-    overflow: hidden;
     color: var(--text-muted);
     font: 400 12px/18px var(--font-sans);
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .sub-lead,
+  .sub-tail {
+    flex: none;
+  }
+  .sub-tail {
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .question {
+    flex: 0 1 auto;
+    min-width: 40px;
+    overflow: hidden;
     color: var(--text-base);
+    text-overflow: ellipsis;
   }
   .mono {
     font-family: var(--font-mono);
