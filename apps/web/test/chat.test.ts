@@ -561,11 +561,9 @@ describe("the goal agent's worker writes pair by operation id (M1)", () => {
     );
   /** bit's delivery after Approve once: same operation id on the event, no writeId. */
   const deliveredOnApproval = () =>
-    chainRecord(
-      "Messaged Worker 1 from goal-agent session gs_1, with your approval.",
-    );
+    chainRecord("Messaged Worker 1 from the goal chat, with your approval.");
   const sentAtOnce = (op: string) =>
-    chainRecord("Messaged Worker 1 from goal-agent session gs_1.", op);
+    chainRecord("Messaged Worker 1 from the goal chat.", op);
 
   /** Each row as `<call id or -> → <body>`: what an operator reads, in order. */
   const read = (items: readonly LiveItem[]): string[] =>
@@ -586,7 +584,7 @@ describe("the goal agent's worker writes pair by operation id (M1)", () => {
     ]);
     expect(rows).toEqual([
       "c1 → Asked you to approve a critical message to Worker 1: why op_a",
-      "- → Messaged Worker 1 from goal-agent session gs_1, with your approval.",
+      "- → Messaged Worker 1 from the goal chat, with your approval.",
       "c2 → Asked you to approve a critical message to Worker 1: why op_b",
     ]);
   });
@@ -625,9 +623,9 @@ describe("the goal agent's worker writes pair by operation id (M1)", () => {
     ]);
     expect(rows).toEqual([
       "c1 → Asked you to approve a critical message to Worker 1: why op_a",
-      "- → Messaged Worker 1 from goal-agent session gs_1, with your approval.",
+      "- → Messaged Worker 1 from the goal chat, with your approval.",
       "c2 → Asked you to approve a critical message to Worker 1: why op_b",
-      "c3 → Messaged Worker 1 from goal-agent session gs_1.",
+      "c3 → Messaged Worker 1 from the goal chat.",
       "c4 → Asked you to stop Worker 1: reason op_d",
     ]);
   });
@@ -641,7 +639,7 @@ describe("the goal agent's worker writes pair by operation id (M1)", () => {
       worker("c2", "op_b", true),
     ]);
     expect(rows).toEqual([
-      "- → Messaged Worker 1 from goal-agent session gs_1, with your approval.",
+      "- → Messaged Worker 1 from the goal chat, with your approval.",
       "c1 → Asked you to approve a critical message to Worker 1: why op_a",
       "c2 → Asked you to approve a critical message to Worker 1: why op_b",
     ]);

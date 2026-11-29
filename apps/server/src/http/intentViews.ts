@@ -287,7 +287,10 @@ export const historyLine = (
       return {
         at,
         who: "goal_agent",
-        text: `Messaged ${worker} from goal-agent session ${text(field(payload, "goalSessionId")) ?? "?"}${field(payload, "critical") === true ? ", with your approval" : ""}.`,
+        // The session as the design names a goal chat (bug-forge C2 fix 2, N3): by its
+        // label, never its raw id. bit keeps no title of its own for a session, so the
+        // label is "the goal chat"; the record's `goalSessionId` still says which.
+        text: `Messaged ${worker} from the goal chat${field(payload, "critical") === true ? ", with your approval" : ""}.`,
       };
     }
     case "intent.critical_action.requested": {

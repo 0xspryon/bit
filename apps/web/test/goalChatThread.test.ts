@@ -41,7 +41,7 @@ test("an approval's delivery sits between the request and what the agent said af
     goalId: GOAL,
     items: [
       record(
-        "Messaged Worker 1 from goal-agent session gs_1, with your approval.",
+        "Messaged Worker 1 from the goal chat, with your approval.",
         AT + 2_000,
       ),
     ],
@@ -76,7 +76,7 @@ test("an approval's delivery sits between the request and what the agent said af
   );
   expect(bodies).toEqual([
     "Asked; waiting on you.",
-    "Messaged Worker 1 from goal-agent session gs_1, with your approval.",
+    "Messaged Worker 1 from the goal chat, with your approval.",
     "It was approved and delivered.",
   ]);
 });

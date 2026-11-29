@@ -1120,7 +1120,7 @@ describe("the goal agent's own half of the chat", () => {
         ),
         chainRecord(
           12,
-          "Messaged Worker 1 from goal-agent session gs_1, with your approval.",
+          "Messaged Worker 1 from the goal chat, with your approval.",
           undefined,
         ),
         workerCall("toolu_msg_2", "op_2"),

@@ -341,6 +341,20 @@ describe("projecting the record", () => {
       expect(approved.writeId).toBeUndefined();
     });
 
+    test("a message's line names the session by its label, never its raw id (bug-forge C2 fix 2, N3)", () => {
+      const sent = worker("intent.goal_message", {
+        attemptId: "att_1",
+        messageId: "m2",
+        critical: true,
+        actionId: "cra_1",
+        goalSessionId: "goal_1a2279347a7001eQEEytBCEKnl",
+      });
+      expect(sent.body).toBe(
+        "Messaged a worker from the goal chat, with your approval.",
+      );
+      expect(sent.body).not.toContain("goal_1a2279347a7001eQEEytBCEKnl");
+    });
+
     test("a settling carries none, and nor does any other step of the history", () => {
       const settled = worker(
         "intent.critical_action.settled",
