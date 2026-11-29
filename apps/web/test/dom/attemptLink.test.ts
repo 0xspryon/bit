@@ -287,7 +287,6 @@ describe("a link to an attempt transcript", () => {
   test("the Goals section draws no transcript of its own any more", async () => {
     // The inline transcript panel is gone (bug-forge C1): an attempt's transcript is its page.
     const { app } = await arrived();
-    app.lastAttempts = { [T]: ATTEMPT };
     app.toSection("goals");
     await settle();
     expect(document.querySelector(".attempt-page")).toBeNull();

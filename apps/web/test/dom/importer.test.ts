@@ -652,8 +652,6 @@ describe("D6: the model chip is the picker the operator already has", () => {
       { id: "thinkingLevel", value: "high" },
     ]);
     expect(high.getAttribute("aria-pressed")).toBe("true");
-    // A run's options are a different store: the importer's pick does not touch them.
-    expect(app.pickedModelOptions).toEqual([]);
   });
 
   test("once a session has started its harness is pinned and its model chip switches the model", async () => {

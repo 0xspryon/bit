@@ -59,7 +59,6 @@ import {
   planRoundView,
   refused,
   runStarted,
-  runningAttempt,
   runningRound,
   sessionProbe,
   targetCreated,
@@ -172,8 +171,9 @@ describe("connect", () => {
     expect(app.connectError).toBe("none");
     expect(fake.token).toBe("token-1");
     expect(app.targets.map((target) => target.id)).toEqual(["acme-corp"]);
-    expect(app.anyHarnessReady).toBe(true);
-    expect(app.effectiveModel).toBe("claude-sonnet-5");
+    expect(app.harnesses.map((entry) => entry.instanceId)).toEqual([
+      "claude-code",
+    ]);
   });
 
   test("an empty password asks the server nothing", async () => {
@@ -663,9 +663,8 @@ describe("runs", () => {
     app.runIntentId = "intent-1";
     await app.startRun();
 
-    expect(app.activeRun?.attemptId).toBe("attempt-7");
-    // Readable later, which is the only handle this tab keeps on a settled attempt.
-    expect(app.readableAttemptId).toBe("attempt-7");
+    // Its attempt card takes over (bug-forge C2): focused, on its intent.
+    expect(app.attemptFocus?.attemptId).toBe("attempt-7");
     // Cleared only once the server accepted it.
     expect(app.runIntentId).toBe("");
     expect(app.runDetail).toBe("");
@@ -695,95 +694,7 @@ describe("runs", () => {
 
     expect(app.runDetail).toBe(detail);
     expect(app.runIntentId).toBe("intent-1");
-    expect(app.activeRun).toBeUndefined();
-    expect(app.readableAttemptId).toBe("");
-  });
-
-  test("a run that stops settles, and the row goes with it", async () => {
-    const [app, fake] = await onTarget();
-    let settled = false;
-    fake.onStartRun = () => ok(runStarted({ attemptId: "attempt-7" }));
-    fake.onRuns = () =>
-      ok(settled ? [] : [runningAttempt({ attemptId: "attempt-7" })]);
-    fake.onStopRun = () => {
-      settled = true;
-      return ok({
-        attemptId: "attempt-7",
-        targetId: "acme-corp",
-        harnessSessionId: "harness-session-1",
-        status: "stopped",
-        credentialsRevoked: 1,
-        stoppedAt: AT,
-      });
-    };
-
-    app.runIntentId = "intent-1";
-    await app.startRun();
-    expect(app.activeRun?.attemptId).toBe("attempt-7");
-
-    await app.stopRun();
-
-    expect(app.activeRun).toBeUndefined();
-    expect(app.stopping).toBe(false);
-    expect(app.runDetail).toBe("");
-  });
-
-  /**
-   * The likeliest refusal of a stop is `unknown_attempt`: this tab was holding a run the
-   * server has already finished. Saying so is not enough — the stale row has to go, or
-   * the screen keeps offering to stop something that is over.
-   */
-  test("a stop the server does not recognise says so and drops the row", async () => {
-    const [app, fake] = await onTarget();
-    fake.onStartRun = () => ok(runStarted({ attemptId: "attempt-7" }));
-    let started = false;
-    fake.onRuns = () =>
-      ok(started ? [] : [runningAttempt({ attemptId: "attempt-7" })]);
-    fake.onStopRun = () => {
-      started = true;
-      return refused(
-        new RunRefused({
-          reason: "unknown_attempt",
-          detail: "that attempt is not running",
-        }),
-      );
-    };
-
-    app.runIntentId = "intent-1";
-    await app.startRun();
-    await app.stopRun();
-
-    expect(app.runDetail).toBe("that attempt is not running");
-    expect(app.activeRun).toBeUndefined();
-  });
-
-  test("a stop the goal agent's approved request got to first says when, in the operator's own time zone (slice 6b)", async () => {
-    const [app, fake] = await onTarget();
-    fake.onStartRun = () => ok(runStarted({ attemptId: "attempt-8" }));
-    fake.onRuns = () => ok([runningAttempt({ attemptId: "attempt-8" })]);
-    const approvedAt = Date.UTC(2026, 10, 9, 21, 5);
-    fake.onStopRun = () =>
-      refused(
-        new RunRefused({
-          reason: "unknown_attempt",
-          detail:
-            "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
-          alreadyStoppedAtGoalAgentRequest: approvedAt,
-        }),
-      );
-
-    app.runIntentId = "intent-1";
-    await app.startRun();
-    await app.stopRun();
-
-    const local = new Date(approvedAt).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-    expect(app.runDetail).toBe(
-      `Already stopped at the goal agent's request (your approval at ${local}). Your own stop and its reason were not recorded.`,
-    );
-    expect(app.runDetail).not.toContain("UTC");
+    expect(app.attemptFocus).toBeNull();
   });
 });
 
@@ -1264,6 +1175,43 @@ describe("intents", () => {
     expect(resume?.args[3]).toEqual({ fromAttemptId: "att-1", workerIndex: 0 });
   });
 
+  test("a stop the goal agent's approved request got to first says when, in the operator's own time zone, against the intent (slice 6b)", async () => {
+    const [app, fake] = await onGoal([
+      {
+        intentId: "intent-a",
+        status: "claimed",
+        claimedByAttemptId: "att-1",
+      },
+    ]);
+    const approvedAt = Date.UTC(2026, 10, 9, 21, 5);
+    fake.onStopRun = () =>
+      ok({
+        attemptId: "att-1",
+        targetId: "acme-corp",
+        harnessSessionId: "harness-session-1",
+        status: "stopped",
+        credentialsRevoked: 0,
+        stoppedAt: AT,
+        alreadyStoppedAtGoalAgentRequest: approvedAt,
+      });
+    app.openIntentDialog({
+      kind: "stop",
+      intentId: "intent-a",
+      attemptId: "att-1",
+    });
+    app.intentDialogText = "Strayed.";
+    await app.submitIntentDialog();
+
+    expect(app.intentMoveDetailId).toBe("intent-a");
+    expect(app.intentMoveDetail).toStartWith(
+      "Already stopped at the goal agent's request (your approval at ",
+    );
+    expect(app.intentMoveDetail).toEndWith(
+      "). Your own stop and its reason were not recorded.",
+    );
+    expect(app.intentMoveDetail).not.toContain("UTC");
+  });
+
   test("a run starts from the intent aimed at, which is then cleared and re-read as claimed", async () => {
     const [app, fake] = await onGoal([{ intentId: "intent-a" }]);
     app.chooseRun("intent-a");
@@ -1278,7 +1226,7 @@ describe("intents", () => {
       "intent-a",
     );
     expect(app.runIntentId).toBe("");
-    expect(app.activeRun?.attemptId).toBe("attempt-7");
+    expect(app.attemptFocus?.attemptId).toBe("attempt-7");
     // The row has to stop offering a run: it is claimed now, and only the server knows.
     expect(fake.countOf("intents")).toBe(before + 1);
   });
@@ -2108,8 +2056,6 @@ describe("a round trip that outlives the view it started in", () => {
       );
     fake.onStartRun = () =>
       ok(runStarted({ targetId: "alpha", attemptId: "alpha-run" }));
-    fake.onRuns = () =>
-      ok([runningAttempt({ targetId: "alpha", attemptId: "alpha-run" })]);
 
     await signIn(app);
     app.openTarget("alpha");
@@ -2126,10 +2072,6 @@ describe("a round trip that outlives the view it started in", () => {
     expect(app.viewTargetId).toBe("beta");
     expect(app.selectedId).toBe("beta");
     expect(app.counts?.goals).toBe(99);
-    // Alpha's run is still running. It must not be offered here, because Stop acts on
-    // whatever this answers with.
-    expect(app.activeRun).toBeUndefined();
-    expect(app.readableAttemptId).toBe("");
     // Not asked for at all: a refresh of a target that is off screen has nothing to
     // refresh, so it does not spend a request whose answer it would only discard.
     expect(fake.countOf("target")).toBe(asked);
@@ -2153,78 +2095,25 @@ describe("a round trip that outlives the view it started in", () => {
 
     expectTheViewIsBetas(app, fake, asked);
   });
-
-  test("a stop that lands late leaves the view where the operator put it", async () => {
-    const { app, fake } = await onAlpha();
-    app.runIntentId = "intent-1";
-    await app.startRun();
-    expect(app.activeRun?.attemptId).toBe("alpha-run");
-
-    const release = fake.hold("stopRun");
-    const stopping = app.stopRun();
-    app.openTarget("beta");
-    await settle();
-    const asked = fake.countOf("target");
-
-    release();
-    await stopping;
-    await settle();
-
-    expectTheViewIsBetas(app, fake, asked);
-  });
 });
 
-/* ── Reading a transcript says nothing about whether a run is over ───────────── */
+/* ── Reading a transcript ─────────────────────────────────────────────────────── */
 
-/**
- * No transcript source is evidence that a run has settled, so reading one never touches
- * the running list.
- *
- * There used to be one: a transcript the server had written itself could only exist once
- * the attempt settled, so seeing it was grounds to re-read the running list. That copy is
- * gone and the harness is the only source. `harness` says only that the harness still holds
- * the session, which a live run does too; `absent` and `unreachable` are also what a
- * foreign instance or an attempt with no session return. Inferring from any of them would
- * clear a row for a run that is still working, which is the worse mistake. A run that ends
- * while the tab watches is cleared by the live feed's `run.settled` frame instead.
- */
-describe("reading a transcript leaves the running list alone", () => {
-  /**
-   * One running row, one transcript read, and a server that has since noticed the run is
-   * over, which the transcript read must not act on whatever it answers.
-   */
+describe("reading a transcript", () => {
   const afterReading = async (
     source: "harness" | "pending" | "forgotten" | "none",
-  ): Promise<{ app: App; fake: FakeServer; runsBefore: number }> => {
+  ): Promise<{ app: App; fake: FakeServer }> => {
     const { app, fake } = open();
     fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
-    fake.onRuns = () => ok([runningAttempt({ attemptId: "attempt-7" })]);
     fake.onAttemptNarration = () =>
       ok(attemptNarration({ attemptId: "attempt-7", source }));
 
     await signIn(app);
     app.openTarget("acme-corp");
     await settle();
-    expect(app.activeRun?.attemptId).toBe("attempt-7");
-
-    // The server has settled it in the meantime, which is the situation the inference is
-    // about: this tab has no feed and would otherwise never find out.
-    fake.onRuns = () => ok([]);
-    const runsBefore = fake.countOf("runs");
     await app.loadTranscript("acme-corp", "attempt-7");
-    return { app, fake, runsBefore };
+    return { app, fake };
   };
-
-  test.each(["harness", "pending", "forgotten", "none"] as const)(
-    "a transcript that reads as %s leaves the running row alone",
-    async (source) => {
-      const { app, fake, runsBefore } = await afterReading(source);
-      expect(app.transcript?.source).toBe(source);
-      expect(app.activeRun?.attemptId).toBe("attempt-7");
-      // Not merely unchanged by luck: the list was never asked for again.
-      expect(fake.countOf("runs")).toBe(runsBefore);
-    },
-  );
 
   /**
    * Neither "gone" nor "could not ask" is an error: both are successful answers, and each

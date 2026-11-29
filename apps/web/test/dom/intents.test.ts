@@ -982,16 +982,8 @@ describe("fix round 1", () => {
     const { app, fake } = await openIntents([
       intentView({ intentId: "i-run", status: "open" }),
     ]);
-    // Another goal's attempt is running on this target.
-    app.runs = [
-      {
-        attemptId: "att-other",
-        targetId: "acme-corp",
-        intentId: "i-other",
-        harnessSessionId: "ses_other",
-        startedAt: AT,
-      },
-    ];
+    // Another goal's attempt is running on this target: only the server knows, and its
+    // cap says so by name.
     const detail =
       "target 'acme-corp' runs at most 1 attempt at once across its goals, and 1 is running: attempt att-other (intent i-other, goal goal_2). Wait for one to end or stop it, or raise \"Run at most (whole target)\" in Target settings; nothing was started.";
     fake.onStartRun = () =>

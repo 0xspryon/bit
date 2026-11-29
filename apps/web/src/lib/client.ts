@@ -1719,15 +1719,6 @@ export const server = {
     ),
 
   /**
-   * What the server is running right now, across every target.
-   *
-   * The only way a reloaded tab finds a run it started: the start response is the one
-   * other place an attempt id appears, and it does not survive a refresh.
-   */
-  runs: (baseUrl: string) =>
-    run(Effect.flatMap(client(baseUrl), (api) => api.fleet.runs())),
-
-  /**
    * Watches one target's live transcript, and hands back the way to stop.
    *
    * **The one call on this seam that is not a round trip**, which is why it is shaped

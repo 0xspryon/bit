@@ -26,6 +26,7 @@
     describedby,
     scrimCloses = false,
     closeButton = true,
+    closeDisabled = false,
     width = 560,
     maxHeight = 640,
     opener = null,
@@ -50,6 +51,13 @@
     scrimCloses?: boolean;
     /** The header's ×. A dialog whose footer is its one way out leaves it off. */
     closeButton?: boolean;
+    /**
+     * While true, the × is disabled and Escape does not close (bug-forge C2 fix 1, N2): a
+     * dialog waiting on a request it cannot take back — the Run dialog's start — matches
+     * its disabled Cancel. The caller says why in the dialog, so nothing is silently
+     * ignored.
+     */
+    closeDisabled?: boolean;
     /** The panel's width in px, before the window narrows it. */
     width?: number;
     /** The panel's tallest, in px, before the window shortens it (slice 5b fix 1, L9). */
@@ -88,7 +96,12 @@
   });
 </script>
 
-<svelte:window onkeydown={(event) => dialogKeydown(event, panel, onclose)} />
+<svelte:window
+  onkeydown={(event) =>
+    dialogKeydown(event, panel, () => {
+      if (!closeDisabled) onclose();
+    })}
+/>
 
 <!--
   The origin stays where the caller wrote the dialog; the layer inside it moves to the end
@@ -129,6 +142,7 @@
                 class="x"
                 type="button"
                 onclick={onclose}
+                disabled={closeDisabled}
                 aria-label="Close"
               >
                 <IconClose width="12" height="12" />
@@ -211,9 +225,13 @@
     font-size: 17px;
     cursor: pointer;
   }
-  .x:hover {
+  .x:hover:not(:disabled) {
     background: var(--overlay-hover);
     color: var(--text-base);
+  }
+  .x:disabled {
+    cursor: default;
+    opacity: 0.45;
   }
   .body {
     padding: 18px;

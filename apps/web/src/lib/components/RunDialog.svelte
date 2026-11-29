@@ -21,6 +21,7 @@
   import { IconPlay } from "../icons";
   import { notRunnableBecause, pillWords, suggestionText } from "../goalFormat";
   import { modelNameIn } from "../modelNames";
+  import { samePill } from "../modelPill";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -33,8 +34,12 @@
   /** The operator's pick, while the dialog is open; `undefined` until they change it. */
   let pick = $state<ModelPill | undefined>(undefined);
   let shown = $derived(pick ?? planned);
+  /**
+   * A change only when it runs something else (fix 1, N3): re-picking worker 1's own
+   * values, or naming the defaults its pill leaves unset, is no pick.
+   */
   let picked = $derived(
-    pick !== undefined && JSON.stringify(pick) !== JSON.stringify(planned),
+    pick !== undefined && !samePill(pick, planned, app.harnesses, "worker"),
   );
   // A new intent aimed at starts from its own chain.
   $effect(() => {
@@ -68,7 +73,11 @@
 </script>
 
 {#if intent !== undefined && app.openGoalId !== ""}
-  <Modal title="Run this intent" onclose={() => app.clearRunChoice()}>
+  <Modal
+    title="Run this intent"
+    closeDisabled={app.starting}
+    onclose={() => app.clearRunChoice()}
+  >
     {#snippet body()}
       <form
         class="dialog"
@@ -87,6 +96,7 @@
             role="worker"
             label="The run's harness, model and thinking"
             subject="This worker"
+            note="This run uses it; nothing is saved. Run starts it at once."
             disabled={app.starting}
             onchange={(next) => (pick = next)}
           />
@@ -114,6 +124,12 @@
         {/if}
         {#if noHarness !== ""}
           <p class="quiet">{noHarness}</p>
+        {/if}
+        {#if app.starting}
+          <p class="quiet" role="status">
+            Starting the run. This closes when the server answers; it cannot be
+            cancelled before then.
+          </p>
         {/if}
         {#if app.runDetail !== ""}
           <p class="error" role="alert">{app.runDetail}</p>

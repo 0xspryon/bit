@@ -43,6 +43,7 @@
     disabled = false,
     warning = false,
     subject = "This agent",
+    note: pickNote = "Saved with these settings; nothing runs until a round or a worker starts.",
   }: {
     value: ModelPill;
     instances: readonly HarnessInstanceView[];
@@ -56,6 +57,11 @@
     warning?: boolean;
     /** What the dialog's thinking column says the options are of. */
     subject?: string;
+    /**
+     * The picker's one line about what a pick does (bug-forge C2 fix 1, N1): a settings
+     * field's pick is saved with the form, the Run dialog's is the run's and runs at once.
+     */
+    note?: string;
   } = $props();
 
   let open = $state(false);
@@ -150,8 +156,7 @@
       {subject}
     >
       {#snippet note()}
-        Saved with these settings; nothing runs until a round or a worker
-        starts.
+        {pickNote}
       {/snippet}
     </ModelSelector>
   {/if}

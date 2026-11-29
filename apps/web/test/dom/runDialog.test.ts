@@ -13,6 +13,7 @@ import {
   RunRefused,
   type HarnessInstanceView,
   type IntentView,
+  type ModelOptionDescriptor,
 } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
@@ -81,14 +82,18 @@ const CHAIN: IntentView["chain"] = [
 ];
 
 const open = async (
-  intent: IntentView,
+  intent: IntentView | readonly IntentView[],
+  instances: readonly HarnessInstanceView[] = INSTANCES,
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
-  fake.onHarnesses = () => ok([...INSTANCES]);
+  fake.onHarnesses = () => ok([...instances]);
   const goal = goalView({ goalId: "goal_1", status: "running" });
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
-  fake.onIntents = () => ok({ intents: [intent] });
+  fake.onIntents = () =>
+    ok({
+      intents: Array.isArray(intent) ? [...intent] : [intent as IntentView],
+    });
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -235,5 +240,231 @@ describe("Run this intent opens a dialog (bug-forge C2)", () => {
       "Pi is configured but its binary would not start.",
     );
     expect(app.runIntentId).toBe("i-1");
+  });
+
+  test("its picker says the pick is the run's, not saved with any settings (fix 1, N1)", async () => {
+    const { app } = await open(
+      intentView({ intentId: "i-1", status: "open", chain: CHAIN }),
+    );
+    app.chooseRun("i-1");
+    await settle();
+    click(
+      dialog()?.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="dialog"]',
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    const all = text();
+    expect(all).toContain("This run uses it; nothing is saved.");
+    expect(all).not.toContain("Saved with these settings");
+  });
+
+  test("while a start is in flight, × is disabled like Cancel, Esc does not close, and the dialog says why (fix 1, N2)", async () => {
+    const { app, fake } = await open(
+      intentView({ intentId: "i-1", status: "open", chain: CHAIN }),
+    );
+    fake.onStartRun = (_baseUrl, targetId, intentId) =>
+      ok(runStarted({ targetId, intentId, attemptId: "att-1" }));
+    const release = fake.hold("startRun");
+    app.chooseRun("i-1");
+    await settle();
+    document
+      .querySelector<HTMLFormElement>("#run-dialog-form")
+      ?.requestSubmit();
+    await settle();
+    expect(app.starting).toBe(true);
+    const close = dialog()?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close"]',
+    );
+    expect(close?.disabled).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await settle();
+    expect(dialog()).not.toBeNull();
+    expect(text(dialog()?.querySelector('[role="status"]'))).toContain(
+      "Starting the run.",
+    );
+    release();
+    for (let index = 0; index < 4; index += 1) await settle();
+    expect(dialog()).toBeNull();
+  });
+
+  test("Esc closes it when nothing is in flight", async () => {
+    const { app } = await open(
+      intentView({ intentId: "i-1", status: "open", chain: CHAIN }),
+    );
+    app.chooseRun("i-1");
+    await settle();
+    expect(
+      dialog()?.querySelector<HTMLButtonElement>('button[aria-label="Close"]')
+        ?.disabled,
+    ).toBe(false);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await settle();
+    expect(dialog()).toBeNull();
+  });
+});
+
+/**
+ * The cases a review found the dialog getting wrong (bug-forge C2 fix 1): a level left over
+ * from an earlier changed run riding along on an unchanged one (M2), re-picking worker 1's
+ * own values counting as a change (N3, mutant R4), and a pick carried to another intent
+ * (mutant R5).
+ */
+describe("what the Run dialog sends (bug-forge C2 fix 1)", () => {
+  const EFFORT: ModelOptionDescriptor = {
+    id: "effort",
+    label: "Thinking",
+    type: "select",
+    options: [
+      { id: "default", label: "Default", isDefault: true },
+      { id: "low", label: "Low" },
+      { id: "high", label: "High" },
+    ],
+  };
+  /** Claude Code's default model offers thinking: the case the review's live run lacked. */
+  const THINKING: readonly HarnessInstanceView[] = [
+    {
+      instanceId: "claude-code",
+      driver: "claude-code",
+      displayName: "Claude Code",
+      version: "1",
+      ready: true,
+      auth: "authenticated",
+      isDefault: true,
+      defaultModel: "claude-sonnet-5",
+      models: [
+        {
+          id: "claude-sonnet-5",
+          label: "Sonnet 5",
+          optionDescriptors: [EFFORT],
+        },
+        { id: "claude-haiku-4-5", label: "Haiku 4.5" },
+      ],
+    },
+    {
+      instanceId: "pi-main",
+      driver: "pi",
+      displayName: "Pi",
+      version: "1",
+      ready: true,
+      auth: "authenticated",
+      isDefault: false,
+      defaultModel: "openai/gpt-5.6-luna",
+      models: [{ id: "openai/gpt-5.6-luna", optionDescriptors: [EFFORT] }],
+    },
+  ];
+  /** Worker 1 on the server's defaults: no harness, no model, no level named. */
+  const DEFAULTS: IntentView["chain"] = [
+    {
+      definitionId: "worker",
+      pill: { harness: null, model: null, thinking: null },
+      from: "default",
+      stage: null,
+    },
+  ];
+  const allStarts = (fake: FakeServer): string[] =>
+    fake.calls
+      .filter((call) => call.method === "startRun")
+      .map((call) => JSON.stringify(call.args[3]));
+  const openPicker = async (): Promise<Element | undefined> => {
+    click(
+      dialog()?.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="dialog"]',
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    return [...document.querySelectorAll('[role="dialog"]')].at(-1);
+  };
+  const pickRow = async (
+    picker: Element | undefined,
+    selector: string,
+    words: string,
+  ): Promise<void> => {
+    const row = [
+      ...(picker?.querySelectorAll<HTMLButtonElement>(selector) ?? []),
+    ].find((each) => text(each).startsWith(words));
+    expect(row).not.toBeUndefined();
+    click(row as HTMLButtonElement);
+    await settle();
+  };
+  const closePicker = async (): Promise<void> => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await settle();
+  };
+
+  test("an unchanged pill after a changed run with a thinking level sends nothing (M2)", async () => {
+    const { app, fake } = await open(
+      [
+        intentView({ intentId: "i-1", status: "open", chain: DEFAULTS }),
+        intentView({ intentId: "i-2", status: "open", chain: DEFAULTS }),
+      ],
+      THINKING,
+    );
+    fake.onStartRun = (_baseUrl, targetId, intentId) =>
+      ok(runStarted({ targetId, intentId, attemptId: `att-${intentId}` }));
+
+    // Run 1: the default instance's default model, changed to High.
+    app.chooseRun("i-1");
+    await settle();
+    await pickRow(await openPicker(), ".option-row", "High");
+    await closePicker();
+    expect(text(dialog())).toContain("Instead of worker 1's");
+    await submit();
+
+    // Run 2: the pill left as it opens.
+    app.chooseRun("i-2");
+    await settle();
+    expect(text(dialog())).not.toContain("Instead of worker 1's");
+    await submit();
+
+    expect(allStarts(fake)).toEqual([
+      JSON.stringify({
+        instanceId: "claude-code",
+        model: "claude-sonnet-5",
+        modelOptions: [{ id: "effort", value: "high" }],
+      }),
+      "{}",
+    ]);
+  });
+
+  test("picking worker 1's own defaults again is no change, and sends nothing (N3)", async () => {
+    const { app, fake } = await open(
+      intentView({ intentId: "i-1", status: "open", chain: DEFAULTS }),
+      THINKING,
+    );
+    fake.onStartRun = (_baseUrl, targetId, intentId) =>
+      ok(runStarted({ targetId, intentId, attemptId: "att-1" }));
+    app.chooseRun("i-1");
+    await settle();
+    // The model the default resolves to, named: the pill now carries the harness and model
+    // worker 1 leaves unset.
+    await pickRow(await openPicker(), ".model-row", "Sonnet 5");
+    await closePicker();
+    expect(text(dialog())).not.toContain("Instead of worker 1's");
+    await submit();
+    expect(allStarts(fake)).toEqual(["{}"]);
+  });
+
+  test("a pick is not carried to another intent aimed at (R5)", async () => {
+    const { app, fake } = await open(
+      [
+        intentView({ intentId: "i-1", status: "open", chain: DEFAULTS }),
+        intentView({ intentId: "i-2", status: "open", chain: DEFAULTS }),
+      ],
+      THINKING,
+    );
+    fake.onStartRun = (_baseUrl, targetId, intentId) =>
+      ok(runStarted({ targetId, intentId, attemptId: "att-1" }));
+    app.chooseRun("i-1");
+    await settle();
+    await pickRow(await openPicker(), ".option-row", "High");
+    await closePicker();
+    expect(text(dialog())).toContain("Instead of worker 1's");
+    // Aimed elsewhere without running: the dialog starts from that intent's chain.
+    app.chooseRun("i-2");
+    await settle();
+    expect(text(dialog())).not.toContain("Instead of worker 1's");
+    await submit();
+    expect(allStarts(fake)).toEqual(["{}"]);
   });
 });

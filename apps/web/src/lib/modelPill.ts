@@ -127,6 +127,27 @@ export const resolvePill = (
   };
 };
 
+/**
+ * Whether two pills run the same thing on this server now (bug-forge C2 fix 1, N3): the
+ * same instance, model and thinking level once each `null` part is read through its
+ * default. A pill that names worker 1's defaults explicitly is the same run as worker 1's.
+ */
+export const samePill = (
+  a: ModelPill,
+  b: ModelPill,
+  instances: readonly HarnessInstanceView[],
+  role: PromptRole,
+): boolean => {
+  const left = resolvePill(a, instances, role);
+  const right = resolvePill(b, instances, role);
+  return (
+    (left.instance?.instanceId ?? a.harness) ===
+      (right.instance?.instanceId ?? b.harness) &&
+    left.model === right.model &&
+    left.thinking === right.thinking
+  );
+};
+
 /** The pill as one line of text: `Claude Code · z.ai › GLM-5.3 Flash › High`. */
 export const pillText = (resolved: ResolvedPill): string =>
   [
