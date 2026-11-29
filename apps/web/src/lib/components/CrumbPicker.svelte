@@ -210,8 +210,9 @@
    * page's Intents and intent crumbs follow it, at 1024): its own name ellipses first.
    */
   .crumb-picker:has(> .crumb.long) {
-    flex: 0 1 auto;
+    flex: 0 10 auto;
     min-width: 80px;
+    max-width: 440px;
   }
   .crumb {
     display: flex;
@@ -233,7 +234,7 @@
   }
   .crumb.long {
     gap: 5px;
-    max-width: min(440px, 100%);
+    max-width: 100%;
     padding: 0 6px 0 8px;
     font-weight: 400;
   }

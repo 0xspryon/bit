@@ -890,7 +890,7 @@
   /* The attempt page's intent crumb (A12 W1): the question in mono, cut by CSS. */
   .crumb-plain.crumb-intent {
     display: inline-block;
-    flex: 0 1 auto;
+    flex: 0 10 auto;
     min-width: 0;
     max-width: 300px;
     overflow: hidden;
@@ -1069,8 +1069,9 @@
     flex: 0 1 auto;
     align-items: center;
     gap: 8px;
-    /* The theme toggle always fits: the crumbs give way before it (bug-forge C3, 1024). */
-    min-width: 30px;
+    /* The status chip and the theme toggle keep their room: the crumbs give way first
+       (bug-forge C3, an attempt page at 1024). */
+    min-width: fit-content;
     margin-left: auto;
   }
   .session-slot {
