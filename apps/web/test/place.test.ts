@@ -717,7 +717,7 @@ describe("replaying a place", () => {
       "/t/acme-corp/goals/goal-1/intents/intent-1/attempts/attempt-7",
     );
     // The Intents tab's own link puts the attempt page away: the list again.
-    applyPlace(app, {
+    void applyPlace(app, {
       kind: "goal",
       targetId: T,
       goalId: "goal-1",
