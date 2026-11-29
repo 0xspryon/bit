@@ -5900,7 +5900,7 @@ const makeStore = Effect.fnUntraced(function* () {
             });
           }
           const next = paused ? "paused" : "running";
-          if (status === next) return { changed: false };
+          if (status === next) return { changed: false, first: false };
           const first = !paused && goal.value.started_at === null;
           const updated = yield* sql<{ id: string }>`UPDATE goals
               SET status = ${next}, status_changed_at = ${now},
@@ -5934,7 +5934,7 @@ const makeStore = Effect.fnUntraced(function* () {
             payload: { goalId, from: status, to: next, first },
             recordedAt: now,
           });
-          return { changed: true };
+          return { changed: true, first };
         }),
       )
       .pipe(
@@ -11611,7 +11611,7 @@ export class ObservationStore extends Context.Service<
         goalId: string,
         paused: boolean,
       ) => Effect.Effect<
-        { readonly changed: boolean },
+        { readonly changed: boolean; readonly first: boolean },
         MutationError | DatabaseError | StoredRowError
       >;
       /** Every goal in this file with its counts, newest first. Read-only. */

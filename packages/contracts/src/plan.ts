@@ -285,6 +285,12 @@ export type StageRan = typeof StageRan.Type;
 export const STAGE_STOPPED_BY_OPERATOR = "Stop round";
 export const STAGE_STOPPED_BY_SERVER =
   "the server stopped while this stage ran";
+/**
+ * A stage still running when its goal's wind-down ran out (slice 6d): stopped by force. A
+ * stage asked to wind down that answered in time ends as it would have.
+ */
+export const STAGE_FORCE_STOPPED =
+  "force-stopped: its goal's wind-down ran out before it finished";
 
 /**
  * Whether an `interrupted` round was cut by this server stopping rather than by Stop round:

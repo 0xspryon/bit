@@ -92,6 +92,7 @@ import type { NarrationDetail } from "../harness/agentHarness";
 import { LIVE_HEARTBEAT } from "../run/liveTranscript";
 import { RunNarrations } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
+import { GoalWindDowns } from "../plan/goalWindDown";
 import { GoalCriticalActions } from "../plan/criticalActions";
 import { PlanSupervisor } from "../plan/planSupervisor";
 import {
@@ -257,6 +258,9 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
         }),
       ),
     active: Effect.succeed([]),
+    windDown: () => Effect.succeed({ _tag: "not_running" } as const),
+    forceStop: () => Effect.void,
+    endGoalSessions: () => Effect.succeed(0),
   }),
 );
 
@@ -435,6 +439,7 @@ const endpoint = Layer.unwrap(
         uploadMaxTotalBytes: SUITE_UPLOAD_MAX_TOTAL_BYTES,
       }).pipe(
         Layer.provide(BrowserSessions.layer),
+        Layer.provide(GoalWindDowns.none),
         Layer.provide(GoalCriticalActions.unavailable),
         // No harness in this suite, so no import can be started. `unavailable` refuses one
         // by name, which is exactly what a server without a harness answers — and keeps
@@ -1171,6 +1176,7 @@ describe("a workspace that would contain the target's own fleet directory", () =
             workspaceRoot: ownWorkspaceRoot,
           }).pipe(
             Layer.provide(BrowserSessions.layerWithPassword(ownPassword)),
+            Layer.provide(GoalWindDowns.none),
             Layer.provide(GoalCriticalActions.unavailable),
             Layer.provide(ScopeImporter.unavailable),
             Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),
@@ -2806,10 +2812,14 @@ describe("a target's goals", () => {
       await signedIn(`/targets/${first}/goals/${goalId}`),
     );
     expect(reread.body).toEqual(ended.body);
-    // Its conversation is closed with it (U13 review 3): the CLI does not idle on.
-    expect(conversationsClosed.filter((each) => each === goalId)).toEqual([
-      goalId,
-    ]);
+    // Its goal-agent sessions stay open (bug-forge B, the operator's decision 2, which
+    // overrules U13 review 3's close): the operator goes on talking to the goal agent.
+    expect(conversationsClosed.filter((each) => each === goalId)).toEqual([]);
+    // Ending started its wind-down; with nothing of it running here it reads as such.
+    expect(ended.body["windDown"]).toMatchObject({
+      why: ended.body["status"] === "ended" ? "ended" : "completed",
+      agents: 0,
+    });
   });
 
   test("a new goal is paused and never started, unpinned and needs nothing, and can start from the built-in defaults", async () => {
@@ -5585,6 +5595,7 @@ describe("a live connection that has nothing to say", () => {
             // not the heartbeat ever fired — which is the one thing being measured.
           }).pipe(
             Layer.provide(BrowserSessions.layerWithPassword(password)),
+            Layer.provide(GoalWindDowns.none),
             Layer.provide(GoalCriticalActions.unavailable),
             Layer.provide(ScopeImporter.unavailable),
             Layer.provide(TargetStores.layer.pipe(Layer.provide(ownFleet))),

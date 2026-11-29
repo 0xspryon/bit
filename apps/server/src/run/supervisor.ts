@@ -150,6 +150,7 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import type { HandoffRecord } from "../persistence/workerChainStore";
+import type { WindDownWhy } from "../persistence/windDownStore";
 import {
   sessionPermissions,
   attemptSteerMessage,
@@ -159,7 +160,9 @@ import {
   WORKER_ASSET_LINKS_PROTOCOL,
   handoffBriefText,
   renderScopeBlock,
+  resumeAfterPauseBriefText,
   summaryRequestMessage,
+  windDownRequestMessage,
   systemPromptText,
   taskReadyMessage,
   workerBriefText,
@@ -613,6 +616,17 @@ interface Supervised extends RunningAttempt {
    * chain — which reads {@link stopRequested}, the operator's — moves on rather than pauses.
    */
   plannerStopping: boolean;
+  /** Whether its opening prompt was accepted: before that a wind-down stops it instead. */
+  started: boolean;
+  /**
+   * Its goal's wind-down asked it to wrap up (slice 6d), set under {@link lock} once the
+   * request is in: it settles `interrupted` and its chain does not advance.
+   */
+  windingDown: { readonly why: WindDownWhy; readonly at: number } | undefined;
+  /** The window ran out and it is being stopped by force (slice 6d). */
+  forceStopping: boolean;
+  /** Its tool calls without a result yet, by call id: what a force-stop leaves uncertain. */
+  readonly openCalls: Map<string, string>;
 }
 
 /**
@@ -660,6 +674,8 @@ export interface ResumeInput extends Placement {
   readonly fromAttemptId: string;
   /** Which of the intent's chain workers runs it, 0-based. */
   readonly workerIndex: number;
+  /** The goal loop resumes it by itself (slice 6d: an intent the pause held). */
+  readonly startedAutomatically?: boolean | undefined;
   /**
    * The worker definition it runs as (slice 5b), when not that chain worker's own. Checked
    * by the caller: an active worker definition of the target, or the chain worker's own.
@@ -771,6 +787,31 @@ export class RunSupervisor extends Context.Service<
      * counts, and so does one writing its handoff summary.
      */
     readonly active: Effect.Effect<readonly ActiveRun[]>;
+    /**
+     * Asks one running attempt of a goal to wind down (slice 6d): its goal was paused,
+     * ended or completed. The "Pause wind-down request" is delivered as a steer is — at the
+     * worker's next step boundary — and recorded after; its turn is then waited for, and the
+     * attempt settles `interrupted` and does not advance its chain. A start still starting is
+     * stopped instead; an attempt whose turn already ended is left to its chain step, whose
+     * result counts as usual. Never fails; runs in this layer's scope, not the caller's.
+     */
+    readonly windDown: (input: WindDownInput) => Effect.Effect<WindDownAsked>;
+    /**
+     * Stops one attempt by force when its wind-down's window ran out (slice 6d): the tool
+     * call in flight, if any, is recorded as an uncertain outcome, then the attempt is
+     * interrupted on the operator's path without being called "Stopped by you". Never fails.
+     */
+    readonly forceStop: (attemptId: string) => Effect.Effect<void>;
+    /**
+     * Ends every worker session of a goal this process still holds whose run is over, and
+     * revokes every credential of its settled attempts (slice 6d): what a wind-down does last.
+     * A run still going, or still in its chain step, is left to its own fiber. Answers how
+     * many sessions it ended.
+     */
+    readonly endGoalSessions: (input: {
+      readonly targetId: string;
+      readonly goalId: string;
+    }) => Effect.Effect<number>;
   }
 >()("bit/run/RunSupervisor") {
   /**
@@ -899,9 +940,35 @@ export class RunSupervisor extends Context.Service<
           }),
         ),
       active: Effect.succeed([]),
+      windDown: () => Effect.succeed({ _tag: "not_running" } as const),
+      forceStop: () => Effect.void,
+      endGoalSessions: () => Effect.succeed(0),
     }),
   );
 }
+
+/** One attempt asked to wind down (slice 6d). */
+export interface WindDownInput {
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly attemptId: string;
+  readonly why: WindDownWhy;
+  /** Whole minutes it has left, for the request's words. */
+  readonly minutes: number;
+}
+
+/**
+ * What asking came to: `delivered` — the request is in its session (recorded at `at`, the
+ * attempt's own clock); `undelivered` — the harness would not take it, and the attempt is
+ * force-stopped when its window runs out; `stopping` — it was still starting and was stopped;
+ * `finishing` — its turn had already ended and its chain step runs as usual; `not_running`.
+ */
+export type WindDownAsked =
+  | { readonly _tag: "delivered"; readonly at: number }
+  | { readonly _tag: "undelivered"; readonly at: number }
+  | { readonly _tag: "stopping" }
+  | { readonly _tag: "finishing" }
+  | { readonly _tag: "not_running" };
 
 /** One attempt a goal has in flight in this process (goal-loop slice 6c). */
 export interface ActiveRun {
@@ -1168,7 +1235,13 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const sessionRefs = new Map<
     string,
-    { readonly ref: SessionRef; readonly harness: AgentHarness["Service"] }
+    {
+      readonly ref: SessionRef;
+      readonly harness: AgentHarness["Service"];
+      /** Whose goal it works (slice 6d): what a wind-down's last step ends. */
+      readonly goalId: string;
+      readonly targetId: string;
+    }
   >();
   /*
    * Until goal port W1 a target's folder held one run at a time (`workspace_busy`): OpenCode
@@ -1505,7 +1578,12 @@ const make = Effect.fnUntraced(function* (options?: {
     // it opened (fix 3, F1), and the chain can end it properly later: a harness recognises
     // its own `SessionRef`s by identity, so a ref rebuilt from the id is one it did not
     // hand out.
-    sessionRefs.set(ids.attemptId, { ref: session, harness });
+    sessionRefs.set(ids.attemptId, {
+      ref: session,
+      harness,
+      goalId: ids.goalId,
+      targetId: input.targetId,
+    });
 
     const credential = yield* credentials.issue({
       // A worker attempt, said rather than implied: the credential registry takes a
@@ -1605,7 +1683,11 @@ const make = Effect.fnUntraced(function* (options?: {
     targetId: string,
     attemptId: string,
     harnessSessionId: string,
-    report: { narrated: TerminalOutcome | undefined },
+    report: {
+      narrated: TerminalOutcome | undefined;
+      /** Tool calls without a result yet (slice 6d): what a force-stop leaves uncertain. */
+      readonly openCalls?: Map<string, string> | undefined;
+    },
   ) {
     const harness = yield* AgentHarness;
     const outcome = yield* Effect.result(
@@ -1621,6 +1703,15 @@ const make = Effect.fnUntraced(function* (options?: {
             : Effect.void,
           Effect.suspend(() => {
             if (entry.outcome !== undefined) report.narrated = entry.outcome;
+            if (report.openCalls !== undefined) {
+              if (entry.detail._tag === "toolCall")
+                report.openCalls.set(
+                  entry.detail.callId,
+                  `${entry.detail.tool === undefined ? "tool" : shownToolName(entry.detail.tool)}: ${toolInputLine(entry.detail.input, 300)}`,
+                );
+              else if (entry.detail._tag === "toolResult")
+                report.openCalls.delete(entry.detail.callId);
+            }
             return entry.detail._tag === "toolCall"
               ? activity.toolCall(
                   attemptId,
@@ -1665,6 +1756,12 @@ const make = Effect.fnUntraced(function* (options?: {
        * message's, not the work's.
        */
       readonly stoppedByPlanner?: boolean | undefined;
+      /**
+       * Its goal's wind-down asked it to wrap up (slice 6d): `interrupted`, first-hand,
+       * whether it answered in time or was stopped — the turn the harness last reports on is
+       * the wind-down request's, not the work's.
+       */
+      readonly woundDown?: boolean | undefined;
     },
   ) {
     const harness = yield* AgentHarness;
@@ -1674,7 +1771,9 @@ const make = Effect.fnUntraced(function* (options?: {
     const harnessSaid =
       asked._tag === "Success" ? asked.success.outcome : undefined;
     const status: AttemptTerminalStatus =
-      input.stoppedByPlanner === true && input.end._tag === "stopped"
+      (input.stoppedByPlanner === true && input.end._tag === "stopped") ||
+      (input.woundDown === true &&
+        (input.end._tag === "stopped" || input.end._tag === "waited"))
         ? "interrupted"
         : settlementFor({
             end: input.end,
@@ -1987,6 +2086,7 @@ const make = Effect.fnUntraced(function* (options?: {
             ? (attempt.handoff_reason ?? "none was written")
             : undefined,
       lastRequests,
+      woundDown: attempt.wind_down_at !== null,
     } satisfies HandoffSource;
   });
 
@@ -2197,8 +2297,12 @@ const make = Effect.fnUntraced(function* (options?: {
         const { store, harnessSessionId, provenance } = opened.success;
         const startedAt = Date.now();
 
-        const report: { narrated: TerminalOutcome | undefined } = {
+        const report: {
+          narrated: TerminalOutcome | undefined;
+          readonly openCalls: Map<string, string>;
+        } = {
           narrated: undefined,
+          openCalls: new Map(),
         };
 
         yield* Effect.addFinalizer(() =>
@@ -2238,6 +2342,8 @@ const make = Effect.fnUntraced(function* (options?: {
               narrated: report.narrated,
               stoppedByPlanner:
                 supervised.get(ids.attemptId)?.plannerStopping === true,
+              woundDown:
+                supervised.get(ids.attemptId)?.windingDown !== undefined,
             });
             remember(ids.attemptId, settled);
             const waitingStop = settledAnswers.get(ids.attemptId);
@@ -2374,6 +2480,10 @@ const make = Effect.fnUntraced(function* (options?: {
           handoffStopped: false,
           stopRequested: false,
           plannerStopping: false,
+          started: false,
+          windingDown: undefined,
+          forceStopping: false,
+          openCalls: report.openCalls,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -2405,6 +2515,8 @@ const make = Effect.fnUntraced(function* (options?: {
           return;
         }
 
+        // Its opening prompt is in: from here a wind-down asks rather than stops it.
+        entry.started = true;
         yield* Deferred.succeed(gate, started_);
         started = true;
 
@@ -2621,6 +2733,11 @@ const make = Effect.fnUntraced(function* (options?: {
        */
       readonly definitionId?: string | undefined;
       /**
+       * The intent's work was held by its goal's pause (slice 6d): the new attempt gets the
+       * "Resume after pause" brief about the attempt before it instead of the handoff brief.
+       */
+      readonly afterPause?: boolean | undefined;
+      /**
        * The chain attempt the claim goes back to if this start is refused (fix 3, F2): a
        * chain's next worker that cannot start hands the claim straight back, so the intent
        * is never open between two workers. Without it a refused start reopens the intent as
@@ -2704,7 +2821,9 @@ const make = Effect.fnUntraced(function* (options?: {
                   input.targetId,
                   start.handoff === undefined
                     ? "worker-attempt"
-                    : "next-worker-handoff",
+                    : start.afterPause === true
+                      ? "resume-after-pause"
+                      : "next-worker-handoff",
                 ),
                 scope: Effect.result(store.targetScope(input.targetId)),
                 // "Run at most (whole target)" (goal port W1).
@@ -2851,7 +2970,24 @@ const make = Effect.fnUntraced(function* (options?: {
                 earlierAttempts: claim.earlierAttempts,
                 folders,
               })
-            : handoffBriefText(template, {
+            : start.afterPause === true
+              ? resumeAfterPauseBriefText(template, {
+                  thesis: claim.question,
+                  conditions: drafts
+                    .map((draft) => draft.conditions)
+                    .filter((text) => text.trim() !== "")
+                    .join("\n"),
+                  attemptNumber: start.handoff.attemptNumber,
+                  attemptId: start.handoff.attemptId,
+                  outcome: start.handoff.outcome,
+                  summary: start.handoff.summary,
+                  summaryMissing: start.handoff.summaryMissing,
+                  lastRequests: start.handoff.lastRequests,
+                  woundDown: start.handoff.woundDown,
+                  scopeBlock,
+                  folders,
+                })
+              : handoffBriefText(template, {
                 thesis: claim.question,
                 conditions: drafts
                   .map((draft) => draft.conditions)
@@ -2867,7 +3003,11 @@ const make = Effect.fnUntraced(function* (options?: {
                 folders,
               });
         const task = taskReadyMessage(
-          start.handoff === undefined ? "worker-attempt" : "worker-handoff",
+          start.handoff === undefined
+            ? "worker-attempt"
+            : start.afterPause === true
+              ? "worker-resume"
+              : "worker-handoff",
         );
         const systemPrompt = systemPromptText({
           persona: agent.success.persona,
@@ -3156,6 +3296,15 @@ const make = Effect.fnUntraced(function* (options?: {
           return;
         }
 
+        // 1b. Its goal's wind-down asked it to wrap up (slice 6d): a paused-stop. The chain
+        //     does not advance and the intent is not completed: it goes back to open, keeping
+        //     its place, and the attempt's answer to the request is its handoff for the one
+        //     that resumes it. An operator's own Stop during the wind-down is a stop (2.).
+        if (attempt.wind_down_at !== null && attempt.stopped_at === null) {
+          yield* windDownHandoff(store, intent, attempt);
+          return;
+        }
+
         // 2a. A planner round stopped it (slice 6c): no summary is asked, and the chain
         //     moves on — to the next worker, which is handed the stop message, or, after the
         //     last, to the intent's outcome under the usual rules.
@@ -3290,6 +3439,65 @@ const make = Effect.fnUntraced(function* (options?: {
     );
 
   /**
+   * A wound-down attempt's chain step (slice 6d): its answer to the wind-down request is
+   * stored as its handoff summary — or why there is none — its session is ended, and the
+   * intent goes back to open with `intent.chain.wound_down`, which names the attempt and the
+   * worker to resume from. The goal loop resumes it with the "Resume after pause" brief once
+   * the goal runs again; Resume in another worker… does the same by hand.
+   */
+  const windDownHandoff = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    intent: StoredIntent,
+    attempt: AttemptRow,
+  ) {
+    if (attempt.handoff_state !== "stored") {
+      const entries = yield* readMessages(attempt);
+      const summary =
+        entries === undefined ? "" : summaryAfterWindDown(entries);
+      yield* store.recordHandoff(
+        attempt.id,
+        summary !== ""
+          ? { state: "stored", summary, reason: null }
+          : {
+              state: "missing",
+              summary: null,
+              reason:
+                entries === undefined
+                  ? "its transcript could not be read after the wind-down"
+                  : attempt.force_stopped_at !== null
+                    ? "it was force-stopped before it answered the wind-down request"
+                    : "it answered the wind-down request with nothing",
+            },
+      );
+    }
+    yield* endAttemptSession(attempt);
+    yield* store
+      .endChain({
+        intentId: intent.intentId,
+        heldBy: attempt.id,
+        status: "open",
+        kind: "intent.chain.wound_down",
+        payload: {
+          why: attempt.wind_down_why,
+          resumeFrom: attempt.id,
+          workerIndex: attempt.chain_index ?? 0,
+          woundDown: true,
+          forceStopped: attempt.force_stopped_at !== null,
+          status: attempt.status,
+        },
+      })
+      .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+    yield* Effect.logInfo(
+      "a wound-down attempt's intent went back to open, keeping its place in the chain",
+      {
+        intentId: intent.intentId,
+        attemptId: attempt.id,
+        forceStopped: attempt.force_stopped_at !== null,
+      },
+    );
+  });
+
+  /**
    * Starts the chain's next worker from `from`, skipping each one that cannot start (its
    * reason recorded), and completes the intent when none is left.
    */
@@ -3406,11 +3614,38 @@ const make = Effect.fnUntraced(function* (options?: {
       reason: refusal.reason,
       why,
     });
+    // The goal was paused while the chain moved on (slice 6d): the worker that finished
+    // counts as usual, and its next worker is held until the goal runs again — then the loop
+    // resumes the intent from here, with the "Resume after pause" brief.
+    const heldBy =
+      current.status === "claimed" ? current.claimedByAttemptId : null;
+    if (
+      refusal.reason === "goal_not_active" &&
+      goalStatus === "paused" &&
+      heldBy !== null &&
+      worker !== undefined
+    ) {
+      yield* store
+        .endChain({
+          intentId: intent.intentId,
+          heldBy,
+          status: "open",
+          kind: "intent.chain.wound_down",
+          payload: {
+            why: "paused",
+            resumeFrom: heldBy,
+            workerIndex: worker.index,
+            woundDown: false,
+            goalEnded: false,
+          },
+        })
+        .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+      return;
+    }
     yield* store
       .endChain({
         intentId: intent.intentId,
-        heldBy:
-          current.status === "claimed" ? current.claimedByAttemptId : null,
+        heldBy,
         status: "open",
         kind: "intent.chain.paused",
         payload: {
@@ -3745,9 +3980,12 @@ const make = Effect.fnUntraced(function* (options?: {
         detail: `attempt ${input.fromAttemptId} is not a settled attempt of intent ${input.intentId}`,
       });
     }
-    const handoff = yield* Effect.scoped(
+    const { handoff, held } = yield* Effect.scoped(
       Effect.flatMap(stores.open(input.targetId), (store) =>
-        handoffFrom(store, intent, attempt),
+        Effect.all({
+          handoff: handoffFrom(store, intent, attempt),
+          held: store.pauseHeld(input.intentId),
+        }),
       ),
     ).pipe(Effect.mapError(refuse));
     return yield* operatorClaim(
@@ -3759,12 +3997,16 @@ const make = Effect.fnUntraced(function* (options?: {
           workspace: input.workspace,
           targetFolder: input.targetFolder,
           title: input.title,
+          startedAutomatically: input.startedAutomatically,
         },
         {
           mode: { _tag: "continue", index: input.workerIndex },
           handoff,
           resumedFrom: input.fromAttemptId,
           definitionId: input.definitionId,
+          // The pause held this intent's work at this attempt (slice 6d): "Resume after
+          // pause", whoever resumes it.
+          afterPause: held?.resumeFrom === input.fromAttemptId,
         },
       ),
     );
@@ -4284,10 +4526,212 @@ const make = Effect.fnUntraced(function* (options?: {
     } satisfies AttemptStopped;
   });
 
+  /* ── The wind-down (slice 6d) ──────────────────────────────────────────── */
+
+  /**
+   * Stops a start that has not been answered yet, for its goal's wind-down: its cleanup
+   * gives the claim back, as a chain's own stop of a start does — not as an operator's, so
+   * the intent stays the loop's to start again once the goal runs.
+   */
+  const stopStartForWindDown = (
+    attemptId: string,
+    why: WindDownWhy,
+  ): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const fiber = yield* FiberMap.get(fibers, attemptId);
+      if (Option.isNone(fiber)) return false;
+      if (!startStops.has(attemptId))
+        startStops.set(attemptId, {
+          by: "chain",
+          why: `stopped while it started, because the goal was ${why === "paused" ? "paused" : why === "ended" ? "ended" : "completed"}`,
+        });
+      if (!supervised.has(attemptId)) releasingStarts.add(attemptId);
+      yield* Effect.forkDetach(Fiber.interrupt(fiber.value));
+      return true;
+    });
+
+  const windDown: RunSupervisor["Service"]["windDown"] = (input) =>
+    detached(
+      Effect.gen(function* () {
+        const held = supervised.get(input.attemptId);
+        const starting = startingRuns.get(input.attemptId);
+        if (
+          held === undefined ||
+          held.targetId !== input.targetId ||
+          held.goalId !== input.goalId
+        ) {
+          if (
+            held === undefined &&
+            starting !== undefined &&
+            starting.goalId === input.goalId
+          )
+            return (yield* stopStartForWindDown(input.attemptId, input.why))
+              ? ({ _tag: "stopping" } as const)
+              : ({ _tag: "not_running" } as const);
+          return { _tag: "not_running" } as const;
+        }
+        // Its opening prompt is not in yet: nothing has run to wind down, so it is stopped.
+        if (!held.started)
+          return (yield* stopStartForWindDown(input.attemptId, input.why))
+            ? ({ _tag: "stopping" } as const)
+            : ({ _tag: "not_running" } as const);
+        const template = yield* Effect.scoped(
+          Effect.flatMap(stores.open(input.targetId), (store) =>
+            briefText(store, input.targetId, "pause-wind-down-request"),
+          ),
+        ).pipe(Effect.orDie);
+        const message = windDownRequestMessage(template, {
+          why: input.why,
+          minutes: input.minutes,
+          role: "worker",
+        });
+        return yield* held.lock.withPermit(
+          Effect.gen(function* () {
+            // Its turn already ended: its chain step runs, and its result counts as usual.
+            if (held.ending) return { _tag: "finishing" } as const;
+            if (held.windingDown !== undefined)
+              return { _tag: "delivered", at: held.windingDown.at } as const;
+            // Delivered as a steer, preemptively: at the worker's next step boundary, after
+            // the tool call it is in returns (Pi), or by ending the turn it is in (Claude
+            // Code's Send now, which keeps the last tool result).
+            const delivered = yield* Effect.result(
+              held.harness
+                .prompt(held.harnessSessionId, message, {
+                  _tag: "steer",
+                  urgency: "preemptive",
+                  messageId: derivedMessageId(
+                    `${input.attemptId}/wind-down`,
+                    "request",
+                  ),
+                })
+                .pipe(Effect.timeout(askTimeout)),
+            );
+            if (delivered._tag === "Failure") {
+              const at = Date.now();
+              held.windingDown = { why: input.why, at };
+              yield* Effect.logWarning(
+                "a harness would not take a wind-down request; the attempt is force-stopped when its window runs out",
+                {
+                  attemptId: input.attemptId,
+                  detail: String(delivered.failure),
+                },
+              );
+              return { _tag: "undelivered", at } as const;
+            }
+            held.steered = true;
+            const at = yield* Effect.scoped(
+              Effect.flatMap(stores.open(input.targetId), (store) =>
+                store.recordAttemptWindDown({
+                  attemptId: input.attemptId,
+                  why: input.why,
+                  message,
+                }),
+              ),
+            ).pipe(
+              Effect.catchCause((cause) =>
+                Effect.as(
+                  Effect.logError(
+                    "a wind-down request reached a worker but could not be recorded",
+                    { attemptId: input.attemptId, cause },
+                  ),
+                  Date.now(),
+                ),
+              ),
+            );
+            held.windingDown = { why: input.why, at };
+            yield* Effect.logInfo("a worker attempt was asked to wind down", {
+              attemptId: input.attemptId,
+              goalId: input.goalId,
+              why: input.why,
+              delivered: delivered.success.delivered,
+            });
+            return { _tag: "delivered", at } as const;
+          }),
+        );
+      }),
+    );
+
+  const forceStop: RunSupervisor["Service"]["forceStop"] = (attemptId) =>
+    detached(
+      Effect.gen(function* () {
+        const fiber = yield* FiberMap.get(fibers, attemptId);
+        if (Option.isNone(fiber)) return;
+        const held = supervised.get(attemptId);
+        if (held === undefined || !held.started) {
+          yield* stopStartForWindDown(attemptId, "paused");
+          return;
+        }
+        if (held.forceStopping) return;
+        held.forceStopping = true;
+        // The call in flight, if any: whether it took effect is not known, and is said so.
+        const uncertainCall = [...held.openCalls.values()].at(-1) ?? null;
+        yield* Effect.scoped(
+          Effect.flatMap(stores.open(held.targetId), (store) =>
+            store.recordAttemptForceStop({ attemptId, uncertainCall }),
+          ),
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "a force-stop could not be recorded on its attempt; it is stopped anyway",
+              { attemptId, cause },
+            ),
+          ),
+        );
+        // In its chain step (a handoff summary): the step pauses as on a stop.
+        if (held.ending) held.handoffStopped = true;
+        held.stopRequested = true;
+        yield* Effect.logInfo(
+          "a worker attempt's wind-down ran out; it is stopped by force",
+          { attemptId, uncertainCall },
+        );
+        yield* Fiber.interrupt(fiber.value);
+      }),
+    ).pipe(Effect.catchCause(() => Effect.void));
+
+  const endGoalSessions: RunSupervisor["Service"]["endGoalSessions"] = (
+    input,
+  ) =>
+    detached(
+      Effect.gen(function* () {
+        let ended = 0;
+        for (const [attemptId, held] of [...sessionRefs]) {
+          if (held.goalId !== input.goalId || held.targetId !== input.targetId)
+            continue;
+          // A run still going, or in its chain step, ends its own session.
+          if (supervised.has(attemptId) || startingRuns.has(attemptId))
+            continue;
+          yield* endAttemptSession({
+            id: attemptId,
+            harness_session_id: held.ref.id,
+            harness_instance_id: null,
+          });
+          yield* credentials.revokeAttempt(attemptId);
+          ended += 1;
+        }
+        // Every settled attempt's credential, whoever holds its session: idempotent.
+        const attempts = yield* Effect.scoped(
+          Effect.flatMap(stores.open(input.targetId), (store) =>
+            store.attemptsForGoal(input.goalId),
+          ),
+        ).pipe(Effect.orElseSucceed(() => [] as readonly AttemptRow[]));
+        for (const attempt of attempts)
+          if (
+            attempt.status !== "running" &&
+            !supervised.has(attempt.id) &&
+            !startingRuns.has(attempt.id)
+          )
+            yield* credentials.revokeAttempt(attempt.id);
+        return ended;
+      }),
+    ).pipe(Effect.orElseSucceed(() => 0));
+
   return RunSupervisor.of({
     start,
     continueAttempt,
     stop,
+    windDown,
+    forceStop,
+    endGoalSessions,
     resume,
     steer,
     goalMessage,
@@ -4353,6 +4797,8 @@ interface HandoffSource {
   readonly summary: string | undefined;
   readonly summaryMissing: string | undefined;
   readonly lastRequests: string;
+  /** It was asked to wind down by its goal's pause (slice 6d). */
+  readonly woundDown: boolean;
 }
 
 /**
@@ -4367,6 +4813,24 @@ export const summaryAfterRequest = (
     if (
       entry.type === "user" &&
       entry.text.includes('kind="handoff-summary-request"')
+    )
+      from = index;
+  });
+  return lastAssistantText(from < 0 ? [] : entries.slice(from + 1)).trim();
+};
+
+/**
+ * A wound-down worker's answer (slice 6d): the assistant's words after the last
+ * `wind-down-request` message — its handoff summary for the attempt that resumes the intent.
+ */
+export const summaryAfterWindDown = (
+  entries: readonly MessageEntry[],
+): string => {
+  let from = -1;
+  entries.forEach((entry, index) => {
+    if (
+      entry.type === "user" &&
+      entry.text.includes('kind="wind-down-request"')
     )
       from = index;
   });

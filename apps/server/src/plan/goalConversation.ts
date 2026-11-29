@@ -607,8 +607,9 @@ const sessionView = (
   goalSessionId: row.goalSessionId,
   goalId: row.goalId,
   title: null,
+  // Only End session ends one (bug-forge B): an ended goal's chats stay open.
   state:
-    row.endedAt !== null || !goalOpen
+    row.endedAt !== null
       ? "ended"
       : pendingCritical > 0 || held?.waiting === true
         ? "needs_attention"
@@ -1231,12 +1232,10 @@ const make = Effect.fnUntraced(function* () {
         detail: `no goal ${input.goalId} is recorded in target ${input.targetId}, so there is nothing to talk about`,
       });
     }
-    if (!goalIsOpen(goal.status)) {
-      return yield* new GoalConversationRefused({
-        reason: "goal_not_active",
-        detail: `goal ${input.goalId} is ${goal.status}, so its agent's authority has ended: every write it made would be refused and no planner round can be opened on it. An ended goal is not reopened, and a different conclusion is a new goal.`,
-      });
-    }
+    // An ended goal's chat still takes messages (bug-forge B, the operator's decision 2: goal
+    // chats are never ended by Pause, End or completion): the operator talks the result over
+    // with the goal agent. Its writes are refused `goal_ended` by the store, tool by tool;
+    // reading still works. Nothing here reopens the goal.
 
     /*
      * The fast path: a conversation that is live **and has had its preamble**.
@@ -2015,13 +2014,8 @@ const make = Effect.fnUntraced(function* () {
               detail: `no goal ${input.goalId} is recorded in target ${input.targetId}, so there is no conversation to switch`,
             });
           }
-          // `send`'s rule: an ended goal takes no further turn, so nothing would run on it.
-          if (!goalIsOpen(goal.status)) {
-            return yield* new ConversationModelRefused({
-              reason: "conversation_ended",
-              detail: `goal ${input.goalId} is ${goal.status}, so its conversation takes no further turn and there is no model to switch.`,
-            });
-          }
+          // `send`'s rule (bug-forge B): an ended goal's chat still takes turns, so its model
+          // can still be switched.
           const session =
             read.session?.goalId === input.goalId ? read.session : undefined;
           if (session === undefined || session.harnessInstanceId === null) {

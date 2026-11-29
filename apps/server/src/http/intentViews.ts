@@ -190,6 +190,26 @@ export const historyLine = (
               ? `You stopped its worker while it started${stopReasonWords(text(field(payload, "stopReason")))}; nothing ran. It is open again, and Plan automatically leaves it to you: Run this intent starts it.`
               : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.`,
       };
+    case "intent.chain.wound_down": {
+      // Its goal's pause held it (slice 6d): a wound-down attempt, or a worker that finished
+      // before the pause whose next worker did not start. It keeps its place in the chain.
+      const why = text(field(payload, "why"));
+      const event =
+        why === "ended"
+          ? "the goal ended"
+          : why === "completed"
+            ? "the goal was completed"
+            : "the goal was paused";
+      const worker = workerName(field(payload, "workerIndex"));
+      return {
+        at,
+        who: "loop",
+        text:
+          field(payload, "woundDown") === true
+            ? `${field(payload, "forceStopped") === true ? `Its worker was force-stopped when the wind-down ran out (${event})` : `Its worker wound down (${event})`}. It is open again and keeps its place: ${why === "paused" || why === null ? `when the goal resumes, ${worker} starts a new attempt from it` : "its chain does not go on"}.`
+            : `${event.charAt(0).toUpperCase()}${event.slice(1)} as the chain moved on, so ${worker} did not start. It is open again and keeps its place: ${worker} starts when the goal resumes.`,
+      };
+    }
     case "intent.chain.no_result":
       return {
         at,
@@ -335,6 +355,7 @@ const STATUS_EVENTS: ReadonlySet<string> = new Set([
   "intent.completed",
   "intent.released",
   "intent.chain.paused",
+  "intent.chain.wound_down",
   "intent.chain.no_result",
   "intent.chain.none_ran",
   "intent.chain.start_refused",
@@ -573,6 +594,30 @@ const intentViewOf = (
                   ),
                   by: "operator" as const,
                 },
+        windDown:
+          row.wind_down_at === null
+            ? row.force_stopped_at === null
+              ? null
+              : {
+                  // Force-stopped without having been asked (a start, a handoff summary
+                  // that outlasted the window): said with the goal's own reason.
+                  why: "paused" as const,
+                  at: row.force_stopped_at,
+                  message: "",
+                  forceStoppedAt: row.force_stopped_at,
+                  uncertainCall: row.uncertain_call,
+                }
+            : {
+                why:
+                  row.wind_down_why === "ended" ||
+                  row.wind_down_why === "completed"
+                    ? row.wind_down_why
+                    : ("paused" as const),
+                at: row.wind_down_at,
+                message: row.wind_down_message ?? "",
+                forceStoppedAt: row.force_stopped_at,
+                uncertainCall: row.uncertain_call,
+              },
         failure: row.failure,
         resumedFrom: row.resumed_from,
         startedAutomatically: row.started_automatically === 1,
@@ -649,6 +694,7 @@ const intentViewOf = (
         (other) =>
           other.recordedAt >= at &&
           (other.kind === "intent.chain.paused" ||
+            other.kind === "intent.chain.wound_down" ||
             other.kind === "intent.chain.none_ran"),
       );
       return (

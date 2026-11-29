@@ -1584,12 +1584,22 @@ describe("a worker that cannot start (fix 1, H2)", () => {
         const events = await onStore(world, (store) =>
           store.intentEvents(intentId),
         );
+        // Paused: the pause holds the chain (slice 6d) — the worker that finished counts, and
+        // its next worker starts from it when the goal resumes. Ended: the chain stops.
         const paused = events.find(
-          (event) => event.kind === "intent.chain.paused",
+          (event) =>
+            event.kind ===
+            (how === "paused" ? "intent.chain.wound_down" : "intent.chain.paused"),
         );
-        expect(JSON.stringify(paused?.payload)).toContain(
-          how === "paused" ? "the goal is paused" : "the goal ended",
-        );
+        if (how === "paused")
+          expect(paused?.payload).toMatchObject({
+            why: "paused",
+            resumeFrom: started.attemptId,
+            workerIndex: 1,
+            woundDown: false,
+          });
+        else
+          expect(JSON.stringify(paused?.payload)).toContain("the goal ended");
         expect(events.map((event) => event.kind)).not.toContain(
           "intent.completed",
         );
@@ -1609,7 +1619,11 @@ describe("a worker that cannot start (fix 1, H2)", () => {
         expect(handoffLine).toBeDefined();
         expect(handoffLine).not.toContain("the next worker");
         expect(
-          lines.findIndex((line) => line.startsWith("The chain stopped")),
+          lines.findIndex((line) =>
+            line.startsWith(
+              how === "paused" ? "The goal was paused" : "The chain stopped",
+            ),
+          ),
         ).toBeGreaterThan(lines.indexOf(handoffLine ?? ""));
       } finally {
         await world.runtime.dispose();

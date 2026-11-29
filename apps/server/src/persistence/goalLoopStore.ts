@@ -53,6 +53,50 @@ export const CHAIN_LEFT_OPEN_KINDS = [
   "intent.chain.no_result",
 ] as const;
 
+/**
+ * The events that say what last put an open intent where it is: added, approved or reopened
+ * (the loop may start it), left open for the operator by its chain, or held by its goal's
+ * pause (`intent.chain.wound_down`, slice 6d: the loop resumes it).
+ */
+const LEAVE_KINDS = [
+  "intent.added",
+  "intent.approved",
+  "intent.reopened",
+  ...CHAIN_LEFT_OPEN_KINDS,
+  "intent.chain.wound_down",
+] as const;
+
+/** Where an intent the pause held resumes from (slice 6d). */
+export interface PauseHeld {
+  /** The attempt whose handoff the resumed attempt is given. */
+  readonly resumeFrom: string;
+  /** The chain worker that runs next, 0-based. */
+  readonly workerIndex: number;
+  /** Whether that attempt was itself wound down, or finished before the pause held its chain. */
+  readonly woundDown: boolean;
+}
+
+const pauseHeldOf = (payload: string | null): PauseHeld | undefined => {
+  if (payload === null) return undefined;
+  try {
+    const parsed = JSON.parse(payload) as {
+      readonly resumeFrom?: unknown;
+      readonly workerIndex?: unknown;
+      readonly woundDown?: unknown;
+    };
+    return typeof parsed.resumeFrom === "string" &&
+      typeof parsed.workerIndex === "number"
+      ? {
+          resumeFrom: parsed.resumeFrom,
+          workerIndex: parsed.workerIndex,
+          woundDown: parsed.woundDown === true,
+        }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /** A planner's stop the store would not record. */
 export class PlannerStopRefused extends Schema.TaggedError<PlannerStopRefused>()(
   "PlannerStopRefused",
@@ -168,26 +212,67 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
   const dispatchableIntents = Effect.fn("ObservationStore.dispatchableIntents")(
     function* (goalId: string) {
       const rows = yield* query(
-        sql<{ id: string; created_at: number }>`SELECT intents.id AS id,
-            intents.created_at AS created_at
-          FROM intents
-          WHERE intents.goal_id = ${goalId} AND intents.status = 'open'
-            AND COALESCE((SELECT events.kind FROM events
+        sql<{
+          id: string;
+          created_at: number;
+          last_kind: string | null;
+          last_payload: string | null;
+        }>`SELECT id, created_at, last_kind, last_payload FROM (
+            SELECT intents.id AS id, intents.created_at AS created_at,
+              (SELECT events.kind FROM events
                 WHERE events.subject_id = intents.id
-                  AND events.kind IN ('intent.added', 'intent.approved',
-                    'intent.reopened', 'intent.chain.paused',
-                    'intent.chain.none_ran', 'intent.chain.no_result')
-                ORDER BY events.sequence DESC LIMIT 1), 'intent.added')
+                  AND events.kind IN ${sql.in(LEAVE_KINDS)}
+                ORDER BY events.sequence DESC LIMIT 1) AS last_kind,
+              (SELECT events.payload FROM events
+                WHERE events.subject_id = intents.id
+                  AND events.kind IN ${sql.in(LEAVE_KINDS)}
+                ORDER BY events.sequence DESC LIMIT 1) AS last_payload
+            FROM intents
+            WHERE intents.goal_id = ${goalId} AND intents.status = 'open')
+          WHERE COALESCE(last_kind, 'intent.added')
               NOT IN ('intent.chain.paused', 'intent.chain.none_ran',
                 'intent.chain.no_result')
-          ORDER BY intents.created_at, intents.id`,
+          ORDER BY created_at, id`,
       );
       return rows.map((row) => ({
         intentId: row.id,
         createdAt: Number(row.created_at),
+        resume:
+          row.last_kind === "intent.chain.wound_down"
+            ? pauseHeldOf(row.last_payload)
+            : undefined,
       }));
     },
   );
+
+  /**
+   * Where an open intent the pause held resumes from (slice 6d): the attempt and the chain
+   * worker its latest `intent.chain.wound_down` names, when that is the last thing its chain
+   * did. `undefined` for any other intent — one an operator's stop left open is the operator's.
+   */
+  const pauseHeld = Effect.fn("ObservationStore.pauseHeld")(function* (
+    intentId: string,
+  ) {
+    const rows = yield* query(
+      sql<{
+        kind: string;
+        payload: string;
+        status: string;
+      }>`SELECT events.kind AS kind, events.payload AS payload, intents.status AS status
+          FROM events INNER JOIN intents ON intents.id = events.subject_id
+          WHERE events.subject_id = ${intentId}
+            AND events.kind IN ${sql.in(LEAVE_KINDS)}
+          ORDER BY events.sequence DESC LIMIT 1`,
+    );
+    const row = rows[0];
+    if (
+      row === undefined ||
+      row.status !== "open" ||
+      row.kind !== "intent.chain.wound_down"
+    )
+      return undefined;
+    return pauseHeldOf(row.payload);
+  });
 
   /** What is in flight under a goal. Usable inside a transaction: one read. */
   const workInFlight = Effect.fn("ObservationStore.workInFlight")(function* (
@@ -612,6 +697,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
     saveTargetRunLimit,
     claimedIntents,
     dispatchableIntents,
+    pauseHeld,
     workInFlight,
     runningGoals,
     plannerStopByMessageId,

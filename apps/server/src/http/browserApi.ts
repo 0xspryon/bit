@@ -186,6 +186,7 @@ import { importerSessionTitles } from "../import/importerTitle";
 import { ScopeImporter } from "../import/scopeImporter";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalCriticalActions } from "../plan/criticalActions";
+import { GoalWindDowns } from "../plan/goalWindDown";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import { isCriticalActionId } from "../plan/criticalQuestion";
 import { PlanSupervisor, whatChangedOf } from "../plan/planSupervisor";
@@ -659,7 +660,10 @@ const openableTarget = Effect.fnUntraced(function* (
  * screen, and a field added to either should be a compile error here instead of a number
  * that silently never arrives.
  */
-const goalView = (goal: StoredGoal): GoalView => ({
+const goalViewOf = (
+  goal: StoredGoal,
+  windDown: GoalView["windDown"],
+): GoalView => ({
   goalId: goal.goalId,
   targetId: goal.targetId,
   title: goal.title,
@@ -689,6 +693,7 @@ const goalView = (goal: StoredGoal): GoalView => ({
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,
+  windDown,
 });
 
 /** A target's goal defaults as the defaults page reads them; built-in while none are saved. */
@@ -1521,6 +1526,24 @@ const fleetHandlers = HttpApiBuilder.group(
     const conversations = yield* GoalConversations;
     // Critical actions (slice 6a): answered from the goal chat's dock, by question id.
     const critical = yield* GoalCriticalActions;
+    // The goals' wind-down (slice 6d): what a goal's view says while its agents wrap up.
+    const windDowns = yield* GoalWindDowns;
+    /**
+     * A goal as a browser reads it, with its wind-down: the clock from the goal's row, what
+     * still runs and its deadline from the driver — or, before the driver has looked, the
+     * goal's own window from its clock.
+     */
+    const goalView = (goal: StoredGoal): GoalView => {
+      if (goal.windDown === null) return goalViewOf(goal, null);
+      const status = windDowns.status(goal.goalId);
+      return goalViewOf(goal, {
+        why: goal.windDown.why,
+        startedAt: goal.windDown.startedAt,
+        agents: status?.agents ?? 0,
+        deadlineAt:
+          status?.deadlineAt ?? goal.windDown.startedAt + windDowns.windowMs,
+      });
+    };
     /**
      * Answer's briefs already sent, by target, goal and question (goal port P4 review, low):
      * the goal-agent session each opened (`undefined` while the send is in flight) and how
@@ -3338,15 +3361,15 @@ const fleetHandlers = HttpApiBuilder.group(
        * already ended — and this handler only translates, so the three can never drift
        * from what the store enforces.
        *
-       * Nothing here touches the supervisor. Ending a goal records that it is over; a run
-       * already going under it is left alone, and stopping one is `stopRun`'s job.
+       * **What runs winds down** (slice 6d): the end's transaction starts the goal's
+       * wind-down (or escalates a pause's, keeping its clock), and the `goalChanged` this
+       * announces drives it — every running worker and the round in flight are asked to wrap
+       * up, force-stopped when the window runs out, and every worker and planner session is
+       * ended (`plan/goalWindDown.ts`). Mark as complete is the same route.
        *
-       * **Its conversation is closed** (U13 review 3), once the end is recorded: an ended
-       * goal takes no further message (`GoalConversations.send` refuses it), so the goal
-       * agent's session held here — an idle CLI with its MCP servers, about 800 MB on Claude
-       * Code — would otherwise stay until the server stops. Closing ends that session and
-       * revokes its credential; the transcript stays the harness's and still replays. A
-       * turn still running is cut, as a Stop would: the goal it worked for is over.
+       * **Its goal-agent sessions are not closed** (bug-forge B, the operator's decision 2,
+       * which overrules U13 review 3's close): the operator goes on talking to the goal agent
+       * about a goal that has ended. Its writes are refused `goal_ended` as before; it reads.
        */
       endGoal: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
@@ -3388,8 +3411,9 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
           );
         }
-        // Idempotent, never fails, and a goal with no session held here closes nothing.
-        yield* conversations.closeGoal(params.goalId);
+        // Its goal-agent sessions stay open (bug-forge B, the operator's decision 2): the
+        // operator goes on talking to the goal agent about a goal that has ended. Its running
+        // workers and planner stage wind down instead (slice 6d), driven from the signal below.
         // Its pending critical actions are withdrawn (slice 6a fix 1) — after its end is
         // recorded, which refuses any new one (fix 2) — and nothing is sent or stopped for
         // an ended goal; an answer after it is refused.
@@ -3405,13 +3429,20 @@ const fleetHandlers = HttpApiBuilder.group(
       /**
        * Pauses a running goal or resumes a paused one, as the operator. Paused: no new
        * planner rounds and no new attempts start (the store's `openRound` and `claimIntent`
-       * refuse them). Nothing running is stopped this slice; the wind-down is slice 6's.
+       * refuse them), and what runs winds down (slice 6d): the pause's transaction starts the
+       * wind-down and the `goalChanged` below drives it (`plan/goalWindDown.ts`). A Resume
+       * inside the window does not cancel it; new work starts under "Run at most".
+       *
+       * **The first Start** of a goal that has never run (bug-forge B, phase A review) also
+       * announces `goalStarted`: the goal loop opens its first planner round at once rather
+       * than at the ten-minute heartbeat.
        */
       pauseGoal: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        let first = false;
         const goal = yield* withTargetStore(stores, row.targetId, (store) =>
           Effect.gen(function* () {
-            yield* store
+            const changed = yield* store
               .setGoalPaused(
                 {
                   callerScope: operatorScope(row.targetId),
@@ -3425,6 +3456,7 @@ const fleetHandlers = HttpApiBuilder.group(
                   goalRefusal(store, row.targetId, params.goalId, error),
                 ),
               );
+            first = changed.first === true;
             return yield* store.loadGoal(params.goalId);
           }),
         ).pipe(
@@ -3444,6 +3476,12 @@ const fleetHandlers = HttpApiBuilder.group(
           targetId: row.targetId,
           goalId: params.goalId,
         });
+        if (first)
+          yield* announce(signals, {
+            _tag: "goalStarted",
+            targetId: row.targetId,
+            goalId: params.goalId,
+          });
         return goalView(goal);
       }),
 

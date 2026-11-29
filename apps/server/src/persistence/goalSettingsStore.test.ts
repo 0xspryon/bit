@@ -1035,18 +1035,19 @@ describe("pause and resume", () => {
     );
     expect(outcome.created?.status).toBe("paused");
     expect(outcome.created?.startedAt).toBeNull();
-    expect(outcome.pausedNew).toEqual({ changed: false });
-    expect(outcome.started).toEqual({ changed: true });
+    expect(outcome.pausedNew).toEqual({ changed: false, first: false });
+    // The first start says so (bug-forge B): the loop opens the goal's first round at once.
+    expect(outcome.started).toEqual({ changed: true, first: true });
     expect(outcome.afterStart?.status).toBe("running");
     const startedAt = outcome.afterStart?.startedAt;
     expect(typeof startedAt).toBe("number");
     // Recorded once: a later resume keeps the first start.
     expect(outcome.afterResume?.startedAt).toBe(startedAt);
     expect(outcome.whilePaused?.startedAt).toBe(startedAt);
-    expect(outcome.paused).toEqual({ changed: true });
-    expect(outcome.again).toEqual({ changed: false });
+    expect(outcome.paused).toEqual({ changed: true, first: false });
+    expect(outcome.again).toEqual({ changed: false, first: false });
     expect(outcome.whilePaused?.status).toBe("paused");
-    expect(outcome.resumed).toEqual({ changed: true });
+    expect(outcome.resumed).toEqual({ changed: true, first: false });
     expect(outcome.afterResume?.status).toBe("running");
     expect(outcome.refused).toMatchObject({ reason: "conflict" });
     expect(outcome.missing).toMatchObject({ reason: "invalid" });

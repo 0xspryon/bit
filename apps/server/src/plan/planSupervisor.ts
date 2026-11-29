@@ -72,6 +72,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   PlanRefused,
+  STAGE_FORCE_STOPPED,
   STAGE_STOPPED_BY_OPERATOR,
   STAGE_STOPPED_BY_SERVER,
   bitMcpServerName,
@@ -121,11 +122,13 @@ import {
   steerMessage,
   systemPromptText,
   taskReadyMessage,
+  windDownRequestMessage,
   type RoundOpeningKind,
   type StageDrafts,
   type WhatChanged,
 } from "@bit/prompts";
 import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
+import type { WindDownWhy } from "../persistence/windDownStore";
 import { SessionTasks } from "../agent/sessionTasks";
 import { plannerTask } from "../agent/taskContent";
 import { WorkerActivity } from "../run/workerActivity";
@@ -159,7 +162,6 @@ import {
   type StoredWhatChanged,
 } from "../persistence/goalLoopStore";
 import { optionalBitSkills } from "../skills/skillStore";
-import { GoalConversations } from "./goalConversation";
 import { GoalCriticalActions } from "./criticalActions";
 
 /**
@@ -530,6 +532,22 @@ export class PlanSupervisor extends Context.Service<
     }) => Effect.Effect<SteerAttempt, PlanRefused>;
     /** The rounds this process is supervising right now, from the fiber map itself. */
     readonly running: Effect.Effect<readonly RunningRound[]>;
+    /**
+     * Asks a round's running stage to wind down (slice 6d): its goal was paused, ended or
+     * completed. The "Pause wind-down request" goes into the stage's session as a steer, and
+     * no later stage of the round starts; a round between stages starts no more. Answers
+     * when it was asked (the round's clock), or `undefined` when no such round runs here.
+     */
+    readonly windDown: (input: {
+      readonly roundId: string;
+      readonly why: WindDownWhy;
+      readonly minutes: number;
+    }) => Effect.Effect<number | undefined>;
+    /**
+     * Stops a round by force when its wind-down's window ran out (slice 6d): Stop round's
+     * path, its stage recorded as force-stopped rather than stopped by the operator.
+     */
+    readonly forceStop: (roundId: string) => Effect.Effect<void>;
   }
 >()("bit/plan/PlanSupervisor") {
   /**
@@ -616,6 +634,8 @@ export class PlanSupervisor extends Context.Service<
       // `start`, which is where the fact belongs.
       steer: () => Effect.succeed({ _tag: "noLiveRound" }),
       running: Effect.succeed([]),
+      windDown: () => Effect.succeed(undefined),
+      forceStop: () => Effect.void,
     }),
   );
 }
@@ -665,12 +685,6 @@ const make = Effect.fnUntraced(function* (options?: {
   const narrations = yield* RunNarrations;
   const calls = yield* McpCallCounter;
   const endpoints = yield* WorkerEndpoints;
-  /**
-   * The goal conversations, when this process has them: a goal the planner finishes has its
-   * goal-agent sessions closed the way the operator's end closes them. Optional so a suite
-   * that never opens a conversation need not build the service.
-   */
-  const conversations = yield* Effect.serviceOption(GoalConversations);
   /** The goal agents' critical actions, withdrawn when the planner finishes a goal. */
   const criticalActions = yield* Effect.serviceOption(GoalCriticalActions);
   /** The goal loop's signals (slice 6c), when the process runs one. */
@@ -869,7 +883,84 @@ const make = Effect.fnUntraced(function* (options?: {
      * the settlement itself revoked.
      */
     readonly revoked: { count: number };
+    /**
+     * The round's wind-down (slice 6d): set once its goal's wind-down asked it, under
+     * {@link RoundContext.windLock}; no stage starts after it. `stage` is the stage now
+     * prompted, which the request goes into.
+     */
+    readonly wind: {
+      asked: { readonly why: WindDownWhy; readonly at: number; readonly minutes: number } | undefined;
+      delivered: boolean;
+      stage:
+        | {
+            readonly harness: AgentHarness["Service"];
+            readonly sessionId: string;
+            readonly stage: number;
+          }
+        | undefined;
+    };
+    readonly windLock: Semaphore.Semaphore;
   }
+
+  /** Every round this process drives, by id, for its wind-down (slice 6d). */
+  const contexts = new Map<string, RoundContext>();
+  /** Rounds being stopped by force: their stage reads "force-stopped" (slice 6d). */
+  const forced = new Set<string>();
+
+  /**
+   * Sends the wind-down request into the stage now prompted, under the round's wind lock,
+   * once: a failure is logged, and the window's force-stop follows.
+   */
+  const deliverWindDown = (ctx: RoundContext): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const asked = ctx.wind.asked;
+      const stage = ctx.wind.stage;
+      if (asked === undefined || stage === undefined || ctx.wind.delivered)
+        return;
+      ctx.wind.delivered = true;
+      const store = yield* stores.open(ctx.input.targetId);
+      const template = yield* briefText(
+        store,
+        ctx.input.targetId,
+        "pause-wind-down-request",
+      );
+      const message = windDownRequestMessage(template, {
+        why: asked.why,
+        minutes: asked.minutes,
+        role: "planner",
+      });
+      const sent = yield* Effect.result(
+        stage.harness
+          .prompt(stage.sessionId, message, {
+            _tag: "steer",
+            urgency: "preemptive",
+            messageId: `${ctx.roundId}-s${String(stage.stage)}-wind-down`,
+          })
+          .pipe(Effect.timeout(askTimeout)),
+      );
+      if (sent._tag === "Failure")
+        yield* Effect.logWarning(
+          "a planner stage would not take its wind-down request; it is stopped when the window runs out",
+          { roundId: ctx.roundId, stage: stage.stage, detail: String(sent.failure) },
+        );
+      yield* store
+        .recordRoundWindDown({ roundId: ctx.roundId, why: asked.why, message })
+        .pipe(Effect.ignore);
+      yield* Effect.logInfo("a planner round's stage was asked to wind down", {
+        roundId: ctx.roundId,
+        stage: stage.stage,
+        why: asked.why,
+        delivered: sent._tag === "Success",
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.catchCause((cause) =>
+        Effect.logError("a planner stage's wind-down request failed", {
+          roundId: ctx.roundId,
+          cause,
+        }),
+      ),
+    );
 
   /**
    * Runs one stage to its end and says what it came to. Never fails: every failure is the
@@ -1202,9 +1293,11 @@ const make = Effect.fnUntraced(function* (options?: {
                   roundId,
                   plan.stage,
                   "interrupted",
-                  stopping.has(roundId)
-                    ? STAGE_STOPPED_BY_OPERATOR
-                    : STAGE_STOPPED_BY_SERVER,
+                  forced.has(roundId)
+                    ? STAGE_FORCE_STOPPED
+                    : stopping.has(roundId)
+                      ? STAGE_STOPPED_BY_OPERATOR
+                      : STAGE_STOPPED_BY_SERVER,
                 ),
               );
             })
@@ -1242,6 +1335,10 @@ const make = Effect.fnUntraced(function* (options?: {
         );
       }
 
+      // The goal is winding down (slice 6d): a stage not yet prompted does not start.
+      if (ctx.wind.asked !== undefined)
+        return yield* skip(windDownSkip(ctx.wind.asked.why));
+
       // 6. The prompt — a trigger pointing at its task (slice F). Never resubmitted.
       const prompted = yield* Effect.result(
         harness.prompt(
@@ -1255,6 +1352,27 @@ const make = Effect.fnUntraced(function* (options?: {
         return yield* skip(
           `${ranOn} would not take its message: ${prompted.failure.message}`,
         );
+      // The stage a wind-down reaches (slice 6d), and the request at once when one came while
+      // its prompt was being taken.
+      yield* Semaphore.withPermit(ctx.windLock)(
+        Effect.andThen(
+          Effect.sync(() => {
+            ctx.wind.stage = {
+              harness,
+              sessionId: session.id,
+              stage: plan.stage,
+            };
+          }),
+          deliverWindDown(ctx),
+        ),
+      );
+      yield* Effect.addFinalizer(() =>
+        Semaphore.withPermit(ctx.windLock)(
+          Effect.sync(() => {
+            ctx.wind.stage = undefined;
+          }),
+        ),
+      );
 
       const live = steerable.get(input.goalId);
       if (
@@ -1425,8 +1543,8 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /**
    * Settles the round once its chain has run, been stopped or crashed: the row, the fence,
-   * every grant of the round and its stages, and — when the planner finished the goal — the
-   * goal's conversations.
+   * every grant of the round and its stages, and — when the planner finished the goal — its
+   * pending critical actions; its wind-down is signalled (slice 6d).
    */
   const settle = Effect.fnUntraced(function* (
     store: ObservationStore["Service"],
@@ -1531,10 +1649,17 @@ const make = Effect.fnUntraced(function* (options?: {
         input.targetId,
         input.goalId,
       );
-    if (finished && Option.isSome(conversations)) {
-      yield* conversations.value.closeGoal(input.goalId);
+    // Its goal-agent sessions are never ended by the goal finishing (bug-forge B, the
+    // operator's decision 2): the operator keeps talking to the goal agent about it. Its
+    // workers and planner stages are wound down (slice 6d), driven from this signal.
+    if (finished) {
+      yield* announce(signals, {
+        _tag: "goalChanged",
+        targetId: input.targetId,
+        goalId: input.goalId,
+      });
       yield* Effect.logInfo(
-        "the planner finished a goal; its goal-agent sessions were closed",
+        "the planner finished a goal; its workers wind down and its goal-agent sessions stay open",
         { roundId, goalId: input.goalId },
       );
     }
@@ -1600,6 +1725,7 @@ const make = Effect.fnUntraced(function* (options?: {
           main: undefined,
         };
         steerable.set(input.goalId, live);
+        contexts.set(roundId, ctx);
 
         let concluded = false;
         yield* Effect.addFinalizer(() =>
@@ -1639,14 +1765,20 @@ const make = Effect.fnUntraced(function* (options?: {
                 }),
               );
               stopping.delete(roundId);
+              forced.delete(roundId);
+              contexts.delete(roundId);
               supervised.delete(roundId);
               yield* releaseGoal(input.goalId, roundId);
+              // A round its goal's wind-down cut before its main agent finished is stopped,
+              // not uncertain (slice 6d): its stages say which ran and which never started.
               const status: RoundTerminalStatus =
                 ending._tag === "stopped"
                   ? "interrupted"
                   : ending._tag === "waited" && mainDone
                     ? "settled"
-                    : "uncertain";
+                    : ending._tag === "waited" && ctx.wind.asked !== undefined
+                      ? "interrupted"
+                      : "uncertain";
               const settled = yield* settle(store, ctx, status, ending);
               remember(roundId, settled);
               // The heartbeat re-arms from here, and a trigger held while the round ran
@@ -2012,6 +2144,8 @@ const make = Effect.fnUntraced(function* (options?: {
       opening: opening.success,
       trigger,
       revoked: { count: 0 },
+      wind: { asked: undefined, delivered: false, stage: undefined },
+      windLock: Semaphore.makeUnsafe(1),
     };
 
     const gate = yield* Deferred.make<PlanRoundStarted, PlanRefused>();
@@ -2074,6 +2208,51 @@ const make = Effect.fnUntraced(function* (options?: {
       stoppedAt: Date.now(),
     });
   });
+
+  const windDown: PlanSupervisor["Service"]["windDown"] = (input) =>
+    Effect.gen(function* () {
+      const ctx = contexts.get(input.roundId);
+      if (ctx === undefined) return undefined;
+      return yield* Semaphore.withPermit(ctx.windLock)(
+        Effect.gen(function* () {
+          if (ctx.wind.asked !== undefined) return ctx.wind.asked.at;
+          const at = Date.now();
+          ctx.wind.asked = { why: input.why, at, minutes: input.minutes };
+          if (ctx.wind.stage !== undefined) yield* deliverWindDown(ctx);
+          else
+            // Between stages: nothing to tell, and no further stage starts.
+            yield* Effect.scoped(
+              Effect.flatMap(stores.open(ctx.input.targetId), (store) =>
+                store.recordRoundWindDown({
+                  roundId: input.roundId,
+                  why: input.why,
+                  message: "",
+                }),
+              ),
+            ).pipe(Effect.ignore);
+          return at;
+        }),
+      );
+    });
+
+  const forceStop: PlanSupervisor["Service"]["forceStop"] = (roundId) =>
+    Effect.gen(function* () {
+      const fiber = yield* FiberMap.get(fibers, roundId);
+      if (Option.isNone(fiber)) return;
+      const ctx = contexts.get(roundId);
+      if (ctx !== undefined)
+        yield* Effect.scoped(
+          Effect.flatMap(stores.open(ctx.input.targetId), (store) =>
+            store.recordRoundForceStop(roundId),
+          ),
+        ).pipe(Effect.ignore);
+      forced.add(roundId);
+      yield* Effect.logInfo(
+        "a planner round's wind-down ran out; it is stopped by force",
+        { roundId },
+      );
+      yield* Fiber.interrupt(fiber.value);
+    }).pipe(Effect.catchCause(() => Effect.void));
 
   const steer: PlanSupervisor["Service"]["steer"] = Effect.fn(
     "PlanSupervisor.steer",
@@ -2188,8 +2367,14 @@ const make = Effect.fnUntraced(function* (options?: {
     stop,
     steer,
     running: Effect.sync(() => [...supervised.values()]),
+    windDown,
+    forceStop,
   });
 });
+
+/** Why a stage never started (slice 6d): its goal's wind-down came first. */
+const windDownSkip = (why: WindDownWhy): string =>
+  `its goal was ${why === "paused" ? "paused" : why === "ended" ? "ended" : "completed"} before this stage started, so the round winds down without it`;
 
 /**
  * The opening a round's trigger chooses (goal-loop slice 5 of 6c's decisions): a

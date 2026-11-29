@@ -173,6 +173,7 @@ import {
   WorkerStopping,
 } from "./run/steering";
 import { GoalLoop } from "./plan/goalLoop";
+import { GoalWindDowns } from "./plan/goalWindDown";
 import { HarnessSessionStatus } from "./recovery/harnessStatus";
 import {
   CONTINUATION_SETTING,
@@ -839,11 +840,7 @@ const agent =
         // supervisor; everything else it needs is a service below. `FleetStore` is a
         // requirement `RunSupervisor` does not have, because a round runs in a directory
         // this installation lays out rather than in the operator's own folder.
-        // The goal conversations are provided so a goal the planner finishes (Met, or Not met
-        // after its nothing-new rounds) has its goal-agent sessions closed. The same layer
-        // value as the one merged below, so the build memoises one instance.
         PlanSupervisor.layerWith({ budget: PLANNER_ROUND_BUDGET }).pipe(
-          Layer.provide(GoalConversations.layer),
           // The same instance as the one merged below: a goal the planner finishes has its
           // pending critical actions withdrawn (slice 6a fix 1).
           Layer.provide(goalCriticalActionsLayer),
@@ -905,6 +902,20 @@ const agent =
         // the MCP middleware writes. See `callCounter`.
         Layer.provide(callCounter),
       );
+
+/**
+ * The agent graph with the goals' wind-down on top (slice 6d, bug-forge B): it drives both
+ * supervisors, so it sits above them, and the browser API reads its status and pokes it as
+ * the one instance — handed across the listener's memo-map boundary with the others.
+ */
+const agentGraph = (
+  configured.length === 0
+    ? GoalWindDowns.none
+    : GoalWindDowns.layer({ windowMs: SETTINGS.windDownMs }).pipe(
+        Layer.provide(targetStores),
+        Layer.provide(fleet),
+      )
+).pipe(Layer.provideMerge(agent));
 
 /**
  * The listener, with the browser API's routes on it and the services it shares with the
@@ -993,6 +1004,9 @@ const endpoint = Layer.unwrap(
       // What running workers have done (goal-loop slice 5a): the browser's briefing panel
       // shows "Running now" from the one registry the run supervisor writes.
       | WorkerActivity
+      // The goals' wind-down (slice 6d): Pause and End poke the one driver, and the goal's
+      // view reads its status.
+      | GoalWindDowns
     >(),
     (shared) =>
       ControlPlaneEndpoint.layer({
@@ -1523,6 +1537,9 @@ const program = Effect.gen(function* () {
   // The chain survives a restart (goal-loop slice 5a): every intent whose chain waits on a
   // settled attempt is driven on from its stored position.
   yield* resumeWorkerChains;
+  // Every wind-down a stopped server left (slice 6d): the sweep settled what ran and the
+  // chains are driven on, so each finds nothing of its goal running and finishes.
+  yield* (yield* GoalWindDowns).begin;
   // Then the goal loop (slice 6c): heartbeats armed from startup and one dispatch check per
   // goal, only now the sweep is done and the chains are driven on — nothing it starts can
   // race them, and nothing starts twice.
@@ -1682,7 +1699,7 @@ const booted = await Effect.runPromiseExit(
                     briefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
                   }).pipe(
                     Layer.provideMerge(
-                      Layer.mergeAll(agent, targetStores, fleet),
+                      Layer.mergeAll(agentGraph, targetStores, fleet),
                     ),
                   ),
                 ),
