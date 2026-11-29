@@ -874,12 +874,21 @@ export const MessageWorkerArgs = Schema.Struct({
 
 export const MessageWorkerOutcome = Schema.Struct({
   attempt_id: Schema.String,
-  /** `delivered` — sent and recorded; `awaiting_operator` — a critical message, not sent. */
-  status: Schema.Literals(["delivered", "awaiting_operator"]),
+  /**
+   * `delivered` — sent and recorded; `awaiting_operator` — a critical message, not sent;
+   * `answered` — a repeat of a critical message the operator has answered already
+   * (bug-forge D, C2 review 3 L1).
+   */
+  status: Schema.Literals(["delivered", "awaiting_operator", "answered"]),
   /** The critical action waiting on the operator, for a critical message. */
   action_id: Schema.NullOr(Schema.String),
   /** False on a retry that sent nothing again. */
   delivered: Schema.Boolean,
+  /**
+   * True when this call repeated an operation id that already has its record: nothing new
+   * was written, and the answer is the record's (bug-forge D, C2 review 3 L1).
+   */
+  replayed: Schema.Boolean,
   /** What happened, in a sentence to pass on. */
   said: Schema.String,
 });
@@ -919,8 +928,11 @@ export const RequestWorkerStop = Tool.make("request_worker_stop", {
   }),
   success: Schema.Struct({
     attempt_id: Schema.String,
-    status: Schema.Literal("awaiting_operator"),
+    /** `answered` on a repeat of a request the operator has answered already. */
+    status: Schema.Literals(["awaiting_operator", "answered"]),
     action_id: Schema.String,
+    /** True when this call repeated an operation id that already has its record. */
+    replayed: Schema.Boolean,
     said: Schema.String,
   }),
   failure: GoalToolRefused,
@@ -1756,9 +1768,12 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               const settled = asked.action.state !== "pending";
               return {
                 attempt_id: input.attempt_id,
-                status: "awaiting_operator" as const,
+                status: settled
+                  ? ("answered" as const)
+                  : ("awaiting_operator" as const),
                 action_id: asked.action.actionId,
                 delivered: false,
+                replayed: asked.replayed,
                 said: settled
                   ? `This critical message (${asked.action.actionId}) was already answered: ${asked.action.state}${asked.action.outcome === null ? "" : ` — ${asked.action.outcome}`}. Nothing more was sent.`
                   : `Nothing has been sent yet. The operator is asked in their question dock whether to send this message to ${asked.worker}; you will be told their choice in a message from bit. Do not send it again.`,
@@ -1787,6 +1802,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               status: "delivered" as const,
               action_id: null,
               delivered: sent.delivered,
+              // A repeat under an operation id already delivered wrote nothing new.
+              replayed: !sent.delivered,
               said: sent.delivered
                 ? "Delivered: it lands at the worker's next step, and it is recorded on the attempt."
                 : "Already delivered under this operation id; nothing was sent again.",
@@ -1810,8 +1827,12 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 .pipe(Effect.mapError(criticalRefusal));
               return {
                 attempt_id: input.attempt_id,
-                status: "awaiting_operator" as const,
+                status:
+                  asked.action.state === "pending"
+                    ? ("awaiting_operator" as const)
+                    : ("answered" as const),
                 action_id: asked.action.actionId,
+                replayed: asked.replayed,
                 said:
                   asked.action.state === "pending"
                     ? `Nothing is stopped yet. The operator is asked in their question dock whether to stop ${asked.worker}; only their yes stops it, and you will be told their choice in a message from bit.`

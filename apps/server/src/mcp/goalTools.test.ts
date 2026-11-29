@@ -173,28 +173,39 @@ const workerCalls: {
   }[];
 } = { messages: [], critical: [] };
 
+/** Operation ids already used, as the real stores keep their receipts (C2 review 3 L1). */
+const usedOperations = new Set<string>();
+/** Operation ids whose critical request the operator has answered. */
+const answeredOperations = new Set<string>();
+
 const GOAL_WORKERS = {
   message: (input: GoalWorkerMessageInput) =>
     Effect.sync(() => {
-      workerCalls.messages.push(input);
+      const fresh = !usedOperations.has(`m:${input.operationId}`);
+      usedOperations.add(`m:${input.operationId}`);
+      if (fresh) workerCalls.messages.push(input);
       return {
         attemptId: input.attemptId,
         intentId: "intent-1",
         messageId: input.messageId,
         deliveredAt: 1,
-        delivered: true,
+        delivered: fresh,
       };
     }),
   critical: (
     input: Parameters<GoalPlanning["Service"]["requestCritical"]>[0],
   ) =>
     Effect.sync(() => {
-      workerCalls.critical.push({
-        kind: input.kind,
-        attemptId: input.attemptId,
-        message: input.message,
-        goalSessionId: input.caller.goalSessionId,
-      });
+      const replayed = usedOperations.has(`c:${input.operationId}`);
+      usedOperations.add(`c:${input.operationId}`);
+      if (!replayed)
+        workerCalls.critical.push({
+          kind: input.kind,
+          attemptId: input.attemptId,
+          message: input.message,
+          goalSessionId: input.caller.goalSessionId,
+        });
+      const answered = answeredOperations.has(input.operationId);
       return {
         action: {
           actionId: "cra_test",
@@ -208,15 +219,15 @@ const GOAL_WORKERS = {
           operationId: input.operationId,
           message: input.message,
           why: input.why,
-          state: "pending" as const,
-          outcome: null,
+          state: answered ? ("approved" as const) : ("pending" as const),
+          outcome: answered ? "sent" : null,
           requestedAt: 1,
-          settledAt: null,
+          settledAt: answered ? 2 : null,
           claim: null,
           claimedAt: null,
           agentToldAt: null,
         },
-        replayed: false,
+        replayed,
         worker: "Worker 1",
       };
     }),
@@ -1348,6 +1359,56 @@ describe("the goal agent's worker tools", () => {
     expect(workerCalls.messages[0]?.callerScope).toBe(
       `${TARGET}/goal/${GOAL}/${GOAL}`,
     );
+  });
+
+  test("a Pi-style repeat of a write under the same operation id says replayed: nothing is asked or sent again (bug-forge D, C2 review 3 L1)", async () => {
+    workerCalls.messages.length = 0;
+    workerCalls.critical.length = 0;
+    const critical = {
+      operation_id: "op-critical-repeat",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Change the memo on account B's invoice.",
+      critical: true,
+      why: "it writes to another account's data",
+    };
+    const first = await callGoal("message_worker", critical);
+    const again = await callGoal("message_worker", critical);
+    expect(
+      [first, again].map(
+        (call) => `${String(call.data["status"])}:${String(call.data["replayed"])}`,
+      ),
+    ).toEqual(["awaiting_operator:false", "awaiting_operator:true"]);
+    expect(workerCalls.critical).toHaveLength(1);
+    // Once the operator answered, a repeat says so: answered, replayed.
+    answeredOperations.add("op-critical-repeat");
+    const settled = await callGoal("message_worker", critical);
+    expect(`${String(settled.data["status"])}:${String(settled.data["replayed"])}`).toBe(
+      "answered:true",
+    );
+    const plain = {
+      operation_id: "op-plain-repeat",
+      attempt_id: ATTEMPT.attemptId,
+      message: "Also read the export route.",
+      critical: false,
+      why: "the operator asked",
+    };
+    const sent = await callGoal("message_worker", plain);
+    const resent = await callGoal("message_worker", plain);
+    expect(
+      [sent, resent].map(
+        (call) =>
+          `${String(call.data["delivered"])}:${String(call.data["replayed"])}`,
+      ),
+    ).toEqual(["true:false", "false:true"]);
+    expect(workerCalls.messages).toHaveLength(1);
+    const stop = {
+      operation_id: "op-stop-repeat",
+      attempt_id: ATTEMPT.attemptId,
+      reason: "it is hammering the login endpoint",
+    };
+    await callGoal("request_worker_stop", stop);
+    const stopAgain = await callGoal("request_worker_stop", stop);
+    expect(stopAgain.data["replayed"]).toBe(true);
   });
 
   test("request_worker_stop only asks: it is never a stop", async () => {
