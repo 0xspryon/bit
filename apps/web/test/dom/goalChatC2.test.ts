@@ -304,6 +304,22 @@ describe("what a goal chat's replay says about itself", () => {
     expect(document.querySelector(".chat-shell .earlier")).not.toBeNull();
   });
 
+  test("a session whose transcript is gone says so in one sentence, under no 'earlier in this session' seam (L5)", async () => {
+    await openChat({
+      replay: {
+        source: "forgotten",
+        live: false,
+        items: [],
+        note: "Claude Code no longer has this conversation; your next message starts a new one.",
+      },
+    });
+    const thread = text(document.querySelector(".chat-shell"));
+    expect(thread).toContain(
+      "Claude Code no longer has this conversation; your next message starts a new one.",
+    );
+    expect(document.querySelector(".chat-shell .earlier")).toBeNull();
+  });
+
   test("a replay read while the harness held nothing yet, with rows since, carries no 'holds nothing' note (R7)", async () => {
     await openChat({
       replay: {
