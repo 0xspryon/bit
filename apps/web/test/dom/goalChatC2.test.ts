@@ -98,11 +98,29 @@ const openChat = async (
     readonly replay?: Partial<GoalConversationView>;
     /** Whether the server configures the default Claude Code instance. */
     readonly harnesses?: boolean;
+    /** Pi beside it, for the rail's other harness (fix 2, N2). */
+    readonly pi?: boolean;
   } = {},
 ): Promise<{ app: App; fake: FakeServer }> => {
   const goal = over.goal ?? goalView({ goalId: "goal_1", status: "running" });
   const fake = new FakeServer();
-  if (over.harnesses === true) fake.onHarnesses = () => ok([harnessInstance()]);
+  if (over.harnesses === true)
+    fake.onHarnesses = () =>
+      ok([
+        harnessInstance(),
+        ...(over.pi === true
+          ? [
+              harnessInstance({
+                instanceId: "pi",
+                driver: "pi",
+                displayName: "Pi",
+                isDefault: false,
+                defaultModel: "gpt-5.6-luna",
+                models: [{ id: "gpt-5.6-luna" }],
+              }),
+            ]
+          : []),
+      ]);
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
   fake.onGoalSessions = (_b, _t, goalId) =>
@@ -513,6 +531,66 @@ describe("the goal chat's model pill", () => {
     expect(pill()).toBeNull();
     expect(text(document.querySelector(".chat-shell .strip"))).toContain(
       "claude-sonnet-5",
+    );
+  });
+  test("an ended session's pill is held, with its model: the server would refuse the switch (fix 2, L4)", async () => {
+    await openChat({
+      harnesses: true,
+      sessions: [
+        sessionView({
+          model: "claude-sonnet-5",
+          state: "ended",
+          live: false,
+          endedAt: AT + 1,
+        }),
+      ],
+    });
+    expect(pill()).toBeNull();
+    const held = document.querySelector(
+      '.chat-shell .strip [title="The model this session ran on. It cannot be switched now."]',
+    );
+    expect(held).not.toBeNull();
+    expect(text(held)).toContain("claude-sonnet-5");
+  });
+
+  test("another harness in the rail is drawn disabled with its reason, and picking it stages nothing (fix 2, N2, L4)", async () => {
+    const { fake } = await openChat({
+      harnesses: true,
+      pi: true,
+      sessions: [sessionView({ model: "claude-sonnet-5" })],
+    });
+    click(pill() as HTMLButtonElement);
+    await settle();
+    const piRow = dialogRows(".rail-row").find((row) =>
+      text(row).includes(" Pi "),
+    );
+    expect(piRow?.getAttribute("aria-disabled")).toBe("true");
+    const reason =
+      "A goal session stays on Claude Code: a session on Pi opens from the goal's goal-agent pill in Settings.";
+    expect(piRow?.getAttribute("title")).toBe(reason);
+    expect(
+      text([...document.querySelectorAll('[role="dialog"]')].at(-1)),
+    ).toContain(reason);
+    const ownRow = dialogRows(".rail-row").find((row) =>
+      text(row).includes(" Claude Code "),
+    );
+    expect(ownRow?.getAttribute("aria-disabled")).toBeNull();
+    click(piRow as HTMLButtonElement);
+    await settle();
+    // Still the session's harness: its models listed, and its own footer.
+    expect(
+      dialogRows(".model-row").some((row) =>
+        text(row).startsWith("claude-opus-5"),
+      ),
+    ).toBe(true);
+    expect(
+      text([...document.querySelectorAll('[role="dialog"]')].at(-1)),
+    ).not.toContain("cannot move to Pi");
+    click(confirmButton() as HTMLButtonElement);
+    for (let index = 0; index < 4; index += 1) await settle();
+    const call = fake.calls.find((each) => each.method === "switchGoalModel");
+    expect(JSON.stringify(call?.args[4])).toContain(
+      '"model":"claude-sonnet-5"',
     );
   });
 });

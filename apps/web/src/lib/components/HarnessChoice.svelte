@@ -71,6 +71,7 @@
     options,
     note,
     onDismiss,
+    lockedReason,
   }: {
     /** Every configured instance, ready or not. Unready ones stay in the rail. */
     instances: readonly HarnessInstanceView[];
@@ -92,6 +93,13 @@
     note?: Snippet;
     /** Escape, when the caller is something Escape should close. */
     onDismiss?: () => void;
+    /**
+     * Why an instance cannot be picked **here**, whatever its readiness, or undefined when
+     * it can (bug-forge C2 fix 2, N2): a started goal session stays on its harness. Such a
+     * row stays in the rail, dimmed and `aria-disabled`, with the sentence under it — the
+     * rail's own rule for an unusable harness — and a click on it picks nothing.
+     */
+    lockedReason?: (instance: HarnessInstanceView) => string | undefined;
   } = $props();
 
   let root = $state<HTMLElement | null>(null);
@@ -221,14 +229,19 @@
       </p>
     {/if}
     {#each instances as instance (instance.instanceId)}
+      {@const locked = lockedReason?.(instance)}
       <button
         class="rail-row"
         class:selected={instance.instanceId === active?.instanceId}
-        class:unusable={!instance.ready}
+        class:unusable={!instance.ready || locked !== undefined}
         type="button"
         role="option"
         aria-selected={instance.instanceId === active?.instanceId}
-        onclick={() => onPickInstance(instance.instanceId)}
+        aria-disabled={locked === undefined ? undefined : "true"}
+        title={locked}
+        onclick={() => {
+          if (locked === undefined) onPickInstance(instance.instanceId);
+        }}
       >
         <Badge name={instance.displayName} size={20} />
         <span class="rail-text">
@@ -260,7 +273,9 @@
           {/if}
         </span>
       </button>
-      {#if !instance.ready}
+      {#if locked !== undefined}
+        <p class="rail-reason">{locked}</p>
+      {:else if !instance.ready}
         <!--
           Dimmed, never removed, and never merely `disabled` either: picking one is refused
           by the server with the harness's own sentence, and the reason has to be readable

@@ -60,6 +60,7 @@
     footer,
     onLeave,
     trigger = $bindable(null),
+    lockedReason,
   }: {
     /** Every configured instance, ready or not. */
     instances: readonly HarnessInstanceView[];
@@ -120,6 +121,8 @@
     onLeave?: () => void;
     /** The chip, which the dialog hands focus back to when it closes. */
     trigger?: HTMLButtonElement | null;
+    /** {@link HarnessChoice}'s: why an instance cannot be picked here, or undefined. */
+    lockedReason?: (instance: HarnessInstanceView) => string | undefined;
   } = $props();
 
   /**
@@ -186,6 +189,7 @@
         {onPickInstance}
         {onPickModel}
         {...note === undefined ? {} : { note }}
+        {...lockedReason === undefined ? {} : { lockedReason }}
       >
         {#snippet options()}
           <ModelOptionsColumn

@@ -165,6 +165,19 @@
     if (next !== undefined) stagedOptions = next;
   }
 
+  /**
+   * Another harness in the rail, drawn and not offered (bug-forge C2 fix 2, N2): the session
+   * is on its harness for good, so picking one only led to a footer saying so.
+   */
+  function lockedReason(each: {
+    readonly instanceId: string;
+    readonly displayName: string;
+  }): string | undefined {
+    if (instance === undefined || each.instanceId === instance.instanceId)
+      return undefined;
+    return `A goal session stays on ${instance.displayName}: a session on ${each.displayName} opens from the goal's goal-agent pill in Settings.`;
+  }
+
   /** "Use for this session": one switch with the model and its options together. */
   async function confirm(): Promise<void> {
     if (stagedModel === "" || switching || otherHarness) return;
@@ -230,6 +243,7 @@
     chipLabel="This session's harness, model and thinking"
     chipTitle="The harness, model and thinking level this goal-agent session runs on. A switch applies from its next message; the harness is fixed."
     footer={sessionFooter}
+    {lockedReason}
   />
 {:else if model !== undefined}
   <ModelChip
