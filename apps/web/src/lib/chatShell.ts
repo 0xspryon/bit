@@ -120,7 +120,7 @@ export interface ChatWords {
   readonly countTitle: string;
   /**
    * The words before the elapsed clock beside Stop, for a chat with one (`turn.since`): a
-   * worker's "Running for" (`ComposeBox`), the figure then set in bold after them. Absent: the figure alone.
+   * worker's "Running for" (the attempt page), the figure then set in bold after them. Absent: the figure alone.
    */
   readonly elapsedLead?: string | undefined;
   /**
@@ -146,7 +146,7 @@ export interface ChatTurnState {
   readonly stopping: boolean;
   /**
    * When the running work started, in epoch milliseconds, for an elapsed clock beside Stop —
-   * a worker's strip (`ComposeBox`). Absent draws none:
+   * a worker's page. Absent draws none:
    * the importer's D3 has no clock.
    */
   readonly since?: number | undefined;

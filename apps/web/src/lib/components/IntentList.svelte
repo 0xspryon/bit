@@ -13,8 +13,8 @@
    * **The row menu lists only what the intent is eligible for** ({@link intentActions}):
    * Approve, Reject… and Suggest a worker… on a proposed one; Run this intent (or Resume with
    * Worker N…), Suggest a worker… and Reject… on an open one; Open worker and Stop worker… on
-   * a claimed one; Reopen on a settled one. "Run this intent" aims the run box at the row
-   * ({@link ComposeBox}), where the operator confirms the harness and model.
+   * a claimed one; Reopen on a settled one. "Run this intent" opens the Run dialog
+   * ({@link RunDialog}), where the operator confirms the harness, model and thinking.
    *
    * **Approve and Reopen** (goal-loop slice 4a) take the item they were picked from away with
    * the status that offered it, so focus goes back to the row's menu, never the page.
@@ -495,6 +495,16 @@
     </form>
   {/if}
 
+  {#if app.runFallback !== null}
+    <!-- A run whose suggested harness could not be used (the run strip said this until
+         bug-forge C2): the run went ahead on the default, and why. -->
+    <p class="fallback" role="status">
+      The intent suggested <strong>{app.runFallback.requested}</strong>, which
+      could not be used ({app.runFallback.reason}). The run is on
+      <strong>{app.runFallback.ranOn}</strong> instead.
+    </p>
+  {/if}
+
   {#if app.intentsState === "failed"}
     <p class="error" role="alert">{app.intentsDetail}</p>
   {:else if app.intents.length === 0}
@@ -766,6 +776,12 @@
     font-size: 12px;
     line-height: var(--lh-compact);
     overflow-wrap: anywhere;
+  }
+  .fallback {
+    margin: 0 0 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: var(--lh-compact);
   }
   .mono {
     font-family: var(--font-mono);

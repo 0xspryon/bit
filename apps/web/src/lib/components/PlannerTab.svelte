@@ -446,7 +446,7 @@
                 <span class="round-icon" aria-hidden="true">
                   {#if round.status === "running"}
                     <span class="live-dot"></span>
-                  {:else if round.status === "interrupted" || round.status === "failed"}
+                  {:else if round.status === "interrupted"}
                     <IconClose width="11" height="11" />
                   {:else}
                     <IconCheck width="11" height="11" />

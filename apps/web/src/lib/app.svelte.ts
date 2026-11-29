@@ -29,6 +29,7 @@ import type { DefinitionAction } from "./modelPill";
 import {
   droppedModelOptionIds,
   explicitModelOptionSelections,
+  MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
   type AssetView,
@@ -5572,6 +5573,30 @@ export class App {
     this.runFallback = null;
   }
 
+  /**
+   * Starts the aimed intent's run from the Run dialog (bug-forge C2): its harness › model ›
+   * thinking pill, when the operator changed it from what would run anyway (`picked`), is the
+   * run's pick; otherwise nothing is picked and the intent's chain decides, worker 1 first,
+   * as a run with no pick always has.
+   */
+  async startRunWith(pill: ModelPill, picked: boolean) {
+    if (!picked) {
+      this.pickedInstanceId = "";
+      this.pickedModel = "";
+    } else {
+      this.pickInstance(pill.harness ?? "");
+      this.pickModel(pill.model ?? "");
+      // The pill's thinking is the model's one reasoning option (its first descriptor).
+      const descriptor = this.modelDescriptors[0];
+      if (descriptor !== undefined)
+        this.pickModelOption(
+          descriptor.id,
+          pill.thinking ?? MODEL_OPTION_DEFAULT_CHOICE,
+        );
+    }
+    await this.startRun();
+  }
+
   /** Takes the run box off its intent without running anything. */
   clearRunChoice() {
     if (this.starting) return;
@@ -7610,56 +7635,6 @@ export const scenarios: Scenario[] = [
       a.reset();
       a.screen = "welcome";
       a.reconnecting = true;
-    },
-  },
-  {
-    id: "run-picker",
-    group: "Run composer",
-    label: "Harness picker open",
-    // The run composer's popover, open, against the importer's declared harnesses: no other
-    // state renders `ComposeBox`, which only appears with an intent aimed at, so without
-    // this its picker's layout could only be inferred from the CSS it shares.
-    apply: (a) => {
-      a.reset();
-      a.previewTarget("acme-corp");
-      a.navItem = "goals";
-      a.harnesses = mockHarnesses();
-      a.harnessesLoaded = true;
-      a.intents = [
-        {
-          intentId: "int_preview",
-          goalId: "goal_preview_open",
-          question: "Does the limiter key on the forwarded address?",
-          status: "open",
-          anchoredTo: [],
-          addressesDimension: null,
-          createdAt: 1_700_000_000_000,
-          claimedByAttemptId: null,
-          suggestion: { instanceId: null, model: null, modelOptions: null },
-          attempts: 0,
-          promotion: null,
-          workers: [],
-          closure: null,
-          rejection: null,
-          chain: [
-            {
-              definitionId: WORKER_DEFINITION_ID,
-              pill: { harness: null, model: null, thinking: null },
-              from: "default",
-              stage: null,
-            },
-          ],
-          chainNext: null,
-          attemptList: [],
-          history: [],
-          completedAt: null,
-          statusChangedAt: 1_700_000_000_000,
-        },
-      ];
-      a.intentsGoalId = "goal_preview_open";
-      a.intentsState = "ready";
-      a.runIntentId = "int_preview";
-      a.pickerOpen = true;
     },
   },
   {

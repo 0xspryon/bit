@@ -23,6 +23,7 @@
   import GoalSettingsTab from "../components/GoalSettingsTab.svelte";
   import IntentList from "../components/IntentList.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
+  import RunDialog from "../components/RunDialog.svelte";
   import { attentionLine } from "../goalFormat";
   import { GOAL_TABS, pathOf, type GoalTab } from "../place";
   import { routedInApp } from "../placeLink";
@@ -153,6 +154,8 @@
         <GoalSettingsTab {app} />
       {/if}
     </div>
+    <!-- Run this intent's dialog (bug-forge C2), on whichever tab it was opened from. -->
+    <RunDialog {app} />
   {/if}
 </div>
 
