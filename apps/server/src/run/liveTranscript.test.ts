@@ -446,6 +446,32 @@ describe("projecting the record", () => {
     expect(settled.body).toContain("recovery");
   });
 
+  test("a wind-down a restart finished says only what the restarted server knows (bug-forge B fix 2)", () => {
+    const finished = projectEvent(
+      event({
+        kind: "goal.wound_down",
+        attemptId: null,
+        intentId: null,
+        callerScope: null,
+        subjectId: "goal-1",
+        payload: { why: "paused", forceStopped: 0, settledBy: "restart" },
+      }),
+    );
+    expect(finished.headline).toBe("Wind-down finished");
+    // Review 2, M1: after a lone SIGKILL the old text said "nothing of it runs any more"
+    // while two Claude Code CLIs ran on for ten minutes. What it says now is what a
+    // restarted server can stand behind: the sessions are not its own, and the startup
+    // reaper (which runs before this is written) names any process that would not stop.
+    expect(finished.body).not.toContain("nothing of it runs");
+    expect(finished.body).toContain(
+      "holds none of the goal's worker or planner sessions",
+    );
+    expect(finished.body).toContain(
+      "startup log names any that would not stop",
+    );
+    expect(finished.goalStatus).toEqual({ goalId: "goal-1", status: "paused" });
+  });
+
   test("a planner round's two records say what they are, with no attempt on them", () => {
     // Both are host-originated like the attempt pair, and the round is the subject — so
     // `attemptId` is null and stays null. A round is not an attempt, and the general
