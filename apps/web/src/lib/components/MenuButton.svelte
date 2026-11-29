@@ -396,7 +396,7 @@
         ]}
         style:max-height={rows === undefined
           ? undefined
-          : `calc(${String(rows)} * var(--menu-row, 48px) + ${String(rows - 1)} * 2px)`}
+          : `calc(${String(rows)} * var(--menu-row, 50px) + ${String(rows - 1)} * 2px)`}
         {@attach rows === undefined ? undefined : watchScroll}
       >
         {@render entryList()}

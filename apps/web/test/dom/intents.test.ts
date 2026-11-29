@@ -1471,9 +1471,11 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     const entries = await pickerEntries(dialog);
     // Only the loaded workers are offered; the one no longer loaded is the trigger's,
     // flagged, never offered (goal port slice F).
+    // …then Open Agents settings…, pinned under the list (bug-forge C3).
     expect(entries.map((entry) => entry.split(" ")[0])).toEqual([
       "worker",
       "worker-race",
+      "Open",
     ]);
     click(
       [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(

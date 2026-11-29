@@ -114,6 +114,11 @@
               definitions={app.intentDialogDefinitions}
               label="The suggested worker's definition"
               disabled={app.intentDialogBusy}
+              ondefinition={(action) => {
+                // A9 H4f: Open Agents settings…, pinned under the list.
+                app.closeIntentDialog();
+                app.definitionAction(action);
+              }}
               onchange={(next) => (app.intentDialogDefinition = next)}
             />
             <ModelPillPicker
@@ -198,6 +203,10 @@
               definitions={app.intentDialogDefinitions}
               label="The worker definition the new attempt runs as"
               disabled={app.intentDialogBusy}
+              ondefinition={(action) => {
+                app.closeIntentDialog();
+                app.definitionAction(action);
+              }}
               onchange={(next) => (app.intentDialogDefinition = next)}
             />
           </div>

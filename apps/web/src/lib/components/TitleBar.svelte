@@ -1069,7 +1069,8 @@
     flex: 0 1 auto;
     align-items: center;
     gap: 8px;
-    min-width: 0;
+    /* The theme toggle always fits: the crumbs give way before it (bug-forge C3, 1024). */
+    min-width: 30px;
     margin-left: auto;
   }
   .session-slot {
