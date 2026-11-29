@@ -169,3 +169,16 @@ describe("an intent's attempts (A9 H4b/H4g)", () => {
     ]);
   });
 });
+
+describe("cut cells are whole on hover (bug-forge C1 fix 1, L6)", () => {
+  test("a worker's thinking and an attempt's worker pill carry their full text as a title", async () => {
+    await open("running", "int_1");
+    const worker = document.querySelector(".workers .worker");
+    expect(worker?.querySelector(".thinking")?.getAttribute("title")).toBe(
+      text(worker?.querySelector(".thinking") ?? null),
+    );
+    expect(
+      attemptRow("att_1")?.querySelector(".who")?.getAttribute("title"),
+    ).toBe("Stopped by you · Worker 1 · Server default › claude-haiku-4-5");
+  });
+});

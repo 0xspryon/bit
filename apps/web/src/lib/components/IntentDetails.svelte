@@ -454,7 +454,12 @@
                     kind={chip.kind}
                   />{/if}</span
               >
-              <span class="who">
+              <span
+                class="who"
+                title={each.attempt === undefined
+                  ? ""
+                  : `${each.attempt.conditions === "" ? "" : `${each.attempt.conditions} · `}${pillWords(each.attempt.pill, app.harnesses)}`}
+              >
                 {#if each.attempt !== undefined && each.attempt.conditions !== ""}{each
                     .attempt.conditions}<span class="faint">{" · "}</span
                   >{/if}<span class="faint" title={each.of?.question ?? ""}
@@ -532,12 +537,19 @@
                 <span class="definition mono">{worker.definitionId}</span>
               {/if}
             </span>
-            <span class="model mono" title={parts.modelId}
-              >{parts.model}{#if ran?.planned != null}{" "}<span class="planned"
-                  >planned: {ran.planned}</span
-                >{/if}</span
-            >
-            <span class="thinking"
+            <!-- At tablet width each cell keeps one line and gives way with an
+                 ellipsis, its whole text on hover (bug-forge C1 fix 1, L6). -->
+            <span class="model-cell">
+              <span class="model mono" title={parts.modelId}>{parts.model}</span
+              >
+              {#if ran?.planned != null}<span
+                  class="planned"
+                  title="planned: {ran.planned}">planned: {ran.planned}</span
+                >{/if}
+            </span>
+            <span
+              class="thinking"
+              title="{parts.thinking}{parts.fullAccess ? ' · full access' : ''}"
               >{parts.thinking}{parts.fullAccess ? " · full access" : ""}</span
             >
             <span class="from-cell"
@@ -590,7 +602,17 @@
               <span class="chip-cell"
                 ><AttemptChip label={chip.label} kind={chip.kind} /></span
               >
-              <span class="who">
+              <span
+                class="who"
+                title="{chip.lead === ''
+                  ? ''
+                  : `${chip.lead} · `}{attempt.chainIndex === null
+                  ? 'Worker'
+                  : `Worker ${String(attempt.chainIndex + 1)}`} · {pillWords(
+                  attempt.pill,
+                  app.harnesses,
+                )}"
+              >
                 {#if chip.lead !== ""}{chip.lead}<span class="faint"
                     >{" · "}</span
                   >{/if}{attempt.chainIndex === null
@@ -964,6 +986,7 @@
 <style>
   /* H4's expansion: on the deep background, indented under the question (44px). */
   .details {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -1036,11 +1059,14 @@
     margin-bottom: 4px;
   }
 
-  /* Workers: number · harness · model · thinking · where it came from. */
+  /*
+   * Workers: number · harness · model · thinking · where it came from. Where it came from
+   * gives way first; the model and thinking keep one line each (L6).
+   */
   .worker {
     display: grid;
     grid-template-columns:
-      20px minmax(0, 124px) minmax(0, 184px) minmax(0, 92px)
+      20px minmax(0, 124px) minmax(0, 184px) minmax(0, 140px)
       minmax(0, 1fr);
     align-items: center;
     gap: 12px;
@@ -1058,6 +1084,11 @@
     color: var(--text-muted);
     font-size: 11px;
   }
+  .model-cell {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
   .model {
     overflow: hidden;
     color: var(--text-muted);
@@ -1065,15 +1096,21 @@
     white-space: nowrap;
   }
   .planned {
+    overflow: hidden;
     color: var(--text-faint);
     font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .definition-ran {
     color: var(--text-base);
   }
   .thinking {
+    overflow: hidden;
     color: var(--text-faint);
     font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .from-cell {
     min-width: 0;
@@ -1297,5 +1334,20 @@
   .box-actions {
     display: flex;
     margin-top: 4px;
+  }
+  /*
+   * Tablet width (L6): the fixed columns of an attempt row give the worker's pill room
+   * before it has to be cut; what is cut is whole on hover.
+   */
+  @container (max-width: 820px) {
+    .label {
+      width: 64px;
+    }
+    .chip-cell {
+      width: 112px;
+    }
+    .time {
+      width: 44px;
+    }
   }
 </style>
