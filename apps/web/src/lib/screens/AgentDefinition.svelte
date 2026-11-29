@@ -482,6 +482,7 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    container-type: inline-size;
   }
   .body {
     display: flex;
@@ -669,6 +670,33 @@
     min-width: 0;
     padding: 20px var(--edge) 28px;
     overflow-y: auto;
+  }
+  /* Cards keep their height: the column scrolls, not each card. */
+  .main > :global(*) {
+    flex: none;
+  }
+  /*
+   * A narrow page (1024 with the rail and the settings nav): the side panel goes under the
+   * main column rather than squeezing it to a quarter of the width (bug-forge D, a departure
+   * from A10 T5/T6's fixed side column).
+   */
+  @container (max-width: 760px) {
+    .columns {
+      flex-direction: column;
+      overflow-y: auto;
+    }
+    .main {
+      flex: none;
+      overflow: visible;
+    }
+    .side {
+      align-self: stretch;
+      width: 100%;
+      padding: 20px var(--edge) 28px;
+      overflow: visible;
+      border-top: 1px solid var(--border-muted);
+      border-left: none;
+    }
   }
   .side {
     display: flex;

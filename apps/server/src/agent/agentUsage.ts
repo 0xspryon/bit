@@ -299,9 +299,12 @@ export const planAgentDelete = (
     ({ use }) => use.challengerRows.length > 0,
   );
   if (challengerGoals.length > 0) {
+    // One goal is named in `where`; its rows need no title of their own.
     const rows = challengerGoals.flatMap(({ goal, use }) =>
-      use.challengerRows.map(
-        (row) => `${goalName(goal.title)} · Challenger ${String(row)}`,
+      use.challengerRows.map((row) =>
+        challengerGoals.length === 1
+          ? `Challenger ${String(row)}`
+          : `${goalName(goal.title)} · Challenger ${String(row)}`,
       ),
     );
     places.push({

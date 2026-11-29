@@ -387,7 +387,7 @@
                     </span>
                     <span class="label-cell"
                       ><span
-                        class={["label", agent.label]}
+                        class={["tag", agent.label]}
                         title={LABEL_TITLES[agent.label]}>{agent.label}</span
                       ></span
                     >
@@ -918,7 +918,7 @@
   .label-cell {
     display: flex;
   }
-  .label {
+  .tag {
     display: inline-flex;
     flex: none;
     align-items: center;
@@ -931,11 +931,11 @@
     font: 500 11px/16px var(--font-sans);
     white-space: nowrap;
   }
-  .label.edited {
+  .tag.edited {
     border-color: var(--border-strong);
     color: var(--text-base);
   }
-  .label.custom {
+  .tag.custom {
     border-color: var(--border-strong);
     background: var(--bg-layer-02);
     color: var(--text-base);

@@ -208,7 +208,7 @@ describe("deleting a file-missing agent", () => {
           goal: "g1",
           question: "Does a second session see the first one's cart?",
           workers: [worker("race-conditions", 1), worker("worker", 2)],
-          suggested: [worker("race-conditions", null)],
+          suggested: [worker("worker", null)],
           chainNext: 2,
         },
       ],
@@ -230,7 +230,9 @@ describe("deleting a file-missing agent", () => {
         const names = (json: string) => (JSON.parse(json) as IntentWorker[]).map((each) => each.definitionId).join("+");
         return `${intent.id}:[${names(intent.workers)}][${names(intent.s)}]:${String(intent.n)}`;
       }),
-    ).toEqual(["i1:[][]:null", "i2:[worker][]:1"]);
+    // i2's chain ran race-conditions, then worker: the next (the suggested worker) moves
+    // up with it, from 2 to 1.
+    ).toEqual(["i1:[][]:null", "i2:[worker][worker]:1"]);
     // The defaults (built-in) never named it, so none was saved.
     expect(after.query("SELECT count(*) AS n FROM goal_defaults").get()).toEqual({ n: 0 });
     after.close();
