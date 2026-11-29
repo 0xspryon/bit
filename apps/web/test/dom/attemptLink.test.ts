@@ -84,6 +84,8 @@ const arrived = async (
   input: {
     readonly narration?: Partial<AttemptNarration>;
     readonly attempt?: Partial<IntentAttemptView>;
+    /** Further attempts of the intent, after it. */
+    readonly more?: readonly IntentAttemptView[];
     readonly chain?: number;
     readonly link?: string;
     readonly arrange?: (fake: FakeServer) => void;
@@ -123,7 +125,7 @@ const arrived = async (
             from: "default" as const,
             stage: null,
           })),
-          attemptList: [attemptOf(input.attempt)],
+          attemptList: [attemptOf(input.attempt), ...(input.more ?? [])],
         }),
       ],
     });
@@ -492,5 +494,184 @@ describe("the composer (A12 W1–W3)", () => {
       "This attempt is winding down",
     );
     expect(winding?.disabled).toBe(true);
+  });
+});
+
+/* ── Fix round 1 (bug-forge C3 fix 1) ─────────────────────────────────────── */
+
+describe("after its worker ended it, while it still runs (fix 1, M1)", () => {
+  test("the box is disabled with This attempt has ended, and Stop worker… is off", async () => {
+    await arrived({
+      attempt: {
+        status: "running",
+        endedAt: null,
+        result: null,
+        end: {
+          verdict: "negative",
+          reason: "Every route refused it.",
+          summary: "Tried POST /redeem twice.",
+          at: AT,
+        },
+      },
+    });
+    const box = page()?.querySelector<HTMLTextAreaElement>("textarea");
+    expect(box?.getAttribute("placeholder")).toBe("This attempt has ended");
+    expect(box?.disabled).toBe(true);
+    page()
+      ?.querySelector<HTMLButtonElement>("header.head button[aria-haspopup]")
+      ?.click();
+    await settle();
+    const stop = [...document.querySelectorAll('[role="menuitem"]')].find(
+      (item) => item.textContent?.includes("Stop worker…") === true,
+    );
+    expect((stop as HTMLButtonElement | undefined)?.disabled).toBe(true);
+  });
+});
+
+describe("the composer's draft is the attempt's own (fix 1, N1)", () => {
+  test("a draft typed for one worker is not in another's box, and is there again on coming back", async () => {
+    const { app } = await arrived({
+      attempt: { status: "running", endedAt: null, result: null },
+    });
+    app.attemptDraft = "For worker one only.";
+    await app.loadTranscript("acme-corp", "att_8");
+    await settle();
+    expect(app.transcriptAttemptId).toBe("att_8");
+    expect(app.attemptDraft).toBe("");
+    app.attemptDraft = "For the other one.";
+    await app.loadTranscript("acme-corp", ATTEMPT);
+    await settle();
+    expect(app.attemptDraft).toBe("For worker one only.");
+    expect(
+      page()?.querySelector<HTMLTextAreaElement>("textarea")?.value ?? "",
+    ).toBe("For worker one only.");
+  });
+});
+
+describe("a Pause's end with no verdict says what comes next (fix 1, N3)", () => {
+  const paused: Partial<IntentAttemptView> = {
+    status: "interrupted",
+    result: null,
+    windDown: {
+      why: "paused",
+      at: AT - 10_000,
+      message: "wrap up",
+      forceStoppedAt: null,
+      uncertainCall: null,
+      end: "answered",
+    },
+    end: {
+      verdict: null,
+      reason: "The goal is pausing; 10 of 40 done.",
+      summary: "Requests 1–10 sent, all 200. Continue from 11.",
+      at: AT - 5_000,
+    },
+  };
+
+  test("not resumed yet: Next: Resume continues from this summary, on the card and the sub-line", async () => {
+    await arrived({ chain: 2, attempt: paused });
+    const card = (
+      page()?.querySelector(".end-card")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(card).toContain("No verdict");
+    expect(card).toContain("Next: Resume continues from this summary");
+    // Not the chain's next worker: the same one resumes it.
+    expect(card).not.toContain("Worker 2");
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toMatch(
+      /· ended \d\d:\d\d · Resume continues from this summary/u,
+    );
+  });
+
+  test("resumed: the attempt that resumed it, running", async () => {
+    await arrived({
+      chain: 2,
+      attempt: paused,
+      more: [
+        attemptOf({
+          attemptId: "att_9",
+          number: 2,
+          status: "running",
+          endedAt: null,
+          result: null,
+          startedAt: AT,
+          resumedFrom: ATTEMPT,
+        }),
+      ],
+    });
+    const card = (
+      page()?.querySelector(".end-card")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(card).toContain("Next: Worker 1");
+    expect(card).toContain("running, resumed from this summary");
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Worker 1 resumed from it");
+  });
+});
+
+describe("Resume from the attempt's ⋯ menu (fix 1, orchestrator decision)", () => {
+  test("opens the new attempt's page", async () => {
+    const { app, fake } = await arrived({
+      attempt: {
+        status: "interrupted",
+        result: null,
+        stop: { reason: null, at: AT },
+      },
+      arrange: (server) => {
+        // The server answers for whichever attempt is asked about.
+        const own = server.onAttemptNarration;
+        server.onAttemptNarration = (...args) => {
+          const answer = own(...args) as {
+            _tag: "Ok";
+            value: AttemptNarration;
+          };
+          return {
+            ...answer,
+            value: { ...answer.value, attemptId: args[2] },
+          } as never;
+        };
+      },
+    });
+    app.openIntentDialog({
+      kind: "resume",
+      intentId: "intent-1",
+      attemptId: ATTEMPT,
+    });
+    await settle();
+    await app.submitIntentDialog();
+    await settle();
+    expect(fake.countOf("resumeIntent")).toBe(1);
+    expect(app.transcriptAttemptId).toBe("attempt-resumed");
+    expect(app.attemptPageOpen).toBe(true);
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal_1/intents/intent-1/attempts/attempt-resumed",
+    );
+  });
+
+  test("from the Intents tab it stays on the tab, the new attempt in view", async () => {
+    const { app } = await arrived({
+      attempt: {
+        status: "interrupted",
+        result: null,
+        stop: { reason: null, at: AT },
+      },
+    });
+    app.showGoalTab("intents");
+    await settle();
+    expect(app.attemptPageOpen).toBe(false);
+    app.openIntentDialog({
+      kind: "resume",
+      intentId: "intent-1",
+      attemptId: ATTEMPT,
+    });
+    await settle();
+    await app.submitIntentDialog();
+    await settle();
+    expect(app.attemptPageOpen).toBe(false);
+    expect(app.attemptFocus?.attemptId).toBe("attempt-resumed");
   });
 });

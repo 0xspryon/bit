@@ -128,6 +128,43 @@
   let next = $derived.by(() => {
     if (intent === undefined || attempt === undefined) return undefined;
     if (attempt.chainIndex === null) return undefined;
+    /*
+     * An end without a verdict in a Pause is Paused (fix 1, N3): the same chain worker
+     * resumes it, from its summary — "Resume continues from this summary" until it does,
+     * then the attempt that did. Nothing comes next after an End.
+     */
+    if (ended?.verdict === null) {
+      const resumed = intent.attemptList.find(
+        (each) => each.resumedFrom === attempt.attemptId,
+      );
+      if (resumed === undefined)
+        return attempt.windDown?.why === "paused"
+          ? {
+              name: "Resume",
+              pill: "",
+              state: "continues from this summary",
+              line: "Resume continues from this summary",
+            }
+          : undefined;
+      const parts = pillParts(resumed.pill, app.harnesses);
+      const name =
+        resumed.chainIndex === null
+          ? "Worker"
+          : `Worker ${String(resumed.chainIndex + 1)}`;
+      const pill = [parts.harness, parts.model]
+        .filter((part) => part !== "")
+        .join(" · ");
+      const state =
+        resumed.status === "running"
+          ? "running, resumed from this summary"
+          : "resumed from this summary";
+      return {
+        name,
+        pill,
+        state,
+        line: [name, pill, state].filter((part) => part !== "").join(" · "),
+      };
+    }
     const index = attempt.chainIndex + 1;
     const worker = intent.chain[index];
     if (worker === undefined) return undefined;
@@ -136,19 +173,23 @@
         each.chainIndex === index && each.startedAt >= attempt.startedAt,
     );
     const parts = pillParts(ran?.pill ?? worker.pill, app.harnesses);
+    const name = `Worker ${String(index + 1)}`;
+    const pill = [parts.harness, parts.model]
+      .filter((part) => part !== "")
+      .join(" · ");
+    const state =
+      ran === undefined
+        ? intent.status === "claimed" || intent.status === "open"
+          ? "queued, continues from this summary"
+          : ""
+        : ran.status === "running"
+          ? "running, continued from this summary"
+          : "continued from this summary";
     return {
-      name: `Worker ${String(index + 1)}`,
-      pill: [parts.harness, parts.model]
-        .filter((part) => part !== "")
-        .join(" · "),
-      state:
-        ran === undefined
-          ? intent.status === "claimed" || intent.status === "open"
-            ? "queued, continues from this summary"
-            : ""
-          : ran.status === "running"
-            ? "running, continued from this summary"
-            : "continued from this summary",
+      name,
+      pill,
+      state,
+      line: [name, pill, state].filter((part) => part !== "").join(" · "),
     };
   });
 
@@ -157,6 +198,11 @@
     if (attempt === undefined || chip === undefined) return "";
     if (attempt.stop?.by === "planner")
       return attempt.stop.reason ?? "Stopped by planner";
+    // Paused with no verdict (fix 1, N3): what comes next.
+    if (ended?.verdict === null && next !== undefined)
+      return next.name === "Resume"
+        ? next.line
+        : `${next.name} resumed from it`;
     if (
       ended !== undefined &&
       ended.verdict !== "positive" &&
@@ -204,8 +250,10 @@
           {
             id: "stop",
             label: "Stop worker…",
-            disabled: !running,
-            ...(running ? {} : { title: "This attempt has ended." }),
+            disabled: !running || ended !== undefined,
+            ...(running && ended === undefined
+              ? {}
+              : { title: "This attempt has ended." }),
           },
           {
             id: "resume",
@@ -379,7 +427,9 @@
 
   /** The box: the operator's message to the running worker, or the same box disabled. */
   let composer = $derived.by<ChatComposerSource>(() => {
-    const blocked = !running || windingDown;
+    // Its worker's end_attempt ends it (fix 1, M1): blocked from then, as the server refuses.
+    const over = !running || ended !== undefined;
+    const blocked = over || windingDown;
     return {
       get draft() {
         return app.attemptDraft;
@@ -389,7 +439,7 @@
       },
       sending: app.attemptSending,
       blocked,
-      placeholder: !running
+      placeholder: over
         ? "This attempt has ended"
         : windingDown
           ? "This attempt is winding down"
@@ -529,13 +579,7 @@
               </div>
             </details>
             {#if next !== undefined}
-              <p class="next">
-                Next: {next.name}{next.pill === ""
-                  ? ""
-                  : ` · ${next.pill}`}{next.state === ""
-                  ? ""
-                  : ` · ${next.state}`}
-              </p>
+              <p class="next">Next: {next.line}</p>
             {/if}
           </dd>
         {/if}

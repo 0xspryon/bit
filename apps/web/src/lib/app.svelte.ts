@@ -5644,6 +5644,13 @@ export class App {
             attemptId: started.attemptId,
             at: Date.now(),
           };
+          // Asked from the attempt's own page (A12 ⋯ menu; the orchestrator's decision on
+          // bug-forge C3's open question 6): the new attempt's page opens, under the same goal.
+          if (
+            this.attemptPageOpen &&
+            this.transcriptAttemptId === dialog.attemptId
+          )
+            void this.loadTranscript(targetId, started.attemptId);
         }
         void this.loadIntents(goalId);
       }
@@ -7355,6 +7362,8 @@ export class App {
    * `transcriptDetail` is reserved for a server that did not answer at all.
    */
   async loadTranscript(targetId: string, attemptId: string) {
+    // Another attempt's refusal is not this one's (fix 1, N1).
+    if (this.transcriptAttemptId !== attemptId) this.attemptSendDetail = "";
     this.transcriptAttemptId = attemptId;
     this.transcriptLoading = true;
     this.transcriptDetail = "";
@@ -7409,8 +7418,24 @@ export class App {
     }
   }
 
-  /** The worker composer's draft on an attempt page (bug-forge C3, A12 W2): this tab's. */
-  attemptDraft = $state("");
+  /**
+   * The worker composer's drafts on attempt pages (bug-forge C3, A12 W2): this tab's, one per
+   * attempt (fix 1, N1), so a draft typed for one worker never shows in another's box.
+   */
+  attemptDrafts = $state<Record<string, string>>({});
+  /** The open attempt page's draft. */
+  get attemptDraft(): string {
+    return this.attemptDrafts[this.transcriptAttemptId] ?? "";
+  }
+  set attemptDraft(value: string) {
+    this.#setAttemptDraft(this.transcriptAttemptId, value);
+  }
+  #setAttemptDraft(attemptId: string, value: string) {
+    if (attemptId === "") return;
+    const { [attemptId]: _dropped, ...others } = this.attemptDrafts;
+    this.attemptDrafts =
+      value === "" ? others : { ...others, [attemptId]: value };
+  }
   /** A message to the worker is with the server. */
   attemptSending = $state(false);
   /** Why the last message to the worker was not sent, or `""`. */
@@ -7437,11 +7462,12 @@ export class App {
         attemptId,
         message,
       );
-      if (this.transcriptAttemptId !== attemptId) return;
       if (call._tag === "Ok") {
-        this.attemptDraft = "";
+        // Sent: that attempt's draft goes, wherever the page is now.
+        this.#setAttemptDraft(attemptId, "");
         return;
       }
+      if (this.transcriptAttemptId !== attemptId) return;
       if (call._tag === "Unreachable") {
         this.attemptSendDetail =
           "No server answered at this address; the message was not sent.";
