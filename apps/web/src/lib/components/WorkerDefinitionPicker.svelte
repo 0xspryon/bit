@@ -15,6 +15,7 @@
   import {
     AGENTS_SETTINGS_ID,
     agentsSettingsItem,
+    definitionHeading,
     definitionItems,
   } from "../agentMenu";
   import { IconAngleDown, IconWarning } from "../icons";
@@ -59,7 +60,8 @@
     .join(" ")}
   {disabled}
   fixed
-  width={480}
+  width={600}
+  heading={definitionHeading(role, workers, value)}
   items={[
     ...definitionItems(workers, value),
     ...(ondefinition === undefined ? [] : [agentsSettingsItem()]),

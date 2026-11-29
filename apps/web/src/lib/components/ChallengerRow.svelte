@@ -23,6 +23,7 @@
   import {
     AGENTS_SETTINGS_ID,
     agentsSettingsItem,
+    definitionHeading,
     definitionItems,
   } from "../agentMenu";
   import ModelPillPicker from "./ModelPillPicker.svelte";
@@ -168,8 +169,13 @@
           .filter(Boolean)
           .join(" ")}
         disabled={!editable}
-        width={480}
+        width={600}
         fixed
+        heading={definitionHeading(
+          "challenger",
+          challengers,
+          agent.definitionId,
+        )}
         items={[
           ...definitionItems(challengers, agent.definitionId),
           ...(ondefinition === undefined ? [] : [agentsSettingsItem()]),

@@ -17,7 +17,16 @@
      * `file missing`), a label chip (`default`, `edited`, `custom`) and its file, right.
      */
     readonly mark?: string | undefined;
+    /** The mark is a warning (`file missing`, `not offered`, `name claimed twice`). */
+    readonly warn?: boolean | undefined;
     readonly badge?: string | undefined;
+    readonly aside?: string | undefined;
+  }
+
+  /** A header row above the entries (A10 T1's "Challenger 5 · role: challenger"). */
+  export interface MenuHeading {
+    readonly label: string;
+    readonly count?: number | undefined;
     readonly aside?: string | undefined;
   }
 </script>
@@ -47,6 +56,7 @@
     disabled = false,
     fixed = false,
     icon,
+    heading,
   }: {
     items: readonly MenuItem[];
     /** The trigger's accessible name, and the menu's. */
@@ -72,6 +82,8 @@
      * `current` then has no check column.
      */
     icon?: Snippet<[MenuItem]> | undefined;
+    /** A header row above the entries; not an entry, so the keys skip it. */
+    heading?: MenuHeading | undefined;
   } = $props();
 
   /** Where a `fixed` menu sits, from its trigger's box when it opens. */
@@ -230,11 +242,23 @@
       tabindex="-1"
       {onkeydown}
     >
+      {#if heading !== undefined}
+        <div class="heading" role="presentation">
+          <span class="heading-label">{heading.label}</span>
+          {#if heading.count !== undefined}
+            <span class="heading-count">{heading.count}</span>
+          {/if}
+          <span class="heading-grow"></span>
+          {#if heading.aside !== undefined}
+            <span class="heading-aside">{heading.aside}</span>
+          {/if}
+        </div>
+      {/if}
       {#each items as item (item.id)}
         <button
           type="button"
           role={item.current === undefined ? "menuitem" : "menuitemradio"}
-          class="item"
+          class={["item", item.badge !== undefined && "definition"]}
           aria-checked={item.current === undefined
             ? undefined
             : item.current
@@ -258,7 +282,7 @@
           <span class="text">
             <span class="label"
               >{item.label}{#if item.mark !== undefined}<span
-                  class={["item-mark", item.mark === "file missing" && "warn"]}
+                  class={["item-mark", item.warn === true && "warn"]}
                   >{item.mark}</span
                 >{/if}</span
             >
@@ -402,5 +426,47 @@
   .hint {
     color: var(--text-faint);
     font: 400 11px/15px var(--font-sans);
+  }
+  /* An agent definition's row (A10 T1): the name in mono, the description on one line. */
+  .definition .text {
+    flex: 1;
+  }
+  .definition .label {
+    font: 500 12.5px/18px var(--font-mono);
+  }
+  .definition .hint {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .heading {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-base);
+  }
+  .heading-label {
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .heading-count {
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-mono);
+  }
+  .heading-grow {
+    flex: 1;
+  }
+  .heading-aside {
+    overflow: hidden;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 </style>
