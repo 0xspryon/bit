@@ -559,12 +559,6 @@ export const workersText = (
     })
     .join(", then ");
 
-/** "Closed by planner · cites attempts a, b · under: …": what the main agent cited. */
-export const closureText = (
-  closure: NonNullable<IntentView["closure"]>,
-): string =>
-  `Cites attempt${closure.attemptIds.length === 1 ? "" : "s"} ${closure.attemptIds.join(", ")} · under: ${closure.conditions}. ${closure.reason}`;
-
 /** "3 attempts", "1 attempt", "not run yet". */
 export const attemptsText = (attempts: number): string =>
   attempts === 0 ? "not run yet" : plural(attempts, "attempt", "attempts");

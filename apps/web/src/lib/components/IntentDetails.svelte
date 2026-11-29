@@ -21,12 +21,13 @@
   import type { IntentView } from "@bit/contracts";
 
   import AttemptChip from "./AttemptChip.svelte";
+  import Button from "./Button.svelte";
   import MenuButton from "./MenuButton.svelte";
   import {
     attemptChip,
     attemptStateLabel,
-    closureText,
     durationText,
+    intentActions,
     outcomeSentence,
     pillWords,
     ranAsPlanned,
@@ -42,11 +43,13 @@
   } from "../goalFormat";
   import {
     IconAngleRight,
+    IconBan,
     IconEllipsisH,
     IconExternal,
     IconFile,
     IconPlay,
     IconStop,
+    IconUndo,
   } from "../icons";
   import { applyPlace, pathOf } from "../place";
   import { routedInApp } from "../placeLink";
@@ -209,13 +212,55 @@
 
   /** The round that drafted it, by number, from the goal's rounds (H4: "Round 4 · Main agent"). */
   let generatedIn = $derived.by(() => {
-    if (intent.promotion === null) return "You";
-    const roundId = intent.promotion.roundId;
+    // A draft the main agent closed was never promoted: its round is the closure's.
+    const roundId = intent.promotion?.roundId ?? intent.closure?.roundId;
+    if (roundId === undefined) return "You";
     const round = app.planRounds.find((each) => each.roundId === roundId);
     return round === undefined
       ? "A planner round · Main agent"
       : `Round ${String(round.number)} · Main agent`;
   });
+
+  /**
+   * The attempts a closing main agent cited (A9 H4d2, bug-forge C1 fix 1, M3), looked up
+   * across the goal's intents — they are usually another intent's. One it cannot find (the
+   * list not read yet, or an attempt of another goal) is still listed, by its transcript.
+   */
+  let cited = $derived(
+    (intent.closure?.attemptIds ?? []).map((attemptId) => {
+      for (const each of app.intents) {
+        const attempt = each.attemptList.find(
+          (candidate) => candidate.attemptId === attemptId,
+        );
+        if (attempt !== undefined) return { attemptId, attempt, of: each };
+      }
+      return { attemptId, attempt: undefined, of: undefined };
+    }),
+  );
+  /** The closing round, by number: "Main agent, round 4". */
+  let closedInRound = $derived.by(() => {
+    const roundId = intent.closure?.roundId;
+    const round = app.planRounds.find((each) => each.roundId === roundId);
+    return round === undefined ? "" : `, round ${String(round.number)}`;
+  });
+  /** Reopen in the box (H4d2) only where the row's menu offers it too. */
+  let canReopen = $derived(
+    intentActions(
+      intent.status,
+      goalRunning,
+      goalOpen,
+      resumable !== undefined,
+    ).includes("reopen"),
+  );
+  const reopen = async (): Promise<void> => {
+    await app.moveIntent(intent.intentId, "reopen");
+    await tick();
+    document
+      .querySelector<HTMLElement>(
+        `tr[data-intent="${CSS.escape(intent.intentId)}"] .row-menu`,
+      )
+      ?.focus();
+  };
 
   /** An attempt's transcript page (bug-forge C1): `/t/<target>/attempts/<attempt>`. */
   const transcriptPlace = (attemptId: string) => ({
@@ -358,9 +403,30 @@
       <p>{intent.rejection.reason}</p>
     </div>
   {:else if intent.status === "closed_by_planner" && intent.closure !== null}
-    <div class="box">
-      <strong>Closed by planner · not a test result</strong>
-      <p>{closureText(intent.closure)}</p>
+    {@const closure = intent.closure}
+    <!-- A9 H4d2: the main agent's call, credited to it, with Reopen in the box. -->
+    <div class="box closed">
+      <strong class="box-head"
+        ><IconBan width="11" height="11" /> Closed by planner · cites {closure
+          .attemptIds.length === 1
+          ? "1 attempt"
+          : `${String(closure.attemptIds.length)} attempts`}</strong
+      >
+      <p>
+        “{closure.reason}” — Main agent{closedInRound}. {#if closure.conditions !== ""}Under:
+          {closure.conditions}.
+        {/if}This is the planner's call, not a test result of this intent.
+        {#if canReopen}<em>Reopen</em> makes it eligible, so a worker tests it — for
+          example under other conditions.{/if}
+      </p>
+      {#if canReopen}
+        <div class="box-actions">
+          <Button variant="outline" size="sm" onclick={() => void reopen()}>
+            <IconUndo width="11" height="11" />
+            Reopen
+          </Button>
+        </div>
+      {/if}
     </div>
   {:else if outcome !== null}
     <div class={["box", intent.status]}>
@@ -368,58 +434,126 @@
     </div>
   {/if}
 
-  <section class="block">
-    <h3>
-      {intent.chain.length > 1
-        ? "Workers · they run one after another"
-        : "Workers"}
-    </h3>
-    {#if suggested !== null}
-      <!-- The intent's own suggestion (goal port P6): what its goal-default worker runs on. -->
-      <p class="suggested">
-        Suggested for this intent: <span class="mono">{suggested}</span>
-        {#if intent.suggestion.instanceId !== null}
-          — the goal's default worker runs there.
-        {/if}
-      </p>
-    {/if}
-    <ol class="workers">
-      {#each intent.chain as worker, index (index)}
-        {@const ran = ranAs(index, worker.pill)}
-        {@const last = intent.attemptList
-          .filter((attempt) => attempt.chainIndex === index)
-          .at(-1)}
-        {@const parts = pillParts(last?.pill ?? worker.pill, app.harnesses)}
-        <li class={["worker", intent.chainNext === index && "next"]}>
-          <span class="number mono">{index + 1}</span>
-          <span class="harness">
-            {parts.harness}
-            {#if worker.definitionId !== "worker"}
-              <!-- A custom worker definition it runs as (slice 5b); bit's goes unnamed. -->
-              <span class="definition mono">{worker.definitionId}</span>
-            {/if}
-          </span>
-          <span class="model mono" title={parts.modelId}
-            >{parts.model}{#if ran?.planned != null}{" "}<span class="planned"
-                >planned: {ran.planned}</span
-              >{/if}</span
-          >
-          <span class="thinking"
-            >{parts.thinking}{parts.fullAccess ? " · full access" : ""}</span
-          >
-          <span class="from-cell"
-            ><span class="from"
-              >{workerFromText(worker, intent.suggestion)}</span
+  {#if intent.status === "closed_by_planner" && cited.length > 0}
+    <section class="block">
+      <h3>Cited attempts · and the conditions they tested</h3>
+      <ol class="attempts">
+        {#each cited as each (each.attemptId)}
+          {@const chip =
+            each.attempt === undefined ? undefined : attemptChip(each.attempt)}
+          <li class="attempt cited" data-cited={each.attemptId}>
+            <div class="attempt-row line">
+              <span class="label mono"
+                >{each.attempt === undefined
+                  ? "Attempt"
+                  : `Attempt ${String(each.attempt.number)}`}</span
+              >
+              <span class="chip-cell"
+                >{#if chip !== undefined}<AttemptChip
+                    label={chip.label}
+                    kind={chip.kind}
+                  />{/if}</span
+              >
+              <span class="who">
+                {#if each.attempt !== undefined && each.attempt.conditions !== ""}{each
+                    .attempt.conditions}<span class="faint">{" · "}</span
+                  >{/if}<span class="faint" title={each.of?.question ?? ""}
+                  >{each.of === undefined
+                    ? "an attempt this page has not read"
+                    : each.of.intentId === intent.intentId
+                      ? "of this intent"
+                      : "of another intent"}</span
+                >{#if each.attempt !== undefined}<span class="faint"
+                    >{" · "}</span
+                  ><span class="mono faint"
+                    >{pillWords(each.attempt.pill, app.harnesses)}</span
+                  >{/if}
+              </span>
+              <span
+                class="time mono"
+                title={each.attempt === undefined
+                  ? ""
+                  : whenText(each.attempt.startedAt)}
+                >{each.attempt === undefined
+                  ? ""
+                  : durationText(
+                      each.attempt.startedAt,
+                      each.attempt.endedAt ?? now,
+                    )}</span
+              >
+              <a
+                class="transcript-link"
+                href={pathOf(transcriptPlace(each.attemptId))}
+                aria-label="Transcript of the cited {each.attempt === undefined
+                  ? 'attempt'
+                  : `attempt ${String(each.attempt.number)}`}"
+                onclick={(event) => {
+                  if (!routedInApp(event)) return;
+                  event.preventDefault();
+                  openTranscript(each.attemptId);
+                }}>Transcript <IconExternal width="9" height="9" /></a
+              >
+            </div>
+          </li>
+        {/each}
+      </ol>
+    </section>
+  {/if}
+
+  {#if intent.status !== "closed_by_planner" && intent.status !== "rejected"}
+    <section class="block">
+      <h3>
+        {intent.chain.length > 1
+          ? "Workers · they run one after another"
+          : "Workers"}
+      </h3>
+      {#if suggested !== null}
+        <!-- The intent's own suggestion (goal port P6): what its goal-default worker runs on. -->
+        <p class="suggested">
+          Suggested for this intent: <span class="mono">{suggested}</span>
+          {#if intent.suggestion.instanceId !== null}
+            — the goal's default worker runs there.
+          {/if}
+        </p>
+      {/if}
+      <ol class="workers">
+        {#each intent.chain as worker, index (index)}
+          {@const ran = ranAs(index, worker.pill)}
+          {@const last = intent.attemptList
+            .filter((attempt) => attempt.chainIndex === index)
+            .at(-1)}
+          {@const parts = pillParts(last?.pill ?? worker.pill, app.harnesses)}
+          <li class={["worker", intent.chainNext === index && "next"]}>
+            <span class="number mono">{index + 1}</span>
+            <span class="harness">
+              {parts.harness}
+              {#if worker.definitionId !== "worker"}
+                <!-- A custom worker definition it runs as (slice 5b); bit's goes unnamed. -->
+                <span class="definition mono">{worker.definitionId}</span>
+              {/if}
+            </span>
+            <span class="model mono" title={parts.modelId}
+              >{parts.model}{#if ran?.planned != null}{" "}<span class="planned"
+                  >planned: {ran.planned}</span
+                >{/if}</span
             >
-            <span class="state">· {workerState(index)}</span
-            >{#if worker.why}<span class="why">
-                · “{worker.why}”</span
-              >{/if}</span
-          >
-        </li>
-      {/each}
-    </ol>
-  </section>
+            <span class="thinking"
+              >{parts.thinking}{parts.fullAccess ? " · full access" : ""}</span
+            >
+            <span class="from-cell"
+              ><span class="from"
+                >{workerFromText(worker, intent.suggestion)}</span
+              >
+              <span class="state">· {workerState(index)}</span
+              >{#if worker.why}<span class="why">
+                  · “{worker.why}”</span
+                >{/if}</span
+            >
+          </li>
+        {/each}
+      </ol>
+    </section>
+  {/if}
 
   {#if intent.attemptList.length > 0}
     <section class="block">
@@ -1153,5 +1287,15 @@
   /* An unknown outcome (M1): a fact the operator acts on. Other verdicts stay quiet. */
   .recovery-line[data-recovery="uncertain"] {
     color: var(--state-fg-warning);
+  }
+  /* H4d2: the closure's head with its mark, and Reopen inside the box. */
+  .box-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .box-actions {
+    display: flex;
+    margin-top: 4px;
   }
 </style>
