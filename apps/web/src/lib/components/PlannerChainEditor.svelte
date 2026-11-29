@@ -13,7 +13,6 @@
    * and its main agent's harness and model are what a round runs on.
    */
   import {
-    MAIN_AGENT_DEFINITION_ID,
     MAX_CHALLENGERS,
     newChallenger,
     problemsAt,
@@ -27,6 +26,7 @@
 
   import ChallengerRow from "./ChallengerRow.svelte";
   import ModelPillPicker from "./ModelPillPicker.svelte";
+  import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
   import { resolvePill } from "../modelPill";
   import { IconPlus, IconWarning } from "../icons";
 
@@ -170,11 +170,16 @@
         <span class="number">{chain.length}</span>
         <span class="name">Main agent</span>
         <span class="main-pills">
-          <span
-            class="definition"
-            title="The main agent closes the round and promotes its intents."
-            >{MAIN_AGENT_DEFINITION_ID}</span
-          >
+          <WorkerDefinitionPicker
+            value={main.definitionId}
+            {definitions}
+            role="main"
+            label="Main agent definition"
+            disabled={!editable}
+            {ondefinition}
+            onchange={(definitionId) =>
+              replace(chain.length - 1, { ...main, definitionId })}
+          />
           <ModelPillPicker
             value={main.pill}
             {instances}
@@ -267,18 +272,6 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
-  }
-  .definition {
-    display: inline-flex;
-    align-items: center;
-    height: 28px;
-    padding: 0 9px;
-    box-sizing: border-box;
-    border: 1px solid var(--border-base);
-    border-radius: 6px;
-    color: var(--text-muted);
-    font: 400 12px/1 var(--font-mono);
-    white-space: nowrap;
   }
   .last {
     padding: 2px 6px;

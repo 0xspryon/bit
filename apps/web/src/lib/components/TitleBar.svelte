@@ -478,9 +478,20 @@
 
     {#if settingsShown}
       <IconAngleRight class="sep" width="12" height="12" />
-      <span class="crumb-leaf"
-        >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ?? "Goal defaults"}</span
-      >
+      {#if app.targetSettingsPage === "agents" && app.openAgentName !== ""}
+        <!-- A definition read-only (A10 T5): Agents is the way back, the name the leaf. -->
+        <button
+          type="button"
+          class="crumb-plain"
+          onclick={() => app.openAgent("")}>Agents</button
+        >
+        <IconAngleRight class="sep" width="12" height="12" />
+        <span class="crumb-leaf mono-leaf">{app.openAgentName}</span>
+      {:else}
+        <span class="crumb-leaf"
+          >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ?? "Goal defaults"}</span
+        >
+      {/if}
     {/if}
 
     <!-- The Auto-load page is a sub-page of Assets, the way an open goal is of Goals, so
@@ -869,6 +880,9 @@
     padding: 0 6px;
     color: var(--text-base);
     font: 500 12px/16px var(--font-sans);
+  }
+  .crumb-leaf.mono-leaf {
+    font-family: var(--font-mono);
   }
 
   .section-count {

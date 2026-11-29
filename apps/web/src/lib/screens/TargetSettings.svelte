@@ -8,7 +8,9 @@
    * (goal-loop slice 7) — hidden, not disabled: a nav entry that leads nowhere is a promise
    * the build cannot keep. General is not designed, so it is left out too.
    */
+  import AgentDefinition from "./AgentDefinition.svelte";
   import AgentDefinitions from "./AgentDefinitions.svelte";
+  import AgentDeleteDialog from "../components/AgentDeleteDialog.svelte";
   import GoalDefaults from "./GoalDefaults.svelte";
   import type { App } from "../app.svelte";
   import type { TargetSettingsPage } from "../place";
@@ -50,10 +52,13 @@
   <div class="page">
     {#if app.targetSettingsPage === "goal-defaults"}
       <GoalDefaults {app} />
+    {:else if app.openAgentName !== ""}
+      <AgentDefinition {app} />
     {:else}
       <AgentDefinitions {app} />
     {/if}
   </div>
+  <AgentDeleteDialog {app} />
 </div>
 
 <style>

@@ -204,11 +204,11 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/goals/defaults",
     { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
-  // An old editor link under Agents (goal port slice F: the editors are gone), and the
-  // old Briefs page: Agents itself, and Goal defaults.
+  // A definition under Agents opens read-only (A10 T5, bug-forge D); the old Briefs page
+  // is Goal defaults until Briefs arrives (phase E).
   [
     "/t/acme-corp/settings/agents/main-agent",
-    { kind: "targetSettings", targetId: T, page: "agents" },
+    { kind: "targetSettings", targetId: T, page: "agents", agent: "main-agent" },
   ],
   [
     "/t/acme-corp/settings/briefs/worker-attempt",

@@ -37,7 +37,10 @@ import {
 } from "@bit/contracts";
 import { BUILT_IN_AGENTS } from "@bit/prompts";
 import type {
+  AgentDeletePlan,
+  AgentDetailView,
   AgentFolderView,
+  LoadedAgentView,
   AgentSessionView,
   AgentSessionsView,
   AssetView,
@@ -524,17 +527,61 @@ export const agentFolderView = (
   targetId: "acme-corp",
   folder: "/work/acme/agent_definitions",
   defaultFolder: "/work/acme/agent_definitions",
+  agentsFolder: `${over.folder ?? "/work/acme/agent_definitions"}/agents`,
   loadedAt: 1_795_000_000_000,
-  agents: BUILT_IN_AGENTS.map((agent) => ({
-    name: agent.name,
-    role: agent.role,
-    description: agent.description,
-    file: `${agent.name}.md`,
-  })),
+  scanning: false,
+  seeded: null,
+  summary: { new: 0, changed: 0, fileMissing: 0, claimedTwice: 0, notOffered: 0 },
+  agents: BUILT_IN_AGENTS.map((agent) => loadedAgent(agent)),
   problems: [],
   error: null,
   ...over,
 });
+
+/** One agent as Target settings lists it (A10 T2): bit's default, loaded, not used. */
+export const loadedAgent = (
+  agent: {
+    readonly name: string;
+    readonly role: LoadedAgentView["role"];
+    readonly description: string;
+  },
+  over: Partial<LoadedAgentView> = {},
+): LoadedAgentView => ({
+  name: agent.name,
+  role: agent.role,
+  description: agent.description,
+  file: `${agent.name}.md`,
+  label: BUILT_IN_AGENTS.some((each) => each.name === agent.name)
+    ? "default"
+    : "custom",
+  mark: null,
+  state: "loaded",
+  claimedBy: [],
+  loadedAt: 1_795_000_000_000,
+  usedBy: [],
+  usedByShort: null,
+  ...over,
+});
+
+/** One definition, read-only (A10 T5), as the server answers it. */
+export const agentDetailView = (
+  name: string,
+  over: Partial<AgentDetailView> = {},
+): AgentDetailView => {
+  const agent =
+    agentFolderView().agents.find((each) => each.name === name) ??
+    loadedAgent({ name, role: "challenger", description: `${name} does things.` });
+  return {
+    targetId: "acme-corp",
+    agent,
+    path: `/work/acme/agent_definitions/agents/${agent.file}`,
+    comments: [],
+    body: BUILT_IN_AGENTS.find((each) => each.name === name)?.persona ?? `${name} body.`,
+    newerDefault: null,
+    models: [],
+    ...over,
+  };
+};
 
 /** One goal's settings as the server answers them; copied from the built-in record by default. */
 export const goalSettingsView = (
@@ -1597,6 +1644,30 @@ export class FakeServer implements ServerClient {
   ) => Answer<"refreshAgents"> = (_baseUrl, targetId) =>
     ok(agentFolderView({ targetId }));
 
+  onAgentDetail: (
+    ...args: Parameters<ServerClient["agentDetail"]>
+  ) => Answer<"agentDetail"> = (_baseUrl, _targetId, name) =>
+    ok(agentDetailView(name));
+
+  onAgentDeletePlan: (
+    ...args: Parameters<ServerClient["agentDeletePlan"]>
+  ) => Answer<"agentDeletePlan"> = (_baseUrl, _targetId, name) =>
+    ok({
+      name,
+      role: "challenger",
+      state: "file_missing",
+      file: `${name}.md`,
+      folder: "/work/acme/agent_definitions/agents",
+      deletable: true,
+      places: [],
+      refusal: null,
+    } satisfies AgentDeletePlan);
+
+  onDeleteAgent: (
+    ...args: Parameters<ServerClient["deleteAgent"]>
+  ) => Answer<"deleteAgent"> = (_baseUrl, targetId) =>
+    ok(agentFolderView({ targetId }));
+
   onAgentSessions: (
     ...args: Parameters<ServerClient["agentSessions"]>
   ) => Answer<"agentSessions"> = () => ok(agentSessionsPage([]));
@@ -2119,6 +2190,12 @@ export class FakeServer implements ServerClient {
 
   refreshAgents = (...args: Parameters<ServerClient["refreshAgents"]>) =>
     this.record("refreshAgents", args, () => this.onRefreshAgents(...args));
+  agentDetail = (...args: Parameters<ServerClient["agentDetail"]>) =>
+    this.record("agentDetail", args, () => this.onAgentDetail(...args));
+  agentDeletePlan = (...args: Parameters<ServerClient["agentDeletePlan"]>) =>
+    this.record("agentDeletePlan", args, () => this.onAgentDeletePlan(...args));
+  deleteAgent = (...args: Parameters<ServerClient["deleteAgent"]>) =>
+    this.record("deleteAgent", args, () => this.onDeleteAgent(...args));
 
   agentSessions = (...args: Parameters<ServerClient["agentSessions"]>) =>
     this.record("agentSessions", args, () => this.onAgentSessions(...args));

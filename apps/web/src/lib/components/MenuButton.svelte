@@ -12,6 +12,13 @@
     readonly title?: string | undefined;
     /** A rule under this entry (A9 H4's status filter: under All statuses). */
     readonly separator?: boolean | undefined;
+    /**
+     * An agent definition's row (A10 T1): a word marked after the label (`new`, `changed`,
+     * `file missing`), a label chip (`default`, `edited`, `custom`) and its file, right.
+     */
+    readonly mark?: string | undefined;
+    readonly badge?: string | undefined;
+    readonly aside?: string | undefined;
   }
 </script>
 
@@ -249,11 +256,22 @@
             <span class="icon" aria-hidden="true">{@render icon(item)}</span>
           {/if}
           <span class="text">
-            <span class="label">{item.label}</span>
+            <span class="label"
+              >{item.label}{#if item.mark !== undefined}<span
+                  class={["item-mark", item.mark === "file missing" && "warn"]}
+                  >{item.mark}</span
+                >{/if}</span
+            >
             {#if item.hint !== undefined}
               <span class="hint">{item.hint}</span>
             {/if}
           </span>
+          {#if item.badge !== undefined}
+            <span class="item-badge">{item.badge}</span>
+          {/if}
+          {#if item.aside !== undefined}
+            <span class="item-aside">{item.aside}</span>
+          {/if}
         </button>
         {#if item.separator === true}
           <span class="rule" role="separator"></span>
@@ -264,6 +282,44 @@
 </span>
 
 <style>
+  .item-mark {
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    margin-left: 8px;
+    padding: 0 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    color: var(--text-base);
+    font: 500 10px/14px var(--font-sans);
+    vertical-align: 1px;
+  }
+  .item-mark.warn {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+  }
+  .item-badge {
+    flex: none;
+    align-self: center;
+    height: 18px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 4px;
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-sans);
+  }
+  .item-aside {
+    flex: none;
+    align-self: center;
+    max-width: 120px;
+    overflow: hidden;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   .menu-root {
     position: relative;
     display: inline-flex;

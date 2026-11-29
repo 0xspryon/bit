@@ -738,6 +738,8 @@ export class App {
   openGoalTab = $state<GoalTab>(DEFAULT_GOAL_TAB);
   /** Which page of Target settings is showing while `navItem` is `settings` (A10). */
   targetSettingsPage = $state<TargetSettingsPage>("goal-defaults");
+  /** On Target settings › Agents, the definition open read-only (A10 T5); "" for the list. */
+  openAgentName = $state("");
   /**
    * Target settings › Agents: the agent definitions folder and the set last loaded from it
    * (goal port slice F), as the server last said.
@@ -2705,6 +2707,7 @@ export class App {
     this.openGoalId = "";
     this.openGoalTab = DEFAULT_GOAL_TAB;
     this.targetSettingsPage = "goal-defaults";
+    this.openAgentName = "";
     this.agentFolder.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
@@ -4040,6 +4043,7 @@ export class App {
   openTargetSettings(page: TargetSettingsPage = "goal-defaults") {
     this.toSection("settings");
     this.targetSettingsPage = page;
+    this.openAgentName = "";
     const targetId = this.viewTargetId;
     // The briefing ceiling is shown on Goal defaults (T5).
     void this.goalSettings.loadBriefingCeiling();
@@ -4048,6 +4052,27 @@ export class App {
       return;
     }
     void this.agentFolder.load(targetId);
+  }
+
+  /**
+   * Opens one definition read-only on Target settings › Agents (A10 T5), or the list with
+   * `""`. Its view is read from the server each time it opens.
+   */
+  openAgent(name: string) {
+    if (this.navItem !== "settings" || this.targetSettingsPage !== "agents")
+      this.openTargetSettings("agents");
+    this.openAgentName = name;
+    if (name !== "") void this.agentFolder.loadDetail(this.viewTargetId, name);
+  }
+
+  /** A definition's path on the open target (A10 T5). */
+  agentHref(name: string): string {
+    return pathOf({
+      kind: "targetSettings",
+      targetId: this.viewTargetId,
+      page: "agents",
+      agent: name,
+    });
   }
 
   /**

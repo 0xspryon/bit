@@ -235,6 +235,10 @@ export const REFUSAL_TAGS = new Set([
   "GoalSettingsInvalid",
   // An agent definitions folder path that is not absolute (goal port slice F).
   "AgentFolderInvalid",
+  // A definition bit does not hold, and a Delete refused — its file is still there, or a
+  // setting has no default-named agent to fall back to (A10 T7b): the dialog says why.
+  "AgentNotFound",
+  "AgentDeleteRefused",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -758,6 +762,27 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.refreshAgents({ params: { targetId } }),
+      ),
+    ),
+  /** One definition, read-only (A10 T5). */
+  agentDetail: (baseUrl: string, targetId: string, name: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.agentDetail({ params: { targetId, name } }),
+      ),
+    ),
+  /** What deleting a definition would do (A10 T7b). */
+  agentDeletePlan: (baseUrl: string, targetId: string, name: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.agentDeletePlan({ params: { targetId, name } }),
+      ),
+    ),
+  /** Deletes a definition whose file is missing (A10 T7b). */
+  deleteAgent: (baseUrl: string, targetId: string, name: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.deleteAgent({ params: { targetId, name } }),
       ),
     ),
 
