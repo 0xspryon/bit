@@ -533,12 +533,6 @@
     />
   {/snippet}
 
-  {#snippet footnote()}
-    A call marked <strong>recorded</strong> is a committed event and stays on the
-    Assets page. A dashed call, the importer's words and your messages are narration:
-    not stored, and gone on a reload unless the harness still has them.
-  {/snippet}
-
   {#snippet strip()}
     <AgentChip
       agents={importer.agents}

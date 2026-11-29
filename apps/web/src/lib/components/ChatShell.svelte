@@ -83,7 +83,6 @@
     session,
     id,
     rootClass = "",
-    footnote,
     separator,
     tail,
     footer,
@@ -103,8 +102,6 @@
     id: string;
     /** A class on the shell's root, the chat's handle on its page (`importer`). */
     rootClass?: string;
-    /** The durability footnote, which only the chat can word: see {@link Chat}. */
-    footnote: Snippet;
     separator?: Snippet<[ChatGroup<Subject>]> | undefined;
     tail?: Snippet<[ChatGroup<Subject>]> | undefined;
     footer?: Snippet<[ChatGroup<Subject>]> | undefined;
@@ -483,7 +480,6 @@
       separator={separator ?? bubble}
       tail={tail ?? cursor}
       footer={footer ?? closing}
-      {footnote}
       {subagent}
       questionLive={question?.pending.answerability === "live"}
     >

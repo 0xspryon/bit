@@ -1205,6 +1205,13 @@ export interface ClaudeCodeHarnessOptions {
    */
   readonly containment?: ScopeAvailability;
   /**
+   * The cap on each CLI's scope, in systemd's spelling (`2G`), as Pi's (`piClient.ts`):
+   * the CLI and everything it starts, with no swap, the scope stopped whole when the kernel
+   * kills anything in it for memory. Absent: no cap. Only with {@link containment}: a CLI
+   * outside a scope sits in the server's own cgroup.
+   */
+  readonly memoryMax?: string;
+  /**
    * The owned-process record directory (`ownedProcesses.ts`): every CLI is recorded there
    * while it runs, so the next boot's reaper ends one this server left behind (a
    * `bun --watch` restart, or no user scope to end it). Absent: none recorded.
@@ -4067,7 +4074,7 @@ export const claudeCodeHarness = (
               ? { file: spawnOptions.command, args: spawnOptions.args }
               : scopedCommand(unit, {
                   description: `bit Claude Code session ${record.sessionId}`,
-                  memoryMax: undefined,
+                  memoryMax: options.memoryMax,
                   watchedPid: serverPid,
                   file: spawnOptions.command,
                   args: spawnOptions.args,
@@ -4135,6 +4142,11 @@ export const claudeCodeHarness = (
             // Registered before the SDK's own listener (the SDK is handed the child after
             // this), so a stream failing on this exit finds it here.
             record.cliExit = signal ?? `code ${String(code)}`;
+            // A scope stopped for memory says so: "exited (SIGTERM)" alone would read as
+            // a stop someone asked for.
+            if (cli?.scope?.outOfMemoryNow() === true) {
+              record.cliExit = `${record.cliExit}: the session ran out of ${options.memoryMax === undefined ? "memory" : `its memory limit (${options.memoryMax})`}`;
+            }
             if (cli !== undefined) {
               /*
                * Straight after the runtime reaped it, while its group's id cannot have been

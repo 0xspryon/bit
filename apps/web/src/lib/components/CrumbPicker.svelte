@@ -27,6 +27,7 @@
     width = 324,
     align = "start",
     chip = false,
+    long = false,
     searchable = true,
     onenter,
     trigger,
@@ -49,6 +50,11 @@
      * the importer's session control, which is a value (`Session 18:02`) and not a place.
      */
     chip?: boolean;
+    /**
+     * A long name cut short by its width (A9 H1d's goal crumb): up to 440px, in the crumb's
+     * regular weight, its tail an ellipsis.
+     */
+    long?: boolean;
     /**
      * Whether the list has a filter field. On by default; a short list that is not a
      * catalogue (A6 draws three sessions) is not worth one.
@@ -144,7 +150,7 @@
 <div class="crumb-picker" bind:this={root}>
   <button
     bind:this={button}
-    class={["crumb", open && "open", chip && "chip"]}
+    class={["crumb", open && "open", chip && "chip", long && "long"]}
     aria-haspopup="dialog"
     aria-expanded={open}
     onclick={() => (open ? close(false) : (open = true))}
@@ -216,6 +222,12 @@
   .crumb:hover {
     border-color: var(--border-base);
     background: var(--overlay-hover);
+  }
+  .crumb.long {
+    gap: 5px;
+    max-width: 440px;
+    padding: 0 6px 0 8px;
+    font-weight: 400;
   }
   .crumb.chip {
     padding: 0 9px;

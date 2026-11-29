@@ -14,6 +14,7 @@ import type {
   PlanRoundView,
   RoundDisposition,
   RoundStatus,
+  TargetView,
 } from "@bit/contracts";
 
 import { pillText, resolvePill } from "./modelPill";
@@ -133,6 +134,37 @@ export const intentOutcomeGlyph = (status: IntentStatus): string =>
       : status === "completed_negative"
         ? "−"
         : "";
+
+/**
+ * A status as the filter's menu names it (A9 H4): the outcome alone, "Positive" rather than
+ * "Completed · Positive", since the menu is a list of statuses and every outcome is one.
+ */
+export const intentFilterLabel = (status: IntentStatus): string =>
+  status === "completed_positive"
+    ? "Positive"
+    : status === "completed_inconclusive"
+      ? "Inconclusive"
+      : status === "completed_negative"
+        ? "Negative"
+        : intentStatusLabel(status);
+
+/**
+ * An anchor as a row's second line names it (bug-forge C1): the observation's own number,
+ * `obs_000003`, without the attempt it was recorded under (the id in full is the title).
+ */
+export const anchorShort = (observationId: string): string =>
+  observationId.split("_att_")[0] ?? observationId;
+
+/**
+ * An untested dimension's address as a row names it (bug-forge C1): its observation's number
+ * and the dimension's own key, `obs_000003#u2`.
+ */
+export const dimensionShort = (address: string): string => {
+  const hash = address.indexOf("#");
+  return hash < 0
+    ? anchorShort(address)
+    : `${anchorShort(address.slice(0, hash))}${address.slice(hash)}`;
+};
 
 /** What the status filter offers (H4), in its order. */
 export const INTENT_STATUS_FILTER: readonly IntentStatus[] = [
@@ -527,12 +559,6 @@ export const workersText = (
     })
     .join(", then ");
 
-/** "Closed by planner · cites attempts a, b · under: …": what the main agent cited. */
-export const closureText = (
-  closure: NonNullable<IntentView["closure"]>,
-): string =>
-  `Cites attempt${closure.attemptIds.length === 1 ? "" : "s"} ${closure.attemptIds.join(", ")} · under: ${closure.conditions}. ${closure.reason}`;
-
 /** "3 attempts", "1 attempt", "not run yet". */
 export const attemptsText = (attempts: number): string =>
   attempts === 0 ? "not run yet" : plural(attempts, "attempt", "attempts");
@@ -722,9 +748,204 @@ export const attentionLine = (
     : `Needs your attention · ${parts.join(" · ")}`;
 };
 
+/** One attempt startup recovery reconciled, as the target's view lists it. */
+export type AttemptRecovery = TargetView["recoveries"][number];
+
+/**
+ * Whether an intent waits on the operator because bit could not learn how its newest attempt
+ * ended (bug-forge C1 fix 1, M1): still open, and that attempt `uncertain` — a server stop
+ * or a restart's recovery found no outcome, and nothing has run on it since. The rule the
+ * server counts a goal's `unknownOutcomes` by.
+ */
+export const hasUnknownOutcome = (intent: IntentView): boolean =>
+  (intent.status === "open" || intent.status === "claimed") &&
+  intent.attemptList.at(-1)?.status === "uncertain";
+
+/** The Goals list's and Overview's line for {@link GoalView.unknownOutcomes}. */
+export const unknownOutcomeLine = (count: number): string =>
+  `Outcome unknown on ${String(count)} ${count === 1 ? "intent" : "intents"}`;
+
+/** How many attempts startup recovery reconciled, as a line. */
+export const reconciledLine = (count: number): string =>
+  `${String(count)} ${count === 1 ? "attempt" : "attempts"} reconciled after a restart`;
+
+/**
+ * What startup recovery did with one attempt, in words (the records bar's sentence, moved
+ * to the attempt it is about): the verdict, then what the harness said.
+ */
+export const recoveryWords = (
+  recovery: AttemptRecovery,
+  /** The harness's own clause after the verdict: on the attempt, not in a summary. */
+  withDetail = true,
+): string => {
+  const verdict =
+    recovery.status === "uncertain"
+      ? "Reconciled after a restart: its outcome is unknown. Its old write access is cut off, and no prompt was replayed."
+      : recovery.disposition === "still_running"
+        ? "Reconciled after a restart: the harness still reports the session running, and this server has not taken its supervision back."
+        : `Reconciled after a restart: ${recovery.status}, from what the harness reported. No prompt was replayed.`;
+  const detail = withDetail ? recovery.detail.trim() : "";
+  return detail === ""
+    ? verdict
+    : `${verdict} Harness: ${detail.replace(/\.$/u, "")}.`;
+};
+
 /**
  * Whether the intent's newest attempt was started by the goal loop (slice 6c, automatic
  * dispatch): what its row in the intent list says while it runs.
  */
 export const startedAutomatically = (intent: IntentView): boolean =>
   intent.attemptList.at(-1)?.startedAutomatically === true;
+
+/** The look of an attempt's chip on the Intents tab and its transcript page (A9 H4b/H4g). */
+export type AttemptChipKind =
+  | "running"
+  | "winding"
+  | "positive"
+  | "inconclusive"
+  | "negative"
+  | "stopped"
+  | "paused"
+  | "failed"
+  | "unknown"
+  | "none";
+
+/**
+ * An attempt as its row draws it (bug-forge C1, A9 H4b/H4g): the chip — its words short, a
+ * planner's or a wind-down's two-word reason (phase B) — and the lead before "Worker N" that
+ * says who ended it ("Stopped by planner", "Ended when you paused the goal"), or `""`.
+ * {@link attemptStateLabel} stays the one-phrase form the chain's worker list uses.
+ */
+export const attemptChip = (
+  attempt: IntentView["attemptList"][number],
+): {
+  readonly label: string;
+  readonly kind: AttemptChipKind;
+  readonly lead: string;
+} => {
+  const windLead = (why: "paused" | "ended" | "completed"): string =>
+    why === "paused"
+      ? "Ended when you paused the goal"
+      : why === "ended"
+        ? "Ended when the goal was ended"
+        : "Ended when the goal was completed";
+  if (attempt.status === "running")
+    return attempt.windDown == null
+      ? { label: "Running", kind: "running", lead: "" }
+      : {
+          label: "Winding down",
+          kind: "winding",
+          lead: `Asked to wrap up: ${windDownReasonLabel(attempt.windDown.why).toLowerCase()}`,
+        };
+  if (attempt.startRefusal !== null)
+    return { label: "Could not start", kind: "failed", lead: "" };
+  if (attempt.stop !== null && attempt.stop.by === "planner")
+    return {
+      label:
+        attempt.stop.reason === null || attempt.stop.reason === ""
+          ? "Stopped"
+          : attempt.stop.reason,
+      kind: "stopped",
+      lead: "Stopped by planner",
+    };
+  if (attempt.stop !== null)
+    return {
+      label: "Stopped",
+      kind: "stopped",
+      lead:
+        attempt.stop.atGoalAgentRequest === true
+          ? "Stopped by you at the goal agent's request"
+          : "Stopped by you",
+    };
+  if (attempt.status === "uncertain")
+    return { label: "Outcome unknown", kind: "unknown", lead: "" };
+  if (attempt.windDown != null) {
+    const end = attempt.windDown.end ?? null;
+    const lead = windLead(attempt.windDown.why);
+    if (end === "server_stopped")
+      return { label: "Server stopped", kind: "unknown", lead };
+    if (end === "lost") return { label: "Session lost", kind: "unknown", lead };
+    return attempt.windDown.forceStoppedAt !== null
+      ? { label: "Force-stopped", kind: "stopped", lead }
+      : {
+          label: windDownReasonLabel(attempt.windDown.why),
+          kind: "paused",
+          lead,
+        };
+  }
+  if (attempt.status === "failed")
+    return { label: "Failed", kind: "failed", lead: "" };
+  if (attempt.status === "interrupted")
+    return { label: "Interrupted", kind: "stopped", lead: "" };
+  if (attempt.result === "positive")
+    return { label: "Positive", kind: "positive", lead: "" };
+  if (attempt.result === "inconclusive")
+    return { label: "Inconclusive", kind: "inconclusive", lead: "" };
+  if (attempt.result === "negative")
+    return { label: "Negative", kind: "negative", lead: "" };
+  return { label: "No result recorded", kind: "none", lead: "" };
+};
+
+/**
+ * A worker's pill in its parts (bug-forge C1, A9 H4's Workers table): the instance's name, the
+ * model as the catalogue spells it, the thinking level's label, and whether it runs with full
+ * access. {@link pillWords} is the same, joined.
+ */
+export const pillParts = (
+  pill: {
+    readonly harness: string | null;
+    readonly model: string | null;
+    readonly thinking: string | null;
+  },
+  harnesses: readonly HarnessInstanceView[],
+): {
+  readonly harness: string;
+  /** The model as every pill names it: its label, else the provider's name, else the id. */
+  readonly model: string;
+  /** The id as the catalogue spells it (`claude-opus-5`), for a title. */
+  readonly modelId: string;
+  readonly thinking: string;
+  readonly fullAccess: boolean;
+} => {
+  const resolved = resolvePill(
+    catalogueSpelling(pill, harnesses),
+    harnesses,
+    "worker",
+  );
+  return {
+    harness: resolved.harness,
+    model: resolved.model === "" ? "No model" : resolved.modelName,
+    modelId: resolved.model,
+    thinking: resolved.thinkingLabel ?? "",
+    fullAccess: resolved.fullAccess,
+  };
+};
+
+/**
+ * One page of a list (bug-forge C1, A9 H4's footer): the rows on page `page` (0-based,
+ * clamped to the last), and the range said as "1–25 of 40".
+ */
+export const pageOf = <T>(
+  rows: readonly T[],
+  page: number,
+  size: number,
+): {
+  readonly rows: readonly T[];
+  readonly page: number;
+  readonly pages: number;
+  readonly range: string;
+} => {
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const first = at * size;
+  const shown = rows.slice(first, first + size);
+  return {
+    rows: shown,
+    page: at,
+    pages,
+    range:
+      rows.length === 0
+        ? "0 of 0"
+        : `${String(first + 1)}–${String(first + shown.length)} of ${String(rows.length)}`,
+  };
+};

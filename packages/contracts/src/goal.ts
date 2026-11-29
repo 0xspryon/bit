@@ -273,6 +273,13 @@ export const GoalView = Schema.Struct({
    * Each puts `critical_actions` in {@link attention}'s reasons while the goal runs.
    */
   pendingCriticalActions: Schema.Int,
+  /**
+   * Open intents whose newest attempt ended with its outcome unknown (`uncertain`): a
+   * server stop or a restart's recovery could not learn how it ended, and nothing has run
+   * since. What the Goals list row and the Overview say until the operator resumes or
+   * reopens it (bug-forge C1 fix 1, M1).
+   */
+  unknownOutcomes: Schema.Int,
   /** The latest moment anything under the goal moved: its own row, an intent, an attempt or a round. */
   updatedAt: EpochMillis,
   /**

@@ -17,16 +17,12 @@
    * moving behind a tab. The Planner tab is {@link PlannerTab} (goal-loop slice 4a): the
    * rounds, each round's chain as a stepper, and each stage's transcript, drafts and briefing.
    */
-  import { goalIsOpen } from "@bit/contracts";
-
-  import Button from "../components/Button.svelte";
   import GoalAgentChat from "../components/GoalAgentChat.svelte";
   import GoalBriefingPanel from "../components/GoalBriefingPanel.svelte";
   import GoalOverview from "../components/GoalOverview.svelte";
   import GoalSettingsTab from "../components/GoalSettingsTab.svelte";
   import IntentList from "../components/IntentList.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
-  import { IconPlus } from "../icons";
   import { attentionLine } from "../goalFormat";
   import { GOAL_TABS, pathOf, type GoalTab } from "../place";
   import { routedInApp } from "../placeLink";
@@ -135,6 +131,7 @@
         tab === "settings" && "settings",
         tab === "planner" && "flush",
         tab === "chat" && "chat",
+        tab === "intents" && "intents",
       ]}
       role="tabpanel"
       aria-labelledby="goal-tab-{tab}"
@@ -143,28 +140,14 @@
         <GoalOverview {app} />
       {:else if tab === "chat"}
         <!-- The chat fills the tab; its transcript scrolls under the composer (H2c). -->
-        <div class="narrow chat-column"><GoalAgentChat {app} /></div>
+        <div class="chat-column"><GoalAgentChat {app} /></div>
       {:else if tab === "planner"}
         <PlannerTab {app} />
       {:else if tab === "intents"}
-        <div class="narrow stack">
-          <!-- Running and paused alike (bug-forge 5): an intent added while paused waits for Start or Resume. -->
-          {#if goalIsOpen(goal.status)}
-            <div class="intent-actions">
-              <Button
-                variant="primary"
-                size="sm"
-                onclick={() => app.openIntentForm()}
-              >
-                <IconPlus width="12" height="12" />
-                New intent
-              </Button>
-            </div>
-          {/if}
-          <IntentList {app} />
-        </div>
+        <!-- Full width (A9 H4): the toolbar, the table and its footer. -->
+        <IntentList {app} />
       {:else if tab === "briefing"}
-        <div class="narrow"><GoalBriefingPanel {app} /></div>
+        <GoalBriefingPanel {app} />
       {:else}
         <GoalSettingsTab {app} />
       {/if}
@@ -186,25 +169,26 @@
     font-size: 13px;
     color: var(--text-faint);
   }
+  /* A9 H1's tab bar: 24px apart, 40px tall, the selected tab underlined its own width. */
   .tabs {
     flex: none;
-    padding: 0 var(--edge);
-    border-bottom: 1px solid var(--border-muted);
+    padding: 6px var(--edge) 0;
+    border-bottom: 1px solid var(--border-base);
   }
   [role="tablist"] {
     display: flex;
-    gap: 4px;
+    align-items: flex-end;
+    gap: 24px;
     outline: none;
   }
   .tab {
-    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 46px;
-    padding: 0 10px;
+    gap: 7px;
+    height: 40px;
+    padding: 0 2px;
     color: var(--text-muted);
-    font: 500 13px/18px var(--font-sans);
+    font: 400 13px/16px var(--font-sans);
     text-decoration: none;
   }
   .tab:hover {
@@ -212,17 +196,8 @@
   }
   .tab.selected {
     color: var(--text-base);
-    font-weight: 600;
-  }
-  .tab.selected::after {
-    content: "";
-    position: absolute;
-    right: 10px;
-    bottom: -1px;
-    left: 10px;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--text-base);
+    font-weight: 500;
+    box-shadow: inset 0 -2px 0 var(--text-base);
   }
   .tab:focus-visible {
     outline: 2px solid var(--border-focus);
@@ -252,13 +227,20 @@
   }
   .count {
     color: var(--text-faint);
-    font: 400 11px/1 var(--font-mono);
+    font: 400 11px/16px var(--font-mono);
   }
   .panel {
     flex: 1;
     min-height: 0;
-    padding: 24px var(--edge) 32px;
+    padding: 20px var(--edge) 32px;
     overflow: auto;
+  }
+  /* The Intents tab is the panel's full width and height (A9 H4): its footer at the foot. */
+  .panel.intents {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 20px;
+    overflow: hidden;
   }
   .panel.settings {
     padding-bottom: 0;
@@ -268,9 +250,6 @@
     display: flex;
     padding: 0;
     overflow: hidden;
-  }
-  .narrow {
-    max-width: 760px;
   }
   /* The Chat tab (slice 6a): its own scroller, the composer floating at its foot. */
   .panel.chat {
@@ -286,14 +265,5 @@
     flex-direction: column;
     min-height: 0;
     width: 100%;
-  }
-  .stack {
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
-  }
-  .intent-actions {
-    display: flex;
-    justify-content: flex-end;
   }
 </style>

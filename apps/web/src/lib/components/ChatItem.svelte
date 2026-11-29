@@ -337,10 +337,6 @@
           <span class="chevron" aria-hidden="true"><IconAngleRight /></span>
         </summary>
         <div class="thought"><Markdown text={item.body} /></div>
-        <p class="aside">
-          What the agent was considering, not what it did. Not stored here: a
-          reload shows it only while the harness still has it.
-        </p>
       </details>
     </li>
   {:else if exitBetweenTurns}
@@ -582,11 +578,6 @@
       <details class="io">
         <summary class="io-label">What it considered</summary>
         <p class="thought"><MarkedText text={item.body} /></p>
-        <p class="note">
-          What the agent was considering, not what it did. Not stored here: a
-          reload shows it only while the harness still has it. What it actually
-          did is the reply or the tool call beside this.
-        </p>
       </details>
     {:else if item.body !== ""}
       <p class="body"><MarkedText text={item.body} code /></p>
@@ -952,9 +943,6 @@
     text-overflow: ellipsis;
     unicode-bidi: isolate;
   }
-  .reasoning .aside {
-    padding-left: 24px;
-  }
   /*
    * D3's shimmer on a thought still being written (A6 U5): a lighter band passing along the
    * line, drawn in the text itself. Between the summary's muted ink and the base ink rather
@@ -1025,12 +1013,6 @@
   }
   .harness-exit .error-text {
     color: var(--text-base);
-  }
-  .prose .aside {
-    margin-top: 4px;
-    color: var(--text-muted);
-    font-size: 11px;
-    line-height: var(--lh-compact);
   }
   .block {
     display: flex;

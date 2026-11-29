@@ -388,6 +388,26 @@ describe("a Pi instance", () => {
     ).toContain("reportedAs");
   });
 
+  test("a Claude Code instance takes the same memory limit, in the same spelling", () => {
+    const result = decode({
+      instances: [
+        { id: "claude-code", driver: "claude-code", memoryMax: "2G" },
+        { id: "cc-zai", driver: "claude-code", configDir: ZAI },
+      ],
+    });
+    expect(result._tag).toBe("configured");
+    if (result._tag !== "configured") return;
+    expect(result.instances.map((each) => each.memoryMax)).toEqual([
+      "2G",
+      undefined,
+    ]);
+    expect(
+      refusal({
+        instances: [{ id: "cc", driver: "claude-code", memoryMax: "2GB" }],
+      }),
+    ).toContain("instances[0].memoryMax");
+  });
+
   test("a memory limit that is not systemd's whole-number spelling is refused", () => {
     for (const memoryMax of ["2GB", "1.5G", "0", "-1G", "lots", "50%"]) {
       expect(

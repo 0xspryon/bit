@@ -627,10 +627,11 @@ describe("the goal page (A9)", () => {
       "Archive(disabled)",
       "Delete(disabled)",
     ]);
-    // A running goal's chip says so in the title bar, in green (bug-forge 6).
-    const chip = document.querySelector(".titlebar .right .chip.running");
-    expect(text(chip ?? document.createElement("span"))).toBe("Running");
-    expect(chip?.querySelector(".dot") !== null).toBe(true);
+    // No chip while the goal runs (A9 H1, bug-forge C1 fix 1): the tabs say it.
+    expect(document.querySelector(".titlebar .right .chip.running")).toBeNull();
+    expect(
+      text(document.querySelector(".titlebar .right") ?? document),
+    ).not.toContain("Running");
     click(button("End goal…"));
     await settle();
     const dialog = document.querySelector('[role="dialog"]');
@@ -710,11 +711,11 @@ describe("the goal page (A9)", () => {
 
     const freshIntents = await words(FRESH, "intents");
     expect(freshIntents).toContain(
-      "add one, and it can run once you start the goal.",
+      "No intents yet. Add one; it runs once you start the goal.",
     );
     expect(freshIntents).not.toContain("then run it");
     expect(await words(PAUSED, "intents")).toContain(
-      "add one, and it can run once you resume the goal.",
+      "No intents yet. Add one; it runs once you resume the goal.",
     );
   });
 
@@ -865,12 +866,16 @@ describe("the goal page (A9)", () => {
       ),
     ];
     const { app } = await open(goals, { goal: "goal_coupon", tab: "intents" });
-    // The crumb's button holds the goal's title cut short: its first sentence.
+    // The crumb's button holds the goal's title, cut short by its width (A9 H1d: up to
+    // 440px, an ellipsis), the whole title its tooltip (bug-forge C1).
     const crumb = [
       ...document.querySelectorAll<HTMLButtonElement>(".titlebar button"),
     ].find((each) => text(each).includes("single-use coupon"));
     if (crumb === undefined) throw new Error("no goal crumb");
-    expect(text(crumb)).not.toContain("Two checkouts");
+    expect(crumb.classList.contains("long")).toBe(true);
+    expect(crumb.querySelector(".crumb-text")?.getAttribute("title")).toContain(
+      "Two checkouts",
+    );
     click(crumb);
     await settle();
     const rows = [...document.querySelectorAll(".goal-option")].map((each) =>

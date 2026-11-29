@@ -158,27 +158,15 @@ const floating = (layout: "panel" | "thread" = "panel", docked = false) => {
 };
 
 describe("the floating composer", () => {
-  test("the composer sits over the log, inside its stage, and a panel's footnote above it", () => {
+  test("the composer sits over the log, inside its stage, with no footnote anywhere", () => {
     const { target, stage } = floating();
     expect(stage.querySelector("ol.groups") !== null).toBe(true);
     expect(stage.querySelector(".floating-composer.afloat #box") !== null).toBe(
       true,
     );
-    // The footnote is before the log, not under the floating box.
-    const order = [...(target.querySelector("section.chat")?.children ?? [])]
-      .map((child) => child.className.split(" ")[0])
-      .join(",");
-    expect(order.indexOf("footnote")).toBeGreaterThan(-1);
-    expect(order.indexOf("footnote")).toBeLessThan(order.indexOf("stage"));
-  });
-
-  test("a thread keeps its footnote under the box, on the floating surface", () => {
-    const { stage } = floating("thread");
-    expect(
-      stage
-        .querySelector(".floating-composer.afloat .footnote")
-        ?.textContent?.trim(),
-    ).toBe("footnote");
+    // bug-forge 8: the durability footnote is gone, panel and thread alike.
+    expect(target.querySelector(".footnote")).toBeNull();
+    expect(floating("thread").target.querySelector(".footnote")).toBeNull();
   });
 
   test("the log's bottom padding is the box's resting height", async () => {
@@ -404,7 +392,7 @@ describe("the chat shell, floating", () => {
     return { root, chat };
   };
 
-  test("the box, its notices and Stop float over the thread, the footnote under them", async () => {
+  test("the box, its notices and Stop float over the thread, nothing under them", async () => {
     const { root } = await shell();
     const afloat = root.querySelector(
       ".chat.thread.floating .floating-stage > .floating-composer.afloat",
@@ -413,7 +401,7 @@ describe("the chat shell, floating", () => {
     expect(afloat?.querySelector(".notice")?.textContent?.trim()).toBe(
       "The last message was delivered.",
     );
-    expect(afloat?.lastElementChild?.className.includes("footnote")).toBe(true);
+    expect(afloat?.querySelector(".footnote")).toBeNull();
     expect(root.querySelector(".chat")?.classList.contains("docked")).toBe(
       false,
     );

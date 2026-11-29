@@ -42,7 +42,7 @@ import { FakeCountdown } from "./fakeCountdown";
 import {
   AT,
   FakeServer,
-  attemptTranscript,
+  attemptNarration,
   folderListing,
   goalBriefingView,
   goalConversationView,
@@ -2194,13 +2194,13 @@ describe("reading a transcript leaves the running list alone", () => {
    * over, which the transcript read must not act on whatever it answers.
    */
   const afterReading = async (
-    source: "harness" | "absent" | "unreachable",
+    source: "harness" | "pending" | "forgotten" | "none",
   ): Promise<{ app: App; fake: FakeServer; runsBefore: number }> => {
     const { app, fake } = open();
     fake.onTargets = () => ok([targetSummary({ id: "acme-corp" })]);
     fake.onRuns = () => ok([runningAttempt({ attemptId: "attempt-7" })]);
-    fake.onTranscript = () =>
-      ok(attemptTranscript({ attemptId: "attempt-7", source }));
+    fake.onAttemptNarration = () =>
+      ok(attemptNarration({ attemptId: "attempt-7", source }));
 
     await signIn(app);
     app.openTarget("acme-corp");
@@ -2215,7 +2215,7 @@ describe("reading a transcript leaves the running list alone", () => {
     return { app, fake, runsBefore };
   };
 
-  test.each(["harness", "absent", "unreachable"] as const)(
+  test.each(["harness", "pending", "forgotten", "none"] as const)(
     "a transcript that reads as %s leaves the running row alone",
     async (source) => {
       const { app, fake, runsBefore } = await afterReading(source);
@@ -2231,7 +2231,7 @@ describe("reading a transcript leaves the running list alone", () => {
    * keeps its own source so the panel can tell them apart. `transcriptDetail` is for a
    * silent server only.
    */
-  test.each(["absent", "unreachable"] as const)(
+  test.each(["pending", "forgotten", "none"] as const)(
     "a transcript that reads as %s is an answer, not an error",
     async (source) => {
       const { app } = await afterReading(source);
@@ -2243,7 +2243,7 @@ describe("reading a transcript leaves the running list alone", () => {
 
   test("a server that does not answer is reported as unreachable", async () => {
     const { app, fake } = open();
-    fake.onTranscript = () => unreachable("Failed to fetch");
+    fake.onAttemptNarration = () => unreachable("Failed to fetch");
     await signIn(app);
     await app.loadTranscript("acme-corp", "attempt-7");
 
@@ -2737,6 +2737,8 @@ describe("the live transcript", () => {
         recoveries: [
           {
             attemptId: "attempt-unknown",
+            intentId: "intent-1",
+            goalId: "goal_1",
             status: "uncertain",
             disposition: "uncertain",
             observedStatus: "missing",
@@ -2745,6 +2747,8 @@ describe("the live transcript", () => {
           },
           {
             attemptId: "attempt-confirmed",
+            intentId: "intent-1",
+            goalId: "goal_1",
             status: "succeeded",
             disposition: "settled",
             observedStatus: "succeeded",

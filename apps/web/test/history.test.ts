@@ -27,7 +27,7 @@ import { historyWrite } from "../src/lib/placeHistory";
 import { FakeCountdown } from "./fakeCountdown";
 import {
   FakeServer,
-  attemptTranscript,
+  attemptNarration,
   goalView,
   importerSessionView,
   ok,
@@ -387,7 +387,8 @@ describe("a section entry with a transcript read behind it", () => {
      */
     const { app, history, act, traverse } = await signedIn(
       served((fake) => {
-        fake.onTranscript = () => ok(attemptTranscript({ targetId: "alpha" }));
+        fake.onAttemptNarration = () =>
+          ok(attemptNarration({ targetId: "alpha" }));
       }),
     );
     await act(() => {

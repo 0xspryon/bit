@@ -9,6 +9,7 @@ import type { IntentView } from "@bit/contracts";
 import {
   attemptStateLabel,
   clockLeft,
+  hasUnknownOutcome,
   notRunnableBecause,
   resumeWorkerIndex,
   windDownLine,
@@ -168,5 +169,29 @@ describe("where a resume starts after a wind-down (slice 6d)", () => {
         windDown: null,
       } as IntentView["attemptList"][number]),
     ).toBe(1);
+  });
+});
+
+/** Review 2's survivor W11 (bug-forge C1 fix 2, L3): the server's `unknownOutcomes` rule. */
+describe("hasUnknownOutcome", () => {
+  const withLast = (
+    status: IntentView["status"],
+    last: "uncertain" | "succeeded",
+  ): IntentView =>
+    ({
+      status,
+      attemptList: [{ status: "succeeded" }, { status: last }],
+    }) as unknown as IntentView;
+
+  test("an open or claimed intent whose newest attempt is uncertain", () => {
+    expect(hasUnknownOutcome(withLast("open", "uncertain"))).toBe(true);
+    expect(hasUnknownOutcome(withLast("claimed", "uncertain"))).toBe(true);
+  });
+
+  test("not a finished intent, nor one whose newest attempt settled", () => {
+    expect(hasUnknownOutcome(withLast("completed_negative", "uncertain"))).toBe(
+      false,
+    );
+    expect(hasUnknownOutcome(withLast("open", "succeeded"))).toBe(false);
   });
 });

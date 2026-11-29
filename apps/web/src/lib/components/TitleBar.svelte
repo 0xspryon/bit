@@ -30,7 +30,6 @@
   import {
     IconAngleRight,
     IconCheck,
-    IconGoal,
     IconGrid,
     IconPanel,
     IconPause,
@@ -38,12 +37,7 @@
     IconTheme,
     IconWarning,
   } from "../icons";
-  import {
-    attentionLine,
-    goalTitle,
-    shortGoalTitle,
-    statusLabel,
-  } from "../goalFormat";
+  import { attentionLine, goalTitle, statusLabel } from "../goalFormat";
   import { navGlyphs } from "../navGlyphs";
   import { crumbMeter } from "../crumbMeter";
   import { modelNameIn, modelWithOptions } from "../modelNames";
@@ -145,6 +139,29 @@
   let goalPageShown = $derived(
     app.screen === "target" && app.navItem === "goals" && app.openGoalId !== "",
   );
+  /** Whether this target's live feed broke and is being retried (bug-forge C1 fix 1, M1). */
+  let feedBroken = $derived(
+    app.screen === "target" &&
+      app.liveTargetId === app.viewTargetId &&
+      app.liveReconnecting,
+  );
+  /**
+   * An attempt's transcript page (bug-forge C1): `target › Goals › goal › Attempt N`, the
+   * goal crumb its goal's once the page has read which goal that is.
+   */
+  let attemptShown = $derived(
+    app.screen === "target" &&
+      app.navItem === "workers" &&
+      app.transcriptAttemptId !== "",
+  );
+  let attemptLabel = $derived.by(() => {
+    const id = app.transcriptAttemptId;
+    for (const intent of app.intents) {
+      const found = intent.attemptList.find((each) => each.attemptId === id);
+      if (found !== undefined) return `Attempt ${String(found.number)}`;
+    }
+    return "Attempt";
+  });
   /** Target settings: `target › Settings › Goal defaults` (A10 T1). */
   let settingsShown = $derived(
     app.screen === "target" && app.navItem === "settings",
@@ -169,7 +186,14 @@
       : 0,
   );
   let SectionGlyph = $derived(navGlyphs[section?.icon ?? ""]);
-  let goal = $derived(app.navItem === "goals" ? app.openGoalView : undefined);
+  let goal = $derived(
+    app.navItem === "goals" ||
+      (attemptShown &&
+        app.transcript !== undefined &&
+        app.transcript.goalId === app.openGoalId)
+      ? app.openGoalView
+      : undefined,
+  );
   let goalName = $derived(goal === undefined ? "" : goalTitle(goal));
 
   /** The second line of a target row: what needs attention, or when it last moved. */
@@ -188,6 +212,12 @@
   /** Switches goal and lands on the same tab of the one picked (H1d). */
   function pickGoal(goalId: string) {
     goalOpen = false;
+    if (attemptShown) {
+      // From an attempt's page, to the goal's intents: the tab the attempt is listed on.
+      app.toSection("goals");
+      app.openGoal(goalId, "intents");
+      return;
+    }
     if (goalId !== app.openGoalId) app.openGoal(goalId, app.openGoalTab);
   }
 </script>
@@ -295,7 +325,16 @@
       and on this page whatever the rail is doing: the page has no header of its own to
       carry a "back" button, so its way out is where the design puts it.
     -->
-    {#if app.drawerHidden || importerShown || goalPageShown || settingsShown}
+    {#if (goalPageShown || attemptShown) && !app.drawerHidden}
+      <!-- A goal's page with the rail showing (A9 H1): Goals is a plain crumb, the way back
+           to the list; the rail is the section switcher. -->
+      <IconAngleRight class="sep" width="12" height="12" />
+      <button
+        type="button"
+        class="crumb-plain"
+        onclick={() => app.toSection("goals")}>Goals</button
+      >
+    {:else if app.drawerHidden || importerShown || goalPageShown || settingsShown}
       <IconAngleRight class="sep" width="12" height="12" />
       <CrumbPicker
         label="Switch section"
@@ -352,6 +391,7 @@
       <IconAngleRight class="sep" width="12" height="12" />
       <CrumbPicker
         label="Switch goal"
+        long
         placeholder="Find goal…"
         width={560}
         bind:open={goalOpen}
@@ -362,10 +402,7 @@
         }}
       >
         {#snippet trigger()}
-          <IconGoal class="crumb-icon" width="13" height="13" />
-          <span class="crumb-text" title={goalName}
-            >{shortGoalTitle(goalName)}</span
-          >
+          <span class="crumb-text" title={goalName}>{goalName}</span>
         {/snippet}
         {#snippet rows()}
           {#each goalRows as row (row.goalId)}
@@ -424,8 +461,14 @@
         {/snippet}
       </CrumbPicker>
       <IconAngleRight class="sep" width="12" height="12" />
-      <span class="crumb-leaf">{TAB_LABELS[app.openGoalTab] ?? "Overview"}</span
+      <span class="crumb-leaf" aria-current="page"
+        >{attemptShown
+          ? attemptLabel
+          : (TAB_LABELS[app.openGoalTab] ?? "Overview")}</span
       >
+    {:else if attemptShown}
+      <IconAngleRight class="sep" width="12" height="12" />
+      <span class="crumb-leaf" aria-current="page">{attemptLabel}</span>
     {/if}
 
     {#if settingsShown}
@@ -463,8 +506,12 @@
   {/if}
 
   <div class="right">
-    {#if goal !== undefined}
-      <!-- The goal's status, running included: a running goal's chip is green (bug-forge 6). -->
+    {#if goal !== undefined && (goal.status !== "running" || goal.windDown != null)}
+      <!--
+        The goal's status, but not while it runs (A9 H1: "No chips while the goal is
+        running — the tabs say it"; bug-forge C1 fix 1). Paused, winding down and ended keep
+        theirs.
+      -->
       <GoalStatusChip
         status={goal.status}
         windingDown={goal.windDown != null}
@@ -627,6 +674,15 @@
     {/if}
     {#if app.reconnecting}
       <span class="chip" role="status">Reconnecting…</span>
+    {:else if feedBroken}
+      <!--
+        The target's live feed is down and being retried (bug-forge C1 fix 1, M1): the one
+        thing the records bar said about the connection that the operator needs. Nothing
+        while the feed is healthy; the full sentence on hover.
+      -->
+      <span class="chip feed" role="status" title={app.liveDetail}
+        >Live feed reconnecting…</span
+      >
     {/if}
     <button
       class="theme"
@@ -786,11 +842,28 @@
     color: var(--text-faint);
     font: 400 11px/1 var(--font-mono);
   }
+  .crumb-plain {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    height: 26px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .crumb-plain:hover {
+    background: var(--overlay-hover);
+    color: var(--text-base);
+  }
   .crumb-leaf {
     flex: none;
-    padding: 0 2px;
+    padding: 0 6px;
     color: var(--text-base);
-    font: 400 12px/16px var(--font-sans);
+    font: 500 12px/16px var(--font-sans);
   }
 
   .section-count {
@@ -973,5 +1046,12 @@
     background: var(--state-bg-danger);
     color: var(--state-fg-danger);
     font-size: 11px;
+  }
+  /* Quieter than a dead server: the page still works, live activity waits. */
+  .chip.feed {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+    white-space: nowrap;
   }
 </style>

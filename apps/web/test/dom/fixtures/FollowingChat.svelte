@@ -27,15 +27,10 @@
 {#snippet separator(group: ChatGroup<string>)}
   <span>{group.subject}</span>
 {/snippet}
-{#snippet footnote()}
-  <span>footnote</span>
-{/snippet}
-
 <Chat
   label="Following"
   {groups}
   {separator}
-  {footnote}
   readonly
   empty="Nothing yet."
   layout="thread"

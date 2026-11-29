@@ -1127,6 +1127,85 @@ describe("the remaining repository operations", () => {
   });
 });
 
+describe("one attempt's own events (bug-forge C1 fix 2, M1)", () => {
+  /**
+   * The attempt transcript page's records, read from the file: Run started and Run settled
+   * carry the attempt only as their subject (the authority columns are null), a worker's own
+   * write carries it as `attempt_id`, and a neighbouring attempt's events are not this one's.
+   */
+  test("matches the run's own start and end by subject and its writes by attempt, oldest first", async () => {
+    const path = newDatabasePath();
+    const outcome = await withStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-1");
+        yield* seed(store, "attempt-2");
+        yield* store.recordObservation(CALLER, multiCaseInput());
+        yield* store.recordObservation(OTHER_CALLER, multiCaseInput());
+        yield* store.settleAttempt("attempt-1", "succeeded");
+        yield* store.settleAttempt("attempt-2", "failed");
+        return {
+          all: yield* store.attemptEvents("attempt-1"),
+          newest: yield* store.attemptEvents("attempt-1", 2),
+          none: yield* store.attemptEvents("attempt-nope"),
+        };
+      }),
+    );
+
+    expect(outcome.all.events.map((event) => event.kind)).toEqual([
+      "attempt.started",
+      "observation.recorded",
+      "attempt.settled",
+    ]);
+    expect(outcome.all.total).toBe(3);
+    const [started, recorded, settled] = outcome.all.events;
+    // The two host-originated rows hold no attempt in the authority column: only the subject
+    // finds them.
+    expect(started?.attemptId).toBeNull();
+    expect(started?.subjectId).toBe("attempt-1");
+    expect(settled?.attemptId).toBeNull();
+    expect(recorded?.attemptId).toBe("attempt-1");
+    expect(
+      outcome.all.events.every(
+        (event) =>
+          event.attemptId === "attempt-1" || event.subjectId === "attempt-1",
+      ),
+    ).toBe(true);
+    // Strictly in commit order.
+    const sequences = outcome.all.events.map((event) => event.sequence);
+    expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
+
+    // Past the limit the newest are kept, still oldest first, and the total says how many.
+    expect(outcome.newest.events.map((event) => event.kind)).toEqual([
+      "observation.recorded",
+      "attempt.settled",
+    ]);
+    expect(outcome.newest.total).toBe(3);
+    expect(outcome.none).toEqual({ events: [], total: 0 });
+
+    // A row of another kind whose subject happens to be the attempt is not the attempt's:
+    // the subject is domain identity, and only the run's own two kinds are matched by it.
+    const database = new Database(path);
+    try {
+      database.run(
+        `INSERT INTO events
+           (id, sequence, target_id, kind, payload, caller_scope, intent_id, attempt_id,
+            operation, operation_id, subject_id, recorded_at)
+         VALUES ('ev_subject_only', 9999, 'target-1', 'intent.added', '{}', NULL, NULL, NULL,
+                 'test', NULL, 'attempt-1', 1)`,
+      );
+    } finally {
+      database.close();
+    }
+    const after = await withStore(path, (store) =>
+      store.attemptEvents("attempt-1"),
+    );
+    expect(after.total).toBe(3);
+    expect(after.events.map((event) => event.eventId)).not.toContain(
+      "ev_subject_only",
+    );
+  });
+});
+
 describe("recorded time", () => {
   test("recordedAt comes from the Clock, so a test can fix it", async () => {
     // A wall clock would make this a range assertion. Reading time through the `Clock`
@@ -1543,6 +1622,34 @@ describe("settling an attempt", () => {
     expect(refined).toHaveLength(1);
     expect(refined[0]?.status).toBe("succeeded");
     expect(refined[0]?.disposition).toBe("refined");
+  });
+
+  test("an uncertain recovery names its intent and goal, and counts on the goal until a newer attempt runs (bug-forge C1 fix 1, M1)", async () => {
+    const path = newDatabasePath();
+    await withStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "attempt-lost");
+        yield* store.recordRecovery({
+          attemptId: "attempt-lost",
+          observed: "missing",
+          proposedStatus: "uncertain",
+          detail: "session not found",
+        });
+      }),
+    );
+    const notices = await withStore(path, (store) => store.recentRecoveries());
+    expect(notices.map((notice) => [notice.intent_id, notice.goal_id])).toEqual(
+      [["intent-1", "goal-1"]],
+    );
+    const before = await withStore(path, (store) => store.loadGoal("goal-1"));
+    expect(before?.unknownOutcomes).toBe(1);
+    // The list reads the same count.
+    const listed = await withStore(path, (store) => store.goals());
+    expect(listed.map((goal) => goal.unknownOutcomes)).toEqual([1]);
+    // A newer attempt on the same intent supersedes the unknown outcome.
+    await withStore(path, (store) => seed(store, "attempt-zz-newer"));
+    const after = await withStore(path, (store) => store.loadGoal("goal-1"));
+    expect(after?.unknownOutcomes).toBe(0);
   });
 
   test("a later ordinary settlement does not display a stale running recovery", async () => {

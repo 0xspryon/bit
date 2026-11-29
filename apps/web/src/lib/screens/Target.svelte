@@ -20,17 +20,12 @@
    *
    * {@link ComposeBox} sits beneath the Goals section: a run of an intent the operator has
    * aimed it at can be started, and a running one stopped, against the open target, on a
-   * harness and model the operator picks. The *live*
-   * transcript is the dock at the foot of every section: {@link LiveTranscript} shows the
-   * target's own event log, read in store-assigned order behind a cursor, next to the
-   * harness's narration as live activity — and says which is
-   * which. It is about the target rather than any one page, so it is under all of them.
-   * {@link TranscriptPanel} remains the different thing beside it: what a *settled*
-   * attempt left behind, read from the harness (the server keeps no copy), labelled as the
-   * thing that may be gone, and told apart from a transcript that is gone and from a
-   * harness that could not be asked. It is mounted twice, on the two sections that can have
-   * an attempt to read — Goals for the one this tab started, Workers for the one a link
-   * named — and each passes the id it knows about.
+   * harness and model the operator picks.
+   *
+   * **No foot bar** (bug-forge C1): the "Live · N records" dock the target's event log used to
+   * be is gone, as A9 draws none. The live connection is the app's (`App.watchLive`), and each
+   * chat says its own connection trouble. An attempt's conversation is its own page,
+   * {@link AttemptTranscript}, on the path `/t/<target>/attempts/<attempt>`.
    */
   import Button from "../components/Button.svelte";
   import ComposeBox from "../components/ComposeBox.svelte";
@@ -40,10 +35,9 @@
   import Assets from "./Assets.svelte";
   import AutoLoad from "./AutoLoad.svelte";
   import Goals from "./Goals.svelte";
-  import LiveTranscript from "../components/LiveTranscript.svelte";
   import PageFrame from "../components/PageFrame.svelte";
   import Sidebar from "../components/Sidebar.svelte";
-  import TranscriptPanel from "../components/TranscriptPanel.svelte";
+  import AttemptTranscript from "./AttemptTranscript.svelte";
   import { IconSearch } from "../icons";
   import { navItems } from "../mock";
   import type { App } from "../app.svelte";
@@ -94,6 +88,9 @@
       {/if}
     {:else if app.navItem === "agent-sessions"}
       <AgentSessions {app} />
+    {:else if app.navItem === "workers" && app.transcriptAttemptId !== ""}
+      <!-- An attempt's transcript page (bug-forge C1): the link's resource, read-only. -->
+      <AttemptTranscript {app} />
     {:else}
       <PageFrame
         title={label}
@@ -160,39 +157,13 @@
     {/if}
 
     <!--
-      The run box sits under the frame rather than inside it, on the Goals section only: the
-      list and an open goal alike, because a run is started from an intent and intents are
-      listed on a goal's page, but a run is an action on the *target* and its strip has to be
-      visible from the list too. It renders nothing until there is something to say — an
-      intent aimed at, or a run going — so on the list it is usually absent. Putting it
-      under every section would make it look like a control for Findings and Assets too.
-
-      The settled transcript sits above it for the same reason, and renders nothing until
-      this tab has started a run here — the handle a browser has on a settled attempt when
-      it was not given one, until Flow B lists them.
+      The run box sits under the frame rather than inside it, on the Goals section only: a
+      run is started from an intent, but it is an action on the *target*. It renders nothing
+      until there is something to say — an intent aimed at, or a run going.
     -->
     {#if app.navItem === "goals"}
-      <TranscriptPanel {app} attemptId={app.readableAttemptId} />
       <ComposeBox {app} />
     {/if}
-
-    <!--
-      The other way to have an attempt in hand: a link that named one.
-
-      `/t/<targetId>/attempts/<attemptId>` replays onto this section and reads that
-      transcript (`place.ts`, design decision 1 — the resource is named, not the rail it is
-      reached through), so the panel has to be on the section the path lands on or the link
-      would read a transcript nothing could show. It is one panel for the one attempt the URL
-      asked about and **not** the attempt list: Workers lists nothing, which is Flow B's, and
-      nothing in the app produces a link to an attempt. Inbound only, and this is the inbound
-      end of it.
-    -->
-    {#if app.navItem === "workers"}
-      <TranscriptPanel {app} attemptId={app.transcriptAttemptId} />
-    {/if}
-
-    <!-- Last, so it is the foot of the window: one line until it is opened. -->
-    <LiveTranscript {app} />
   </div>
 </div>
 

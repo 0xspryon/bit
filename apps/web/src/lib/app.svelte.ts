@@ -33,7 +33,7 @@ import {
   SCOPE_IMPORT_MAX_LINKS,
   type AssetView,
   type RunStopped,
-  type AttemptTranscript,
+  type AttemptNarration,
   LIVE_SILENCE_LIMIT_SECONDS,
   type GoalOperatorEndStatus,
   goalIsOpen,
@@ -191,6 +191,12 @@ export const DEFAULT_AGENT_QUERY: AgentSessionsQueryState = {
  * line only has to keep up with a person reading it.
  */
 export const AGENT_SESSIONS_REFRESH_MS = 2_500;
+
+/**
+ * How long the record frames that move a goal's row settle before the open Goals list is
+ * read again (bug-forge C1 fix 2, L1): a round that adds five intents is one read, not five.
+ */
+export const GOALS_REFRESH_MS = 500;
 
 /** How long a failed planner-channels read waits before it is tried again (slice 4b L3). */
 export const PLANNER_CHANNELS_RETRY_MS = 5_000;
@@ -799,6 +805,8 @@ export class App {
   #agentSessionsRead = 0;
   /** A refresh scheduled by live frames, or `undefined` (A7 U8b). */
   #agentSessionsRefresh: (() => void) | undefined;
+  /** A Goals list re-read scheduled by live record frames, or `undefined` (C1 fix 2, L1). */
+  #goalsRefresh: (() => void) | undefined;
   /**
    * The order the rail's counts were asked for in, by every read that carries them — the
    * page's and the rail's own — and the newest whose answer has been applied. An answer
@@ -1726,8 +1734,16 @@ export class App {
   /** The attempt a transcript can be read for on the open target, if this tab started one. */
   readableAttemptId = $derived(this.lastAttempts[this.viewTargetId] ?? "");
 
-  /** The transcript last read, with where it came from. */
-  transcript = $state<AttemptTranscript | undefined>(undefined);
+  /**
+   * The attempt transcript page's conversation (bug-forge C1): the attempt's harness session
+   * replayed as chat items, with the goal and intent it ran under.
+   */
+  transcript = $state<AttemptNarration | undefined>(undefined);
+  /**
+   * The activity high water taken before {@link transcript} was asked for: live items above
+   * it join the replay, those at or below it are already in it (`conversationFeed`).
+   */
+  transcriptFloor = $state<number | undefined>(undefined);
   /** Which attempt {@link transcript} is about, so a stale read is never shown. */
   transcriptAttemptId = $state("");
   transcriptLoading = $state(false);
@@ -6698,6 +6714,7 @@ export class App {
     this.stopLive();
     this.liveTargetId = targetId;
     if (!sameTarget) {
+      this.#feedGap = false;
       this.liveItems = [];
       this.liveCursor = 0;
       this.liveUsage = {};
@@ -6735,10 +6752,25 @@ export class App {
         if (generation !== this.#liveGeneration) return;
         if (frame._tag === "cursor" && frame.caughtUp) {
           const wasCatchingUp = !this.liveCaughtUp;
+          const afterGap = this.#feedGap;
+          this.#feedGap = false;
           this.#reconnectFailures = 0;
           this.liveReconnecting = false;
           this.liveDetail = "";
           if (wasCatchingUp) void this.refreshTarget(targetId);
+          /*
+           * Back after a gap (bug-forge C1 fix 1, M1): what changed meanwhile arrived as
+           * history, which refreshes nothing, and a server restart's recovery is exactly
+           * that — attempts it settled or left with an unknown outcome. So the lists that
+           * say so are read again once, here.
+           */
+          if (wasCatchingUp && afterGap) {
+            if (this.goalsTargetId === targetId) void this.loadGoals(targetId);
+            if (this.openGoalId !== "") {
+              void this.refreshGoal(this.openGoalId);
+              void this.loadIntents(this.openGoalId);
+            }
+          }
         }
         this.applyLiveFrame(targetId, frame);
       },
@@ -6777,6 +6809,7 @@ export class App {
 
   #scheduleReconnect(targetId: string, reason = "The live connection ended.") {
     if (this.liveTargetId !== targetId) return;
+    this.#feedGap = true;
     this.liveReconnecting = true;
     this.liveCaughtUp = false;
     this.liveDetail = `${reason} Reconnecting to the committed record. Live activity during the gap cannot be replayed.`;
@@ -6861,6 +6894,9 @@ export class App {
     if (targetId !== undefined && targetId === this.liveTargetId)
       this.watchLive(targetId);
   }
+
+  /** Whether the live feed broke since it last caught up: the next catch-up re-reads. */
+  #feedGap = false;
 
   /** The target {@link pageHidden} stopped watching, for {@link pageShown}. */
   #watchOnShow: string | undefined = undefined;
@@ -7093,6 +7129,7 @@ export class App {
     // And words from a session this tab thinks idle start its turn watch (A6 U6).
     this.importer.noteActivity(frame);
     this.#refreshIntentsFor(targetId, frame);
+    this.#refreshGoalsListFor(targetId, frame);
     this.#refreshGoalStatusFor(targetId, frame);
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
@@ -7131,6 +7168,44 @@ export class App {
       void this.loadIntents(this.openGoalId);
       void this.refreshGoal(this.openGoalId);
     }
+  }
+
+  /**
+   * Re-reads the Goals list, while it is the screen, when the record says a goal's row moved
+   * (bug-forge C1 fix 2, L1): an attempt started or settled, or an intent changed, anywhere —
+   * through the API, the goal loop or another tab. The row's "Outcome unknown on N intents"
+   * and its counts come from that read, and the Overview already follows the same records
+   * through {@link #refreshIntentsFor}.
+   *
+   * Only the list on screen: a goal's own page re-reads its goal there, and a list nobody is
+   * looking at is read on entry. Debounced by {@link GOALS_REFRESH_MS}, and only once the
+   * history has arrived, for {@link #refreshIntentsFor}'s reason.
+   */
+  #refreshGoalsListFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record") return;
+    if (
+      frame.kind !== "run.started" &&
+      frame.kind !== "run.settled" &&
+      !frame.kind.startsWith("intent.")
+    )
+      return;
+    if (!this.#goalsListShown(targetId)) return;
+    if (this.#goalsRefresh !== undefined) return;
+    this.#goalsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#goalsRefresh = undefined;
+      if (this.#goalsListShown(targetId)) void this.loadGoals(targetId);
+    });
+  }
+
+  /** Whether the open screen is `targetId`'s Goals list. */
+  #goalsListShown(targetId: string): boolean {
+    return (
+      this.screen === "target" &&
+      this.viewTargetId === targetId &&
+      this.navItem === "goals" &&
+      this.openGoalId === ""
+    );
   }
 
   /**
@@ -7267,6 +7342,7 @@ export class App {
    */
   #closeTranscript() {
     this.transcript = undefined;
+    this.transcriptFloor = undefined;
     this.transcriptAttemptId = "";
     this.transcriptLoading = false;
     this.transcriptDetail = "";
@@ -7285,8 +7361,9 @@ export class App {
     this.transcriptLoading = true;
     this.transcriptDetail = "";
     this.transcript = undefined;
+    const floor = this.#activityHighWater();
     try {
-      const call = await this.client.transcript(
+      const call = await this.client.attemptNarration(
         this.serverUrl,
         targetId,
         attemptId,
@@ -7311,6 +7388,12 @@ export class App {
         return;
       }
       this.transcript = call.value;
+      this.transcriptFloor = floor;
+      // The page names its goal, intent and attempt from the goal's own intents: the goal
+      // it ran under is opened behind it, once, unless it is the one open already.
+      const goalId = call.value.goalId;
+      if (goalId !== "" && this.openGoalId !== goalId)
+        this.openGoal(goalId, "intents");
     } finally {
       if (this.transcriptAttemptId === attemptId)
         this.transcriptLoading = false;

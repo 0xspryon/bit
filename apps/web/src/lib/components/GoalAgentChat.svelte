@@ -337,15 +337,6 @@
       />
     {/snippet}
 
-    {#snippet footnote()}
-      Rows marked <strong>record</strong> are committed events and arrive in the
-      order the store assigned them. Rows marked
-      <strong>activity</strong> — including your own messages — are not part of the
-      record and are not stored here. On a reload the conversation — your messages,
-      the agent's words and its tool calls — comes back from the harness while the
-      harness keeps it.
-    {/snippet}
-
     {#snippet composer()}
       {#if question !== undefined}
         <!-- A7-Q's dock in the box's slot, while the goal agent waits on the operator. -->

@@ -1,78 +1,85 @@
 <script lang="ts">
   /**
-   * The open goal's intents: what is to be investigated, and the one control that runs it.
+   * The open goal's intents, as A9 H4–H4g draw them (bug-forge C1): a toolbar — search, the
+   * status filter as a dropdown, New intent at its right — a table kept to what is scanned
+   * (the question in mono with its anchor and dimension, the status with its mark, the
+   * attempt count, one ⋯ actions menu per row), and a footer with the range and Rows per
+   * page. A row's chevron opens its details under it ({@link IntentDetails}).
    *
-   * **An intent is a direction, not a job.** It is a question a bounded test could speak to,
-   * anchored to evidence that already exists (or to nothing, which is a new top-level
-   * direction), and it lives under one goal. Running it starts an *attempt* against it; the
-   * attempt is where the harness, the model and the outcome are recorded, and this list
-   * never claims to know them. That is why a suggestion is shown *as a suggestion* — the
-   * intent's advice about where it would like to run — and never in the place a fact about
-   * a run would go.
+   * **An intent is a direction, not a job.** Running it starts an *attempt*; the attempt is
+   * where the harness, the model and the outcome are recorded, and its conversation is the
+   * attempt transcript page (`/t/<target>/attempts/<attempt>`), never drawn inline here.
    *
-   * **Every status has a sentence, and a disabled control is never unexplained.** An open
-   * intent offers "Run this intent". A claimed one says a run is working on it, naming the
-   * attempt, and offers nothing: the running strip under the page is the control for that
-   * run, and a second "Run" here would be a button the server is certain to refuse. An
-   * intent under an ended goal says why it cannot run. An answered or abandoned one says
-   * that.
+   * **The row menu lists only what the intent is eligible for** ({@link intentActions}):
+   * Approve, Reject… and Suggest a worker… on a proposed one; Run this intent (or Resume with
+   * Worker N…), Suggest a worker… and Reject… on an open one; Open worker and Stop worker… on
+   * a claimed one; Reopen on a settled one. "Run this intent" aims the run box at the row
+   * ({@link ComposeBox}), where the operator confirms the harness and model.
    *
-   * **"Run this intent" does not run it.** It aims the run box at the row (see
-   * {@link ComposeBox}), where the existing harness and model picker is and where the
-   * operator confirms. Starting a run is a commitment of a worker against somebody's
-   * systems, and one click on a list row is too little ceremony for it.
-   *
-   * ## The add form
-   *
-   * A question, optionally anchors chosen from this goal's recorded observations, and
-   * optionally the untested dimension this intent exists to answer. The choices are
-   * sentences — the claim that was tested, how it came out — because an observation id is
-   * not something an operator can be expected to recognise. A refusal is shown as the server
-   * wrote it: the store's anchoring refusals say what the offending id actually is and what
-   * to do instead, and a paraphrase would lose the instruction.
-   *
-   * **Approve and Reopen** (goal-loop slice 4a) take the button they were pressed on away
-   * with the status that offered it, so focus moves on deliberately (fix 1, M1): to the
-   * card's new first control — "Run this intent" — or to the card itself, never the page.
-   * Every row button names its intent (L8).
+   * **Approve and Reopen** (goal-loop slice 4a) take the item they were picked from away with
+   * the status that offered it, so focus goes back to the row's menu, never the page.
    */
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import {
     goalIsOpen,
     goalNeverStarted,
+    type IntentStatus,
     type IntentView,
   } from "@bit/contracts";
 
   import Button from "./Button.svelte";
   import IntentDetails from "./IntentDetails.svelte";
   import IntentDialogs from "./IntentDialogs.svelte";
-  import MenuButton from "./MenuButton.svelte";
+  import IntentStatusMark from "./IntentStatusMark.svelte";
+  import MenuButton, { type MenuItem } from "./MenuButton.svelte";
   import {
     INTENT_STATUS_FILTER,
+    anchorShort,
+    dimensionShort,
     intentActionLabel,
+    intentFilterLabel,
     intentActions,
-    intentOutcomeGlyph,
-    intentStatusLabel,
+    pageOf,
     resumableAttempt,
     resumeWorkerIndex,
     startedAutomatically,
+    hasUnknownOutcome,
     type IntentAction,
   } from "../goalFormat";
-  import { IconEllipsis } from "../icons";
+  import {
+    IconAngleDown,
+    IconAngleLeft,
+    IconAngleRight,
+    IconCheck,
+    IconClose,
+    IconEllipsisH,
+    IconExternal,
+    IconFilter,
+    IconPlay,
+    IconPlus,
+    IconRobot,
+    IconSearch,
+    IconStop,
+    IconUndo,
+  } from "../icons";
+  import { applyPlace } from "../place";
   import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
 
-  /** Approve or Reopen, then focus on the card's first control, or the card (M1). */
+  /** The page sizes the footer offers (H4). */
+  const PAGE_SIZES = [25, 50, 100] as const;
+  let pageSize = $state<number>(25);
+  let page = $state(0);
+
+  /** Approve or Reopen, then focus back on the row's menu (M1). */
   const move = async (
     intentId: string,
     kind: "approve" | "reopen",
   ): Promise<void> => {
     await app.moveIntent(intentId, kind);
     await tick();
-    // The menu the action came from is still there (its items changed with the status):
-    // focus goes back to it, so the keyboard stays on the row.
     const row = document.querySelector<HTMLElement>(
       `tr[data-intent="${CSS.escape(intentId)}"]`,
     );
@@ -84,8 +91,9 @@
 
   /**
    * After Stop worker… (fix 2, L-1): the control that was pressed is gone with the stop, so
-   * once the list shows the intent no longer claimed, focus goes to its Resume in another
-   * worker… when its details are open, else to its row's menu — never the page.
+   * once the list shows the intent no longer claimed, focus goes to the stopped attempt's
+   * ⋯ menu when its details are open — the menu that now offers Resume in another worker…
+   * (H4g) — else to its row's menu; never the page.
    */
   $effect(() => {
     const want = app.stopFocus;
@@ -104,9 +112,8 @@
         `tr[data-intent="${CSS.escape(want.intentId)}"]`,
       );
       const target =
-        details?.querySelector<HTMLElement>(
-          '[aria-label^="Resume in another worker"]',
-        ) ?? row?.querySelector<HTMLElement>(".row-menu");
+        details?.querySelector<HTMLElement>("li.attempt .attempt-menu") ??
+        row?.querySelector<HTMLElement>(".row-menu");
       if (target === null || target === undefined) return;
       target.focus();
       if (app.stopFocus === want) app.stopFocus = null;
@@ -114,8 +121,9 @@
   });
 
   /**
-   * An intent opened from Overview's Recent intent changes (slice 5b): once its row is
-   * drawn, it is scrolled to and its question button focused — never the page.
+   * An intent opened from elsewhere — Overview's Recent intent changes (slice 5b), an asset's
+   * observation link, Agent sessions' worker row (bug-forge 7): the page that holds its row
+   * is shown, the row scrolled to and its question button focused — never the page.
    */
   $effect(() => {
     const want = app.intentShown;
@@ -137,6 +145,17 @@
       return;
     }
     if (!app.intents.some((each) => each.intentId === want.intentId)) return;
+    untrack(() => {
+      // Its row must be on the page: a filter that hides it is lifted, and the page moves.
+      if (!filtered.some((each) => each.intentId === want.intentId)) {
+        app.intentStatusFilter = "all";
+        app.intentSearch = "";
+      }
+    });
+    const at = untrack(() =>
+      filtered.findIndex((each) => each.intentId === want.intentId),
+    );
+    if (at >= 0) page = Math.floor(at / pageSize);
     void tick().then(() => {
       const row = document.querySelector<HTMLElement>(
         `tr[data-intent="${CSS.escape(want.intentId)}"]`,
@@ -159,9 +178,7 @@
 
   /**
    * An asset's observation link (goal port G2, G1 review N3): once the intent's details have
-   * read its observations, the observation is scrolled to and takes focus. Its details read
-   * after the row is drawn, so this looks again each frame until it is there or the request
-   * is older than {@link ATTEMPT_FOCUS_MS}.
+   * read its observations, the observation is scrolled to and takes focus.
    */
   const showObservation = (
     want: NonNullable<typeof app.intentShown>,
@@ -186,8 +203,7 @@
 
   /**
    * An attempt from Agent sessions' worker row (bug-forge 7): once the intent's details are
-   * drawn, its attempt card is scrolled to the middle and takes focus. Looked for each frame,
-   * like {@link showObservation}, until it is there or the request is too old.
+   * drawn, its attempt row is scrolled to the middle and takes focus.
    */
   const showAttempt = (
     want: NonNullable<typeof app.intentShown>,
@@ -239,9 +255,13 @@
         app.openIntentDialog({ kind: "suggest", intentId: intent.intentId });
         return;
       case "open_worker":
-        app.intentExpanded = intent.intentId;
+        // Its running attempt's transcript page: the worker's conversation, read-only.
         if (intent.claimedByAttemptId !== null)
-          void app.loadTranscript(app.viewTargetId, intent.claimedByAttemptId);
+          void applyPlace(app, {
+            kind: "attempt",
+            targetId: app.viewTargetId,
+            attemptId: intent.claimedByAttemptId,
+          });
         return;
       case "stop":
         if (intent.claimedByAttemptId !== null)
@@ -256,7 +276,7 @@
 
   let goal = $derived(app.openGoalView);
   /** The rows the filter and the search leave, in the server's order. */
-  let shown = $derived(
+  let filtered = $derived(
     app.intents.filter((intent) => {
       if (
         app.intentStatusFilter !== "all" &&
@@ -267,10 +287,16 @@
       if (query === "") return true;
       return (
         intent.question.toLowerCase().includes(query) ||
-        (intent.addressesDimension ?? "").toLowerCase().includes(query)
+        (intent.addressesDimension ?? "").toLowerCase().includes(query) ||
+        (intent.addressesDimension === null
+          ? false
+          : dimensionWords(intent.addressesDimension)
+              .toLowerCase()
+              .includes(query))
       );
     }),
   );
+  let paged = $derived(pageOf(filtered, page, pageSize));
   // Open, running or paused: a paused goal takes new intents too (bug-forge 5).
   let goalActive = $derived(goal !== undefined && goalIsOpen(goal.status));
   /** The dimensions the open goal's observations left untested, flattened for a `<select>`. */
@@ -283,12 +309,98 @@
       })),
     ),
   );
+
+  /** Whether startup recovery reconciled this intent's newest attempt (M1). */
+  const reconciled = (intent: IntentView): boolean => {
+    const newest = intent.attemptList.at(-1)?.attemptId;
+    return (
+      newest !== undefined &&
+      app.liveRecoveries.some((recovery) => recovery.attemptId === newest)
+    );
+  };
+
+  /**
+   * A dimension an intent addresses, in the worker's words (bug-forge C1 fix 1, L5): the
+   * goal's observations name each untested dimension's sentence by its address, as the
+   * briefing does. Until they are read — or for one not found — its short address.
+   */
+  const dimensionWords = (address: string): string =>
+    dimensionChoices.find((choice) => choice.address === address)?.text ??
+    dimensionShort(address);
+  $effect(() => {
+    const goalId = app.openGoalId;
+    if (goalId === "" || app.goalObservationsState !== "idle") return;
+    if (!app.intents.some((intent) => intent.addressesDimension !== null))
+      return;
+    untrack(() => void app.loadGoalObservations(goalId));
+  });
+
+  /** The status filter's entries (H4): All statuses, a rule, then every status. */
+  let filterItems = $derived<readonly MenuItem[]>([
+    {
+      id: "all",
+      label: "All statuses",
+      current: app.intentStatusFilter === "all",
+      separator: true,
+    },
+    ...INTENT_STATUS_FILTER.map((status) => ({
+      id: status,
+      label: intentFilterLabel(status),
+      current: app.intentStatusFilter === status,
+    })),
+  ]);
+  let filterLabel = $derived(
+    app.intentStatusFilter === "all"
+      ? "All statuses"
+      : intentFilterLabel(app.intentStatusFilter),
+  );
 </script>
 
 <section aria-labelledby="intents-heading" class="intents">
-  <div class="head">
-    <h2 id="intents-heading" tabindex="-1">Intents</h2>
-    <!-- No add button here: the page header's New intent opens this list's form. -->
+  <h2 id="intents-heading" class="sr-only" tabindex="-1">Intents</h2>
+
+  <div class="toolbar">
+    <label class="search">
+      <IconSearch width="13" height="13" aria-hidden="true" />
+      <span class="sr-only">Search intents</span>
+      <input
+        type="search"
+        placeholder="Search intents"
+        bind:value={app.intentSearch}
+        oninput={() => (page = 0)}
+      />
+    </label>
+    <MenuButton
+      label="Filter by status"
+      title="Filter by status"
+      triggerClass="status-filter"
+      width={240}
+      items={filterItems}
+      onpick={(id) => {
+        app.intentStatusFilter = id === "all" ? "all" : (id as IntentStatus);
+        page = 0;
+      }}
+    >
+      {#snippet trigger()}
+        <IconFilter width="11" height="11" aria-hidden="true" />
+        <span>Status:</span>
+        <span class="filter-value">{filterLabel}</span>
+        <IconAngleDown width="11" height="11" aria-hidden="true" />
+      {/snippet}
+      {#snippet icon(item)}
+        {#if item.id !== "all"}
+          <IntentStatusMark status={item.id as IntentStatus} label={false} />
+        {/if}
+      {/snippet}
+    </MenuButton>
+    <span class="grow"></span>
+    {#if goalActive}
+      <!-- Running and paused alike (bug-forge 5): an intent added while paused waits. -->
+      <Button variant="primary" size="sm" onclick={() => app.openIntentForm()}>
+        <IconPlus width="12" height="12" />
+        New intent
+      </Button>
+    {/if}
   </div>
 
   {#if app.intentFormOpen}
@@ -315,20 +427,12 @@
           <p class="hint" role="status">Reading this goal's observations…</p>
         {:else if app.goalObservationsState === "failed"}
           <p class="hint">
-            This goal's observations could not be read, so none can be offered
-            as anchors. The intent can still be added as a new top-level
-            direction.
+            This goal's observations could not be read. The intent can still be
+            added as a new top-level direction.
           </p>
         {:else if app.goalObservations.length === 0}
-          <p class="hint">
-            Nothing has been recorded under this goal yet, so a new intent is a
-            new top-level direction: it is not a follow-up to anything.
-          </p>
+          <p class="hint">Nothing recorded under this goal yet.</p>
         {:else}
-          <p class="hint">
-            Leave all of these unticked for a new top-level direction. An anchor
-            must be a recorded observation from this goal, never another intent.
-          </p>
           <ul class="choices">
             {#each app.goalObservations as observation (observation.observationId)}
               <li>
@@ -369,10 +473,6 @@
               <option value={choice.address}>{choice.text}</option>
             {/each}
           </select>
-          <p class="hint">
-            Naming one marks that dimension as scheduled, so a later reader can
-            tell "nobody has looked" from "work is out for this".
-          </p>
         </div>
       {/if}
 
@@ -380,7 +480,7 @@
         <p class="error" role="alert">{app.intentCreateDetail}</p>
       {/if}
 
-      <div class="actions">
+      <div class="form-actions">
         <Button
           variant="quiet"
           disabled={app.intentCreating}
@@ -398,172 +498,235 @@
   {#if app.intentsState === "failed"}
     <p class="error" role="alert">{app.intentsDetail}</p>
   {:else if app.intents.length === 0}
-    <p class="hint" role="status">
+    <p class="hint empty" role="status">
       {#if app.intentsState === "loading" || app.intentsState === "idle"}
         Reading this goal's intents…
       {:else if goal !== undefined && goalNeverStarted(goal)}
-        No intents yet. An intent is a specific question to investigate under
-        this goal; add one, and it can run once you start the goal.
+        No intents yet. Add one; it runs once you start the goal.
       {:else if goal !== undefined && goal.status === "paused"}
-        No intents yet. An intent is a specific question to investigate under
-        this goal; add one, and it can run once you resume the goal.
+        No intents yet. Add one; it runs once you resume the goal.
       {:else if goalActive}
-        No intents yet. An intent is a specific question to investigate under
-        this goal; add one, then run it.
+        No intents yet.
       {:else}
         This goal has no intents.
       {/if}
     </p>
   {:else}
-    <div class="filters">
-      <label class="search">
-        <span class="sr-only">Search intents</span>
-        <input
-          type="search"
-          placeholder="Search intents"
-          bind:value={app.intentSearch}
-        />
-      </label>
-      <label class="status-filter">
-        Status:
-        <select bind:value={app.intentStatusFilter}>
-          <option value="all">All statuses</option>
-          {#each INTENT_STATUS_FILTER as status (status)}
-            <option value={status}>{intentStatusLabel(status)}</option>
+    <div class="scroller">
+      <table class="table">
+        <colgroup>
+          <col />
+          <col class="col-status" />
+          <col class="col-attempts" />
+          <col class="col-actions" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col">Intent</th>
+            <th scope="col">Status</th>
+            <th scope="col">Attempts</th>
+            <th scope="col"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each paged.rows as intent (intent.intentId)}
+            {@const open = app.intentExpanded === intent.intentId}
+            {@const resumable = resumableAttempt(intent)}
+            {@const actions = intentActions(
+              intent.status,
+              goal?.status === "running",
+              goal !== undefined &&
+                (goal.status === "running" || goal.status === "paused"),
+              resumable !== undefined,
+            )}
+            <tr
+              class={[
+                "row",
+                open && "open",
+                app.runIntentId === intent.intentId && "aimed",
+              ]}
+              data-intent={intent.intentId}
+            >
+              <td class="intent">
+                <button
+                  type="button"
+                  class="expand"
+                  aria-expanded={open}
+                  aria-controls="intent-details-{intent.intentId}"
+                  onclick={() =>
+                    (app.intentExpanded = open ? "" : intent.intentId)}
+                >
+                  <span class="chevron" aria-hidden="true"
+                    ><IconAngleRight width="11" height="11" /></span
+                  >
+                  <span class="text">
+                    <span class="question mono" title={intent.question}
+                      >{intent.question}</span
+                    >
+                    <span class="anchor">
+                      {#if intent.anchoredTo.length === 0}top-level direction{:else}<span
+                          class="mono"
+                          title={intent.anchoredTo.join(", ")}
+                          >{[
+                            ...new Set(intent.anchoredTo.map(anchorShort)),
+                          ].join(", ")}</span
+                        >{/if}{#if intent.addressesDimension !== null}{" · "}<span
+                          class="dimension"
+                          title={intent.addressesDimension}
+                          >{dimensionWords(intent.addressesDimension)}</span
+                        >{/if}
+                    </span>
+                  </span>
+                </button>
+              </td>
+              <td class="status-cell">
+                <IntentStatusMark status={intent.status} />
+                {#if hasUnknownOutcome(intent)}
+                  <!-- Its newest attempt's outcome is unknown (bug-forge C1 fix 1, M1):
+                       an open intent that is not simply open. -->
+                  <span class="aside warn">outcome unknown · last attempt</span>
+                {:else if reconciled(intent)}
+                  <span class="aside">reconciled after a restart</span>
+                {/if}
+                {#if intent.status === "claimed" && startedAutomatically(intent)}
+                  <span class="aside">started automatically</span>
+                {/if}
+                {#if intent.status === "open" && intent.waiting !== undefined}
+                  <span class="aside">
+                    waiting: {intent.waiting === "target_at_capacity"
+                      ? "target at capacity"
+                      : "goal at capacity"}
+                  </span>
+                {/if}
+                {#if intent.status === "open" && intent.pausedForYou === true}
+                  <span class="aside">paused — Run this intent to start it</span
+                  >
+                {/if}
+              </td>
+              <td class="num">{intent.attempts}</td>
+              <td class="actions-cell">
+                {#if actions.length > 0}
+                  <MenuButton
+                    label="Intent actions"
+                    title={`Intent actions: ${intent.question}`}
+                    triggerClass="row-menu"
+                    align="end"
+                    width={240}
+                    items={actions.map((action) => ({
+                      id: action,
+                      label: intentActionLabel(
+                        action,
+                        resumeWorkerIndex(intent, resumable),
+                      ),
+                    }))}
+                    onpick={(id) => void act(intent, id as IntentAction)}
+                  >
+                    {#snippet trigger()}
+                      <IconEllipsisH width="15" height="15" />
+                    {/snippet}
+                    {#snippet icon(item)}
+                      {#if item.id === "approve"}<IconCheck
+                          width="12"
+                          height="12"
+                        />{:else if item.id === "reject"}<IconClose
+                          width="11"
+                          height="11"
+                        />{:else if item.id === "suggest"}<IconRobot
+                          width="12"
+                          height="12"
+                        />{:else if item.id === "run" || item.id === "resume"}<IconPlay
+                          width="10"
+                          height="10"
+                        />{:else if item.id === "open_worker"}<IconExternal
+                          width="11"
+                          height="11"
+                        />{:else if item.id === "stop"}<IconStop
+                          width="10"
+                          height="10"
+                        />{:else}<IconUndo width="11" height="11" />{/if}
+                    {/snippet}
+                  </MenuButton>
+                {/if}
+              </td>
+            </tr>
+            {#if open}
+              <tr class="details-row">
+                <td colspan="4">
+                  <IntentDetails
+                    {app}
+                    {intent}
+                    id="intent-details-{intent.intentId}"
+                  />
+                </td>
+              </tr>
+            {/if}
+            {#if app.intentMoveDetailId === intent.intentId && app.intentMoveDetail !== ""}
+              <tr>
+                <td colspan="4">
+                  <p class="error" role="alert">{app.intentMoveDetail}</p>
+                </td>
+              </tr>
+            {/if}
           {/each}
-        </select>
-      </label>
+        </tbody>
+      </table>
+      {#if filtered.length === 0}
+        <p class="hint empty" role="status">No intent matches this filter.</p>
+      {/if}
     </div>
 
-    <table class="table">
-      <thead>
-        <tr>
-          <th scope="col">Intent</th>
-          <th scope="col">Status</th>
-          <th scope="col" class="num">Attempts</th>
-          <th scope="col"><span class="sr-only">Actions</span></th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each shown as intent (intent.intentId)}
-          {@const open = app.intentExpanded === intent.intentId}
-          {@const resumable = resumableAttempt(intent)}
-          {@const actions = intentActions(
-            intent.status,
-            goal?.status === "running",
-            goal !== undefined &&
-              (goal.status === "running" || goal.status === "paused"),
-            resumable !== undefined,
-          )}
-          <tr
-            class={[
-              "row",
-              open && "open",
-              app.runIntentId === intent.intentId && "aimed",
-            ]}
-            data-intent={intent.intentId}
+    <div class="footer">
+      <span class="range mono" role="status">{paged.range}</span>
+      <span class="grow"></span>
+      <span class="rows-label" id="intents-rows-label">Rows per page</span>
+      <MenuButton
+        label="Rows per page"
+        triggerClass="page-size"
+        align="end"
+        width={96}
+        items={PAGE_SIZES.map((size) => ({
+          id: String(size),
+          label: String(size),
+          current: size === pageSize,
+        }))}
+        onpick={(id) => {
+          pageSize = Number(id);
+          page = 0;
+        }}
+      >
+        {#snippet trigger()}
+          <span>{pageSize}</span>
+          <IconAngleDown width="10" height="10" aria-hidden="true" />
+        {/snippet}
+      </MenuButton>
+      <nav class="pager" aria-label="Intent pages">
+        <button
+          type="button"
+          class="page-step"
+          aria-label="Previous page"
+          disabled={paged.page === 0}
+          onclick={() => (page = paged.page - 1)}
+          ><IconAngleLeft width="12" height="12" /></button
+        >
+        {#each Array.from({ length: paged.pages }, (_, index) => index) as index (index)}
+          <button
+            type="button"
+            class={["page-number", index === paged.page && "current"]}
+            aria-current={index === paged.page ? "page" : undefined}
+            aria-label="Page {index + 1}"
+            onclick={() => (page = index)}>{index + 1}</button
           >
-            <td class="intent">
-              <button
-                type="button"
-                class="expand"
-                aria-expanded={open}
-                aria-controls="intent-details-{intent.intentId}"
-                onclick={() =>
-                  (app.intentExpanded = open ? "" : intent.intentId)}
-              >
-                <span class="question mono">{intent.question}</span>
-                <span class="anchor">
-                  {intent.anchoredTo.length === 0
-                    ? "top-level direction"
-                    : `anchored to ${intent.anchoredTo.join(", ")}`}{intent.addressesDimension ===
-                  null
-                    ? ""
-                    : ` · ${intent.addressesDimension}`}
-                </span>
-              </button>
-            </td>
-            <td>
-              <span class={["chip", intent.status]}>
-                {#if intent.status === "claimed"}<span
-                    class="pulse"
-                    aria-hidden="true"
-                  ></span>{/if}
-                {#if intentOutcomeGlyph(intent.status) !== ""}<span
-                    class="glyph"
-                    aria-hidden="true">{intentOutcomeGlyph(intent.status)}</span
-                  >{/if}
-                {intentStatusLabel(intent.status)}
-              </span>
-              {#if intent.status === "claimed" && startedAutomatically(intent)}
-                <!-- The goal loop started it (slice 6c, automatic dispatch). -->
-                <span class="auto">started automatically</span>
-              {/if}
-              {#if intent.status === "open" && intent.waiting !== undefined}
-                <!-- Plan automatically would start it; a cap holds it (goal port D1). -->
-                <span class="auto waiting">
-                  waiting: {intent.waiting === "target_at_capacity"
-                    ? "target at capacity"
-                    : "goal at capacity"}
-                </span>
-              {/if}
-              {#if intent.status === "open" && intent.pausedForYou === true}
-                <!-- Stopped or paused by its chain: Plan automatically leaves it to the
-                     operator (goal port G1, D1 review L3). -->
-                <span class="auto paused"
-                  >paused — Run this intent to start it</span
-                >
-              {/if}
-            </td>
-            <td class="num">{intent.attempts}</td>
-            <td class="actions-cell">
-              {#if actions.length > 0}
-                <MenuButton
-                  label="Intent actions"
-                  title={`Intent actions: ${intent.question}`}
-                  triggerClass="row-menu"
-                  align="end"
-                  width={220}
-                  items={actions.map((action) => ({
-                    id: action,
-                    label: intentActionLabel(
-                      action,
-                      resumeWorkerIndex(intent, resumable),
-                    ),
-                  }))}
-                  onpick={(id) => void act(intent, id as IntentAction)}
-                >
-                  {#snippet trigger()}
-                    <IconEllipsis width="15" height="15" />
-                  {/snippet}
-                </MenuButton>
-              {/if}
-            </td>
-          </tr>
-          {#if open}
-            <tr class="details-row">
-              <td colspan="4">
-                <IntentDetails
-                  {app}
-                  {intent}
-                  id="intent-details-{intent.intentId}"
-                />
-              </td>
-            </tr>
-          {/if}
-          {#if app.intentMoveDetailId === intent.intentId && app.intentMoveDetail !== ""}
-            <tr>
-              <td colspan="4">
-                <p class="error" role="alert">{app.intentMoveDetail}</p>
-              </td>
-            </tr>
-          {/if}
         {/each}
-      </tbody>
-    </table>
-    {#if shown.length === 0}
-      <p class="hint" role="status">No intent matches this filter.</p>
-    {/if}
+        <button
+          type="button"
+          class="page-step"
+          aria-label="Next page"
+          disabled={paged.page >= paged.pages - 1}
+          onclick={() => (page = paged.page + 1)}
+          ><IconAngleRight width="12" height="12" /></button
+        >
+      </nav>
+    </div>
   {/if}
 
   <IntentDialogs {app} />
@@ -572,21 +735,18 @@
 <style>
   .intents {
     display: flex;
+    flex: 1;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
+    min-height: 0;
   }
-  .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-  h2 {
-    margin: 0;
-    font: 600 11px/var(--lh-compact) var(--font-sans);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-faint);
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
   p {
     margin: 0;
@@ -598,26 +758,89 @@
     line-height: var(--lh-compact);
     color: var(--text-muted);
   }
+  .empty {
+    padding: 16px 12px;
+  }
   .error {
     color: var(--state-fg-danger);
     font-size: 12px;
     line-height: var(--lh-compact);
-    /* The store's sentences are long and written to be read whole. */
     overflow-wrap: anywhere;
   }
   .mono {
     font-family: var(--font-mono);
-    font-size: 11px;
-    overflow-wrap: anywhere;
+  }
+  .grow {
+    flex: 1;
   }
 
+  /* H4's toolbar: search 300px, the status dropdown, New intent at the right. */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 300px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: var(--bg-layer-01);
+    color: var(--icon-muted);
+  }
+  .search:focus-within {
+    border-color: var(--border-focus);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: none;
+    color: var(--text-base);
+    font: 400 13px/16px var(--font-sans);
+  }
+  .search input::placeholder {
+    color: var(--text-faint);
+  }
+  .toolbar :global(.status-filter) {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: none;
+    color: var(--text-base);
+    font: 400 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .toolbar :global(.status-filter[aria-expanded="true"]) {
+    border-color: var(--border-strong);
+    background: var(--bg-layer-02);
+  }
+  .toolbar :global(.status-filter svg) {
+    color: var(--icon-muted);
+  }
+  .filter-value {
+    font-weight: 500;
+  }
+
+  /* The add form, between the toolbar and the table while it is open. */
   .add {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
     padding: 14px;
     border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
+    border-radius: 8px;
     background: var(--bg-layer-01);
   }
   .field {
@@ -633,18 +856,15 @@
   textarea,
   select {
     width: 100%;
-    padding: 10px 12px;
+    padding: 8px 10px;
     border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
+    border-radius: 6px;
     background: var(--bg-base);
     color: var(--text-base);
-    font: 400 16px/24px var(--font-sans);
+    font: 400 13px/20px var(--font-sans);
   }
   textarea {
     resize: vertical;
-  }
-  select {
-    min-height: 44px;
   }
   textarea:disabled,
   select:disabled {
@@ -654,29 +874,28 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
     margin: 0;
     padding: 0;
     border: 0;
-    min-width: 0;
   }
   .choices {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    max-height: 220px;
     margin: 0;
     padding: 0;
-    list-style: none;
-    max-height: 260px;
     overflow-y: auto;
+    list-style: none;
   }
   .choice {
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    min-height: 44px;
-    padding: 8px 12px;
+    padding: 8px 10px;
     border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
+    border-radius: 6px;
     background: var(--bg-base);
     cursor: pointer;
   }
@@ -700,96 +919,80 @@
     font-size: 11px;
     color: var(--text-faint);
   }
-  .actions {
+  .form-actions {
     display: flex;
+    justify-content: flex-end;
     gap: 8px;
   }
 
-  .filters {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
+  /* H4's table: grid columns 1fr · 200 · 72 (84 here) · 56, rows at least 58px. */
+  /* The table scrolls under its header row; the footer stays at the tab's foot (H4). */
+  .scroller {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
   }
-  .search input {
-    min-height: 36px;
-    min-width: 240px;
-    padding: 6px 10px;
-    border: 1px solid var(--border-base);
-    border-radius: var(--radius-md);
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
     background: var(--bg-base);
-    color: var(--text-base);
-    font: 400 13px/20px var(--font-sans);
   }
-  .status-filter {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--text-muted);
-  }
-  .status-filter select {
-    width: auto;
-    min-height: 36px;
-    padding: 4px 8px;
-    font-size: 13px;
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
-
-  /* H4: the table is what you scan — the intent, its status, its attempts. */
   .table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
+    table-layout: fixed;
+  }
+  .col-status {
+    width: 200px;
+  }
+  /*
+   * H4 draws this column 72px, which its uppercase header ("ATTEMPTS", about 58px at 11px
+   * with the tracking) does not fit inside 12px padding each side: 84px keeps it whole
+   * (bug-forge C1 fix 2, nit).
+   */
+  .col-attempts {
+    width: 84px;
+  }
+  .col-actions {
+    width: 56px;
   }
   thead th {
-    padding: 6px 10px;
+    height: 32px;
+    padding: 0 12px;
     border-bottom: 1px solid var(--border-base);
-    text-align: left;
-    font: 600 11px/var(--lh-compact) var(--font-sans);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
     color: var(--text-faint);
+    font: 500 11px/16px var(--font-sans);
+    letter-spacing: 0.04em;
+    text-align: left;
+    text-transform: uppercase;
   }
   td {
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border-base);
-    vertical-align: top;
+    padding: 0;
+    border-bottom: 1px solid var(--border-muted);
+    vertical-align: middle;
   }
-  .num {
-    text-align: right;
-    width: 80px;
-    font-variant-numeric: tabular-nums;
+  tr.row > td {
+    height: 58px;
   }
-  .actions-cell {
-    width: 44px;
-    text-align: right;
+  /* Scrolled to, a row stops under the sticky header row rather than behind it. */
+  tr.row {
+    scroll-margin-top: 33px;
   }
+  tr.row:hover > td,
   tr.row.open > td {
-    background: var(--bg-layer-01);
-    border-bottom-color: transparent;
+    background: var(--overlay-hover);
   }
   tr.row.aimed > td:first-child {
     box-shadow: inset 3px 0 0 var(--border-focus);
   }
-  .details-row > td {
-    padding: 0 10px 14px;
-    background: var(--bg-layer-01);
-  }
   .expand {
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
+    gap: 8px;
+    box-sizing: border-box;
     width: 100%;
-    padding: 4px 0;
+    min-width: 0;
+    padding: 9px 12px;
     border: 0;
     background: none;
     color: inherit;
@@ -798,99 +1001,144 @@
   }
   .expand:focus-visible {
     outline: 2px solid var(--border-focus);
-    outline-offset: 2px;
+    outline-offset: -2px;
+    border-radius: 4px;
+  }
+  .chevron {
+    display: inline-flex;
+    flex: none;
+    padding-top: 4px;
+    color: var(--icon-faint);
+    transition: transform 120ms ease;
+  }
+  .expand[aria-expanded="true"] .chevron {
+    transform: rotate(90deg);
+  }
+  .text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
   }
   .question {
-    font-size: 12px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    color: var(--text-base);
+    font: 400 13px/19px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .anchor {
-    font-size: 11px;
+    overflow: hidden;
     color: var(--text-faint);
-    overflow-wrap: anywhere;
+    font: 400 11px/16px var(--font-sans);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .status-cell {
+    padding: 0 12px;
+  }
+  .aside {
+    display: block;
+    margin-top: 2px;
+    overflow: hidden;
+    color: var(--text-faint);
+    font: 400 11px/15px var(--font-sans);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .aside.warn {
+    color: var(--state-fg-warning);
+  }
+  .num {
+    padding: 0 12px;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-mono);
+  }
+  .actions-cell {
+    padding: 0 8px 0 12px;
+    text-align: right;
+  }
+  .details-row > td {
+    padding: 0;
+    background: var(--bg-deep);
   }
   :global(.row-menu) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 32px;
-    min-height: 32px;
+    box-sizing: border-box;
+    width: 30px;
+    height: 30px;
     border: 1px solid transparent;
-    border-radius: var(--radius-md);
+    border-radius: 6px;
     background: none;
-    color: var(--text-muted);
+    color: var(--icon-muted);
     cursor: pointer;
   }
   :global(.row-menu:hover),
   :global(.row-menu[aria-expanded="true"]) {
-    border-color: var(--border-base);
+    border-color: var(--border-strong);
     background: var(--bg-layer-02);
+    color: var(--icon-base);
   }
 
-  /*
-    The word carries the meaning and the tint reinforces it: claimed is info (with a
-    pulsing dot while its chain runs), a positive outcome is success, a negative is
-    neutral (a negative is not "safe", and not a fault either), inconclusive is a warning.
-    Rejected and planner-closed are decisions, not results, and stay neutral.
-  */
-  .auto {
-    display: block;
-    margin-top: 2px;
-    font-size: 12px;
-    color: var(--text-muted);
+  /* H4's footer: the range, Rows per page and the pager. */
+  .footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-base);
   }
-  .chip {
+  .range {
+    color: var(--text-faint);
+    font-size: 11px;
+  }
+  .rows-label {
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .footer :global(.page-size) {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    flex: none;
-    padding: 1px 8px;
+    gap: 8px;
+    box-sizing: border-box;
+    height: 28px;
+    padding: 0 8px;
     border: 1px solid var(--border-base);
-    border-radius: 99px;
-    font: 530 11px/var(--lh-compact) var(--font-sans);
-    white-space: nowrap;
+    border-radius: 6px;
+    background: none;
+    color: var(--text-base);
+    font: 400 12px/16px var(--font-sans);
+    cursor: pointer;
   }
-  .glyph {
-    font-weight: 700;
+  .pager {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 16px;
   }
-  .pulse {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentColor;
-    animation: pulse 1.6s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.3;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .pulse {
-      animation: none;
-    }
-  }
-  .claimed {
-    border-color: var(--state-border-info);
-    background: var(--state-bg-info);
-    color: var(--state-fg-info);
-  }
-  .completed_positive {
-    border-color: var(--state-border-success);
-    background: var(--state-bg-success);
-    color: var(--state-fg-success);
-  }
-  .completed_inconclusive {
-    border-color: var(--state-border-warning);
-    background: var(--state-bg-warning);
-    color: var(--state-fg-warning);
-  }
-  .completed_negative,
-  .rejected,
-  .closed_by_planner,
-  .proposed {
-    background: var(--bg-layer-02);
+  .pager button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: none;
     color: var(--text-muted);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+  }
+  .pager button:disabled {
+    color: var(--icon-faint);
+    cursor: default;
+  }
+  .pager .current {
+    background: var(--bg-layer-02);
+    color: var(--text-base);
   }
 </style>

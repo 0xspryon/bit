@@ -1959,6 +1959,142 @@ describe("a target's agent definitions folder (goal port slice F)", () => {
   });
 });
 
+/**
+ * Review 2's surviving mutants S04 and S05 (bug-forge C1 fix 2, L3): the two fields bug-forge
+ * C1 added to the wire are mapped from the store, not defaulted: a goal's open and claimed
+ * intents whose newest attempt is uncertain are its `unknownOutcomes` on the goals route (and
+ * a finished one is not: S01, S03), and a recovery carries the goal its attempt's intent
+ * belongs to.
+ */
+describe("unknown outcomes and recoveries on the wire", () => {
+  const targetId = "recoveries-wire";
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, targetId), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: {
+          workspacePath: join(workspaceRoot, targetId),
+          name: targetId,
+          scopeNote: "",
+        },
+      }),
+    );
+    expect(created.status).toBe(200);
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
+        ["goal_wire", targetId, "recovery on the wire", 1],
+      );
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        ["intent_wire", "goal_wire", targetId, "did it settle?", 2, "open"],
+      );
+      // A claimed intent counts as open work does; a finished one does not, whatever its
+      // last attempt (S01, S03).
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        ["intent_held", "goal_wire", targetId, "still held?", 2, "claimed"],
+      );
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          "intent_done",
+          "goal_wire",
+          targetId,
+          "answered already?",
+          2,
+          "completed_negative",
+        ],
+      );
+      for (const [attempt, intent] of [
+        ["at_wire", "intent_wire"],
+        ["at_held", "intent_held"],
+        ["at_done", "intent_done"],
+      ] as const)
+        database.run(
+          `INSERT INTO attempts
+             (id, intent_id, target_id, worker_id, harness_session_id,
+              harness_instance_id, provider_id, model_id, status, started_at, write_fence)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            attempt,
+            intent,
+            targetId,
+            "wk_w",
+            `ses_${attempt}`,
+            "stub",
+            "stub",
+            "scripted/model",
+            "uncertain",
+            3,
+            1,
+          ],
+        );
+      database.run(
+        `INSERT INTO attempt_recoveries
+           (attempt_id, observed_status, prior_status, resulting_status, disposition,
+            detail, harness_session_id, fence_before, fence_after,
+            observations_at_recovery, first_reconciled_at, last_reconciled_at, times)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "at_wire",
+          "missing",
+          "running",
+          "uncertain",
+          "uncertain",
+          "the harness does not know session ses_wire",
+          "ses_wire",
+          0,
+          1,
+          0,
+          4,
+          4,
+          1,
+        ],
+      );
+    } finally {
+      database.close();
+    }
+  });
+
+  test("a goal's row counts the open or claimed intents whose newest attempt's outcome is unknown (S01, S03, S04)", async () => {
+    const response = await read(await signedIn(`/targets/${targetId}/goals`));
+    expect(response.status).toBe(200);
+    const goals = response.body["goals"] as {
+      goalId: string;
+      unknownOutcomes: number;
+    }[];
+    expect(goals.map((goal) => [goal.goalId, goal.unknownOutcomes])).toEqual([
+      ["goal_wire", 2],
+    ]);
+  });
+
+  test("a recovery names its attempt's intent and goal (S05)", async () => {
+    const response = await read(await signedIn(`/targets/${targetId}`));
+    expect(response.status).toBe(200);
+    expect(response.body["recoveries"]).toEqual([
+      {
+        attemptId: "at_wire",
+        intentId: "intent_wire",
+        goalId: "goal_wire",
+        status: "uncertain",
+        disposition: "uncertain",
+        observedStatus: "missing",
+        detail: "the harness does not know session ses_wire",
+        reconciledAt: 4,
+      },
+    ]);
+  });
+});
+
 describe("reading an attempt's transcript", () => {
   const targetId = "transcripts";
   const attemptId = "at_no_transcript";
@@ -2123,6 +2259,133 @@ describe("reading an attempt's transcript", () => {
     expect(answered.body["source"]).toBe("absent");
     expect(answered.body["entries"]).toEqual([]);
     expect(JSON.stringify(answered.body)).not.toContain("ORPHANED");
+  });
+
+  /**
+   * The attempt narration route carries the attempt's own records (bug-forge C1 fix 2, M1).
+   *
+   * The page used to take them from the browser's live window, the newest 500 of the
+   * target's feed, so an older attempt on a busy target reloaded with none. Here the target
+   * holds over 600 other events after the attempt's own, the run's start and end carry the
+   * attempt only as their subject (`attempt_id` null as the store writes them, and `''` as a
+   * reviewer read one), and a neighbouring attempt's records sit among them: the answer is
+   * this attempt's three, in order, and nothing of the neighbour's.
+   */
+  test("the narration carries the attempt's own records, matched by subject or authority, past 600 other events", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    const insert = (
+      sequence: number,
+      kind: string,
+      payload: Record<string, unknown>,
+      attempt: string | null,
+      subject: string,
+    ) =>
+      database.run(
+        `INSERT INTO events
+           (id, sequence, target_id, kind, payload, caller_scope, intent_id, attempt_id,
+            operation, operation_id, subject_id, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `ev_${String(sequence)}`,
+          sequence,
+          targetId,
+          kind,
+          JSON.stringify(payload),
+          null,
+          null,
+          attempt,
+          "test",
+          null,
+          subject,
+          1000 + sequence,
+        ],
+      );
+    try {
+      insert(
+        1,
+        "attempt.started",
+        { providerId: "stub", modelId: "scripted/model", intentId: "in_t" },
+        null,
+        attemptId,
+      );
+      insert(
+        2,
+        "attempt.started",
+        { providerId: "stub", modelId: "scripted/model", intentId: "in_u" },
+        null,
+        unaskableAttemptId,
+      );
+      insert(
+        3,
+        "observation.recorded",
+        { testedClaim: "OWN-OBSERVATION", untestedDimensionCount: 0 },
+        attemptId,
+        "obs_own",
+      );
+      insert(
+        4,
+        "observation.recorded",
+        { testedClaim: "NEIGHBOUR-OBSERVATION", untestedDimensionCount: 0 },
+        unaskableAttemptId,
+        "obs_neighbour",
+      );
+      insert(
+        5,
+        "attempt.settled",
+        { status: "succeeded", settledBy: "supervisor" },
+        "",
+        attemptId,
+      );
+      // A record whose *subject* is the attempt but is not one of the run's own two kinds
+      // is not this attempt's: the subject is domain identity, not authority.
+      insert(6, "intent.added", { intentId: attemptId }, null, attemptId);
+      for (let sequence = 7; sequence < 620; sequence += 1)
+        insert(
+          sequence,
+          "intent.added",
+          { intentId: "in_filler" },
+          null,
+          `in_${String(sequence)}`,
+        );
+    } finally {
+      database.close();
+    }
+
+    const answered = await read(
+      await signedIn(`/targets/${targetId}/attempts/${attemptId}/narration`),
+    );
+    expect(answered.status).toBe(200);
+    const records = answered.body["records"] as {
+      kind: string;
+      attemptId: string | null;
+      origin: string;
+      body: string;
+    }[];
+    expect(records.map((record) => record.kind)).toEqual([
+      "run.started",
+      "observation.recorded",
+      "run.settled",
+    ]);
+    expect(records.every((record) => record.origin === "record")).toBe(true);
+    expect(records.every((record) => record.attemptId === attemptId)).toBe(
+      true,
+    );
+    expect(answered.body["recordsOmitted"]).toBe(0);
+    expect(JSON.stringify(records)).toContain("OWN-OBSERVATION");
+    expect(JSON.stringify(records)).not.toContain("NEIGHBOUR");
+
+    const neighbour = await read(
+      await signedIn(
+        `/targets/${targetId}/attempts/${unaskableAttemptId}/narration`,
+      ),
+    );
+    expect(
+      (neighbour.body["records"] as { kind: string }[]).map(
+        (record) => record.kind,
+      ),
+    ).toEqual(["run.started", "observation.recorded"]);
   });
 });
 
@@ -3723,6 +3986,7 @@ describe("what a goal refusal is allowed to claim", () => {
     observationCount: 0,
     openPlannerQuestions: 0,
     pendingCriticalActions: 0,
+    unknownOutcomes: 0,
     intentStatus: {
       proposed: 0,
       open: 0,

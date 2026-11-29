@@ -74,6 +74,7 @@ import {
   type AgentSessionActivity,
   type AssetScopeLabel,
   type AssetView,
+  type AttemptNarration,
   type AttemptTranscript,
   type GoalBriefingView,
   type GoalObservationView,
@@ -192,12 +193,13 @@ import { isCriticalActionId } from "../plan/criticalQuestion";
 import { PlanSupervisor, whatChangedOf } from "../plan/planSupervisor";
 import { LoopSignals, announce } from "../run/steering";
 import { roundNarration } from "../plan/roundNarration";
-import { liveTranscript } from "../run/liveTranscript";
+import { liveTranscript, projectEvent } from "../run/liveTranscript";
 import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { activityKey } from "../run/sessionActivity";
 import { waitingWords } from "../harness/questions";
 import { RunSupervisor } from "../run/supervisor";
 import { readTranscript } from "../run/transcript";
+import { attemptNarration } from "../run/attemptNarration";
 import {
   DEFAULT_UPLOAD_LIMITS,
   readStoredUpload,
@@ -617,6 +619,13 @@ const ownedGoal = Effect.fnUntraced(function* (
   return goal;
 });
 
+/**
+ * The most of one attempt's own records the attempt narration route sends (bug-forge C1
+ * fix 2, M1): the newest, the rest counted in `recordsOmitted`. An attempt writes a handful —
+ * its start, what it recorded, its end — so this is a bound on a runaway worker, not a page.
+ */
+export const ATTEMPT_RECORDS_SENT = 1000;
+
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
   targetId: string,
@@ -690,6 +699,7 @@ const goalViewOf = (
   intentStatus: goal.intentStatus,
   openPlannerQuestions: goal.openPlannerQuestions,
   pendingCriticalActions: goal.pendingCriticalActions,
+  unknownOutcomes: goal.unknownOutcomes,
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,
@@ -1727,6 +1737,8 @@ const fleetHandlers = HttpApiBuilder.group(
           } satisfies TargetCounts,
           recoveries: recoveries.map((recovery) => ({
             attemptId: recovery.attempt_id,
+            intentId: recovery.intent_id,
+            goalId: recovery.goal_id,
             status: recovery.status,
             disposition: recovery.disposition,
             observedStatus: recovery.observed_status,
@@ -2602,6 +2614,59 @@ const fleetHandlers = HttpApiBuilder.group(
           })),
           truncated: read.truncated,
         } satisfies AttemptTranscript;
+      }),
+
+      /**
+       * One attempt's conversation as chat items (bug-forge C1), for the attempt transcript
+       * page: the replay a round's stage gets, for a worker's session.
+       */
+      attemptNarration: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const attempt = yield* store.loadAttempt(
+              params.attemptId,
+              row.targetId,
+            );
+            if (attempt === undefined) return undefined;
+            const intent = yield* store.intent(attempt.intent_id);
+            const recorded = yield* store.attemptEvents(
+              params.attemptId,
+              ATTEMPT_RECORDS_SENT,
+            );
+            return { attempt, goalId: intent?.goalId ?? "", recorded };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined) {
+          return yield* new AttemptNotFound({
+            targetId: row.targetId,
+            attemptId: params.attemptId,
+          });
+        }
+        const read = yield* attemptNarration({
+          resolver: harnesses,
+          attemptId: params.attemptId,
+          harnessSessionId: found.attempt.harness_session_id,
+          harnessInstanceId: found.attempt.harness_instance_id,
+          running: found.attempt.status === "running",
+        });
+        return {
+          attemptId: params.attemptId,
+          targetId: row.targetId,
+          goalId: found.goalId,
+          intentId: found.attempt.intent_id,
+          harnessSessionId: found.attempt.harness_session_id,
+          ...read,
+          // Projected as the live feed projects them, and kept only where that projection
+          // says the item is about this attempt: the one rule both channels share.
+          records: found.recorded.events
+            .map(projectEvent)
+            .filter((item) => item.attemptId === params.attemptId),
+          recordsOmitted: Math.max(
+            0,
+            found.recorded.total - found.recorded.events.length,
+          ),
+        } satisfies AttemptNarration;
       }),
 
       /**

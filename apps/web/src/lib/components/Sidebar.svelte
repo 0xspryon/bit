@@ -19,6 +19,16 @@
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
+  /**
+   * The item the rail marks: the section, except on an attempt's transcript page
+   * (bug-forge C1), which is a goal's work and reads `target › Goals › goal › Attempt N`,
+   * so Goals is marked, as A7 marks a session's surface rather than where it was opened.
+   */
+  let highlighted = $derived(
+    app.navItem === "workers" && app.transcriptAttemptId !== ""
+      ? "goals"
+      : app.navItem,
+  );
 </script>
 
 <nav class="sidebar" aria-label="Target navigation">
@@ -30,9 +40,9 @@
         {@const count = app.navCount(item.id)}
         {@const waiting = app.navWaiting(item.id)}
         <button
-          class={["item", app.navItem === item.id && "active"]}
+          class={["item", highlighted === item.id && "active"]}
           data-item={item.id}
-          aria-current={app.navItem === item.id ? "page" : undefined}
+          aria-current={highlighted === item.id ? "page" : undefined}
           aria-label={waiting
             ? `${item.label}, ${String(count)} waiting on you`
             : undefined}

@@ -826,7 +826,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
           ? // Only what this server knows (bug-forge B fix 2): it holds none of the sessions,
             // and the startup reaper ran before this was written. Whether a process the
             // killed server left would not stop is the reaper's line, not this record's.
-            "The server stopped while the goal's agents wound down, cutting it short; this server holds none of the goal's worker or planner sessions. Agent processes the stopped server left behind were ended when it started again, and its startup log names any that would not stop."
+            "The server stopped while the goal's agents wound down, cutting it short; this server holds none of the goal's worker or planner sessions. Agent processes the stopped server left behind had been ended by the time it started again, and its startup log names any that would not stop."
           : // Said as what is known when it is written (review 1, N1): a worker's chain step
             // may still be ending its session for a few seconds after its turn ended.
             `Every worker and planner stage the goal asked to wrap up has stopped working${forced > 0 ? `, ${String(forced)} of them force-stopped when the window ran out` : ""}; their sessions are ended as each one lets go. The goal chat stays open.`,
@@ -1168,7 +1168,13 @@ export type ReplayUserEntries =
   /** A conversation's: the operator's own words, a `turn.operator` item each. */
   | "operator"
   /** A planner round's: a steer it was sent, a `turn.other` item labelled `user`. */
-  | "other";
+  | "other"
+  /**
+   * A worker attempt's (bug-forge C1 fix 1, L3): every message is bit's — its brief, a
+   * steer, a stop or wind-down request — so each is a line of bit's own, a `turn.other`
+   * item labelled `bit`, which the chat draws as bit's message as the goal chat does.
+   */
+  | "bit";
 
 /** What {@link projectReplay} made of a session's stored messages. */
 export interface ReplayProjection {
@@ -1307,7 +1313,7 @@ export const projectReplay = (input: {
               : { attachments: entry.attachments }),
           });
         } else {
-          note(at, "user", entry.text, false);
+          note(at, input.users === "bit" ? "bit" : "user", entry.text, false);
         }
       }
     } else if (entry.type !== "assistant" && entry.text.trim() !== "") {

@@ -112,7 +112,18 @@
     };
   });
 
-  let running = $derived(app.activeRun);
+  /**
+   * The run its strip is about. On a goal's page only one this tab started (bug-forge C1):
+   * the loop's own runs are the Intents tab's claimed rows and attempt rows (A9 H4g), and a
+   * strip for each would be a second, undesigned home for them.
+   */
+  let running = $derived(
+    app.activeRun !== undefined &&
+      (app.openGoalId === "" ||
+        app.lastAttempts[app.viewTargetId] === app.activeRun.attemptId)
+      ? app.activeRun
+      : undefined,
+  );
   let elapsed = $derived(
     running === undefined
       ? ""
@@ -208,11 +219,6 @@
           Stop
         </Button>
       </div>
-      <p class="note">
-        This run is going on the server, not in this tab — closing it will not
-        stop the agent. Stopping settles the attempt and withdraws its write
-        authority.
-      </p>
       {#if app.runFallback !== null}
         <!--
           A suggestion that could not be honoured, said once the run exists. The run went
