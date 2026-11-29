@@ -9985,6 +9985,38 @@ const makeStore = Effect.fnUntraced(function* () {
    * event schema is ours and grows: a reader tolerates fields it does not declare
    * (`unknownField`) instead of failing on an event a later build wrote.
    */
+  /** One stored event row as the reader's shape, its payload decoded as JSON. */
+  const decodedEvent = (row: typeof EventRow.Type) =>
+    Effect.map(
+      Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
+        row.payload,
+      ).pipe(
+        Effect.mapError(
+          (issue) =>
+            new StoredRowError({
+              table: "events",
+              rowId: row.id,
+              detail: "payload is not JSON",
+              cause: issue,
+            }),
+        ),
+      ),
+      (payload): RecordedEvent => ({
+        eventId: row.id,
+        sequence: row.sequence,
+        targetId: row.target_id,
+        kind: row.kind,
+        payload,
+        callerScope: row.caller_scope,
+        intentId: row.intent_id,
+        attemptId: row.attempt_id,
+        operation: row.operation,
+        operationId: row.operation_id,
+        subjectId: row.subject_id,
+        recordedAt: row.recorded_at,
+      }),
+    );
+
   const eventsAfter = Effect.fn("ObservationStore.eventsAfter")(function* (
     after = 0,
     limit = 500,
@@ -9992,37 +10024,54 @@ const makeStore = Effect.fnUntraced(function* () {
     const rows = yield* selectEvents({ after, limit }).pipe(
       Effect.mapError(lift("events", `after:${String(after)}`)),
     );
-    return yield* Effect.forEach(rows, (row) =>
-      Effect.map(
-        Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
-          row.payload,
-        ).pipe(
-          Effect.mapError(
-            (issue) =>
-              new StoredRowError({
-                table: "events",
-                rowId: row.id,
-                detail: "payload is not JSON",
-                cause: issue,
-              }),
-          ),
-        ),
-        (payload): RecordedEvent => ({
-          eventId: row.id,
-          sequence: row.sequence,
-          targetId: row.target_id,
-          kind: row.kind,
-          payload,
-          callerScope: row.caller_scope,
-          intentId: row.intent_id,
-          attemptId: row.attempt_id,
-          operation: row.operation,
-          operationId: row.operation_id,
-          subjectId: row.subject_id,
-          recordedAt: row.recorded_at,
-        }),
-      ),
+    return yield* Effect.forEach(rows, decodedEvent);
+  });
+
+  const selectAttemptEvents = SqlSchema.findAll({
+    Request: Schema.Struct({ attemptId: Schema.String, limit: Schema.Int }),
+    Result: Schema.Struct({ ...EventRow.fields, total: Schema.Int }),
+    // The two host-originated kinds are spelled here as `appendAttemptEvent` writes them;
+    // `run/liveTranscript.ts`'s `ATTEMPT_SUBJECT_KINDS` reads the same two the same way.
+    execute: (request) =>
+      sql`SELECT id, sequence, target_id, kind, payload, caller_scope, intent_id,
+            attempt_id, operation, operation_id, subject_id, recorded_at,
+            count(*) OVER () AS total
+          FROM events
+          WHERE attempt_id = ${request.attemptId}
+             OR (subject_id = ${request.attemptId}
+                 AND kind IN ('attempt.started', 'attempt.settled'))
+          ORDER BY sequence DESC
+          LIMIT ${request.limit}`,
+  });
+
+  /**
+   * One attempt's own committed events, oldest first: the newest `limit` of them, and how
+   * many it has in all (bug-forge C1 fix 2, M1).
+   *
+   * What the attempt transcript page places among the conversation — Run started, the
+   * assets and observations its worker recorded, Run settled — read from the target's file,
+   * so a page reloaded long after the attempt does not depend on the browser's live window
+   * still holding them.
+   *
+   * **Two columns, because the attempt is in two places.** A worker's own write carries the
+   * attempt as its caller authority (`attempt_id`). `attempt.started` and `attempt.settled`
+   * are host-originated and carry none — `appendAttemptEvent` writes the three authority
+   * columns null and the attempt as `subject_id` — so they are matched by subject and kind.
+   * Matching `subject_id` alone would take any later kind whose subject happens to be the
+   * attempt; matching `attempt_id` alone loses the run's own beginning and end.
+   *
+   * The newest are kept when there are more than `limit`, as the replay keeps its newest
+   * messages; `total` says how many there were, so the page can say what it does not show.
+   */
+  const attemptEvents = Effect.fn("ObservationStore.attemptEvents")(function* (
+    attemptId: string,
+    limit = 1000,
+  ) {
+    const rows = yield* selectAttemptEvents({ attemptId, limit }).pipe(
+      Effect.mapError(lift("events", `attempt:${attemptId}`)),
     );
+    const events = yield* Effect.forEach([...rows].reverse(), decodedEvent);
+    return { events, total: rows[0]?.total ?? 0 };
   });
 
   const OutboxRow = Schema.Struct({
@@ -11372,6 +11421,7 @@ const makeStore = Effect.fnUntraced(function* () {
     rejectIntent,
     releaseOrphanedClaims,
     eventsAfter,
+    attemptEvents,
     pendingRequests,
     continuationRequests,
     enqueueContinuation,
@@ -11739,6 +11789,14 @@ export class ObservationStore extends Context.Service<
         limit?: number,
       ) => Effect.Effect<
         readonly RecordedEvent[],
+        DatabaseError | StoredRowError
+      >;
+      /** One attempt's own events, oldest first: the newest `limit`, and how many in all. */
+      readonly attemptEvents: (
+        attemptId: string,
+        limit?: number,
+      ) => Effect.Effect<
+        { readonly events: readonly RecordedEvent[]; readonly total: number },
         DatabaseError | StoredRowError
       >;
       readonly pendingRequests: () => Effect.Effect<

@@ -14,6 +14,11 @@
    * harness's, replayed by the server as the live stream's own items
    * (`GET …/attempts/<id>/narration`), and a running attempt's live items join it at the
    * floor the request was sent at, so a watched worker reads as the goal chat does.
+   *
+   * **Its records come with the replay** (bug-forge C1 fix 2, M1): Run started, what the
+   * worker recorded and Run settled are read by the same request from the target's file, and
+   * the live feed adds only what is committed after it. The feed keeps a target's newest
+   * 500 items, so on a busy target an older attempt's records are long gone from it.
    */
   import type { LiveItem } from "@bit/contracts";
 
@@ -96,6 +101,15 @@
     app.liveTargetId === app.viewTargetId ? app.liveItems : [],
   );
 
+  /**
+   * What the page says when the server sent only the newest of the attempt's records
+   * (bug-forge C1 fix 2, M1): a gap the operator is told about, never a silent one.
+   */
+  const recordsMarker = (omitted: number): string =>
+    omitted === 0
+      ? ""
+      : `This attempt's ${String(omitted)} oldest record${omitted === 1 ? " is" : "s are"} not shown: only its newest are.`;
+
   const WORDS = {
     working: "The worker is working.",
     copyReply: "Copy the worker's reply",
@@ -122,6 +136,7 @@
         routeOf: (item) => item.attemptId ?? null,
         working: running,
         agent: "worker",
+        records: narration?.records ?? [],
       }),
     label: "Attempt transcript",
     empty: () =>
@@ -136,6 +151,7 @@
       stopping: false,
       ...(attempt === undefined ? {} : { since: attempt.startedAt }),
     }),
+    marker: () => recordsMarker(narration?.recordsOmitted ?? 0),
     words: WORDS,
     footer: () => ({
       agent: "Worker",

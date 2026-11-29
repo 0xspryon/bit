@@ -55,6 +55,13 @@ export interface ReadOnlySource {
   readonly agent: string;
   /** How many of the target's events the record feed did not send. `0` when omitted. */
   readonly recordsSkipped?: number;
+  /**
+   * The session's own records as the server read them from the file (bug-forge C1 fix 2,
+   * M1): an attempt's Run started, what its worker recorded, Run settled. Placed by time
+   * like the live feed's, one copy of each by id, so they hold however far the target's live
+   * window has moved past them. Empty when omitted.
+   */
+  readonly records?: readonly LiveItem[];
 }
 
 /**
@@ -66,7 +73,12 @@ const mergedByTime = (
   conversation: readonly LiveItem[],
   records: readonly LiveItem[],
 ): readonly LiveItem[] => {
-  const pending = [...records].sort((a, b) => a.at - b.at);
+  // By time, and by the store's order between two committed in the same millisecond: the
+  // records come from two reads (the server's and the live window) and arrive in neither's
+  // order once joined.
+  const pending = [...records].sort(
+    (a, b) => a.at - b.at || (a.sequence ?? 0) - (b.sequence ?? 0),
+  );
   const items: LiveItem[] = [];
   let next = 0;
   for (const item of conversation) {
@@ -102,8 +114,17 @@ const mergedByTime = (
 const inTimeOrder = (
   history: ConversationHistory,
   feed: readonly LiveItem[],
+  read: readonly LiveItem[] = [],
 ): ConversationHistory => {
-  const records = feed.filter((item) => item.origin === "record");
+  // The server's read and the live window overlap wherever the window still holds a
+  // record: both are the same projection of the same row, so one copy by id.
+  const records = [
+    ...new Map(
+      [...read, ...feed.filter((item) => item.origin === "record")].map(
+        (item) => [item.id, item],
+      ),
+    ).values(),
+  ];
   const conversation = [
     ...history.items,
     ...feed.filter((item) => item.origin !== "record"),
@@ -132,6 +153,7 @@ export const readOnlyGroups = (
       working: source.working,
       callInFlight: source.working,
     }),
+    source.records,
   );
   return buildConversationChat({
     agent: source.agent,

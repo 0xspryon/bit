@@ -193,7 +193,7 @@ import { isCriticalActionId } from "../plan/criticalQuestion";
 import { PlanSupervisor, whatChangedOf } from "../plan/planSupervisor";
 import { LoopSignals, announce } from "../run/steering";
 import { roundNarration } from "../plan/roundNarration";
-import { liveTranscript } from "../run/liveTranscript";
+import { liveTranscript, projectEvent } from "../run/liveTranscript";
 import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { activityKey } from "../run/sessionActivity";
 import { waitingWords } from "../harness/questions";
@@ -618,6 +618,13 @@ const ownedGoal = Effect.fnUntraced(function* (
   }
   return goal;
 });
+
+/**
+ * The most of one attempt's own records the attempt narration route sends (bug-forge C1
+ * fix 2, M1): the newest, the rest counted in `recordsOmitted`. An attempt writes a handful —
+ * its start, what it recorded, its end — so this is a bound on a runaway worker, not a page.
+ */
+export const ATTEMPT_RECORDS_SENT = 1000;
 
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
@@ -2623,7 +2630,11 @@ const fleetHandlers = HttpApiBuilder.group(
             );
             if (attempt === undefined) return undefined;
             const intent = yield* store.intent(attempt.intent_id);
-            return { attempt, goalId: intent?.goalId ?? "" };
+            const recorded = yield* store.attemptEvents(
+              params.attemptId,
+              ATTEMPT_RECORDS_SENT,
+            );
+            return { attempt, goalId: intent?.goalId ?? "", recorded };
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -2646,6 +2657,15 @@ const fleetHandlers = HttpApiBuilder.group(
           intentId: found.attempt.intent_id,
           harnessSessionId: found.attempt.harness_session_id,
           ...read,
+          // Projected as the live feed projects them, and kept only where that projection
+          // says the item is about this attempt: the one rule both channels share.
+          records: found.recorded.events
+            .map(projectEvent)
+            .filter((item) => item.attemptId === params.attemptId),
+          recordsOmitted: Math.max(
+            0,
+            found.recorded.total - found.recorded.events.length,
+          ),
         } satisfies AttemptNarration;
       }),
 

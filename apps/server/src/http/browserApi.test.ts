@@ -2124,6 +2124,133 @@ describe("reading an attempt's transcript", () => {
     expect(answered.body["entries"]).toEqual([]);
     expect(JSON.stringify(answered.body)).not.toContain("ORPHANED");
   });
+
+  /**
+   * The attempt narration route carries the attempt's own records (bug-forge C1 fix 2, M1).
+   *
+   * The page used to take them from the browser's live window, the newest 500 of the
+   * target's feed, so an older attempt on a busy target reloaded with none. Here the target
+   * holds over 600 other events after the attempt's own, the run's start and end carry the
+   * attempt only as their subject (`attempt_id` null as the store writes them, and `''` as a
+   * reviewer read one), and a neighbouring attempt's records sit among them: the answer is
+   * this attempt's three, in order, and nothing of the neighbour's.
+   */
+  test("the narration carries the attempt's own records, matched by subject or authority, past 600 other events", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    const insert = (
+      sequence: number,
+      kind: string,
+      payload: Record<string, unknown>,
+      attempt: string | null,
+      subject: string,
+    ) =>
+      database.run(
+        `INSERT INTO events
+           (id, sequence, target_id, kind, payload, caller_scope, intent_id, attempt_id,
+            operation, operation_id, subject_id, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `ev_${String(sequence)}`,
+          sequence,
+          targetId,
+          kind,
+          JSON.stringify(payload),
+          null,
+          null,
+          attempt,
+          "test",
+          null,
+          subject,
+          1000 + sequence,
+        ],
+      );
+    try {
+      insert(
+        1,
+        "attempt.started",
+        { providerId: "stub", modelId: "scripted/model", intentId: "in_t" },
+        null,
+        attemptId,
+      );
+      insert(
+        2,
+        "attempt.started",
+        { providerId: "stub", modelId: "scripted/model", intentId: "in_u" },
+        null,
+        unaskableAttemptId,
+      );
+      insert(
+        3,
+        "observation.recorded",
+        { testedClaim: "OWN-OBSERVATION", untestedDimensionCount: 0 },
+        attemptId,
+        "obs_own",
+      );
+      insert(
+        4,
+        "observation.recorded",
+        { testedClaim: "NEIGHBOUR-OBSERVATION", untestedDimensionCount: 0 },
+        unaskableAttemptId,
+        "obs_neighbour",
+      );
+      insert(
+        5,
+        "attempt.settled",
+        { status: "succeeded", settledBy: "supervisor" },
+        "",
+        attemptId,
+      );
+      // A record whose *subject* is the attempt but is not one of the run's own two kinds
+      // is not this attempt's: the subject is domain identity, not authority.
+      insert(6, "intent.added", { intentId: attemptId }, null, attemptId);
+      for (let sequence = 7; sequence < 620; sequence += 1)
+        insert(
+          sequence,
+          "intent.added",
+          { intentId: "in_filler" },
+          null,
+          `in_${String(sequence)}`,
+        );
+    } finally {
+      database.close();
+    }
+
+    const answered = await read(
+      await signedIn(`/targets/${targetId}/attempts/${attemptId}/narration`),
+    );
+    expect(answered.status).toBe(200);
+    const records = answered.body["records"] as {
+      kind: string;
+      attemptId: string | null;
+      origin: string;
+      body: string;
+    }[];
+    expect(records.map((record) => record.kind)).toEqual([
+      "run.started",
+      "observation.recorded",
+      "run.settled",
+    ]);
+    expect(records.every((record) => record.origin === "record")).toBe(true);
+    expect(records.every((record) => record.attemptId === attemptId)).toBe(
+      true,
+    );
+    expect(answered.body["recordsOmitted"]).toBe(0);
+    expect(JSON.stringify(records)).toContain("OWN-OBSERVATION");
+    expect(JSON.stringify(records)).not.toContain("NEIGHBOUR");
+
+    const neighbour = await read(
+      await signedIn(
+        `/targets/${targetId}/attempts/${unaskableAttemptId}/narration`,
+      ),
+    );
+    expect(
+      (neighbour.body["records"] as { kind: string }[]).map(
+        (record) => record.kind,
+      ),
+    ).toEqual(["run.started", "observation.recorded"]);
+  });
 });
 
 /* ── The live transcript, on the wire ────────────────────────────────────────── */

@@ -893,6 +893,8 @@ export const attemptNarration = (
   note: "This attempt never opened a harness session, so it has no transcript.",
   items: [],
   truncated: false,
+  records: [],
+  recordsOmitted: 0,
   ...over,
 });
 

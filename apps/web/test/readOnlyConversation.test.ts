@@ -231,4 +231,55 @@ describe("a finished attempt reloaded (bug-forge C1 fix 1, M2)", () => {
       ids.indexOf("activity:12"),
     );
   });
+
+  /**
+   * Bug-forge C1 fix 2, M1: on a busy target the live window (the newest 500 feed items)
+   * holds none of an older attempt's records. The server's own read of them is what places
+   * Run started, the observation and Run settled, in order.
+   */
+  test("draws the server's records when the live window holds none of them", () => {
+    const other = liveItem({
+      id: "record:evt-900",
+      sequence: 900,
+      kind: "intent.added",
+      headline: "Intent added",
+      body: "Somebody else's intent.",
+      at: AT + 60_000,
+      attemptId: null,
+      outcome: null,
+    });
+    const groups = readOnlyGroups({
+      replay: { view: replayed, floor: 10 },
+      conversationId: ATTEMPT,
+      routeOf: (item: LiveItem) => item.attemptId,
+      working: false,
+      agent: "worker",
+      // The window: the target's newest items, none of them this attempt's.
+      live: [other],
+      // Handed over in the store's order but not the time order a reader expects.
+      records: [records[2], records[0], records[1]] as LiveItem[],
+    });
+    const ids = order(groups);
+    expect(ids[0]).toBe("record:evt-1");
+    expect(ids.indexOf("record:evt-2")).toBeGreaterThan(
+      ids.indexOf("replay:1"),
+    );
+    expect(ids.indexOf("record:evt-2")).toBeLessThan(ids.indexOf("replay:3"));
+    expect(ids.at(-1)).toBe("record:evt-3");
+    expect(ids).not.toContain("record:evt-900");
+  });
+
+  test("a record both the server read and the live window hold is drawn once", () => {
+    const groups = readOnlyGroups({
+      replay: { view: replayed, floor: 10 },
+      conversationId: ATTEMPT,
+      routeOf: (item: LiveItem) => item.attemptId,
+      working: true,
+      agent: "worker",
+      live: [records[1] as LiveItem, records[2] as LiveItem],
+      records: [records[0] as LiveItem, records[1] as LiveItem],
+    });
+    const ids = order(groups).filter((id) => id.startsWith("record:"));
+    expect(ids).toEqual(["record:evt-1", "record:evt-2", "record:evt-3"]);
+  });
 });

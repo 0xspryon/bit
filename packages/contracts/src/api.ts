@@ -1436,6 +1436,16 @@ export const AttemptNarration = Schema.Struct({
   items: Schema.Array(LiveItem),
   /** Messages this answer stopped short of. */
   truncated: Schema.Boolean,
+  /**
+   * The attempt's own committed records, oldest first, as the live feed projects them
+   * (`origin: "record"`): Run started, what its worker recorded, Run settled (bug-forge C1
+   * fix 2, M1). Read from the target's file whatever the harness answered, so the page
+   * places them among the conversation without the browser's live window having to hold
+   * them. At most the newest 1 000.
+   */
+  records: Schema.Array(LiveItem),
+  /** How many of the attempt's records {@link records} leaves out: `0` unless it has more than it sends. */
+  recordsOmitted: Schema.Int,
 });
 export type AttemptNarration = typeof AttemptNarration.Type;
 

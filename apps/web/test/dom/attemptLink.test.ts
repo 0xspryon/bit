@@ -16,11 +16,14 @@ import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
   attemptNarration,
+  AT,
   goalView,
   intentView,
+  liveItem,
   ok,
   replayItem,
 } from "../fakeServer";
+import type { AttemptNarration } from "@bit/contracts";
 import { mountInto, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -37,7 +40,9 @@ const text = (): string =>
   (document.body.textContent ?? "").replace(/\s+/g, " ");
 
 /** The app signed in, with the shell up, and the server answering about one transcript. */
-const arrived = async (): Promise<{ app: App; fake: FakeServer }> => {
+const arrived = async (
+  over: Partial<AttemptNarration> = {},
+): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
   fake.onAttemptNarration = () =>
     ok(
@@ -63,6 +68,7 @@ const arrived = async (): Promise<{ app: App; fake: FakeServer }> => {
             attemptId: ATTEMPT,
           }),
         ],
+        ...over,
       }),
     );
   fake.onGoals = () => ok({ goals: [goalView({ goalId: "goal_1" })] });
@@ -149,6 +155,78 @@ describe("a link to an attempt transcript", () => {
     expect(head).toContain("Negative");
     expect(head).toContain("Worker 1");
     expect(head).toContain("Back to the intent");
+  });
+
+  /**
+   * Bug-forge C1 fix 2, M1: the attempt's records come with the narration, so a reloaded
+   * attempt on a target whose live window has long moved past them still reads Run started
+   * first, its observation after the call that wrote it, and Run settled last.
+   */
+  test("draws the attempt's records the server read, in time order, with no live feed holding them", async () => {
+    const record = (n: number, kind: string, headline: string, ms: number) =>
+      liveItem({
+        id: `record:evt-${String(n)}`,
+        sequence: n,
+        kind,
+        headline,
+        body: `${headline} body`,
+        at: AT + ms,
+        attemptId: ATTEMPT,
+        outcome: null,
+      });
+    const { app } = await arrived({
+      items: [
+        replayItem(
+          0,
+          "turn.other",
+          "Your task is ready: test the role field.",
+          {
+            attemptId: ATTEMPT,
+            headline: "bit",
+            at: AT + 1_000,
+          },
+        ),
+        replayItem(1, "turn.reply", "read the login form", {
+          attemptId: ATTEMPT,
+          at: AT + 2_000,
+        }),
+        replayItem(2, "turn.reply", "the role field is trusted", {
+          attemptId: ATTEMPT,
+          at: AT + 4_000,
+        }),
+      ],
+      records: [
+        record(1, "run.started", "Run started", 0),
+        record(2, "observation.recorded", "Observation recorded", 3_000),
+        record(3, "run.settled", "Run settled", 6_000),
+      ],
+    });
+    // Nothing of this attempt's is in the browser's live window.
+    expect(app.liveItems.some((item) => item.attemptId === ATTEMPT)).toBe(
+      false,
+    );
+    const thread =
+      document.querySelector(".attempt-page ol.groups")?.textContent ?? "";
+    const where = (words: string) => thread.indexOf(words);
+    expect(where("Run started")).toBeGreaterThan(-1);
+    expect(where("Run started")).toBeLessThan(where("Your task is ready"));
+    expect(where("read the login form")).toBeLessThan(
+      where("Observation recorded"),
+    );
+    expect(where("Observation recorded")).toBeLessThan(
+      where("the role field is trusted"),
+    );
+    expect(where("the role field is trusted")).toBeLessThan(
+      where("Run settled"),
+    );
+    expect(text()).not.toContain("oldest record");
+  });
+
+  test("says so when the server sent only the attempt's newest records", async () => {
+    await arrived({ recordsOmitted: 3 });
+    expect(text()).toContain(
+      "This attempt's 3 oldest records are not shown: only its newest are.",
+    );
   });
 
   test("its way back opens the intent on the Intents tab with this attempt in view", async () => {
