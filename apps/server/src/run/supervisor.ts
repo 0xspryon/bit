@@ -1826,7 +1826,7 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const cutAfterEnd = Effect.fnUntraced(function* (
     held: Supervised,
-    why: "grace" | "tool_call" | "stop",
+    why: "grace" | "tool_call",
   ) {
     const now = Date.now();
     const go = yield* held.lock.withPermit(
@@ -1837,22 +1837,25 @@ const make = Effect.fnUntraced(function* (options?: {
       }),
     );
     if (!go) return;
+    // Said before asking: on Pi the turn ends (and this fiber with the run's narration)
+    // before `abort` answers.
+    yield* Effect.logInfo("a worker ended its attempt; bit ends its turn", {
+      attemptId: held.attemptId,
+      why,
+      msSinceEnd:
+        held.workerEnded === undefined ? null : now - held.workerEnded,
+    });
     const asked = yield* Effect.result(
       Effect.timeout(
         held.harness.interruptSession(held.harnessSessionId),
         askTimeout,
       ),
     );
-    yield* Effect.logInfo("a worker ended its attempt; bit ended its turn", {
-      attemptId: held.attemptId,
-      why,
-      msSinceEnd:
-        held.workerEnded === undefined ? null : now - held.workerEnded,
-      harnessInterrupted:
-        asked._tag === "Success"
-          ? asked.success
-          : `could not ask: ${asked.failure.message}`,
-    });
+    if (asked._tag === "Failure")
+      yield* Effect.logWarning(
+        "bit could not ask the harness to end the turn of a worker that ended its attempt",
+        { attemptId: held.attemptId, detail: asked.failure.message },
+      );
     yield* Effect.sleep(askTimeout);
     if (held.ending) return;
     const fiber = yield* FiberMap.get(fibers, held.attemptId);
