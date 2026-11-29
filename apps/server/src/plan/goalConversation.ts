@@ -1755,15 +1755,18 @@ const make = Effect.fnUntraced(function* () {
             // tell the operator the agent has read none of what is on their screen.
             conversation: carriedOn ? "resumed" : "opened",
             priorUnavailable,
+            // One short line each (bug-forge C2 fix 2, L1), in the past tense: the note stays
+            // above the box under the turn it describes, after the agent has read its task
+            // and answered, so it says what this message did and nothing that goes stale.
             note: carriedOn
               ? reopenedAfter === undefined
-                ? `The server process that opened this conversation is no longer running, so the authority behind it was gone — but the conversation itself was not: ${resumed?.detail ?? ""}. This message took it back over on the same session, and the agent in it keeps everything above.`
-                : `${reopenedAfter === "process_exit" ? "The harness process that ran this conversation ended on its own" : "bit closed this conversation's session because the harness did not take a message into it in time"} — this server kept running, and so did the goal's work. The conversation itself was not lost: ${resumed?.detail ?? ""}. This message took it back over on the same session, and the agent in it keeps everything above.`
+                ? "Picked up after a server restart: the agent keeps everything above."
+                : `${reopenedAfter === "process_exit" ? "The harness process that ran this conversation ended on its own" : "bit closed this conversation's session because the harness did not take a message into it in time"}; this message picked it up again, and the agent keeps everything above.`
               : priorUnavailable
-                ? `This session was on harness session ${chosenRow?.harnessSessionId ?? "an earlier session"}, which this server process no longer holds — a restart ends an authority period, because the agent's credential lives only in memory — and the harness no longer holds its earlier context either: ${resumed?.detail ?? "the harness was not asked"}. The session carries on in a new harness session, and the agent in it has not read anything above.`
+                ? `After a restart, harness session ${chosenRow?.harnessSessionId ?? "an earlier session"} could not be picked up again (${resumed?.detail ?? "the harness was not asked"}), so this message started a new one: the agent has not read anything above.`
                 : read.success.sessions.length === 0
-                  ? "This is the first message on this goal, so a conversation was opened for it: the agent has the goal's objective and its own tools, and has not read anything else yet."
-                  : "A new session was opened for this goal: the agent has the goal's objective and its own tools, and has not read this goal's other sessions.",
+                  ? "This first message opened the goal's conversation."
+                  : "This message opened a new session: the agent has not read this goal's other sessions.",
             acceptedAt: Date.now(),
             ...(entry.openedWith.length === 0
               ? {}

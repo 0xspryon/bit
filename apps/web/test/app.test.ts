@@ -3943,6 +3943,51 @@ describe("several goal-agent sessions per goal (slice 6a)", () => {
     expect(app.goalTurns.map((turn) => turn.from)).toEqual(["bit"]);
   });
 
+  test("Answer that opened the session leaves no session note under bit's line (fix 2, L1)", async () => {
+    const [app, fake] = await onGoal((fake) => {
+      fake.onPlannerChannels = (_baseUrl, _targetId, goalId) =>
+        ok({
+          goalId,
+          questions: [
+            {
+              questionId: "pq_1",
+              number: 1,
+              roundId: "rnd_1",
+              roundNumber: 1,
+              stage: 1,
+              question: "Which accounts are in scope?",
+              suggestedAnswers: [],
+              why: "",
+              intentIds: [],
+              state: "open",
+              askedAt: 1,
+              answer: null,
+              earlierAnswers: [],
+            },
+          ],
+          notes: [],
+        } as never);
+    }, "gas_2");
+    fake.onAnswerPlannerQuestion = (_baseUrl, targetId, goalId) =>
+      ok({
+        targetId,
+        goalId,
+        goalSessionId: "gas_answer",
+        harnessSessionId: "ses_goal",
+        instanceId: "pi",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        conversation: "opened",
+        priorUnavailable: false,
+        note: "This message opened a new session: the agent has not read this goal's other sessions.",
+        acceptedAt: 1,
+      });
+    await app.answerPlannerQuestion("pq_1");
+    await settle();
+    expect(app.goalSessionId).toBe("gas_answer");
+    expect(app.goalSessionNote).toBe("");
+  });
+
   test("a session the goal does not list is reported, and takes no message (fix 1)", async () => {
     const [app] = await onGoal(() => {}, "gas_bogus");
     expect(app.goalSessionMissing).toBe(true);

@@ -642,7 +642,11 @@ describe("the first message on a goal", () => {
     // Nothing came before: the flag that would be true after a restart is false here, and
     // a flag that was always true would lose exactly that distinction.
     expect(accepted.priorUnavailable).toBe(false);
-    expect(accepted.note).toContain("first message");
+    // Past tense, one line (bug-forge C2 fix 2, L1): it stays above the box after the
+    // agent has read its task, so it says nothing that goes stale.
+    expect(accepted.note).toBe(
+      "This first message opened the goal's conversation.",
+    );
 
     const goalDirectory = join(root, "targets", TARGET, "goal", GOAL);
     // Its own directory, which is a sibling of `planning/` and of `evidence/` and is never
@@ -1426,7 +1430,9 @@ describe("a restart with a goal conversation live", () => {
     // The operator's words, below the same delimiter an opener uses, so a replay trims
     // this framing exactly as it trims an opening prompt's.
     expect(operatorTextOf(prompt)).toBe("are you still there?");
-    expect(after.note).toContain("took it back over");
+    expect(after.note).toBe(
+      "Picked up after a server restart: the agent keeps everything above.",
+    );
 
     const recorded = await second.runtime.runPromise(
       Effect.flatMap(TargetStores, (stores) =>

@@ -4671,8 +4671,10 @@ export class App {
         from: "bit",
       },
     ];
-    this.goalSessionNote =
-      call.value.conversation === "continued" ? "" : call.value.note;
+    // No note (bug-forge C2 fix 2, L1): bit's own line, the session's first turn, already
+    // says what opened it, and the server's sentence about a first message is not true of
+    // a session bit opened with its brief.
+    this.goalSessionNote = "";
     this.goalAgentRuntime = {
       instanceId: call.value.instanceId,
       providerId: call.value.providerId,
