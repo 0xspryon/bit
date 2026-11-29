@@ -216,7 +216,7 @@ describe("the header and its menu (A12 W1, W3)", () => {
     const head = (
       page()?.querySelector("header.head")?.textContent ?? ""
     ).replace(/\s+/g, " ");
-    expect(head).toContain("Premise disproven");
+    expect(head).toContain("Worker 1 Stopped by planner");
     expect(head).toContain("ran 2 min");
     expect(head).toMatch(/· ended \d\d:\d\d · Premise disproven/u);
     page()

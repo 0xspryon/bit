@@ -82,7 +82,17 @@
   );
   let running = $derived(attempt?.status === "running");
   let windingDown = $derived(running && attempt?.windDown != null);
-  let chip = $derived(attempt === undefined ? undefined : attemptChip(attempt));
+  /**
+   * The header's chip (A12): the Intents tab's, except that a planner's stop reads
+   * "Stopped by planner" — its two-word reason is on the sub-line (W3).
+   */
+  let chip = $derived.by(() => {
+    if (attempt === undefined) return undefined;
+    const own = attemptChip(attempt);
+    return attempt.stop?.by === "planner"
+      ? { ...own, label: "Stopped by planner" }
+      : own;
+  });
   let workerName = $derived(
     attempt?.chainIndex === null || attempt?.chainIndex === undefined
       ? "Worker"
