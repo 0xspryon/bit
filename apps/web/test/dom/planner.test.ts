@@ -283,8 +283,8 @@ describe("a stage's transcript in the chat's look (bug-forge C2, A9 H3)", () => 
     void app;
     click(document.querySelector(".stepper .step") as Element);
     for (let index = 0; index < 4; index += 1) await settle();
-    const thread = document.querySelector(".stage-chat");
-    expect(thread).not.toBeNull();
+    const thread = document.querySelector(".stage-chat") ?? undefined;
+    expect(thread).toBeDefined();
     expect(text(thread)).toContain("Three drafts came in.");
     expect(text(thread?.querySelector(".run") ?? undefined)).toContain(
       "read_drafts",

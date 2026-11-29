@@ -75,7 +75,9 @@ describe("a server fault leaves one log line (bug-forge C2, C1 review 3)", () =>
   test("an answered request, a refusal included, logs nothing", async () => {
     const { web, lines } = listener();
     try {
-      expect((await web.handler(new Request("http://bit.test/fine"))).status).toBe(200);
+      expect(
+        (await web.handler(new Request("http://bit.test/fine"))).status,
+      ).toBe(200);
       expect(
         (await web.handler(new Request("http://bit.test/refused"))).status,
       ).toBe(409);
