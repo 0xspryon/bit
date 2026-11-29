@@ -139,16 +139,16 @@
   let goalPageShown = $derived(
     app.screen === "target" && app.navItem === "goals" && app.openGoalId !== "",
   );
-  /**
-   * An attempt's transcript page (bug-forge C1): `target › Goals › goal › Attempt N`, the
-   * goal crumb its goal's once the page has read which goal that is.
-   */
   /** Whether this target's live feed broke and is being retried (bug-forge C1 fix 1, M1). */
   let feedBroken = $derived(
     app.screen === "target" &&
       app.liveTargetId === app.viewTargetId &&
       app.liveReconnecting,
   );
+  /**
+   * An attempt's transcript page (bug-forge C1): `target › Goals › goal › Attempt N`, the
+   * goal crumb its goal's once the page has read which goal that is.
+   */
   let attemptShown = $derived(
     app.screen === "target" &&
       app.navItem === "workers" &&
