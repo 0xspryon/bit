@@ -328,6 +328,7 @@ describe("a fresh database", () => {
     );
     expect(outcome.journal).toHaveLength(Object.keys(MIGRATIONS).length);
     expect(outcome.tables).toEqual([
+      "agent_records",
       "agent_sets",
       "asset_discoveries",
       "asset_imports",
@@ -1414,6 +1415,8 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [23, "goal_started_at"],
       [24, "goal_wind_down"],
       [25, "attempt_wind_down_end"],
+      [26, "agent_records"],
+      [27, "agent_file_not_offered"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2536,6 +2539,108 @@ describe("0016: agent definitions move to files (goal port slice F)", () => {
         text: null,
         written_at: null,
       },
+    ]);
+  });
+});
+
+describe("0026: agent definitions as records (A10, bug-forge D)", () => {
+  test("each agent of a loaded set becomes a record, linked to its file, with no hash yet; the list is emptied", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 26,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const agents = JSON.stringify([
+      {
+        name: "worker",
+        role: "worker",
+        description: "Runs.",
+        persona: "WORKER persona.",
+        file: "worker.md",
+      },
+      {
+        name: "boundary",
+        role: "challenger",
+        description: "Edges.",
+        persona: "EDGES.",
+        file: "boundary.md",
+      },
+      // Not a role this build has: left out rather than failing the migration.
+      {
+        name: "x",
+        role: "hacker",
+        description: "d",
+        persona: "p",
+        file: "x.md",
+      },
+    ]);
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO agent_sets (target_id, folder, loaded_at, agents, problems)
+                   VALUES ('acme', '/w/agent_definitions', 42, ${agents}, '[]'),
+                          ('beta', '/w/b', NULL, 'not json', '[]')`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          records: yield* sql<
+            Record<string, unknown>
+          >`SELECT target_id, name, role,
+              description, body, file, file_text, text_hash, loaded_at, first_seen_at,
+              mark, state, claimed_by, seeded_revision
+            FROM agent_records ORDER BY target_id, name`,
+          sets: yield* sql<
+            Record<string, unknown>
+          >`SELECT target_id, agents, seeded_at,
+              seeded_count FROM agent_sets ORDER BY target_id`,
+        };
+      }),
+    );
+    expect(after.records).toEqual([
+      {
+        target_id: "acme",
+        name: "boundary",
+        role: "challenger",
+        description: "Edges.",
+        body: "EDGES.",
+        file: "boundary.md",
+        file_text: null,
+        text_hash: "",
+        loaded_at: 42,
+        first_seen_at: 42,
+        mark: null,
+        state: "loaded",
+        claimed_by: "[]",
+        seeded_revision: null,
+      },
+      {
+        target_id: "acme",
+        name: "worker",
+        role: "worker",
+        description: "Runs.",
+        body: "WORKER persona.",
+        file: "worker.md",
+        file_text: null,
+        text_hash: "",
+        loaded_at: 42,
+        first_seen_at: 42,
+        mark: null,
+        state: "loaded",
+        claimed_by: "[]",
+        seeded_revision: null,
+      },
+    ]);
+    expect(after.sets).toEqual([
+      { target_id: "acme", agents: "[]", seeded_at: null, seeded_count: null },
+      { target_id: "beta", agents: "[]", seeded_at: null, seeded_count: null },
     ]);
   });
 });

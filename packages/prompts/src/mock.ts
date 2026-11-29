@@ -49,9 +49,9 @@ export interface PreviewScenario {
   readonly operatorMessage?: string | undefined;
 }
 
-const SAMPLE_TARGET = "bit_demo";
-const SAMPLE_GOAL_ID = "goal-01hzx3";
-const SAMPLE_GOAL =
+export const SAMPLE_TARGET = "bit_demo";
+export const SAMPLE_GOAL_ID = "goal-01hzx3";
+export const SAMPLE_GOAL =
   "A single-use coupon can be redeemed only once. Find out whether SAVE10 can be applied twice to one order or to two orders by the same buyer.";
 
 /** A scope block in the renderer's own shape, for a sample target. */
@@ -65,7 +65,7 @@ export const SAMPLE_SCOPE_BLOCK = [
 ].join("\n");
 
 /** A briefing in the shape `renderGoalBriefing` writes, short enough to read in a preview. */
-const SAMPLE_BRIEFING = [
+export const SAMPLE_BRIEFING = [
   "# Planner briefing",
   "",
   "Goal: goal-01hzx3",
@@ -99,7 +99,7 @@ const SAMPLE_BRIEFING = [
 ].join("\n");
 
 /** Two earlier stages' drafts, in `renderDrafts`' own shape. */
-const SAMPLE_DRAFTS = renderDrafts([
+export const SAMPLE_DRAFTS = renderDrafts([
   {
     stage: 1,
     definitionId: "challenger-boundary",

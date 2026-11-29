@@ -104,6 +104,21 @@ describe("modelDisplayName", () => {
       ),
     ).toBe("Haiku");
   });
+
+  test("a live turn's bare id finds the catalogue's provider-named entry, and only when one does (bug-forge D, C2 review 3 N1)", () => {
+    const pi = [
+      { id: "openai/gpt-5.6-luna", label: "GPT-5.6 Luna" },
+      { id: "zai/glm-5.3-flash", label: "GLM-5.3 Flash" },
+    ];
+    expect(modelDisplayName(pi, "gpt-5.6-luna")).toBe("GPT-5.6 Luna");
+    // Two providers' models of one name: neither is guessed.
+    expect(
+      modelDisplayName(
+        [...pi, { id: "azure/gpt-5.6-luna", label: "Azure Luna" }],
+        "gpt-5.6-luna",
+      ),
+    ).toBe("gpt-5.6-luna");
+  });
 });
 
 describe("modelOptionsSummary", () => {

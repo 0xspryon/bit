@@ -72,6 +72,7 @@
     note,
     onDismiss,
     lockedReason,
+    lockedNote,
   }: {
     /** Every configured instance, ready or not. Unready ones stay in the rail. */
     instances: readonly HarnessInstanceView[];
@@ -100,7 +101,30 @@
      * rail's own rule for an unusable harness — and a click on it picks nothing.
      */
     lockedReason?: (instance: HarnessInstanceView) => string | undefined;
+    /**
+     * One sentence for every locked row, said once under the rail (bug-forge D, C2 review 3
+     * N3); each row keeps its own reason as its title. Absent: each distinct reason, once.
+     */
+    lockedNote?: string | undefined;
   } = $props();
+
+  /**
+   * Each locked harness's reason, once (bug-forge D, C2 review 3 N3): two locked harnesses
+   * usually share one reason, and a box under each took most of the rail at 1024.
+   */
+  let lockedReasons = $derived.by(() => {
+    const reasons = [
+      ...new Set(
+        instances.flatMap((instance) => {
+          const reason = lockedReason?.(instance);
+          return reason === undefined ? [] : [reason];
+        }),
+      ),
+    ];
+    return reasons.length > 0 && lockedNote !== undefined
+      ? [lockedNote]
+      : reasons;
+  });
 
   let root = $state<HTMLElement | null>(null);
   let searchInput = $state<HTMLInputElement | null>(null);
@@ -274,7 +298,7 @@
         </span>
       </button>
       {#if locked !== undefined}
-        <p class="rail-reason">{locked}</p>
+        <!-- Said once, under the rail (bug-forge D, C2 review 3 N3): the row keeps it as its title. -->
       {:else if !instance.ready}
         <!--
           Dimmed, never removed, and never merely `disabled` either: picking one is refused
@@ -289,6 +313,9 @@
           {/if}
         </p>
       {/if}
+    {/each}
+    {#each lockedReasons as reason (reason)}
+      <p class="rail-locked">{reason}</p>
     {/each}
   </div>
 
@@ -500,6 +527,13 @@
     font-size: 10px;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .rail-locked {
+    margin: 4px 0 6px;
+    padding: 0 8px;
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: var(--lh-compact);
   }
   .rail-reason {
     margin: 0 0 6px;

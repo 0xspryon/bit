@@ -12,6 +12,22 @@
     readonly title?: string | undefined;
     /** A rule under this entry (A9 H4's status filter: under All statuses). */
     readonly separator?: boolean | undefined;
+    /**
+     * An agent definition's row (A10 T1): a word marked after the label (`new`, `changed`,
+     * `file missing`), a label chip (`default`, `edited`, `custom`) and its file, right.
+     */
+    readonly mark?: string | undefined;
+    /** The mark is a warning (`file missing`, `not offered`, `name claimed twice`). */
+    readonly warn?: boolean | undefined;
+    readonly badge?: string | undefined;
+    readonly aside?: string | undefined;
+  }
+
+  /** A header row above the entries (A10 T1's "Challenger 5 · role: challenger"). */
+  export interface MenuHeading {
+    readonly label: string;
+    readonly count?: number | undefined;
+    readonly aside?: string | undefined;
   }
 </script>
 
@@ -40,6 +56,7 @@
     disabled = false,
     fixed = false,
     icon,
+    heading,
   }: {
     items: readonly MenuItem[];
     /** The trigger's accessible name, and the menu's. */
@@ -65,6 +82,8 @@
      * `current` then has no check column.
      */
     icon?: Snippet<[MenuItem]> | undefined;
+    /** A header row above the entries; not an entry, so the keys skip it. */
+    heading?: MenuHeading | undefined;
   } = $props();
 
   /** Where a `fixed` menu sits, from its trigger's box when it opens. */
@@ -223,11 +242,23 @@
       tabindex="-1"
       {onkeydown}
     >
+      {#if heading !== undefined}
+        <div class="heading" role="presentation">
+          <span class="heading-label">{heading.label}</span>
+          {#if heading.count !== undefined}
+            <span class="heading-count">{heading.count}</span>
+          {/if}
+          <span class="heading-grow"></span>
+          {#if heading.aside !== undefined}
+            <span class="heading-aside">{heading.aside}</span>
+          {/if}
+        </div>
+      {/if}
       {#each items as item (item.id)}
         <button
           type="button"
           role={item.current === undefined ? "menuitem" : "menuitemradio"}
-          class="item"
+          class={["item", item.badge !== undefined && "definition"]}
           aria-checked={item.current === undefined
             ? undefined
             : item.current
@@ -249,11 +280,22 @@
             <span class="icon" aria-hidden="true">{@render icon(item)}</span>
           {/if}
           <span class="text">
-            <span class="label">{item.label}</span>
+            <span class="label"
+              >{item.label}{#if item.mark !== undefined}<span
+                  class={["item-mark", item.warn === true && "warn"]}
+                  >{item.mark}</span
+                >{/if}</span
+            >
             {#if item.hint !== undefined}
               <span class="hint">{item.hint}</span>
             {/if}
           </span>
+          {#if item.badge !== undefined}
+            <span class="item-badge">{item.badge}</span>
+          {/if}
+          {#if item.aside !== undefined}
+            <span class="item-aside">{item.aside}</span>
+          {/if}
         </button>
         {#if item.separator === true}
           <span class="rule" role="separator"></span>
@@ -264,6 +306,44 @@
 </span>
 
 <style>
+  .item-mark {
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    margin-left: 8px;
+    padding: 0 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    color: var(--text-base);
+    font: 500 10px/14px var(--font-sans);
+    vertical-align: 1px;
+  }
+  .item-mark.warn {
+    border-color: var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--state-fg-warning);
+  }
+  .item-badge {
+    flex: none;
+    align-self: center;
+    height: 18px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-base);
+    border-radius: 4px;
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-sans);
+  }
+  .item-aside {
+    flex: none;
+    align-self: center;
+    max-width: 120px;
+    overflow: hidden;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
   .menu-root {
     position: relative;
     display: inline-flex;
@@ -346,5 +426,47 @@
   .hint {
     color: var(--text-faint);
     font: 400 11px/15px var(--font-sans);
+  }
+  /* An agent definition's row (A10 T1): the name in mono, the description on one line. */
+  .definition .text {
+    flex: 1;
+  }
+  .definition .label {
+    font: 500 12.5px/18px var(--font-mono);
+  }
+  .definition .hint {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .heading {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-base);
+  }
+  .heading-label {
+    color: var(--text-faint);
+    font: 600 11px/16px var(--font-sans);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .heading-count {
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-mono);
+  }
+  .heading-grow {
+    flex: 1;
+  }
+  .heading-aside {
+    overflow: hidden;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 </style>

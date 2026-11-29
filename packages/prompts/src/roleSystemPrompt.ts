@@ -1,0 +1,77 @@
+/**
+ * The system prompt of a session, by role (bug-forge D fix 1, L3): the definition file's
+ * body, then what bit adds for its role, then the `bit_read_task` pointer for a role whose
+ * task bit holds.
+ *
+ * **One builder for the server and the preview.** The worker's supervisor, the planner's
+ * stages, the goal chat and the importer open their sessions with {@link roleSystemPrompt},
+ * and Target settings' "What bit sends" (`agentPreview.ts`) renders part 1 with the same
+ * {@link roleProtocolText} — so the preview cannot drift from what a session is sent.
+ *
+ * Browser-safe.
+ */
+import type { PromptTemplate } from "@bit/contracts";
+
+import { systemPromptText } from "./agents";
+import { goalProtocolText } from "./catalogue";
+import type { GoalOpeningInput } from "./goalAgent";
+import { TASK_PROTOCOL } from "./task";
+import { WORKER_ASSET_LINKS_PROTOCOL } from "./worker";
+
+/** What a role's protocol is rendered from. */
+export type RoleProtocolInput =
+  | { readonly role: "worker" }
+  | {
+      readonly role: "main" | "challenger";
+      /** The stage's opening, rendered (`stageMessage`'s `opening`). */
+      readonly opening: string;
+    }
+  | {
+      readonly role: "goal";
+      /** The target's goal opening template, and the goal it is rendered for. */
+      readonly opening: PromptTemplate;
+      readonly goal: GoalOpeningInput;
+    }
+  | { readonly role: "importer" };
+
+/** Parts joined as `systemPromptText` joins its own: empty ones dropped, a blank line between. */
+const joined = (parts: readonly string[]): string =>
+  parts.filter((part) => part.trim() !== "").join("\n\n");
+
+/**
+ * What bit adds after the body for a role: a worker's task protocol and what its
+ * observations link; a planner stage's opening and the task protocol; the goal agent's
+ * rendered opening and the task protocol; nothing for the importer, whose pages come in its
+ * opening message.
+ */
+export const roleProtocolText = (input: RoleProtocolInput): string => {
+  switch (input.role) {
+    case "worker":
+      return joined([TASK_PROTOCOL, WORKER_ASSET_LINKS_PROTOCOL]);
+    case "main":
+    case "challenger":
+      return joined([input.opening, TASK_PROTOCOL]);
+    case "goal":
+      return joined([
+        goalProtocolText(input.opening, input.goal),
+        TASK_PROTOCOL,
+      ]);
+    case "importer":
+      return "";
+  }
+};
+
+/** Whether a role reads its task with `bit_read_task`: every role but the importer. */
+export const roleReadsTask = (role: RoleProtocolInput["role"]): boolean =>
+  role !== "importer";
+
+/** A session's whole system prompt: `persona` (the file's body), the role's protocol, the pointer. */
+export const roleSystemPrompt = (
+  persona: string,
+  input: RoleProtocolInput,
+): string =>
+  systemPromptText({
+    persona,
+    protocol: roleProtocolText(input),
+    readsTask: roleReadsTask(input.role),
+  });

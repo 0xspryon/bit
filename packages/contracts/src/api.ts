@@ -40,9 +40,13 @@ import {
 
 import { AgentsView } from "./agents";
 import {
+  AgentDeletePlan,
+  AgentDeleteRefused,
+  AgentDetailView,
   AgentFolderDraft,
   AgentFolderInvalid,
   AgentFolderView,
+  AgentNotFound,
 } from "./agentFiles";
 import {
   ConversationModelDraft,
@@ -2310,9 +2314,10 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       error: [GoalSettingsInvalid, TargetNotFound, TargetUnavailable],
     }),
     /**
-     * Target settings › Agents (goal port slice F): the folder this target reads its agent
-     * definition files from, the set it last loaded, and the files it refused. A read of
-     * what bit holds — the folder itself is read only by a Refresh or a new path.
+     * Target settings › Agents (A10 T2, bug-forge D): the folder this target reads its agent
+     * definition files from, the records bit holds from it, and the files it refused. A read
+     * of what bit holds — the folder itself is read only by a scan (10 s after launch, a
+     * Refresh, or a new path).
      */
     HttpApiEndpoint.get("agentFolder", "/targets/:targetId/agent-definitions", {
       params: { targetId: Schema.String },
@@ -2341,6 +2346,47 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         params: { targetId: Schema.String },
         success: AgentFolderView,
         error: [TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** One definition, read-only (A10 T5, T6): its file as bit read it, and where it is used. */
+    HttpApiEndpoint.get(
+      "agentDetail",
+      "/targets/:targetId/agent-definitions/agents/:name",
+      {
+        params: { targetId: Schema.String, name: Schema.String },
+        success: AgentDetailView,
+        error: [AgentNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * What deleting a definition would do (A10 T7b): every place it is used and what happens
+     * there, or why it is refused. Changes nothing.
+     */
+    HttpApiEndpoint.get(
+      "agentDeletePlan",
+      "/targets/:targetId/agent-definitions/agents/:name/delete-plan",
+      {
+        params: { targetId: Schema.String, name: Schema.String },
+        success: AgentDeletePlan,
+        error: [AgentNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Deletes a definition whose file is missing (A10 T7b): removes it from bit's database
+     * and from every setting that names it, in one transaction. bit never deletes a file.
+     */
+    HttpApiEndpoint.delete(
+      "deleteAgent",
+      "/targets/:targetId/agent-definitions/agents/:name",
+      {
+        params: { targetId: Schema.String, name: Schema.String },
+        success: AgentFolderView,
+        error: [
+          AgentNotFound,
+          AgentDeleteRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
       },
     ),
     /** One goal's settings, with where they came from and what changed since. */

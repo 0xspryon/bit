@@ -80,8 +80,10 @@ CREATE INDEX round_steers_goal_idx ON round_steers(goal_id, queued_at)
 CREATE INDEX round_steers_round_idx ON round_steers(round_id, state, queued_at)
 ## index scope_entries_target_idx (on scope_entries)
 CREATE INDEX scope_entries_target_idx ON scope_entries(target_id)
+## table agent_records (on agent_records)
+CREATE TABLE agent_records ( target_id TEXT NOT NULL, name TEXT NOT NULL CHECK (length(name) > 0), role TEXT NOT NULL CHECK (role IN ('importer', 'goal', 'main', 'challenger', 'worker')), description TEXT NOT NULL, body TEXT NOT NULL, file TEXT NOT NULL, file_text TEXT, text_hash TEXT NOT NULL DEFAULT '', loaded_at INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')), state TEXT NOT NULL DEFAULT 'loaded' CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')), claimed_by TEXT NOT NULL DEFAULT '[]', seeded_revision TEXT, PRIMARY KEY (target_id, name) )
 ## table agent_sets (on agent_sets)
-CREATE TABLE agent_sets ( target_id TEXT PRIMARY KEY, folder TEXT NOT NULL CHECK (length(folder) > 0), loaded_at INTEGER, agents TEXT NOT NULL DEFAULT '[]', problems TEXT NOT NULL DEFAULT '[]', error TEXT )
+CREATE TABLE agent_sets ( target_id TEXT PRIMARY KEY, folder TEXT NOT NULL CHECK (length(folder) > 0), loaded_at INTEGER, agents TEXT NOT NULL DEFAULT '[]', problems TEXT NOT NULL DEFAULT '[]', error TEXT , seeded_at INTEGER, seeded_count INTEGER, ignored_files TEXT NOT NULL DEFAULT '[]')
 ## table asset_discoveries (on asset_discoveries)
 CREATE TABLE asset_discoveries ( asset_id TEXT NOT NULL REFERENCES assets(id), operation_id TEXT NOT NULL, caller_scope TEXT NOT NULL, intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), discovered_as TEXT NOT NULL, note TEXT NOT NULL, discovered_at INTEGER NOT NULL, PRIMARY KEY (asset_id, operation_id) )
 ## table asset_imports (on asset_imports)
@@ -164,12 +166,30 @@ CREATE TABLE target_settings ( target_id TEXT PRIMARY KEY, max_concurrent INTEGE
 CREATE TRIGGER events_are_append_only BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only: a recorded event is never deleted'); END
 ## trigger events_are_immutable (on events)
 CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are immutable: record a new event instead'); END
+## columns agent_records
+  body TEXT notnull=1 default=- pk=0
+  claimed_by TEXT notnull=1 default='[]' pk=0
+  description TEXT notnull=1 default=- pk=0
+  file TEXT notnull=1 default=- pk=0
+  file_text TEXT notnull=0 default=- pk=0
+  first_seen_at INTEGER notnull=1 default=- pk=0
+  loaded_at INTEGER notnull=1 default=- pk=0
+  mark TEXT notnull=0 default=- pk=0
+  name TEXT notnull=1 default=- pk=2
+  role TEXT notnull=1 default=- pk=0
+  seeded_revision TEXT notnull=0 default=- pk=0
+  state TEXT notnull=1 default='loaded' pk=0
+  target_id TEXT notnull=1 default=- pk=1
+  text_hash TEXT notnull=1 default='' pk=0
 ## columns agent_sets
   agents TEXT notnull=1 default='[]' pk=0
   error TEXT notnull=0 default=- pk=0
   folder TEXT notnull=1 default=- pk=0
+  ignored_files TEXT notnull=1 default='[]' pk=0
   loaded_at INTEGER notnull=0 default=- pk=0
   problems TEXT notnull=1 default='[]' pk=0
+  seeded_at INTEGER notnull=0 default=- pk=0
+  seeded_count INTEGER notnull=0 default=- pk=0
   target_id TEXT notnull=0 default=- pk=1
 ## columns asset_discoveries
   asset_id TEXT notnull=1 default=- pk=1
@@ -631,6 +651,8 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   max_concurrent INTEGER notnull=1 default=- pk=0
   target_id TEXT notnull=0 default=- pk=1
   updated_at INTEGER notnull=1 default=- pk=0
+## structure agent_records
+  index sqlite_autoindex_agent_records_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|name/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure agent_sets
   index sqlite_autoindex_agent_sets_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure asset_discoveries

@@ -141,12 +141,10 @@ import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import {
-  TASK_PROTOCOL,
   sessionPermissions,
-  goalProtocolText,
   goalResumeMessage,
   goalTaskReadyMessage,
-  systemPromptText,
+  roleSystemPrompt,
   type GoalRunningState,
   type GoalSessionDeparture,
 } from "@bit/prompts";
@@ -1450,17 +1448,15 @@ const make = Effect.fnUntraced(function* () {
                   : "store_unavailable",
               detail: agent.failure.message,
             });
-          systemPrompt = systemPromptText({
-            persona: agent.success.persona,
-            protocol: [
-              goalProtocolText(texts.success.opening, {
-                goalId: input.goalId,
-                targetName,
-                objective: goal.title,
-              }),
-              TASK_PROTOCOL,
-            ].join("\n\n"),
-            readsTask: true,
+          // The builder Target settings' preview renders part 1 with (fix 1, L3).
+          systemPrompt = roleSystemPrompt(agent.success.persona, {
+            role: "goal",
+            opening: texts.success.opening,
+            goal: {
+              goalId: input.goalId,
+              targetName,
+              objective: goal.title,
+            },
           });
         }
         /*

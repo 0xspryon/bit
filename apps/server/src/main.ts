@@ -96,7 +96,10 @@
  * credential registry is a closed door, not an open one.
  */
 import { SessionTasks } from "./agent/sessionTasks";
-import { initialiseEveryTargetsAgents } from "./agent/agentSets";
+import {
+  LAUNCH_SCAN_DELAY_MS,
+  scanEveryTargetsAgents,
+} from "./agent/agentSets";
 import { API_PREFIX } from "@bit/contracts";
 import { ALL_KEYS, CATALOGUE, ignoredSettings, settingsOrExit } from "@bit/env";
 import { Cause, Context, Effect, Exit, Latch, Layer } from "effect";
@@ -467,17 +470,6 @@ const prepareFleet = Effect.gen(function* () {
         .join(", ")}`,
     );
   }
-});
-
-/**
- * Every target's agent definitions, before anything is served (goal port slice F): a target
- * with no loaded set yet has its default folder seeded (when bit makes it) and loaded, and
- * the edits the retired in-app editor left are written out as files there, once. Outside any
- * SQL transaction: files first, then rows. A target this fails for is logged and its
- * sessions are refused by name until its folder is loaded from Target settings.
- */
-const prepareAgents = Effect.gen(function* () {
-  yield* initialiseEveryTargetsAgents(yield* FleetStore, yield* TargetStores);
 });
 
 /** Where bit's skills live: one copy for the fleet (`FleetPaths.skillsDirectory`). */
@@ -1563,6 +1555,20 @@ const program = Effect.gen(function* () {
   // goal, only now the sweep is done and the chains are driven on — nothing it starts can
   // race them, and nothing starts twice.
   yield* (yield* GoalLoop).begin;
+  /*
+   * The launch scan (A10 T2, bug-forge D): every target's agent definitions folder, 10 s
+   * after startup — the one automatic scan; Refresh is the other. Each scan copies the files
+   * into the target's records, seeding an `agents/` that holds no `.md` file. Scoped to the
+   * process, so a stop interrupts it; a failure is logged per target and the records stay.
+   */
+  const scanFleet = yield* FleetStore;
+  const scanStores = yield* TargetStores;
+  yield* Effect.forkScoped(
+    Effect.andThen(
+      Effect.sleep(LAUNCH_SCAN_DELAY_MS),
+      scanEveryTargetsAgents(scanFleet, scanStores),
+    ),
+  );
   console.log(`bit control plane: ${control.healthUrl}`);
   console.log(`  mcp, worker tools (bearer required):  ${control.mcpUrl}`);
   console.log(
@@ -1676,13 +1682,7 @@ const booted = await Effect.runPromiseExit(
           Effect.andThen(reapOrphanedHarnesses, checkAgentContainment),
           Effect.andThen(
             prepareFleet.pipe(Effect.provide(fleet)),
-            Effect.andThen(
-              prepareAgents.pipe(
-                Effect.provide(targetStores),
-                Effect.provide(fleet),
-              ),
-              prepareSkills,
-            ),
+            prepareSkills,
           ),
         ),
         program.pipe(

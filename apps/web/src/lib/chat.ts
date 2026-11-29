@@ -984,7 +984,17 @@ const questionsIn = (row: ChatRow): number => {
  * they always were, one click away.
  */
 export type ThreadEntry =
-  | { readonly _tag: "row"; readonly key: string; readonly row: ChatRow }
+  | {
+      readonly _tag: "row";
+      readonly key: string;
+      readonly row: ChatRow;
+      /**
+       * On a goal agent's critical request drawn as its own row (A9 H2, bug-forge D L2):
+       * where it stands — "waiting on you", the option the operator chose, "declined" or
+       * "withdrawn". Absent on every other row.
+       */
+      readonly critical?: string | undefined;
+    }
   | {
       readonly _tag: "tools";
       /** The first row's key, so a run that grows keeps its place and its open state. */
@@ -1000,9 +1010,76 @@ export type ThreadEntry =
  * sub-agent, a refused action and a harness note.
  */
 const isToolRow = (row: ChatRow): boolean =>
-  row.proposedBy !== null ||
-  row.item.kind === "tool.call" ||
-  row.item.kind === "tool.result";
+  criticalRequestOf(row) === undefined &&
+  (row.proposedBy !== null ||
+    row.item.kind === "tool.call" ||
+    row.item.kind === "tool.result");
+
+/**
+ * A goal agent's critical request — `request_worker_stop`, or `message_worker` marked
+ * critical — whose record was written (A9 H2, bug-forge D, C2 review 3 L2): never folded
+ * into "Ran N commands", so what waits on the operator, and what they decided, is visible
+ * without opening a disclosure. Answers its action id (from the call's answer) or `null`.
+ */
+export const criticalRequestOf = (
+  row: ChatRow,
+): { readonly actionId: string | null } | undefined => {
+  const call = row.proposedBy;
+  if (call === null || row.write !== "recorded") return undefined;
+  const name = shownToolName(call.toolName ?? call.tool ?? "");
+  let critical = name === "request_worker_stop";
+  if (name === "message_worker") {
+    try {
+      const input: unknown = JSON.parse(call.input ?? "{}");
+      critical =
+        typeof input === "object" &&
+        input !== null &&
+        (input as Record<string, unknown>)["critical"] === true;
+    } catch {
+      critical = false;
+    }
+  }
+  if (!critical) return undefined;
+  try {
+    const output: unknown = JSON.parse(row.result?.output ?? "{}");
+    const id =
+      typeof output === "object" && output !== null
+        ? (output as Record<string, unknown>)["action_id"]
+        : undefined;
+    return { actionId: typeof id === "string" ? id : null };
+  } catch {
+    return { actionId: null };
+  }
+};
+
+/**
+ * What the operator decided on each critical action, by its id, from bit's own lines that
+ * told the goal agent (`bit told the goal agent: The operator answered your critical action
+ * cra_… They chose Approve once…`): the option they chose, "declined", or "withdrawn".
+ */
+export const criticalDecisions = (
+  rows: readonly ChatRow[],
+): ReadonlyMap<string, string> => {
+  const found = new Map<string, string>();
+  for (const row of rows) {
+    if (!isBitLine(row.item)) continue;
+    const body = row.item.body;
+    const id = /critical action (cra_[A-Za-z0-9_-]+)/u.exec(body)?.[1];
+    if (id === undefined) continue;
+    const chose = /They chose ([^:.,—]+)/u.exec(body)?.[1]?.trim();
+    found.set(
+      id,
+      body.includes("was withdrawn")
+        ? "withdrawn"
+        : chose !== undefined
+          ? chose.toLowerCase()
+          : /did not approve|denied|declined/u.test(body)
+            ? "declined"
+            : "answered",
+    );
+  }
+  return found;
+};
 
 /** The name a tool row's line gives it: the call's reduced name, as its signature does. */
 const toolRowName = (row: ChatRow): string => {
@@ -1099,6 +1176,8 @@ export const threadEntries = (
   rows: readonly ChatRow[],
   /** See {@link toolRunSummary}. */
   questionLive?: boolean,
+  /** The operator's decisions on critical actions ({@link criticalDecisions}), by id. */
+  decisions: ReadonlyMap<string, string> = criticalDecisions(rows),
 ): readonly ThreadEntry[] => {
   const entries: ThreadEntry[] = [];
   let run: ChatRow[] = [];
@@ -1120,7 +1199,21 @@ export const threadEntries = (
       continue;
     }
     close();
-    entries.push({ _tag: "row", key: row.key, row });
+    const request = criticalRequestOf(row);
+    entries.push(
+      request === undefined
+        ? { _tag: "row", key: row.key, row }
+        : {
+            _tag: "row",
+            key: row.key,
+            row,
+            critical:
+              (request.actionId === null
+                ? undefined
+                : decisions.get(request.actionId)) ??
+              (questionLive === false ? "not answered here" : "waiting on you"),
+          },
+    );
   }
   close();
   return entries;

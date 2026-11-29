@@ -244,6 +244,9 @@
     chipTitle="The harness, model and thinking level this goal-agent session runs on. A switch applies from its next message; the harness is fixed."
     footer={sessionFooter}
     {lockedReason}
+    lockedNote={instance === undefined
+      ? undefined
+      : `A goal session stays on ${instance.displayName}: a session on another harness opens from the goal's goal-agent pill in Settings.`}
   />
 {:else if model !== undefined}
   <ModelChip

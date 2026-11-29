@@ -113,14 +113,13 @@ import {
   type GoalBriefingTooLarge,
 } from "../briefing/goalBriefing";
 import {
-  TASK_PROTOCOL,
   sessionPermissions,
   renderDrafts,
   renderScopeBlock,
   roundOpeningSection,
   stageMessage,
   steerMessage,
-  systemPromptText,
+  roleSystemPrompt,
   taskReadyMessage,
   windDownRequestMessage,
   type RoundOpeningKind,
@@ -1194,10 +1193,10 @@ const make = Effect.fnUntraced(function* (options?: {
           skills: yield* bitSkills.forRole(plan.kind),
           // Its persona, bit's opening for its role as the protocol, and the task pointer
           // (slice F); the briefing is its task, read through `bit_read_task`.
-          systemPrompt: systemPromptText({
-            persona: agent.success.persona,
-            protocol: [message.opening ?? "", TASK_PROTOCOL].join("\n\n"),
-            readsTask: true,
+          // The builder Target settings' preview renders part 1 with (fix 1, L3).
+          systemPrompt: roleSystemPrompt(agent.success.persona, {
+            role: plan.kind,
+            opening: message.opening ?? "",
           }),
           ...(thinking.options === undefined
             ? {}

@@ -177,6 +177,11 @@ export type Place =
       readonly kind: "targetSettings";
       readonly targetId: string;
       readonly page: TargetSettingsPage;
+      /**
+       * On Agents, the definition open read-only (A10 T5): `…/settings/agents/<name>`.
+       * Absent or "" for the list.
+       */
+      readonly agent?: string | undefined;
     }
   | EstatePlace
   | { readonly kind: "scope"; readonly targetId: string }
@@ -290,6 +295,9 @@ export const placeOf = (app: App): Place => {
       kind: "targetSettings",
       targetId,
       page: app.targetSettingsPage,
+      ...(app.targetSettingsPage === "agents" && app.openAgentName !== ""
+        ? { agent: app.openAgentName }
+        : {}),
     };
   }
 
@@ -411,7 +419,11 @@ export const pathOf = (place: Place): string => {
                 : ""
           }`;
     case "targetSettings":
-      return `${target}/${SETTINGS}/${place.page}`;
+      return place.page === "agents" &&
+        place.agent !== undefined &&
+        place.agent !== ""
+        ? `${target}/${SETTINGS}/${place.page}/${segment(place.agent)}`
+        : `${target}/${SETTINGS}/${place.page}`;
     case "estate":
       // The default view keeps the short URL: see {@link EstatePlace}.
       return place.filter === DEFAULT_FILTER
@@ -514,9 +526,12 @@ export const parsePath = (path: string): Place => {
     const page =
       TARGET_SETTINGS_PAGES.find((known) => known === third) ??
       DEFAULT_SETTINGS_PAGE;
-    // Anything under a page is the page itself: the in-app editors are gone (slice F), so
-    // an old editor link lands on Agents.
-    return { kind: "targetSettings", targetId, page };
+    // Under Agents, a definition's read-only view (A10 T5); anything under another page is
+    // the page itself.
+    const agent = page === "agents" ? (parts[4] ?? "") : "";
+    return agent === ""
+      ? { kind: "targetSettings", targetId, page }
+      : { kind: "targetSettings", targetId, page, agent };
   }
 
   if (second === ATTEMPTS) {
@@ -616,6 +631,8 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       if (app.navItem !== SETTINGS || app.targetSettingsPage !== place.page) {
         app.openTargetSettings(place.page);
       }
+      if (place.page === "agents" && app.openAgentName !== (place.agent ?? ""))
+        app.openAgent(place.agent ?? "");
       return SETTLED;
     case "goal":
       // Another tab of the goal already open is a tab change and nothing more: reopening

@@ -7,9 +7,10 @@
  * — an Effect over the target's store — so a caller reads exactly what it read before when
  * nobody had edited anything.
  *
- * **Agents are files.** A target's agents are the set it last loaded from its agent
- * definitions folder (`agentSets.ts`, Refresh is the only read): pickers list them, settings
- * are checked against them, and a session's persona is read from them. A name the set does
+ * **Agents are files, copied into records.** A target's agents are the records its scans
+ * stored from its agent definitions folder (`agentSets.ts`): pickers list them, settings are
+ * checked against them, and a session's persona is read from the stored copy — a record whose
+ * file went missing included, until the operator deletes it (A10 T7). A name the set does
  * not hold is refused by name where it is needed ({@link agentNamed}); bit never falls back
  * to a built-in in its place.
  */
@@ -22,6 +23,7 @@ import {
   type PromptTemplate,
 } from "@bit/contracts";
 import {
+  agentLabel,
   builtInBrief,
   builtInDefinition,
   roleSpec,
@@ -156,6 +158,15 @@ export const agentDefinitionsFor = (
           id: agent.name,
           role,
           description: agent.description,
+          // What a picker's row shows (A10 T1), and whether it is offered for a new pick.
+          label: agentLabel({
+            name: agent.name,
+            textHash: agent.textHash ?? "",
+            seededRevision: agent.seededRevision ?? undefined,
+          }),
+          mark: agent.mark ?? null,
+          file: agent.file,
+          state: agent.state ?? "loaded",
         })),
     ),
   );
@@ -173,7 +184,11 @@ export const importerAgentsFor = (
 > =>
   Effect.map(loadedAgents(store, targetId), (agents) =>
     agents
-      .filter((agent) => agent.role === "importer")
+      // A file-missing importer runs on where it was chosen, but is not offered (A10 T7).
+      .filter(
+        (agent) =>
+          agent.role === "importer" && (agent.state ?? "loaded") === "loaded",
+      )
       .map((agent) => ({
         id: agent.name,
         label: agent.name,

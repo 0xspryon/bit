@@ -177,7 +177,10 @@ import {
   importerAgentsFor,
 } from "../agent/promptTexts";
 import {
+  agentDeletePlan,
+  agentDetail,
   agentFolderView,
+  deleteAgent,
   initialiseAgents,
   refreshAgents,
   setAgentFolder,
@@ -1936,12 +1939,11 @@ const fleetHandlers = HttpApiBuilder.group(
 
         yield* fleet.migrateTarget(targetId).pipe(Effect.orDie);
         /*
-         * Its agent definitions folder (goal port slice F): `<workspace>/agent_definitions/`,
-         * seeded with bit's built-in agents when bit makes it — never written into when it
-         * is already there — and loaded, so the import below and the first goal have their
-         * agents. A folder bit cannot write is logged, and the target is created anyway:
-         * Target settings › Agents says what is missing, and every session needing an agent
-         * is refused by name.
+         * Its agent definitions folder (A10, bug-forge D): `<workspace>/agent_definitions/`
+         * filled in, its `agents/` seeded with bit's default definitions when it holds no
+         * `.md` file, and scanned, so the import below and the first goal have their agents
+         * with no setup. A folder bit cannot use is said in Target settings › Agents, and
+         * the target is created anyway: every session needing an agent is refused by name.
          */
         yield* initialiseAgents(fleet, stores, targetId).pipe(
           Effect.catchCause((cause) =>
@@ -3133,9 +3135,12 @@ const fleetHandlers = HttpApiBuilder.group(
       /** Target settings › Agents: the folder and the set last loaded (goal port slice F). */
       agentFolder: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* agentFolderView(fleet, stores, row.targetId).pipe(
-          Effect.orDie,
-        );
+        return yield* agentFolderView(
+          fleet,
+          stores,
+          row.targetId,
+          importer.holds,
+        ).pipe(Effect.orDie);
       }),
 
       /** Points the target at another folder and loads it, as Refresh does. */
@@ -3146,6 +3151,7 @@ const fleetHandlers = HttpApiBuilder.group(
           stores,
           row.targetId,
           payload.folder,
+          importer.holds,
         ).pipe(
           Effect.catch((error) =>
             error._tag === "AgentFolderInvalid"
@@ -3158,8 +3164,66 @@ const fleetHandlers = HttpApiBuilder.group(
       /** Refresh: the only read of the folder. */
       refreshAgents: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* refreshAgents(fleet, stores, row.targetId).pipe(
-          Effect.orDie,
+        return yield* refreshAgents(
+          fleet,
+          stores,
+          row.targetId,
+          importer.holds,
+        ).pipe(Effect.orDie);
+      }),
+
+      /** One definition, read-only (A10 T5, T6). */
+      agentDetail: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* agentDetail(
+          fleet,
+          stores,
+          row.targetId,
+          params.name,
+          importer.holds,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "AgentNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** What deleting a definition would do, or why it is refused (A10 T7b). */
+      agentDeletePlan: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* agentDeletePlan(
+          fleet,
+          stores,
+          row.targetId,
+          params.name,
+          importer.holds,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "AgentNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** Deletes a definition whose file is missing (A10 T7b), in one transaction. */
+      deleteAgent: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* deleteAgent(
+          fleet,
+          stores,
+          row.targetId,
+          params.name,
+          importer.holds,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "AgentNotFound" ||
+            error._tag === "AgentDeleteRefused"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
         );
       }),
 

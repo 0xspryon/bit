@@ -154,7 +154,7 @@ import { operatorPages } from "./operatorPages";
 import { importerSessionTitle } from "./importerTitle";
 import { ScopeImportProgress, widenPages } from "./progress";
 import { agentNamed, definitionText } from "../agent/promptTexts";
-import { IMPORTER_DEFINITION_ID, systemPromptText } from "@bit/prompts";
+import { IMPORTER_DEFINITION_ID, roleSystemPrompt } from "@bit/prompts";
 import { IMPORTER_AGENT, type AgentDefinition } from "../agent/registry";
 import {
   makeConversations,
@@ -1093,11 +1093,10 @@ export class ScopeImporter extends Context.Service<
             detail: `${texts.success.persona.failure.message}${consequence}`,
           } as const;
         } else
-          systemPrompt = systemPromptText({
-            persona: texts.success.persona.success.persona,
-            protocol: "",
-            readsTask: false,
-          });
+          systemPrompt = roleSystemPrompt(
+            texts.success.persona.success.persona,
+            { role: "importer" },
+          );
 
         /*
          * Bounded here rather than refused in the contract.

@@ -20,6 +20,12 @@
   } from "@bit/contracts";
 
   import MenuButton from "./MenuButton.svelte";
+  import {
+    AGENTS_SETTINGS_ID,
+    agentsSettingsItem,
+    definitionHeading,
+    definitionItems,
+  } from "../agentMenu";
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import { IconAngleDown, IconClose, IconGrip, IconWarning } from "../icons";
   import type { DefinitionAction } from "../modelPill";
@@ -78,7 +84,7 @@
   let challengers = $derived(
     definitions.filter((entry) => entry.role === "challenger"),
   );
-  const SETTINGS = "\u0000settings";
+  const SETTINGS = AGENTS_SETTINGS_ID;
   let definition = $derived(
     challengers.find((entry) => entry.id === agent.definitionId),
   );
@@ -163,23 +169,16 @@
           .filter(Boolean)
           .join(" ")}
         disabled={!editable}
-        width={320}
+        width={600}
+        fixed
+        heading={definitionHeading(
+          "challenger",
+          challengers,
+          agent.definitionId,
+        )}
         items={[
-          ...challengers.map((entry) => ({
-            id: entry.id,
-            label: entry.id,
-            hint: entry.description,
-            current: entry.id === agent.definitionId,
-          })),
-          ...(ondefinition === undefined
-            ? []
-            : [
-                {
-                  id: SETTINGS,
-                  label: "Agent definitions…",
-                  hint: "Target settings › Agents",
-                },
-              ]),
+          ...definitionItems(challengers, agent.definitionId),
+          ...(ondefinition === undefined ? [] : [agentsSettingsItem()]),
         ]}
         onpick={(id) => {
           if (id === SETTINGS) ondefinition?.({ kind: "settings" });

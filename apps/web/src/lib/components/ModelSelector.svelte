@@ -61,6 +61,7 @@
     onLeave,
     trigger = $bindable(null),
     lockedReason,
+    lockedNote,
   }: {
     /** Every configured instance, ready or not. */
     instances: readonly HarnessInstanceView[];
@@ -123,6 +124,8 @@
     trigger?: HTMLButtonElement | null;
     /** {@link HarnessChoice}'s: why an instance cannot be picked here, or undefined. */
     lockedReason?: (instance: HarnessInstanceView) => string | undefined;
+    /** {@link HarnessChoice}'s: the locked rows' sentence, said once. */
+    lockedNote?: string | undefined;
   } = $props();
 
   /**
@@ -190,6 +193,7 @@
         {onPickModel}
         {...note === undefined ? {} : { note }}
         {...lockedReason === undefined ? {} : { lockedReason }}
+        {...lockedNote === undefined ? {} : { lockedNote }}
       >
         {#snippet options()}
           <ModelOptionsColumn
