@@ -51,6 +51,77 @@ seen yet, so you need not call record_asset for it first. A URL bit cannot read 
 whole observation and nothing is recorded: fix that entry and send it again.`;
 
 /**
+ * How a worker ends its attempt (bug-forge C3, A12 W4): with `end_attempt`, its own verdict,
+ * a reason and — unless the verdict is Positive — a handoff summary for the next worker. In
+ * the worker's system prompt beside the task protocol, like the asset links: bit's rules, in
+ * code, so a custom worker cannot drop them. bit enforces what it says: a Positive verdict
+ * with no positive observation of this attempt is refused, and so is a summary left out.
+ */
+export const WORKER_END_PROTOCOL = `ENDING YOUR ATTEMPT
+
+End your attempt yourself, once, with end_attempt — it is the last thing you do:
+- verdict: "positive" when your observations confirm the intent's claim, "negative" when
+  they rule it out, "inconclusive" when you cannot get further either way. A positive
+  verdict needs at least one positive observation you recorded in this attempt, or bit
+  refuses it.
+- reason: one paragraph — why that verdict, naming the observation ids it rests on.
+- handoff_summary: unless the verdict is positive, a note to the worker who continues this
+  intent: what you tried, naming the requests and endpoints; what you saw; what you could
+  not tell; and what you would try next.
+A positive verdict completes the intent. After end_attempt returns, start nothing more:
+bit ends your session, and your tools refuse further writes. When your goal is winding
+down, a verdict is optional: give one only if your evidence settles the intent, and
+otherwise end with your reason and a handoff summary alone.`;
+
+/**
+ * What bit sends a worker whose turn ended without `end_attempt` (bug-forge C3): one
+ * reminder, in its own bit-only tag. A worker that still does not call it settles as before
+ * the tool existed. Fixed text until briefs become files (phase E).
+ */
+export const END_ATTEMPT_REMINDER_TEXT = `Your turn ended, but you have not ended your attempt. Call end_attempt now: your verdict
+(positive, negative or inconclusive), a one-paragraph reason, and — unless the verdict is
+positive — a handoff summary for the next worker. Start nothing new before it.`;
+
+/**
+ * The framing round a message the operator types to a running worker on its attempt page
+ * (bug-forge C3, A12 W2). The operator's words follow the tag unaltered; bit stores none of
+ * them — the harness's own transcript is where they live.
+ */
+export const OPERATOR_WORKER_MESSAGE_TEXT = `The operator is speaking into the attempt you are already working. Everything you were told
+at the start still holds: the same intent, the same scope, the same way of recording what
+you observe, and you keep your claim on the intent. Take the message into account on top of
+your current step: say briefly how you adapt, then carry on, and end your attempt with
+end_attempt as usual.`;
+
+/** The word a message to a worker is led by, naming its sender (A12: "Goal chat:", "Planner:"). */
+export const PLANNER_SENDER = "Planner";
+export const GOAL_CHAT_SENDER = "Goal chat";
+
+/**
+ * The sender's words as the last paragraph of bit's framing: `Planner: …` or `Goal chat: …`
+ * (bug-forge C3). The worker transcript draws that paragraph as the message bubble, so the
+ * sender is named in the text itself until the harness APIs can tell senders apart.
+ */
+export const senderLine = (sender: string, message: string): string =>
+  `${sender}: ${message}`;
+
+/**
+ * The message a framing of {@link attemptSteerText}, {@link attemptStopText} or
+ * {@link goalAgentMessageText} carries, as its sender's line (`Planner: …`), or `undefined`
+ * for any other framing. The line is the first paragraph that opens with a sender's word;
+ * bit's fixed sentences above it never do.
+ */
+export const senderMessageOf = (framing: string): string | undefined => {
+  // The earliest sender line: the sender's own words, after it, may hold either spelling.
+  const found = [PLANNER_SENDER, GOAL_CHAT_SENDER]
+    .map((sender) => framing.indexOf(`\n\n${sender}: `))
+    .filter((at) => at >= 0);
+  return found.length === 0
+    ? undefined
+    : framing.slice(Math.min(...found) + 2);
+};
+
+/**
  * What a worker is told about the intent's earlier attempts and the two tools that read them
  * (goal-loop slice 5a): only when the intent has earlier attempts (a reopened intent, a
  * worker after a restart), so a fresh first attempt's brief is unchanged.
@@ -171,8 +242,8 @@ export const WORKER_OPENING = [
 a question a bounded test can speak to, which the message below states. Test it against
 the target within the scope you are given, and record what you observe as you go with
 record_observation — one observation per narrow claim, with the cases you tested it
-under. When the intent is answered, or you cannot get further, stop and say in a few
-sentences what you found.`),
+under. When the intent is answered, or you cannot get further, end your attempt with
+end_attempt: your verdict, why, and a handoff summary for the next worker.`),
 ] as const;
 
 /** What a worker's brief is built from. */
@@ -325,7 +396,7 @@ You can read every earlier attempt of this intent yourself: list_attempts lists 
 read_attempt(attempt_id) gives one attempt's status, worker, handoff summary, observations
 and transcript as far as bit can read it. Don't repeat what it tried. Start from what it
 ruled out, and say in your first note which of its requests you are building on. Record
-what you observe with record_observation, as always.
+what you observe with record_observation, as always, and end with end_attempt.
 `),
   block("folders"),
   block("data_rule"),
@@ -465,10 +536,11 @@ const WORKER_WIND_DOWN_STEPS = `Finish only the step you are in the middle of, t
 
 - Record anything you observed and have not recorded yet, with record_observation, as
   always. Record nothing you have not seen.
-- Answer with a handoff summary for the worker who resumes this intent later: a few
-  sentences, as a note to a colleague — what you tried, naming the requests and the
-  endpoints; what you saw, with the observation ids you recorded; what you could not tell;
-  and what you would try next.
+- End your attempt with end_attempt. Give a verdict only if your evidence settles the
+  intent; otherwise leave the verdict out. Either way give your reason, and a
+  handoff summary for the worker who resumes this intent later: what you tried, naming
+  the requests and the endpoints; what you saw, with the observation ids you recorded;
+  what you could not tell; and what you would try next.
 `;
 
 /** The steps a planner stage is asked for: keep what it worked out, start nothing new. */
@@ -544,7 +616,7 @@ read_attempt(attempt_id) gives one attempt's status, worker, handoff summary, ob
 and transcript as far as bit can read it. When an attempt's transcript is gone, read_attempt
 says so: carry on from what it recorded. Don't repeat what was already tried; start from
 where the work stopped, and say in your first note which of its requests you are building
-on. Record what you observe with record_observation, as always.
+on. Record what you observe with record_observation, as always, and end with end_attempt.
 `),
   block("folders"),
   block("data_rule"),
@@ -582,9 +654,7 @@ export const attemptSteerText = (message: string): string =>
     "the same way of recording what you observe. Take its message into account in the work",
     "you have left, and finish your attempt as usual.",
     "",
-    "The planner's message:",
-    "",
-    message,
+    senderLine(PLANNER_SENDER, message),
   ].join("\n");
 
 /**
@@ -599,9 +669,7 @@ export const attemptStopText = (reason: string, message: string): string =>
     "new: bit ends your session right after this message. What you recorded stays, and the",
     "next worker on this intent is given the planner's message below.",
     "",
-    "The planner's message:",
-    "",
-    message,
+    senderLine(PLANNER_SENDER, message),
   ].join("\n");
 
 /**
@@ -627,7 +695,5 @@ export const goalAgentMessageText = (
         ]
       : []),
     "",
-    "The goal agent's message:",
-    "",
-    message,
+    senderLine(GOAL_CHAT_SENDER, message),
   ].join("\n");

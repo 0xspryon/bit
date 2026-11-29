@@ -81,8 +81,8 @@ sentences each.`,
 a question a bounded test can speak to, which your task states. Test it against
 the target within the scope you are given, and record what you observe as you go with
 record_observation — one observation per narrow claim, with the cases you tested it
-under. When the intent is answered, or you cannot get further, stop and say in a few
-sentences what you found.`,
+under. When the intent is answered, or you cannot get further, end your attempt with
+end_attempt: your verdict, why, and a handoff summary for the next worker.`,
   },
 ];
 

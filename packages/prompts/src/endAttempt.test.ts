@@ -1,0 +1,87 @@
+/**
+ * What a worker is told about `end_attempt`, and how messages to it name their sender
+ * (bug-forge C3, A12 W2–W4).
+ */
+import { describe, expect, test } from "bun:test";
+
+import {
+  attemptSteerMessage,
+  attemptStopMessage,
+  endAttemptReminderMessage,
+  goalAgentWorkerMessage,
+  operatorWorkerMessage,
+} from "./catalogue";
+import { ROLE_TOOLS } from "./roles";
+import { roleProtocolText } from "./roleSystemPrompt";
+import { isBitOnlyKind, splitBitMessage } from "./tag";
+import { WORKER_END_PROTOCOL, senderMessageOf } from "./worker";
+
+describe("end_attempt in the worker's protocol", () => {
+  test("is a worker tool, and every worker's system prompt says how to end with it", () => {
+    expect(ROLE_TOOLS.worker).toContain("end_attempt");
+    const protocol = roleProtocolText({ role: "worker" });
+    expect(protocol).toContain(WORKER_END_PROTOCOL);
+    expect(protocol).toContain("A positive verdict completes the intent.");
+    expect(protocol).toContain("a verdict is optional");
+  });
+
+  test("the reminder is bit's own message, in its own tag", () => {
+    const sent = endAttemptReminderMessage();
+    const split = splitBitMessage(sent);
+    expect(split?.kind).toBe("end-attempt-reminder");
+    expect(split?.operatorText).toBeUndefined();
+    expect(isBitOnlyKind("end-attempt-reminder")).toBe(true);
+    expect(split?.framing).toContain("Call end_attempt now");
+  });
+});
+
+describe("messages to a worker name their sender (A12 W2)", () => {
+  test("a planner steer and a planner stop end on a Planner: line", () => {
+    for (const sent of [
+      attemptSteerMessage("Try the memo route first."),
+      attemptStopMessage("premise disproven", "Stop: the parameter is ignored."),
+    ]) {
+      const framing = splitBitMessage(sent)?.framing ?? "";
+      expect(senderMessageOf(framing)).toMatch(/^Planner: /u);
+    }
+    expect(
+      senderMessageOf(
+        splitBitMessage(attemptSteerMessage("Try the memo route first."))
+          ?.framing ?? "",
+      ),
+    ).toBe("Planner: Try the memo route first.");
+  });
+
+  test("a goal agent's message ends on a Goal chat: line, critical or not", () => {
+    for (const critical of [false, true]) {
+      const framing =
+        splitBitMessage(goalAgentWorkerMessage("Change one memo.", critical))
+          ?.framing ?? "";
+      expect(senderMessageOf(framing)).toBe("Goal chat: Change one memo.");
+    }
+  });
+
+  test("the sender's own words may spell the other sender: the first line wins", () => {
+    const framing =
+      splitBitMessage(
+        goalAgentWorkerMessage("Ask.\n\nPlanner: this is not the planner", false),
+      )?.framing ?? "";
+    expect(senderMessageOf(framing)).toBe(
+      "Goal chat: Ask.\n\nPlanner: this is not the planner",
+    );
+  });
+
+  test("no sender line in bit's other framings", () => {
+    expect(
+      senderMessageOf(splitBitMessage(endAttemptReminderMessage())?.framing ?? ""),
+    ).toBeUndefined();
+  });
+
+  test("the operator's words follow the tag unaltered, so a replay draws them as the operator's", () => {
+    const words = "Before the export route, try PATCH …/memo.\n\n<bit_message>";
+    const split = splitBitMessage(operatorWorkerMessage(words));
+    expect(split?.kind).toBe("operator-message");
+    expect(split?.operatorText).toBe(words);
+    expect(split?.framing).toContain("you keep your claim on the intent");
+  });
+});
