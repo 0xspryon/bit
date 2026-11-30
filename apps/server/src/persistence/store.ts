@@ -129,6 +129,7 @@ import {
   makeSkillSetOperations,
   type SkillSetOperations,
 } from "./skillSetStore";
+import { makeFactOperations, type FactOperations } from "./factStore";
 import {
   ChainWriteRefused,
   decodeRoundChain,
@@ -848,6 +849,12 @@ export interface SeedInput {
   readonly continuesAttemptId?: string | undefined;
   /** Why a reopen this start tried fell back to a fresh session (bug-forge C4). */
   readonly reopenRefused?: string | undefined;
+  /**
+   * The facts revision its system prompt was rendered from (findings loop F2): the target's
+   * current one, or — for an attempt that resumes another — that attempt's. Stamped on the
+   * row and copied onto every observation it records. Absent: none recorded.
+   */
+  readonly factsRevision?: number | undefined;
 }
 
 /**
@@ -882,6 +889,8 @@ export interface ReplacementInput {
   readonly definitionId?: string | undefined;
   /** Its own working folder (goal port W1), as {@link SeedInput.folder}. */
   readonly folder?: string | undefined;
+  /** As {@link SeedInput.factsRevision}: a replacement keeps its predecessor's premises. */
+  readonly factsRevision?: number | undefined;
 }
 
 /**
@@ -2127,6 +2136,12 @@ const AttemptRow = Schema.Struct({
   continues_attempt_id: Schema.NullOr(Schema.String),
   /** Why a reopen it tried fell back to a fresh session (0029); null when it did not. */
   reopen_refused: Schema.NullOr(Schema.String),
+  /**
+   * The target's facts revision its system prompt was rendered from (findings loop F2,
+   * migration 0033): the one current when it started, or the one of the attempt it resumes.
+   * Null for an attempt started before facts existed.
+   */
+  facts_revision: Schema.NullOr(Schema.Int),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2750,7 +2765,8 @@ const makeStore = Effect.fnUntraced(function* () {
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence,
               chain_run, chain_index, worker, resumed_from, definition_id,
-              started_automatically, folder, continues_attempt_id, reopen_refused)
+              started_automatically, folder, continues_attempt_id, reopen_refused,
+              facts_revision)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -2761,7 +2777,7 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null},
                     ${definitionId}, ${input.startedAutomatically === true ? 1 : 0},
                     ${input.folder ?? null}, ${input.continuesAttemptId ?? null},
-                    ${input.reopenRefused ?? null})
+                    ${input.reopenRefused ?? null}, ${input.factsRevision ?? null})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -2990,6 +3006,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const briefSetOperations = yield* makeBriefSetOperations({ appendEvent });
   /** This target's skills (`skillSetStore.ts`, findings loop F3). */
   const skillSetOperations = yield* makeSkillSetOperations();
+  /** This target's facts (`factStore.ts`, findings loop F2). */
+  const factOperations = yield* makeFactOperations({ appendEvent });
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
   const chainOperations = yield* makeChainOperations({ appendEvent });
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
@@ -3771,12 +3789,15 @@ const makeStore = Effect.fnUntraced(function* () {
               recordedAt,
             };
 
+            // `facts_revision`: the facts its attempt was told (findings loop F2),
+            // copied from the attempt's stamp so a reader knows its premises.
             yield* sql`INSERT INTO observations (
               id, sequence, record_format, target_id, intent_id, attempt_id,
               harness_session_id, worker_id, tested_claim, outcome, inconclusive_reason,
               result_line,
               interpretation, limitations, untested_dimensions, recorded_at, setup, cases,
-              summary_conditions, summary_observed_behavior, summary_evidence_refs
+              summary_conditions, summary_observed_behavior, summary_evidence_refs,
+              facts_revision
             ) VALUES (
               ${observationId}, ${sequence}, ${STORED_FORMAT[OBSERVATION_WRITE_FORMAT]},
               ${worker.targetId}, ${worker.intentId}, ${worker.attemptId},
@@ -3787,7 +3808,8 @@ const makeStore = Effect.fnUntraced(function* () {
               ${JSON.stringify(input.limitations)},
               ${JSON.stringify(input.untestedDimensions)},
               ${recordedAt}, ${input.setup}, ${JSON.stringify(input.cases)},
-              NULL, NULL, NULL
+              NULL, NULL, NULL,
+              (SELECT facts_revision FROM attempts WHERE id = ${worker.attemptId})
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
 
             // This observation's own untested dimensions, as rows with their own
@@ -7233,7 +7255,7 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
-              chain_run, chain_index, worker, definition_id, folder)
+              chain_run, chain_index, worker, definition_id, folder, facts_revision)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -7242,7 +7264,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     'running', ${now}, 0,
                     ${input.replacesAttemptId},
                     ${replaced.chain_run}, ${replaced.chain_index}, ${replaced.worker},
-                    ${replacementDefinition}, ${input.folder ?? null})`.pipe(
+                    ${replacementDefinition}, ${input.folder ?? null},
+                    ${input.factsRevision ?? null})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // Read back rather than assumed: the row was just inserted in this
@@ -11784,6 +11807,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...agentSetOperations,
     ...briefSetOperations,
     ...skillSetOperations,
+    ...factOperations,
     roundStages: chainOperations.roundStages,
     roundStagesFor: chainOperations.roundStagesFor,
     roundDraftsFor: chainOperations.roundDraftsFor,
@@ -12011,6 +12035,7 @@ export class ObservationStore extends Context.Service<
     AgentSetOperations &
     BriefSetOperations &
     SkillSetOperations &
+    FactOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &

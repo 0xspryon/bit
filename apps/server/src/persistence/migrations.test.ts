@@ -344,6 +344,9 @@ describe("a fresh database", () => {
       "draft_suggestions",
       "effect_sql_migrations",
       "events",
+      "fact_history",
+      "fact_revisions",
+      "facts",
       "goal_critical_actions",
       "goal_defaults",
       "goal_sessions",
@@ -1426,6 +1429,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [30, "brief_records"],
       [31, "inconclusive_reason"],
       [32, "skill_records"],
+      [33, "facts"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3479,5 +3483,131 @@ describe("0032: the operator's skills, and the skills an intent's workers get (f
     );
     // Read in position order, whatever order they were written in.
     expect(read).toEqual(["first", "second"]);
+  });
+});
+
+describe("0033: a target's facts (findings loop F2)", () => {
+  test("upgrading a 0032 database adds the three tables empty and leaves its attempts and observations as they were, with no facts revision", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 33,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const rowsBefore = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("facts");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+              provider_id, model_id, status, started_at)
+            VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 3)`;
+        return yield* sql<Record<string, unknown>>`SELECT * FROM attempts`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          attempts: yield* sql<Record<string, unknown>>`SELECT * FROM attempts`,
+          counts: yield* sql<{ table: string; rows: number }>`
+            SELECT 'facts' AS "table", COUNT(*) AS rows FROM facts
+            UNION ALL SELECT 'fact_revisions', COUNT(*) FROM fact_revisions
+            UNION ALL SELECT 'fact_history', COUNT(*) FROM fact_history`,
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    // The old attempt is as it was, with no revision invented for it.
+    expect(after.attempts).toEqual(
+      rowsBefore.map((row) => ({ ...row, facts_revision: null })),
+    );
+    expect(after.counts).toEqual([
+      { table: "facts", rows: 0 },
+      { table: "fact_revisions", rows: 0 },
+      { table: "fact_history", rows: 0 },
+    ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    // And the store reads the old target with no facts at revision 0.
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return {
+          set: yield* store.approvedFactsAt("t"),
+          attempt: (yield* store.loadAttempt("a-1", "t"))?.facts_revision,
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read).toEqual({ set: { revision: 0, facts: [] }, attempt: null });
+  });
+
+  test("the columns' own rules: one status of four, an agent's fact names its role, a decline carries its reason, a history row belongs to a fact", async () => {
+    const path = newDatabasePath();
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const writes = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const tried = (statement: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(statement), (result) => result._tag);
+        return [
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, created_at)
+              VALUES ('f-1', 't', 'A fact.', 'approved', 'operator', 1)`),
+          // An unknown status, an empty body.
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, created_at)
+              VALUES ('f-2', 't', 'A fact.', 'draft', 'operator', 1)`),
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, created_at)
+              VALUES ('f-3', 't', '', 'approved', 'operator', 1)`),
+          // An agent's fact with no role, and an operator's with one.
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, created_at)
+              VALUES ('f-4', 't', 'A fact.', 'pending', 'agent', 1)`),
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, agent_role, created_at)
+              VALUES ('f-5', 't', 'A fact.', 'approved', 'operator', 'worker', 1)`),
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, agent_role, created_at)
+              VALUES ('f-6', 't', 'A fact.', 'pending', 'agent', 'importer', 1)`),
+          // Declined without a reason, and a reason on a fact that is not declined.
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, agent_role, created_at)
+              VALUES ('f-7', 't', 'A fact.', 'declined', 'agent', 'worker', 1)`),
+          yield* tried(sql`INSERT INTO facts (id, target_id, body, status, created_by, decline_reason, created_at)
+              VALUES ('f-8', 't', 'A fact.', 'approved', 'operator', 'why', 1)`),
+          // History: for a fact that exists, once per revision, never revision 0.
+          yield* tried(sql`INSERT INTO fact_history (fact_id, revision, body, at)
+              VALUES ('f-1', 1, 'A fact.', 1)`),
+          yield* tried(sql`INSERT INTO fact_history (fact_id, revision, body, at)
+              VALUES ('f-1', 1, 'Again.', 2)`),
+          yield* tried(sql`INSERT INTO fact_history (fact_id, revision, body, at)
+              VALUES ('f-none', 2, 'A fact.', 1)`),
+          yield* tried(sql`INSERT INTO fact_history (fact_id, revision, body, at)
+              VALUES ('f-1', 0, 'A fact.', 1)`),
+          // A retirement is a row with no text.
+          yield* tried(sql`INSERT INTO fact_history (fact_id, revision, body, at)
+              VALUES ('f-1', 2, NULL, 3)`),
+        ];
+      }),
+    );
+    expect(writes).toEqual([
+      "Success",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Success",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Success",
+    ]);
   });
 });
