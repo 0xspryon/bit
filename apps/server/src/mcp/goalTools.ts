@@ -966,6 +966,25 @@ export const GraphObservationWire = Schema.Struct({
   conditions: Schema.String,
 });
 
+/** One observation as `read_graph` answers it: other agents' words, bit's tag made inert. */
+export const graphObservationWire = (
+  observation: Observation,
+): typeof GraphObservationWire.Type => ({
+  observation_id: observation.observationId,
+  intent_id: observation.provenance.intentId ?? null,
+  tested_claim: neutraliseTag(observation.testedClaim),
+  outcome: observation.outcome,
+  // Why an inconclusive one is inconclusive (findings loop F1), when it names a reason.
+  ...(observation.inconclusiveReason === undefined
+    ? {}
+    : { inconclusive_reason: observation.inconclusiveReason }),
+  result_line:
+    observation.resultLine === null
+      ? null
+      : neutraliseTag(observation.resultLine),
+  conditions: neutraliseTag(observationConditions(observation)),
+});
+
 export const ReadGraphOutcome = Schema.Struct({
   goal_id: Schema.String,
   objective: Schema.String,
@@ -1896,20 +1915,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               })),
               observations: [...read.observations]
                 .sort((left, right) => left.sequence - right.sequence)
-                .map((observation) => ({
-                  observation_id: observation.observationId,
-                  intent_id: observation.provenance.intentId ?? null,
-                  tested_claim: neutraliseTag(observation.testedClaim),
-                  outcome: observation.outcome,
-                  ...(observation.inconclusiveReason === undefined
-                    ? {}
-                    : { inconclusive_reason: observation.inconclusiveReason }),
-                  result_line:
-                    observation.resultLine === null
-                      ? null
-                      : neutraliseTag(observation.resultLine),
-                  conditions: neutraliseTag(observationConditions(observation)),
-                })),
+                .map(graphObservationWire),
               attempts,
             };
             const size = JSON.stringify(answer).length;

@@ -54,6 +54,8 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { AttemptEnds } from "../run/steering";
 import { McpCredentials, type IssuedCredential } from "./credentials";
+import { graphObservationWire } from "./goalTools";
+import { observationWire, readGoalObservation } from "./plannerTools";
 import { McpCallCounter } from "./server";
 import {
   END_ATTEMPT_DESCRIPTION,
@@ -497,7 +499,12 @@ interface Answer {
 }
 
 const call = async (
-  name: "record_observation" | "end_attempt",
+  name:
+    | "record_observation"
+    | "end_attempt"
+    | "read_attempt"
+    | "list_attempts"
+    | "list_assets",
   args: Record<string, unknown>,
 ): Promise<Answer> => {
   const response = await fetch(url, {
@@ -738,6 +745,109 @@ describe("end_attempt holds an inconclusive verdict to its reason (F1)", () => {
     expect(other.data["reason"]).toBe("conflict");
     expect((await stored()).attempt?.end_inconclusive_reason).toBe(
       "rate_limited",
+    );
+  });
+});
+
+/* ── The read tools ───────────────────────────────────────────────────────── */
+
+/** A read tool of the worker endpoint, answered as {@link call} answers the two writes. */
+const read = (
+  name: "read_attempt" | "list_attempts" | "list_assets",
+  args: Record<string, unknown> = {},
+): Promise<Answer> => call(name, args);
+
+describe("every read of an observation or an attempt's end returns the reason (F1)", () => {
+  test("read_attempt: on the inconclusive observation, on ended_by_worker, and nowhere else", async () => {
+    const answer = await read("read_attempt", {
+      attempt_id: BINDING.attemptId,
+    });
+    expect(answer.isError).toBe(false);
+    const attempt = answer.data["attempt"] as Record<string, unknown>;
+    expect(attempt["result"]).toBe("inconclusive");
+    expect(attempt["ended_by_worker"]).toMatchObject({
+      verdict: "inconclusive",
+      inconclusive_reason: "rate_limited",
+    });
+    const observations = answer.data["observations"] as Array<
+      Record<string, unknown>
+    >;
+    expect(
+      observations.map((each) => [
+        each["outcome"],
+        each["inconclusive_reason"],
+        "inconclusive_reason" in each,
+      ]),
+    ).toEqual([
+      ["inconclusive", "rate_limited", true],
+      ["positive", undefined, false],
+      ["negative", undefined, false],
+    ]);
+  });
+
+  test("list_attempts: on the attempt its worker ended Inconclusive", async () => {
+    const answer = await read("list_attempts");
+    expect(answer.isError).toBe(false);
+    const attempts = answer.data["attempts"] as Array<Record<string, unknown>>;
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.["ended_by_worker"]).toMatchObject({
+      verdict: "inconclusive",
+      inconclusive_reason: "rate_limited",
+    });
+  });
+
+  test("list_assets: tested_by names why an inconclusive observation is inconclusive", async () => {
+    const answer = await read("list_assets");
+    expect(answer.isError).toBe(false);
+    const assets = answer.data["assets"] as Array<Record<string, unknown>>;
+    const tested = assets.flatMap(
+      (asset) => asset["tested_by"] as Array<Record<string, unknown>>,
+    );
+    // Newest first: negative, positive, then the inconclusive one with its reason.
+    expect(
+      tested.map((each) => [
+        each["outcome"],
+        each["inconclusive_reason"],
+        "inconclusive_reason" in each,
+      ]),
+    ).toEqual([
+      ["negative", undefined, false],
+      ["positive", undefined, false],
+      ["inconclusive", "rate_limited", true],
+    ]);
+  });
+
+  test("list_observations, read_observation and read_graph — the planner's and the goal agent's — carry it too", async () => {
+    const { observations } = await stored();
+    const unsure = observations[0]!;
+    const sure = observations[1]!;
+    // list_observations: one mapping for the planner stages and the goal agent.
+    expect(observationWire(unsure).inconclusive_reason).toBe("rate_limited");
+    expect("inconclusive_reason" in observationWire(sure)).toBe(false);
+    // read_graph's digest.
+    expect(graphObservationWire(unsure).inconclusive_reason).toBe(
+      "rate_limited",
+    );
+    expect("inconclusive_reason" in graphObservationWire(sure)).toBe(false);
+    // read_observation: the field, and the record's own outcome line.
+    const one = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        readGoalObservation(store, "goal-1", unsure.observationId),
+      ),
+    );
+    expect(one?.outcome).toBe("inconclusive");
+    expect(one?.inconclusive_reason).toBe("rate_limited");
+    expect(one?.record.split("\n")).toContain(
+      "- outcome: inconclusive (rate-limited) — relative to the tested claim only",
+    );
+    const other = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        readGoalObservation(store, "goal-1", sure.observationId),
+      ),
+    );
+    expect(other !== undefined && "inconclusive_reason" in other).toBe(false);
+    expect(other?.record.split("\n")).toContain(
+      "- outcome: positive — relative to the tested claim only",
     );
   });
 });

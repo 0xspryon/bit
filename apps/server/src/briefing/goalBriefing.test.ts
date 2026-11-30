@@ -883,6 +883,50 @@ describe("Running now", () => {
     expect(rendered).toContain("stop_attempt(attempt_id, reason, message)");
   });
 
+  test("what a running attempt recorded so far says why an inconclusive one is inconclusive (findings loop F1)", async () => {
+    const rendered = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(
+          store,
+          "intent-run",
+          "Does the limiter reset on a new window?",
+        );
+        const unsure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-unsure",
+            outcome: "inconclusive",
+            inconclusiveReason: "precondition_unreachable",
+          }),
+        );
+        const sure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({ operationId: "op-sure", outcome: "negative" }),
+        );
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-run",
+          startedAt: Date.now() - 60_000,
+        });
+        const built = yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        );
+        return { text: built.rendered, unsure, sure };
+      }),
+    );
+    const line =
+      rendered.text
+        .split("\n")
+        .find((each) => each.startsWith("   Recorded so far: ")) ?? "";
+    expect(line).toContain(
+      `${rendered.unsure.observationId} (inconclusive (precondition unreachable)): `,
+    );
+    expect(line).toContain(`${rendered.sure.observationId} (negative): `);
+  });
+
   test("with nothing running the section is left out", async () => {
     const rendered = await withGoal((store) =>
       Effect.gen(function* () {
