@@ -49,6 +49,13 @@ import {
   AgentNotFound,
 } from "./agentFiles";
 import {
+  BriefDeletePlan,
+  BriefDeleteRefused,
+  BriefDetailView,
+  BriefFolderView,
+  BriefNotFound,
+} from "./briefFiles";
+import {
   ConversationModelDraft,
   ConversationModelRefused,
   ConversationModelSwitched,
@@ -2366,6 +2373,68 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [
           AgentNotFound,
           AgentDeleteRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Target settings › Briefs (A10 B1, bug-forge E): every one of bit's moments, what bit
+     * sends for it, and the files of `briefs/` it refused. A read of what bit holds — the
+     * folder is read only by a scan, which reads `agents/` and `briefs/` together.
+     */
+    HttpApiEndpoint.get(
+      "briefFolder",
+      "/targets/:targetId/agent-definitions/briefs",
+      {
+        params: { targetId: Schema.String },
+        success: BriefFolderView,
+        error: [TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** Refresh from Briefs: the same scan as Agents' Refresh, answered as Briefs shows it. */
+    HttpApiEndpoint.post(
+      "refreshBriefs",
+      "/targets/:targetId/agent-definitions/briefs/refresh",
+      {
+        params: { targetId: Schema.String },
+        success: BriefFolderView,
+        error: [TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** One brief, read-only (A10 B4, B5): its stored text and its file as bit read it. */
+    HttpApiEndpoint.get(
+      "briefDetail",
+      "/targets/:targetId/agent-definitions/briefs/:moment",
+      {
+        params: { targetId: Schema.String, moment: Schema.String },
+        success: BriefDetailView,
+        error: [BriefNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** What deleting a brief's stored copy does (A10 B7). Changes nothing. */
+    HttpApiEndpoint.get(
+      "briefDeletePlan",
+      "/targets/:targetId/agent-definitions/briefs/:moment/delete-plan",
+      {
+        params: { targetId: Schema.String, moment: Schema.String },
+        success: BriefDeletePlan,
+        error: [BriefNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Deletes bit's stored copy of a brief whose file is missing (A10 B7): the moment goes
+     * back to bit's text. bit never deletes a file.
+     */
+    HttpApiEndpoint.delete(
+      "deleteBrief",
+      "/targets/:targetId/agent-definitions/briefs/:moment",
+      {
+        params: { targetId: Schema.String, moment: Schema.String },
+        success: BriefFolderView,
+        error: [
+          BriefNotFound,
+          BriefDeleteRefused,
           TargetNotFound,
           TargetUnavailable,
         ],
