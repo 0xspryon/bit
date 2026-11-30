@@ -126,12 +126,29 @@ export const FactApproval = Schema.Struct({
 });
 export type FactApproval = typeof FactApproval.Type;
 
-/** Decline one or several pending facts with one reason. The reason is required. */
+/**
+ * Decline one or several pending facts with one reason. The reason is required: one that is
+ * missing or blank is refused by the route with {@link FactReasonRequired}, in a sentence,
+ * rather than by this decoder with none (F2 review 1, N5).
+ */
 export const FactDecline = Schema.Struct({
   ids: Schema.NonEmptyArray(Schema.String),
-  reason: FactReason,
+  reason: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(MAX_FACT_REASON_CHARS)),
+  ),
 });
 export type FactDecline = typeof FactDecline.Type;
+
+/** A decline came without a reason. Nothing was declined. */
+export class FactReasonRequired extends Schema.TaggedError<FactReasonRequired>()(
+  "FactReasonRequired",
+  { detail: Schema.String },
+  { httpApiStatus: 400 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
 
 /** No fact of this id is on the page: it does not exist, was declined or was retired. */
 export class FactNotFound extends Schema.TaggedError<FactNotFound>()(

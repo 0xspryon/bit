@@ -62,6 +62,7 @@ import {
   FactDraft,
   FactMoveRefused,
   FactNotFound,
+  FactReasonRequired,
   FactsView,
 } from "./facts";
 import {
@@ -2442,7 +2443,13 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       params: { targetId: Schema.String },
       payload: FactDecline,
       success: FactsView,
-      error: [FactNotFound, FactMoveRefused, TargetNotFound, TargetUnavailable],
+      error: [
+        FactNotFound,
+        FactMoveRefused,
+        FactReasonRequired,
+        TargetNotFound,
+        TargetUnavailable,
+      ],
     }),
     /** Approves a pending fact, as written or with the operator's text. */
     HttpApiEndpoint.post(

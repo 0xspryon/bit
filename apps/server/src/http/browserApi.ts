@@ -98,6 +98,7 @@ import {
   type TargetCounts,
   FactMoveRefused,
   FactNotFound,
+  FactReasonRequired,
   type FactsView,
   type TargetSummary,
   goalGlance,
@@ -3316,8 +3317,15 @@ const fleetHandlers = HttpApiBuilder.group(
 
       declineFacts: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
+        // Said in a sentence, not left to the decoder's empty 400 (F2 review 1, N5).
+        const reason = (payload.reason ?? "").trim();
+        if (reason === "")
+          return yield* new FactReasonRequired({
+            detail:
+              "A decline needs a reason: say in a sentence why the fact is not kept. Nothing was declined.",
+          });
         return yield* factsAfter(stores, row.targetId, (store) =>
-          store.declineFacts(row.targetId, payload.ids, payload.reason),
+          store.declineFacts(row.targetId, payload.ids, reason),
         );
       }),
 

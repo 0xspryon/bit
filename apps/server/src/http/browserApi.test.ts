@@ -9090,13 +9090,50 @@ describe("a target's facts (findings loop F2)", () => {
       "FactMoveRefused",
     ]);
 
-    // A decline needs a reason, and at least one fact.
+    // A decline needs a reason — said in a sentence (F2 review 1, N5) — and at least one
+    // fact. Nothing is declined and nothing logged.
     for (const body of [
       { ids: ["fact_b"] },
       { ids: ["fact_b"], reason: "   " },
-      { ids: [], reason: "duplicates" },
-    ])
-      expect((await post("/decline", body)).status).toBe(400);
+    ]) {
+      const blank = await post("/decline", body);
+      expect([blank.status, blank.body["_tag"], blank.body["detail"]]).toEqual([
+        400,
+        "FactReasonRequired",
+        "A decline needs a reason: say in a sentence why the fact is not kept. Nothing was declined.",
+      ]);
+    }
+    expect(
+      (await post("/decline", { ids: [], reason: "duplicates" })).status,
+    ).toBe(400);
+    // The limits, by value (F2 review 1, N6): a reason of 1,000 characters is the longest,
+    // a fact of 2,000.
+    expect(
+      (await post("/decline", { ids: ["fact_nope"], reason: "r".repeat(1000) }))
+        .status,
+    ).toBe(404);
+    expect(
+      (await post("/decline", { ids: ["fact_b"], reason: "r".repeat(1001) }))
+        .status,
+    ).toBe(400);
+    expect((await post("", { body: "f".repeat(2001) })).status).toBe(400);
+    expect(
+      (await post("/fact_b/approve", { body: "f".repeat(2001) })).status,
+    ).toBe(400);
+    expect(
+      (
+        await facts(`/${ownId}`, {
+          method: "PATCH",
+          body: { body: "f".repeat(2001) },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      page((await facts()).body)
+        .pending.map((fact) => fact.id)
+        .sort(),
+    ).toEqual(["fact_b", "fact_c"]);
+    expect(declinedEvents()).toEqual([]);
     // One fact that cannot be declined declines none.
     const mixed = await post("/decline", {
       ids: ["fact_b", "fact_nope"],
@@ -9155,6 +9192,17 @@ describe("a target's facts (findings loop F2)", () => {
     const again = await post(`/${ownId}/retire`);
     expect([again.status, again.body["_tag"]]).toEqual([404, "FactNotFound"]);
     expect((await post(`/${ownId}/approve`, {})).status).toBe(404);
+  });
+
+  test("a fact of exactly 2,000 characters is taken (F2 review 1, N6)", async () => {
+    const before = page((await facts()).body).revision;
+    const written = await post("", { body: "f".repeat(2000) });
+    expect(written.status).toBe(200);
+    expect(page(written.body).revision).toBe(before + 1);
+    const id =
+      page(written.body).approved.find((fact) => fact.body.length === 2000)
+        ?.id ?? "";
+    expect((await post(`/${id}/retire`)).status).toBe(200);
   });
 
   test("the routes need a session, and a target that exists", async () => {
