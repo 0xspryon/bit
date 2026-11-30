@@ -9,7 +9,7 @@ import {
 
 import type { MessageEntry } from "../harness/agentHarness";
 
-import { attemptSlice, sessionMarks } from "./sessionSlices";
+import { attemptPart, attemptSlice, sessionMarks } from "./sessionSlices";
 
 const said = (type: string, text: string): MessageEntry => ({
   type,
@@ -131,5 +131,114 @@ describe("one session, several attempts", () => {
     // A reply of the worker's own just before a mark stays its own.
     const own = [...session().slice(0, 4), ...session().slice(4)];
     expect(attemptSlice(own, "att_A", false)).toHaveLength(4);
+  });
+
+  test("a reopened attempt without its mark in a whole read never reached it; in a cut read, it was compacted away", () => {
+    const entries = session().slice(0, 4);
+    expect(attemptPart(entries, { id: "att_B", continues: true })).toEqual({
+      entries: [],
+      missing: "never_reached",
+    });
+    const cut = [summary(5_000), said("assistant", "B: after it.")];
+    expect(
+      attemptPart(cut, {
+        id: "att_A",
+        continues: false,
+        startedAt: 0,
+        endedAt: 1_000,
+      }),
+    ).toEqual({ entries: [], missing: "compacted" });
+  });
+});
+
+const summary = (at: number): MessageEntry => ({
+  ...said(
+    "user",
+    "This session is being continued from a previous conversation.",
+  ),
+  marker: "compacted",
+  at,
+});
+
+describe("a compaction (bug-forge C4 fix 1, M1)", () => {
+  test("in a whole read — Pi's branch, or Claude Code's every segment — the summary is part of the attempt it falls in, and every mark still splits", () => {
+    const entries = [
+      ...session().slice(0, 5),
+      summary(5_000),
+      said("assistant", "B: after the compaction."),
+      ...session().slice(6),
+    ];
+    expect(texts(attemptSlice(entries, "att_A", false))).toHaveLength(4);
+    expect(texts(attemptSlice(entries, "att_B", true))).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "This session is being continued from a previous conversation.",
+      "B: after the compaction.",
+    ]);
+    expect(texts(attemptSlice(entries, "att_C", true))).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "C: carrying on.",
+    ]);
+  });
+
+  test("a read that opens at the summary gives what precedes its first mark to the attempt that ran when it was compacted, by time", () => {
+    const cut = [
+      summary(5_000),
+      said("assistant", "B: after the compaction."),
+      ...session().slice(6),
+    ];
+    const B = {
+      id: "att_B",
+      continues: true,
+      startedAt: 4_000,
+      endedAt: 6_000,
+    };
+    expect(texts(attemptPart(cut, B).entries)).toEqual([
+      "This session is being continued from a previous conversation.",
+      "B: after the compaction.",
+    ]);
+    // Still running (no end yet) is inside its run too.
+    expect(attemptPart(cut, { ...B, endedAt: null }).entries).toHaveLength(2);
+    // Ended before the compaction, or started after it: not its part.
+    expect(attemptPart(cut, { ...B, endedAt: 4_999 }).missing).toBe(
+      "compacted",
+    );
+    expect(attemptPart(cut, { ...B, startedAt: 5_001 }).missing).toBe(
+      "compacted",
+    );
+    // An opener that ran then gets it too; one with no times cannot be placed.
+    expect(
+      attemptPart(cut, { ...B, id: "att_A", continues: false }).entries,
+    ).toHaveLength(2);
+    expect(attemptPart(cut, { id: "att_A", continues: false }).missing).toBe(
+      "compacted",
+    );
+    // An attempt whose mark survived keeps its own part, whatever the times.
+    expect(
+      texts(
+        attemptPart(cut, {
+          id: "att_C",
+          continues: true,
+          startedAt: 0,
+          endedAt: 1,
+        }).entries,
+      ),
+    ).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "C: carrying on.",
+    ]);
+  });
+
+  test("a worker quoting the resume text after a compaction places no mark", () => {
+    const quoted = said("user", `Earlier:\n${reopened("att_X", "att_B").text}`);
+    const cut = [summary(5_000), quoted, said("assistant", "B: fine.")];
+    expect(sessionMarks(cut)).toEqual([]);
+    expect(
+      attemptPart(cut, {
+        id: "att_B",
+        continues: true,
+        startedAt: 4_000,
+        endedAt: null,
+      }).entries,
+    ).toHaveLength(3);
   });
 });

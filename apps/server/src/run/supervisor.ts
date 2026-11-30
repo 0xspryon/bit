@@ -183,7 +183,7 @@ import {
   type ResumedSessionStory,
 } from "@bit/prompts";
 import { sessionReopen } from "../harness/sessionReopen";
-import { attemptSlice } from "./sessionSlices";
+import { attemptPart } from "./sessionSlices";
 import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
@@ -2643,6 +2643,9 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly harness_instance_id: string | null;
     /** The attempt whose session it reopened (bug-forge C4): only its own part is read. */
     readonly continues_attempt_id?: string | null | undefined;
+    /** Its row's start and end: what tells its part in a read a compaction cut (C4 fix 1). */
+    readonly started_at?: number | undefined;
+    readonly ended_at?: number | null | undefined;
   }) {
     const sessionId = attempt.harness_session_id;
     if (sessionId === null) return undefined;
@@ -2658,15 +2661,20 @@ const make = Effect.fnUntraced(function* (options?: {
       ));
     if (harness === undefined) return undefined;
     const read = yield* Effect.result(
-      Effect.timeout(harness.messages(sessionId), askTimeout),
+      Effect.timeout(
+        // The whole session: a compaction must not drop where each part begins (C4 fix 1).
+        harness.messages(sessionId, { wholeSession: true }),
+        askTimeout,
+      ),
     );
     // One session may hold several attempts' turns (bug-forge C4): this attempt's part only.
     return read._tag === "Success"
-      ? attemptSlice(
-          read.success,
-          attempt.id,
-          attempt.continues_attempt_id != null,
-        )
+      ? attemptPart(read.success, {
+          id: attempt.id,
+          continues: attempt.continues_attempt_id != null,
+          startedAt: attempt.started_at,
+          endedAt: attempt.ended_at,
+        }).entries
       : undefined;
   });
 

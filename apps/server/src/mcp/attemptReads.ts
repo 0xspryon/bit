@@ -34,7 +34,7 @@ import {
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { attemptPill, pillText, renderTranscript } from "../run/workerChain";
-import { attemptSlice } from "../run/sessionSlices";
+import { attemptPart } from "../run/sessionSlices";
 import { McpInvocation } from "./invocation";
 
 /** A read of attempts this server declined. */
@@ -416,7 +416,10 @@ const transcriptOf = Effect.fnUntraced(function* (
     };
   const read = yield* Effect.result(
     Effect.timeout(
-      resolved.success.harness.messages(row.harness_session_id),
+      // The whole session: a compaction must not drop where each part begins (C4 fix 1).
+      resolved.success.harness.messages(row.harness_session_id, {
+        wholeSession: true,
+      }),
       "15 seconds",
     ),
   );
@@ -429,17 +432,23 @@ const transcriptOf = Effect.fnUntraced(function* (
           : "its transcript is gone from disk: the harness holds no messages for it; work from its handoff summary and observations",
     };
   // Its own part of a session several attempts worked in (bug-forge C4).
-  const own = attemptSlice(
-    read.success,
-    row.id,
-    row.continues_attempt_id !== null,
-  );
-  if (own.length === 0)
+  const own = attemptPart(read.success, {
+    id: row.id,
+    continues: row.continues_attempt_id !== null,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+  });
+  if (own.entries.length === 0)
     return {
       transcript: "",
-      note: "it was to reopen an earlier attempt's session and its first message never reached it, so it has no part of that conversation; work from its record",
+      note:
+        own.missing === "compacted"
+          ? "the harness compacted the session after its part, and its transcript now starts at that compaction's summary, so this attempt's part is no longer in it; work from its handoff summary and observations"
+          : own.missing === "never_reached"
+            ? "it was to reopen an earlier attempt's session and its first message never reached it, so it has no part of that conversation; work from its record"
+            : "its transcript holds nothing of it; work from its handoff summary and observations",
     };
-  return { transcript: renderTranscript(own), note: null };
+  return { transcript: renderTranscript(own.entries), note: null };
 });
 
 /** The two read handlers, over the caller's own scope. */

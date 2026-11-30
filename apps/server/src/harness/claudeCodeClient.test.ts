@@ -55,6 +55,7 @@ import {
   SESSION_NOT_FOUND_TAG,
   SESSION_PROCESS_GONE_TAG,
   type HarnessNarration,
+  type MessageEntry,
   type SubagentState,
 } from "./agentHarness";
 import { PROCESS_EXIT_ENTRY, processExitMessage } from "./processExit";
@@ -68,8 +69,11 @@ import {
   IMPORTER_RESUME,
   importerOpeningMessage,
   importerResumeMessage,
+  resumedSessionMessage,
+  taskReadyMessage,
 } from "@bit/prompts";
 import { SETTLEMENT_ASK_TIMEOUT } from "../run/settlement";
+import { attemptPart, type SliceAttempt } from "../run/sessionSlices";
 import {
   claudeCodeCategories,
   claudeCodeHarness,
@@ -6829,6 +6833,229 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
           "turn.reply: after",
         ]);
       }
+    } finally {
+      if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
+      else process.env["CLAUDE_CONFIG_DIR"] = previous;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * One session three attempts worked in, compacted while the second ran (bug-forge C4 fix 1,
+   * M1), read back through the **real** `getSessionMessages`: attempt A opened it, B reopened
+   * it and was compacted mid-work, C reopened it after. The resume marks sit on both sides of
+   * the boundary, and the compaction keeps B's last reply (`preservedSegment`), which the CLI
+   * re-links after the summary — the shape of every compaction 2.1.316–2.1.332 stored on this
+   * machine.
+   *
+   * The plain read starts at the summary, so A's part and B's mark are gone from it. The whole
+   * read (`wholeSession`) holds every entry once, the summary where it happened. Each attempt's
+   * part is then its own — and, from a read that is still cut, B keeps what followed the
+   * compaction by its time, and A says it was compacted away.
+   */
+  test("a compaction between resume marks: the whole read keeps every mark and each attempt's part; a cut read splits by time", async () => {
+    const SESSION = "00000000-0000-4000-8000-0000000000c4";
+    const u = (n: number) =>
+      `00000000-0000-4000-9000-${String(n).padStart(12, "0")}`;
+    const at = (minute: number, second = 0) =>
+      `2026-11-30T09:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`;
+    const base = { isSidechain: false, sessionId: SESSION, version: "2.1.319" };
+    const user = (
+      n: number,
+      parent: number | null,
+      time: string,
+      content: string,
+      extra = {},
+    ) => ({
+      ...base,
+      parentUuid: parent === null ? null : u(parent),
+      type: "user",
+      message: { role: "user", content },
+      uuid: u(n),
+      timestamp: time,
+      promptSource: "sdk",
+      ...extra,
+    });
+    const reply = (n: number, parent: number, time: string, text: string) => ({
+      ...base,
+      parentUuid: u(parent),
+      type: "assistant",
+      message: {
+        model: "claude-haiku-4-5-20251001",
+        id: `msg_c4_${String(n)}`,
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text }],
+        stop_reason: "end_turn",
+      },
+      uuid: u(n),
+      timestamp: time,
+    });
+    const resumed = (attemptId: string, previous: string) =>
+      resumedSessionMessage({
+        attemptId,
+        previousAttemptId: previous,
+        previousNumber: 1,
+        story: "paused",
+        uncertainCalls: [],
+      });
+    const SUMMARY =
+      "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.";
+    const lines = [
+      user(1, null, at(0), taskReadyMessage("worker-attempt")),
+      reply(2, 1, at(0, 1), "A: tried GET /a."),
+      user(3, 2, at(10), resumed("att_B", "att_A")),
+      reply(4, 3, at(10, 1), "B: I remember GET /a."),
+      {
+        ...base,
+        parentUuid: null,
+        logicalParentUuid: u(4),
+        type: "system",
+        subtype: "compact_boundary",
+        content: "Conversation compacted",
+        isMeta: false,
+        timestamp: at(11),
+        uuid: u(5),
+        level: "info",
+        compactMetadata: {
+          trigger: "auto",
+          preTokens: 160000,
+          durationMs: 30000,
+          postTokens: 9000,
+          preservedSegment: {
+            headUuid: u(4),
+            anchorUuid: u(6),
+            tailUuid: u(4),
+          },
+          preservedMessages: {
+            anchorUuid: u(6),
+            uuids: [u(4)],
+            allUuids: [u(4)],
+          },
+        },
+      },
+      user(
+        6,
+        5,
+        at(11),
+        `${SUMMARY}\n\nSummary:\n1. A tried GET /a; B carried on.`,
+        {
+          isVisibleInTranscriptOnly: true,
+          isCompactSummary: true,
+          promptSource: undefined,
+        },
+      ),
+      reply(7, 6, at(11, 30), "B: carrying on after the compaction."),
+      user(8, 7, at(20), resumed("att_C", "att_B")),
+      reply(9, 8, at(20, 1), "C: carrying on."),
+    ];
+    const root = await mkdtemp(join(tmpdir(), "bit-c4-compacted-"));
+    const previous = process.env["CLAUDE_CONFIG_DIR"];
+    try {
+      const project = join(root, "projects", "-tmp-bit-c4-compacted-ws");
+      await mkdir(project, { recursive: true });
+      await writeFile(
+        join(project, `${SESSION}.jsonl`),
+        `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+      );
+      process.env["CLAUDE_CONFIG_DIR"] = root;
+      const { sdk } = scriptedSdk();
+      const read = (wholeSession: boolean) =>
+        Effect.runPromise(
+          Effect.scoped(
+            Effect.flatMap(AgentHarness, (harness) =>
+              harness.messages(SESSION, { wholeSession }),
+            ).pipe(
+              Effect.provide(
+                claudeCodeHarness({
+                  sdk: {
+                    ...sdk,
+                    sessionMessages: liveClaudeCodeSdk.sessionMessages,
+                  },
+                  controlTimeout: "2 seconds",
+                }),
+              ),
+              Effect.orDie,
+            ),
+          ),
+        );
+      const firstLines = (entries: readonly MessageEntry[]) =>
+        entries.map(
+          (entry) =>
+            `${entry.marker ?? entry.type}: ${entry.text.split("\n")[0] ?? ""}`,
+        );
+      const minute = (m: number, s = 0) => Date.parse(at(m, s));
+      const A: SliceAttempt = {
+        id: "att_A",
+        continues: false,
+        startedAt: minute(0) - 500,
+        endedAt: minute(5),
+      };
+      const B: SliceAttempt = {
+        id: "att_B",
+        continues: true,
+        startedAt: minute(9, 59),
+        endedAt: minute(15),
+      };
+      const C: SliceAttempt = {
+        id: "att_C",
+        continues: true,
+        startedAt: minute(19, 59),
+        endedAt: null,
+      };
+
+      // The whole read: every entry once, in order, the summary where the compaction was.
+      const whole = await read(true);
+      expect(firstLines(whole)).toEqual([
+        'user: <bit_message kind="worker-attempt">',
+        "assistant: A: tried GET /a.",
+        'user: <bit_message kind="worker-session-resume">',
+        "assistant: B: I remember GET /a.",
+        `compacted: ${SUMMARY}`,
+        "assistant: B: carrying on after the compaction.",
+        'user: <bit_message kind="worker-session-resume">',
+        "assistant: C: carrying on.",
+      ]);
+      expect(firstLines(attemptPart(whole, A).entries)).toEqual([
+        'user: <bit_message kind="worker-attempt">',
+        "assistant: A: tried GET /a.",
+      ]);
+      // The compaction happened while B ran: its summary is in B's part, as a compaction.
+      expect(firstLines(attemptPart(whole, B).entries)).toEqual([
+        'user: <bit_message kind="worker-session-resume">',
+        "assistant: B: I remember GET /a.",
+        `compacted: ${SUMMARY}`,
+        "assistant: B: carrying on after the compaction.",
+      ]);
+      expect(firstLines(attemptPart(whole, C).entries)).toEqual([
+        'user: <bit_message kind="worker-session-resume">',
+        "assistant: C: carrying on.",
+      ]);
+
+      // The plain read starts at the summary (B's preserved reply re-linked after it): A's
+      // part and B's mark are not in it.
+      const cut = await read(false);
+      expect(firstLines(cut)).toEqual([
+        `compacted: ${SUMMARY}`,
+        "assistant: B: I remember GET /a.",
+        "assistant: B: carrying on after the compaction.",
+        'user: <bit_message kind="worker-session-resume">',
+        "assistant: C: carrying on.",
+      ]);
+      // Split by time where the marks are gone: B ran when it was compacted, A did not.
+      expect(attemptPart(cut, A)).toEqual({
+        entries: [],
+        missing: "compacted",
+      });
+      expect(firstLines(attemptPart(cut, B).entries)).toEqual([
+        `compacted: ${SUMMARY}`,
+        "assistant: B: I remember GET /a.",
+        "assistant: B: carrying on after the compaction.",
+      ]);
+      expect(firstLines(attemptPart(cut, C).entries)).toEqual([
+        'user: <bit_message kind="worker-session-resume">',
+        "assistant: C: carrying on.",
+      ]);
     } finally {
       if (previous === undefined) delete process.env["CLAUDE_CONFIG_DIR"];
       else process.env["CLAUDE_CONFIG_DIR"] = previous;
