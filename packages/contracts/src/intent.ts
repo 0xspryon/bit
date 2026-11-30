@@ -519,6 +519,31 @@ export const IntentAttemptView = Schema.Struct({
   /** The stopped or uncertain attempt this one resumed, with Resume in another worker…. */
   resumedFrom: Schema.NullOr(Schema.String),
   /**
+   * The attempt whose harness session this one reopened (bug-forge C4): "Continues attempt N"
+   * — the same conversation, so its worker remembers that attempt's work. Absent or null for
+   * one that opened a session of its own.
+   */
+  continuesAttempt: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({ attemptId: Schema.String, number: Schema.Int }),
+    ),
+  ),
+  /**
+   * The later attempt that reopened this one's session (bug-forge C4): "Resumed as attempt
+   * N+1 in the same session". Absent or null until one did.
+   */
+  resumedAs: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({ attemptId: Schema.String, number: Schema.Int }),
+    ),
+  ),
+  /**
+   * Why Resume could not reopen the paused attempt's session, so this attempt started fresh
+   * from its handoff summary (bug-forge C4): the harness's own sentence. Absent or null when
+   * it reopened, or never tried.
+   */
+  reopenRefused: Schema.optional(Schema.NullOr(Schema.String)),
+  /**
    * The goal loop started it by itself (goal-loop slice 6c, automatic dispatch): "Started
    * automatically". False for Run this intent, Resume and a chain's next worker.
    */
