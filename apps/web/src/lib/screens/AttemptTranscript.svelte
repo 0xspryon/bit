@@ -33,6 +33,7 @@
   import AttemptChip from "../components/AttemptChip.svelte";
   import ChatShell from "../components/ChatShell.svelte";
   import IntentDialogs from "../components/IntentDialogs.svelte";
+  import Markdown from "../components/Markdown.svelte";
   import MarkedText from "../components/MarkedText.svelte";
   import MenuButton from "../components/MenuButton.svelte";
   import ModelChip from "../components/ModelChip.svelte";
@@ -566,7 +567,8 @@
           {/if}
         </dd>
         <dt>Reason</dt>
-        <dd class="reason"><MarkedText text={ended.reason} /></dd>
+        <!-- The worker's prose, rendered as the chat renders its replies (fix 2, N2). -->
+        <dd class="reason prose"><Markdown text={ended.reason} /></dd>
         {#if ended.verdict !== "positive" && ended.summary !== null}
           <dd class="wide">
             <details class="summary" open>
@@ -574,13 +576,26 @@
                 <span class="summary-title">Handoff summary</span>
                 <span class="faint">· for the next worker</span>
               </summary>
-              <div class="summary-text">
-                <MarkedText text={ended.summary} />
+              <div class="summary-text prose">
+                <Markdown text={ended.summary} />
               </div>
             </details>
             {#if next !== undefined}
               <p class="next">Next: {next.line}</p>
             {/if}
+          </dd>
+        {/if}
+        {#if attempt?.status === "uncertain" && (attempt.windDown?.uncertainCall ?? null) !== null}
+          <!-- What made it uncertain (fix 2, N1): only a call other than its end, still in
+               flight when the server stopped. -->
+          <dt>Unknown</dt>
+          <dd class="uncertain">
+            In flight when the server stopped, outcome unknown:
+            <ul>
+              {#each (attempt.windDown?.uncertainCall ?? "").split("\n") as call, index (index)}
+                <li class="mono"><MarkedText text={call} code /></li>
+              {/each}
+            </ul>
           </dd>
         {/if}
       </dl>
@@ -874,6 +889,21 @@
     margin-top: 6px;
     color: var(--text-muted);
     font: 400 12px/18px var(--font-sans);
+  }
+  /* A rendered paragraph keeps the card's rhythm: no margin above the first or below the last. */
+  .prose :global(p) {
+    margin: 0 0 6px;
+  }
+  .prose :global(:last-child) {
+    margin-bottom: 0;
+  }
+  .uncertain {
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .uncertain ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
   }
   .next {
     margin: 8px 0 0;

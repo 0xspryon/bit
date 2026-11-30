@@ -613,6 +613,97 @@ describe("a Pause's end with no verdict says what comes next (fix 1, N3)", () =>
   });
 });
 
+describe("the end card after a server stop in the wind-down (fix 2, N1)", () => {
+  const swept = (uncertainCall: string | null): Partial<IntentAttemptView> => ({
+    status: uncertainCall === null ? "interrupted" : "uncertain",
+    result: null,
+    windDown: {
+      why: "paused",
+      at: AT - 10_000,
+      message: "wrap up",
+      forceStoppedAt: null,
+      uncertainCall,
+      end: uncertainCall === null ? "answered" : "server_stopped",
+    },
+    end: {
+      verdict: null,
+      reason: "The goal is pausing; 10 of 40 done.",
+      summary: "Requests 1–10 sent, all 200. Continue from 11.",
+      at: AT - 5_000,
+    },
+  });
+
+  test("nothing else in flight: Goal paused, No verdict, Resume continues — nothing unknown", async () => {
+    await arrived({ chain: 2, attempt: swept(null) });
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Goal paused");
+    expect(head).not.toContain("Outcome unknown");
+    const card = (
+      page()?.querySelector(".end-card")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(card).toContain("No verdict");
+    expect(card).toContain("Next: Resume continues from this summary");
+    expect(card).not.toContain("outcome unknown");
+  });
+
+  test("a call still in flight when the server stopped: Outcome unknown, and the card names that call", async () => {
+    await arrived({
+      chain: 2,
+      attempt: swept("Bash: curl -X POST http://lab/redeem"),
+    });
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Outcome unknown");
+    const card = (
+      page()?.querySelector(".end-card")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(card).toContain(
+      "In flight when the server stopped, outcome unknown: Bash: curl -X POST http://lab/redeem",
+    );
+  });
+});
+
+describe("the end card's reason and summary are the worker's prose, rendered (fix 2, N2)", () => {
+  test("Markdown in them renders as the chat renders a reply: no raw markers", async () => {
+    await arrived({
+      chain: 2,
+      attempt: {
+        result: "negative",
+        end: {
+          verdict: "negative",
+          reason: "Both redeems were refused: see **obs_000004**.",
+          summary:
+            "**What I tried:** POST `/redeem` twice.\n\n- first: 200\n- second: 409",
+          at: AT,
+        },
+      },
+    });
+    const card = page()?.querySelector(".end-card");
+    const said = (card?.textContent ?? "").replace(/\s+/g, " ");
+    expect(said).not.toContain("**");
+    expect(said).not.toContain("`");
+    expect(said).toContain("Reason Both redeems were refused: see obs_000004.");
+    expect(said).toContain("What I tried: POST /redeem twice.");
+    expect(card?.querySelector(".reason strong")?.textContent).toBe(
+      "obs_000004",
+    );
+    expect(card?.querySelector(".summary-text strong")?.textContent).toBe(
+      "What I tried:",
+    );
+    expect(card?.querySelector(".summary-text code")?.textContent).toBe(
+      "/redeem",
+    );
+    expect(
+      [...(card?.querySelectorAll(".summary-text li") ?? [])]
+        .map((each) => each.textContent ?? "")
+        .join("|"),
+    ).toBe("first: 200|second: 409");
+  });
+});
+
 describe("Resume from the attempt's ⋯ menu (fix 1, orchestrator decision)", () => {
   test("opens the new attempt's page", async () => {
     const { app, fake } = await arrived({
