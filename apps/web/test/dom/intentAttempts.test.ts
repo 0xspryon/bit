@@ -106,12 +106,45 @@ const HANDED = intentView({
   ],
 });
 
+/**
+ * bug-forge C4: attempt 1 Paused, attempt 2 reopened its session and was Paused again,
+ * attempt 3 could not reopen it and started fresh.
+ */
+const REOPENED = intentView({
+  intentId: "int_3",
+  question: "Does the refund endpoint double-credit?",
+  status: "claimed",
+  attempts: 3,
+  chain: [worker("claude-haiku-4-5")],
+  attemptList: [
+    attempt({
+      attemptId: "att_p",
+      number: 1,
+      resumedAs: { attemptId: "att_q", number: 2 },
+    }),
+    attempt({
+      attemptId: "att_q",
+      number: 2,
+      resumedFrom: "att_p",
+      continuesAttempt: { attemptId: "att_p", number: 1 },
+    }),
+    attempt({
+      attemptId: "att_r",
+      number: 3,
+      status: "running",
+      endedAt: null,
+      resumedFrom: "att_q",
+      reopenRefused: "Pi no longer holds session ses_1: its file is gone",
+    }),
+  ],
+});
+
 const open = async (status: GoalStatus, intentId: string): Promise<App> => {
   const fake = new FakeServer();
   const goal = goalView({ goalId: "goal_1", status });
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
-  fake.onIntents = () => ok({ intents: [STOPPED, HANDED] });
+  fake.onIntents = () => ok({ intents: [STOPPED, HANDED, REOPENED] });
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -180,5 +213,54 @@ describe("cut cells are whole on hover (bug-forge C1 fix 1, L6)", () => {
     expect(
       attemptRow("att_1")?.querySelector(".who")?.getAttribute("title"),
     ).toBe("Stopped by you · Worker 1 · Server default › claude-haiku-4-5");
+  });
+});
+
+describe("one session, several attempts, on their cards (bug-forge C4)", () => {
+  test("a reopened attempt continues its attempt in the same session; the one it continues says it was resumed so; a fallback says it started fresh and why", async () => {
+    await open("running", "int_3");
+    expect(text(attemptRow("att_p"))).toContain(
+      "Resumed as attempt 2 in the same session.",
+    );
+    expect(text(attemptRow("att_q"))).toContain(
+      "continues attempt 1 in the same session",
+    );
+    expect(text(attemptRow("att_q"))).not.toContain("resumed from attempt 1");
+    expect(text(attemptRow("att_r"))).toContain("resumed from attempt 2");
+    expect(
+      text(attemptRow("att_r")?.querySelector(".started-fresh") ?? null),
+    ).toBe(
+      "Started fresh: the paused session could not be reopened — Pi no longer holds session ses_1: its file is gone.",
+    );
+    expect(
+      text(attemptRow("att_q")?.querySelector(".started-fresh") ?? null),
+    ).toBe("");
+  });
+
+  test("Resume's dialog says when the same worker reopens the attempt's own session, and when a fresh one starts", async () => {
+    const app = await open("running", "int_3");
+    app.openIntentDialog({
+      kind: "resume",
+      intentId: "int_3",
+      attemptId: "att_q",
+    });
+    await settle();
+    expect(text(document.querySelector(".reopens"))).toBe(
+      "Worker 1 reopens attempt 2's session as a new attempt: it keeps its whole conversation. If the harness no longer holds the session, it starts fresh from the handoff summary.",
+    );
+    app.closeIntentDialog();
+    await settle();
+    // A stopped attempt is never reopened, even by its own worker: the handoff, as before.
+    app.openIntentDialog({
+      kind: "resume",
+      intentId: "int_1",
+      attemptId: "att_1",
+    });
+    app.intentDialogWorker = 0;
+    await settle();
+    expect(document.querySelector(".reopens")).toBeNull();
+    expect(text(document.querySelector("#intent-dialog-form"))).toContain(
+      "A new attempt continues from attempt 1: it gets the Next-worker handoff brief",
+    );
   });
 });

@@ -665,7 +665,13 @@
                 {#if attempt.startedAutomatically === true}
                   <span class="faint">· started automatically</span>
                 {/if}
-                {#if attempt.resumedFrom !== null}
+                {#if (attempt.continuesAttempt ?? null) !== null}
+                  <!-- It reopened that attempt's harness session (bug-forge C4). -->
+                  <span class="faint"
+                    >· continues attempt {attempt.continuesAttempt?.number} in the
+                    same session</span
+                  >
+                {:else if attempt.resumedFrom !== null}
                   {@const from = intent.attemptList.find(
                     (each) => each.attemptId === attempt.resumedFrom,
                   )}
@@ -730,6 +736,17 @@
                 <p class="quiet recovery-line" data-recovery="uncertain">
                   bit could not learn how this attempt ended. Resume it with a
                   worker, or Reopen the intent.
+                </p>
+              {/if}
+              {#if (attempt.reopenRefused ?? null) !== null}
+                <!-- Resume could not reopen the paused session (bug-forge C4). -->
+                <p class="quiet started-fresh">
+                  Started fresh: the paused session could not be reopened — {attempt.reopenRefused}.
+                </p>
+              {/if}
+              {#if (attempt.resumedAs ?? null) !== null}
+                <p class="quiet resumed-as">
+                  Resumed as attempt {attempt.resumedAs?.number} in the same session.
                 </p>
               {/if}
               {#if (attempt.folder ?? null) !== null}

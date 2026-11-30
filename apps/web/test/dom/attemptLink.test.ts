@@ -613,6 +613,119 @@ describe("a Pause's end with no verdict says what comes next (fix 1, N3)", () =>
   });
 });
 
+describe("one session, several attempts (bug-forge C4)", () => {
+  const paused: Partial<IntentAttemptView> = {
+    status: "interrupted",
+    result: null,
+    windDown: {
+      why: "paused",
+      at: AT - 10_000,
+      message: "wrap up",
+      forceStoppedAt: null,
+      uncertainCall: null,
+      end: "answered",
+    },
+    end: {
+      verdict: null,
+      reason: "The goal is pausing; 10 of 40 done.",
+      summary: "Requests 1–10 sent, all 200. Continue from 11.",
+      at: AT - 5_000,
+    },
+  };
+
+  test("the paused attempt's end card: Resumed as attempt 2 in the same session, on the card and the sub-line", async () => {
+    await arrived({
+      chain: 2,
+      attempt: { ...paused, resumedAs: { attemptId: "att_9", number: 2 } },
+      more: [
+        attemptOf({
+          attemptId: "att_9",
+          number: 2,
+          status: "running",
+          endedAt: null,
+          result: null,
+          startedAt: AT,
+          resumedFrom: ATTEMPT,
+          continuesAttempt: { attemptId: ATTEMPT, number: 1 },
+        }),
+      ],
+    });
+    const card = (
+      page()?.querySelector(".end-card")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(card).toContain("Next: Resumed as attempt 2 in the same session");
+    expect(card).not.toContain("Resume continues from this summary");
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Resumed as attempt 2 in the same session");
+    // The paused attempt opened its session: no "Continues" link on its page.
+    expect(page()?.querySelector(".continues")?.outerHTML ?? "").toBe("");
+  });
+
+  test("the resumed attempt's page opens with Continues attempt 1, a link to it", async () => {
+    const { app } = await arrived({
+      attempt: {
+        status: "running",
+        endedAt: null,
+        result: null,
+        number: 2,
+        continuesAttempt: { attemptId: "att_5", number: 1 },
+        resumedFrom: "att_5",
+      },
+      more: [
+        attemptOf({
+          attemptId: "att_5",
+          number: 1,
+          status: "interrupted",
+          resumedAs: { attemptId: ATTEMPT, number: 2 },
+        }),
+      ],
+    });
+    const line = page()?.querySelector(".continues");
+    expect((line?.textContent ?? "").replace(/\s+/g, " ").trim()).toBe(
+      "Continues attempt 1 in the same session: its worker remembers that attempt's work.",
+    );
+    expect(line?.querySelector("a")?.getAttribute("href") ?? "").toBe(
+      "/t/acme-corp/goals/goal_1/intents/intent-1/attempts/att_5",
+    );
+    // It comes before the conversation.
+    const order = page()?.innerHTML ?? "";
+    expect(order.indexOf('class="continues')).toBeLessThan(
+      order.indexOf('class="thread'),
+    );
+    line
+      ?.querySelector("a")
+      ?.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }),
+      );
+    await settle();
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal_1/intents/intent-1/attempts/att_5",
+    );
+  });
+
+  test("a resume that could not reopen the session says it started fresh, and why", async () => {
+    await arrived({
+      attempt: {
+        status: "running",
+        endedAt: null,
+        result: null,
+        resumedFrom: "att_5",
+        reopenRefused:
+          "the Claude Code session store holds no transcript for session ses_1",
+      },
+    });
+    expect(
+      (page()?.querySelector(".started-fresh")?.textContent ?? "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    ).toBe(
+      "Started fresh: the paused session could not be reopened — the Claude Code session store holds no transcript for session ses_1.",
+    );
+  });
+});
+
 describe("the end card after a server stop in the wind-down (fix 2, N1)", () => {
   const swept = (uncertainCall: string | null): Partial<IntentAttemptView> => ({
     status: uncertainCall === null ? "interrupted" : "uncertain",

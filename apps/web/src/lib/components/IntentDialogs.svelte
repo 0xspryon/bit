@@ -40,6 +40,30 @@
       ? app.intentDialogDefinition
       : (intent?.chain.at(app.intentDialogWorker)?.definitionId ?? "worker"),
   );
+  /**
+   * Whether this Resume reopens the attempt's own harness session (bug-forge C4), as the
+   * server decides it: the attempt was cut off without a verdict (Paused, or a server stop or
+   * crash), no later attempt reopened it, and the same chain worker runs it as the same
+   * definition on the instance it ran on. The server still falls back to fresh when the
+   * harness no longer holds the session.
+   */
+  let reopens = $derived.by(() => {
+    if (dialog?.kind !== "resume" || attempt === undefined) return false;
+    const worker = intent?.chain.at(app.intentDialogWorker);
+    return (
+      (attempt.status === "interrupted" || attempt.status === "uncertain") &&
+      attempt.stop === null &&
+      attempt.startRefusal === null &&
+      (attempt.end?.verdict ?? null) === null &&
+      (attempt.resumedAs ?? null) === null &&
+      attempt.chainIndex === app.intentDialogWorker &&
+      resumeDefinition === attempt.definitionId &&
+      worker !== undefined &&
+      (worker.pill.harness === null ||
+        attempt.pill.harness === null ||
+        worker.pill.harness === attempt.pill.harness)
+    );
+  });
   let title = $derived(
     dialog === null
       ? ""
@@ -154,12 +178,23 @@
             placeholder="Shown on the attempt"
             bind:value={app.intentDialogText}
             disabled={app.intentDialogBusy}></textarea>
+        {:else if reopens}
+          <!-- bug-forge C4: the same worker, as the same definition, on the instance it ran
+               on, reopens the paused attempt's own session. -->
+          <p class="reopens">
+            Worker {app.intentDialogWorker + 1} reopens attempt {attempt?.number ??
+              "?"}'s session as a new attempt: it keeps its whole conversation.
+            If the harness no longer holds the session, it starts fresh from the
+            handoff summary.
+          </p>
         {:else}
           <p>
             A new attempt continues from attempt {attempt?.number ?? "?"}: it
             gets the Next-worker handoff brief and can read the earlier
             attempts.
           </p>
+        {/if}
+        {#if dialog.kind === "resume"}
           <fieldset class="choices">
             <legend>Which worker runs it</legend>
             {#each intent.chain as worker, index (index)}
