@@ -511,6 +511,8 @@ const world = (options?: {
     readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
     readonly harness?: AgentHarness["Service"] | undefined;
     readonly messagesFail?: "not_found" | "unreachable" | undefined;
+    /** Every prompt of this process fails, the one that opens a session included. */
+    readonly promptFails?: boolean | undefined;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
@@ -1456,6 +1458,34 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     ).toBe(true);
     expect((await rowOf(process.runtime))?.factsRevision).toBe(1);
     await process.runtime.dispose();
+  });
+
+  test("a reopen whose message the harness does not take leaves the session untold too", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await writeFact(first.runtime, "FACT ONE.");
+    await first.runtime.dispose();
+    // The session resumes, and the prompt that would have carried the set fails.
+    const failing = make({ continuation: resumable(root), promptFails: true });
+    const refused = await failing.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        Effect.result(
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "one" }),
+        ),
+      ),
+    );
+    expect(refused._tag).toBe("Failure");
+    expect(failing.recorder.created[0]?.resumed).toBeDefined();
+    expect((await rowOf(failing.runtime))?.factsRevision).toBe(0);
+    await failing.runtime.dispose();
+    const third = make({ continuation: resumable(root) });
+    await sending(third.runtime, "two");
+    expect(
+      lastPrompt(third).startsWith(`${factsChangedMessage(["FACT ONE."])}\n\n`),
+    ).toBe(true);
+    expect((await rowOf(third.runtime))?.factsRevision).toBe(1);
+    await third.runtime.dispose();
   });
 
   test("a session opened before facts existed is told none by its prompt and gets the set with its first message, though the target has no fact yet", async () => {
