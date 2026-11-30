@@ -24,7 +24,7 @@ import {
   INCONCLUSIVE_REASON_PARAMETER,
   InconclusiveReason,
 } from "./inconclusiveReason";
-import { optionalNone } from "./none";
+import { optionalNoneWord } from "./none";
 
 const EpochMillis = Schema.Finite.annotate({
   description: "Milliseconds since the Unix epoch",
@@ -52,9 +52,10 @@ export const EndAttemptInput = Schema.Struct({
   verdict: Schema.optional(Schema.NullOr(AttemptVerdict)),
   /**
    * Why the verdict is inconclusive (findings loop F1): required with `inconclusive`,
-   * refused with any other verdict and with none. Absent and null both read as absent.
+   * refused with any other verdict and with none. Absent, null and the word "null" all
+   * read as absent (`optionalNoneWord`).
    */
-  inconclusiveReason: optionalNone(InconclusiveReason, {
+  inconclusiveReason: optionalNoneWord(InconclusiveReason, {
     description: INCONCLUSIVE_REASON_PARAMETER,
   }),
   reason: paragraph,
