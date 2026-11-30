@@ -642,6 +642,75 @@ export const resumeAfterPauseValues = (input: ResumeAfterPauseInput) => {
 };
 
 /**
+ * How the attempt a resumed session continues was cut off (bug-forge C4): its goal's Pause
+ * wound it down (`paused`), or stopped it before it had (`paused_cut_off`); or the server
+ * stopped under it (`server_stopped`), or died without anyone learning how its last turn
+ * ended (`outcome_unknown`).
+ */
+export type ResumedSessionStory =
+  "paused" | "paused_cut_off" | "server_stopped" | "outcome_unknown";
+
+/** What the "Resume after pause" brief says in a reopened session (bug-forge C4). */
+export interface ResumedSessionInput {
+  /** The new attempt this session now works as. */
+  readonly attemptId: string;
+  /** The attempt it continues: its id and its number among the intent's attempts. */
+  readonly previousAttemptId: string;
+  readonly previousNumber: number;
+  readonly story: ResumedSessionStory;
+  /** The tool calls in flight when it was cut off, whose outcome is unknown. */
+  readonly uncertainCalls: readonly string[];
+}
+
+const RESUMED_SESSION_STORIES: Record<ResumedSessionStory, string> = {
+  paused:
+    "the operator paused this goal and you wound down; the operator has now resumed it",
+  paused_cut_off:
+    "the operator paused this goal, and you were stopped before you had finished winding down; the operator has now resumed it",
+  server_stopped:
+    "bit's server stopped while you worked, and has started again",
+  outcome_unknown:
+    "bit's server stopped while you worked, without learning how your last turn ended, and has started again",
+};
+
+/**
+ * The "Resume after pause" brief as a **reopened** session reads it (bug-forge C4; the brief
+ * keeps its id, `resume-after-pause`): the worker keeps its whole conversation, so it is told
+ * only what changed — it is a new attempt now, the target may have moved, its task and
+ * state are to be read again, and a call cut off by the stop may or may not have landed. The
+ * first line names the attempt the session now works as: it is what splits one session's
+ * conversation into each attempt's part.
+ */
+export const resumedSessionText = (input: ResumedSessionInput): string => {
+  const calls = input.uncertainCalls.filter((call) => call.trim() !== "");
+  return [
+    `This session now works as attempt ${input.attemptId}.`,
+    "",
+    `You are resuming the same conversation as a new attempt on the same intent. Until now you worked as attempt ${String(input.previousNumber)} (${input.previousAttemptId}); ${RESUMED_SESSION_STORIES[input.story]}. What you did, saw and recorded before stays yours to build on.`,
+    "",
+    "Before you carry on:",
+    "",
+    "- The target may have changed while you were paused: what you saw before may no longer hold.",
+    "- Re-read your task with bit_read_task before anything else. bit refuses your bit tools that",
+    "  write until you have, and your bit tools now act for this attempt: use the ones you are",
+    "  offered now, not the names earlier in this conversation.",
+    "- Re-check any state you depend on — a login, a token, an object you created — before you",
+    "  use it again.",
+    "- A tool call cut off by the stop may or may not have landed: check whether it took effect",
+    calls.length === 0
+      ? "  before you repeat it."
+      : "  before you repeat it. These were in flight:",
+    ...calls.map((call) => `  - ${call}`),
+    "- Record what you observe with record_observation, as always, and end with end_attempt when",
+    "  you are done.",
+  ].join("\n");
+};
+
+/** The attempt a reopened session's resume message names: what its first line says. */
+export const resumedSessionAttemptOf = (framing: string): string | undefined =>
+  /^This session now works as attempt ([A-Za-z0-9_-]+)\./.exec(framing)?.[1];
+
+/**
  * A steer from the planner's main agent into a running worker attempt (decision 4): bit's
  * framing and the main agent's message, in one `attempt-steer` tag. The message is the main
  * agent's words, so its tag spellings are made inert.

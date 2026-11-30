@@ -219,6 +219,7 @@ import {
   type ScopeHandle,
 } from "./userScopes";
 import { workerHistorySdk } from "./claudeHistory";
+import { wholeSessionMessages } from "./claudeWholeSession";
 import {
   defaultClaudeConfigDir,
   transcriptDirectory,
@@ -498,6 +499,12 @@ export interface ClaudeContextUsage {
 export interface HistoryReadOptions {
   readonly dir?: string;
   readonly signal?: AbortSignal;
+  /**
+   * `sessionMessages` only: the session's **whole** conversation, across its compactions
+   * (`claudeWholeSession.ts`, bug-forge C4 fix 1), rather than the SDK's read, which starts at
+   * the last compaction's summary.
+   */
+  readonly whole?: boolean;
 }
 
 /**
@@ -546,8 +553,10 @@ export interface ClaudeCodeSdk {
 /** The real SDK. The default, and the only thing the server passes. */
 export const liveClaudeCodeSdk: ClaudeCodeSdk = {
   query: (params) => sdkQuery(params) satisfies Query,
-  sessionMessages: (sessionId, { dir }) =>
-    sdkGetSessionMessages(sessionId, dir === undefined ? {} : { dir }),
+  sessionMessages: (sessionId, { dir, whole }) =>
+    whole === true
+      ? wholeSessionMessages(sessionId, defaultClaudeConfigDir(), { dir })
+      : sdkGetSessionMessages(sessionId, dir === undefined ? {} : { dir }),
   sessionInfo: (sessionId, { dir }) =>
     sdkGetSessionInfo(sessionId, dir === undefined ? {} : { dir }),
   subagentMessages: (sessionId, agentId, { dir }) =>
@@ -5744,10 +5753,11 @@ export const claudeCodeHarness = (
         const directory = record?.directory;
         const entries = yield* Effect.tryPromise({
           try: (signal) =>
-            sdk.sessionMessages(
-              sessionId,
-              directory === undefined ? { signal } : { dir: directory, signal },
-            ),
+            sdk.sessionMessages(sessionId, {
+              signal,
+              ...(directory === undefined ? {} : { dir: directory }),
+              ...(read?.wholeSession === true ? { whole: true } : {}),
+            }),
           catch: (cause) =>
             transport(
               "message.list",

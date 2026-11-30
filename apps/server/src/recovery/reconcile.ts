@@ -159,12 +159,24 @@ export const reconcileAttempt = Effect.fn("reconcileAttempt")(function* (
     .filter((line) => line.trim() !== "" && !line.startsWith("end_attempt:"));
   const answeredWindDown =
     endedInWindDown && inFlight.length === 0 && mapped !== "running";
+  /*
+   * It reopened an earlier attempt's session (bug-forge C4): the harness answers for the
+   * session, whose last finished turn may be that earlier attempt's — this one may have died
+   * before its own first message went in. A finished turn is therefore not this attempt's
+   * success on the harness's word alone: it stays `uncertain`, and Resume reopens it again.
+   */
+  const reopenedUnsure =
+    attempt.continues_attempt_id !== null &&
+    mapped === "succeeded" &&
+    !endedWithVerdict;
   const proposed =
     endedWithVerdict && mapped !== "running"
       ? "succeeded"
       : answeredWindDown
         ? "interrupted"
-        : mapped;
+        : reopenedUnsure
+          ? "uncertain"
+          : mapped;
 
   const outcome = yield* store.recordRecovery({
     attemptId: attempt.id,
@@ -173,9 +185,11 @@ export const reconcileAttempt = Effect.fn("reconcileAttempt")(function* (
     detail:
       proposed === mapped
         ? report.detail
-        : answeredWindDown
-          ? `its worker ended the attempt ${attempt.end_verdict === null ? "without a verdict" : attempt.end_verdict} with end_attempt while its goal wound down, before the server stopped, and nothing else was in flight; the harness said: ${report.detail}`
-          : `its worker ended the attempt ${attempt.end_verdict ?? ""} with end_attempt before it was cut off, and that end stands; the harness said: ${report.detail}`,
+        : reopenedUnsure
+          ? `it reopened attempt ${attempt.continues_attempt_id ?? ""}'s harness session, and the harness's answer may be about that attempt's turn rather than its own; the harness said: ${report.detail}`
+          : answeredWindDown
+            ? `its worker ended the attempt ${attempt.end_verdict === null ? "without a verdict" : attempt.end_verdict} with end_attempt while its goal wound down, before the server stopped, and nothing else was in flight; the harness said: ${report.detail}`
+            : `its worker ended the attempt ${attempt.end_verdict ?? ""} with end_attempt before it was cut off, and that end stands; the harness said: ${report.detail}`,
     ...(endedInWindDown
       ? {
           windDown: answeredWindDown

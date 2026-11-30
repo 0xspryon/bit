@@ -48,9 +48,16 @@ import { transcriptDirectory } from "./claudeTranscriptFile";
 /** What one read asks. */
 export type HistoryRequest =
   | {
-      readonly op: "sessionInfo" | "sessionMessages" | "listSubagents";
+      readonly op: "sessionInfo" | "listSubagents";
       readonly sessionId: string;
       readonly dir?: string;
+    }
+  | {
+      readonly op: "sessionMessages";
+      readonly sessionId: string;
+      readonly dir?: string;
+      /** The whole conversation, across compactions (`claudeWholeSession.ts`). */
+      readonly whole?: boolean;
     }
   | {
       readonly op: "subagentMessages";
@@ -340,12 +347,13 @@ export const workerHistorySdk = (
           (decodeInfo(value) ?? undefined) as SDKSessionInfo | undefined,
         signal,
       ),
-    sessionMessages: (sessionId, { dir, signal }) =>
+    sessionMessages: (sessionId, { dir, signal, whole }) =>
       read(
         {
           op: "sessionMessages",
           sessionId,
           ...(dir === undefined ? {} : { dir }),
+          ...(whole === true ? { whole } : {}),
         },
         (value) => decodeMessages(value) as readonly SessionMessage[],
         signal,

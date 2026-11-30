@@ -1418,6 +1418,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [26, "agent_records"],
       [27, "agent_file_not_offered"],
       [28, "attempt_end"],
+      [29, "attempt_session_reopen"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2901,5 +2902,78 @@ describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
         end_operation_id: null,
       },
     ]);
+  });
+});
+
+describe("0029: Resume reopens the paused attempt's session (bug-forge C4)", () => {
+  test("upgrading keeps every attempt, none continuing another; a second running attempt on one session is refused, a settled one beside it is not", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 29,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const insert = (
+      sql: SqlClient.SqlClient,
+      id: string,
+      status: string,
+      session: string | null,
+      continues: string | null = null,
+    ) =>
+      continues === null
+        ? sql`INSERT INTO attempts (
+                id, intent_id, target_id, worker_id, provider_id, model_id, status,
+                started_at, harness_session_id
+              ) VALUES (${id}, 'int-1', 'acme', 'w', 'p', 'm', ${status}, 1, ${session})`
+        : sql`INSERT INTO attempts (
+                id, intent_id, target_id, worker_id, provider_id, model_id, status,
+                started_at, harness_session_id, continues_attempt_id
+              ) VALUES (${id}, 'int-1', 'acme', 'w', 'p', 'm', ${status}, 1, ${session},
+                        ${continues})`;
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql.unsafe("PRAGMA foreign_keys = OFF");
+        yield* insert(sql, "att-old", "interrupted", "ses-1");
+        yield* insert(sql, "att-none", "running", null);
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql.unsafe("PRAGMA foreign_keys = OFF");
+        const kept = yield* sql<
+          Record<string, unknown>
+        >`SELECT id, continues_attempt_id, reopen_refused FROM attempts ORDER BY id`;
+        const results = [];
+        // A reopen of att-old: running on its session, continuing it.
+        results.push(
+          (yield* Effect.result(
+            insert(sql, "att-new", "running", "ses-1", "att-old"),
+          ))._tag,
+        );
+        // A second running attempt on the same session: refused.
+        results.push(
+          (yield* Effect.result(
+            insert(sql, "att-twin", "running", "ses-1", "att-old"),
+          ))._tag,
+        );
+        // Sessionless rows never collide.
+        results.push(
+          (yield* Effect.result(insert(sql, "att-none-2", "running", null)))
+            ._tag,
+        );
+        return { kept, results };
+      }),
+    );
+    expect(read.kept).toEqual([
+      { id: "att-none", continues_attempt_id: null, reopen_refused: null },
+      { id: "att-old", continues_attempt_id: null, reopen_refused: null },
+    ]);
+    expect(read.results).toEqual(["Success", "Failure", "Success"]);
   });
 });

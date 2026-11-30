@@ -133,6 +133,8 @@ import {
   attemptSteerText,
   attemptStopText,
   END_ATTEMPT_REMINDER_TEXT,
+  resumedSessionText,
+  type ResumedSessionInput,
   goalAgentMessageText,
   OPERATOR_WORKER_MESSAGE_TEXT,
   handoffBriefValues,
@@ -398,7 +400,7 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     id: "resume-after-pause",
     name: "Resume after pause",
     description:
-      "What a new attempt on an intent the pause held is told: how the attempt before it ended, its handoff summary and last requests, and that it can read every earlier attempt.",
+      "What a new attempt on an intent the pause held is told: how the attempt before it ended, its handoff summary and last requests, and that it can read every earlier attempt. When Resume reopens the paused attempt's own session (same harness instance and worker), it is told instead that it now works as a new attempt, that the target may have changed, to re-read its task and re-check its state, and that a call cut off by the stop may or may not have landed.",
     sentWhen:
       "You resume a paused goal and an intent whose work the pause held starts again",
     fromTo: "App → resuming Worker",
@@ -1087,6 +1089,19 @@ export const attemptStopMessage = (reason: string, message: string): string =>
  * The reminder a worker gets once when its turn ends without `end_attempt` (bug-forge C3),
  * in its own bit-only tag.
  */
+/**
+ * The first message into a reopened session (bug-forge C4): the "Resume after pause" brief as
+ * a resumed session reads it, in a `worker-session-resume` tag.
+ */
+export const resumedSessionMessage = (input: ResumedSessionInput): string =>
+  wrapBitMessage({
+    kind: "worker-session-resume",
+    framing: resumedSessionText({
+      ...input,
+      uncertainCalls: input.uncertainCalls.map((call) => neutraliseTag(call)),
+    }),
+  });
+
 export const endAttemptReminderMessage = (): string =>
   wrapBitMessage({
     kind: "end-attempt-reminder",

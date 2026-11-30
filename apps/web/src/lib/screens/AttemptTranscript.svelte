@@ -58,7 +58,7 @@
     whenText,
   } from "../goalFormat";
   import { IconAngleLeft, IconEllipsisH, IconFlag } from "../icons";
-  import { pathOf } from "../place";
+  import { applyPlace, pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
 
@@ -128,6 +128,11 @@
    */
   let next = $derived.by(() => {
     if (intent === undefined || attempt === undefined) return undefined;
+    // A later attempt reopened this one's session (bug-forge C4): that is what came next.
+    if ((attempt.resumedAs ?? null) !== null) {
+      const line = `Resumed as attempt ${String(attempt.resumedAs?.number)} in the same session`;
+      return { name: "Resumed", pill: "", state: "", line };
+    }
     if (attempt.chainIndex === null) return undefined;
     /*
      * An end without a verdict in a Pause is Paused (fix 1, N3): the same chain worker
@@ -199,6 +204,8 @@
     if (attempt === undefined || chip === undefined) return "";
     if (attempt.stop?.by === "planner")
       return attempt.stop.reason ?? "Stopped by planner";
+    // Reopened by a later attempt (bug-forge C4), whatever ended it.
+    if (next?.name === "Resumed") return next.line;
     // Paused with no verdict (fix 1, N3): what comes next.
     if (ended?.verdict === null && next !== undefined)
       return next.name === "Resume"
@@ -499,6 +506,25 @@
     }),
   });
 
+  /**
+   * The attempt whose session this one reopened (bug-forge C4): the page opens with a link to
+   * it, as the conversation before this attempt's part is there.
+   */
+  let continued = $derived.by(() => {
+    const from = attempt?.continuesAttempt ?? null;
+    if (from === null || intent === undefined) return undefined;
+    return {
+      number: from.number,
+      place: {
+        kind: "attempt" as const,
+        targetId: app.viewTargetId,
+        attemptId: from.attemptId,
+        goalId: intent.goalId,
+        intentId: intent.intentId,
+      },
+    };
+  });
+
   /** The intent's row on the Intents tab, this attempt in view: the way back. */
   let back = $derived(
     intent === undefined
@@ -692,6 +718,25 @@
     {/if}
   </header>
 
+  {#if continued !== undefined}
+    <!-- A reopened session's earlier part is the attempt it continues (bug-forge C4). -->
+    <p class="continues">
+      Continues
+      <a
+        href={pathOf(continued.place)}
+        onclick={(event) => {
+          if (!routedInApp(event) || continued === undefined) return;
+          event.preventDefault();
+          void applyPlace(app, continued.place);
+        }}>attempt {continued.number}</a
+      >
+      in the same session: its worker remembers that attempt's work.
+    </p>
+  {:else if (attempt?.reopenRefused ?? null) !== null}
+    <p class="continues started-fresh">
+      Started fresh: the paused session could not be reopened — {attempt?.reopenRefused}.
+    </p>
+  {/if}
   <div class="thread">
     {#key attemptId}
       <ChatShell
@@ -710,6 +755,20 @@
 </div>
 
 <style>
+  /* bug-forge C4: the link to the attempt a reopened session continues, above its part. */
+  .continues {
+    margin: 0;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--border-muted);
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+  .continues a {
+    color: var(--text-base);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 3px;
+  }
   .attempt-page {
     display: flex;
     flex: 1;

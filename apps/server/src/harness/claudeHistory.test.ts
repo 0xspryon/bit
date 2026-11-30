@@ -91,6 +91,26 @@ describe("a read in the instance's folder", () => {
     expect(await sdk.listSubagents(SESSION, {})).toEqual([]);
   }, 20_000);
 
+  test("a whole read (bug-forge C4 fix 1) crosses the compaction in the instance's folder; a plain read starts at its summary", async () => {
+    const sdk = workerHistorySdk(base, { configDir });
+    const words = (entries: readonly { readonly message: unknown }[]) =>
+      entries.map((entry) => {
+        const content = (entry.message as { content?: unknown }).content;
+        return typeof content === "string"
+          ? (content.split("\n")[0] ?? "")
+          : JSON.stringify(content);
+      });
+    const plain = words(await sdk.sessionMessages(SESSION, {}));
+    const whole = words(await sdk.sessionMessages(SESSION, { whole: true }));
+    expect(plain[0]).toStartWith("This session is being continued");
+    expect(whole.slice(0, 3)).toEqual([
+      "Reply with the single word before.",
+      '[{"type":"text","text":"before"}]',
+      plain[0] ?? "",
+    ]);
+    expect(whole.slice(2)).toEqual(plain);
+  }, 20_000);
+
   test("a session the folder does not hold is no session, not a failure", async () => {
     const sdk = workerHistorySdk(base, { configDir });
     expect(

@@ -35,6 +35,7 @@ import {
   projectReplay,
   type ReplayUserAs,
 } from "./liveTranscript";
+import { attemptPart } from "./sessionSlices";
 
 /**
  * The messages that open an attempt: a trigger pointing at `bit_read_task` (or, before goal
@@ -177,6 +178,80 @@ const untakenItem = (
   return { ...frame, id: `untaken:${message.messageId}` };
 };
 
+/**
+ * What Claude Code's interrupt marker (`[Request interrupted by user for tool use]`) says when
+ * bit itself ended the worker's turn after its end_attempt (bug-forge C4, C3 review 3 N3): the
+ * marker reads as the operator's Stop otherwise.
+ */
+export const BIT_ENDED_TURN_TEXT =
+  "bit ended the worker's turn: it had ended its attempt with end_attempt";
+
+/**
+ * What Claude Code's interrupt marker says when bit's server stopping ended the worker's turn
+ * (bug-forge C4 fix 1, N1): the CLI writes it as the user's, and a server stop is not one.
+ */
+export const SERVER_STOPPED_TURN_TEXT =
+  "bit's server stopped while the worker ran, which ended its turn";
+
+/**
+ * Whether the attempt's run was ended by bit's server stopping (N1): `interrupted` with no
+ * Stop of anybody's, no end of its worker's own, and no wind-down that ended another way.
+ */
+export const serverStoppedRun = (row: {
+  readonly status: string;
+  readonly stopped_at: number | null;
+  readonly end_at: number | null;
+  readonly wind_down_end: string | null;
+  readonly start_refusal: string | null;
+}): boolean =>
+  row.status === "interrupted" &&
+  row.stopped_at === null &&
+  row.end_at === null &&
+  row.start_refusal === null &&
+  (row.wind_down_end === null || row.wind_down_end === "server_stopped");
+
+const isInterruptMarker = (item: LiveItem): boolean =>
+  item.kind === "turn.other" && item.headline === "interrupted";
+
+/**
+ * The interrupt markers bit caused, said as bit's, never as a Stop of the operator's:
+ *
+ * - after the worker's own end (`endAt`), each marker at or after it, as
+ *   {@link BIT_ENDED_TURN_TEXT} — an ended attempt takes no Stop;
+ * - when the server's stop ended the run (`serverStopped`), the **last** marker of its part,
+ *   when nothing the worker did follows it, as {@link SERVER_STOPPED_TURN_TEXT}. The server
+ *   records the end after it has ended the session, so the marker's time says nothing; its
+ *   place does — the stop was the last thing that happened to the run. An earlier marker
+ *   (a turn the operator's Send now cut) stays as the harness wrote it.
+ */
+const bitCutMarkers = (
+  items: readonly LiveItem[],
+  cut: {
+    readonly endAt?: number | null | undefined;
+    readonly serverStopped?: boolean | undefined;
+  },
+): readonly LiveItem[] => {
+  const endAt = cut.endAt;
+  const ended =
+    endAt === null || endAt === undefined
+      ? items
+      : items.map((item) =>
+          isInterruptMarker(item) && item.at >= endAt
+            ? { ...item, body: BIT_ENDED_TURN_TEXT }
+            : item,
+        );
+  if (cut.serverStopped !== true) return ended;
+  const last = ended.map(isInterruptMarker).lastIndexOf(true);
+  if (
+    last < 0 ||
+    ended.slice(last + 1).some((item) => item.kind !== "turn.other")
+  )
+    return ended;
+  return ended.map((item, index) =>
+    index === last ? { ...item, body: SERVER_STOPPED_TURN_TEXT } : item,
+  );
+};
+
 /** How long the harness is given to answer: a round's five seconds, for its reasons. */
 export const ATTEMPT_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
 
@@ -211,6 +286,28 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
   readonly harnessInstanceId: string | null;
   /** Whether the attempt runs now: an empty answer is then `pending`, not `none`. */
   readonly running: boolean;
+  /**
+   * When its worker ended it with end_attempt (the row's `end_at`): Claude Code's interrupt
+   * marker after it is bit's own cut, and says so (bug-forge C4, C3 review 3 N3).
+   */
+  readonly endAt?: number | null | undefined;
+  /**
+   * bit's server stopping ended its run (`serverStoppedRun`, bug-forge C4 fix 1, N1): Claude
+   * Code's last interrupt marker is that stop, and says so.
+   */
+  readonly serverStopped?: boolean | undefined;
+  /**
+   * It reopened an earlier attempt's harness session (bug-forge C4): its part of that session
+   * begins at its own resume message. Without it, the attempt opened the session, and its part
+   * ends where a later attempt reopened it (`sessionSlices.ts`).
+   */
+  readonly continues?: boolean | undefined;
+  /**
+   * Its row's start and end (bug-forge C4 fix 1, M1): what tells its part in a read a
+   * compaction cut (`sessionSlices.ts`).
+   */
+  readonly startedAt?: number | undefined;
+  readonly endedAt?: number | null | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
   /**
@@ -258,7 +355,8 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
   const displayName = resolved.success.instance.displayName;
   const fetched = yield* Effect.result(
     Effect.timeout(
-      resolved.success.harness.messages(sessionId),
+      // The whole session: a compaction must not drop where each part begins (C4 fix 1).
+      resolved.success.harness.messages(sessionId, { wholeSession: true }),
       input.fetchTimeout ?? ATTEMPT_NARRATION_FETCH_TIMEOUT,
     ),
   );
@@ -291,18 +389,43 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
           `${displayName} no longer has anything under this attempt's session: its transcript is gone. Harnesses delete their own transcripts after a while, so this is the normal answer for an older attempt.`,
         );
   }
-  const { entries, classify } = attemptUserEntries(fetched.success);
-  const projected = projectReplay({
-    entries,
-    subject: { _tag: "attempt", attemptId: input.attemptId },
-    harnessSessionId: sessionId,
-    users: classify,
-    fallbackAt: Date.now(),
-  }).items;
-  // Read from the harness's own entries: the operator bubble the replay draws keeps none.
-  const written = new Set(
-    fetched.success.flatMap((entry) => entry.messageIds ?? []),
+  // Only this attempt's part of a session several attempts worked in (bug-forge C4).
+  const part = attemptPart(fetched.success, {
+    id: input.attemptId,
+    continues: input.continues === true,
+    startedAt: input.startedAt,
+    endedAt: input.endedAt,
+  });
+  const own = part.entries;
+  if (own.length === 0) {
+    return part.missing === "compacted"
+      ? empty(
+          "forgotten",
+          `${displayName} compacted this session after this attempt's part, and its transcript now starts at that compaction's summary, so this attempt's part is no longer in it.`,
+        )
+      : input.running
+        ? empty(
+            "pending",
+            `${displayName} holds this attempt's session; its own part begins with its first message, which has not reached it yet.`,
+          )
+        : empty(
+            "none",
+            "This attempt was to reopen an earlier attempt's session, and its first message never reached it, so it has no part of that conversation.",
+          );
+  }
+  const { entries, classify } = attemptUserEntries(own);
+  const projected = bitCutMarkers(
+    projectReplay({
+      entries,
+      subject: { _tag: "attempt", attemptId: input.attemptId },
+      harnessSessionId: sessionId,
+      users: classify,
+      fallbackAt: Date.now(),
+    }).items,
+    { endAt: input.endAt, serverStopped: input.serverStopped },
   );
+  // Read from the harness's own entries: the operator bubble the replay draws keeps none.
+  const written = new Set(own.flatMap((entry) => entry.messageIds ?? []));
   const held = input.untaken === undefined ? [] : yield* input.untaken(written);
   const items = [
     ...projected,

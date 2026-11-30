@@ -2265,6 +2265,31 @@ const attemptEnd = statements(
 );
 
 /**
+ * `0029`: **Resume reopens the paused attempt's harness session** (bug-forge C4).
+ *
+ * - `continues_attempt_id` — the attempt whose harness session this one reopened: the same
+ *   `harness_session_id` and folder, a new attempt id, credential and endpoint. Null for an
+ *   attempt that opened a session of its own.
+ * - `reopen_refused` — why a reopen this attempt tried fell back to a fresh session (a
+ *   session file gone, a store cleared, a directory that is not the attempt's own): what its
+ *   card says. Null when it reopened, or never tried.
+ *
+ * A partial unique index keeps "one session, one live attempt" in the schema rather than in the
+ * supervisor's memory: no two `running` attempts share a harness session id, so two Resumes
+ * racing, or a resume beside a run nobody settled, cannot both hold one conversation. (Not
+ * "continued at most once": a reopen whose start was refused never held the session, and the
+ * next Resume must be able to try again.) Before this migration every attempt minted its own
+ * session id, so no existing row can collide.
+ */
+const attemptSessionReopen = statements(
+  `ALTER TABLE attempts ADD COLUMN continues_attempt_id TEXT REFERENCES attempts(id)`,
+  `ALTER TABLE attempts ADD COLUMN reopen_refused TEXT`,
+  `CREATE INDEX attempts_continues_idx ON attempts(continues_attempt_id)`,
+  `CREATE UNIQUE INDEX attempts_running_session ON attempts(harness_session_id)
+     WHERE status = 'running' AND harness_session_id IS NOT NULL`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2311,6 +2336,7 @@ export const MIGRATIONS: Record<
   "0026_agent_records": agentRecords,
   "0027_agent_file_not_offered": agentFileNotOffered,
   "0028_attempt_end": attemptEnd,
+  "0029_attempt_session_reopen": attemptSessionReopen,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

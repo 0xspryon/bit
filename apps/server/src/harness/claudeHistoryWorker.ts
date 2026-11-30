@@ -13,7 +13,9 @@
  * the parent's to describe. Nothing else is written to stdout, so the parent can decode it
  * whole.
  *
- * Imports nothing of bit's: the bundle for this entry is the SDK and these lines.
+ * Imports nothing of bit's but the whole-session read (`claudeWholeSession.ts`) and the
+ * transcript-file lookup it uses, which import only the SDK and Node: the bundle for this
+ * entry is the SDK and these lines.
  */
 import {
   getSessionInfo,
@@ -22,11 +24,15 @@ import {
   listSubagents,
 } from "@anthropic-ai/claude-agent-sdk";
 
+import { defaultClaudeConfigDir } from "./claudeTranscriptFile";
+import { wholeSessionMessages } from "./claudeWholeSession";
+
 interface Request {
   readonly op: string;
   readonly sessionId: string;
   readonly agentId?: string;
   readonly dir?: string;
+  readonly whole?: boolean;
 }
 
 const answer = async (request: Request): Promise<unknown> => {
@@ -35,7 +41,14 @@ const answer = async (request: Request): Promise<unknown> => {
     case "sessionInfo":
       return (await getSessionInfo(request.sessionId, options)) ?? null;
     case "sessionMessages":
-      return await getSessionMessages(request.sessionId, options);
+      // The instance's folder is this process's own `CLAUDE_CONFIG_DIR`.
+      return request.whole === true
+        ? await wholeSessionMessages(
+            request.sessionId,
+            defaultClaudeConfigDir(),
+            options,
+          )
+        : await getSessionMessages(request.sessionId, options);
     case "subagentMessages":
       return await getSubagentMessages(
         request.sessionId,

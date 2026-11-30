@@ -21,7 +21,12 @@ import { HarnessTransportError } from "../harness/errors";
 import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 
-import { attemptNarration } from "./attemptNarration";
+import {
+  attemptNarration,
+  BIT_ENDED_TURN_TEXT,
+  SERVER_STOPPED_TURN_TEXT,
+  serverStoppedRun,
+} from "./attemptNarration";
 
 type Said = Pick<MessageEntry, "type" | "text" | "error"> &
   Partial<MessageEntry>;
@@ -40,9 +45,16 @@ const read = (
     readonly running?: boolean;
     readonly limit?: number;
     readonly untaken?: Parameters<typeof attemptNarration>[0]["untaken"];
+    readonly endAt?: number | null;
+    readonly serverStopped?: boolean;
+    readonly continues?: boolean;
+    readonly startedAt?: number;
+    readonly endedAt?: number | null;
   },
   messages: () => Effect.Effect<readonly Said[], HarnessTransportError> = () =>
     Effect.succeed([]),
+  /** Each read's options, as the harness was asked (bug-forge C4 fix 1). */
+  asked: unknown[] = [],
 ) =>
   Effect.runPromise(
     attemptNarration({
@@ -50,8 +62,10 @@ const read = (
         {
           instance: STUB_INSTANCE,
           harness: stubHarness({
-            messages: () =>
-              Effect.map(messages(), (entries) => entries.map(filled)),
+            messages: (_session, options) => {
+              asked.push(options);
+              return Effect.map(messages(), (entries) => entries.map(filled));
+            },
           }),
         },
       ]),
@@ -65,6 +79,13 @@ const read = (
       running: over.running ?? false,
       ...(over.limit === undefined ? {} : { limit: over.limit }),
       ...(over.untaken === undefined ? {} : { untaken: over.untaken }),
+      ...(over.endAt === undefined ? {} : { endAt: over.endAt }),
+      ...(over.serverStopped === undefined
+        ? {}
+        : { serverStopped: over.serverStopped }),
+      ...(over.continues === undefined ? {} : { continues: over.continues }),
+      ...(over.startedAt === undefined ? {} : { startedAt: over.startedAt }),
+      ...(over.endedAt === undefined ? {} : { endedAt: over.endedAt }),
     }),
   );
 
@@ -197,6 +218,134 @@ describe("an attempt the harness still holds", () => {
     expect(answer.note).toBe(
       "From Scripted harness. Shortened to the most recent 2 items.",
     );
+  });
+});
+
+describe("bit's own cut after end_attempt (bug-forge C4, C3 review 3 N3)", () => {
+  const STOPPED = "[Request interrupted by user for tool use]";
+  const entries = (): readonly Said[] => [
+    {
+      type: "user",
+      text: STOPPED,
+      error: undefined,
+      marker: "interrupted",
+      at: 1_000,
+    },
+    { type: "assistant", text: "Ending now.", error: undefined, at: 2_000 },
+    {
+      type: "user",
+      text: STOPPED,
+      error: undefined,
+      marker: "interrupted",
+      at: 3_000,
+    },
+  ];
+  const markers = (answer: Awaited<ReturnType<typeof read>>) =>
+    answer.items
+      .filter((item) => item.headline === "interrupted")
+      .map((item) => item.body);
+
+  test("Claude Code's interrupt marker after the worker's end reads as bit ending the turn, not as a Stop", async () => {
+    const answer = await read({ endAt: 2_500 }, () =>
+      Effect.succeed(entries()),
+    );
+    // The one before the end is a Stop like any other; the one after it is bit's.
+    expect(markers(answer)).toEqual([STOPPED, BIT_ENDED_TURN_TEXT]);
+  });
+
+  test("without an end, every marker stays the harness's own words", async () => {
+    const answer = await read({ endAt: null }, () => Effect.succeed(entries()));
+    expect(markers(answer)).toEqual([STOPPED, STOPPED]);
+  });
+
+  test("a run the server's stop ended: its last marker, with nothing of the worker's after it, reads as the server stopping, never as a Stop (bug-forge C4 fix 1, N1)", async () => {
+    const answer = await read({ serverStopped: true }, () =>
+      Effect.succeed(entries()),
+    );
+    expect(markers(answer)).toEqual([STOPPED, SERVER_STOPPED_TURN_TEXT]);
+    // The worker carried on after the last marker: that one was not the server's stop.
+    const after = await read({ serverStopped: true }, () =>
+      Effect.succeed([
+        ...entries(),
+        { type: "assistant", text: "Still here.", error: undefined, at: 4_000 },
+      ]),
+    );
+    expect(markers(after)).toEqual([STOPPED, STOPPED]);
+    // Not stopped by the server: as the harness wrote it.
+    const not = await read({ serverStopped: false }, () =>
+      Effect.succeed(entries()),
+    );
+    expect(markers(not)).toEqual([STOPPED, STOPPED]);
+  });
+
+  test("which runs the server's stop ended: interrupted, with no Stop, no end of the worker's and no wind-down that ended otherwise", () => {
+    const row = {
+      status: "interrupted",
+      stopped_at: null,
+      end_at: null,
+      wind_down_end: null,
+      start_refusal: null,
+    };
+    expect(serverStoppedRun(row)).toBe(true);
+    expect(serverStoppedRun({ ...row, wind_down_end: "server_stopped" })).toBe(
+      true,
+    );
+    expect(serverStoppedRun({ ...row, status: "uncertain" })).toBe(false);
+    expect(serverStoppedRun({ ...row, stopped_at: 1 })).toBe(false);
+    expect(serverStoppedRun({ ...row, end_at: 1 })).toBe(false);
+    expect(serverStoppedRun({ ...row, wind_down_end: "answered" })).toBe(false);
+    expect(serverStoppedRun({ ...row, start_refusal: "stopped" })).toBe(false);
+  });
+});
+
+describe("a session a compaction cut (bug-forge C4 fix 1, M1)", () => {
+  const SUMMARY =
+    "This session is being continued from a previous conversation.";
+  const cut = (): readonly Said[] => [
+    {
+      type: "user",
+      text: SUMMARY,
+      error: undefined,
+      marker: "compacted",
+      at: 5_000,
+    },
+    {
+      type: "assistant",
+      text: "after the compaction",
+      error: undefined,
+      at: 5_500,
+    },
+  ];
+
+  test("the page reads the whole session, so a compaction does not drop where its part begins", async () => {
+    const asked: unknown[] = [];
+    await read({}, () => Effect.succeed(cut()), asked);
+    expect(asked).toEqual([{ wholeSession: true }]);
+  });
+
+  test("the attempt that ran when it was compacted shows the summary, labelled as a compaction", async () => {
+    const answer = await read(
+      { continues: true, startedAt: 4_000, endedAt: 6_000 },
+      () => Effect.succeed(cut()),
+    );
+    expect(
+      answer.items.map(
+        (item) => `${item.headline ?? item.kind}: ${item.body ?? ""}`,
+      ),
+    ).toEqual([`compacted: ${SUMMARY}`, "Reply: after the compaction"]);
+  });
+
+  test("one that ran before it says it was compacted away, never that its first message did not arrive", async () => {
+    const answer = await read(
+      { continues: true, startedAt: 1_000, endedAt: 2_000 },
+      () => Effect.succeed(cut()),
+    );
+    expect(answer.items).toHaveLength(0);
+    expect(answer.source).toBe("forgotten");
+    expect(answer.note).toContain(
+      "compacted this session after this attempt's part",
+    );
+    expect(answer.note).not.toContain("never reached");
   });
 });
 

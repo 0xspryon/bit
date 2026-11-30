@@ -97,8 +97,8 @@ import {
   type RunStopped,
   shownToolName,
 } from "@bit/contracts";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import {
   Cause,
@@ -140,6 +140,7 @@ import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { McpCredentials } from "../mcp/credentials";
 import * as identifier from "../persistence/identifier";
 import {
+  definitionOfWorker,
   operatorScope,
   type AttemptRow,
   type AttemptTerminalStatus,
@@ -172,17 +173,25 @@ import {
   handoffBriefText,
   renderScopeBlock,
   resumeAfterPauseBriefText,
+  resumedSessionMessage,
   summaryRequestMessage,
   windDownRequestMessage,
   roleSystemPrompt,
   taskReadyMessage,
   workerBriefText,
   type HandoffAttemptOutcome,
+  type ResumedSessionStory,
 } from "@bit/prompts";
+import { sessionReopen } from "../harness/sessionReopen";
+import { attemptPart, sessionMarks } from "./sessionSlices";
 import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
 import { optionalBitSkills } from "../skills/skillStore";
+import {
+  BIT_ENDED_TURN_TEXT,
+  SERVER_STOPPED_TURN_TEXT,
+} from "./attemptNarration";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
@@ -578,6 +587,14 @@ interface Dispatch extends RunInput {
    * on its row and its `attempt.started` (goal-loop slice 5b, fix 1, M1).
    */
   readonly definitionId: string;
+  /**
+   * Resume reopens a paused attempt's own harness session (bug-forge C4): the session id to
+   * open with `resume`, and the attempt that held it. `folder` is then that attempt's.
+   */
+  readonly reopen?:
+    { readonly fromAttemptId: string; readonly sessionId: string } | undefined;
+  /** Why a reopen Resume tried fell back to a fresh session (bug-forge C4), for its card. */
+  readonly reopenRefused?: string | undefined;
 }
 
 /**
@@ -658,6 +675,13 @@ interface Supervised extends RunningAttempt {
   endAt: number | undefined;
   /** When bit asked the harness to end that turn (M1): asked once. */
   endCutAt: number | undefined;
+  /**
+   * Set when the run's own finalizer begins (bug-forge C4, C3 review 3 L1): the run is over,
+   * whatever ended it. A grace or a backstop forked into the service scope that wakes after
+   * this asks nothing of the harness — its session may be closed, or, once Resume reopens it
+   * under the same id for a new attempt, someone else's.
+   */
+  runOver: boolean;
 }
 
 /**
@@ -950,6 +974,8 @@ export class RunSupervisor extends Context.Service<
     readonly summaryTimeout?: Duration.Input | undefined;
     /** {@link WORKER_END_GRACE}, shorter for a suite. */
     readonly endGrace?: Duration.Input | undefined;
+    /** {@link TAKEN_HOLD_MS}, shorter for a suite. */
+    readonly takenHoldMs?: number | undefined;
   }): Layer.Layer<
     RunSupervisor,
     never,
@@ -1197,10 +1223,12 @@ const make = Effect.fnUntraced(function* (options?: {
   readonly askTimeout?: Duration.Input | undefined;
   readonly summaryTimeout?: Duration.Input | undefined;
   readonly endGrace?: Duration.Input | undefined;
+  readonly takenHoldMs?: number | undefined;
 }) {
   const askTimeout = options?.askTimeout ?? SETTLEMENT_ASK_TIMEOUT;
   const summaryTimeout = options?.summaryTimeout ?? HANDOFF_SUMMARY_TIMEOUT;
   const endGrace = options?.endGrace ?? WORKER_END_GRACE;
+  const takenHoldMs = options?.takenHoldMs ?? TAKEN_HOLD_MS;
   /**
    * The only thing in this file that knows there is more than one harness.
    *
@@ -1584,7 +1612,8 @@ const make = Effect.fnUntraced(function* (options?: {
     // Minted by the harness, in the harness's own format: the Claude Agent SDK requires a
     // UUID. It is not ours to invent, and the
     // decision to mint one *before* the row is written is what closes the window below.
-    const harnessSessionId = harness.newSessionId();
+    // A reopen (bug-forge C4) works in the paused attempt's session, under its id.
+    const harnessSessionId = input.reopen?.sessionId ?? harness.newSessionId();
     const model = input.model ?? harness.instance.defaultModel;
     // Which provider and model the evidence records. Harness-specific — Pi routes a model
     // through a named provider of its own, a Claude Code instance has one — and asked here
@@ -1645,6 +1674,8 @@ const make = Effect.fnUntraced(function* (options?: {
             startedAutomatically: input.startedAutomatically === true,
             folder: input.folder,
             operatorPick: input.operatorPick,
+            continuesAttemptId: input.reopen?.fromAttemptId,
+            reopenRefused: input.reopenRefused,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1664,11 +1695,21 @@ const make = Effect.fnUntraced(function* (options?: {
             folder: input.folder,
           });
 
+    /*
+     * A reopen (bug-forge C4): nothing of this process holds the paused attempt's session any
+     * more, so two processes never write one conversation — every chain step that leaves an
+     * attempt resumable ends its session, and waits for that end, before the intent is open
+     * to a Resume (the wind-down's handoff, and the stop/cut-off step since C4 fix 1, L1).
+     * The harness opens it with `resume`, in the folder it was made in, on this attempt's
+     * model and options.
+     */
     const session = yield* harness.createSession({
       title: input.title,
       model,
       directory: cwd,
-      sessionId: harnessSessionId,
+      ...(input.reopen === undefined
+        ? { sessionId: harnessSessionId }
+        : { resume: harnessSessionId }),
       /*
        * A worker session stays open after its turn (goal-loop slice 5a): when the attempt
        * ends without a positive result, the chain asks the same session for its handoff
@@ -1896,7 +1937,14 @@ const make = Effect.fnUntraced(function* (options?: {
     const now = Date.now();
     const go = yield* held.lock.withPermit(
       Effect.sync(() => {
-        if (held.ending || held.endCutAt !== undefined) return false;
+        // The run is over (C4, C3 review 3 L1): its session is not this grace's to touch.
+        if (
+          held.ending ||
+          held.runOver ||
+          held.endCutAt !== undefined ||
+          supervised.get(held.attemptId) !== held
+        )
+          return false;
         held.endCutAt = now;
         return true;
       }),
@@ -1922,7 +1970,7 @@ const make = Effect.fnUntraced(function* (options?: {
         { attemptId: held.attemptId, detail: asked.failure.message },
       );
     yield* Effect.sleep(askTimeout);
-    if (held.ending) return;
+    if (held.ending || held.runOver) return;
     const fiber = yield* FiberMap.get(fibers, held.attemptId);
     if (Option.isNone(fiber)) return;
     yield* Effect.logWarning(
@@ -2096,21 +2144,63 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   }
 
-  /** The harness took held operator messages (fix 2, L1): their hold now runs out. */
+  /**
+   * The harness took held operator messages (fix 2, L1): their hold now runs out, and each
+   * leaves the hold on its own once its window has passed (C4, C3 review 3 N2), not only
+   * when a page's replay reads it — a long run with no reload keeps no operator's words.
+   */
   const noteTaken = (
     attemptId: string,
     entry: HarnessNarration,
   ): Effect.Effect<void> =>
-    Effect.sync(() => {
-      if (entry.detail._tag !== "taken") return;
+    Effect.suspend(() => {
+      if (entry.detail._tag !== "taken") return Effect.void;
       const holding = untaken.get(attemptId);
-      if (holding === undefined) return;
+      if (holding === undefined) return Effect.void;
+      const noted: string[] = [];
       for (const id of entry.detail.messageIds) {
         const message = holding.messages.get(id);
-        if (message !== undefined && message.takenAt === undefined)
+        if (message !== undefined && message.takenAt === undefined) {
           message.takenAt = entry.at;
+          noted.push(id);
+        }
       }
+      if (noted.length === 0) return Effect.void;
+      const drop = Effect.sync(() => {
+        for (const id of noted) holding.messages.delete(id);
+        if (holding.messages.size === 0 && untaken.get(attemptId) === holding)
+          untaken.delete(attemptId);
+      });
+      return Effect.asVoid(
+        Effect.forkIn(
+          Effect.andThen(Effect.sleep(Duration.millis(takenHoldMs)), drop),
+          serviceScope,
+        ),
+      );
     });
+
+  /**
+   * Claude Code's interrupt marker where bit itself ended the turn after the worker's
+   * end_attempt (bug-forge C4, C3 review 3 N3): said as bit's cut, never as a Stop of the
+   * operator's — the replay says the same (`attemptNarration.ts`).
+   */
+  const endCutMarker = (
+    attemptId: string,
+    entry: HarnessNarration,
+  ): HarnessNarration => {
+    if (entry.detail._tag !== "marker" || entry.detail.marker !== "interrupted")
+      return entry;
+    // bit's own cut after end_attempt, or its server stopping (C4 fix 1, N1): never a Stop.
+    const text =
+      supervised.get(attemptId)?.endCutAt !== undefined
+        ? BIT_ENDED_TURN_TEXT
+        : closing
+          ? SERVER_STOPPED_TURN_TEXT
+          : undefined;
+    return text === undefined
+      ? entry
+      : { ...entry, detail: { ...entry.detail, text } };
+  };
 
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
@@ -2140,7 +2230,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   targetId,
                   subject: { _tag: "attempt", attemptId },
                   harnessSessionId,
-                  entry,
+                  entry: endCutMarker(attemptId, entry),
                 })
               : Effect.void,
             Effect.suspend(() => {
@@ -2372,6 +2462,26 @@ const make = Effect.fnUntraced(function* (options?: {
       return;
     }
     if (row.harness_session_id === null) return;
+    /*
+     * Its session is another attempt's now (bug-forge C4): Resume reopened it under the same id
+     * for an attempt this process holds. Asking the harness to interrupt or end "the session
+     * with this id" would reach that attempt's turn, so nothing is asked.
+     */
+    if (
+      sessionHeldByAnother(
+        row.id,
+        row.harness_session_id,
+        [...sessionRefs].map(([attemptId, held]) => ({
+          attemptId,
+          sessionId: held.ref.id,
+        })),
+        [...supervised.values()].map((held) => ({
+          attemptId: held.attemptId,
+          sessionId: held.harnessSessionId,
+        })),
+      )
+    )
+      return;
     const resolved = yield* Effect.result(
       resolver.resolve(row.harness_instance_id ?? undefined),
     );
@@ -2539,6 +2649,11 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly id: string;
     readonly harness_session_id: string | null;
     readonly harness_instance_id: string | null;
+    /** The attempt whose session it reopened (bug-forge C4): only its own part is read. */
+    readonly continues_attempt_id?: string | null | undefined;
+    /** Its row's start and end: what tells its part in a read a compaction cut (C4 fix 1). */
+    readonly started_at?: number | undefined;
+    readonly ended_at?: number | null | undefined;
   }) {
     const sessionId = attempt.harness_session_id;
     if (sessionId === null) return undefined;
@@ -2554,9 +2669,54 @@ const make = Effect.fnUntraced(function* (options?: {
       ));
     if (harness === undefined) return undefined;
     const read = yield* Effect.result(
-      Effect.timeout(harness.messages(sessionId), askTimeout),
+      Effect.timeout(
+        // The whole session: a compaction must not drop where each part begins (C4 fix 1).
+        harness.messages(sessionId, { wholeSession: true }),
+        askTimeout,
+      ),
     );
-    return read._tag === "Success" ? read.success : undefined;
+    // One session may hold several attempts' turns (bug-forge C4): this attempt's part only.
+    return read._tag === "Success"
+      ? attemptPart(read.success, {
+          id: attempt.id,
+          continues: attempt.continues_attempt_id != null,
+          startedAt: attempt.started_at,
+          endedAt: attempt.ended_at,
+        }).entries
+      : undefined;
+  });
+
+  /**
+   * Which attempt of a reopened session's lineage the worker last worked as (bug-forge C4 fix
+   * 1, L2): the newest that had a turn in the session — the one that opened it, or one whose
+   * resume message is in it. A crash between an attempt's row and its session leaves an
+   * attempt that never had one; naming it would tell the worker it was an attempt it never
+   * was. A session that cannot be read keeps the newest.
+   */
+  const lastWorkedAs = Effect.fnUntraced(function* (
+    harness: AgentHarness["Service"],
+    sessionId: string,
+    lineage: readonly { readonly row: AttemptRow; readonly number: number }[],
+  ) {
+    const newest = lineage[0];
+    if (newest === undefined) return undefined;
+    if (newest.row.continues_attempt_id === null) return newest;
+    const read = yield* Effect.result(
+      Effect.timeout(
+        harness.messages(sessionId, { wholeSession: true }),
+        askTimeout,
+      ),
+    );
+    if (read._tag === "Failure") return newest;
+    const marked = new Set(
+      sessionMarks(read.success).map((mark) => mark.attemptId),
+    );
+    return (
+      lineage.find(
+        (each) =>
+          each.row.continues_attempt_id === null || marked.has(each.row.id),
+      ) ?? newest
+    );
   });
 
   /** What the next worker's brief says about the attempt before it. */
@@ -2821,6 +2981,9 @@ const make = Effect.fnUntraced(function* (options?: {
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            // From here no grace of this run asks its harness anything (C4, L1).
+            const over = supervised.get(ids.attemptId);
+            if (over !== undefined) over.runOver = true;
             // A run that started keeps its entry here — its place under the target's cap —
             // and its activity until its chain step has taken the handoff summary and ended
             // the session (fix 1, H1): released at the very end of this fiber, below. One
@@ -2936,6 +3099,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 id: ids.attemptId,
                 harness_session_id: harnessSessionId,
                 harness_instance_id: resolved.instance.instanceId,
+                continues_attempt_id: input.reopen?.fromAttemptId ?? null,
               });
               yield* Effect.ignore(
                 store.recordAttemptFailure(
@@ -3006,6 +3170,7 @@ const make = Effect.fnUntraced(function* (options?: {
           workerEnded: undefined,
           endAt: undefined,
           endCutAt: undefined,
+          runOver: false,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -3325,6 +3490,21 @@ const make = Effect.fnUntraced(function* (options?: {
        * it was.
        */
       readonly handBackTo?: string | undefined;
+      /**
+       * A resumable attempt whose harness session this start reopens when it runs as the same
+       * chain worker, definition and harness instance (bug-forge C4); anything else, or a
+       * session the harness no longer holds, starts fresh from {@link handoff}.
+       */
+      readonly reopenFrom?: AttemptRow | undefined;
+      /**
+       * The attempts that worked in {@link reopenFrom}'s session before it, newest first,
+       * each with its number among the intent's attempts (bug-forge C4 fix 1, L2): its
+       * `continues_attempt_id` lineage back to the attempt that opened the session. What the
+       * resume message names when `reopenFrom` itself never had a turn there.
+       */
+      readonly reopenLineage?:
+        | readonly { readonly row: AttemptRow; readonly number: number }[]
+        | undefined;
     },
   ) {
     const attemptId = identifier.newAttemptId();
@@ -3407,6 +3587,12 @@ const make = Effect.fnUntraced(function* (options?: {
                       : "next-worker-handoff",
                 ),
                 scope: Effect.result(store.targetScope(input.targetId)),
+                // A reopened session's task is the worker brief, read afresh (bug-forge C4).
+                attemptTemplate: briefText(
+                  store,
+                  input.targetId,
+                  "worker-attempt",
+                ),
                 // "Run at most (whole target)" (goal port W1).
                 runLimit: store.targetRunLimit(input.targetId),
                 drafts: Effect.orElseSucceed(
@@ -3418,8 +3604,15 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         );
         if (read._tag === "Failure") return yield* refuse(read.failure);
-        const { intent, settings, template, scope, drafts, runLimit } =
-          read.success;
+        const {
+          intent,
+          settings,
+          template,
+          attemptTemplate,
+          scope,
+          drafts,
+          runLimit,
+        } = read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
             reason: "intent_not_found",
@@ -3489,6 +3682,49 @@ const make = Effect.fnUntraced(function* (options?: {
               start.resumedFrom !== undefined,
           });
         const choice = chosen.success;
+        /*
+         * Resume reopens the paused attempt's own session (bug-forge C4) — the same chain
+         * worker, as the same definition, on the same harness instance (the model and thinking
+         * may change). Another worker or instance starts fresh, as before; a session the
+         * harness no longer holds, or holds in a directory that is not that attempt's folder,
+         * starts fresh too and says why.
+         */
+        const from = start.reopenFrom;
+        let reopen: Dispatch["reopen"];
+        let reopenRefused: string | undefined;
+        if (
+          from !== undefined &&
+          from.harness_session_id !== null &&
+          from.harness_instance_id === choice.resolved.instance.instanceId &&
+          from.chain_index === start.mode.index &&
+          (from.definition_id ?? definitionOfWorker(from.worker)) ===
+            worker.definitionId
+        ) {
+          const sessionId = from.harness_session_id;
+          const own = from.folder ?? input.workspace;
+          const asked = yield* sessionReopen({
+            harness: choice.resolved.harness,
+            sessionId,
+            ownRoleId: (directory) =>
+              sameDirectory(directory, own) ? from.id : undefined,
+            directoryWords: "attempt folders",
+          });
+          if (asked._tag === "resume")
+            reopen = { fromAttemptId: from.id, sessionId };
+          else reopenRefused = asked.detail;
+          yield* Effect.logInfo(
+            asked._tag === "resume"
+              ? "Resume reopens the paused attempt's harness session"
+              : "Resume could not reopen the paused attempt's session; it starts fresh",
+            {
+              intentId: claim.intentId,
+              attemptId,
+              fromAttemptId: from.id,
+              harnessSessionId: sessionId,
+              detail: asked.detail,
+            },
+          );
+        }
         // The worker's thinking level, when the operator chose no options of their own.
         const modelOptions =
           choice.modelOptions ??
@@ -3528,10 +3764,14 @@ const make = Effect.fnUntraced(function* (options?: {
 
         // Its own folder inside the target's (goal port W1), or none for a target without a
         // folder of its own, which runs in the server's workspace root as before.
+        // A reopened session keeps the folder it was made in (bug-forge C4): Claude Code finds
+        // its conversation by working directory, and Pi keeps it per directory.
         const folder =
-          input.targetFolder === false
-            ? undefined
-            : attemptFolderOf(input.workspace, attemptId);
+          reopen !== undefined
+            ? (from?.folder ?? undefined)
+            : input.targetFolder === false
+              ? undefined
+              : attemptFolderOf(input.workspace, attemptId);
         const folders =
           folder === undefined
             ? undefined
@@ -3543,54 +3783,99 @@ const make = Effect.fnUntraced(function* (options?: {
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
         const briefing =
-          start.handoff === undefined
-            ? workerBriefText(template, {
+          reopen !== undefined
+            ? workerBriefText(attemptTemplate, {
                 question: claim.question,
                 scopeBlock,
-                continuationNote: start.continuation?.note,
+                continuationNote: undefined,
                 earlierAttempts: claim.earlierAttempts,
-                folders,
+                folders:
+                  folders === undefined
+                    ? undefined
+                    : { ...folders, previous: undefined },
               })
-            : start.afterPause === true
-              ? resumeAfterPauseBriefText(template, {
-                  thesis: claim.question,
-                  conditions: drafts
-                    .map((draft) => draft.conditions)
-                    .filter((text) => text.trim() !== "")
-                    .join("\n"),
-                  attemptNumber: start.handoff.attemptNumber,
-                  attemptId: start.handoff.attemptId,
-                  outcome: start.handoff.outcome,
-                  summary: start.handoff.summary,
-                  summaryMissing: start.handoff.summaryMissing,
-                  lastRequests: start.handoff.lastRequests,
-                  woundDown: start.handoff.woundDown,
-                  cutOff: start.handoff.cutOff,
+            : start.handoff === undefined
+              ? workerBriefText(template, {
+                  question: claim.question,
                   scopeBlock,
+                  continuationNote: start.continuation?.note,
+                  earlierAttempts: claim.earlierAttempts,
                   folders,
                 })
-              : handoffBriefText(template, {
-                  thesis: claim.question,
-                  conditions: drafts
-                    .map((draft) => draft.conditions)
-                    .filter((text) => text.trim() !== "")
-                    .join("\n"),
-                  attemptNumber: start.handoff.attemptNumber,
-                  attemptId: start.handoff.attemptId,
-                  outcome: start.handoff.outcome,
-                  summary: start.handoff.summary,
-                  summaryMissing: start.handoff.summaryMissing,
-                  lastRequests: start.handoff.lastRequests,
-                  scopeBlock,
-                  folders,
-                });
-        const task = taskReadyMessage(
-          start.handoff === undefined
-            ? "worker-attempt"
-            : start.afterPause === true
-              ? "worker-resume"
-              : "worker-handoff",
-        );
+              : start.afterPause === true
+                ? resumeAfterPauseBriefText(template, {
+                    thesis: claim.question,
+                    conditions: drafts
+                      .map((draft) => draft.conditions)
+                      .filter((text) => text.trim() !== "")
+                      .join("\n"),
+                    attemptNumber: start.handoff.attemptNumber,
+                    attemptId: start.handoff.attemptId,
+                    outcome: start.handoff.outcome,
+                    summary: start.handoff.summary,
+                    summaryMissing: start.handoff.summaryMissing,
+                    lastRequests: start.handoff.lastRequests,
+                    woundDown: start.handoff.woundDown,
+                    cutOff: start.handoff.cutOff,
+                    scopeBlock,
+                    folders,
+                  })
+                : handoffBriefText(template, {
+                    thesis: claim.question,
+                    conditions: drafts
+                      .map((draft) => draft.conditions)
+                      .filter((text) => text.trim() !== "")
+                      .join("\n"),
+                    attemptNumber: start.handoff.attemptNumber,
+                    attemptId: start.handoff.attemptId,
+                    outcome: start.handoff.outcome,
+                    summary: start.handoff.summary,
+                    summaryMissing: start.handoff.summaryMissing,
+                    lastRequests: start.handoff.lastRequests,
+                    scopeBlock,
+                    folders,
+                  });
+        /*
+         * The attempt the worker last worked as in this session (bug-forge C4 fix 1, L2): the
+         * one reopened, unless its first message never reached the session (a crash between
+         * its row and its session) — then the newest one before it that had a turn there,
+         * which is what the worker remembers. Read from the session's own marks; a read that
+         * fails keeps the attempt reopened.
+         */
+        const told =
+          reopen !== undefined && from !== undefined
+            ? yield* lastWorkedAs(
+                choice.resolved.harness,
+                reopen.sessionId,
+                start.reopenLineage ?? [
+                  {
+                    row: from,
+                    number: start.handoff?.attemptNumber ?? 1,
+                  },
+                ],
+              )
+            : undefined;
+        // A reopened session is told what changed, in the brief's own words (bug-forge C4);
+        // any other start gets the trigger pointing at its task.
+        const task =
+          told !== undefined
+            ? resumedSessionMessage({
+                attemptId,
+                previousAttemptId: told.row.id,
+                previousNumber: told.number,
+                story: resumedStoryOf(told.row),
+                uncertainCalls:
+                  told.row.uncertain_call === null
+                    ? []
+                    : told.row.uncertain_call.split("\n"),
+              })
+            : taskReadyMessage(
+                start.handoff === undefined
+                  ? "worker-attempt"
+                  : start.afterPause === true
+                    ? "worker-resume"
+                    : "worker-handoff",
+              );
         // The task protocol, then what a worker's observations link (goal port G1): the
         // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
         const systemPrompt = roleSystemPrompt(agent.success.persona, {
@@ -3630,6 +3915,8 @@ const make = Effect.fnUntraced(function* (options?: {
           ...(start.continuation === undefined
             ? {}
             : { replaces: start.continuation.replacesAttemptId }),
+          ...(reopen === undefined ? {} : { reopen }),
+          ...(reopenRefused === undefined ? {} : { reopenRefused }),
         };
         const ids = {
           goalId: claim.goalId,
@@ -3952,6 +4239,14 @@ const make = Effect.fnUntraced(function* (options?: {
                   reason: `${why}; the next worker reads the attempt itself`,
                 },
           );
+          /*
+           * Its session is ended **before** the intent is open again (bug-forge C4 fix 1, L1):
+           * an attempt cut off without a verdict may be resumed by reopening this very session,
+           * and a Resume taken while this process still ends it would open a second process
+           * on one conversation. The wind-down's handoff ends its session first for the same
+           * reason.
+           */
+          yield* endAttemptSession(attempt);
           yield* store.endChain({
             intentId,
             heldBy: attempt.id,
@@ -3963,7 +4258,6 @@ const make = Effect.fnUntraced(function* (options?: {
               stopReason: attempt.stop_reason,
             },
           });
-          yield* endAttemptSession(attempt);
           return;
         }
 
@@ -4648,14 +4942,32 @@ const make = Effect.fnUntraced(function* (options?: {
         detail: `attempt ${input.fromAttemptId} is not a settled attempt of intent ${input.intentId}`,
       });
     }
-    const { handoff, held } = yield* Effect.scoped(
+    const { handoff, held, attempts } = yield* Effect.scoped(
       Effect.flatMap(stores.open(input.targetId), (store) =>
         Effect.all({
           handoff: handoffFrom(store, intent, attempt),
           held: store.pauseHeld(input.intentId),
+          attempts: store.attemptsForIntent(input.intentId),
         }),
       ),
     ).pipe(Effect.mapError(refuse));
+    /*
+     * Its harness session may be reopened (bug-forge C4) when it ended without a verdict
+     * because of an interruption, and no later attempt holds that session now — one that
+     * reopened it and ran owns it from then on. `begin` decides the rest: the same chain
+     * worker, definition and instance, and a session the harness still holds in its folder.
+     */
+    const reopenFrom =
+      sessionResumable(attempt) &&
+      !attempts.some(
+        (other) =>
+          other.id !== attempt.id &&
+          other.harness_session_id === attempt.harness_session_id &&
+          other.start_refusal === null &&
+          other.started_at >= attempt.started_at,
+      )
+        ? attempt
+        : undefined;
     const afterPause = held?.resumeFrom === input.fromAttemptId;
     // The operator ran the held attempt on a pick of their own (bug-forge B fix 1): the same
     // chain worker resuming it runs on that pick again, not on the worker's pill.
@@ -4693,6 +5005,11 @@ const make = Effect.fnUntraced(function* (options?: {
           // The pause held this intent's work at this attempt (slice 6d): "Resume after
           // pause", whoever resumes it.
           afterPause,
+          reopenFrom,
+          reopenLineage:
+            reopenFrom === undefined
+              ? undefined
+              : sessionLineage(reopenFrom, attempts),
         },
       ),
     );
@@ -5066,14 +5383,10 @@ const make = Effect.fnUntraced(function* (options?: {
       const holding = untaken.get(input.attemptId);
       if (holding === undefined || holding.targetId !== input.targetId)
         return [];
-      const now = Date.now();
+      // One the harness took a while ago leaves on its own timer (`noteTaken`, C4 N2).
       const shown: UntakenOperatorMessage[] = [];
       for (const [id, message] of holding.messages) {
-        if (
-          input.written.has(id) ||
-          (message.takenAt !== undefined &&
-            now - message.takenAt > TAKEN_HOLD_MS)
-        ) {
+        if (input.written.has(id)) {
           holding.messages.delete(id);
           continue;
         }
@@ -5810,3 +6123,86 @@ export const isWorkersOwnFailure = (refusal: RunRefused): boolean =>
  */
 export const attemptFolderOf = (workspace: string, attemptId: string): string =>
   join(workspace, "attempts", attemptId);
+
+/**
+ * Whether two directories are the same one (bug-forge C4): the path a harness reports for a
+ * session against the folder bit made for the attempt. Resolved, then — when both exist — by
+ * their real paths, since a harness may report a symlink's target.
+ */
+const sameDirectory = (reported: string, own: string): boolean => {
+  if (resolve(reported) === resolve(own)) return true;
+  try {
+    return realpathSync(reported) === realpathSync(own);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether Resume may reopen this settled attempt's harness session (bug-forge C4): it ended
+ * **without a verdict because of an interruption** — wound down by a Pause (Paused), or cut off
+ * by a server stop or crash — so its worker's work is unfinished. A verdict, a stop by the
+ * operator or the planner, a failure, a start that never ran, or a finished turn (`succeeded`)
+ * starts fresh. The caller also checks that no later attempt holds the session now.
+ */
+export const sessionResumable = (attempt: AttemptRow): boolean =>
+  (attempt.status === "interrupted" || attempt.status === "uncertain") &&
+  attempt.end_verdict === null &&
+  attempt.stopped_at === null &&
+  attempt.start_refusal === null &&
+  attempt.harness_session_id !== null;
+
+/**
+ * A reopened attempt's `continues_attempt_id` lineage, newest first and itself included, each
+ * with its number among the intent's attempts (bug-forge C4 fix 1, L2). Stops at the attempt
+ * that opened the session, or at a link the intent's attempts do not hold.
+ */
+export const sessionLineage = (
+  from: AttemptRow,
+  attempts: readonly AttemptRow[],
+): readonly { readonly row: AttemptRow; readonly number: number }[] => {
+  const lineage: { readonly row: AttemptRow; readonly number: number }[] = [];
+  let row: AttemptRow | undefined = from;
+  while (
+    row !== undefined &&
+    !lineage.some((seen) => seen.row.id === row?.id)
+  ) {
+    const index = attempts.findIndex((each) => each.id === row?.id);
+    lineage.push({
+      row,
+      number: index < 0 ? attempts.length + 1 : index + 1,
+    });
+    const previous: string | null = row.continues_attempt_id;
+    row =
+      previous === null
+        ? undefined
+        : attempts.find((each) => each.id === previous);
+  }
+  return lineage;
+};
+
+/**
+ * Whether another attempt than `attemptId` holds harness session `sessionId` in this process
+ * (bug-forge C4): a session ref it was handed, or a run it supervises. Resume reopens a paused
+ * attempt's session under the same id, so ending "the session with this id" for the paused
+ * attempt would reach the reopened one's turn.
+ */
+export const sessionHeldByAnother = (
+  attemptId: string,
+  sessionId: string,
+  refs: readonly { readonly attemptId: string; readonly sessionId: string }[],
+  runs: readonly { readonly attemptId: string; readonly sessionId: string }[],
+): boolean =>
+  [...refs, ...runs].some(
+    (held) => held.attemptId !== attemptId && held.sessionId === sessionId,
+  );
+
+/** How the attempt a reopened session continues was cut off, for its resume message. */
+const resumedStoryOf = (from: AttemptRow): ResumedSessionStory =>
+  from.wind_down_at !== null
+    ? windDownCutOff(windDownEndOfRow(from)) || from.force_stopped_at !== null
+      ? "paused_cut_off"
+      : "paused"
+    : from.status === "uncertain"
+      ? "outcome_unknown"
+      : "server_stopped";
