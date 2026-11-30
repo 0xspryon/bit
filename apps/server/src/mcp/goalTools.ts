@@ -1869,6 +1869,9 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 read.observations.filter(
                   (observation) => observation.provenance.attemptId === row.id,
                 ),
+                read.attempts.filter(
+                  (other) => other.intent_id === row.intent_id,
+                ),
               );
             });
             const answer = {

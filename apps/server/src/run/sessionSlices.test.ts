@@ -1,0 +1,102 @@
+/** Each attempt's own part of a reopened session (bug-forge C4). */
+import { describe, expect, test } from "bun:test";
+
+import {
+  resumedSessionMessage,
+  taskReadyMessage,
+  wrapBitMessage,
+} from "@bit/prompts";
+
+import type { MessageEntry } from "../harness/agentHarness";
+
+import { attemptSlice, sessionMarks } from "./sessionSlices";
+
+const said = (type: string, text: string): MessageEntry => ({
+  type,
+  text,
+  error: undefined,
+  parts: [],
+  model: undefined,
+  at: undefined,
+});
+
+const reopened = (attemptId: string, previous: string) =>
+  said(
+    "user",
+    resumedSessionMessage({
+      attemptId,
+      previousAttemptId: previous,
+      previousNumber: 1,
+      story: "paused",
+      uncertainCalls: [],
+    }),
+  );
+
+/** A session attempt A opened, B reopened, then C reopened. */
+const session = (): readonly MessageEntry[] => [
+  said("user", taskReadyMessage("worker-attempt")),
+  said("assistant", "A: tried GET /a."),
+  said(
+    "user",
+    wrapBitMessage({ kind: "wind-down-request", framing: "Wrap up." }),
+  ),
+  said("assistant", "A: wound down."),
+  reopened("att_B", "att_A"),
+  said("assistant", "B: I remember GET /a."),
+  reopened("att_C", "att_B"),
+  said("assistant", "C: carrying on."),
+];
+
+const texts = (entries: readonly MessageEntry[]) =>
+  entries.map((entry) => entry.text.split("\n")[0] ?? "");
+
+describe("one session, several attempts", () => {
+  test("the marks name the attempts that reopened it, where they began", () => {
+    expect(sessionMarks(session())).toEqual([
+      { index: 4, attemptId: "att_B" },
+      { index: 6, attemptId: "att_C" },
+    ]);
+  });
+
+  test("the attempt that opened it owns everything before the first reopen; each reopen owns its part", () => {
+    const entries = session();
+    expect(texts(attemptSlice(entries, "att_A", false))).toEqual([
+      '<bit_message kind="worker-attempt">',
+      "A: tried GET /a.",
+      '<bit_message kind="wind-down-request">',
+      "A: wound down.",
+    ]);
+    expect(texts(attemptSlice(entries, "att_B", true))).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "B: I remember GET /a.",
+    ]);
+    expect(texts(attemptSlice(entries, "att_C", true))).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "C: carrying on.",
+    ]);
+  });
+
+  test("a session nobody reopened is the opener's whole", () => {
+    const entries = session().slice(0, 4);
+    expect(attemptSlice(entries, "att_A", false)).toHaveLength(4);
+  });
+
+  test("a reopened attempt whose first message never reached the harness has no part — never the earlier attempt's", () => {
+    const entries = session().slice(0, 4);
+    expect(attemptSlice(entries, "att_B", true)).toEqual([]);
+  });
+
+  test("an agent quoting the resume message is not a mark: only bit's user entries are", () => {
+    const quoted = said(
+      "assistant",
+      resumedSessionMessage({
+        attemptId: "att_X",
+        previousAttemptId: "att_A",
+        previousNumber: 1,
+        story: "paused",
+        uncertainCalls: [],
+      }),
+    );
+    expect(sessionMarks([...session().slice(0, 2), quoted])).toEqual([]);
+  });
+});

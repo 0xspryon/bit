@@ -587,6 +587,14 @@ const intentViewOf = (
       const ran = ranAs(row);
       return own === undefined || own.definitionId === ran ? "" : ` as ${ran}`;
     };
+    /** An attempt of this intent by id, with its number (bug-forge C4). */
+    const numbered = (
+      attemptId: string | null,
+    ): { readonly attemptId: string; readonly number: number } | null => {
+      if (attemptId === null) return null;
+      const at = attempts.findIndex((other) => other.id === attemptId);
+      return at < 0 ? null : { attemptId, number: at + 1 };
+    };
     const attemptList: IntentAttemptView[] = attempts.map((row, index) => {
       const own = observations.filter(
         (observation) => observation.provenance.attemptId === row.id,
@@ -676,6 +684,16 @@ const intentViewOf = (
         end: attemptEndOf(row) ?? null,
         failure: row.failure,
         resumedFrom: row.resumed_from,
+        // One harness session across attempts (bug-forge C4).
+        continuesAttempt: numbered(row.continues_attempt_id),
+        resumedAs: numbered(
+          attempts.find(
+            (later) =>
+              later.continues_attempt_id === row.id &&
+              later.start_refusal === null,
+          )?.id ?? null,
+        ),
+        reopenRefused: row.reopen_refused,
         startedAutomatically: row.started_automatically === 1,
         folder: row.folder,
         startRefusal: row.start_refusal,
@@ -792,7 +810,14 @@ const intentViewOf = (
           // A row whose start failed never ran (fix 2, M-1).
           text:
             row.start_refusal === null
-              ? `${worker} started attempt ${String(index + 1)}${row.started_automatically === 1 ? " automatically" : ""}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}${asWords(row)}.`
+              ? `${worker} started attempt ${String(index + 1)}${row.started_automatically === 1 ? " automatically" : ""}${row.resumed_from === null ? "" : `, resumed from ${resumedFromWords(row.resumed_from)}`}${asWords(row)}${
+                  // bug-forge C4: whether it reopened that attempt's session, or could not.
+                  row.continues_attempt_id !== null
+                    ? `, in the same session as ${resumedFromWords(row.continues_attempt_id)}`
+                    : row.reopen_refused !== null
+                      ? `, in a fresh session: the paused session could not be reopened (${row.reopen_refused})`
+                      : ""
+                }.`
               : `${worker} could not start: ${row.start_refusal}`,
         };
       }),

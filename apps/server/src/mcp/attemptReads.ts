@@ -34,6 +34,7 @@ import {
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { attemptPill, pillText, renderTranscript } from "../run/workerChain";
+import { attemptSlice } from "../run/sessionSlices";
 import { McpInvocation } from "./invocation";
 
 /** A read of attempts this server declined. */
@@ -85,6 +86,23 @@ export const AttemptWire = Schema.Struct({
   stop_reason: Schema.NullOr(Schema.String),
   failure: Schema.NullOr(Schema.String),
   resumed_from: Schema.NullOr(Schema.String),
+  /**
+   * The attempt whose harness session this one reopened (bug-forge C4): it continues that
+   * attempt in the same session, so its worker remembers that attempt's work. Absent when it
+   * opened a session of its own.
+   */
+  continues_attempt: Schema.optional(
+    Schema.Struct({
+      attempt_id: Schema.String,
+      number: Schema.Int,
+      note: Schema.String,
+    }),
+  ),
+  /**
+   * Why a reopen it tried fell back to a fresh session (bug-forge C4): it started from the
+   * handoff summary instead. Absent when it did not.
+   */
+  started_fresh: Schema.optional(Schema.String),
   /**
    * The attempt's own working folder, `<workspace>/attempts/<attempt-id>/` (thin briefing 5):
    * where its worker's files are. Null for an attempt made before migration `0018`, which ran
@@ -245,6 +263,8 @@ export const attemptWire = (
   row: AttemptRow,
   number: number,
   observations: readonly Observation[],
+  /** Its intent's attempts, oldest first: what numbers the attempt it continues (C4). */
+  intentAttempts: readonly AttemptRow[] = [],
 ): AttemptWire => ({
   attempt_id: row.id,
   number,
@@ -275,6 +295,27 @@ export const attemptWire = (
   stop_reason: row.stop_reason === null ? null : neutraliseTag(row.stop_reason),
   failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,
+  // It reopened that attempt's session (bug-forge C4): its worker remembers that work.
+  ...(row.continues_attempt_id === null
+    ? {}
+    : (() => {
+        const continued = intentAttempts.findIndex(
+          (other) => other.id === row.continues_attempt_id,
+        );
+        const of = continued < 0 ? 0 : continued + 1;
+        return {
+          continues_attempt: {
+            attempt_id: row.continues_attempt_id,
+            number: of,
+            note: `continues attempt ${of === 0 ? row.continues_attempt_id : String(of)} in the same harness session: its worker kept that attempt's conversation, and works as this attempt from its resume message on`,
+          },
+        };
+      })()),
+  ...(row.reopen_refused === null
+    ? {}
+    : {
+        started_fresh: `the paused attempt's session could not be reopened (${neutraliseTag(row.reopen_refused)}), so this attempt started fresh from its handoff summary`,
+      }),
   folder: row.folder,
   // Its own commands, with bit's tag made inert like every other agent-written field.
   ...(row.end_at === null
@@ -387,7 +428,18 @@ const transcriptOf = Effect.fnUntraced(function* (
           ? `its transcript is gone or could not be read (${read.failure.message}); work from its handoff summary and observations`
           : "its transcript is gone from disk: the harness holds no messages for it; work from its handoff summary and observations",
     };
-  return { transcript: renderTranscript(read.success), note: null };
+  // Its own part of a session several attempts worked in (bug-forge C4).
+  const own = attemptSlice(
+    read.success,
+    row.id,
+    row.continues_attempt_id !== null,
+  );
+  if (own.length === 0)
+    return {
+      transcript: "",
+      note: "it was to reopen an earlier attempt's session and its first message never reached it, so it has no part of that conversation; work from its record",
+    };
+  return { transcript: renderTranscript(own), note: null };
 });
 
 /** The two read handlers, over the caller's own scope. */
@@ -433,6 +485,7 @@ export const attemptReads = (
                 observations.filter(
                   (observation) => observation.provenance.attemptId === row.id,
                 ),
+                rows,
               ),
             ),
           };
@@ -470,6 +523,7 @@ export const attemptReads = (
           )).filter((message) => message.attemptId === row.id);
           return {
             row,
+            all,
             number: all.findIndex((candidate) => candidate.id === row.id) + 1,
             question: intent?.question ?? "",
             observations,
@@ -499,7 +553,12 @@ export const attemptReads = (
       }
       const transcript = yield* transcriptOf(found.row, resolver);
       return {
-        attempt: attemptWire(found.row, found.number, found.observations),
+        attempt: attemptWire(
+          found.row,
+          found.number,
+          found.observations,
+          found.all,
+        ),
         question: found.question,
         observations: found.observations.map((observation) => ({
           observation_id: observation.observationId,

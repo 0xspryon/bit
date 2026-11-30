@@ -108,6 +108,28 @@ const seed = (
     harnessSessionId,
   });
 
+/** A later attempt that reopened `continues`'s harness session (bug-forge C4). */
+const reopenedBy = (
+  store: ObservationStore["Service"],
+  attemptId: string,
+  continues: string,
+) =>
+  store.seedAttempt({
+    targetId: TARGET,
+    goalId: "goal-1",
+    goal: "Determine whether authentication rate limits can be bypassed.",
+    intentId: INTENT,
+    question: "Probe the per-client limiter on POST /login.",
+    attemptId,
+    workerId: "worker-1",
+    harnessInstanceId: "claude-code",
+    providerId: "openai",
+    modelId: "gpt-5.6-sol",
+    modelOptions: null,
+    harnessSessionId: SESSION,
+    continuesAttemptId: continues,
+  });
+
 const caller = (attemptId: string, attemptFence: number): AttemptCaller => ({
   _tag: "attempt",
   callerScope: `${TARGET}/${attemptId}`,
@@ -432,6 +454,55 @@ describe("reconciling an attempt a previous process left running", () => {
     expect(outcome?.status).toBe("running");
     expect(outcome?.wind_down_end).toBeNull();
     expect(outcome?.write_fence).toBe(0);
+  });
+
+  // bug-forge C4: a reopened attempt shares its session with the attempt it continues.
+  test("an attempt that reopened another's session is not succeeded on the harness's word: it may have died before its first message", async () => {
+    const path = newDatabasePath();
+    const outcome = await withRecovery(
+      path,
+      { [SESSION]: "succeeded" },
+      (store) =>
+        Effect.gen(function* () {
+          yield* seed(store, "attempt-1");
+          yield* store.settleAttempt("attempt-1", "interrupted");
+          yield* reopenedBy(store, "attempt-2", "attempt-1");
+          yield* reconcileUnsettledAttempts();
+          return {
+            first: yield* store.loadAttempt("attempt-1", TARGET),
+            second: yield* store.loadAttempt("attempt-2", TARGET),
+            records: yield* store.recoveriesForAttempt("attempt-2"),
+          };
+        }),
+    );
+    expect(outcome.first?.status).toBe("interrupted");
+    expect(outcome.second?.status).toBe("uncertain");
+    expect(outcome.records[0]?.detail).toContain(
+      "it reopened attempt attempt-1's harness session",
+    );
+  });
+
+  test("an uncertain attempt whose session a later attempt reopened is not asked about again; one never reopened still is", async () => {
+    const path = newDatabasePath();
+    const outcome = await withRecovery(
+      path,
+      { [SESSION]: "abandoned" },
+      (store) =>
+        Effect.gen(function* () {
+          yield* seed(store, "attempt-1");
+          yield* reconcileUnsettledAttempts();
+          const before = (yield* store.unsettledAttempts()).map(
+            (row) => row.id,
+          );
+          yield* reopenedBy(store, "attempt-2", "attempt-1");
+          return {
+            before,
+            after: (yield* store.unsettledAttempts()).map((row) => row.id),
+          };
+        }),
+    );
+    expect(outcome.before).toEqual(["attempt-1"]);
+    expect(outcome.after).toEqual(["attempt-2"]);
   });
 
   test("an attempt with no session recorded is uncertain, and says why", async () => {

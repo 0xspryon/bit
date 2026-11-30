@@ -35,6 +35,7 @@ import {
   projectReplay,
   type ReplayUserAs,
 } from "./liveTranscript";
+import { attemptSlice } from "./sessionSlices";
 
 /**
  * The messages that open an attempt: a trigger pointing at `bit_read_task` (or, before goal
@@ -242,6 +243,12 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
    * marker after it is bit's own cut, and says so (bug-forge C4, C3 review 3 N3).
    */
   readonly endAt?: number | null | undefined;
+  /**
+   * It reopened an earlier attempt's harness session (bug-forge C4): its part of that session
+   * begins at its own resume message. Without it, the attempt opened the session, and its part
+   * ends where a later attempt reopened it (`sessionSlices.ts`).
+   */
+  readonly continues?: boolean | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
   /**
@@ -322,7 +329,24 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
           `${displayName} no longer has anything under this attempt's session: its transcript is gone. Harnesses delete their own transcripts after a while, so this is the normal answer for an older attempt.`,
         );
   }
-  const { entries, classify } = attemptUserEntries(fetched.success);
+  // Only this attempt's part of a session several attempts worked in (bug-forge C4).
+  const own = attemptSlice(
+    fetched.success,
+    input.attemptId,
+    input.continues === true,
+  );
+  if (own.length === 0) {
+    return input.running
+      ? empty(
+          "pending",
+          `${displayName} holds this attempt's session; its own part begins with its first message, which has not reached it yet.`,
+        )
+      : empty(
+          "none",
+          "This attempt was to reopen an earlier attempt's session, and its first message never reached it, so it has no part of that conversation.",
+        );
+  }
+  const { entries, classify } = attemptUserEntries(own);
   const projected = endCutMarkers(
     projectReplay({
       entries,
@@ -334,9 +358,7 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
     input.endAt,
   );
   // Read from the harness's own entries: the operator bubble the replay draws keeps none.
-  const written = new Set(
-    fetched.success.flatMap((entry) => entry.messageIds ?? []),
-  );
+  const written = new Set(own.flatMap((entry) => entry.messageIds ?? []));
   const held = input.untaken === undefined ? [] : yield* input.untaken(written);
   const items = [
     ...projected,
