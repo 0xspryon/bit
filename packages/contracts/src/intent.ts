@@ -658,6 +658,20 @@ export const IntentView = Schema.Struct({
    * and only the goal's intent list carries it.
    */
   pausedForYou: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * An Open intent a pause held, whose held attempt ran on a pick the operator made by hand
+   * (bug-forge E, C4 review 2 N3): the same chain worker resuming that attempt runs on the
+   * same pick again, so Resume's dialog tells "reopens" from it, as the server does. Absent
+   * otherwise.
+   */
+  pauseHeld: Schema.optionalKey(
+    Schema.Struct({
+      resumeFrom: Schema.String,
+      workerIndex: Schema.Int,
+      /** The pick's instance; null when the pick left the instance to the pill. */
+      pickInstanceId: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
 export type IntentView = typeof IntentView.Type;
 

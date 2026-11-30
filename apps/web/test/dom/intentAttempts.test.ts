@@ -339,6 +339,44 @@ describe("one session, several attempts, on their cards (bug-forge C4)", () => {
         },
       }),
     ).toBe(true);
+    // A suggested instance that is configured but not ready resolves to the default, as the
+    // server's choice does (bug-forge E, C4 review 2 N3).
+    expect(
+      await reopensFor({
+        instances: [INSTANCES[0]!, { ...INSTANCES[1]!, ready: false }],
+        reopened: {
+          ...REOPENED,
+          suggestion: { instanceId: "pi", model: null, modelOptions: null },
+        },
+      }),
+    ).toBe(true);
+    // The pause held att_q on the operator's own pick of Pi: the same worker resumes it on
+    // Pi, so it starts fresh — and a held pick of Claude Code reopens even with Pi default.
+    expect(
+      await reopensFor({
+        reopened: {
+          ...REOPENED,
+          pauseHeld: {
+            resumeFrom: "att_q",
+            workerIndex: 0,
+            pickInstanceId: "pi",
+          },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      await reopensFor({
+        instances: [...INSTANCES].reverse(),
+        reopened: {
+          ...REOPENED,
+          pauseHeld: {
+            resumeFrom: "att_q",
+            workerIndex: 0,
+            pickInstanceId: "claude-code",
+          },
+        },
+      }),
+    ).toBe(true);
     // An attempt that recorded no instance is a match for none.
     expect(
       await reopensFor({
