@@ -12,11 +12,19 @@
  * - during a Pause or End wind-down the verdict is optional: with none, the attempt ends
  *   Paused, with the reason and the summary;
  * - one end per attempt: a retry under the same operation id is answered again, any other
- *   call is refused.
+ *   call is refused;
+ * - an Inconclusive verdict names why, from a closed list (findings loop F1,
+ *   `inconclusiveReason.ts`); any other end — Positive, Negative, or a wind-down's end
+ *   without a verdict — must not.
  *
  * Browser-safe.
  */
 import { Schema } from "effect";
+import {
+  INCONCLUSIVE_REASON_PARAMETER,
+  InconclusiveReason,
+} from "./inconclusiveReason";
+import { optionalNone } from "./none";
 
 const EpochMillis = Schema.Finite.annotate({
   description: "Milliseconds since the Unix epoch",
@@ -42,6 +50,13 @@ export const EndAttemptInput = Schema.Struct({
   operationId: Schema.String.check(Schema.isNonEmpty()),
   /** Absent or null only during a wind-down: the attempt then ends Paused. */
   verdict: Schema.optional(Schema.NullOr(AttemptVerdict)),
+  /**
+   * Why the verdict is inconclusive (findings loop F1): required with `inconclusive`,
+   * refused with any other verdict and with none. Absent and null both read as absent.
+   */
+  inconclusiveReason: optionalNone(InconclusiveReason, {
+    description: INCONCLUSIVE_REASON_PARAMETER,
+  }),
   reason: paragraph,
   /** Required unless the verdict is positive. */
   handoffSummary: Schema.optional(Schema.NullOr(paragraph)),
@@ -52,6 +67,7 @@ export type EndAttemptInput = typeof EndAttemptInput.Type;
 export const EndAttemptInputWire = EndAttemptInput.pipe(
   Schema.encodeKeys({
     operationId: "operation_id",
+    inconclusiveReason: "inconclusive_reason",
     handoffSummary: "handoff_summary",
   }),
 );
@@ -76,6 +92,11 @@ export const EndAttemptResultWire = EndAttemptResult.pipe(
 export const AttemptEndView = Schema.Struct({
   /** Null for an end without a verdict during a wind-down: the attempt ended Paused. */
   verdict: Schema.NullOr(AttemptVerdict),
+  /**
+   * Why an inconclusive verdict is inconclusive (findings loop F1). Absent for any other
+   * end, and for an inconclusive one made before migration `0031`.
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
   reason: Schema.String,
   /** Null for a positive verdict, which completes the intent and hands nothing on. */
   summary: Schema.NullOr(Schema.String),

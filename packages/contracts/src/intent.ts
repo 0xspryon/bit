@@ -29,6 +29,7 @@
 import { Schema } from "effect";
 
 import { AttemptEndView } from "./attemptEnd";
+import { InconclusiveReason } from "./inconclusiveReason";
 
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
@@ -638,6 +639,14 @@ export const IntentView = Schema.Struct({
   /** When it reached its current outcome, for a completed intent. */
   completedAt: Schema.NullOr(EpochMillis),
   /**
+   * Why a Completed · Inconclusive intent is inconclusive (findings loop F1): the reason its
+   * worker gave when it ended its attempt Inconclusive — the newest such end of the intent's
+   * latest run. Absent for any other status, and when no worker of that run ended its
+   * attempt Inconclusive with a reason (the outcome then came from its observations, or
+   * from an end made before reasons existed).
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
+  /**
    * When its status last changed (goal-loop slice 5b): added, approved, claimed by a run,
    * completed, rejected, closed by the planner, reopened, or open again after a chain
    * stopped. Overview's Recent intent changes orders by it.
@@ -864,6 +873,11 @@ export const GoalObservationView = Schema.Struct({
   /** The worker's one-line result (thin briefing fix 1, L3), or null for an older one. */
   resultLine: Schema.NullOr(Schema.String),
   outcome: ObservationOutcome,
+  /**
+   * Why its outcome is inconclusive (findings loop F1). Absent for any other outcome, and
+   * for an inconclusive observation recorded before the reason existed.
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
   untestedDimensions: Schema.Array(ObservationDimensionView),
   /** The attempt that recorded it (goal port G1): what its row on an intent names. */
   attemptId: Schema.String,

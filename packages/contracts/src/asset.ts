@@ -17,6 +17,7 @@
  */
 import { Schema } from "effect";
 
+import { InconclusiveReason } from "./inconclusiveReason";
 import { ObservationAssetRelation, ObservationOutcome } from "./observation";
 import { nullableWord } from "./none";
 import { normaliseHost, ScopeState } from "./scope";
@@ -458,6 +459,11 @@ export const AssetObservationView = Schema.Struct({
   observationId: Schema.String,
   relation: ObservationAssetRelation,
   outcome: ObservationOutcome,
+  /**
+   * Why its outcome is inconclusive (findings loop F1). Absent for any other outcome, and
+   * for an inconclusive observation recorded before the reason existed.
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
   testedClaim: Schema.String,
   /** The worker's one-line result (thin briefing fix 1, L3), or null for an older one. */
   resultLine: Schema.NullOr(Schema.String),
