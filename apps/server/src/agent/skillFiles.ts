@@ -113,7 +113,10 @@ export const parseSkillFile = (
   const agentRole = fields["agent_role"];
   const problem = ((): string | null => {
     if (name === null)
-      return "no name: front matter needs name, description and agent_role";
+      return fields["name"] === undefined || fields["name"] === null
+        ? "no name: front matter needs name, description and agent_role"
+        : // YAML reads `name: 123` or `name: true` as a number or a truth value.
+          `name is not text (YAML reads it as ${Array.isArray(fields["name"]) ? "a list" : typeof fields["name"] === "object" ? "a set of keys" : `a ${typeof fields["name"]}`}): put the name in double quotes`;
     if (!isSkillName(name)) return `name '${name}': ${NAME_RULE}`;
     if (description === null)
       return "no description: front matter needs name, description and agent_role";
@@ -217,28 +220,24 @@ export const readSkillFolder = (
     const read = folders.map((folder) =>
       readSkill(role, roleFolder, folder, reserved),
     );
-    // A name two folders of one role claim: neither is offered until one changes.
-    const claims = new Map<string, string[]>();
+    /*
+     * A name two folders of one role claim (F3 review 1, L2). The folder named after the
+     * skill is that skill and stays as it read; any other folder naming it is the
+     * duplicate, and only it is not offered. Two folders naming a skill neither is named
+     * after are each refused already, for a name that differs from the folder.
+     */
     for (const skill of read)
-      if (skill.name !== null)
-        claims.set(skill.name, [
-          ...(claims.get(skill.name) ?? []),
-          skill.folder,
-        ]);
-    for (const skill of read) {
-      const others = (
-        skill.name === null ? [] : (claims.get(skill.name) ?? [])
-      ).filter((folder) => folder !== skill.folder);
       skills.push(
-        skill.problem !== null || others.length === 0
-          ? skill
-          : {
+        skill.name !== null &&
+          skill.name !== skill.folder &&
+          folders.includes(skill.name)
+          ? {
               ...skill,
               body: "",
-              problem: `duplicate name '${skill.name ?? ""}': ${others.map((folder) => `skills/${role}/${folder}`).join(", ")} ${others.length === 1 ? "names" : "name"} it too. Neither is offered until one changes.`,
-            },
+              problem: `duplicate name '${skill.name}': skills/${role}/${skill.name} is that skill. Give this one its folder's name, '${skill.folder}', or remove it.`,
+            }
+          : skill,
       );
-    }
   }
   return { _tag: "read", skills };
 };
