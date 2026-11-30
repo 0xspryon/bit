@@ -567,8 +567,8 @@ export const RoundNarration = Schema.Struct({
   /**
    * True only for `harness`: what is shown can disappear.
    *
-   * The same flag `AttemptTranscript.ephemeral` carries and for the same reason — a reader
-   * must not present a harness's copy and a durable record as the same kind of thing.
+   * A reader must not present a harness's copy and a durable record as the same kind of
+   * thing.
    */
   ephemeral: Schema.Boolean,
   /**

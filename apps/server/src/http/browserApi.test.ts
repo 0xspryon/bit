@@ -188,6 +188,34 @@ const stoppedSession = (): readonly MessageEntry[] => [
     marker: "interrupted",
   },
 ];
+/**
+ * A session one attempt opened and two reopened, read **cut** at a compaction (bug-forge E,
+ * C4 review 2 L1/L3): the whole read failed, so the read opens at the summary, made at
+ * 1 000 ms while at_cut_B ran; at_cut_C's mark survived it.
+ */
+const CUT_SESSION = "ses_cut";
+const cutSession = (): readonly MessageEntry[] => [
+  {
+    ...said(
+      "user",
+      "This session is being continued from a previous conversation.",
+    ),
+    marker: "compacted",
+    at: 1_000,
+  },
+  said("assistant", "CUT-HEAD-WORK"),
+  said(
+    "user",
+    resumedSessionMessage({
+      attemptId: "at_cut_C",
+      previousAttemptId: "at_cut_B",
+      previousNumber: 2,
+      story: "paused",
+      uncertainCalls: [],
+    }),
+  ),
+  said("assistant", "CUT-C-WORK"),
+];
 const reopenedSession = (): readonly MessageEntry[] => [
   said("user", taskReadyMessage("worker-attempt")),
   said("assistant", "OPENER-WORK"),
@@ -545,7 +573,9 @@ const endpoint = Layer.unwrap(
                         ? reopenedSession()
                         : id === STOPPED_SESSION
                           ? stoppedSession()
-                          : [],
+                          : id === CUT_SESSION
+                            ? cutSession()
+                            : [],
                     ),
                 }),
               },
@@ -2303,7 +2333,7 @@ describe("reading an attempt's transcript", () => {
 
   test("an attempt this target does not hold is a typed 404", async () => {
     const refused = await read(
-      await signedIn(`/targets/${targetId}/attempts/at_nope/transcript`),
+      await signedIn(`/targets/${targetId}/attempts/at_nope/narration`),
     );
     expect(refused.status).toBe(404);
     expect(refused.body["_tag"]).toBe("AttemptNotFound");
@@ -2319,36 +2349,44 @@ describe("reading an attempt's transcript", () => {
    */
   test("an attempt with no transcript is a success that says there is none", async () => {
     const answered = await read(
-      await signedIn(`/targets/${targetId}/attempts/${attemptId}/transcript`),
+      await signedIn(`/targets/${targetId}/attempts/${attemptId}/narration`),
     );
     expect(answered.status).toBe(200);
-    expect(answered.body["source"]).toBe("absent");
+    expect(answered.body["source"]).toBe("none");
     expect(answered.body["ephemeral"]).toBe(false);
     expect(String(answered.body["note"])).toContain(
-      "no harness session recorded",
+      "never opened a harness session",
     );
-    expect(answered.body["entries"]).toEqual([]);
+    expect(answered.body["items"]).toEqual([]);
   });
 
   /**
-   * A harness that cannot be asked is a different answer from one that has forgotten.
-   *
-   * The attempt names an instance this server configures but could not start. That says
-   * nothing about whether its transcript still exists, so the wire must not say `absent` —
-   * and it is still a 200, because a browser should not treat "could not ask" as the
-   * request failing.
+   * A harness that cannot be asked is a different answer from one that holds nothing: the
+   * attempt names an instance this server configures but could not start, which says
+   * nothing about whether its transcript still exists.
    */
-  test("an attempt on a harness that will not start is unreachable, not absent", async () => {
+  test("an attempt on a harness that will not start says the harness could not be asked", async () => {
     const answered = await read(
       await signedIn(
-        `/targets/${targetId}/attempts/${unaskableAttemptId}/transcript`,
+        `/targets/${targetId}/attempts/${unaskableAttemptId}/narration`,
       ),
     );
     expect(answered.status).toBe(200);
-    expect(answered.body["source"]).toBe("unreachable");
+    expect(answered.body["source"]).toBe("forgotten");
     expect(answered.body["ephemeral"]).toBe(false);
-    expect(answered.body["entries"]).toEqual([]);
+    expect(answered.body["items"]).toEqual([]);
     expect(String(answered.body["note"])).toContain("no such binary");
+  });
+
+  /**
+   * The removed flat transcript route (bug-forge E, C4 review 2 N2): an attempt's whole
+   * session is never answered unsplit any more.
+   */
+  test("the unsplit transcript route is gone", async () => {
+    const answered = await signedIn(
+      `/targets/${targetId}/attempts/${attemptId}/transcript`,
+    );
+    expect(answered.status).toBe(404);
   });
 
   /**
@@ -2411,11 +2449,11 @@ describe("reading an attempt's transcript", () => {
         .join("\n"),
     );
     const answered = await read(
-      await signedIn(`/targets/${targetId}/attempts/${attemptId}/transcript`),
+      await signedIn(`/targets/${targetId}/attempts/${attemptId}/narration`),
     );
     expect(answered.status).toBe(200);
-    expect(answered.body["source"]).toBe("absent");
-    expect(answered.body["entries"]).toEqual([]);
+    expect(answered.body["source"]).toBe("none");
+    expect(answered.body["items"]).toEqual([]);
     expect(JSON.stringify(answered.body)).not.toContain("ORPHANED");
   });
 
@@ -2510,6 +2548,110 @@ describe("reading an attempt's transcript", () => {
     const items = JSON.stringify(answered.body["items"]);
     expect(items).toContain("bit's server stopped while the worker ran");
     expect(items).not.toContain("Request interrupted by user");
+  });
+
+  test("a wind-down's force-stop: its last interrupt line reads as bit stopping the turn, never as the operator (bug-forge E, C4 review 2 L4)", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO attempts
+           (id, intent_id, target_id, worker_id, harness_session_id,
+            harness_instance_id, provider_id, model_id, status, started_at, ended_at,
+            write_fence, wind_down_end, force_stopped_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "at_force_stopped",
+          "in_f",
+          targetId,
+          "wk_f",
+          STOPPED_SESSION,
+          STUB_INSTANCE.instanceId,
+          "stub",
+          "scripted/model",
+          "interrupted",
+          40,
+          45,
+          0,
+          "force_stopped",
+          44,
+        ],
+      );
+    } finally {
+      database.close();
+    }
+    const answered = await read(
+      await signedIn(
+        `/targets/${targetId}/attempts/at_force_stopped/narration`,
+      ),
+    );
+    expect(answered.status).toBe(200);
+    const items = JSON.stringify(answered.body["items"]);
+    expect(items).toContain("its wind-down ran out of time");
+    expect(items).not.toContain("Request interrupted by user");
+    expect(items).not.toContain("bit's server stopped");
+  });
+
+  /**
+   * A read a compaction cut (bug-forge E, C4 review 2 L3): the route hands the attempt's own
+   * row times, so the attempt that ran when the compaction happened gets the read's head and
+   * the page says the history is partial; one that ran before it says it was compacted away.
+   */
+  test("a cut read: the head goes to the attempt that ran at the compaction, by its row times, and the page says the history is partial", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      for (const [id, started, ended, continues] of [
+        ["at_cut_A", 100, 500, null],
+        ["at_cut_B", 900, 1_500, "at_cut_A"],
+        ["at_cut_C", 2_000, 2_500, "at_cut_B"],
+      ] as const)
+        database.run(
+          `INSERT INTO attempts
+             (id, intent_id, target_id, worker_id, harness_session_id,
+              harness_instance_id, provider_id, model_id, status, started_at, ended_at,
+              write_fence, continues_attempt_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            "in_cut",
+            targetId,
+            "wk_cut",
+            CUT_SESSION,
+            STUB_INSTANCE.instanceId,
+            "stub",
+            "scripted/model",
+            "interrupted",
+            started,
+            ended,
+            0,
+            continues,
+          ],
+        );
+    } finally {
+      database.close();
+    }
+    const narration = async (id: string) => {
+      const answered = await read(
+        await signedIn(`/targets/${targetId}/attempts/${id}/narration`),
+      );
+      expect(answered.status).toBe(200);
+      return answered.body;
+    };
+    const B = await narration("at_cut_B");
+    expect(JSON.stringify(B["items"])).toContain("CUT-HEAD-WORK");
+    expect(JSON.stringify(B["items"])).not.toContain("CUT-C-WORK");
+    expect(String(B["note"])).toContain(
+      "Its history before the last compaction could not be read",
+    );
+    const A = await narration("at_cut_A");
+    expect(A["items"]).toEqual([]);
+    expect(String(A["note"])).toContain("compacted this session after");
+    const C = await narration("at_cut_C");
+    expect(JSON.stringify(C["items"])).toContain("CUT-C-WORK");
+    expect(String(C["note"])).not.toContain("could not be read");
   });
 
   /**

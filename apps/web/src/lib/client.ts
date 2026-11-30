@@ -1724,22 +1724,6 @@ export const server = {
     ),
 
   /**
-   * One past attempt's transcript, asked of the harness: the server keeps no copy.
-   *
-   * `source` says what asking found, and `ephemeral` says whether what is shown can
-   * disappear. A transcript the harness has purged comes back as a success with
-   * `source: "absent"`, because for an older attempt that is the expected answer rather
-   * than a fault; one the harness could not be asked about is `"unreachable"`, which says
-   * nothing about whether it still exists.
-   */
-  transcript: (baseUrl: string, targetId: string, attemptId: string) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.transcript({ params: { targetId, attemptId } }),
-      ),
-    ),
-
-  /**
    * One attempt's conversation as chat items (bug-forge C1): the attempt transcript page.
    * Every answer but an attempt this target does not hold is a success with a `source`.
    */
