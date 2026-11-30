@@ -46,6 +46,7 @@ import {
   untagged,
   taskReadyMessage,
   workerBriefText,
+  factsBlock,
 } from "@bit/prompts";
 import { Database } from "bun:sqlite";
 import {
@@ -1391,10 +1392,19 @@ describe("carrying an interrupted attempt on", () => {
         const supervisor = yield* RunSupervisor;
         const stores = yield* TargetStores;
         const input = yield* draft(root, "alpha", "probe it");
+        // The target's facts (findings loop F2): one approved before the attempt starts,
+        // one after it was cut off. The continuation carries the attempt on, so it is told
+        // what that attempt was told.
+        const writeFact = (body: string) =>
+          withTargetStore(stores, "alpha", (store) =>
+            store.writeFact("alpha", body),
+          );
+        yield* writeFact("FACT ONE.");
         const first = yield* supervisor.start(input);
         // The process that owned it is gone. Stopping it is how a test reaches the state a
         // restart sweep leaves: the attempt is terminal and its authority is revoked.
         yield* supervisor.stop(first.attemptId);
+        yield* writeFact("FACT TWO.");
 
         const continued = yield* supervisor.continueAttempt({
           targetId: "alpha",
@@ -1455,6 +1465,15 @@ describe("carrying an interrupted attempt on", () => {
     expect(prompt).toContain("It got as far as reading the login page.");
     // Last, as every message bit sends puts the task's own words last.
     expect(prompt.endsWith("probe it")).toBe(true);
+
+    // Its premises cross too (findings loop F2): the facts revision the interrupted attempt
+    // was stamped with, not the one a fact approved since moved the target to.
+    expect([
+      observed.rows.old?.facts_revision,
+      observed.rows.fresh?.facts_revision,
+    ]).toEqual([1, 1]);
+    expect(recorder.systemPrompts[1]).toContain(factsBlock(["FACT ONE."]));
+    expect(recorder.systemPrompts[1]).not.toContain("FACT TWO.");
 
     // And the log says a replacement was opened rather than a run started from nothing.
     expect(observed.rows.events.map((event) => event.kind)).toEqual([
