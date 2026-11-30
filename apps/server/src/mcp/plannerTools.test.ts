@@ -49,8 +49,8 @@ import {
   goalOpeningMessage,
 } from "@bit/prompts";
 
-import { MAX_FACT_CHARS, dimensionAddress } from "@bit/contracts";
-import { FACT_SAVED_NOTE } from "./factTool";
+import { dimensionAddress } from "@bit/contracts";
+import { FACT_REPLAY_NOTES, FACT_SAVED_NOTE } from "./factTool";
 
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
@@ -3679,6 +3679,9 @@ describe("register_fact saves a pending fact for the operator's review (findings
     ["null", { source_observation_id: null }],
     ["the word null", { source_observation_id: "null" }],
     ["the word in another case, padded", { source_observation_id: " NULL " }],
+    // As the other optional fields read an empty string (F2 review 1, N1).
+    ["an empty string", { source_observation_id: "" }],
+    ["blanks", { source_observation_id: "   " }],
   ] as const)(
     "a source that is %s is no source (optional-nulls rule)",
     async (label, extra) => {
@@ -3714,12 +3717,90 @@ describe("register_fact saves a pending fact for the operator's review (findings
     expect((await facts()).page.pending).toHaveLength(before);
   });
 
+  test("a retry of a fact the operator has since decided answers where it stands now, not pending (F2 review 1, N2)", async () => {
+    const onStore = <A, E>(
+      use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+    ) =>
+      runtime.runPromise(
+        Effect.flatMap(ObservationStore, use).pipe(Effect.orDie),
+      );
+    const saving = (name: string) => ({
+      operation_id: `op-fact-decided-${name}`,
+      body: `A fact that will be ${name}.`,
+      why: "why",
+    });
+    const approved = await callers.worker(saving("approved"));
+    const declined = await callers.worker(saving("declined"));
+    const retired = await callers.worker(saving("retired"));
+    const id = (saved: { data: Record<string, unknown> }) =>
+      String(saved.data["id"]);
+    await onStore((store) =>
+      Effect.all([
+        store.approveFact(TARGET, id(approved)),
+        store.declineFacts(TARGET, [id(declined)], "A duplicate."),
+        store.approveFact(TARGET, id(retired)),
+      ]),
+    );
+    await onStore((store) => store.retireFact(TARGET, id(retired)));
+    for (const [name, first] of [
+      ["approved", approved],
+      ["declined", declined],
+      ["retired", retired],
+    ] as const) {
+      const again = await callers.worker(saving(name));
+      expect(again.isError ? again.text : again.data).toEqual({
+        id: id(first),
+        status: name,
+        note: FACT_REPLAY_NOTES[name],
+        replayed: true,
+      });
+      expect(FACT_REPLAY_NOTES[name]).toContain("Nothing was saved again.");
+    }
+    // The reason a fact was declined is the operator's: the retry is not given it.
+    expect(JSON.stringify(FACT_REPLAY_NOTES)).not.toContain("A duplicate.");
+    // A fact still waiting replays as it was saved.
+    const waiting = await callers.worker(saving("waiting"));
+    expect((await callers.worker(saving("waiting"))).data).toEqual({
+      ...waiting.data,
+      replayed: true,
+    });
+    // Leave the approved set as the other tests expect it: empty.
+    await onStore((store) => store.retireFact(TARGET, id(approved)));
+  });
+
+  test("the limits, by value: a fact of 2,000 characters and a reason of 1,000 are the longest taken (F2 review 1, N6)", async () => {
+    const longest = await callers.worker({
+      operation_id: "op-fact-longest",
+      body: "x".repeat(2000),
+      why: "y".repeat(1000),
+    });
+    expect(longest.isError ? longest.text : "saved").toBe("saved");
+    for (const [name, args] of [
+      ["body", { body: "x".repeat(2001), why: "why" }],
+      ["why", { body: "A fact.", why: "y".repeat(1001) }],
+    ] as const) {
+      const called = await rpc(
+        workerUrl,
+        "tools/call",
+        {
+          name: "register_fact",
+          arguments: { operation_id: `op-fact-too-long-${name}`, ...args },
+        },
+        workerToken,
+      );
+      expect([
+        name,
+        called.body?.["error"] !== undefined || outcomeOf(called.body).isError,
+      ]).toEqual([name, true]);
+    }
+  });
+
   test("an empty fact or an empty reason is refused before the store, and nothing is saved", async () => {
     const before = (await facts()).page.pending.length;
     for (const args of [
       { body: "   ", why: "why" },
       { body: "A fact.", why: "" },
-      { body: "x".repeat(MAX_FACT_CHARS + 1), why: "why" },
+      { body: "A fact.", why: "   " },
     ]) {
       const called = await rpc(
         workerUrl,
@@ -3753,7 +3834,14 @@ describe("register_fact saves a pending fact for the operator's review (findings
                   description?: string;
                   inputSchema?: {
                     required?: string[];
-                    properties: Record<string, unknown>;
+                    properties: Record<
+                      string,
+                      {
+                        type?: string;
+                        description?: string;
+                        maxLength?: number;
+                      }
+                    >;
                   };
                 }>;
               }
@@ -3778,6 +3866,17 @@ describe("register_fact saves a pending fact for the operator's review (findings
         "source_observation_id",
         "why",
       ]);
+      // What the harness is shown for the two texts (F2 review 1, L2): what each is for,
+      // and its limit, as a number the schema carries and as words.
+      const { body, why } = tool?.inputSchema?.properties ?? {};
+      expect([body?.type, body?.maxLength]).toEqual(["string", 2000]);
+      expect(body?.description).toContain(
+        "as every agent on this target should read it",
+      );
+      expect(body?.description).toContain("at most 2000 characters");
+      expect([why?.type, why?.maxLength]).toEqual(["string", 1000]);
+      expect(why?.description).toContain("Why it is worth every agent knowing");
+      expect(why?.description).toContain("at most 1000 characters");
     }
   });
 });

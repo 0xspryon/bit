@@ -14,6 +14,7 @@ import {
   FactBody,
   FactReason,
   MAX_FACT_CHARS,
+  MAX_FACT_REASON_CHARS,
   optionalNoneId,
 } from "@bit/contracts";
 import { Effect, Schema } from "effect";
@@ -42,19 +43,52 @@ export class RegisterFactRefused extends Schema.TaggedError<RegisterFactRefused>
 export const FACT_SAVED_NOTE =
   "Saved for the operator's review. It is given to no agent, you included, until they approve it. Nothing waits on this: carry on.";
 
+/**
+ * What a retry is told about a fact the operator has decided since (F2 review 1, N2): the
+ * answer names where the fact stands now, never `pending` for one that is not.
+ */
+export const FACT_REPLAY_NOTES = {
+  pending: FACT_SAVED_NOTE,
+  approved:
+    "You saved this fact before and the operator approved it: agents that start on this target are told it. Nothing was saved again.",
+  declined:
+    "You saved this fact before and the operator declined it: it is given to no agent. Nothing was saved again.",
+  retired:
+    "You saved this fact before; the operator approved it and later retired it: it is given to no agent now. Nothing was saved again.",
+} as const;
+
+/**
+ * A text parameter as the harness is shown it (F2 review 1, L2): a string with its
+ * description and its longest length. The checks that decide — trimmed, not empty, the same
+ * limit — are `decoded`'s; an annotation on a trimmed schema never reaches the advertised
+ * JSON schema, because that is built from the side the agent sends.
+ */
+const advertisedText = <S extends Schema.Codec<string, string>>(
+  decoded: S,
+  maxLength: number,
+  description: string,
+) =>
+  Schema.String.annotate({ description })
+    .check(Schema.isMaxLength(maxLength))
+    .pipe(Schema.decodeTo(decoded));
+
 export const RegisterFactArgs = Schema.Struct({
   operation_id: Schema.NonEmptyString.annotate({
     description:
       "Stable operation identity. An exact retry replays and saves nothing twice; a new value for a new fact.",
   }),
-  body: FactBody.annotate({
-    description: `The fact, as every agent on this target should read it: a few sentences of plain prose, at most ${String(MAX_FACT_CHARS)} characters. Say which host, endpoint or account it is about in the sentence itself.`,
-  }),
-  why: FactReason.annotate({
-    description:
-      "Why it is worth every agent knowing: what it cost to learn, or what goes wrong without it. For the operator who reviews it.",
-  }),
-  source_observation_id: optionalNoneId(Schema.NonEmptyString, {
+  body: advertisedText(
+    FactBody,
+    MAX_FACT_CHARS,
+    `The fact, as every agent on this target should read it: a few sentences of plain prose, at most ${String(MAX_FACT_CHARS)} characters. Say which host, endpoint or account it is about in the sentence itself.`,
+  ),
+  why: advertisedText(
+    FactReason,
+    MAX_FACT_REASON_CHARS,
+    `Why it is worth every agent knowing: what it cost to learn, or what goes wrong without it. For the operator who reviews it; at most ${String(MAX_FACT_REASON_CHARS)} characters.`,
+  ),
+  // Any string, so an empty one reads as none in the handler (F2 review 1, N1).
+  source_observation_id: optionalNoneId(Schema.String, {
     description:
       "The observation that showed it, by the id record_observation returned. Omit it (or null) when no observation did.",
   }),
@@ -62,7 +96,8 @@ export const RegisterFactArgs = Schema.Struct({
 
 export const RegisterFactOutcome = Schema.Struct({
   id: Schema.String,
-  status: Schema.Literal("pending"),
+  /** `pending` when saved; on a retry, where the fact stands now. */
+  status: Schema.Literals(["pending", "approved", "declined", "retired"]),
   note: Schema.String,
   replayed: Schema.Boolean,
 });
@@ -153,7 +188,8 @@ export const registerFactHandler = Effect.gen(function* () {
         operationId: input.operation_id,
         body: input.body,
         why: input.why,
-        sourceObservationId: input.source_observation_id ?? null,
+        // Absent, null, the word "null" and an empty string are all no source.
+        sourceObservationId: input.source_observation_id?.trim() || null,
       }),
     ).pipe(
       Effect.mapError((error) =>
@@ -173,7 +209,7 @@ export const registerFactHandler = Effect.gen(function* () {
     return {
       id: saved.id,
       status: saved.status,
-      note: FACT_SAVED_NOTE,
+      note: saved.replayed ? FACT_REPLAY_NOTES[saved.status] : FACT_SAVED_NOTE,
       replayed: saved.replayed,
     };
   });

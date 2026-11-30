@@ -129,6 +129,14 @@ interface Origin {
   readonly harness_instance_id: string | null;
 }
 
+/** Every state a fact's row can be in. */
+export type FactStatus = "pending" | "approved" | "declined" | "retired";
+
+const factStatusOf = (status: string | undefined): FactStatus =>
+  status === "approved" || status === "declined" || status === "retired"
+    ? status
+    : "pending";
+
 const hashOf = (value: unknown): string =>
   new Bun.CryptoHasher("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -450,7 +458,8 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * An agent saves a fact: `pending`, at once. A retry under the same operation id answers
-   * the same fact and writes nothing; the same id with other input is a conflict.
+   * the same fact, in the state it is in now, and writes nothing; the same id with other
+   * input is a conflict.
    */
   const savePendingFact = Effect.fn("FactStore.savePendingFact")(function* (
     writer: FactWriter,
@@ -475,7 +484,11 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
               detail:
                 "this operation_id was already used with different input; use a new operation_id for a new fact",
             });
-          return { id, status: "pending" as const, replayed: true };
+          // Where the fact stands now (F2 review 1, N2): the operator may have decided it.
+          const now = yield* inTx(
+            sql<{ status: string }>`SELECT status FROM facts WHERE id = ${id}`,
+          );
+          return { id, status: factStatusOf(now[0]?.status), replayed: true };
         }
         if (input.sourceObservationId !== null) {
           const source = yield* inTx(
@@ -558,7 +571,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
             recordedAt: now,
           }),
         );
-        return { id, status: "pending" as const, replayed: false };
+        return { id, status: "pending" as FactStatus, replayed: false };
       }),
     );
   });
