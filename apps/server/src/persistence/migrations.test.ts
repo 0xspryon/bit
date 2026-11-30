@@ -351,6 +351,7 @@ describe("a fresh database", () => {
       "host_scope_labels",
       "import_sessions",
       "intent_anchors",
+      "intent_skills",
       "intents",
       "observation_assets",
       "observation_dimension_links",
@@ -369,6 +370,8 @@ describe("a fresh database", () => {
       "round_steers",
       "scope_entries",
       "sequence_cursor",
+      "skill_records",
+      "skill_scans",
       "target_settings",
     ]);
   });
@@ -1422,6 +1425,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [29, "attempt_session_reopen"],
       [30, "brief_records"],
       [31, "inconclusive_reason"],
+      [32, "skill_records"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3318,7 +3322,9 @@ describe("0031: why an inconclusive result is inconclusive (findings loop F1)", 
       workerId: "w",
       attemptFence: 0,
     } as const;
-    const { _tag: _discriminant, ...callerFields } = caller;
+    // The hash covers the caller's authority fields, never its discriminant.
+    const callerFields: Record<string, unknown> = { ...caller };
+    delete callerFields["_tag"];
     // What a worker sent before F1: an inconclusive verdict, and no reason to give.
     const input = {
       operationId: "end-before-f1",
@@ -3367,5 +3373,111 @@ describe("0031: why an inconclusive result is inconclusive (findings loop F1)", 
     expect(outcome.retry).toEqual({ ...answered, replayed: true });
     expect(outcome.again).toEqual({ ...answered, replayed: true });
     expect(outcome.changed).toMatchObject({ reason: "conflict" });
+  });
+});
+
+describe("0032: the operator's skills, and the skills an intent's workers get (findings loop F3)", () => {
+  test("upgrading a 0031 database adds the three tables empty and leaves its intents as they were, with no skills", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 32,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const intentsBefore = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("intent_skills");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        return yield* sql<Record<string, unknown>>`SELECT * FROM intents`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          intents: yield* sql<Record<string, unknown>>`SELECT * FROM intents`,
+          counts: yield* sql<{ table: string; rows: number }>`
+            SELECT 'skill_records' AS "table", COUNT(*) AS rows FROM skill_records
+            UNION ALL SELECT 'skill_scans', COUNT(*) FROM skill_scans
+            UNION ALL SELECT 'intent_skills', COUNT(*) FROM intent_skills`,
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    expect(after.intents).toEqual(intentsBefore);
+    expect(after.counts).toEqual([
+      { table: "skill_records", rows: 0 },
+      { table: "skill_scans", rows: 0 },
+      { table: "intent_skills", rows: 0 },
+    ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    // And the store reads the old intent with no skills chosen.
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return (yield* store.intent("i-1"))?.workerSkills;
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read).toEqual([]);
+  });
+
+  test("an intent's skills are names in order: one per position, each name once, only for an intent that exists", async () => {
+    const path = newDatabasePath();
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        const add = (intentId: string, position: number, name: string) =>
+          Effect.map(
+            Effect.result(
+              sql`INSERT INTO intent_skills (intent_id, position, skill_name)
+                  VALUES (${intentId}, ${position}, ${name})`,
+            ),
+            (result) => result._tag,
+          );
+        return {
+          writes: [
+            yield* add("i-1", 1, "second"),
+            yield* add("i-1", 0, "first"),
+            // The same position, the same name, an empty name, an intent that is not there.
+            yield* add("i-1", 0, "another"),
+            yield* add("i-1", 2, "first"),
+            yield* add("i-1", 3, ""),
+            yield* add("i-none", 0, "first"),
+          ],
+        };
+      }),
+    );
+    expect(outcome.writes).toEqual([
+      "Success",
+      "Success",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Failure",
+    ]);
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return (yield* store.intent("i-1"))?.workerSkills;
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    // Read in position order, whatever order they were written in.
+    expect(read).toEqual(["first", "second"]);
   });
 });

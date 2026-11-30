@@ -2037,6 +2037,122 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     );
   });
 
+  test("the target's skills are read with the same scan: offered or not offered with the reason, and the scan's summary (findings loop F3)", async () => {
+    const skills = join(external(), "skills");
+    const skillFile = (name: string, role: string) =>
+      `---\nname: ${name}\ndescription: When to open ${name}.\nagent_role: ${role}\n---\n\nThe ${name} procedure.\n`;
+    // The earlier scans made the two folders, and nothing in them.
+    expect(readdirSync(skills).sort()).toEqual(["planner", "worker"]);
+    const empty = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/skills`),
+    );
+    expect(empty.status).toBe(200);
+    expect(empty.body).toMatchObject({
+      targetId,
+      skillsFolder: skills,
+      skills: [],
+      summary: { new: 0, changed: 0, gone: 0, notOffered: 0 },
+      error: null,
+    });
+    for (const [role, name, text] of [
+      ["planner", "pick-a-thesis", skillFile("pick-a-thesis", "planner")],
+      ["worker", "race-window", skillFile("race-window", "worker")],
+      ["worker", "wrong-folder", skillFile("another-name", "worker")],
+    ] as const) {
+      mkdirSync(join(skills, role, name), { recursive: true });
+      writeFileSync(join(skills, role, name, "SKILL.md"), text);
+    }
+    // Nothing is read until Refresh.
+    const unscanned = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/skills`),
+    );
+    expect(unscanned.body["skills"]).toEqual([]);
+    await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/refresh`, {
+        method: "POST",
+      }),
+    );
+    const scanned = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/skills`),
+    );
+    expect(scanned.body["summary"]).toEqual({
+      new: 3,
+      changed: 0,
+      gone: 0,
+      notOffered: 1,
+    });
+    expect(
+      (
+        scanned.body["skills"] as {
+          role: string;
+          folder: string;
+          name: string | null;
+          description: string | null;
+          offered: boolean;
+          problem: string | null;
+          mark: string | null;
+          fileText: string;
+        }[]
+      ).map((each) => ({
+        ...each,
+        fileText: each.fileText.includes(`name: ${each.name ?? ""}`),
+      })),
+    ).toMatchObject([
+      {
+        role: "planner",
+        folder: "pick-a-thesis",
+        name: "pick-a-thesis",
+        description: "When to open pick-a-thesis.",
+        offered: true,
+        problem: null,
+        mark: "new",
+        fileText: true,
+      },
+      {
+        role: "worker",
+        folder: "race-window",
+        name: "race-window",
+        offered: true,
+        problem: null,
+        mark: "new",
+        fileText: true,
+      },
+      {
+        role: "worker",
+        folder: "wrong-folder",
+        name: "another-name",
+        offered: false,
+        problem:
+          "name 'another-name' differs from its folder 'wrong-folder': a skill's folder is named after it",
+        mark: "new",
+        fileText: true,
+      },
+    ]);
+    // A removed folder leaves the records: counted, never listed as missing.
+    rmSync(join(skills, "worker", "race-window"), { recursive: true });
+    await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/briefs/refresh`, {
+        method: "POST",
+      }),
+    );
+    const after = await read(
+      await signedIn(`/targets/${targetId}/agent-definitions/skills`),
+    );
+    expect(after.body["summary"]).toEqual({
+      new: 0,
+      changed: 0,
+      gone: 1,
+      notOffered: 1,
+    });
+    expect(
+      (after.body["skills"] as { folder: string }[]).map((each) => each.folder),
+    ).toEqual(["pick-a-thesis", "wrong-folder"]);
+    const unknown = await read(
+      await signedIn(`/targets/no-such-target/agent-definitions/skills`),
+    );
+    expect(unknown.status).toBe(404);
+  });
+
   test("one definition reads back read-only, and Delete is refused while its file is there, offered once it is missing", async () => {
     const detail = await read(
       await signedIn(`/targets/${targetId}/agent-definitions/agents/racer`),
@@ -5473,6 +5589,7 @@ describe("what an intent refusal is allowed to claim", () => {
     chainRun: 0,
     chainNext: null,
     completedAt: null,
+    workerSkills: [],
   });
   const storeHolding = (intent: StoredIntent | undefined) => ({
     intent: () => Effect.succeed(intent),

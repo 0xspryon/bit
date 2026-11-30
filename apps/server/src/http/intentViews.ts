@@ -875,6 +875,7 @@ const intentViewOf = (
       attempts: intent.attemptCount,
       promotion: intent.promotion,
       workers: intent.workers,
+      workerSkills: intent.workerSkills,
       closure: intent.closure,
       rejection: intent.rejection,
       chain,

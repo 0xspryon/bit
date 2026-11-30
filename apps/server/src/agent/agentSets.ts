@@ -83,6 +83,7 @@ import {
 } from "./agentFiles";
 import { planAgentDelete, usageOf } from "./agentUsage";
 import { scanBriefFolder } from "./briefScan";
+import { scanSkillFolder } from "./skillScan";
 
 type Fleet = FleetStore["Service"];
 type Stores = TargetStores["Service"];
@@ -473,8 +474,9 @@ const prepareFolder = (folder: string): string | undefined => {
 
 /**
  * One scan of `folder` for the target (this module's header): the agents half, then the
- * briefs half (`briefScan.ts`, bug-forge E) — one Refresh reads both, each seeded and read on
- * its own. Never fails for a folder it cannot read: that is said in each view's `error`.
+ * briefs half (`briefScan.ts`, bug-forge E), then the skills (`skillScan.ts`, findings loop
+ * F3) — one Refresh reads all three, each on its own. Never fails for a folder it cannot
+ * read: that is said in each view's `error`.
  */
 const scanFolder = (
   fleet: Fleet,
@@ -488,6 +490,7 @@ const scanFolder = (
     // The agents half made the folder when it could; what stops it stops both halves.
     const unusable = yield* Effect.sync(() => prepareFolder(folder));
     yield* scanBriefFolder(stores, targetId, folder, unusable, now);
+    yield* scanSkillFolder(stores, targetId, folder, unusable, now);
   });
 
 /** The agents half of one scan (this module's header, steps 1–5). */

@@ -55,6 +55,7 @@ import {
   BriefFolderView,
   BriefNotFound,
 } from "./briefFiles";
+import { SkillFolderView } from "./skillFiles";
 import {
   ConversationModelDraft,
   ConversationModelRefused,
@@ -2389,6 +2390,20 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       {
         params: { targetId: Schema.String },
         success: BriefFolderView,
+        error: [TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * A target's skills (findings loop F3): every skill folder bit holds from the last scan
+     * — offered, or not offered with its reason — and the scan's summary. A read of what bit
+     * holds: the folder is read only by a scan, the one Agents' and Briefs' Refresh run.
+     */
+    HttpApiEndpoint.get(
+      "skillFolder",
+      "/targets/:targetId/agent-definitions/skills",
+      {
+        params: { targetId: Schema.String },
+        success: SkillFolderView,
         error: [TargetNotFound, TargetUnavailable],
       },
     ),

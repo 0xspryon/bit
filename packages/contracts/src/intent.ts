@@ -619,6 +619,11 @@ export const IntentView = Schema.Struct({
   promotion: Schema.NullOr(IntentPromotion),
   /** The workers chosen to run it, in order. Empty: the goal's default worker. */
   workers: Schema.Array(IntentWorker),
+  /**
+   * The worker skills chosen for it when it was created, by name and in order (findings loop
+   * F3): what each of its workers is handed. Empty: none.
+   */
+  workerSkills: Schema.Array(Schema.String),
   /** Set while it is `closed_by_planner`: what the main agent cited. */
   closure: Schema.NullOr(IntentClosure),
   /** Set while it is `rejected`: the operator's reason. */

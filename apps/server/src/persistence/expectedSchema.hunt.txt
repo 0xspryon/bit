@@ -130,6 +130,8 @@ CREATE TABLE host_scope_labels ( target_id TEXT NOT NULL, host TEXT NOT NULL, st
 CREATE TABLE import_sessions ( import_id TEXT PRIMARY KEY, target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, model TEXT NOT NULL, caller_scope TEXT NOT NULL, opened_at INTEGER NOT NULL, session_created_at INTEGER, ended_at INTEGER, ended_reason TEXT CHECK (ended_reason IN ('operator', 'shutdown', 'refused', 'process_gone', 'open_failed')), model_options TEXT, pages TEXT, agent_id TEXT NOT NULL DEFAULT 'importer' CHECK (length(agent_id) > 0), system_prompt TEXT, CHECK (length(harness_session_id) > 0) )
 ## table intent_anchors (on intent_anchors)
 CREATE TABLE intent_anchors ( intent_id TEXT NOT NULL REFERENCES intents(id), observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (intent_id, observation_id), CHECK (position >= 0) )
+## table intent_skills (on intent_skills)
+CREATE TABLE intent_skills ( intent_id TEXT NOT NULL REFERENCES intents(id), position INTEGER NOT NULL, skill_name TEXT NOT NULL CHECK (length(skill_name) > 0), PRIMARY KEY (intent_id, position), UNIQUE (intent_id, skill_name) )
 ## table intents (on intents)
 CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT , promotion TEXT, workers TEXT, closure TEXT, rejection TEXT, suggested_workers TEXT, chain_run INTEGER NOT NULL DEFAULT 0, chain_next INTEGER, completed_at INTEGER)
 ## table observation_assets (on observation_assets)
@@ -166,6 +168,10 @@ CREATE TABLE round_steers ( message_id TEXT PRIMARY KEY, round_id TEXT NOT NULL 
 CREATE TABLE scope_entries ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, effect TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, UNIQUE (target_id, effect, kind, value), CHECK (effect IN ('in', 'out')), CHECK (kind IN ('subtree', 'host', 'cidr')), CHECK (source IN ('operator', 'imported')), CHECK (length(value) > 0) )
 ## table sequence_cursor (on sequence_cursor)
 CREATE TABLE sequence_cursor ( name TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0 )
+## table skill_records (on skill_records)
+CREATE TABLE skill_records ( target_id TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('planner', 'worker')), folder TEXT NOT NULL CHECK (length(folder) > 0), name TEXT, description TEXT, body TEXT NOT NULL DEFAULT '', file_text TEXT NOT NULL DEFAULT '', problem TEXT CHECK (problem IS NULL OR length(problem) > 0), mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')), loaded_at INTEGER NOT NULL, PRIMARY KEY (target_id, role, folder) )
+## table skill_scans (on skill_scans)
+CREATE TABLE skill_scans ( target_id TEXT PRIMARY KEY, folder TEXT NOT NULL, loaded_at INTEGER, gone INTEGER NOT NULL DEFAULT 0, error TEXT )
 ## table target_settings (on target_settings)
 CREATE TABLE target_settings ( target_id TEXT PRIMARY KEY, max_concurrent INTEGER NOT NULL CHECK (max_concurrent >= 1), updated_at INTEGER NOT NULL )
 ## trigger events_are_append_only (on events)
@@ -460,6 +466,10 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   intent_id TEXT notnull=1 default=- pk=1
   observation_id TEXT notnull=1 default=- pk=2
   position INTEGER notnull=1 default=- pk=0
+## columns intent_skills
+  intent_id TEXT notnull=1 default=- pk=1
+  position INTEGER notnull=1 default=- pk=2
+  skill_name TEXT notnull=1 default=- pk=0
 ## columns intents
   addresses_dimension TEXT notnull=0 default=- pk=0
   chain_next INTEGER notnull=0 default=- pk=0
@@ -681,6 +691,23 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## columns sequence_cursor
   name TEXT notnull=0 default=- pk=1
   value INTEGER notnull=1 default=0 pk=0
+## columns skill_records
+  body TEXT notnull=1 default='' pk=0
+  description TEXT notnull=0 default=- pk=0
+  file_text TEXT notnull=1 default='' pk=0
+  folder TEXT notnull=1 default=- pk=3
+  loaded_at INTEGER notnull=1 default=- pk=0
+  mark TEXT notnull=0 default=- pk=0
+  name TEXT notnull=0 default=- pk=0
+  problem TEXT notnull=0 default=- pk=0
+  role TEXT notnull=1 default=- pk=2
+  target_id TEXT notnull=1 default=- pk=1
+## columns skill_scans
+  error TEXT notnull=0 default=- pk=0
+  folder TEXT notnull=1 default=- pk=0
+  gone INTEGER notnull=1 default=0 pk=0
+  loaded_at INTEGER notnull=0 default=- pk=0
+  target_id TEXT notnull=0 default=- pk=1
 ## columns target_settings
   max_concurrent INTEGER notnull=1 default=- pk=0
   target_id TEXT notnull=0 default=- pk=1
@@ -782,6 +809,10 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_intent_anchors_1 unique=1 origin=pk partial=0 cols=intent_id/asc/BINARY/key|observation_id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
   fk observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
+## structure intent_skills
+  index sqlite_autoindex_intent_skills_1 unique=1 origin=pk partial=0 cols=intent_id/asc/BINARY/key|position/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_intent_skills_2 unique=1 origin=u partial=0 cols=intent_id/asc/BINARY/key|skill_name/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure intents
   index intents_addresses_dimension_idx unique=0 origin=c partial=0 cols=addresses_dimension/asc/BINARY/key|rowid/asc/BINARY/incl
   index intents_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -868,5 +899,9 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   index sqlite_autoindex_scope_entries_2 unique=1 origin=u partial=0 cols=target_id/asc/BINARY/key|effect/asc/BINARY/key|kind/asc/BINARY/key|value/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure sequence_cursor
   index sqlite_autoindex_sequence_cursor_1 unique=1 origin=pk partial=0 cols=name/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure skill_records
+  index sqlite_autoindex_skill_records_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|role/asc/BINARY/key|folder/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure skill_scans
+  index sqlite_autoindex_skill_scans_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure target_settings
   index sqlite_autoindex_target_settings_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
