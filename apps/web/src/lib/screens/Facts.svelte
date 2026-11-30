@@ -39,6 +39,7 @@
     factStart,
     matchingFacts,
     savedBy,
+    savedByNames,
   } from "../factsText";
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
@@ -158,15 +159,8 @@
   const selectedFacts = $derived(
     pending.filter((fact) => selected.includes(fact.id)),
   );
-  const selectedBy = $derived(
-    [
-      ...new Set(
-        selectedFacts.map((fact) =>
-          fact.agent === null ? "you" : agentNameCapital(fact.agent),
-        ),
-      ),
-    ].join(" · "),
-  );
+  // One name per agent, a worker with its intent (F2 review 1, N3).
+  const selectedBy = $derived(savedByNames(selectedFacts).join(" · "));
 
   /* ── Links ─────────────────────────────────────────────────────────────── */
   const follow = (place: Place, event: MouseEvent) => {

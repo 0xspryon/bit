@@ -12,11 +12,11 @@ import {
   type FactsView,
 } from "@bit/contracts";
 
-import { App } from "../../src/lib/app.svelte";
+import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import Facts from "../../src/lib/screens/Facts.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, ok, refused } from "../fakeServer";
+import { FakeServer, liveCursor, liveItem, ok, refused } from "../fakeServer";
 
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -98,21 +98,22 @@ const open = async (
         : call;
     };
   }
-  const app = new App(fake, new FakeCountdown());
+  const clock = new FakeCountdown();
+  const app = new App(fake, clock);
   app.password = "correct-horse";
   await app.connect();
   app.openTarget("acme-corp");
   await settle();
-  return { app, fake };
+  return { app, fake, clock };
 };
 
 const show = async (page: FactsView) => {
-  const { app, fake } = await open(page);
+  const { app, fake, clock } = await open(page);
   app.toSection("facts");
   await settle();
   mounted = mountInto(Facts, { app });
   await settle();
-  return { app, fake };
+  return { app, fake, clock };
 };
 
 const text = (selector = "body"): string =>
@@ -174,6 +175,115 @@ describe("the Facts rail item", () => {
     app.toSection("facts");
     await settle();
     expect(app.navCount("facts")).toBe(2);
+  });
+});
+
+/**
+ * F2 review 1, L1: an agent saves a fact while the operator works elsewhere in the target,
+ * and the record of it — or of any other move of a fact — re-reads the facts, whatever
+ * screen is open: the rail's count and the open Facts page both follow it.
+ */
+describe("the facts follow the record", () => {
+  const factsTimers = (clock: FakeCountdown) =>
+    clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS);
+  let sequence = 0;
+  const record = (kind: string) =>
+    liveItem({
+      id: `record:f${String(++sequence)}`,
+      sequence,
+      kind,
+    });
+
+  test("on the Goals page, a fact an agent saved moves the rail's count without the Facts page being opened", async () => {
+    const { app, fake, clock } = await open(pageOf(), { pendingFacts: 1 });
+    mounted = mountInto(Sidebar, { app });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(app.navItem).toBe("goals");
+    expect(text('[data-item="facts"] .count')).toBe("1");
+    const before = fake.countOf("facts");
+    // The agent's second fact, as the server will now answer.
+    fake.factsPage = pageOf({
+      pending: [byWorker("a", "A."), byWorker("b", "B.")],
+    });
+    fake.watch.send(record("fact.saved"));
+    await settle();
+    // Not read at once: a burst is one read.
+    expect(fake.countOf("facts")).toBe(before);
+    fake.watch.send(record("fact.saved"));
+    await settle();
+    expect(factsTimers(clock)).toHaveLength(1);
+    factsTimers(clock)[0]?.fire();
+    await settle();
+    expect(fake.countOf("facts")).toBe(before + 1);
+    expect(app.navItem).toBe("goals");
+    expect(text('[data-item="facts"] .count')).toBe("2");
+  });
+
+  for (const kind of [
+    "fact.written",
+    "fact.approved",
+    "fact.declined",
+    "fact.edited",
+    "fact.retired",
+  ])
+    test(`a ${kind} record re-reads the facts once`, async () => {
+      const { fake, clock } = await open(pageOf(), { pendingFacts: 2 });
+      fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+      await settle();
+      const before = fake.countOf("facts");
+      fake.watch.send(record(kind));
+      await settle();
+      factsTimers(clock)[0]?.fire();
+      await settle();
+      expect([kind, fake.countOf("facts")]).toEqual([kind, before + 1]);
+    });
+
+  test("the open Facts page shows the new pending fact, and its count, when the record arrives", async () => {
+    const { app, fake, clock } = await show(
+      pageOf({ approved: [fact("own")], pending: [byWorker("a", "A.")] }),
+    );
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    expect(all(".pending .body")).toEqual(["A."]);
+    fake.factsPage = pageOf({
+      approved: [fact("own")],
+      pending: [
+        byWorker("b", "A rate limit of 5 a second."),
+        byWorker("a", "A."),
+      ],
+    });
+    fake.watch.send(record("fact.saved"));
+    await settle();
+    factsTimers(clock)[0]?.fire();
+    await settle();
+    expect(all(".pending .body")).toEqual([
+      "A rate limit of 5 a second.",
+      "A.",
+    ]);
+    expect(app.navCount("facts")).toBe(2);
+  });
+
+  test("nothing but a fact's record re-reads them: not another record, not activity, not the history replayed when the target opens", async () => {
+    const { fake, clock } = await open(pageOf(), { pendingFacts: 1 });
+    // The history, before the stream has caught up.
+    fake.watch.send(record("fact.saved"));
+    await settle();
+    expect(factsTimers(clock)).toHaveLength(0);
+    fake.watch.send(liveCursor({ sequence: sequence, caughtUp: true }));
+    await settle();
+    fake.watch.send(record("observation.recorded"));
+    fake.watch.send(record("record.other"));
+    fake.watch.send(
+      liveItem({
+        id: "activity:x",
+        sequence: null,
+        origin: "activity",
+        kind: "fact.saved",
+      }),
+    );
+    await settle();
+    expect(factsTimers(clock)).toHaveLength(0);
   });
 });
 
@@ -497,7 +607,10 @@ describe("facts waiting for review", () => {
     click(ticks[2]!);
     await settle();
     expect(text(".selection")).toContain("2 selected");
-    expect(text(".selection")).toContain("The planner · Worker 2");
+    // One name per agent, the worker with its intent (F2 review 1, N3).
+    expect(text(".selection")).toContain(
+      "The planner · Worker 2 on “Can one account list another's invoices?”",
+    );
     click(button("Decline with one reason…"));
     await settle();
     expect(text(".selection")).toContain(

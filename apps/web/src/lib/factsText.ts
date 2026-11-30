@@ -30,6 +30,43 @@ export const agentNameCapital = (agent: FactAgentView): string => {
 export const savedBy = (fact: FactView): string =>
   fact.agent === null ? "Written by you" : `Saved by ${agentName(fact.agent)}`;
 
+/**
+ * Who saved a set of facts, one name per agent (F2 review 1, N3) — per **attempt** for a
+ * worker, never per label: "Worker 1" is a place in one intent's chain, so two workers of two
+ * intents are both "Worker 1". A worker is named with its intent, and with its attempt too
+ * when that still reads the same as another's.
+ */
+export const savedByNames = (facts: readonly FactView[]): readonly string[] => {
+  const agents = new Map<string, FactAgentView | null>();
+  for (const fact of facts) {
+    const agent = fact.agent;
+    agents.set(
+      agent === null
+        ? "operator"
+        : agent.role === "worker"
+          ? `worker:${agent.attemptId ?? agent.harnessSessionId ?? ""}`
+          : `${agent.role}:${agent.harnessSessionId ?? agent.goalId ?? ""}`,
+      agent,
+    );
+  }
+  const named = [...agents.values()].map((agent) => ({
+    agent,
+    name:
+      agent === null
+        ? "you"
+        : agent.role !== "worker"
+          ? agentNameCapital(agent)
+          : `${agentNameCapital(agent)} on “${factStart(agent.intentQuestion ?? agent.intentId ?? "an intent", 40)}”`,
+  }));
+  return named.map(({ agent, name }) =>
+    agent !== null &&
+    agent.attemptNumber !== null &&
+    named.filter((each) => each.name === name).length > 1
+      ? `${name}, attempt ${String(agent.attemptNumber)}`
+      : name,
+  );
+};
+
 /** How an approved agent fact was approved: as written, or with the operator's wording. */
 export const approvalWords = (fact: FactView): string =>
   fact.approvedWithEdits
