@@ -12,8 +12,11 @@ import {
   RECORD_READING_RULES,
   STEER_PROMPT_MARKER,
   WORKER_FILES_RULE,
+  WORKER_SKILLS_HEADING,
   queuedSteersText,
   renderWhatChanged,
+  workerSkillsBlock,
+  type WorkerSkillLine,
 } from "./round";
 import { withLockedBlocks } from "./template";
 
@@ -25,7 +28,10 @@ const openingOf = (id: string) => {
 };
 
 /** A stage's rendered opening (its role protocol). */
-const stageOpening = (role: "main" | "challenger"): string =>
+const stageOpening = (
+  role: "main" | "challenger",
+  workerSkills?: readonly WorkerSkillLine[],
+): string =>
   stageMessage(
     {
       opening: openingOf(role === "main" ? "main-agent" : "challenger"),
@@ -34,7 +40,12 @@ const stageOpening = (role: "main" | "challenger"): string =>
     {
       role,
       first: true,
-      round: { goalId: "goal-abc", budget: 3, briefing: "BRIEFING" },
+      round: {
+        goalId: "goal-abc",
+        budget: 3,
+        briefing: "BRIEFING",
+        workerSkills,
+      },
       challenger: { stage: 1, challengerBrief: "Look at the refund path." },
       drafts: "",
     },
@@ -89,6 +100,90 @@ describe("the planner and the goal agent are told where workers' files are (thin
       "Do not write, move or delete",
     ])
       expect(WORKER_FILES_RULE).toContain(needle);
+  });
+});
+
+describe("the main agent is shown the worker skills it may choose (findings loop F3)", () => {
+  const SKILLS: readonly WorkerSkillLine[] = [
+    {
+      name: "race-window",
+      description: "Use when two requests must land in one window.",
+    },
+    {
+      name: "idor-two-accounts",
+      description: "Use when one account reads another's object.",
+    },
+  ];
+
+  test("one line per offered skill, name — description, in the order given, under one heading", () => {
+    const opening = stageOpening("main", SKILLS);
+    expect(opening.split(WORKER_SKILLS_HEADING)).toHaveLength(2);
+    expect(opening).toContain(
+      "- race-window — Use when two requests must land in one window.\n- idor-two-accounts — Use when one account reads another's object.\n",
+    );
+    // It says what the list is for, and what leaving it out means.
+    for (const needle of [
+      "add_intent's worker_skills",
+      "exactly those and no others",
+      "leave worker_skills\nout when none fits",
+    ])
+      expect(opening).toContain(needle);
+    // The index sits with the rest of what the main agent decides per intent, before the
+    // record rules and the scope.
+    expect(opening.indexOf(WORKER_SKILLS_HEADING)).toBeGreaterThan(
+      opening.indexOf("WORKERS' FILES"),
+    );
+    expect(opening.indexOf(WORKER_SKILLS_HEADING)).toBeLessThan(
+      opening.indexOf("WHAT TO AVOID"),
+    );
+  });
+
+  test("a target that offers none says so in one sentence, with no list", () => {
+    for (const opening of [stageOpening("main"), stageOpening("main", [])]) {
+      expect(opening).toContain(
+        `${WORKER_SKILLS_HEADING}\n\nThis target offers no worker skills: leave add_intent's worker_skills out.\n`,
+      );
+      // Nothing between the heading and the next section but that sentence.
+      expect(
+        opening.slice(
+          opening.indexOf(WORKER_SKILLS_HEADING),
+          opening.indexOf("WHAT TO AVOID"),
+        ),
+      ).not.toContain("\n- ");
+    }
+    expect(workerSkillsBlock([]).split("\n")).toHaveLength(3);
+  });
+
+  test("a challenger is not shown it: it adds no intent", () => {
+    expect(stageOpening("challenger", SKILLS)).not.toContain(
+      WORKER_SKILLS_HEADING,
+    );
+    expect(stageOpening("challenger", SKILLS)).not.toContain("race-window");
+  });
+
+  test("it is a locked block: an opening saved before it existed still renders it, once", () => {
+    const spec = momentOf(
+      builtInDefinition("main-agent") as DefinitionSpec,
+      "opening",
+    );
+    if (spec === undefined) throw new Error("main-agent");
+    expect(spec.blocks.map((item) => item.id)).toContain("worker_skills");
+    expect(
+      (
+        momentOf(builtInDefinition("challenger") as DefinitionSpec, "opening")
+          ?.blocks ?? []
+      ).map((item) => item.id),
+    ).not.toContain("worker_skills");
+    const edited = spec.builtIn.filter(
+      (part) => !(part.kind === "block" && part.block === "worker_skills"),
+    );
+    expect(edited).toHaveLength(spec.builtIn.length - 1);
+    const restored = withLockedBlocks(edited, spec, spec.builtIn);
+    expect(
+      restored.filter(
+        (part) => part.kind === "block" && part.block === "worker_skills",
+      ),
+    ).toHaveLength(1);
   });
 });
 

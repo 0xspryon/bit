@@ -33,6 +33,8 @@
  *   for every round, so it lives in the protocol once rather than in every briefing.
  * - `worker_files` (main agent only) — where a worker's files are ({@link WORKER_FILES_RULE}),
  *   locked so an operator's saved edit of the opening still carries it (thin briefing fix 1).
+ * - `worker_skills` (main agent only) — the worker skills the target offers, one line each
+ *   ({@link workerSkillsBlock}): what `add_intent`'s `worker_skills` may name (findings F3).
  * - `scope` — the authorized testing scope, above any directive so a steer cannot read as
  *   permission to widen what may be tested. Absent when nothing is in scope.
  * - `directive` (main agent only) — the goal agent's instruction, when the round was opened
@@ -129,6 +131,48 @@ export const WORKER_FILES_BLOCK = {
   why: "Inserted by the app: where a worker's files are, and that they are data you read and never change.",
 } as const;
 
+/** One worker skill as the main agent's index lists it. */
+export interface WorkerSkillLine {
+  readonly name: string;
+  /** One line: when a worker opens it. The main agent chooses from this alone. */
+  readonly description: string;
+}
+
+/** The first line of {@link workerSkillsBlock}, so a reader and a test can find it. */
+export const WORKER_SKILLS_HEADING = "WORKER SKILLS";
+
+/**
+ * The worker-skill index (findings loop F3): every worker skill the target offers, as
+ * `name — description`, and how an intent is given some. With none offered it says so in
+ * one sentence, so the main agent does not go looking for a list.
+ *
+ * The descriptions are the operator's, from the skill files; like an agent's persona they
+ * reach the protocol only through a scan.
+ */
+export const workerSkillsBlock = (
+  skills: readonly WorkerSkillLine[],
+): string =>
+  skills.length === 0
+    ? `${WORKER_SKILLS_HEADING}
+
+This target offers no worker skills: leave add_intent's worker_skills out.`
+    : `${WORKER_SKILLS_HEADING}
+
+A worker skill is a written procedure a worker opens when it is about to do what the
+skill describes. For each intent you promote, pass the skills its test calls for in
+add_intent's worker_skills, by name, the most important first: its workers are handed
+exactly those and no others. Choose from the descriptions below; leave worker_skills
+out when none fits.
+
+${skills.map((skill) => `- ${skill.name} — ${skill.description}`).join("\n")}`;
+
+/** {@link workerSkillsBlock} as a locked block (findings loop F3). */
+export const WORKER_SKILLS_BLOCK = {
+  id: "worker_skills",
+  label: "Worker skills",
+  why: "Inserted by the app: the worker skills this target offers, one line each, which add_intent's worker_skills may name.",
+} as const;
+
 const SCOPE_BLOCK = {
   id: "scope",
   label: "Scope",
@@ -161,6 +205,7 @@ export const MAIN_OPENING_SPEC: TemplateSpec = {
     },
     RECORD_RULES_BLOCK,
     WORKER_FILES_BLOCK,
+    WORKER_SKILLS_BLOCK,
     DATA_RULE_BLOCK,
     SCOPE_BLOCK,
     {
@@ -263,6 +308,7 @@ worker on course needs nothing from you. For one that is not:
   sparingly: a stopped worker's work in progress is lost.
 `),
   block("worker_files"),
+  block("worker_skills"),
   text(`WHAT TO AVOID
 
 Do not re-ask a question an intent already covers: list_open_questions shows which
@@ -807,6 +853,11 @@ export interface RoundPromptInput {
    * none (a test, the overhead measurement).
    */
   readonly roundOpening?: string | undefined;
+  /**
+   * The worker skills the target offers (findings loop F3), for the main agent's index.
+   * Absent reads as none.
+   */
+  readonly workerSkills?: readonly WorkerSkillLine[] | undefined;
 }
 
 /** The main agent's opening values for one round. */
@@ -819,6 +870,7 @@ export const mainOpeningValues = (input: RoundPromptInput) => ({
     output_format: ROUND_OUTPUT_FORMAT,
     record_rules: `${RECORD_READING_RULES}\n`,
     worker_files: `${WORKER_FILES_RULE}\n`,
+    worker_skills: `${workerSkillsBlock(input.workerSkills ?? [])}\n`,
     data_rule: `${PLANNER_DATA_RULE}\n`,
     // The block owns the blank line after it, so its absence takes that line with it.
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,
