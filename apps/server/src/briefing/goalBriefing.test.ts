@@ -927,6 +927,44 @@ describe("Running now", () => {
     expect(line).toContain(`${rendered.sure.observationId} (negative): `);
   });
 
+  test("an open question says why the inconclusive observation that raised it is inconclusive (findings loop F1)", async () => {
+    const built = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-q", "Coupons?");
+        const unsure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-raiser",
+            outcome: "inconclusive",
+            inconclusiveReason: "rate_limited",
+            resultLine: "The third redeem answered 429.",
+            untestedDimensions: ["Whether a second account is throttled too."],
+          }),
+        );
+        const sure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-plain-raiser",
+            outcome: "negative",
+            resultLine: "The profile route answered 200.",
+            untestedDimensions: ["The same as an admin."],
+          }),
+        );
+        return {
+          text: (yield* buildGoalBriefing(GOAL)).rendered,
+          unsure: unsure.observationId,
+          sure: sure.observationId,
+        };
+      }),
+    );
+    expect(built.text).toContain(
+      `  raised by ${built.unsure} · inconclusive (rate-limited) · result: The third redeem answered 429.`,
+    );
+    expect(built.text).toContain(
+      `  raised by ${built.sure} · negative · result: The profile route answered 200.`,
+    );
+  });
+
   test("with nothing running the section is left out", async () => {
     const rendered = await withGoal((store) =>
       Effect.gen(function* () {
