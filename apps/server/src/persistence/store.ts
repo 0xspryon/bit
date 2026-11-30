@@ -1397,6 +1397,18 @@ export interface RecoveryWrite {
   /** The status this answer maps onto, before no-regression rules are applied. */
   readonly proposedStatus: AttemptExecutionStatus;
   readonly detail: string;
+  /**
+   * For an attempt whose worker ended it with `end_attempt` while its goal wound down (bug-
+   * forge C3 fix 2, N1): what the sweep read of its wind-down. `answered` — the end was its
+   * answer and nothing else was in flight, so the wind-down ran its course; otherwise the
+   * calls still in flight when the server stopped, one per line, which stay uncertain.
+   * Absent, a wind-down the server stopped under is recorded as cut off, every call kept on
+   * the row uncertain.
+   */
+  readonly windDown?:
+    | { readonly answered: true }
+    | { readonly answered: false; readonly inFlight: string | null }
+    | undefined;
 }
 
 /** What the store decided, after applying the no-regression and fencing rules. */
@@ -6843,7 +6855,29 @@ const makeStore = Effect.fnUntraced(function* () {
               // A run its goal's wind-down had asked, which the process died under (bug-forge
               // B fix 1, M1): not a wind-down that ran its course. The server stopped while it
               // wound down, and every call it had in flight is an uncertain outcome.
-              if (current === "running")
+              // A worker that answered its wind-down with end_attempt before the server
+              // stopped (bug-forge C3 fix 2, N1): its wind-down ran its course, unless a call
+              // other than its end was still in flight — that one, and only it, is uncertain.
+              if (current === "running" && write.windDown?.answered === true)
+                yield* sql`UPDATE attempts
+                    SET wind_down_end = 'answered'
+                    WHERE id = ${write.attemptId} AND wind_down_at IS NOT NULL
+                      AND wind_down_end IS NULL`.pipe(
+                  Effect.mapError(asDatabaseError("transaction")),
+                );
+              else if (
+                current === "running" &&
+                write.windDown !== undefined &&
+                !write.windDown.answered
+              )
+                yield* sql`UPDATE attempts
+                    SET wind_down_end = 'server_stopped',
+                        uncertain_call = COALESCE(uncertain_call, ${write.windDown.inFlight})
+                    WHERE id = ${write.attemptId} AND wind_down_at IS NOT NULL
+                      AND wind_down_end IS NULL`.pipe(
+                  Effect.mapError(asDatabaseError("transaction")),
+                );
+              else if (current === "running")
                 yield* sql`UPDATE attempts
                     SET wind_down_end = 'server_stopped',
                         uncertain_call = COALESCE(uncertain_call, wind_down_open_calls)

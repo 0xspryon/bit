@@ -303,6 +303,90 @@ describe("reconciling an attempt a previous process left running", () => {
     });
   }
 
+  // bug-forge C3 fix 2, L2 (R2-04) and N1: a wind-down's end is the wind-down's to settle,
+  // even with a verdict — never trusted as a live end (`succeeded`). With nothing else in
+  // flight it is the wind-down's answer, as a live run's is: `interrupted`, wound down
+  // `answered`, nothing uncertain.
+  for (const verdict of ["negative", null] as const) {
+    test(`an attempt its worker ended ${verdict ?? "without a verdict"} during a wind-down, with nothing else in flight, is interrupted with its wind-down answered — not succeeded, not uncertain`, async () => {
+      const path = newDatabasePath();
+      const outcome = await withRecovery(
+        path,
+        { [SESSION]: "abandoned" },
+        (store) =>
+          Effect.gen(function* () {
+            yield* seed(store, "attempt-1");
+            yield* store.recordAttemptWindDown({
+              attemptId: "attempt-1",
+              why: "paused",
+              message: "Your goal was paused: wrap up.",
+            });
+            // Its end_attempt call was still open on the row when the server died.
+            yield* store.recordAttemptOpenCalls({
+              attemptId: "attempt-1",
+              openCalls: 'end_attempt: {"operation_id":"end-1"}',
+            });
+            yield* store.recordAttemptEnd(caller("attempt-1", 0), {
+              operationId: "end-1",
+              ...(verdict === null ? {} : { verdict }),
+              reason: "Every route refused the replayed coupon.",
+              handoffSummary: "Tried POST /redeem twice: 409 both times.",
+            });
+            yield* reconcileUnsettledAttempts();
+            return {
+              attempt: yield* store.loadAttempt("attempt-1", TARGET),
+              records: yield* store.recoveriesForAttempt("attempt-1"),
+            };
+          }),
+      );
+      expect(outcome.attempt?.end_verdict ?? null).toBe(verdict);
+      expect(outcome.attempt?.status).toBe("interrupted");
+      expect(outcome.attempt?.wind_down_end).toBe("answered");
+      expect(outcome.attempt?.uncertain_call).toBeNull();
+      expect(outcome.attempt?.write_fence).toBe(1);
+      expect(outcome.records[0]?.detail).toContain(
+        "while its goal wound down, before the server stopped, and nothing else was in flight",
+      );
+      expect(outcome.records[0]?.detail).not.toContain(
+        "with end_attempt before it was cut off",
+      );
+    });
+  }
+
+  test("a wind-down end with another call still in flight when the server died stays uncertain, naming that call and not its end (bug-forge C3 fix 2, N1)", async () => {
+    const path = newDatabasePath();
+    const outcome = await withRecovery(
+      path,
+      { [SESSION]: "abandoned" },
+      (store) =>
+        Effect.gen(function* () {
+          yield* seed(store, "attempt-1");
+          yield* store.recordAttemptWindDown({
+            attemptId: "attempt-1",
+            why: "paused",
+            message: "Your goal was paused: wrap up.",
+          });
+          yield* store.recordAttemptOpenCalls({
+            attemptId: "attempt-1",
+            openCalls:
+              'Bash: curl -X POST http://lab/redeem\nend_attempt: {"operation_id":"end-1"}',
+          });
+          yield* store.recordAttemptEnd(caller("attempt-1", 0), {
+            operationId: "end-1",
+            reason: "Wrapping up.",
+            handoffSummary: "Tried POST /redeem twice: 409 both times.",
+          });
+          yield* reconcileUnsettledAttempts();
+          return yield* store.loadAttempt("attempt-1", TARGET);
+        }),
+    );
+    expect(outcome?.status).toBe("uncertain");
+    expect(outcome?.wind_down_end).toBe("server_stopped");
+    expect(outcome?.uncertain_call).toBe(
+      "Bash: curl -X POST http://lab/redeem",
+    );
+  });
+
   test("an ended attempt whose session the harness still reports running is left alone", async () => {
     const path = newDatabasePath();
     const status = await withRecovery(path, { [SESSION]: "running" }, (store) =>

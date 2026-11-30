@@ -144,8 +144,27 @@ export const reconcileAttempt = Effect.fn("reconcileAttempt")(function* (
     attempt.end_verdict !== null &&
     attempt.wind_down_at === null;
   const mapped = mapObserved(report.observed);
+  /*
+   * Its worker ended it with end_attempt while its goal wound down (bug-forge C3 fix 2, N1):
+   * that end is its answer to the wind-down, so — with nothing else in flight — the wind-down
+   * ran its course and the attempt is `interrupted`, Paused with its summary, as a live run's
+   * is; only the grace after the end was cut. A call other than the end still open when the
+   * server stopped is genuinely unknown: then the attempt stays as the harness's answer maps,
+   * naming just that call.
+   */
+  const endedInWindDown =
+    attempt.end_at !== null && attempt.wind_down_at !== null;
+  const inFlight = (attempt.wind_down_open_calls ?? "")
+    .split("\n")
+    .filter((line) => line.trim() !== "" && !line.startsWith("end_attempt:"));
+  const answeredWindDown =
+    endedInWindDown && inFlight.length === 0 && mapped !== "running";
   const proposed =
-    endedWithVerdict && mapped !== "running" ? "succeeded" : mapped;
+    endedWithVerdict && mapped !== "running"
+      ? "succeeded"
+      : answeredWindDown
+        ? "interrupted"
+        : mapped;
 
   const outcome = yield* store.recordRecovery({
     attemptId: attempt.id,
@@ -154,7 +173,19 @@ export const reconcileAttempt = Effect.fn("reconcileAttempt")(function* (
     detail:
       proposed === mapped
         ? report.detail
-        : `its worker ended the attempt ${attempt.end_verdict ?? ""} with end_attempt before it was cut off, and that end stands; the harness said: ${report.detail}`,
+        : answeredWindDown
+          ? `its worker ended the attempt ${attempt.end_verdict === null ? "without a verdict" : attempt.end_verdict} with end_attempt while its goal wound down, before the server stopped, and nothing else was in flight; the harness said: ${report.detail}`
+          : `its worker ended the attempt ${attempt.end_verdict ?? ""} with end_attempt before it was cut off, and that end stands; the harness said: ${report.detail}`,
+    ...(endedInWindDown
+      ? {
+          windDown: answeredWindDown
+            ? { answered: true as const }
+            : {
+                answered: false as const,
+                inFlight: inFlight.length === 0 ? null : inFlight.join("\n"),
+              },
+        }
+      : {}),
   });
 
   // Only once the durable fence has moved. Revoking first would open a window where
