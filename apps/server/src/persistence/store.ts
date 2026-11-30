@@ -829,6 +829,14 @@ export interface SeedInput {
    * held resumes on the same pick. Absent when nobody picked anything.
    */
   readonly operatorPick?: OperatorPick | undefined;
+  /**
+   * The attempt whose harness session this one reopens (bug-forge C4): `harnessSessionId`
+   * and `folder` are then that attempt's. The schema refuses a second running attempt on one
+   * session id (0029).
+   */
+  readonly continuesAttemptId?: string | undefined;
+  /** Why a reopen this start tried fell back to a fresh session (bug-forge C4). */
+  readonly reopenRefused?: string | undefined;
 }
 
 /**
@@ -2045,6 +2053,14 @@ const AttemptRow = Schema.Struct({
   end_reason: Schema.NullOr(Schema.String),
   end_summary: Schema.NullOr(Schema.String),
   end_operation_id: Schema.NullOr(Schema.String),
+  /**
+   * The attempt whose harness session this one reopened (bug-forge C4, migration 0029): same
+   * session id and folder, its own id, credential and endpoint. Null for one that opened its
+   * own session.
+   */
+  continues_attempt_id: Schema.NullOr(Schema.String),
+  /** Why a reopen it tried fell back to a fresh session (0029); null when it did not. */
+  reopen_refused: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2660,7 +2676,7 @@ const makeStore = Effect.fnUntraced(function* () {
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence,
               chain_run, chain_index, worker, resumed_from, definition_id,
-              started_automatically, folder)
+              started_automatically, folder, continues_attempt_id, reopen_refused)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -2670,7 +2686,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.chain?.run ?? null}, ${input.chain?.index ?? null},
                     ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null},
                     ${definitionId}, ${input.startedAutomatically === true ? 1 : 0},
-                    ${input.folder ?? null})
+                    ${input.folder ?? null}, ${input.continuesAttemptId ?? null},
+                    ${input.reopenRefused ?? null})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -2695,6 +2712,9 @@ const makeStore = Effect.fnUntraced(function* () {
                 replacesAttemptId: null,
                 startedAutomatically: input.startedAutomatically === true,
                 operatorPick: input.operatorPick ?? null,
+                // bug-forge C4: the session it reopened, or why a reopen fell back.
+                continuesAttemptId: input.continuesAttemptId ?? null,
+                reopenRefused: input.reopenRefused ?? null,
               },
               recordedAt: now,
             });
@@ -7646,6 +7666,10 @@ const makeStore = Effect.fnUntraced(function* () {
       sql.unsafe(
         `SELECT ${attemptColumns} FROM attempts
          WHERE status IN ('running', 'uncertain')
+           AND NOT (status = 'uncertain' AND EXISTS (
+             SELECT 1 FROM attempts AS later
+              WHERE later.continues_attempt_id = attempts.id
+                AND later.start_refusal IS NULL))
          ORDER BY started_at, id`,
         [],
       ),
@@ -7667,6 +7691,11 @@ const makeStore = Effect.fnUntraced(function* () {
    * which nothing writes, but an adopted database is not something we get to assume
    * about — is left alone instead of being fed to a decision that would read it as
    * `running` and move it.
+   *
+   * **An `uncertain` attempt whose session a later attempt reopened is not asked again**
+   * (bug-forge C4): its harness session is the later attempt's now, so what the harness says
+   * of it is about the later attempt's turns, and would refine this one with an answer that
+   * is not its own. It stays `uncertain`, which is what is known of it.
    */
   const unsettledAttempts = Effect.fn("ObservationStore.unsettledAttempts")(
     function* () {

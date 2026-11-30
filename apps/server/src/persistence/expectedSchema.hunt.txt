@@ -8,10 +8,14 @@ CREATE INDEX attempt_goal_messages_attempt_idx ON attempt_goal_messages(attempt_
 CREATE INDEX attempt_recoveries_attempt_idx ON attempt_recoveries(attempt_id)
 ## index attempt_steers_goal_idx (on attempt_steers)
 CREATE INDEX attempt_steers_goal_idx ON attempt_steers(goal_id, delivered_at)
+## index attempts_continues_idx (on attempts)
+CREATE INDEX attempts_continues_idx ON attempts(continues_attempt_id)
 ## index attempts_harness_instance_idx (on attempts)
 CREATE INDEX attempts_harness_instance_idx ON attempts(harness_instance_id) WHERE harness_instance_id IS NOT NULL
 ## index attempts_intent_idx (on attempts)
 CREATE INDEX attempts_intent_idx ON attempts(intent_id)
+## index attempts_running_session (on attempts)
+CREATE UNIQUE INDEX attempts_running_session ON attempts(harness_session_id) WHERE status = 'running' AND harness_session_id IS NOT NULL
 ## index attempts_status_idx (on attempts)
 CREATE INDEX attempts_status_idx ON attempts(status)
 ## index command_receipts_scope_idx (on command_receipts)
@@ -99,7 +103,7 @@ CREATE TABLE attempt_recoveries ( attempt_id TEXT NOT NULL REFERENCES attempts(i
 ## table attempt_steers (on attempt_steers)
 CREATE TABLE attempt_steers ( message_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT NOT NULL CHECK (length(message) > 0), delivered_at INTEGER NOT NULL, UNIQUE (attempt_id, round_id) )
 ## table attempts (on attempts)
-CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES intents(id), target_id TEXT NOT NULL, worker_id TEXT NOT NULL, harness_session_id TEXT, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, write_fence INTEGER NOT NULL DEFAULT 0, recovery_disposition TEXT, recovered_at INTEGER, replaces_attempt_id TEXT REFERENCES attempts(id), harness_instance_id TEXT, model_options TEXT , chain_run INTEGER, chain_index INTEGER, worker TEXT, handoff_state TEXT CHECK (handoff_state IS NULL OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked')), handoff_summary TEXT, handoff_reason TEXT, stopped_at INTEGER, stop_reason TEXT, failure TEXT, resumed_from TEXT REFERENCES attempts(id), start_refusal TEXT, definition_id TEXT, started_automatically INTEGER NOT NULL DEFAULT 0 CHECK (started_automatically IN (0, 1)), stopped_by TEXT CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner')), stop_message TEXT, stop_round_id TEXT, stop_message_id TEXT, folder TEXT, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER, uncertain_call TEXT, wind_down_end TEXT CHECK (wind_down_end IS NULL OR wind_down_end IN ('answered', 'force_stopped', 'stopped', 'server_stopped', 'lost')), wind_down_open_calls TEXT, wind_down_refused TEXT, end_at INTEGER, end_verdict TEXT CHECK (end_verdict IS NULL OR end_verdict IN ('positive', 'negative', 'inconclusive')), end_reason TEXT, end_summary TEXT, end_operation_id TEXT)
+CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES intents(id), target_id TEXT NOT NULL, worker_id TEXT NOT NULL, harness_session_id TEXT, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, write_fence INTEGER NOT NULL DEFAULT 0, recovery_disposition TEXT, recovered_at INTEGER, replaces_attempt_id TEXT REFERENCES attempts(id), harness_instance_id TEXT, model_options TEXT , chain_run INTEGER, chain_index INTEGER, worker TEXT, handoff_state TEXT CHECK (handoff_state IS NULL OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked')), handoff_summary TEXT, handoff_reason TEXT, stopped_at INTEGER, stop_reason TEXT, failure TEXT, resumed_from TEXT REFERENCES attempts(id), start_refusal TEXT, definition_id TEXT, started_automatically INTEGER NOT NULL DEFAULT 0 CHECK (started_automatically IN (0, 1)), stopped_by TEXT CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner')), stop_message TEXT, stop_round_id TEXT, stop_message_id TEXT, folder TEXT, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER, uncertain_call TEXT, wind_down_end TEXT CHECK (wind_down_end IS NULL OR wind_down_end IN ('answered', 'force_stopped', 'stopped', 'server_stopped', 'lost')), wind_down_open_calls TEXT, wind_down_refused TEXT, end_at INTEGER, end_verdict TEXT CHECK (end_verdict IS NULL OR end_verdict IN ('positive', 'negative', 'inconclusive')), end_reason TEXT, end_summary TEXT, end_operation_id TEXT, continues_attempt_id TEXT REFERENCES attempts(id), reopen_refused TEXT)
 ## table command_receipts (on command_receipts)
 CREATE TABLE command_receipts ( key TEXT PRIMARY KEY, caller_scope TEXT NOT NULL, operation TEXT NOT NULL, operation_id TEXT NOT NULL, request_hash TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL )
 ## table conversation_turns (on conversation_turns)
@@ -265,6 +269,7 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
 ## columns attempts
   chain_index INTEGER notnull=0 default=- pk=0
   chain_run INTEGER notnull=0 default=- pk=0
+  continues_attempt_id TEXT notnull=0 default=- pk=0
   definition_id TEXT notnull=0 default=- pk=0
   end_at INTEGER notnull=0 default=- pk=0
   end_operation_id TEXT notnull=0 default=- pk=0
@@ -287,6 +292,7 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   provider_id TEXT notnull=1 default=- pk=0
   recovered_at INTEGER notnull=0 default=- pk=0
   recovery_disposition TEXT notnull=0 default=- pk=0
+  reopen_refused TEXT notnull=0 default=- pk=0
   replaces_attempt_id TEXT notnull=0 default=- pk=0
   resumed_from TEXT notnull=0 default=- pk=0
   start_refusal TEXT notnull=0 default=- pk=0
@@ -695,10 +701,13 @@ CREATE TRIGGER events_are_immutable BEFORE UPDATE ON events BEGIN SELECT RAISE(A
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
   fk round_id -> planner_rounds.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure attempts
+  index attempts_continues_idx unique=0 origin=c partial=0 cols=continues_attempt_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index attempts_harness_instance_idx unique=0 origin=c partial=1 cols=harness_instance_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index attempts_intent_idx unique=0 origin=c partial=0 cols=intent_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index attempts_running_session unique=1 origin=c partial=1 cols=harness_session_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index attempts_status_idx unique=0 origin=c partial=0 cols=status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_attempts_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk continues_attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
   fk replaces_attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
   fk resumed_from -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
