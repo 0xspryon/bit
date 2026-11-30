@@ -9021,7 +9021,11 @@ describe("a target's facts (findings loop F2)", () => {
           .all() as { subject_id: string; payload: string }[]
       ).map((row) => ({
         id: row.subject_id,
-        ...(JSON.parse(row.payload) as { reason: string; body: string }),
+        ...(JSON.parse(row.payload) as {
+          factId: string;
+          reason: string;
+          body: string;
+        }),
       }));
     } finally {
       database.close();

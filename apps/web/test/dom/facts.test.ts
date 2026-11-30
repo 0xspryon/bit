@@ -85,8 +85,8 @@ const open = async (
   fake.factsPage = page;
   if (counts.pendingFacts !== undefined) {
     const answer = fake.onTarget;
-    fake.onTarget = async (...args) => {
-      const call = await answer(...args);
+    fake.onTarget = (...args) => {
+      const call = answer(...args);
       return call._tag === "Ok"
         ? ok({
             ...call.value,
@@ -543,14 +543,11 @@ describe("facts waiting for review", () => {
   test("a write the server refuses shows its sentence and the page as it stands now", async () => {
     const { fake } = await show(PENDING);
     fake.onApproveFact = () =>
-      Promise.resolve(
-        refused(
-          new FactMoveRefused({
-            factId: "c",
-            detail:
-              "fact c is already approved, so there is nothing to approve.",
-          }),
-        ),
+      refused(
+        new FactMoveRefused({
+          factId: "c",
+          detail: "fact c is already approved, so there is nothing to approve.",
+        }),
       );
     fake.factsPage = pageOf({
       revision: 2,
