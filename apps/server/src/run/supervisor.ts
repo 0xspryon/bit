@@ -3944,20 +3944,20 @@ const make = Effect.fnUntraced(function* (options?: {
         const facts = yield* Effect.result(
           Effect.scoped(
             Effect.flatMap(stores.open(input.targetId), (store) =>
-              Effect.flatMap(
-                carriesOn === undefined
-                  ? Effect.succeed(undefined)
-                  : store.loadAttempt(carriesOn, input.targetId),
-                (before) =>
-                  store.approvedFactsAt(
-                    input.targetId,
-                    before !== undefined &&
-                      (start.continuation !== undefined ||
-                        before.chain_index === start.mode.index)
-                      ? (before.facts_revision ?? undefined)
-                      : undefined,
-                  ),
-              ),
+              Effect.gen(function* () {
+                const before =
+                  carriesOn === undefined
+                    ? undefined
+                    : yield* store.loadAttempt(carriesOn, input.targetId);
+                return yield* store.approvedFactsAt(
+                  input.targetId,
+                  before !== undefined &&
+                    (start.continuation !== undefined ||
+                      before.chain_index === start.mode.index)
+                    ? (before.facts_revision ?? undefined)
+                    : undefined,
+                );
+              }),
             ),
           ),
         );

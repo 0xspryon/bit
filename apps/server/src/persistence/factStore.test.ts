@@ -355,7 +355,9 @@ describe("a target's facts", () => {
         ]);
       }),
     );
-    expect(read.sort()).toEqual([
+    expect(
+      read.sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    ).toEqual([
       ["From a challenger.", "challenger", "Account isolation", null, null],
       ["From the goal agent.", "goal", "Account isolation", null, null],
       ["From the main agent.", "main", "Account isolation", null, null],
