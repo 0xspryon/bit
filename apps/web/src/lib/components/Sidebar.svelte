@@ -67,17 +67,19 @@
     {/each}
   </div>
 
+  <!-- Two icon buttons, right-aligned (A9/A11 rail): the rail's own items keep the labels. -->
   <footer class="foot">
     <button
-      class={["item", app.navItem === "settings" && "active"]}
+      class={["foot-btn", app.navItem === "settings" && "active"]}
+      aria-label="Settings"
+      title="Settings"
+      aria-current={app.navItem === "settings" ? "page" : undefined}
       onclick={() => app.toSettings()}
     >
-      <span class="glyph"><IconCog width="15" height="15" /></span>
-      <span class="item-label">Settings</span>
+      <IconCog width="15" height="15" />
     </button>
-    <button class="item">
-      <span class="glyph"><IconHelp width="15" height="15" /></span>
-      <span class="item-label">Help</span>
+    <button class="foot-btn" aria-label="Help" title="Help">
+      <IconHelp width="15" height="15" />
     </button>
   </footer>
 </nav>
@@ -183,9 +185,34 @@
   .foot {
     display: flex;
     flex: none;
-    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
     gap: 2px;
-    padding: 8px;
+    box-sizing: border-box;
+    height: 41px;
+    padding: 0 8px;
     border-top: 1px solid var(--border-muted);
+  }
+  .foot-btn {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--icon-muted);
+    cursor: pointer;
+    transition: background var(--dur-hover) ease-out;
+  }
+  .foot-btn:hover {
+    background: var(--overlay-hover);
+  }
+  .foot-btn.active {
+    background: var(--bg-layer-01);
+    color: var(--icon-base);
   }
 </style>
