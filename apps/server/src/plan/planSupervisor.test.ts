@@ -89,6 +89,8 @@ import {
   untagged,
 } from "@bit/prompts";
 import {
+  FACTS_HEADING,
+  factsBlock,
   renderScopeBlock,
   roundOpeningSection,
   taskReadyMessage,
@@ -3113,11 +3115,21 @@ describe("a round runs its chain", () => {
             ),
           ),
         ).pipe(Effect.orDie);
+        // The target's facts (findings loop F2): one approved before the round starts, one
+        // while its first stage runs.
+        const writeFact = (body: string) =>
+          Effect.flatMap(TargetStores, (stores) =>
+            withTargetStore(stores, TARGET, (store) =>
+              store.writeFact(TARGET, body),
+            ),
+          ).pipe(Effect.orDie);
+        yield* writeFact("FACT ONE.");
         const planner = yield* PlanSupervisor;
         const started = yield* planner.start(input);
 
         // Stage 1 drafts, then finishes; its credential dies with it.
         yield* runningStage(started.roundId, 1);
+        yield* writeFact("FACT TWO.");
         yield* saveAs(bearerOf(0), "first-thesis");
         yield* release(started.harnessSessionId);
         const two = yield* runningStage(started.roundId, 2);
@@ -3180,6 +3192,15 @@ describe("a round runs its chain", () => {
     for (const challengerPrompt of recorder.systemPrompts.slice(0, 2)) {
       expect(challengerPrompt).not.toContain("WORKER SKILLS");
       expect(challengerPrompt).not.toContain("race-window");
+    }
+    // Every stage's system prompt holds the target's facts as they stood when it was built
+    // (findings loop F2): the first challenger the one approved before the round, the later
+    // stages the one approved while it ran as well. Exactly once each.
+    expect(recorder.systemPrompts[0]).toContain(factsBlock(["FACT ONE."]));
+    expect(recorder.systemPrompts[0]).not.toContain("FACT TWO.");
+    for (const later of recorder.systemPrompts.slice(1)) {
+      expect(later).toContain(factsBlock(["FACT ONE.", "FACT TWO."]));
+      expect((later ?? "").split(FACTS_HEADING)).toHaveLength(2);
     }
     // Each stage on its own endpoint: two challengers, then the planner endpoint.
     expect(recorder.registrations.map((entry) => entry.url)).toEqual([

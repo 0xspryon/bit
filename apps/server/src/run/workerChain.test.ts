@@ -124,6 +124,7 @@ import {
 import {
   WORKER_BRIEF,
   WORKER_ASSET_LINKS_PROTOCOL,
+  factsBlock,
   WORKER_DATA_RULE,
   attemptSteerMessage,
   renderWhatChanged,
@@ -8746,6 +8747,153 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       expect(fake.interrupts).toHaveLength(before);
       expect((await attemptsOf(world, intentId))[1]?.status).toBe("running");
       await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+/* ── A worker's facts (findings loop F2) ─────────────────────────────────────── */
+
+/**
+ * A worker's system prompt holds the facts of the revision its attempt is stamped with. A new
+ * attempt takes the target's current set; one that carries another on — the same chain
+ * worker resumed, in the reopened session or a fresh one — keeps that attempt's, whatever
+ * was approved since. Nothing is ever refused because the revision moved.
+ */
+describe("a worker is told the facts its attempt started under (findings loop F2)", () => {
+  const write = (world: World, body: string) =>
+    onStore(world, (store) => store.writeFact(TARGET, body));
+  const promptOf = (world: World, sessionId: string) =>
+    world.fake.session(sessionId).systemPrompt ?? "";
+  const stampsOf = async (world: World, intentId: string) =>
+    (await attemptsOf(world, intentId)).map((row) => row.facts_revision);
+
+  test("a new attempt gets the current set and its revision; with none approved it says so, at revision 0", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const bare = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      expect(promptOf(world, bare.harnessSessionId)).toContain(factsBlock([]));
+      expect(await stampsOf(world, intentId)).toEqual([0]);
+      await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.stop(bare.attemptId, "Enough.")),
+      );
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await write(world, "FACT ONE.");
+      await write(world, "FACT TWO.");
+      // A new run of the intent, not a Resume: the current set.
+      const next = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      expect(promptOf(world, next.harnessSessionId)).toContain(
+        factsBlock(["FACT ONE.", "FACT TWO."]),
+      );
+      expect(await stampsOf(world, intentId)).toEqual([0, 2]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test.each([
+    ["reopened in its own session (C4)", true],
+    ["resumed in a fresh session", false],
+  ] as const)(
+    "a paused worker %s after an approval is told the set it started with, and stamped with that revision",
+    async (_label, reopenable) => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = reopenable;
+        const intentId = await seed(world, 1);
+        await write(world, "FACT ONE.");
+        const paused = await pausedAttempt(world, intentId);
+        expect(promptOf(world, paused.harnessSessionId)).toContain(
+          factsBlock(["FACT ONE."]),
+        );
+        // Approved while it was held: the target moves on, the attempt's premises do not.
+        await write(world, "FACT TWO.");
+        const resumed = await resumedOk(world, intentId, paused.attemptId);
+        expect(resumed.harnessSessionId === paused.harnessSessionId).toBe(
+          reopenable,
+        );
+        const prompt = promptOf(world, resumed.harnessSessionId);
+        expect(prompt).toContain(factsBlock(["FACT ONE."]));
+        expect(prompt).not.toContain("FACT TWO.");
+        expect(await stampsOf(world, intentId)).toEqual([1, 1]);
+        expect(
+          await onStore(world, (store) => store.factsRevision(TARGET)),
+        ).toBe(2);
+        // It writes as usual: nothing refuses it for a revision that moved, and what it
+        // records carries the revision it was told.
+        const row = (await attemptsOf(world, intentId))[1];
+        const recorded = await onStore(world, (store) =>
+          Effect.result(
+            store.recordObservation(
+              {
+                _tag: "attempt",
+                callerScope: `${TARGET}/${resumed.attemptId}`,
+                targetId: TARGET,
+                intentId,
+                attemptId: resumed.attemptId,
+                harnessSessionId: resumed.harnessSessionId,
+                workerId: row?.worker_id ?? "",
+                attemptFence: row?.write_fence ?? 0,
+              },
+              multiCaseInput({ operationId: "op-after-approval" }),
+            ),
+          ),
+        );
+        expect(recorded._tag).toBe("Success");
+      } finally {
+        await world.runtime.dispose();
+      }
+    },
+  );
+
+  test("Resume in another worker is a new worker: it gets the current set", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 2);
+      await write(world, "FACT ONE.");
+      const paused = await pausedAttempt(world, intentId);
+      await write(world, "FACT TWO.");
+      const other = await resumedOk(world, intentId, paused.attemptId, {
+        workerIndex: 1,
+      });
+      expect(promptOf(world, other.harnessSessionId)).toContain(
+        factsBlock(["FACT ONE.", "FACT TWO."]),
+      );
+      expect(await stampsOf(world, intentId)).toEqual([1, 2]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an edit and a retire after it started change nothing it is told on resume", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 1);
+      const one = await write(world, "FACT ONE.");
+      const two = await write(world, "FACT TWO.");
+      const paused = await pausedAttempt(world, intentId);
+      await onStore(world, (store) =>
+        Effect.andThen(
+          store.editFact(TARGET, one.id, "FACT ONE, EDITED."),
+          store.retireFact(TARGET, two.id),
+        ),
+      );
+      const resumed = await resumedOk(world, intentId, paused.attemptId);
+      expect(promptOf(world, resumed.harnessSessionId)).toContain(
+        factsBlock(["FACT ONE.", "FACT TWO."]),
+      );
+      expect(await stampsOf(world, intentId)).toEqual([2, 2]);
     } finally {
       await world.runtime.dispose();
     }

@@ -231,6 +231,7 @@
     <span class="sep" aria-hidden="true">·</span>
     <a
       class="goal"
+      title={fact.agent.goalTitle ?? undefined}
       href={pathOf(goalPlace(fact.agent.goalId))}
       onclick={(event) => follow(goalPlace(fact.agent?.goalId ?? ""), event)}
       >{fact.agent.goalTitle ?? fact.agent.goalId}</a
@@ -314,7 +315,7 @@
     <div class="foot">
       <p class="note">
         {#if fromDecline}
-          The fact you declined is already declined. Nothing is saved until you
+          What you declined is already declined. Nothing is saved until you
           press Save fact.
         {:else}
           Plain prose, a few sentences. Saved approved. {FACT_PROPAGATION_COPY}
@@ -750,18 +751,21 @@
                         {@render goalAndIntent(fact)}
                         {#if fact.agent.attemptNumber !== null}
                           <span class="sep" aria-hidden="true">·</span>
-                          <span>Attempt {fact.agent.attemptNumber}</span>
-                          {#if fact.agent.attemptRunning !== null}
-                            <span
-                              class={[
-                                "state",
-                                fact.agent.attemptRunning && "running",
-                              ]}
-                              >{fact.agent.attemptRunning
-                                ? "Running"
-                                : "Ended"}</span
-                            >
-                          {/if}
+                          <!-- The attempt and its state stay on one line (A11 F7). -->
+                          <span class="attempt"
+                            >Attempt {fact.agent.attemptNumber}
+                            {#if fact.agent.attemptRunning !== null}
+                              <span
+                                class={[
+                                  "state",
+                                  fact.agent.attemptRunning && "running",
+                                ]}
+                                >{fact.agent.attemptRunning
+                                  ? "Running"
+                                  : "Ended"}</span
+                              >
+                            {/if}</span
+                          >
                         {/if}
                         {#if attempt !== undefined}
                           <span class="sep" aria-hidden="true">·</span>
@@ -1324,6 +1328,9 @@
   .sep {
     color: var(--icon-faint);
   }
+  /* A goal's title and an intent's question are sentences: one ellipsised line each, the
+     whole text on hover (A11 F7). */
+  .goal,
   .intent {
     display: inline-block;
     max-width: 220px;
@@ -1331,6 +1338,8 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     vertical-align: bottom;
+  }
+  .intent {
     font-size: 11px;
   }
   .obs {
@@ -1405,7 +1414,11 @@
     gap: 2px 6px;
     flex-wrap: wrap;
   }
+  .attempt {
+    white-space: nowrap;
+  }
   .state {
+    margin-left: 2px;
     padding: 0 7px;
     border: 1px solid var(--border-base);
     border-radius: 999px;
@@ -1469,6 +1482,7 @@
     .guide-grid {
       grid-template-columns: minmax(0, 1fr);
     }
+    .goal,
     .intent {
       max-width: 180px;
     }

@@ -105,6 +105,9 @@ import {
   bitMessagePieces,
   taskRevisionMessage,
   TASK_POINTER,
+  FACTS_HEADING,
+  FACTS_SLOT,
+  factsBlock,
 } from "@bit/prompts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { CONTINUATION_FIRST_LINE } from "./goalNarration";
@@ -1460,6 +1463,55 @@ describe("a restart with a goal conversation live", () => {
     );
     expect(recorded?.harnessSessionId).toBe(before.harnessSessionId);
 
+    await second.runtime.dispose();
+  });
+
+  test("the goal agent's prompt holds the facts current at each open: a new session's, and a resumed one's after an approval; the row keeps the slot, never the facts (findings loop F2)", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    const writeFact = (runtime: typeof first.runtime, body: string) =>
+      runtime.runPromise(
+        Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.writeFact(TARGET, body),
+          ),
+        ).pipe(Effect.orDie),
+      );
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    const opened = first.recorder.created[0]?.systemPrompt ?? "";
+    expect(opened).toContain(factsBlock(["FACT ONE."]));
+    expect(opened.split(FACTS_HEADING)).toHaveLength(2);
+    expect(opened).not.toContain(FACTS_SLOT);
+    // What the row keeps is the prompt with the slot where the facts go.
+    const recorded = await first.runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) => store.goalSessionById(GOAL)),
+      ).pipe(Effect.orDie),
+    );
+    expect(recorded?.systemPrompt).toContain(FACTS_SLOT);
+    expect(recorded?.systemPrompt).not.toContain("FACT ONE.");
+    expect(recorded?.systemPrompt).not.toContain(FACTS_HEADING);
+    // Approved while the conversation is closed: the next open is told it.
+    await writeFact(first.runtime, "FACT TWO.");
+    await first.runtime.dispose();
+
+    const second = make({
+      continuation: {
+        _tag: "resumable",
+        directory: join(root, "targets", TARGET, "goal", GOAL),
+        detail: "the transcript is still on disk",
+      },
+    });
+    const after = await sending(second.runtime, "are you still there?");
+    expect(after.conversation).toBe("resumed");
+    const resumed = second.recorder.created[0]?.systemPrompt ?? "";
+    expect(resumed).toContain(factsBlock(["FACT ONE.", "FACT TWO."]));
+    expect(resumed.split(FACTS_HEADING)).toHaveLength(2);
+    // Everything but the facts is the text it was opened with.
+    expect(resumed.replace(factsBlock(["FACT ONE.", "FACT TWO."]), "")).toBe(
+      opened.replace(factsBlock(["FACT ONE."]), ""),
+    );
     await second.runtime.dispose();
   });
 
