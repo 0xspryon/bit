@@ -7631,9 +7631,10 @@ const lastPrompt = (world: World, sessionId: string) =>
 const taskOf = (world: World, attemptId: string) =>
   world.runtime.runPromise(
     Effect.flatMap(SessionTasks, (tasks) =>
-      Effect.map(tasks.read(`attempt:${attemptId}`), (read) =>
-        String(read.task["briefing"] ?? ""),
-      ),
+      Effect.map(tasks.read(`attempt:${attemptId}`), (read) => {
+        const briefing = read.task["briefing"];
+        return typeof briefing === "string" ? briefing : "";
+      }),
     ),
   );
 
