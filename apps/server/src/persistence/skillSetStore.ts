@@ -99,41 +99,38 @@ export const makeSkillSetOperations = Effect.fnUntraced(function* () {
   });
 
   /** The target's skills: the last scan's facts and every record. */
-  const skillSet = Effect.fn("SkillSetStore.skillSet")(function* (
-    targetId: string,
-  ) {
-    const scan = yield* selectScan(targetId).pipe(
-      Effect.mapError(lifted("query")),
-    );
-    const rows = yield* selectRecords(targetId).pipe(
-      Effect.mapError(lifted("query")),
-    );
-    const row = Option.getOrUndefined(scan);
-    return {
-      folder: row?.folder ?? "",
-      loadedAt: row?.loaded_at ?? undefined,
-      gone: row?.gone ?? 0,
-      error: row?.error ?? undefined,
-      skills: rows.flatMap((each): StoredSkill[] =>
-        isRole(each.role)
-          ? [
-              {
-                role: each.role,
-                folder: each.folder,
-                name: each.name,
-                description: each.description,
-                body: each.body,
-                fileText: each.file_text,
-                problem: each.problem,
-                mark:
-                  each.mark !== null && isMark(each.mark) ? each.mark : null,
-                loadedAt: each.loaded_at,
-              },
-            ]
-          : [],
-      ),
-    } satisfies StoredSkillSet;
-  });
+  const skillSet = Effect.fn("SkillSetStore.skillSet")(
+    function* (targetId: string) {
+      const scan = yield* selectScan(targetId);
+      const rows = yield* selectRecords(targetId);
+      const row = Option.getOrUndefined(scan);
+      return {
+        folder: row?.folder ?? "",
+        loadedAt: row?.loaded_at ?? undefined,
+        gone: row?.gone ?? 0,
+        error: row?.error ?? undefined,
+        skills: rows.flatMap((each): StoredSkill[] =>
+          isRole(each.role)
+            ? [
+                {
+                  role: each.role,
+                  folder: each.folder,
+                  name: each.name,
+                  description: each.description,
+                  body: each.body,
+                  fileText: each.file_text,
+                  problem: each.problem,
+                  mark:
+                    each.mark !== null && isMark(each.mark) ? each.mark : null,
+                  loadedAt: each.loaded_at,
+                },
+              ]
+            : [],
+        ),
+      } satisfies StoredSkillSet;
+    },
+    Effect.mapError(lifted("query")),
+  );
 
   /**
    * Writes one scan: the target's records become exactly `skills`, and its scan row says
