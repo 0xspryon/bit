@@ -188,7 +188,10 @@ import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
 import { optionalBitSkills } from "../skills/skillStore";
-import { BIT_ENDED_TURN_TEXT } from "./attemptNarration";
+import {
+  BIT_ENDED_TURN_TEXT,
+  SERVER_STOPPED_TURN_TEXT,
+} from "./attemptNarration";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
@@ -2191,12 +2194,20 @@ const make = Effect.fnUntraced(function* (options?: {
   const endCutMarker = (
     attemptId: string,
     entry: HarnessNarration,
-  ): HarnessNarration =>
-    entry.detail._tag === "marker" &&
-    entry.detail.marker === "interrupted" &&
-    supervised.get(attemptId)?.endCutAt !== undefined
-      ? { ...entry, detail: { ...entry.detail, text: BIT_ENDED_TURN_TEXT } }
-      : entry;
+  ): HarnessNarration => {
+    if (entry.detail._tag !== "marker" || entry.detail.marker !== "interrupted")
+      return entry;
+    // bit's own cut after end_attempt, or its server stopping (C4 fix 1, N1): never a Stop.
+    const text =
+      supervised.get(attemptId)?.endCutAt !== undefined
+        ? BIT_ENDED_TURN_TEXT
+        : closing
+          ? SERVER_STOPPED_TURN_TEXT
+          : undefined;
+    return text === undefined
+      ? entry
+      : { ...entry, detail: { ...entry.detail, text } };
+  };
 
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,

@@ -187,22 +187,70 @@ export const BIT_ENDED_TURN_TEXT =
   "bit ended the worker's turn: it had ended its attempt with end_attempt";
 
 /**
- * The interrupt markers after the worker's end — bit's cut, never a Stop of the operator's,
- * which an ended attempt no longer takes — said as {@link BIT_ENDED_TURN_TEXT}.
+ * What Claude Code's interrupt marker says when bit's server stopping ended the worker's turn
+ * (bug-forge C4 fix 1, N1): the CLI writes it as the user's, and a server stop is not one.
  */
-const endCutMarkers = (
+export const SERVER_STOPPED_TURN_TEXT =
+  "bit's server stopped while the worker ran, which ended its turn";
+
+/**
+ * Whether the attempt's run was ended by bit's server stopping (N1): `interrupted` with no
+ * Stop of anybody's, no end of its worker's own, and no wind-down that ended another way.
+ */
+export const serverStoppedRun = (row: {
+  readonly status: string;
+  readonly stopped_at: number | null;
+  readonly end_at: number | null;
+  readonly wind_down_end: string | null;
+  readonly start_refusal: string | null;
+}): boolean =>
+  row.status === "interrupted" &&
+  row.stopped_at === null &&
+  row.end_at === null &&
+  row.start_refusal === null &&
+  (row.wind_down_end === null || row.wind_down_end === "server_stopped");
+
+const isInterruptMarker = (item: LiveItem): boolean =>
+  item.kind === "turn.other" && item.headline === "interrupted";
+
+/**
+ * The interrupt markers bit caused, said as bit's, never as a Stop of the operator's:
+ *
+ * - after the worker's own end (`endAt`), each marker at or after it, as
+ *   {@link BIT_ENDED_TURN_TEXT} — an ended attempt takes no Stop;
+ * - when the server's stop ended the run (`serverStopped`), the **last** marker of its part,
+ *   when nothing the worker did follows it, as {@link SERVER_STOPPED_TURN_TEXT}. The server
+ *   records the end after it has ended the session, so the marker's time says nothing; its
+ *   place does — the stop was the last thing that happened to the run. An earlier marker
+ *   (a turn the operator's Send now cut) stays as the harness wrote it.
+ */
+const bitCutMarkers = (
   items: readonly LiveItem[],
-  endAt: number | null | undefined,
-): readonly LiveItem[] =>
-  endAt === null || endAt === undefined
-    ? items
-    : items.map((item) =>
-        item.kind === "turn.other" &&
-        item.headline === "interrupted" &&
-        item.at >= endAt
-          ? { ...item, body: BIT_ENDED_TURN_TEXT }
-          : item,
-      );
+  cut: {
+    readonly endAt?: number | null | undefined;
+    readonly serverStopped?: boolean | undefined;
+  },
+): readonly LiveItem[] => {
+  const endAt = cut.endAt;
+  const ended =
+    endAt === null || endAt === undefined
+      ? items
+      : items.map((item) =>
+          isInterruptMarker(item) && item.at >= endAt
+            ? { ...item, body: BIT_ENDED_TURN_TEXT }
+            : item,
+        );
+  if (cut.serverStopped !== true) return ended;
+  const last = ended.map(isInterruptMarker).lastIndexOf(true);
+  if (
+    last < 0 ||
+    ended.slice(last + 1).some((item) => item.kind !== "turn.other")
+  )
+    return ended;
+  return ended.map((item, index) =>
+    index === last ? { ...item, body: SERVER_STOPPED_TURN_TEXT } : item,
+  );
+};
 
 /** How long the harness is given to answer: a round's five seconds, for its reasons. */
 export const ATTEMPT_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
@@ -243,6 +291,11 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
    * marker after it is bit's own cut, and says so (bug-forge C4, C3 review 3 N3).
    */
   readonly endAt?: number | null | undefined;
+  /**
+   * bit's server stopping ended its run (`serverStoppedRun`, bug-forge C4 fix 1, N1): Claude
+   * Code's last interrupt marker is that stop, and says so.
+   */
+  readonly serverStopped?: boolean | undefined;
   /**
    * It reopened an earlier attempt's harness session (bug-forge C4): its part of that session
    * begins at its own resume message. Without it, the attempt opened the session, and its part
@@ -361,7 +414,7 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
           );
   }
   const { entries, classify } = attemptUserEntries(own);
-  const projected = endCutMarkers(
+  const projected = bitCutMarkers(
     projectReplay({
       entries,
       subject: { _tag: "attempt", attemptId: input.attemptId },
@@ -369,7 +422,7 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
       users: classify,
       fallbackAt: Date.now(),
     }).items,
-    input.endAt,
+    { endAt: input.endAt, serverStopped: input.serverStopped },
   );
   // Read from the harness's own entries: the operator bubble the replay draws keeps none.
   const written = new Set(own.flatMap((entry) => entry.messageIds ?? []));

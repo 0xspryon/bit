@@ -203,7 +203,7 @@ import { activityKey } from "../run/sessionActivity";
 import { waitingWords } from "../harness/questions";
 import { RunSupervisor } from "../run/supervisor";
 import { readTranscript } from "../run/transcript";
-import { attemptNarration } from "../run/attemptNarration";
+import { attemptNarration, serverStoppedRun } from "../run/attemptNarration";
 import {
   DEFAULT_UPLOAD_LIMITS,
   readStoredUpload,
@@ -2675,6 +2675,7 @@ const fleetHandlers = HttpApiBuilder.group(
           harnessInstanceId: found.attempt.harness_instance_id,
           running: found.attempt.status === "running",
           endAt: found.attempt.end_at,
+          serverStopped: serverStoppedRun(found.attempt),
           continues: found.attempt.continues_attempt_id !== null,
           startedAt: found.attempt.started_at,
           endedAt: found.attempt.ended_at,
