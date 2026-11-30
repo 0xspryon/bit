@@ -512,7 +512,7 @@ const world = (options?: {
     readonly harness?: AgentHarness["Service"] | undefined;
     readonly messagesFail?: "not_found" | "unreachable" | undefined;
     /** Every prompt of this process fails, the one that opens a session included. */
-    readonly promptFails?: boolean | undefined;
+    readonly promptFails?: boolean;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
