@@ -2416,6 +2416,86 @@ const skillRecords = statements(
 );
 
 /**
+ * `0033`: **a target's facts** (findings loop F2).
+ *
+ * - **`facts`**, one row per fact ever saved: its text, its status (`pending → approved →
+ *   retired`, `pending → declined`), who saved it — the operator, or an agent with its role,
+ *   caller scope, goal, intent, attempt, harness session and instance — the agent's reason (`why`) and
+ *   the observation it named as its source. `saved_body` keeps an agent's own wording, so an
+ *   approval with the operator's edits can still show what the agent wrote.
+ * - **`fact_revisions`**, one row per target: its facts revision. Every approve, edit and
+ *   retire moves it by one, in the transaction that changes the fact. No row reads as 0.
+ * - **`fact_history`**, what a fact said at each revision that changed it: its approved text,
+ *   or null from the revision that retired it. The approved set of any revision is every
+ *   fact's newest row at or below it that still has a text — which is how a worker resumed
+ *   later is told exactly what it started under.
+ * - **`attempts.facts_revision`**, stamped when an attempt starts (a resumed one takes the
+ *   revision of the attempt it resumes), and **`observations.facts_revision`**, copied from
+ *   the attempt when an observation is written. Null on rows written before this migration:
+ *   nothing is backfilled, because no facts existed.
+ *
+ * A decline writes no row here beyond the fact's own status and reason: its record is the
+ * Event log's entry.
+ */
+const facts = statements(
+  `CREATE TABLE facts (
+     id TEXT PRIMARY KEY,
+     target_id TEXT NOT NULL,
+     body TEXT NOT NULL CHECK (length(body) > 0),
+     status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'retired', 'declined')),
+     created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'agent')),
+     agent_role TEXT CHECK (agent_role IS NULL OR agent_role IN ('goal', 'main', 'worker', 'challenger')),
+     caller_scope TEXT,
+     operation_id TEXT,
+     goal_id TEXT,
+     intent_id TEXT,
+     attempt_id TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     why TEXT,
+     source_observation_id TEXT,
+     saved_body TEXT,
+     decline_reason TEXT,
+     created_at INTEGER NOT NULL,
+     decided_at INTEGER,
+     edited_at INTEGER,
+     retired_at INTEGER,
+     CHECK ((created_by = 'agent') = (agent_role IS NOT NULL)),
+     CHECK ((status = 'declined') = (decline_reason IS NOT NULL))
+   )`,
+  `CREATE INDEX facts_by_target ON facts (target_id, status)`,
+  `CREATE TABLE fact_revisions (
+     target_id TEXT PRIMARY KEY,
+     revision INTEGER NOT NULL CHECK (revision > 0)
+   )`,
+  `CREATE TABLE fact_history (
+     fact_id TEXT NOT NULL REFERENCES facts(id),
+     revision INTEGER NOT NULL CHECK (revision > 0),
+     body TEXT CHECK (body IS NULL OR length(body) > 0),
+     at INTEGER NOT NULL,
+     PRIMARY KEY (fact_id, revision)
+   )`,
+  `ALTER TABLE attempts ADD COLUMN facts_revision INTEGER`,
+  `ALTER TABLE observations ADD COLUMN facts_revision INTEGER`,
+);
+
+/**
+ * `0034`: **the facts a goal-agent session was last told** (findings loop F2, fix 1).
+ *
+ * `goal_sessions.facts_revision`: the target's facts revision the session's agent was last
+ * given — in its system prompt when its harness session was first opened, or since then
+ * ahead of a message. Null on a session opened before this migration: it was told none, so
+ * its next message carries the current set.
+ *
+ * It is not what the session's *system prompt* holds: that is `system_prompt`, recorded as
+ * sent at the first open and sent again unchanged on every resume, because a harness keeps
+ * the system prompt a session was first opened with (measured on Claude Code).
+ */
+const goalSessionFacts = statements(
+  `ALTER TABLE goal_sessions ADD COLUMN facts_revision INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2466,6 +2546,8 @@ export const MIGRATIONS: Record<
   "0030_brief_records": briefRecords,
   "0031_inconclusive_reason": inconclusiveReason,
   "0032_skill_records": skillRecords,
+  "0033_facts": facts,
+  "0034_goal_session_facts": goalSessionFacts,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -285,6 +285,19 @@ export const LIVE_ITEM_KINDS = [
   "plan.question.reopened",
   "plan.note.sent",
   "plan.note.resolved",
+  /**
+   * A target's facts moved (findings loop F2; F2 review 1, L1): an agent saved one for
+   * review, or the operator wrote, approved, declined, edited or retired one. One item per
+   * Event-log entry of that kind, in words. A reader that shows the pending count or the
+   * Facts page re-reads the facts when one arrives, whatever screen it is on: agents save
+   * facts while the operator works elsewhere.
+   */
+  "fact.saved",
+  "fact.written",
+  "fact.approved",
+  "fact.declined",
+  "fact.edited",
+  "fact.retired",
   "record.other",
   /* Live activity. */
   "turn.reply",

@@ -38,6 +38,9 @@
  *   create an intent or stop a worker. Endpoint `challenger/mcp`, credential `challenger`,
  *   one per stage, revoked when the stage ends.
  *
+ * Every role but the importer may also save a fact about the target for the operator's
+ * review (`register_fact`, findings loop F2): saved pending, told to no agent until approved.
+ *
  * Browser-safe: no imports beyond the contracts.
  */
 import type { PromptRole } from "@bit/contracts";
@@ -53,6 +56,7 @@ export const ROLE_TOOLS = {
     "answer_planner_question",
     "message_worker",
     "request_worker_stop",
+    "register_fact",
     "get_goal_briefing",
     "read_graph",
     "list_intents",
@@ -69,6 +73,7 @@ export const ROLE_TOOLS = {
     "record_round_disposition",
     "resolve_planner_note",
     "ask_operator",
+    "register_fact",
     "read_drafts",
     "list_intents",
     "list_observations",
@@ -83,6 +88,7 @@ export const ROLE_TOOLS = {
     "read_task",
     "record_observation",
     "record_asset",
+    "register_fact",
     "list_assets",
     "list_attempts",
     "read_attempt",
@@ -92,6 +98,7 @@ export const ROLE_TOOLS = {
     "read_task",
     "save_draft",
     "append_suggestion",
+    "register_fact",
     "read_drafts",
     "list_intents",
     "list_observations",

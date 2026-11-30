@@ -181,6 +181,17 @@ describe("one SKILL.md, as the skill it is or the reason it is not offered", () 
       "no name: front matter needs name, description and agent_role",
     ],
     [
+      // F3 review 1, N2: YAML reads a bare number, so the name is there but is not text.
+      "a name YAML reads as a number",
+      "---\nname: 123\ndescription: d\nagent_role: worker\n---\nBody\n",
+      "name is not text (YAML reads it as a number): put the name in double quotes",
+    ],
+    [
+      "a name YAML reads as a truth value",
+      "---\nname: true\ndescription: d\nagent_role: worker\n---\nBody\n",
+      "name is not text (YAML reads it as a boolean): put the name in double quotes",
+    ],
+    [
       "a name with upper case",
       skill("Race-Window", "worker"),
       "name 'Race-Window': a skill's name is lowercase letters, digits and single hyphens, at most 64 characters",
@@ -288,12 +299,21 @@ describe("reading skills/", () => {
     ]);
   });
 
-  test("one name in both roles is two skills; one name twice in a role offers neither", async () => {
+  test("one name in both roles is two skills; a copy naming another folder's skill is the duplicate, and that skill stays offered (F3 review 1, L2)", async () => {
     const at = await world();
     at.write("planner", "shared-name", skill("shared-name", "planner"));
     at.write("worker", "shared-name", skill("shared-name", "worker"));
     at.write("worker", "twice", skill("twice", "worker"));
     at.write("worker", "twice-copy", skill("twice", "worker"));
+    // A broken copy: it names `twice` and has no description. Still only the duplicate.
+    at.write(
+      "worker",
+      "twice-broken",
+      "---\nname: twice\nagent_role: worker\n---\nbody",
+    );
+    // Two folders naming a skill no folder is named after: neither is offered.
+    at.write("worker", "orphan-a", skill("orphan", "worker"));
+    at.write("worker", "orphan-b", skill("orphan", "worker"));
     const read = readSkillFolder(at.skills);
     if (read._tag !== "read") throw new Error(read.detail);
     expect(
@@ -302,11 +322,19 @@ describe("reading skills/", () => {
       ),
     ).toEqual([
       "planner/shared-name: offered",
+      "worker/orphan-a: name 'orphan' differs from its folder 'orphan-a': a skill's folder is named after it",
+      "worker/orphan-b: name 'orphan' differs from its folder 'orphan-b': a skill's folder is named after it",
       "worker/shared-name: offered",
-      "worker/twice: duplicate name 'twice': skills/worker/twice-copy names it too. Neither is offered until one changes.",
-      "worker/twice-copy: name 'twice' differs from its folder 'twice-copy': a skill's folder is named after it",
+      "worker/twice: offered",
+      "worker/twice-broken: duplicate name 'twice': skills/worker/twice is that skill. Give this one its folder's name, 'twice-broken', or remove it.",
+      "worker/twice-copy: duplicate name 'twice': skills/worker/twice is that skill. Give this one its folder's name, 'twice-copy', or remove it.",
     ]);
-    expect(read.skills.find((each) => each.folder === "twice")?.body).toBe("");
+    expect(read.skills.find((each) => each.folder === "twice")?.body).not.toBe(
+      "",
+    );
+    expect(read.skills.find((each) => each.folder === "twice-copy")?.body).toBe(
+      "",
+    );
   });
 
   test("a relative path, and a role folder bit cannot list, are unreadable; a missing role folder holds none", async () => {

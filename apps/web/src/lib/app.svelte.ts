@@ -110,6 +110,7 @@ import { server, type ServerClient } from "./client";
 import { GoalSettingsState } from "./goalSettings.svelte";
 import { AgentFolderState } from "./agentFolder.svelte";
 import { BriefFolderState } from "./briefFolder.svelte";
+import { FactsState } from "./facts.svelte";
 import {
   DEFAULT_GOAL_TAB,
   pathOf,
@@ -761,6 +762,23 @@ export class App {
       },
     }))(this),
   );
+  /** The target's facts (A11, findings loop F2), as the server last said. */
+  readonly facts = new FactsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
   /** On Target settings › Briefs, the brief open read-only (A10 B4); "" for the list. */
   openBriefMoment = $state("");
   /** Target settings › Briefs (A10 B1–B8, bug-forge E), as the server last said. */
@@ -855,6 +873,8 @@ export class App {
   #agentSessionsRefresh: (() => void) | undefined;
   /** A Goals list re-read scheduled by live record frames, or `undefined` (C1 fix 2, L1). */
   #goalsRefresh: (() => void) | undefined;
+  /** The pending re-read of the target's facts ({@link #refreshFactsFor}), or none. */
+  #factsRefresh: (() => void) | undefined;
   /**
    * The order the rail's counts were asked for in, by every read that carries them — the
    * page's and the rail's own — and the newest whose answer has been applied. An answer
@@ -1654,6 +1674,13 @@ export class App {
    */
   navCount(id: string): number | undefined {
     if (id === "goals") return this.goalCount;
+    if (id === "facts") {
+      // A11: the facts waiting for review, as a quiet number; with none waiting, no count.
+      // The page's own answer once it was read, else the count the target opened with.
+      const pending =
+        this.facts.pendingCount ?? this.viewCounts?.pendingFacts ?? 0;
+      return pending > 0 ? pending : undefined;
+    }
     if (id === "observations") return this.viewCounts?.observations;
     if (id === "assets") return this.viewCounts?.assets;
     if (id === "agent-sessions") {
@@ -2669,6 +2696,10 @@ export class App {
       void this.loadScope(this.viewTargetId);
       void this.loadImporterSessions(this.viewTargetId);
     }
+    // Read on every visit: agents save facts while the operator is elsewhere.
+    if (id === "facts" && this.viewTargetId !== "") {
+      void this.facts.load(this.viewTargetId);
+    }
     // Read on every visit: "what is running right now" is the one question this list answers.
     if (id === "agent-sessions" && this.viewTargetId !== "") {
       void this.loadHarnesses();
@@ -2731,6 +2762,7 @@ export class App {
     this.agentFolder.clear();
     this.openBriefMoment = "";
     this.briefFolder.clear();
+    this.facts.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
     this.goalPinning = [];
@@ -7192,6 +7224,7 @@ export class App {
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
     this.#refreshPlannerChannelsFor(targetId, frame);
+    this.#refreshFactsFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
 
@@ -7252,6 +7285,25 @@ export class App {
     this.#goalsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
       this.#goalsRefresh = undefined;
       if (this.#goalsListShown(targetId)) void this.loadGoals(targetId);
+    });
+  }
+
+  /**
+   * Re-reads the target's facts when the record says one moved (F2 review 1, L1): an agent
+   * saved one for review, or one was written, approved, declined, edited or retired — here,
+   * over the API or in another tab. Whatever screen is open: the rail's count of facts
+   * waiting is the one sign that something waits, and the open Facts page shows the answer.
+   *
+   * Debounced by {@link GOALS_REFRESH_MS} (several facts declined together are one read), and
+   * only once the history has arrived, for {@link #refreshIntentsFor}'s reason.
+   */
+  #refreshFactsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record" || !frame.kind.startsWith("fact.")) return;
+    if (this.#factsRefresh !== undefined) return;
+    this.#factsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#factsRefresh = undefined;
+      if (this.viewTargetId === targetId) void this.facts.load(targetId);
     });
   }
 

@@ -50,6 +50,7 @@ import {
 } from "@bit/prompts";
 
 import { dimensionAddress } from "@bit/contracts";
+import { FACT_REPLAY_NOTES, FACT_SAVED_NOTE } from "./factTool";
 
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
@@ -637,6 +638,7 @@ describe("the tool surface matches the authority", () => {
       "read_observation",
       "read_task",
       "record_round_disposition",
+      "register_fact",
       "resolve_planner_note",
       "steer_attempt",
       "stop_attempt",
@@ -670,6 +672,7 @@ describe("the tool surface matches the authority", () => {
       "read_task",
       "record_asset",
       "record_observation",
+      "register_fact",
     ]);
     expect(names).not.toContain("add_intent");
     expect(names).not.toContain("record_round_disposition");
@@ -1208,6 +1211,7 @@ describe("a challenger stage's grant is its tool list", () => {
       "read_drafts",
       "read_observation",
       "read_task",
+      "register_fact",
       "save_draft",
     ]);
     for (const forbidden of [
@@ -3362,7 +3366,7 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
         const round = yield* store.openRound(HOST, {
           goalId: GOAL_SKILLS,
           roundId: ROUND_SKILLS,
-          budget: 10,
+          budget: 20,
           harnessInstanceId: "pi",
           providerId: "zai",
           modelId: "glm-5.3-flash",
@@ -3479,6 +3483,78 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
     await scanned(OFFERED);
   });
 
+  test("a retry under the same operation id with another skills list is a conflict, and the first list stays (F3 review 1, N1)", async () => {
+    const first = await add("op-skills-conflict", {
+      worker_skills: ["race-window"],
+    });
+    expect(first.isError ? first.text : "accepted").toBe("accepted");
+    for (const other of [
+      { worker_skills: ["idor-two-accounts"] },
+      { worker_skills: ["race-window", "idor-two-accounts"] },
+      { worker_skills: ["no-such-skill"] },
+      {},
+    ]) {
+      const retried = await add("op-skills-conflict", other);
+      expect([retried.isError, retried.data["reason"]]).toEqual([
+        true,
+        "conflict",
+      ]);
+      expect(String(retried.data["detail"])).toContain(
+        `it created intent ${String(first.data["intent_id"])} with worker_skills [race-window]`,
+      );
+    }
+    expect(await skillsOf(first.data["intent_id"])).toEqual(["race-window"]);
+    // The same list still replays, in any spelling of it.
+    const same = await add("op-skills-conflict", {
+      worker_skills: ["race-window", "race-window"],
+    });
+    expect(same.data["replayed"]).toBe(true);
+  });
+
+  test.each([
+    ["the word null", "null"],
+    ["the word in another case, padded", " NULL "],
+    ["an empty string", ""],
+  ] as const)(
+    "worker_skills as %s gives the intent none (F3 review 1, L3)",
+    async (label, value) => {
+      const added = await add(`op-skills-word-${label}`, {
+        worker_skills: value,
+      });
+      expect(added.isError ? added.text : "accepted").toBe("accepted");
+      expect(await skillsOf(added.data["intent_id"])).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["a name as a string", "race-window"],
+    ["a JSON list as a string", '["race-window"]'],
+    ["a number", 3],
+    ["a set of keys", { name: "race-window" }],
+    ["a list holding a number", ["race-window", 3]],
+    ["a list holding an empty name", [""]],
+  ] as const)(
+    "worker_skills as %s is refused with the names it may be, not by the decoder (F3 review 1, L3)",
+    async (label, value) => {
+      const before = await intentCount();
+      const refused = await add(`op-skills-malformed-${label}`, {
+        worker_skills: value,
+      });
+      expect([label, refused.isError, refused.data["reason"]]).toEqual([
+        label,
+        true,
+        "worker_skills",
+      ]);
+      const detail = String(refused.data["detail"]);
+      expect(detail).toContain("worker_skills is a list of worker skill names");
+      expect(detail).toContain(
+        "worker_skills may name: idor-two-accounts, race-window.",
+      );
+      expect(detail).toContain("Nothing was created");
+      expect(await intentCount()).toBe(before);
+    },
+  );
+
   test("a target that offers no worker skill says so", async () => {
     await scanned([record("planner", "pick-a-thesis")]);
     const refused = await add("op-skills-none-offered", {
@@ -3514,5 +3590,293 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
     expect(
       addIntent?.inputSchema?.properties["worker_skills"]?.description,
     ).toContain("from the WORKER SKILLS list in your instructions");
+  });
+});
+
+/* ── register_fact (findings loop F2) ────────────────────────────────────────── */
+
+/**
+ * One tool on the worker's, the main agent's and a challenger's endpoints (the goal agent's
+ * is in `goalTools.test.ts`, the importer's absence in `importerTools.test.ts`): it saves a
+ * pending fact at once, attributed to who saved it, and changes nothing an agent is told.
+ */
+describe("register_fact saves a pending fact for the operator's review (findings loop F2)", () => {
+  const callers = {
+    worker: (args: Record<string, unknown>) =>
+      callWorker("register_fact", args),
+    main: (args: Record<string, unknown>) => callPlanner("register_fact", args),
+    challenger: (args: Record<string, unknown>) =>
+      callChallenger("register_fact", args),
+  } as const;
+
+  const facts = () =>
+    runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        Effect.all({
+          page: store.factsForTarget(TARGET),
+          set: store.approvedFactsAt(TARGET),
+        }),
+      ).pipe(Effect.orDie),
+    );
+
+  test.each(["worker", "main", "challenger"] as const)(
+    "a %s's fact is saved pending at once, attributed to it, told to no agent, and the revision does not move",
+    async (role) => {
+      const before = await facts();
+      const saved = await callers[role]({
+        operation_id: `op-fact-${role}`,
+        body: `  A fact saved by the ${role}.  `,
+        why: "It cost an attempt to learn.",
+      });
+      expect(saved.isError ? saved.text : "saved").toBe("saved");
+      expect(saved.data).toEqual({
+        id: saved.data["id"],
+        status: "pending",
+        note: FACT_SAVED_NOTE,
+        replayed: false,
+      });
+      const after = await facts();
+      const fact = after.page.pending.find(
+        (each) => each.id === saved.data["id"],
+      );
+      // Trimmed, pending, and named for the role its credential is.
+      expect([fact?.body, fact?.status, fact?.agent?.role, fact?.why]).toEqual([
+        `A fact saved by the ${role}.`,
+        "pending",
+        role,
+        "It cost an attempt to learn.",
+      ]);
+      expect(fact?.agent?.attemptId === null).toBe(role !== "worker");
+      expect(fact?.agent?.goalId).not.toBeNull();
+      // No agent is told it, the one that saved it included; nothing was approved.
+      expect(after.set).toEqual(before.set);
+      expect(after.page.approved).toEqual(before.page.approved);
+    },
+  );
+
+  test("a retry under the same operation id replays the same fact; other input is a conflict", async () => {
+    const args = {
+      operation_id: "op-fact-replay",
+      body: "The tenant is the X-Org header.",
+      why: "Two workers lost an attempt to the path segment.",
+    };
+    const first = await callers.worker(args);
+    const again = await callers.worker(args);
+    expect(again.data).toEqual({ ...first.data, replayed: true });
+    const conflict = await callers.worker({ ...args, body: "Something else." });
+    expect([conflict.isError, conflict.data["reason"]]).toEqual([
+      true,
+      "conflict",
+    ]);
+    const { page } = await facts();
+    expect(
+      page.pending.filter((each) => each.id === first.data["id"]),
+    ).toHaveLength(1);
+  });
+
+  test.each([
+    ["absent", {}],
+    ["null", { source_observation_id: null }],
+    ["the word null", { source_observation_id: "null" }],
+    ["the word in another case, padded", { source_observation_id: " NULL " }],
+    // As the other optional fields read an empty string (F2 review 1, N1).
+    ["an empty string", { source_observation_id: "" }],
+    ["blanks", { source_observation_id: "   " }],
+  ] as const)(
+    "a source that is %s is no source (optional-nulls rule)",
+    async (label, extra) => {
+      const saved = await callers.worker({
+        operation_id: `op-fact-source-${label}`,
+        body: `A fact with a source that is ${label}.`,
+        why: "why",
+        ...extra,
+      });
+      expect(saved.isError ? saved.text : "saved").toBe("saved");
+      const { page } = await facts();
+      expect(
+        page.pending.find((each) => each.id === saved.data["id"])?.source,
+      ).toBeNull();
+    },
+  );
+
+  test("a source observation the target does not hold is refused in a sentence, and nothing is saved", async () => {
+    const before = (await facts()).page.pending.length;
+    const refused = await callers.worker({
+      operation_id: "op-fact-bad-source",
+      body: "A fact.",
+      why: "why",
+      source_observation_id: "obs_no_such",
+    });
+    expect([refused.isError, refused.data["reason"]]).toEqual([
+      true,
+      "invalid",
+    ]);
+    expect(String(refused.data["detail"])).toContain(
+      "leave source_observation_id out",
+    );
+    expect((await facts()).page.pending).toHaveLength(before);
+  });
+
+  test("a retry of a fact the operator has since decided answers where it stands now, not pending (F2 review 1, N2)", async () => {
+    const onStore = <A, E>(
+      use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+    ) =>
+      runtime.runPromise(
+        Effect.flatMap(ObservationStore, use).pipe(Effect.orDie),
+      );
+    const saving = (name: string) => ({
+      operation_id: `op-fact-decided-${name}`,
+      body: `A fact that will be ${name}.`,
+      why: "why",
+    });
+    const approved = await callers.worker(saving("approved"));
+    const declined = await callers.worker(saving("declined"));
+    const retired = await callers.worker(saving("retired"));
+    const id = (saved: { data: Record<string, unknown> }) =>
+      String(saved.data["id"]);
+    await onStore((store) =>
+      Effect.all([
+        store.approveFact(TARGET, id(approved)),
+        store.declineFacts(TARGET, [id(declined)], "A duplicate."),
+        store.approveFact(TARGET, id(retired)),
+      ]),
+    );
+    await onStore((store) => store.retireFact(TARGET, id(retired)));
+    for (const [name, first] of [
+      ["approved", approved],
+      ["declined", declined],
+      ["retired", retired],
+    ] as const) {
+      const again = await callers.worker(saving(name));
+      expect(again.isError ? again.text : again.data).toEqual({
+        id: id(first),
+        status: name,
+        note: FACT_REPLAY_NOTES[name],
+        replayed: true,
+      });
+      expect(FACT_REPLAY_NOTES[name]).toContain("Nothing was saved again.");
+    }
+    // The reason a fact was declined is the operator's: the retry is not given it.
+    expect(JSON.stringify(FACT_REPLAY_NOTES)).not.toContain("A duplicate.");
+    // A fact still waiting replays as it was saved.
+    const waiting = await callers.worker(saving("waiting"));
+    expect((await callers.worker(saving("waiting"))).data).toEqual({
+      ...waiting.data,
+      replayed: true,
+    });
+    // Leave the approved set as the other tests expect it: empty.
+    await onStore((store) => store.retireFact(TARGET, id(approved)));
+  });
+
+  test("the limits, by value: a fact of 2,000 characters and a reason of 1,000 are the longest taken (F2 review 1, N6)", async () => {
+    const longest = await callers.worker({
+      operation_id: "op-fact-longest",
+      body: "x".repeat(2000),
+      why: "y".repeat(1000),
+    });
+    expect(longest.isError ? longest.text : "saved").toBe("saved");
+    for (const [name, args] of [
+      ["body", { body: "x".repeat(2001), why: "why" }],
+      ["why", { body: "A fact.", why: "y".repeat(1001) }],
+    ] as const) {
+      const called = await rpc(
+        workerUrl,
+        "tools/call",
+        {
+          name: "register_fact",
+          arguments: { operation_id: `op-fact-too-long-${name}`, ...args },
+        },
+        workerToken,
+      );
+      expect([
+        name,
+        called.body?.["error"] !== undefined || outcomeOf(called.body).isError,
+      ]).toEqual([name, true]);
+    }
+  });
+
+  test("an empty fact or an empty reason is refused before the store, and nothing is saved", async () => {
+    const before = (await facts()).page.pending.length;
+    for (const args of [
+      { body: "   ", why: "why" },
+      { body: "A fact.", why: "" },
+      { body: "A fact.", why: "   " },
+    ]) {
+      const called = await rpc(
+        workerUrl,
+        "tools/call",
+        {
+          name: "register_fact",
+          arguments: { operation_id: "op-fact-empty", ...args },
+        },
+        workerToken,
+      );
+      expect(
+        called.body?.["error"] !== undefined || outcomeOf(called.body).isError,
+      ).toBe(true);
+    }
+    expect((await facts()).page.pending).toHaveLength(before);
+  });
+
+  test("each endpoint that lists it says what is worth storing, and takes the source as optional", async () => {
+    for (const [url, token] of [
+      [workerUrl, workerToken],
+      [plannerUrl, roundToken],
+      [challengerUrl, challengerToken],
+    ] as const) {
+      const response = await rpc(url, "tools/list", {}, token);
+      const tools =
+        (
+          response.body?.["result"] as
+            | {
+                tools?: Array<{
+                  name: string;
+                  description?: string;
+                  inputSchema?: {
+                    required?: string[];
+                    properties: Record<
+                      string,
+                      {
+                        type?: string;
+                        description?: string;
+                        maxLength?: number;
+                      }
+                    >;
+                  };
+                }>;
+              }
+            | undefined
+        )?.tools ?? [];
+      const tool = tools.find((each) => each.name === "register_fact");
+      for (const needle of [
+        "WORTH STORING",
+        "NOT WORTH STORING",
+        "nothing waits",
+        "given to no agent",
+      ])
+        expect(tool?.description).toContain(needle);
+      expect([...(tool?.inputSchema?.required ?? [])].sort()).toEqual([
+        "body",
+        "operation_id",
+        "why",
+      ]);
+      expect(Object.keys(tool?.inputSchema?.properties ?? {}).sort()).toEqual([
+        "body",
+        "operation_id",
+        "source_observation_id",
+        "why",
+      ]);
+      // What the harness is shown for the two texts (F2 review 1, L2): what each is for,
+      // and its limit, as a number the schema carries and as words.
+      const { body, why } = tool?.inputSchema?.properties ?? {};
+      expect([body?.type, body?.maxLength]).toEqual(["string", 2000]);
+      expect(body?.description).toContain(
+        "as every agent on this target should read it",
+      );
+      expect(body?.description).toContain("at most 2000 characters");
+      expect([why?.type, why?.maxLength]).toEqual(["string", 1000]);
+      expect(why?.description).toContain("Why it is worth every agent knowing");
+      expect(why?.description).toContain("at most 1000 characters");
+    }
   });
 });

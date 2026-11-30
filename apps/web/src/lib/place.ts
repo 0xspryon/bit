@@ -108,6 +108,8 @@ const LEGACY_GOAL_DEFAULTS = "defaults";
  * those two cases, so a new rail item cannot quietly become unaddressable.
  */
 export const PLAIN_SECTIONS = [
+  // A target's facts (A11, findings loop F2): `/t/<id>/facts`.
+  "facts",
   "findings",
   "observations",
   "evidence",

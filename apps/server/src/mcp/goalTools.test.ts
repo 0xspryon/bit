@@ -614,7 +614,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its fifteen tools (read_task since goal port slice F, read_observation since G2) and neither write the other roles have", async () => {
+  test("it is offered exactly its sixteen tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -628,6 +628,7 @@ describe("the goal agent's tool surface", () => {
       "read_graph",
       "read_observation",
       "read_task",
+      "register_fact",
       "request_worker_stop",
       "send_planner_note",
       "steer_planner",
@@ -1458,5 +1459,42 @@ describe("the goal agent's worker tools", () => {
     expect(asked.isError).toBe(false);
     expect(asked.data["status"]).toBe("awaiting_operator");
     expect(workerCalls.critical.map((call) => call.kind)).toEqual(["stop"]);
+  });
+});
+
+describe("the goal agent saves a fact for the operator's review (findings loop F2)", () => {
+  test("register_fact saves it pending at once, attributed to the goal agent and its goal, and a retry replays", async () => {
+    const args = {
+      operation_id: "op-goal-fact",
+      body: "The operator said the staging host is reset every night at 02:00 UTC.",
+      why: "The operator told me in the chat; workers would lose state to it.",
+      source_observation_id: null,
+    };
+    const saved = await callGoal("register_fact", args);
+    expect(saved.isError ? saved.text : "saved").toBe("saved");
+    expect([saved.data["status"], saved.data["replayed"]]).toEqual([
+      "pending",
+      false,
+    ]);
+    const again = await callGoal("register_fact", args);
+    expect(again.data).toEqual({ ...saved.data, replayed: true });
+    const read = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        Effect.all({
+          page: store.factsForTarget(TARGET),
+          set: store.approvedFactsAt(TARGET),
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const fact = read.page.pending.find((each) => each.id === saved.data["id"]);
+    expect([
+      fact?.agent?.role,
+      fact?.agent?.goalId,
+      fact?.agent?.attemptId,
+    ]).toEqual(["goal", GOAL, null]);
+    // Pending: in no agent's set.
+    expect(read.set.facts.map((each) => each.id)).not.toContain(
+      saved.data["id"],
+    );
   });
 });

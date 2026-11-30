@@ -58,6 +58,7 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
+import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   ModelOptionSelection,
   ObservationOutcome,
@@ -70,6 +71,7 @@ import {
   type OpenQuestion,
   SPECIFIC_REASON_REFUSAL,
   isSpecificReason,
+  isNullWord,
   optionalNone,
   optionalNoneId,
 } from "@bit/contracts";
@@ -473,11 +475,38 @@ export const AddIntentArgs = Schema.Struct({
     description:
       "The worker its workers run as, by name, from list_harnesses' worker_definitions. Omit for the goal's default worker.",
   }),
-  worker_skills: optionalNone(Schema.Array(Schema.NonEmptyString), {
-    description:
-      "The worker skills its workers are handed, by name, from the WORKER SKILLS list in your instructions, the most important first. Omit it (or null) for none.",
-  }),
+  /*
+   * A list of names, or anything else (F3 review 1, L3): what is not a list of names is
+   * answered by the handler — the word "null" as none, the rest refused with the names the
+   * target offers — where a decoder refusal could name none of them. See `chosenSkills`.
+   */
+  worker_skills: optionalNone(
+    Schema.Union([Schema.Array(Schema.NonEmptyString), Schema.Unknown]),
+    {
+      description:
+        "The worker skills its workers are handed: a list of names from the WORKER SKILLS list in your instructions, the most important first. Omit it (or null) for none.",
+    },
+  ),
 });
+
+/**
+ * What `add_intent`'s `worker_skills` chose: the names, `undefined` for none, or `malformed`
+ * for a value that is not a list of names. A list can never mean the word "null" or an empty
+ * string, so both read as none (the optional-nulls rule, as for an id).
+ */
+export const chosenSkills = (
+  value: unknown,
+): readonly string[] | undefined | "malformed" => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string")
+    return value.trim() === "" || isNullWord(value) ? undefined : "malformed";
+  return Array.isArray(value) &&
+    value.every(
+      (each): each is string => typeof each === "string" && each !== "",
+    )
+    ? value
+    : "malformed";
+};
 
 export const AddIntentOutcome = Schema.Struct({
   intent_id: Schema.String,
@@ -1291,6 +1320,7 @@ export const PlannerToolkit = roleToolkit("main", {
   record_round_disposition: RecordRoundDisposition,
   resolve_planner_note: ResolvePlannerNote,
   ask_operator: AskOperator,
+  register_fact: RegisterFact,
   list_intents: ListIntents,
   list_observations: ListObservations,
   read_observation: PlannerReadObservation,
@@ -1773,6 +1803,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
+    const register_fact = yield* registerFactHandler;
     // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
     const signals = yield* Effect.serviceOption(LoopSignals);
     // What each round's main agent has read this round (thin briefing fix 1, M2): one set
@@ -1794,6 +1825,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
             roleHandlers("main", {
               read_task,
+              register_fact,
               add_intent: Effect.fn("add_intent")(function* (input) {
                 const caller = yield* roundCaller();
                 // Read before build (thin briefing fix 1, M2): before anything else, so an
@@ -1821,6 +1853,28 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                       "worker_definition",
                       `${problem} list_harnesses lists the worker definitions you may name; nothing was created.`,
                     );
+                }
+                // Not a list of names (F3 review 1, L3): refused with the names it may be.
+                const workerSkills = chosenSkills(input.worker_skills);
+                if (workerSkills === "malformed") {
+                  const offered = yield* onCallersStore(
+                    stores,
+                    caller.targetId,
+                    (store) => store.skillSet(caller.targetId),
+                  ).pipe(
+                    Effect.map((set) =>
+                      set.skills
+                        .filter(
+                          (skill) =>
+                            skill.role === "worker" && skill.problem === null,
+                        )
+                        .map((skill) => skill.name ?? skill.folder),
+                    ),
+                  );
+                  return yield* refused(
+                    "worker_skills",
+                    `worker_skills is a list of worker skill names, e.g. ["a-skill"]; ${JSON.stringify(input.worker_skills)} is not one. ${offered.length === 0 ? "This target offers none: leave worker_skills out." : `worker_skills may name: ${offered.join(", ")}.`} Nothing was created`,
+                  );
                 }
                 const added = yield* onCallersStore(
                   stores,
@@ -1866,7 +1920,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                           approvalReason: input.approval_reason ?? null,
                           workerStages: input.worker_stages ?? [],
                           workerDefinition: input.worker_definition,
-                          workerSkills: input.worker_skills,
+                          workerSkills,
                         },
                       )
                       .pipe(

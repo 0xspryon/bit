@@ -230,6 +230,21 @@ export const EventKind = Schema.Literals([
    * it was dispatched, and its `last_error` is what says why it was not.
    */
   "agent.continuation.requested",
+  /*
+   * A target's facts (findings loop F2). `fact.saved` is an agent's `register_fact` (its own
+   * caller scope, subject the fact): saved pending, told to no agent. The other five are the
+   * operator's, under `<targetId>/operator`: a fact written, a pending one approved (with
+   * the agent's wording when the operator changed it) or declined (with the reason and the
+   * sentence — the only record of a decline there is), an approved one edited (with the
+   * wording before) or retired. Every one but `saved` and `declined` names the facts
+   * revision it produced.
+   */
+  "fact.saved",
+  "fact.written",
+  "fact.approved",
+  "fact.declined",
+  "fact.edited",
+  "fact.retired",
 ]);
 export type EventKind = typeof EventKind.Type;
 

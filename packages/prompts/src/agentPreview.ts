@@ -24,11 +24,13 @@ import {
   stageMessage,
   workerBriefText,
 } from "./catalogue";
+import { factsBlock } from "./facts";
 import { GOAL_OPENING } from "./goalAgent";
 import { IMPORTER_OPENING } from "./importer";
 import {
   SAMPLE_BRIEFING,
   SAMPLE_DRAFTS,
+  SAMPLE_FACTS,
   SAMPLE_GOAL,
   SAMPLE_GOAL_ID,
   SAMPLE_SCOPE_BLOCK,
@@ -113,6 +115,7 @@ const SAMPLE_ROUND = {
   budget: 5,
   briefing: SAMPLE_BRIEFING,
   scopeBlock: SAMPLE_SCOPE_BLOCK,
+  facts: SAMPLE_FACTS,
 };
 
 /** Part 1 for `body` under `input`: the server's own builder, split for the view. */
@@ -202,7 +205,10 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
     });
     return {
       scenario: "Sample attempt · a worker claims int-8",
-      systemPrompt: systemPromptOf(body, { role: "worker" }),
+      systemPrompt: systemPromptOf(body, {
+        role: "worker",
+        facts: SAMPLE_FACTS,
+      }),
       opening: taskReadyMessage("worker-attempt"),
       task: {
         text: readTaskText(
@@ -237,6 +243,7 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
           goalId: SAMPLE_GOAL_ID,
           targetName: SAMPLE_TARGET,
           objective: SAMPLE_GOAL,
+          factsBlock: factsBlock(SAMPLE_FACTS),
         },
       }),
       opening: goalTaskReadyMessage(),

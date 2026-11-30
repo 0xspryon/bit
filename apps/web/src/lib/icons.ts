@@ -61,6 +61,8 @@ export { default as IconDownload } from "line-awesome/svg/download-solid.svg?com
 
 /* ── Level 2 navigation ── */
 export { default as IconGoal } from "line-awesome/svg/bullseye-solid.svg?component";
+// The Facts rail item's glyph (A11): the board's own, a bookmark with a tick. Not Line Awesome.
+export { default as IconFacts } from "./glyphs/facts.svg?component";
 export { default as IconCube } from "line-awesome/svg/cube-solid.svg?component";
 export { default as IconWave } from "line-awesome/svg/wave-square-solid.svg?component";
 export { default as IconClipboard } from "line-awesome/svg/clipboard-list-solid.svg?component";

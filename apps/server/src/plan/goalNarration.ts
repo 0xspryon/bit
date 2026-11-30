@@ -510,7 +510,9 @@ const bitAndOperatorEntries = (
           ? criticalAnswerLine(piece.framing)
           : piece.messageKind === "task-revision"
             ? taskRevisionLine(piece.framing)
-            : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+            : piece.messageKind === "facts-changed"
+              ? FACTS_CHANGED_LINE
+              : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
   flush();
@@ -520,6 +522,13 @@ const bitAndOperatorEntries = (
     out[out.length - 1] = { ...last, parts: entry.parts };
   return out;
 };
+
+/**
+ * What a goal chat shows for the facts block bit sent ahead of a message (F2 fix 1): one
+ * line, never the block — the Facts page is where the operator reads the facts.
+ */
+export const FACTS_CHANGED_LINE =
+  "bit gave the goal agent the target's approved facts as they stand now: they had changed since it was last told them.";
 
 /**
  * What a goal chat shows for the task notice bit sent ahead of a message (slice F fix 1): the

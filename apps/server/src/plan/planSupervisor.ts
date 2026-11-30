@@ -1064,16 +1064,19 @@ const make = Effect.fnUntraced(function* (options?: {
       /** Where it ran, for a skip's sentence: the instance and the model, by id. */
       const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
 
-      // 3. What earlier stages left it.
+      // 3. What earlier stages left it, and the target's facts as they stand now (findings
+      // loop F2): read as the stage's prompt is built, so a fact approved while an earlier
+      // stage ran is in this one's. A stage is never run without them.
       const earlier = yield* Effect.result(
         Effect.all({
           stages: store.roundStages(roundId),
           drafts: store.roundDrafts(roundId),
+          facts: store.approvedFactsAt(input.targetId),
         }),
       );
       if (earlier._tag === "Failure")
         return yield* skip(
-          `the earlier stages' drafts could not be read: ${earlier.failure.message}`,
+          `the earlier stages' drafts or the target's facts could not be read: ${earlier.failure.message}`,
         );
       const before = earlier.success.stages.filter(
         (stage) => stage.stage < plan.stage,
@@ -1133,6 +1136,7 @@ const make = Effect.fnUntraced(function* (options?: {
             directive: plan.kind === "main" ? input.directive : undefined,
             queuedSteers,
             workerSkills: ctx.workerSkills,
+            facts: earlier.success.facts.facts.map((fact) => fact.body),
             // The round's opening is the briefing's first section (goal port G2), not a
             // block before it.
             roundOpening: undefined,

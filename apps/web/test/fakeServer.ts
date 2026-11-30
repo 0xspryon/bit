@@ -34,6 +34,7 @@ import {
   builtInGoalSettings,
   goalGlance,
   claudeCodeToolName,
+  FactsView,
 } from "@bit/contracts";
 import { BRIEF_MOMENTS, BUILT_IN_AGENTS, briefBodyText } from "@bit/prompts";
 import type {
@@ -442,6 +443,7 @@ export const targetCounts = (
   observations: 4,
   assets: 5,
   events: 6,
+  pendingFacts: 0,
   ...over,
 });
 
@@ -1727,6 +1729,38 @@ export class FakeServer implements ServerClient {
       refusal: null,
     } satisfies AgentDeletePlan);
 
+  /** The target's facts page (findings loop F2): a test replaces it, or its writes. */
+  factsPage: FactsView = {
+    targetId: "acme-corp",
+    revision: 0,
+    approved: [],
+    pending: [],
+  };
+  onFacts: (...args: Parameters<ServerClient["facts"]>) => Answer<"facts"> = (
+    _baseUrl,
+    targetId,
+  ) => ok({ ...this.factsPage, targetId });
+  onWriteFact: (
+    ...args: Parameters<ServerClient["writeFact"]>
+  ) => Answer<"writeFact"> = (_baseUrl, targetId) =>
+    ok({ ...this.factsPage, targetId });
+  onApproveFact: (
+    ...args: Parameters<ServerClient["approveFact"]>
+  ) => Answer<"approveFact"> = (_baseUrl, targetId) =>
+    ok({ ...this.factsPage, targetId });
+  onDeclineFacts: (
+    ...args: Parameters<ServerClient["declineFacts"]>
+  ) => Answer<"declineFacts"> = (_baseUrl, targetId) =>
+    ok({ ...this.factsPage, targetId });
+  onEditFact: (
+    ...args: Parameters<ServerClient["editFact"]>
+  ) => Answer<"editFact"> = (_baseUrl, targetId) =>
+    ok({ ...this.factsPage, targetId });
+  onRetireFact: (
+    ...args: Parameters<ServerClient["retireFact"]>
+  ) => Answer<"retireFact"> = (_baseUrl, targetId) =>
+    ok({ ...this.factsPage, targetId });
+
   onBriefFolder: (
     ...args: Parameters<ServerClient["briefFolder"]>
   ) => Answer<"briefFolder"> = (_baseUrl, targetId) =>
@@ -2294,6 +2328,18 @@ export class FakeServer implements ServerClient {
     this.record("agentDeletePlan", args, () => this.onAgentDeletePlan(...args));
   deleteAgent = (...args: Parameters<ServerClient["deleteAgent"]>) =>
     this.record("deleteAgent", args, () => this.onDeleteAgent(...args));
+  facts = (...args: Parameters<ServerClient["facts"]>) =>
+    this.record("facts", args, () => this.onFacts(...args));
+  writeFact = (...args: Parameters<ServerClient["writeFact"]>) =>
+    this.record("writeFact", args, () => this.onWriteFact(...args));
+  approveFact = (...args: Parameters<ServerClient["approveFact"]>) =>
+    this.record("approveFact", args, () => this.onApproveFact(...args));
+  declineFacts = (...args: Parameters<ServerClient["declineFacts"]>) =>
+    this.record("declineFacts", args, () => this.onDeclineFacts(...args));
+  editFact = (...args: Parameters<ServerClient["editFact"]>) =>
+    this.record("editFact", args, () => this.onEditFact(...args));
+  retireFact = (...args: Parameters<ServerClient["retireFact"]>) =>
+    this.record("retireFact", args, () => this.onRetireFact(...args));
   briefFolder = (...args: Parameters<ServerClient["briefFolder"]>) =>
     this.record("briefFolder", args, () => this.onBriefFolder(...args));
   refreshBriefs = (...args: Parameters<ServerClient["refreshBriefs"]>) =>

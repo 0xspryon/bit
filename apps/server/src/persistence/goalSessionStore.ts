@@ -109,9 +109,15 @@ export interface StoredGoalSession {
   readonly endedReason: "operator" | "goal_ended" | null;
   /**
    * The system prompt text the session was opened with (goal port slice F, `0016`), passed
-   * again on a resume; `null` for one opened before agent files.
+   * again unchanged on a resume; `null` for one opened before agent files. It holds the
+   * target's facts as they stood when its harness session was first opened (F2 fix 1).
    */
   readonly systemPrompt: string | null;
+  /**
+   * The target's facts revision its agent was last told (F2 fix 1, `0034`): in its system
+   * prompt at the first open, or ahead of a message since. `null`: told none.
+   */
+  readonly factsRevision: number | null;
 }
 
 /** One critical action, as stored. */
@@ -184,6 +190,7 @@ const SessionRow = Schema.Struct({
   ended_at: Schema.NullOr(Schema.Finite),
   ended_reason: Schema.NullOr(Schema.Literals(["operator", "goal_ended"])),
   system_prompt: Schema.NullOr(Schema.String),
+  facts_revision: Schema.NullOr(Schema.Int),
 });
 
 const toSession = (row: typeof SessionRow.Type): StoredGoalSession => ({
@@ -199,6 +206,7 @@ const toSession = (row: typeof SessionRow.Type): StoredGoalSession => ({
   endedAt: row.ended_at,
   endedReason: row.ended_reason,
   systemPrompt: row.system_prompt,
+  factsRevision: row.facts_revision,
 });
 
 const ActionRow = Schema.Struct({
@@ -275,7 +283,8 @@ const toMessage = (row: typeof MessageRow.Type): StoredAttemptGoalMessage => ({
 });
 
 const SESSION_COLUMNS = `id, goal_id, target_id, harness_session_id, harness_instance_id,
-  model, model_options, opened_at, last_active_at, ended_at, ended_reason, system_prompt`;
+  model, model_options, opened_at, last_active_at, ended_at, ended_reason, system_prompt,
+  facts_revision`;
 
 /** The goal-agent session operations, on the target's one connection. */
 export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
@@ -374,6 +383,11 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
       readonly modelOptions?: readonly ModelOptionSelection[] | undefined;
       /** The system prompt it was opened with (slice F); absent keeps what the row holds. */
       readonly systemPrompt?: string | undefined;
+      /**
+       * The facts revision that system prompt holds (F2 fix 1), given with it when a new
+       * harness session is opened; absent keeps what the row holds.
+       */
+      readonly factsRevision?: number | undefined;
     }) {
       const now = yield* Clock.currentTimeMillis;
       const modelOptions = canonicalModelOptions(input.modelOptions ?? null);
@@ -396,11 +410,12 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
           }
           yield* inTx(sql`INSERT INTO goal_sessions (
                 id, goal_id, target_id, harness_session_id, harness_instance_id, model,
-                model_options, opened_at, last_active_at, system_prompt
+                model_options, opened_at, last_active_at, system_prompt, facts_revision
               ) VALUES (
                 ${input.goalSessionId}, ${input.goalId}, ${input.targetId},
                 ${input.harnessSessionId}, ${input.harnessInstanceId}, ${input.model},
-                ${encoded}, ${now}, ${now}, ${input.systemPrompt ?? null}
+                ${encoded}, ${now}, ${now}, ${input.systemPrompt ?? null},
+                ${input.factsRevision ?? null}
               )
               ON CONFLICT(id) DO UPDATE SET
                 harness_session_id = excluded.harness_session_id,
@@ -408,7 +423,8 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
                 model = excluded.model,
                 model_options = excluded.model_options,
                 last_active_at = excluded.last_active_at,
-                system_prompt = coalesce(excluded.system_prompt, goal_sessions.system_prompt)`);
+                system_prompt = coalesce(excluded.system_prompt, goal_sessions.system_prompt),
+                facts_revision = coalesce(excluded.facts_revision, goal_sessions.facts_revision)`);
         }),
       );
     },
@@ -424,6 +440,21 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
       );
     },
   );
+
+  /**
+   * Records that a session's agent was told the target's facts at `revision` (F2 fix 1):
+   * run once the message that carried them was handed to the harness. Never backwards — a
+   * later revision told meanwhile stays.
+   */
+  const recordGoalSessionFactsTold = Effect.fn(
+    "ObservationStore.recordGoalSessionFactsTold",
+  )(function* (goalSessionId: string, revision: number) {
+    yield* query(
+      sql`UPDATE goal_sessions SET facts_revision = ${revision}
+          WHERE id = ${goalSessionId}
+            AND (facts_revision IS NULL OR facts_revision < ${revision})`,
+    );
+  });
 
   /**
    * A switched model onto one session's row, guarded by the harness session it was decided
@@ -962,6 +993,7 @@ export const makeGoalSessionOperations = Effect.fnUntraced(function* (deps: {
     goalAgentSessionsForTarget,
     recordGoalSession,
     touchGoalSession,
+    recordGoalSessionFactsTold,
     recordGoalSessionModel,
     endGoalSession,
     criticalAction,

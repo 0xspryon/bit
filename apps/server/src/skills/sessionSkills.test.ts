@@ -451,21 +451,29 @@ describe("names, not copies", () => {
       MANIFEST_FILE,
       "race-window",
     ]);
-    // Not offered while its file still gives a name and a description: a second folder
-    // claims the name, so neither is offered — and neither is handed.
+    // A copy that names it too is the duplicate (F3 review 1, L2): the skill its folder is
+    // named after stays offered, and is still handed.
     mkdirSync(join(at.skillsOf("acme"), "worker", "race-window-copy"));
     writeFileSync(
       join(at.skillsOf("acme"), "worker", "race-window-copy", "SKILL.md"),
       skill("race-window", "worker", "A copy."),
     );
     await at.refresh();
+    expect(names(await at.start("worker", chosen))).toEqual(["race-window"]);
+    rmSync(join(at.skillsOf("acme"), "worker", "race-window-copy"), {
+      recursive: true,
+    });
+    // Not offered while its file still gives a name and a description (its agent_role now
+    // disagrees with its folder): not handed.
+    const own = join(at.skillsOf("acme"), "worker", "race-window", "SKILL.md");
+    const offered = readFileSync(own, "utf8");
+    writeFileSync(own, skill("race-window", "planner", "Moved by mistake."));
+    await at.refresh();
     expect(await at.start("worker", chosen)).toEqual([]);
     expect(readdirSync(join(at.managed, "acme", "worker"))).toEqual([
       MANIFEST_FILE,
     ]);
-    rmSync(join(at.skillsOf("acme"), "worker", "race-window-copy"), {
-      recursive: true,
-    });
+    writeFileSync(own, offered);
     // Back in the folder and scanned, the same names are handed again.
     at.write("worker", "idor-two-accounts", "Use two accounts.");
     await at.refresh();

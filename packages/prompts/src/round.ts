@@ -35,6 +35,8 @@
  *   locked so an operator's saved edit of the opening still carries it (thin briefing fix 1).
  * - `worker_skills` (main agent only) — the worker skills the target offers, one line each
  *   ({@link workerSkillsBlock}): what `add_intent`'s `worker_skills` may name (findings F3).
+ * - `facts` — the target's approved facts, word for word, as they stand when the stage's
+ *   prompt is built (`facts.ts`, findings loop F2).
  * - `scope` — the authorized testing scope, above any directive so a steer cannot read as
  *   permission to widen what may be tested. Absent when nothing is in scope.
  * - `directive` (main agent only) — the goal agent's instruction, when the round was opened
@@ -42,6 +44,7 @@
  */
 import type { PromptTemplate } from "@bit/contracts";
 
+import { FACTS_BLOCK, factsBlock } from "./facts";
 import { block, text, type TemplateSpec } from "./template";
 
 /** The first line of a steer, so a reader and a test can recognise one. */
@@ -207,6 +210,7 @@ export const MAIN_OPENING_SPEC: TemplateSpec = {
     WORKER_FILES_BLOCK,
     WORKER_SKILLS_BLOCK,
     DATA_RULE_BLOCK,
+    FACTS_BLOCK,
     SCOPE_BLOCK,
     {
       id: "directive",
@@ -329,6 +333,7 @@ operator can simply run again.
 `),
   block("record_rules"),
   block("data_rule"),
+  block("facts"),
   block("scope"),
   block("directive"),
 ];
@@ -421,6 +426,7 @@ export const CHALLENGER_OPENING_SPEC: TemplateSpec = {
     },
     RECORD_RULES_BLOCK,
     DATA_RULE_BLOCK,
+    FACTS_BLOCK,
     SCOPE_BLOCK,
   ],
 };
@@ -463,6 +469,7 @@ not available and stop: drafts in prose are not read by anybody.
 `),
   block("record_rules"),
   block("data_rule"),
+  block("facts"),
   block("scope"),
 ];
 
@@ -858,6 +865,11 @@ export interface RoundPromptInput {
    * Absent reads as none.
    */
   readonly workerSkills?: readonly WorkerSkillLine[] | undefined;
+  /**
+   * The target's approved facts as they stand when this stage's prompt is built (findings
+   * loop F2), oldest first. Absent reads as none.
+   */
+  readonly facts?: readonly string[] | undefined;
 }
 
 /** The main agent's opening values for one round. */
@@ -872,6 +884,7 @@ export const mainOpeningValues = (input: RoundPromptInput) => ({
     worker_files: `${WORKER_FILES_RULE}\n`,
     worker_skills: `${workerSkillsBlock(input.workerSkills ?? [])}\n`,
     data_rule: `${PLANNER_DATA_RULE}\n`,
+    facts: `${factsBlock(input.facts ?? [])}\n`,
     // The block owns the blank line after it, so its absence takes that line with it.
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,
     directive: directiveBlockFor(input),
@@ -885,6 +898,8 @@ export interface ChallengerPromptInput {
   readonly stage: number;
   readonly challengerBrief: string;
   readonly scopeBlock?: string | undefined;
+  /** As {@link RoundPromptInput.facts}. */
+  readonly facts?: readonly string[] | undefined;
 }
 
 /** A challenger's opening values for one stage. */
@@ -899,6 +914,7 @@ export const challengerOpeningValues = (input: ChallengerPromptInput) => ({
     output_format: challengerOutputFormat(input.budget),
     record_rules: `${RECORD_READING_RULES}\n`,
     data_rule: `${PLANNER_DATA_RULE}\n`,
+    facts: `${factsBlock(input.facts ?? [])}\n`,
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,
   },
 });

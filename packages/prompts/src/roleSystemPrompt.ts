@@ -13,6 +13,7 @@
 import type { PromptTemplate } from "@bit/contracts";
 
 import { systemPromptText } from "./agents";
+import { factsBlock } from "./facts";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
 import { TASK_PROTOCOL } from "./task";
@@ -20,7 +21,17 @@ import { WORKER_ASSET_LINKS_PROTOCOL, WORKER_END_PROTOCOL } from "./worker";
 
 /** What a role's protocol is rendered from. */
 export type RoleProtocolInput =
-  | { readonly role: "worker" }
+  | {
+      readonly role: "worker";
+      /**
+       * The target's approved facts at the revision the attempt is stamped with (findings
+       * loop F2), oldest first: the same set on a resume and in a reopened session. A
+       * planner stage's and the goal agent's facts are in their openings' `facts` block.
+       * `null`: no block at all — a session opened before facts existed and reopened since,
+       * which was never told any (F2 review 1, L3).
+       */
+      readonly facts: readonly string[] | null;
+    }
   | {
       readonly role: "main" | "challenger";
       /** The stage's opening, rendered (`stageMessage`'s `opening`). */
@@ -40,7 +51,8 @@ const joined = (parts: readonly string[]): string =>
 
 /**
  * What bit adds after the body for a role: a worker's task protocol, what its
- * observations link and how it ends its attempt; a planner stage's opening and the task protocol; the goal agent's
+ * observations link, how it ends its attempt and the target's facts; a planner stage's
+ * opening and the task protocol; the goal agent's
  * rendered opening and the task protocol; nothing for the importer, whose pages come in its
  * opening message.
  */
@@ -51,6 +63,7 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
         TASK_PROTOCOL,
         WORKER_ASSET_LINKS_PROTOCOL,
         WORKER_END_PROTOCOL,
+        input.facts === null ? "" : factsBlock(input.facts),
       ]);
     case "main":
     case "challenger":

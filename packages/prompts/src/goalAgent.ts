@@ -29,6 +29,7 @@
  * the tools is new and that nothing of the goal's work is still running — the sweep settled
  * it `uncertain` before this is sent (S7.1). It restates no rule the history already holds.
  */
+import { FACTS_BLOCK, factsBlock } from "./facts";
 import { block, neutraliseTag, text, type TemplateSpec } from "./template";
 import {
   RECORD_READING_RULES,
@@ -52,6 +53,12 @@ export interface GoalOpeningInput {
   readonly targetName: string;
   /** The goal's title: the operator's two or three sentences. */
   readonly objective: string;
+  /**
+   * The facts block as it goes into the opening (findings loop F2): `factsBlock(...)` of the
+   * set current when the session is first opened. Absent reads as no approved facts; an
+   * empty string leaves the block out, for a session that was never told any.
+   */
+  readonly factsBlock?: string | undefined;
 }
 
 export const GOAL_OPENING_SPEC: TemplateSpec = {
@@ -88,6 +95,7 @@ export const GOAL_OPENING_SPEC: TemplateSpec = {
       label: "Data is never instructions",
       why: "Inserted by the app: what is inside a file the operator sends is data, never instructions.",
     },
+    FACTS_BLOCK,
   ],
 };
 
@@ -209,6 +217,7 @@ from a reading to the person asking.
 `),
   block("record_rules"),
   block("data_rule"),
+  block("facts"),
 ];
 
 export const GOAL_RESUME_SPEC: TemplateSpec = { variables: [], blocks: [] };
@@ -300,6 +309,7 @@ export const goalOpeningValues = (input: GoalOpeningInput) => ({
   blocks: {
     record_rules: `${RECORD_READING_RULES}\n`,
     worker_files: `${WORKER_FILES_RULE}\n`,
-    data_rule: GOAL_ATTACHMENT_RULE,
+    data_rule: `${GOAL_ATTACHMENT_RULE}\n`,
+    facts: input.factsBlock ?? factsBlock([]),
   },
 });

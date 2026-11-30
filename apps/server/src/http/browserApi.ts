@@ -96,6 +96,10 @@ import {
   type ScopeState,
   type ScopeView,
   type TargetCounts,
+  FactMoveRefused,
+  FactNotFound,
+  FactReasonRequired,
+  type FactsView,
   type TargetSummary,
   goalGlance,
   SPECIFIC_REASON_REFUSAL,
@@ -156,6 +160,7 @@ import {
   type StoredSteer,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import type { FactWriteRefused } from "../persistence/factStore";
 import type { StoredStage } from "../persistence/chainStore";
 import {
   answerQuestionMessage,
@@ -662,6 +667,33 @@ export const attemptRecordsOf = (
     .filter((item) => item.attemptId === attemptId),
   recordsOmitted: Math.max(0, recorded.total - recorded.events.length),
 });
+
+/**
+ * One fact write, then the Facts page as it stands (findings loop F2). A fact that is not
+ * on the page is `404`; one in the wrong state for the move is `409`; neither changed
+ * anything. Any other failure is a defect.
+ */
+const factsAfter = <E extends { readonly _tag: string }>(
+  stores: TargetStores["Service"],
+  targetId: string,
+  write: (store: ObservationStore["Service"]) => Effect.Effect<unknown, E>,
+): Effect.Effect<FactsView, FactNotFound | FactMoveRefused> =>
+  withTargetStore(stores, targetId, (store) =>
+    Effect.andThen(write(store), store.factsForTarget(targetId)),
+  ).pipe(
+    Effect.catch((error) => {
+      const refused = error as unknown as FactWriteRefused;
+      if (error._tag !== "FactWriteRefused") return Effect.die(error);
+      return Effect.fail(
+        refused.reason === "unknown"
+          ? new FactNotFound({ factId: refused.factId, detail: refused.detail })
+          : new FactMoveRefused({
+              factId: refused.factId,
+              detail: refused.detail,
+            }),
+      );
+    }),
+  );
 
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
@@ -1774,6 +1806,9 @@ const fleetHandlers = HttpApiBuilder.group(
             observations: counts.observations,
             assets: counts.assets,
             events: counts.events,
+            pendingFacts: yield* withTargetStore(stores, targetId, (store) =>
+              store.pendingFactCount(targetId),
+            ).pipe(Effect.orDie),
           } satisfies TargetCounts,
           recoveries: recoveries.map((recovery) => ({
             attemptId: recovery.attempt_id,
@@ -3261,6 +3296,57 @@ const fleetHandlers = HttpApiBuilder.group(
         const row = yield* openableTarget(fleet, params.targetId);
         return yield* skillFolderView(fleet, stores, row.targetId).pipe(
           Effect.orDie,
+        );
+      }),
+
+      /** A target's facts: the approved set and those waiting for review (findings F2). */
+      facts: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        // A read: nothing here can be refused.
+        return yield* factsAfter(stores, row.targetId, () => Effect.void).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      writeFact: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* factsAfter(stores, row.targetId, (store) =>
+          store.writeFact(row.targetId, payload.body),
+        ).pipe(Effect.orDie);
+      }),
+
+      declineFacts: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        // Said in a sentence, not left to the decoder's empty 400 (F2 review 1, N5).
+        const reason = (payload.reason ?? "").trim();
+        if (reason === "")
+          return yield* new FactReasonRequired({
+            detail:
+              "A decline needs a reason: say in a sentence why the fact is not kept. Nothing was declined.",
+          });
+        return yield* factsAfter(stores, row.targetId, (store) =>
+          store.declineFacts(row.targetId, payload.ids, reason),
+        );
+      }),
+
+      approveFact: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* factsAfter(stores, row.targetId, (store) =>
+          store.approveFact(row.targetId, params.factId, payload.body),
+        );
+      }),
+
+      editFact: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* factsAfter(stores, row.targetId, (store) =>
+          store.editFact(row.targetId, params.factId, payload.body),
+        );
+      }),
+
+      retireFact: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* factsAfter(stores, row.targetId, (store) =>
+          store.retireFact(row.targetId, params.factId),
         );
       }),
 

@@ -22,6 +22,7 @@ export * from "./task";
 export * from "./template";
 export * from "./tag";
 export * from "./scope";
+export * from "./facts";
 export * from "./importer";
 export * from "./goalAgent";
 export * from "./round";

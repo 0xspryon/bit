@@ -105,6 +105,10 @@ import {
   bitMessagePieces,
   taskRevisionMessage,
   TASK_POINTER,
+  FACTS_HEADING,
+  NO_FACTS_SENTENCE,
+  factsBlock,
+  factsChangedMessage,
 } from "@bit/prompts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { CONTINUATION_FIRST_LINE } from "./goalNarration";
@@ -507,6 +511,8 @@ const world = (options?: {
     readonly instances?: "scripted" | "firstDown" | "scriptedRemoved";
     readonly harness?: AgentHarness["Service"] | undefined;
     readonly messagesFail?: "not_found" | "unreachable" | undefined;
+    /** Every prompt of this process fails, the one that opens a session included. */
+    readonly promptFails?: boolean;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
@@ -1281,6 +1287,346 @@ describe("a goal agent's task and its revisions (slice F fix 1)", () => {
     ).toEqual([
       "turn.other|bit|bit told the goal agent its task has changed since it last read it (revision 2).",
       "turn.operator|You|carry on when you can",
+    ]);
+    await reloaded.runtime.dispose();
+  });
+});
+
+/**
+ * The target's facts and one goal-agent session (findings loop F2, fix 1).
+ *
+ * A harness keeps the system prompt a session was first opened with (measured on Claude
+ * Code: the one handed to a resume is ignored), so the session's prompt is the set of its
+ * first open and stays that; a changed set reaches the agent ahead of the next message, once.
+ */
+describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
+  const inStore = <A, E>(
+    runtime: ChatRuntime,
+    use: (
+      store: Parameters<Parameters<typeof withTargetStore>[2]>[0],
+    ) => Effect.Effect<A, E>,
+  ) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, use),
+      ).pipe(Effect.orDie),
+    );
+  const writeFact = (runtime: ChatRuntime, body: string) =>
+    inStore(runtime, (store) => store.writeFact(TARGET, body));
+  const rowOf = (runtime: ChatRuntime) =>
+    inStore(runtime, (store) => store.goalSessionById(GOAL));
+  const lastPrompt = (process: { recorder: Recorder }) =>
+    process.recorder.prompts.at(-1)?.text ?? "";
+  const resumable = (root: string): SessionContinuation => ({
+    _tag: "resumable",
+    directory: join(root, "targets", TARGET, "goal", GOAL),
+    detail: "the transcript is still on disk",
+  });
+
+  test("a first open: the system prompt holds the set current then, the row records that text and its revision as told, and the message carries no facts", async () => {
+    const { first, ready } = world();
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    const opened = first.recorder.created[0]?.systemPrompt ?? "";
+    expect(opened).toContain(factsBlock(["FACT ONE."]));
+    expect(opened.split(FACTS_HEADING)).toHaveLength(2);
+    const row = await rowOf(first.runtime);
+    // As sent, facts and all: what a resume sends again.
+    expect(row?.systemPrompt).toBe(opened);
+    expect(row?.factsRevision).toBe(1);
+    expect(lastPrompt(first)).not.toContain(FACTS_HEADING);
+    await first.runtime.dispose();
+  });
+
+  test("a reopen sends the first-open prompt again, whatever was approved since; the message that reopens it carries the current set ahead of the resume text, and only then is it told", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    const opened = first.recorder.created[0]?.systemPrompt ?? "";
+    // Approved while the conversation is closed.
+    await writeFact(first.runtime, "FACT TWO.");
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(1);
+    await first.runtime.dispose();
+
+    const second = make({ continuation: resumable(root) });
+    const after = await sending(second.runtime, "are you still there?");
+    expect(after.conversation).toBe("resumed");
+    // The same text on any harness: the one the session really runs under.
+    expect(second.recorder.created[0]?.systemPrompt).toBe(opened);
+    expect(second.recorder.created[0]?.systemPrompt).not.toContain("FACT TWO.");
+    const carried = lastPrompt(second);
+    const block = factsChangedMessage(["FACT ONE.", "FACT TWO."]);
+    expect(carried.startsWith(`${block}\n\n<bit_message`)).toBe(true);
+    expect(carried).toContain("This conversation has been reconnected");
+    expect(carried.endsWith("\n\nare you still there?")).toBe(true);
+    expect(carried.split(FACTS_HEADING)).toHaveLength(2);
+    expect((await rowOf(second.runtime))?.factsRevision).toBe(2);
+    // The prompt the row keeps is still the first open's.
+    expect((await rowOf(second.runtime))?.systemPrompt).toBe(opened);
+
+    // Nothing moved: the next message, and a second reopen, carry nothing.
+    await sending(second.runtime, "and now?");
+    expect(lastPrompt(second)).toBe("and now?");
+    await second.runtime.dispose();
+    const third = make({ continuation: resumable(root) });
+    await sending(third.runtime, "once more");
+    expect(third.recorder.created[0]?.systemPrompt).toBe(opened);
+    expect(lastPrompt(third)).not.toContain(FACTS_HEADING);
+    expect(operatorTextOf(lastPrompt(third))).toBe("once more");
+    await third.runtime.dispose();
+  });
+
+  test("into a live session: an approval, an edit and a retirement each reach the agent with the next message, once, as the whole current set; a message with nothing changed carries nothing", async () => {
+    const { first, ready } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
+    // Nothing changed: the words alone.
+    await sending(first.runtime, "status?");
+    expect(lastPrompt(first)).toBe("status?");
+
+    const one = await writeFact(first.runtime, "FACT ONE.");
+    // Nothing is sent on its own.
+    expect(first.recorder.prompts).toHaveLength(2);
+    await sending(first.runtime, "carry on");
+    expect(lastPrompt(first)).toBe(
+      `${factsChangedMessage(["FACT ONE."])}\n\ncarry on`,
+    );
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(1);
+    await sending(first.runtime, "and another thing");
+    expect(lastPrompt(first)).toBe("and another thing");
+
+    // An edit, then a second fact, before the next message: one block, the set as it stands.
+    await inStore(first.runtime, (store) =>
+      store.editFact(TARGET, one.id, "FACT ONE, REWORDED."),
+    );
+    const two = await writeFact(first.runtime, "FACT TWO.");
+    await sending(first.runtime, "go on");
+    expect(lastPrompt(first)).toBe(
+      `${factsChangedMessage(["FACT ONE, REWORDED.", "FACT TWO."])}\n\ngo on`,
+    );
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(3);
+
+    // Every fact retired: the block says there are none.
+    await inStore(first.runtime, (store) => store.retireFact(TARGET, one.id));
+    await inStore(first.runtime, (store) => store.retireFact(TARGET, two.id));
+    await sending(first.runtime, "still there?");
+    expect(lastPrompt(first)).toBe(
+      `${factsChangedMessage([])}\n\nstill there?`,
+    );
+    expect(lastPrompt(first)).toContain(NO_FACTS_SENTENCE);
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(5);
+    await sending(first.runtime, "good");
+    expect(lastPrompt(first)).toBe("good");
+    // The system prompt was sent once, at the open, and nothing re-sent it.
+    expect(first.recorder.created).toHaveLength(1);
+    expect(
+      first.recorder.prompts.filter((each) =>
+        each.text.includes(FACTS_HEADING),
+      ),
+    ).toHaveLength(3);
+    await first.runtime.dispose();
+  });
+
+  test("a message the harness refuses leaves the session untold: the next one that goes in carries the set", async () => {
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const built = world({ steerFails });
+    await built.ready.then(() => built.first.runtime.dispose());
+    const process = built.make({ continuation: resumable(built.root) });
+    await sending(process.runtime, "what is happening?");
+    await writeFact(process.runtime, "FACT ONE.");
+    steerFails.now = "refused";
+    const refused = await process.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        Effect.result(
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "one" }),
+        ),
+      ),
+    );
+    expect(refused._tag).toBe("Failure");
+    expect((await rowOf(process.runtime))?.factsRevision).toBe(0);
+    // bit closed the session; the next message resumes it and carries the set.
+    delete steerFails.now;
+    const after = await sending(process.runtime, "two");
+    expect(after.conversation).toBe("resumed");
+    expect(
+      lastPrompt(process).startsWith(
+        `${factsChangedMessage(["FACT ONE."])}\n\n`,
+      ),
+    ).toBe(true);
+    expect((await rowOf(process.runtime))?.factsRevision).toBe(1);
+    await process.runtime.dispose();
+  });
+
+  test("a reopen whose message the harness does not take leaves the session untold too", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await writeFact(first.runtime, "FACT ONE.");
+    await first.runtime.dispose();
+    // The session resumes, and the prompt that would have carried the set fails.
+    const failing = make({ continuation: resumable(root), promptFails: true });
+    const refused = await failing.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        Effect.result(
+          conversations.send({ targetId: TARGET, goalId: GOAL, text: "one" }),
+        ),
+      ),
+    );
+    expect(refused._tag).toBe("Failure");
+    expect(failing.recorder.created[0]?.resumed).toBeDefined();
+    expect((await rowOf(failing.runtime))?.factsRevision).toBe(0);
+    await failing.runtime.dispose();
+    const third = make({ continuation: resumable(root) });
+    await sending(third.runtime, "two");
+    expect(
+      lastPrompt(third).startsWith(`${factsChangedMessage(["FACT ONE."])}\n\n`),
+    ).toBe(true);
+    expect((await rowOf(third.runtime))?.factsRevision).toBe(1);
+    await third.runtime.dispose();
+  });
+
+  test("a session opened before facts existed is told none by its prompt and gets the set with its first message, though the target has no fact yet", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    // The row an earlier build left: a prompt without facts, and no revision.
+    await inStore(first.runtime, (store) =>
+      store.recordGoalSession({
+        goalSessionId: GOAL,
+        goalId: GOAL,
+        targetId: TARGET,
+        harnessSessionId: "ses_before_facts",
+        harnessInstanceId: STUB_INSTANCE.instanceId,
+        model: STUB_INSTANCE.defaultModel,
+        systemPrompt: "PERSONA AND RULES, FROM BEFORE FACTS",
+      }),
+    );
+    expect((await rowOf(first.runtime))?.factsRevision).toBeNull();
+    await first.runtime.dispose();
+
+    const second = make({ continuation: resumable(root) });
+    const after = await sending(second.runtime, "hello again");
+    expect(after.conversation).toBe("resumed");
+    expect(second.recorder.created[0]?.systemPrompt).toBe(
+      "PERSONA AND RULES, FROM BEFORE FACTS",
+    );
+    const carried = lastPrompt(second);
+    expect(carried.startsWith(`${factsChangedMessage([], true)}\n\n`)).toBe(
+      true,
+    );
+    expect(carried).not.toContain("changed since you were last told");
+    expect((await rowOf(second.runtime))?.factsRevision).toBe(0);
+    await sending(second.runtime, "and now?");
+    expect(lastPrompt(second)).toBe("and now?");
+    await second.runtime.dispose();
+  });
+
+  test("a session resumed from before agent files has no prompt recorded: the one built for it holds no facts block, since it was told none", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await inStore(first.runtime, (store) =>
+      store.recordGoalSession({
+        goalSessionId: GOAL,
+        goalId: GOAL,
+        targetId: TARGET,
+        harnessSessionId: "ses_before_files",
+        harnessInstanceId: STUB_INSTANCE.instanceId,
+        model: STUB_INSTANCE.defaultModel,
+      }),
+    );
+    await first.runtime.dispose();
+    const second = make({ continuation: resumable(root) });
+    await sending(second.runtime, "hello again");
+    const prompt = second.recorder.created[0]?.systemPrompt ?? "";
+    expect(prompt).toContain("You are the goal agent in bit");
+    expect(prompt).not.toContain(FACTS_HEADING);
+    expect(
+      lastPrompt(second).startsWith(
+        `${factsChangedMessage(["FACT ONE."], true)}\n\n`,
+      ),
+    ).toBe(true);
+    expect((await rowOf(second.runtime))?.factsRevision).toBe(1);
+    await second.runtime.dispose();
+  });
+
+  test("a session that could not be resumed is a new harness session: its prompt holds the current set, its row says so, and its message carries none", async () => {
+    const { first, make, ready } = world();
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    await writeFact(first.runtime, "FACT TWO.");
+    await first.runtime.dispose();
+    // No continuation: the harness no longer holds the session.
+    const second = make();
+    const after = await sending(second.runtime, "are you still there?");
+    expect(after.conversation).toBe("opened");
+    const prompt = second.recorder.created[0]?.systemPrompt ?? "";
+    expect(prompt).toContain(factsBlock(["FACT ONE.", "FACT TWO."]));
+    expect(lastPrompt(second)).not.toContain(FACTS_HEADING);
+    const row = await rowOf(second.runtime);
+    expect(row?.factsRevision).toBe(2);
+    expect(row?.systemPrompt).toBe(prompt);
+    await second.runtime.dispose();
+  });
+
+  test("the task notice and the facts travel with one message, each in its own tag, and a reload draws each as one line of bit's, never the block", async () => {
+    const { first, make, ready } = world({ tasks: true });
+    await ready;
+    const opened = await sending(first.runtime, "what is happening?");
+    const tasks = await first.runtime.runPromise(
+      Effect.map(SessionTasks, (registry) => registry),
+    );
+    await Effect.runPromise(tasks.read(`goal:${opened.goalSessionId}`));
+    await inStore(first.runtime, (store) =>
+      store.setGoalPaused(
+        { callerScope: operatorScope(TARGET), targetId: TARGET },
+        GOAL,
+        true,
+      ),
+    );
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "carry on when you can");
+    const carried = lastPrompt(first);
+    expect(carried).toBe(
+      `${factsChangedMessage(["FACT ONE."])}\n\n${taskRevisionMessage(2)}\n\ncarry on when you can`,
+    );
+    await first.runtime.dispose();
+
+    const line =
+      "turn.other|bit|bit gave the goal agent the target's approved facts as they stand now: they had changed since it was last told them.";
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      line,
+      "turn.other|bit|bit told the goal agent its task has changed since it last read it (revision 2).",
+      "turn.operator|You|carry on when you can",
+    ]);
+    expect(JSON.stringify(view.items)).not.toContain("FACT ONE.");
+    await reloaded.runtime.dispose();
+  });
+
+  test("the message that reopened a session replays as bit's line and the operator's words, with the resume text taken off", async () => {
+    const { first, make, ready, root } = world();
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await writeFact(first.runtime, "FACT ONE.");
+    await first.runtime.dispose();
+    const second = make({ continuation: resumable(root) });
+    await sending(second.runtime, "are you still there?");
+    const carried = lastPrompt(second);
+    await second.runtime.dispose();
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit gave the goal agent the target's approved facts as they stand now: they had changed since it was last told them.",
+      "turn.operator|You|are you still there?",
     ]);
     await reloaded.runtime.dispose();
   });
@@ -2903,7 +3249,13 @@ const recordingClaudeSdk = (script?: {
    */
   readonly transcripts?: boolean | undefined;
 }) => {
-  const sent: { sessionId: string; cwd: string; content: unknown }[] = [];
+  const sent: {
+    sessionId: string;
+    cwd: string;
+    content: unknown;
+    /** The `systemPrompt` option of the query this message went into, as JSON. */
+    systemPrompt: string;
+  }[] = [];
   const sdk: ClaudeCodeSdk = {
     ...liveClaudeCodeSdk,
     ...(script?.transcripts === true
@@ -2934,6 +3286,7 @@ const recordingClaudeSdk = (script?: {
             sessionId: String(options.sessionId ?? options.resume ?? ""),
             cwd: String(options.cwd ?? ""),
             content: message.message.content,
+            systemPrompt: JSON.stringify(options.systemPrompt ?? ""),
           });
           queue.push(message);
           wake?.();
@@ -3982,6 +4335,87 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
         const text = lastUserText(model);
         expect(text).toContain(RESTART);
         expect(text).not.toContain("kept running");
+        await second.runtime.dispose();
+      });
+    },
+    60_000,
+  );
+
+  /*
+   * The target's facts across a restart, on the real drivers (F2 fix 1): what each driver
+   * is handed for the resumed session is the first open's prompt, and the changed set is in
+   * the message. (That Claude Code's CLI ignores a resume's system prompt is measured
+   * live, not here: this SDK is a recording.)
+   */
+  const approve = (runtime: ChatRuntime, body: string) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (stores) =>
+        withTargetStore(stores, TARGET, (store) =>
+          store.writeFact(TARGET, body),
+        ),
+      ).pipe(Effect.orDie),
+    );
+  /** As JSON holds it: a string's newlines escaped. */
+  const inJson = (text: string) => JSON.stringify(text).slice(1, -1);
+
+  test("on Claude Code, a fact approved before a restart: the resumed query is handed the first open's system prompt, and the message carries the current set", async () => {
+    await onClaudeCode({}, async ({ harness, sent }) => {
+      const { first, make, ready } = world({ harness });
+      await ready;
+      await approve(first.runtime, "FACT ONE.");
+      const one = await sending(first.runtime, "first words");
+      await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+      const opened = sent.at(-1)?.systemPrompt ?? "";
+      expect(opened).toContain(inJson(factsBlock(["FACT ONE."])));
+      await approve(first.runtime, "FACT TWO.");
+      await first.runtime.dispose();
+      const second = make({ harness });
+      const after = await sending(second.runtime, "are you back?");
+      expect(after.conversation).toBe("resumed");
+      await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+      expect(sent.at(-1)?.systemPrompt).toBe(opened);
+      expect(lastSent(sent)).toContain(
+        inJson(factsChangedMessage(["FACT ONE.", "FACT TWO."])),
+      );
+      expect(lastSent(sent)).toContain("are you back?");
+      await second.runtime.dispose();
+    });
+  }, 30_000);
+
+  test.skipIf(!hasPi)(
+    "on Pi, a fact approved before a restart: the restarted process's system prompt is the first open's, and the message carries the current set",
+    async () => {
+      await onPi(async ({ harness, model, goalMcp }) => {
+        const { first, make, ready } = piWorld(harness, goalMcp);
+        await ready;
+        await approve(first.runtime, "FACT ONE.");
+        const one = await sending(first.runtime, "first words");
+        await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
+        const systemOf = () =>
+          model.requests
+            .at(-1)
+            ?.messages.filter((message) => message.role !== "user")
+            .map((message) => message.text)
+            .join("\n") ?? "";
+        expect(systemOf()).toContain(factsBlock(["FACT ONE."]));
+        await approve(first.runtime, "FACT TWO.");
+        await first.runtime.dispose();
+        const second = make({ harness });
+        const after = await sending(second.runtime, "are you back?");
+        expect(after.conversation).toBe("resumed");
+        await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
+        // What the model was sent as its system prompt: the first open's set.
+        const system =
+          model.requests
+            .at(-1)
+            ?.messages.find((message) => message.role === "system")?.text ??
+          model.requests.at(-1)?.messages[0]?.text ??
+          "";
+        expect(system).toContain(factsBlock(["FACT ONE."]));
+        expect(system).not.toContain("FACT TWO.");
+        const text = lastUserText(model);
+        expect(text).toContain(factsChangedMessage(["FACT ONE.", "FACT TWO."]));
+        expect(text).toContain("are you back?");
         await second.runtime.dispose();
       });
     },
