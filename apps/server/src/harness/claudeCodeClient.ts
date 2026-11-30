@@ -4674,6 +4674,16 @@ export const claudeCodeHarness = (
                   // The operator's settings decide what bit does not pre-approve; stated
                   // rather than defaulted so a future default cannot change that.
                   settingSources: ["user", "project", "local"],
+                  /*
+                   * A skill body is text, never a command (F3 review 1, L1). Claude Code
+                   * runs a `` !`cmd` `` line of a skill's body itself when an agent opens
+                   * the skill, outside the tool stream: no tool call, no hook, nothing in
+                   * the transcript (measured, CLI 2.1.332). With this the line reads
+                   * `[shell command execution disabled by policy]` instead. For every
+                   * session of every role, bit's skills and the operator's own alike; the
+                   * flag layer sits above the operator's settings files.
+                   */
+                  settings: { disableSkillShellExecution: true },
                   // No prompt either way. `preapproved`: the operator's settings plus
                   // `preapprovedTools` are what allow a call; `full`: every call runs
                   // unless the operator's deny rules or hooks refuse it. See the header

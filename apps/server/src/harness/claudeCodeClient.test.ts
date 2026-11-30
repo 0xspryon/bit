@@ -71,6 +71,7 @@ import {
   importerResumeMessage,
   RESUMED_SESSION_BRIEF,
   resumedSessionMessage,
+  ROLE_PERMISSIONS,
   taskReadyMessage,
 } from "@bit/prompts";
 import { SETTLEMENT_ASK_TIMEOUT } from "../run/settlement";
@@ -10816,6 +10817,54 @@ describe("the system prompt bit appends (goal port slice F)", () => {
     );
     expect(resumed.resume).toBe(SESSION);
     expect(resumed.system).toEqual(appended.first);
+  });
+});
+
+describe("a skill body's shell lines never run (F3 review 1, L1)", () => {
+  test("every role's session, new and resumed, with skills or without, starts with disableSkillShellExecution", async () => {
+    const roles = Object.entries(ROLE_PERMISSIONS["claude-code"]);
+    expect(roles.map(([role]) => role).sort()).toEqual([
+      "challenger",
+      "goal",
+      "importer",
+      "main",
+      "worker",
+    ]);
+    for (const [role, permissions] of roles) {
+      for (const resumed of [false, true]) {
+        const sessionId = newClaudeCodeSessionId();
+        const settings = await withHarness({}, (harness, launched) =>
+          Effect.gen(function* () {
+            yield* harness.createSession({
+              title: `bit ${role}`,
+              model: "claude-haiku-4-5",
+              directory: "/tmp/ws",
+              ...(resumed ? { resume: sessionId } : { sessionId }),
+              // The two conversations are multi-turn and ask the operator; a skill only
+              // where a role gets any. None of it may decide the setting.
+              multiTurn: role === "goal" || role === "importer",
+              operatorQuestions: role === "goal" || role === "importer",
+              permissions,
+              skills:
+                role === "main" || role === "worker"
+                  ? [
+                      {
+                        name: "s",
+                        pluginDir: "/tmp/root/skills/s",
+                        skillDir: "/tmp/root/skills/s/skills/s",
+                      },
+                    ]
+                  : [],
+            });
+            yield* harness.prompt(sessionId, "go");
+            return launched[0]?.options.settings;
+          }),
+        );
+        expect(`${role} ${String(resumed)} ${JSON.stringify(settings)}`).toBe(
+          `${role} ${String(resumed)} {"disableSkillShellExecution":true}`,
+        );
+      }
+    }
   });
 });
 
