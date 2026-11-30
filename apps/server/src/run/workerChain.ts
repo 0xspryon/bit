@@ -100,13 +100,25 @@ export const effectiveChain = (
  */
 export const attemptEndOf = (
   row: Partial<
-    Pick<AttemptRow, "end_at" | "end_verdict" | "end_reason" | "end_summary">
+    Pick<
+      AttemptRow,
+      | "end_at"
+      | "end_verdict"
+      | "end_reason"
+      | "end_summary"
+      | "end_inconclusive_reason"
+    >
   >,
 ): AttemptEndView | undefined =>
   row.end_at === null || row.end_at === undefined
     ? undefined
     : {
         verdict: row.end_verdict ?? null,
+        // Why an inconclusive verdict is inconclusive (findings loop F1), when it says.
+        ...(row.end_inconclusive_reason === null ||
+        row.end_inconclusive_reason === undefined
+          ? {}
+          : { inconclusiveReason: row.end_inconclusive_reason }),
         reason: row.end_reason ?? "",
         summary: row.end_summary ?? null,
         at: row.end_at,

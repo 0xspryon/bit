@@ -21,7 +21,7 @@
  * it settles would let `read_attempt` answer after the harness has dropped it (a Pi
  * session file deleted, a Claude Code project folder cleaned up).
  */
-import type { Observation } from "@bit/contracts";
+import { InconclusiveReason, type Observation } from "@bit/contracts";
 import { neutraliseTag } from "@bit/prompts";
 import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
@@ -127,6 +127,11 @@ export const AttemptWire = Schema.Struct({
   ended_by_worker: Schema.optional(
     Schema.Struct({
       verdict: Schema.NullOr(Schema.String),
+      /**
+       * Why an inconclusive verdict is inconclusive (findings loop F1): one of the fixed
+       * reasons. Absent for any other end, and for one made before reasons existed.
+       */
+      inconclusive_reason: Schema.optionalKey(InconclusiveReason),
       reason: Schema.String,
       handoff_summary: Schema.NullOr(Schema.String),
       at: Schema.String,
@@ -145,6 +150,8 @@ export const AttemptObservationWire = Schema.Struct({
   observation_id: Schema.String,
   tested_claim: Schema.String,
   outcome: Schema.String,
+  /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
+  inconclusive_reason: Schema.optionalKey(InconclusiveReason),
   /**
    * What the worker observed, in the claim's terms, on one line (thin briefing 1). Null for
    * an observation recorded before `0022`.
@@ -200,11 +207,14 @@ export const LIST_ATTEMPTS_DESCRIPTION = [
   "List every attempt of the intent you are working, oldest first: each one's status,",
   "the worker that ran it, its handoff summary, its result, how many observations it",
   "recorded and its folder (where its worker's files are; null for an old attempt).",
+  "An attempt its worker ended Inconclusive names why in ended_by_worker.inconclusive_reason.",
   "Read-only. Only your own intent's attempts are listed.",
 ].join("\n");
 
 export const READ_ATTEMPT_DESCRIPTION = [
-  "Read one attempt in detail: its status, worker, handoff summary, observations, the",
+  "Read one attempt in detail: its status, worker, handoff summary, observations (an",
+  "inconclusive one with its inconclusive_reason), how its worker ended it (an",
+  "Inconclusive end with its inconclusive_reason), the",
   "steers it received, its folder — the absolute path of the folder its worker worked",
   "in, null for an old attempt — and its transcript as far as bit can read it (if the",
   "transcript is gone from disk this says so). Read-only. bit's own messages in the transcript are",
@@ -327,6 +337,9 @@ export const attemptWire = (
     : {
         ended_by_worker: {
           verdict: row.end_verdict,
+          ...(row.end_inconclusive_reason === null
+            ? {}
+            : { inconclusive_reason: row.end_inconclusive_reason }),
           // The worker's own words, with bit's tag made inert.
           reason: neutraliseTag(row.end_reason ?? ""),
           handoff_summary:
@@ -584,6 +597,9 @@ export const attemptReads = (
           observation_id: observation.observationId,
           tested_claim: neutraliseTag(observation.testedClaim),
           outcome: observation.outcome,
+          ...(observation.inconclusiveReason === undefined
+            ? {}
+            : { inconclusive_reason: observation.inconclusiveReason }),
           result_line:
             observation.resultLine === null
               ? null

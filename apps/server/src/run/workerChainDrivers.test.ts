@@ -832,6 +832,7 @@ const newWorld = async (options: {
               {
                 operationId: `end-${attemptId}`,
                 verdict: "inconclusive",
+                inconclusiveReason: "precondition_unreachable",
                 reason: "The scripted worker could not tell.",
                 handoffSummary: "Scripted: tried GET /a; next, GET /b.",
               },

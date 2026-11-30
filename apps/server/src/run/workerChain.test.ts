@@ -14,7 +14,11 @@ import {
   seedTestAgents,
   testWorker,
 } from "../agent/testAgents";
-import { builtInGoalSettings, RunRefused } from "@bit/contracts";
+import {
+  builtInGoalSettings,
+  RunRefused,
+  type InconclusiveReason,
+} from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
@@ -81,7 +85,7 @@ import {
 } from "./steering";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalWindDowns } from "../plan/goalWindDown";
-import { PlanSupervisor } from "../plan/planSupervisor";
+import { PlanSupervisor, whatChangedOf } from "../plan/planSupervisor";
 import {
   CriticalActionRefused,
   GoalCriticalActions,
@@ -119,6 +123,7 @@ import {
   WORKER_ASSET_LINKS_PROTOCOL,
   WORKER_DATA_RULE,
   attemptSteerMessage,
+  renderWhatChanged,
   workerAttemptMessage,
 } from "@bit/prompts";
 
@@ -5836,6 +5841,12 @@ const endIt = (
   input: {
     readonly operationId?: string;
     readonly verdict?: "positive" | "negative" | "inconclusive" | null;
+    /**
+     * Why an inconclusive verdict is inconclusive (findings loop F1). Left out, an
+     * inconclusive end names `out_of_time`, so a test about something else stays valid;
+     * `null` sends none, for the tests of the pairing rule.
+     */
+    readonly inconclusiveReason?: InconclusiveReason | null;
     readonly reason?: string;
     readonly handoffSummary?: string | null;
   },
@@ -5867,6 +5878,13 @@ const endIt = (
                 ...(input.verdict === undefined
                   ? {}
                   : { verdict: input.verdict }),
+                ...(input.inconclusiveReason === null
+                  ? {}
+                  : input.inconclusiveReason !== undefined
+                    ? { inconclusiveReason: input.inconclusiveReason }
+                    : input.verdict === "inconclusive"
+                      ? { inconclusiveReason: "out_of_time" as const }
+                      : {}),
                 reason: input.reason ?? "Twelve routes refuse it; two do not.",
                 ...(input.handoffSummary === undefined
                   ? {}
@@ -5995,18 +6013,55 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
       expect(wire.result).toBe("inconclusive");
       expect(wire.ended_by_worker).toMatchObject({
         verdict: "inconclusive",
+        // Why it is inconclusive (findings loop F1): the reason its end named.
+        inconclusive_reason: "out_of_time",
         reason: "Twelve routes refuse it; two do not.",
         handoff_summary: SUMMARY,
       });
-      // The planner's briefing names the verdict and its reason under the completed intent.
+      // The planner's briefing names the verdict and its reason under the completed intent,
+      // and the typed reason follows "inconclusive" wherever a line says it (F1): the
+      // intent's line, its Completed entry and its worker's end.
       const briefing = await onStore(world, (store) =>
         buildGoalBriefing("goal-1").pipe(
           Effect.provideService(ObservationStore, store),
         ),
       );
       expect(briefing.rendered).toContain(
-        `${started.attemptId} ended by its worker: inconclusive — Twelve routes refuse it; two do not.`,
+        `${started.attemptId} ended by its worker: inconclusive (out of time) — Twelve routes refuse it; two do not.`,
       );
+      expect(briefing.rendered).toContain(
+        `- [completed_inconclusive (out of time)] ${intentId} — completed: its workers ran out without a positive or a clear negative`,
+      );
+      expect(briefing.rendered).toContain(
+        "1. Completed · Inconclusive (out of time) — ",
+      );
+      expect(
+        briefing.briefing.intents.find((each) => each.intentId === intentId)
+          ?.inconclusiveReason,
+      ).toBe("out_of_time");
+      // The next round's "what changed" says it too.
+      const changed = await onStore(world, (store) =>
+        store.whatChangedSince("goal-1"),
+      );
+      expect(
+        changed.intentsCompleted.map((each) => [
+          each.intentId,
+          each.status,
+          each.inconclusiveReason,
+        ]),
+      ).toEqual([[intentId, "completed_inconclusive", "out_of_time"]]);
+      expect(renderWhatChanged(whatChangedOf(changed, []))).toContain(
+        `- ${intentId} · Completed · Inconclusive (out of time) — `,
+      );
+      // The browser's views carry it: on the intent, and on its attempt's end.
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intentsForGoal("goal-1"), (intents) =>
+          intentViewsOf(store, intents),
+        ),
+      );
+      const view = views.find((each) => each.intentId === intentId);
+      expect(view?.inconclusiveReason).toBe("out_of_time");
+      expect(view?.attemptList[0]?.end?.inconclusiveReason).toBe("out_of_time");
     } finally {
       await world.runtime.dispose();
     }
@@ -6043,6 +6098,29 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
           }),
         )?.detail,
       ).toContain("verdict is missing");
+      // An Inconclusive verdict names its reason (findings loop F1); Negative carries none.
+      const unnamed = refusalOf(
+        await endIt(world, started.attemptId, {
+          verdict: "inconclusive",
+          inconclusiveReason: null,
+          handoffSummary: SUMMARY,
+        }),
+      );
+      expect(unnamed?.reason).toBe("invalid");
+      expect(unnamed?.detail).toContain("inconclusive_reason is missing");
+      expect(unnamed?.detail).toContain("rate_limited");
+      expect(unnamed?.detail).toContain("your attempt has not ended");
+      const misplaced = refusalOf(
+        await endIt(world, started.attemptId, {
+          verdict: "negative",
+          inconclusiveReason: "rate_limited",
+          handoffSummary: SUMMARY,
+        }),
+      );
+      expect(misplaced?.reason).toBe("invalid");
+      expect(misplaced?.detail).toContain(
+        "inconclusive_reason was given with a negative verdict",
+      );
       const row = await onStore(world, (store) =>
         store.loadAttempt(started.attemptId, TARGET),
       );
@@ -6220,6 +6298,25 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
         .prompts.at(-1)?.text;
       expect(request).toContain("End your attempt with end_attempt");
       expect(request).toContain("Give a verdict only if your evidence settles");
+      // An end without a verdict carries no inconclusive reason (findings loop F1): given
+      // one, it is refused with what to remove, and the attempt has not ended.
+      const withReason = refusalOf(
+        await endIt(world, started.attemptId, {
+          verdict: null,
+          inconclusiveReason: "out_of_time",
+          handoffSummary: SUMMARY,
+        }),
+      );
+      expect(withReason?.reason).toBe("invalid");
+      expect(withReason?.detail).toContain(
+        "inconclusive_reason was given with no verdict",
+      );
+      expect(withReason?.detail).toContain("Remove inconclusive_reason");
+      expect(
+        (await attemptsOf(world, intentId)).find(
+          (row) => row.id === started.attemptId,
+        )?.end_at,
+      ).toBeNull();
       const ended = await endIt(world, started.attemptId, {
         verdict: null,
         handoffSummary: SUMMARY,
