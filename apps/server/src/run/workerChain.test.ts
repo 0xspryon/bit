@@ -56,7 +56,8 @@ import {
   historyLine,
   intentViewsOf,
 } from "../http/intentViews";
-import { attemptWire } from "../mcp/attemptReads";
+import { attemptReads, attemptWire } from "../mcp/attemptReads";
+import { McpInvocation } from "../mcp/invocation";
 import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
@@ -101,7 +102,9 @@ import {
   RunSupervisor,
   WorkerEndpoints,
   isWorkersOwnFailure,
+  sessionHeldByAnother,
   sessionLineage,
+  sessionResumable,
   summaryAfterRequest,
   type RunInput,
 } from "./supervisor";
@@ -168,6 +171,8 @@ interface FakeSession {
   readonly interrupts: number[];
   /** How many times the run waited for its turn to end (bug-forge C3 fix 2, R2-06). */
   waits: number;
+  /** An error the harness recorded on the opening turn's reply (bug-forge C4 fix 1, L1). */
+  firstError?: string | undefined;
 }
 
 const entry = (
@@ -413,7 +418,11 @@ const fakeHarness = () => {
                 })),
               ),
             );
-            entries.push(entry("assistant", "I tried what I could."));
+            entries.push({
+              ...entry("assistant", "I tried what I could."),
+              // The opening turn's error, when a test gives it one (C4 fix 1, L1).
+              error: held.firstError,
+            });
           }
           if (prompt.text.includes('kind="handoff-summary-request"'))
             entries.push(entry("assistant", held.summary));
@@ -8030,6 +8039,194 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
     } finally {
       await world.runtime.dispose();
     }
+  });
+
+  /** read_attempt as the goal agent of goal-1 asks it (C4 fix 1, L1). */
+  const readAttempt = (world: World, attemptId: string) =>
+    world.run(
+      Effect.flatMap(TargetStores, (stores) =>
+        attemptReads(
+          stores,
+          HarnessResolver.fromEntries([
+            { instance: STUB_INSTANCE, harness: world.fake.harness },
+          ]),
+        )
+          .read_attempt({ attempt_id: attemptId })
+          .pipe(
+            Effect.provideService(McpInvocation, {
+              _tag: "goal",
+              callerScope: `${TARGET}/goal/goal-1`,
+              targetId: TARGET,
+              goalId: "goal-1",
+              goalSessionId: "gs_1",
+            }),
+          ),
+      ),
+    );
+
+  test("read_attempt and the chain's own reads of a reopened attempt hold only its own part (C4 fix 1, L1)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 1);
+      const a = await pausedAttempt(world, intentId);
+      world.fake.session(a.harnessSessionId).toolCalls.push("GET /only-in-a");
+      const b = await resumedOk(world, intentId, a.attemptId);
+      await pauseGoal(world);
+      await askWindDown(world, b.attemptId);
+      await release(world, b.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      // read_attempt, as the planner and the goal agent read it.
+      const readB = await readAttempt(world, b.attemptId);
+      expect(readB.transcript).toContain(`Wound down ${a.harnessSessionId}`);
+      expect(readB.transcript).not.toContain("I tried what I could.");
+      expect(readB.transcript).not.toContain("/only-in-a");
+      expect(readB.transcript_note).toBeNull();
+      const readA = await readAttempt(world, a.attemptId);
+      expect(readA.transcript).toContain("I tried what I could.");
+      expect(readA.transcript).toContain("/only-in-a");
+      // The chain's own read: the next worker's handoff from B names B's last requests —
+      // none — never A's.
+      const c = await resumedOk(world, intentId, b.attemptId, {
+        workerIndex: 1,
+      });
+      expect(c.harnessSessionId).not.toBe(a.harnessSessionId);
+      const handoff = await taskOf(world, c.attemptId);
+      expect(handoff).toContain("none read from its transcript");
+      expect(handoff).not.toContain("/only-in-a");
+      await release(world, c.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a reopened attempt that fails takes its failure line from its own part, never the earlier attempt's error (C4 fix 1, L1)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 0);
+      const a = await pausedAttempt(world, intentId);
+      const fake = world.fake.session(a.harnessSessionId);
+      fake.firstError = "A-ONLY: the provider refused the first turn";
+      const b = await resumedOk(world, intentId, a.attemptId);
+      fake.outcome = "failed";
+      await release(world, b.harnessSessionId);
+      await until(
+        async () => (await attemptsOf(world, intentId))[1],
+        (row) => row?.status === "failed",
+      );
+      const row = (await attemptsOf(world, intentId))[1];
+      expect(row?.failure ?? "").not.toContain("A-ONLY");
+      expect(row?.failure ?? "").toContain(
+        "the harness reported the attempt failed",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a cut-off attempt's session is ended before its intent is open to a Resume: a reopen never meets its old process still ending (C4 fix 1, L1)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const endPark = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkEnd = endPark;
+      // The harness says the turn was interrupted: cut off, resumable.
+      world.fake.session(started.harnessSessionId).outcome = "interrupted";
+      await release(world, started.harnessSessionId);
+      await Effect.runPromise(Deferred.await(world.fake.knobs.endParked));
+      // Its session is still being ended: the intent is not open, so no Resume gets in.
+      expect((await intentOf(world, intentId))?.status).toBe("claimed");
+      const early = await resumeAt(world, intentId, started.attemptId);
+      expect(early._tag === "Failure" ? early.failure.reason : "none").toBe(
+        "intent_not_open",
+      );
+      await Effect.runPromise(Deferred.succeed(endPark, undefined));
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      expect(world.fake.ended).toContain(started.harnessSessionId);
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).toBe(started.harnessSessionId);
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a later start refused before it ran does not hold the session: the paused attempt is still reopened (C4 fix 1, L1)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 0);
+      const a = await pausedAttempt(world, intentId);
+      // The reopen's start is refused after its row is written: it never ran.
+      world.fake.knobs.failRegister = true;
+      const refused = await resumeAt(world, intentId, a.attemptId);
+      expect(refused._tag).toBe("Failure");
+      world.fake.knobs.failRegister = false;
+      const rows = await attemptsOf(world, intentId);
+      expect(rows[1]?.harness_session_id).toBe(a.harnessSessionId);
+      expect(rows[1]?.start_refusal).not.toBeNull();
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const resumed = await resumedOk(world, intentId, a.attemptId);
+      expect(resumed.harnessSessionId).toBe(a.harnessSessionId);
+      expect((await attemptsOf(world, intentId))[2]?.continues_attempt_id).toBe(
+        a.attemptId,
+      );
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("only a run that started and was cut off without a verdict or a stop is resumable", () => {
+    const row = {
+      status: "interrupted",
+      end_verdict: null,
+      stopped_at: null,
+      start_refusal: null,
+      harness_session_id: "ses_1",
+    } as unknown as AttemptRow;
+    expect(sessionResumable(row)).toBe(true);
+    expect(sessionResumable({ ...row, status: "uncertain" })).toBe(true);
+    // A start that never ran: its row was written, its session never had a turn.
+    expect(
+      sessionResumable({ ...row, start_refusal: "stopped while it started" }),
+    ).toBe(false);
+    expect(sessionResumable({ ...row, end_verdict: "negative" })).toBe(false);
+    expect(sessionResumable({ ...row, stopped_at: 1 })).toBe(false);
+    expect(sessionResumable({ ...row, status: "failed" })).toBe(false);
+    expect(sessionResumable({ ...row, status: "succeeded" })).toBe(false);
+    expect(sessionResumable({ ...row, harness_session_id: null })).toBe(false);
+  });
+
+  test("a session another attempt holds — by a ref or a run — is never ended for the paused one", () => {
+    const own = { attemptId: "att_a", sessionId: "ses_1" };
+    const other = { attemptId: "att_b", sessionId: "ses_1" };
+    expect(sessionHeldByAnother("att_a", "ses_1", [other], [])).toBe(true);
+    expect(sessionHeldByAnother("att_a", "ses_1", [], [other])).toBe(true);
+    expect(sessionHeldByAnother("att_a", "ses_1", [own], [own])).toBe(false);
+    expect(
+      sessionHeldByAnother(
+        "att_a",
+        "ses_1",
+        [{ attemptId: "att_b", sessionId: "ses_2" }],
+        [],
+      ),
+    ).toBe(false);
   });
 
   test("a reopened attempt whose message never reached the session is never named to the worker: the next resume names the last attempt that had a turn there (bug-forge C4 fix 1, L2)", async () => {

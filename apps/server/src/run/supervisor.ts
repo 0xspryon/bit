@@ -1696,20 +1696,13 @@ const make = Effect.fnUntraced(function* (options?: {
           });
 
     /*
-     * A reopen (bug-forge C4): nothing of this process may still hold the paused attempt's
-     * session — its chain step ended it, but an end that is still under way is waited for here,
-     * so two processes never write one conversation. Then the harness opens it with `resume`,
-     * in the folder it was made in, on this attempt's model and options.
+     * A reopen (bug-forge C4): nothing of this process holds the paused attempt's session any
+     * more, so two processes never write one conversation — every chain step that leaves an
+     * attempt resumable ends its session, and waits for that end, before the intent is open
+     * to a Resume (the wind-down's handoff, and the stop/cut-off step since C4 fix 1, L1).
+     * The harness opens it with `resume`, in the folder it was made in, on this attempt's
+     * model and options.
      */
-    if (
-      input.reopen !== undefined &&
-      sessionRefs.has(input.reopen.fromAttemptId)
-    )
-      yield* endAttemptSession({
-        id: input.reopen.fromAttemptId,
-        harness_session_id: input.reopen.sessionId,
-        harness_instance_id: harness.instance.instanceId,
-      });
     const session = yield* harness.createSession({
       title: input.title,
       model,
@@ -2474,14 +2467,18 @@ const make = Effect.fnUntraced(function* (options?: {
      * for an attempt this process holds. Asking the harness to interrupt or end "the session
      * with this id" would reach that attempt's turn, so nothing is asked.
      */
-    const sessionId = row.harness_session_id;
     if (
-      [...sessionRefs].some(
-        ([other, held]) => other !== row.id && held.ref.id === sessionId,
-      ) ||
-      [...supervised.values()].some(
-        (held) =>
-          held.attemptId !== row.id && held.harnessSessionId === sessionId,
+      sessionHeldByAnother(
+        row.id,
+        row.harness_session_id,
+        [...sessionRefs].map(([attemptId, held]) => ({
+          attemptId,
+          sessionId: held.ref.id,
+        })),
+        [...supervised.values()].map((held) => ({
+          attemptId: held.attemptId,
+          sessionId: held.harnessSessionId,
+        })),
       )
     )
       return;
@@ -4242,6 +4239,14 @@ const make = Effect.fnUntraced(function* (options?: {
                   reason: `${why}; the next worker reads the attempt itself`,
                 },
           );
+          /*
+           * Its session is ended **before** the intent is open again (bug-forge C4 fix 1, L1):
+           * an attempt cut off without a verdict may be resumed by reopening this very session,
+           * and a Resume taken while this process still ends it would open a second process
+           * on one conversation. The wind-down's handoff ends its session first for the same
+           * reason.
+           */
+          yield* endAttemptSession(attempt);
           yield* store.endChain({
             intentId,
             heldBy: attempt.id,
@@ -4253,7 +4258,6 @@ const make = Effect.fnUntraced(function* (options?: {
               stopReason: attempt.stop_reason,
             },
           });
-          yield* endAttemptSession(attempt);
           return;
         }
 
@@ -6176,6 +6180,22 @@ export const sessionLineage = (
   }
   return lineage;
 };
+
+/**
+ * Whether another attempt than `attemptId` holds harness session `sessionId` in this process
+ * (bug-forge C4): a session ref it was handed, or a run it supervises. Resume reopens a paused
+ * attempt's session under the same id, so ending "the session with this id" for the paused
+ * attempt would reach the reopened one's turn.
+ */
+export const sessionHeldByAnother = (
+  attemptId: string,
+  sessionId: string,
+  refs: readonly { readonly attemptId: string; readonly sessionId: string }[],
+  runs: readonly { readonly attemptId: string; readonly sessionId: string }[],
+): boolean =>
+  [...refs, ...runs].some(
+    (held) => held.attemptId !== attemptId && held.sessionId === sessionId,
+  );
 
 /** How the attempt a reopened session continues was cut off, for its resume message. */
 const resumedStoryOf = (from: AttemptRow): ResumedSessionStory =>

@@ -90,7 +90,8 @@ import { TargetStores } from "../persistence/targetStores";
 import { InstanceId } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness, STUB_INSTANCE } from "../harness/stubHarness";
-import type { NarrationDetail } from "../harness/agentHarness";
+import type { MessageEntry, NarrationDetail } from "../harness/agentHarness";
+import { resumedSessionMessage, taskReadyMessage } from "@bit/prompts";
 import { LIVE_HEARTBEAT } from "../run/liveTranscript";
 import { RunNarrations } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
@@ -166,6 +167,32 @@ class TestCredential extends Context.Service<
 }
 
 const fleet = FleetStore.layer(fleetRoot);
+
+/** A session one attempt opened and a second reopened (bug-forge C4 fix 1, L1). */
+const REOPENED_SESSION = "ses_reopened";
+const said = (type: string, text: string): MessageEntry => ({
+  type,
+  text,
+  error: undefined,
+  parts: [],
+  model: undefined,
+  at: undefined,
+});
+const reopenedSession = (): readonly MessageEntry[] => [
+  said("user", taskReadyMessage("worker-attempt")),
+  said("assistant", "OPENER-WORK"),
+  said(
+    "user",
+    resumedSessionMessage({
+      attemptId: "at_reopened",
+      previousAttemptId: "at_opener",
+      previousNumber: 1,
+      story: "paused",
+      uncertainCalls: [],
+    }),
+  ),
+  said("assistant", "REOPENED-WORK"),
+];
 
 /**
  * The one run this suite's supervisor claims to be holding.
@@ -497,7 +524,17 @@ const endpoint = Layer.unwrap(
           Layer.succeed(
             HarnessResolver,
             HarnessResolver.fromEntries([
-              { instance: STUB_INSTANCE, harness: stubHarness() },
+              {
+                instance: STUB_INSTANCE,
+                // One session two attempts worked in (bug-forge C4 fix 1, L1): the
+                // narration route splits it.
+                harness: stubHarness({
+                  messages: (id) =>
+                    Effect.succeed(
+                      id === REOPENED_SESSION ? reopenedSession() : [],
+                    ),
+                }),
+              },
               {
                 instance: {
                   ...STUB_INSTANCE,
@@ -2366,6 +2403,59 @@ describe("reading an attempt's transcript", () => {
     expect(answered.body["source"]).toBe("absent");
     expect(answered.body["entries"]).toEqual([]);
     expect(JSON.stringify(answered.body)).not.toContain("ORPHANED");
+  });
+
+  /**
+   * The narration route splits one session between the attempts that worked in it (bug-forge
+   * C4 fix 1, L1): the reopened attempt's page is its own part, never the opener's.
+   */
+  test("a reopened attempt's narration is its own part of the shared session; the opener's ends where it was reopened", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      for (const [id, started, continues] of [
+        ["at_opener", 10, null],
+        ["at_reopened", 20, "at_opener"],
+      ] as const)
+        database.run(
+          `INSERT INTO attempts
+             (id, intent_id, target_id, worker_id, harness_session_id,
+              harness_instance_id, provider_id, model_id, status, started_at, ended_at,
+              write_fence, continues_attempt_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            "in_r",
+            targetId,
+            "wk_r",
+            REOPENED_SESSION,
+            STUB_INSTANCE.instanceId,
+            "stub",
+            "scripted/model",
+            "interrupted",
+            started,
+            started + 5,
+            0,
+            continues,
+          ],
+        );
+    } finally {
+      database.close();
+    }
+    const bodies = async (id: string) => {
+      const answered = await read(
+        await signedIn(`/targets/${targetId}/attempts/${id}/narration`),
+      );
+      expect(answered.status).toBe(200);
+      return JSON.stringify(answered.body["items"]);
+    };
+    const reopened = await bodies("at_reopened");
+    expect(reopened).toContain("REOPENED-WORK");
+    expect(reopened).not.toContain("OPENER-WORK");
+    const opener = await bodies("at_opener");
+    expect(opener).toContain("OPENER-WORK");
+    expect(opener).not.toContain("REOPENED-WORK");
   });
 
   /**
