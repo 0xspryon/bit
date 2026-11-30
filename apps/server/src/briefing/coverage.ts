@@ -354,6 +354,9 @@ export const briefedObservations = (input: {
         sequence: observation.sequence,
         intentId: observation.provenance.intentId,
         outcome: observation.outcome,
+        ...(observation.inconclusiveReason === undefined
+          ? {}
+          : { inconclusiveReason: observation.inconclusiveReason }),
         claim: oneLineClaim(observation.testedClaim),
         resultLine: observation.resultLine,
         isNew: input.sinceLastRound.has(id),

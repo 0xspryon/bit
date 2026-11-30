@@ -41,21 +41,21 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 - obs_000003_attempt-intent-orders · positive · as alice/end-user+anonymous · result: result of o3 · [flow: POST /login → GET /api/orders/{id}]
 - obs_000004_attempt-intent-orders · negative · as alice/end-user+anonymous · result: result of o4 · superseded by obs_000005_attempt-intent-orders
 - obs_000005_attempt-intent-orders · positive · as alice/end-user+anonymous · result: result of o5 · new
-- obs_000006_attempt-intent-coupon · inconclusive · as alice/end-user+anonymous · result: result of o6 · new
+- obs_000006_attempt-intent-coupon · inconclusive (rate-limited) · as alice/end-user+anonymous · result: result of o6 · new
 - obs_000007_attempt-intent-orders · positive · as alice/end-user+anonymous · result: result of o7 · [flow: POST /login → POST /cart → POST /checkout → GET /api/orders/{id}] · new
 - obs_000008_attempt-intent-orders · negative · as alice/end-user+anonymous · result: result of o8 · new
-- obs_000009_attempt-intent-coupon · inconclusive · as alice/end-user+anonymous · result: result of o9 · new
+- obs_000009_attempt-intent-coupon · inconclusive (tooling failure) · as alice/end-user+anonymous · result: result of o9 · new
 
 ## Coverage by asset
 
 ### shop.test:8080 [asset_<1>]
-- obs_000009_attempt-intent-coupon inconclusive
+- obs_000009_attempt-intent-coupon inconclusive (tooling failure)
 #### GET /api/orders/{id} — 3 endpoints: /api/orders/1 [asset_<2>], /api/orders/2 [asset_<3>], /api/orders/7 [asset_<4>]
 - obs_000003_attempt-intent-orders positive [/api/orders/1, /api/orders/2], obs_000007_attempt-intent-orders positive [/api/orders/7]
 #### POST /cart [asset_<5>]
 - obs_000004_attempt-intent-orders negative (superseded by obs_000005_attempt-intent-orders), obs_000005_attempt-intent-orders positive, obs_000007_attempt-intent-orders positive
 #### POST /cart/coupon [asset_<6>]
-- obs_000001_attempt-intent-coupon negative (superseded by obs_000002_attempt-intent-coupon), obs_000002_attempt-intent-coupon positive, obs_000006_attempt-intent-coupon inconclusive
+- obs_000001_attempt-intent-coupon negative (superseded by obs_000002_attempt-intent-coupon), obs_000002_attempt-intent-coupon positive, obs_000006_attempt-intent-coupon inconclusive (rate-limited)
 #### POST /checkout [asset_<7>]
 - obs_000007_attempt-intent-orders positive
 

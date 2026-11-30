@@ -43,6 +43,10 @@ import {
   type OpenQuestion,
   type SummaryObservation,
 } from "@bit/contracts";
+import {
+  withInconclusiveReason,
+  type InconclusiveReason,
+} from "@bit/contracts";
 import { Effect, Schema } from "effect";
 
 import {
@@ -199,6 +203,9 @@ export const openQuestionsOf = (
     observationId: observation.observationId,
     sequence: observation.sequence,
     outcome: observation.outcome,
+    ...(observation.inconclusiveReason === undefined
+      ? {}
+      : { inconclusiveReason: observation.inconclusiveReason }),
     includedInBriefing: includedIds.has(observation.observationId),
   });
 
@@ -214,6 +221,9 @@ export const openQuestionsOf = (
       observationId: link.observationId,
       sequence: link.addressingSequence,
       outcome: link.addressingOutcome,
+      ...(link.addressingInconclusiveReason === null
+        ? {}
+        : { inconclusiveReason: link.addressingInconclusiveReason }),
       includedInBriefing: includedIds.has(link.observationId),
     });
     addressedBy.set(link.dimensionId, existing);
@@ -438,7 +448,8 @@ const observationAssetLines = (observation: Observation): readonly string[] => {
 export const observationBody = (
   observation: Observation,
 ): readonly string[] => [
-  `- outcome: ${observation.outcome} — relative to the tested claim only`,
+  // An inconclusive outcome with its reason (findings loop F1), when it names one.
+  `- outcome: ${withInconclusiveReason(observation.outcome, observation.inconclusiveReason)} — relative to the tested claim only`,
   // Thin briefing 1: the worker's one line, when it wrote one (every observation recorded
   // before `0022` has none, and is not given one).
   ...(observation.resultLine === null
@@ -624,7 +635,7 @@ export const renderOpenQuestions = (
           `- [${question.address}] addressed with evidence by ${question.addressedBy
             .map(
               (addresser) =>
-                `${addresser.observationId} (${addresser.outcome})${addresser.includedInBriefing ? "" : notIncluded(false)}`,
+                `${addresser.observationId} (${outcomeOf(addresser)})${addresser.includedInBriefing ? "" : notIncluded(false)}`,
             )
             .join(", ")}`,
         );
@@ -637,13 +648,13 @@ export const renderOpenQuestions = (
         ``,
         `- [${question.address}] ${question.dimension}`,
         (context === undefined
-          ? `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${raised.outcome})`
+          ? `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${outcomeOf(raised)})`
           : `  raised by ${raised.observationId} · ${context}`) +
           `${raised.includedInBriefing ? "" : notIncluded(true)}`,
       );
       for (const addresser of question.addressedBy) {
         lines.push(
-          `  addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})` +
+          `  addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${outcomeOf(addresser)})` +
             `${addresser.includedInBriefing ? "" : notIncluded(false)}`,
         );
       }
@@ -657,6 +668,16 @@ export const renderOpenQuestions = (
   }
   return lines;
 };
+
+/**
+ * An observation's outcome as a briefing line says it (findings loop F1): the word, and for
+ * an inconclusive one that names its reason, the reason after it — `inconclusive
+ * (rate-limited)`. Exported for the goal briefing, so both say it one way.
+ */
+export const outcomeOf = (entry: {
+  readonly outcome: string;
+  readonly inconclusiveReason?: InconclusiveReason | undefined;
+}): string => withInconclusiveReason(entry.outcome, entry.inconclusiveReason);
 
 /** One intent that declared it addresses a question, as Open questions words it. */
 const scheduleLine = (
@@ -698,7 +719,7 @@ export const raisedDimensionLines = (
     );
     for (const addresser of question.addressedBy)
       lines.push(
-        `    addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${addresser.outcome})`,
+        `    addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${outcomeOf(addresser)})`,
       );
     // An addressed question has its answer above; "no answer recorded" would contradict it
     // (G2 review 3 L1).

@@ -18,6 +18,7 @@ import {
   type Observation,
   type ObservationOutcome,
 } from "@bit/contracts";
+import { intentInconclusiveReason } from "@bit/contracts";
 import { Effect, Option } from "effect";
 
 import { observationConditions } from "../mcp/attemptReads";
@@ -843,6 +844,15 @@ const intentViewOf = (
       }),
     ].sort((a, b) => a.at - b.at);
 
+    const inconclusiveReason = intentInconclusiveReason(
+      intent.status,
+      attempts.map((row) => ({
+        chainRun: row.chain_run,
+        endAt: row.end_at,
+        verdict: row.end_verdict,
+        inconclusiveReason: row.end_inconclusive_reason,
+      })),
+    );
     return {
       intentId: intent.intentId,
       goalId: intent.goalId,
@@ -867,6 +877,8 @@ const intentViewOf = (
       attemptList,
       history,
       completedAt: intent.completedAt,
+      // Why it is inconclusive (findings loop F1): its worker's own reason, when it gave one.
+      ...(inconclusiveReason === undefined ? {} : { inconclusiveReason }),
       statusChangedAt: statusChangedAt(intent, events, attempts),
       ...(held?.pick === undefined
         ? {}

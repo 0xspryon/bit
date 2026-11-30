@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ObservationAssetInput } from "@bit/contracts";
+import type { InconclusiveReason, ObservationAssetInput } from "@bit/contracts";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -125,6 +125,8 @@ const observe = (
   outcome: "positive" | "negative" | "inconclusive",
   assets: readonly ObservationAssetInput[],
   untestedDimensions: readonly string[] = [],
+  /** Why an inconclusive one is inconclusive (findings loop F1); the fixture's `other` if none. */
+  inconclusiveReason?: InconclusiveReason,
 ) =>
   Effect.map(
     store.recordObservation(
@@ -133,6 +135,7 @@ const observe = (
         operationId,
         testedClaim,
         outcome,
+        ...(inconclusiveReason === undefined ? {} : { inconclusiveReason }),
         resultLine: `result of ${operationId}`,
         untestedDimensions: [...untestedDimensions],
         ...(assets.length === 0 ? {} : { assets: [...assets] }),
@@ -240,6 +243,8 @@ const fixture = (store: Store) =>
       "A used coupon is refused at checkout.",
       "inconclusive",
       [tested("/cart/coupon")],
+      [],
+      "rate_limited",
     );
     const o7 = yield* observe(
       store,
@@ -269,6 +274,8 @@ const fixture = (store: Store) =>
       "The shop sends HSTS.",
       "inconclusive",
       [{ url: `${SHOP}/`, relation: "tested" }],
+      [],
+      "tooling_failure",
     );
     return { ids: { o1, o2, o3, o4, o5, o6, o7, o8, o9 } };
   });
@@ -425,7 +432,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     ).toEqual([ids.o9]);
     expect(coverage).toMatch(
       new RegExp(
-        `^### shop\\.test:8080 \\[asset_[^\\]]+\\]\\n- ${ids.o9} inconclusive$`,
+        `^### shop\\.test:8080 \\[asset_[^\\]]+\\]\\n- ${ids.o9} inconclusive \\(tooling failure\\)$`,
         "m",
       ),
     );
@@ -729,7 +736,7 @@ describe("G2 fix 1 against stored rows (the operator, 2026-11-21)", () => {
       "Completed · Positive — Coupon reuse? (intent-coupon)",
     );
     expect(rendered).toContain(
-      `   Observations: ${ids.negative} (negative), ${ids.unsure} (inconclusive), ${ids.positive} (positive), ${ids.bare} (negative), ${ids.late} (negative)`,
+      `   Observations: ${ids.negative} (negative), ${ids.unsure} (inconclusive (other)), ${ids.positive} (positive), ${ids.bare} (negative), ${ids.late} (negative)`,
     );
   });
 
