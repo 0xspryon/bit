@@ -16,6 +16,7 @@ import {
   roleProtocolText,
   roleSystemPrompt,
 } from "./index";
+import { SAMPLE_FACTS } from "./mock";
 
 const BODY = "You are the file's body. Stay in scope.";
 
@@ -33,7 +34,7 @@ const ascending = (text: string, pieces: readonly string[]): boolean => {
 
 describe("roleSystemPrompt", () => {
   test("a worker: the body, the task protocol, what its observations link, the read_task pointer", () => {
-    const text = roleSystemPrompt(BODY, { role: "worker" });
+    const text = roleSystemPrompt(BODY, { role: "worker", facts: [] });
     const pieces = [
       BODY,
       TASK_PROTOCOL,
@@ -102,7 +103,7 @@ describe("the preview's part 1 is the server's", () => {
       expect(part.pointer).toBe(role === "importer" ? "" : TASK_POINTER);
     }
     expect(agentPreview("worker", BODY).systemPrompt.text).toBe(
-      roleSystemPrompt(BODY, { role: "worker" }),
+      roleSystemPrompt(BODY, { role: "worker", facts: SAMPLE_FACTS }),
     );
     expect(agentPreview("worker", BODY).systemPrompt.roleRules).toContain(
       WORKER_ASSET_LINKS_PROTOCOL.trim(),

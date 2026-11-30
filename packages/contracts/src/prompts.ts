@@ -35,6 +35,9 @@ import { Schema } from "effect";
  * - `worker_skills` — the worker skills the target offers, one `name — description` line
  *   each, in the main agent's protocol (findings loop F3): what `add_intent`'s
  *   `worker_skills` may name.
+ * - `facts` — the target's approved facts, one paragraph each, in the system prompt of every
+ *   role but the importer (findings loop F2). A worker's are the set its attempt started
+ *   under; a planner stage's and the goal agent's are the current set.
  */
 export const PROMPT_BLOCK_IDS = [
   "scope",
@@ -47,6 +50,7 @@ export const PROMPT_BLOCK_IDS = [
   "worker_files",
   "wind_down_steps",
   "worker_skills",
+  "facts",
 ] as const;
 export const PromptBlockId = Schema.Literals(PROMPT_BLOCK_IDS);
 export type PromptBlockId = typeof PromptBlockId.Type;

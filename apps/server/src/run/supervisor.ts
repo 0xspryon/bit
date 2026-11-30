@@ -576,6 +576,8 @@ interface Dispatch extends RunInput {
   readonly briefing?: string | undefined;
   /** Appended to the harness's system prompt: persona, role protocol, task pointer (slice F). */
   readonly systemPrompt?: string | undefined;
+  /** The facts revision `systemPrompt` was rendered from, stamped on the attempt (F2). */
+  readonly factsRevision?: number | undefined;
   readonly fallback: HarnessChoice["fallback"];
   /** Its place in the intent's worker chain (goal-loop slice 5a). */
   readonly chain: {
@@ -1683,6 +1685,7 @@ const make = Effect.fnUntraced(function* (options?: {
             operatorPick: input.operatorPick,
             continuesAttemptId: input.reopen?.fromAttemptId,
             reopenRefused: input.reopenRefused,
+            factsRevision: input.factsRevision,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1700,6 +1703,7 @@ const make = Effect.fnUntraced(function* (options?: {
             harnessSessionId,
             definitionId: input.definitionId,
             folder: input.folder,
+            factsRevision: input.factsRevision,
           });
 
     /*
@@ -3925,10 +3929,44 @@ const make = Effect.fnUntraced(function* (options?: {
                     ? "worker-resume"
                     : "worker-handoff",
               );
+        /*
+         * The facts this attempt is told (findings loop F2), in its system prompt so a
+         * compaction cannot touch them. An attempt that carries another on — the same chain
+         * worker resumed (in a reopened session or a fresh one), a continuation after a
+         * restart — is told what that attempt was told: the revision stamped on it,
+         * whatever was approved since. Any other start, a Resume in another worker
+         * included, takes the target's current set. The revision read here is the one
+         * stamped on the new attempt's row, so the row names what was rendered.
+         */
+        const carriesOn =
+          start.continuation?.replacesAttemptId ??
+          (start.mode._tag === "continue" ? start.resumedFrom : undefined);
+        const facts = yield* Effect.result(
+          Effect.scoped(
+            Effect.flatMap(stores.open(input.targetId), (store) =>
+              Effect.flatMap(
+                carriesOn === undefined
+                  ? Effect.succeed(undefined)
+                  : store.loadAttempt(carriesOn, input.targetId),
+                (before) =>
+                  store.approvedFactsAt(
+                    input.targetId,
+                    before !== undefined &&
+                      (start.continuation !== undefined ||
+                        before.chain_index === start.mode.index)
+                      ? (before.facts_revision ?? undefined)
+                      : undefined,
+                  ),
+              ),
+            ),
+          ),
+        );
+        if (facts._tag === "Failure") return yield* refuse(facts.failure);
         // The task protocol, then what a worker's observations link (goal port G1): the
         // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
         const systemPrompt = roleSystemPrompt(agent.success.persona, {
           role: "worker",
+          facts: facts.success.facts.map((fact) => fact.body),
         });
 
         const dispatch: Dispatch = {
@@ -3953,6 +3991,7 @@ const make = Effect.fnUntraced(function* (options?: {
           task,
           briefing,
           systemPrompt,
+          factsRevision: facts.success.revision,
           fallback: choice.fallback,
           chain: {
             run: claim.chainRun,

@@ -56,6 +56,12 @@ export const SAMPLE_GOAL =
   "A single-use coupon can be redeemed only once. Find out whether SAVE10 can be applied twice to one order or to two orders by the same buyer.";
 
 /** A scope block in the renderer's own shape, for a sample target. */
+/** Two approved facts, for the preview's facts block (findings loop F2). */
+export const SAMPLE_FACTS: readonly string[] = [
+  "There are two test accounts: alice@bit-demo.test and bob@bit-demo.test, both with the password Correct-Horse-42.",
+  "The app allows about 20 requests a second. A 429 means wait 10 seconds and retry; it is never evidence that a hypothesis is wrong.",
+];
+
 export const SAMPLE_SCOPE_BLOCK = [
   SCOPE_BLOCK_MARKER,
   "In scope: shop.bit-demo.test and every subdomain; api.bit-demo.test (that host",

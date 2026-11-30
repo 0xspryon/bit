@@ -141,10 +141,13 @@ import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import {
+  FACTS_SLOT,
+  factsBlock,
   sessionPermissions,
   goalResumeMessage,
   goalTaskReadyMessage,
   roleSystemPrompt,
+  withFacts,
   type GoalRunningState,
   type GoalSessionDeparture,
 } from "@bit/prompts";
@@ -1431,8 +1434,15 @@ const make = Effect.fnUntraced(function* () {
          * files has none recorded and takes today's.
          */
         const recordedPrompt = chosenRow?.systemPrompt ?? null;
-        let systemPrompt: string;
-        if (recordedPrompt !== null) systemPrompt = recordedPrompt;
+        /*
+         * What is recorded holds a slot where the target's facts go, never the facts
+         * (findings loop F2): `promptRecord` is the text the row keeps, `systemPrompt` the one
+         * this open sends, with the facts as they stand now. So a session resumed after an
+         * approval is opened with the current set, and one recorded before facts existed
+         * gets them as its last section (`withFacts`).
+         */
+        let promptRecord: string;
+        if (recordedPrompt !== null) promptRecord = recordedPrompt;
         else {
           const agent = yield* Effect.result(
             stores.open(input.targetId).pipe(
@@ -1449,16 +1459,28 @@ const make = Effect.fnUntraced(function* () {
               detail: agent.failure.message,
             });
           // The builder Target settings' preview renders part 1 with (fix 1, L3).
-          systemPrompt = roleSystemPrompt(agent.success.persona, {
+          promptRecord = roleSystemPrompt(agent.success.persona, {
             role: "goal",
             opening: texts.success.opening,
             goal: {
               goalId: input.goalId,
               targetName,
               objective: goal.title,
+              factsBlock: FACTS_SLOT,
             },
           });
         }
+        const facts = yield* Effect.result(
+          stores.open(input.targetId).pipe(
+            Effect.flatMap((store) => store.approvedFactsAt(input.targetId)),
+            Effect.scoped,
+          ),
+        );
+        if (facts._tag === "Failure") return yield* refuse(facts.failure);
+        const systemPrompt = withFacts(
+          promptRecord,
+          factsBlock(facts.success.facts.map((fact) => fact.body)),
+        );
         /*
          * The goal agent's pill from the goal's settings (`harness › model › thinking`), for
          * an open that is not a resume (fix 1, L14): before this a fresh conversation always
@@ -1662,7 +1684,7 @@ const make = Effect.fnUntraced(function* () {
            */
           beforePrompt: (entry: LiveConversation) =>
             Effect.andThen(
-              recordRow(entry, options, systemPrompt),
+              recordRow(entry, options, promptRecord),
               registerTask(entry, goalTargetName),
             ),
           systemPrompt,

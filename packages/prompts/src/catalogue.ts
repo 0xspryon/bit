@@ -897,6 +897,7 @@ export const stageMessage = (
           stage: input.challenger?.stage ?? 1,
           challengerBrief: input.challenger?.challengerBrief ?? "",
           scopeBlock: input.round.scopeBlock,
+          facts: input.round.facts,
         }),
   );
   const brief = input.first
