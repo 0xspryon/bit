@@ -63,7 +63,11 @@ import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { roundChainOf } from "../persistence/chainStore";
-import { callerScopeOf, ObservationStore } from "../persistence/store";
+import {
+  type AttemptRow,
+  callerScopeOf,
+  ObservationStore,
+} from "../persistence/store";
 import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
@@ -97,6 +101,7 @@ import {
   RunSupervisor,
   WorkerEndpoints,
   isWorkersOwnFailure,
+  sessionLineage,
   summaryAfterRequest,
   type RunInput,
 } from "./supervisor";
@@ -8025,6 +8030,87 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
     } finally {
       await world.runtime.dispose();
     }
+  });
+
+  test("a reopened attempt whose message never reached the session is never named to the worker: the next resume names the last attempt that had a turn there (bug-forge C4 fix 1, L2)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 0);
+      const windDown = async (attemptId: string, sessionId: string) => {
+        await pauseGoal(world);
+        await askWindDown(world, attemptId);
+        await release(world, sessionId);
+        await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status === "open",
+        );
+        await pauseGoal(world, false);
+      };
+      const a = await pausedAttempt(world, intentId);
+      const b = await resumedOk(world, intentId, a.attemptId);
+      await windDown(b.attemptId, b.harnessSessionId);
+      const c = await resumedOk(world, intentId, b.attemptId);
+      await windDown(c.attemptId, c.harnessSessionId);
+      /*
+       * A crash between C's row and its session (live: SIGKILL 185 ms after the row): its
+       * message never reached the conversation, and the startup sweep settled it uncertain.
+       */
+      const fake = world.fake.session(a.harnessSessionId);
+      const cMark = fake.prompts.findIndex((prompt) =>
+        prompt.text.includes(
+          `This session now works as attempt ${c.attemptId}.`,
+        ),
+      );
+      expect(cMark).toBeGreaterThan(0);
+      fake.prompts.splice(cMark);
+      const db = new Database(huntPath(world));
+      db.run(
+        "UPDATE attempts SET status = 'uncertain', wind_down_at = NULL, wind_down_end = NULL, force_stopped_at = NULL WHERE id = ?",
+        [c.attemptId],
+      );
+      db.close();
+      const d = await resumedOk(world, intentId, c.attemptId);
+      expect(d.harnessSessionId).toBe(a.harnessSessionId);
+      const opening = lastPrompt(world, a.harnessSessionId);
+      expect(opening).toContain(
+        `This session now works as attempt ${d.attemptId}.`,
+      );
+      // B is the last attempt the worker was: its number, id and story, never C's.
+      expect(opening).toContain(
+        `Until now you worked as attempt 2 (${b.attemptId}); the operator paused this goal and you wound down`,
+      );
+      expect(opening).not.toContain(c.attemptId);
+      expect(opening).not.toContain(
+        "without learning how your last turn ended",
+      );
+      // The row still says which attempt it reopened: C's, whose session it is.
+      expect((await attemptsOf(world, intentId))[3]?.continues_attempt_id).toBe(
+        c.attemptId,
+      );
+      await release(world, d.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a lineage runs back through each reopen to the attempt that opened the session, numbered among the intent's attempts", () => {
+    const row = (id: string, continues: string | null) =>
+      ({ id, continues_attempt_id: continues }) as AttemptRow;
+    const attempts = [
+      row("att_a", null),
+      row("att_x", null),
+      row("att_b", "att_a"),
+      row("att_c", "att_b"),
+    ];
+    expect(
+      sessionLineage(attempts[3]!, attempts).map(
+        (each) => `${each.row.id}#${String(each.number)}`,
+      ),
+    ).toEqual(["att_c#4", "att_b#3", "att_a#1"]);
+    expect(
+      sessionLineage(attempts[0]!, attempts).map((each) => each.row.id),
+    ).toEqual(["att_a"]);
   });
 
   test("once a later attempt reopened a session, resuming the earlier attempt again starts fresh: the session is the later one's", async () => {

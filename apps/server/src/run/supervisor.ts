@@ -183,7 +183,7 @@ import {
   type ResumedSessionStory,
 } from "@bit/prompts";
 import { sessionReopen } from "../harness/sessionReopen";
-import { attemptPart } from "./sessionSlices";
+import { attemptPart, sessionMarks } from "./sessionSlices";
 import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
@@ -2678,6 +2678,39 @@ const make = Effect.fnUntraced(function* (options?: {
       : undefined;
   });
 
+  /**
+   * Which attempt of a reopened session's lineage the worker last worked as (bug-forge C4 fix
+   * 1, L2): the newest that had a turn in the session — the one that opened it, or one whose
+   * resume message is in it. A crash between an attempt's row and its session leaves an
+   * attempt that never had one; naming it would tell the worker it was an attempt it never
+   * was. A session that cannot be read keeps the newest.
+   */
+  const lastWorkedAs = Effect.fnUntraced(function* (
+    harness: AgentHarness["Service"],
+    sessionId: string,
+    lineage: readonly { readonly row: AttemptRow; readonly number: number }[],
+  ) {
+    const newest = lineage[0];
+    if (newest === undefined) return undefined;
+    if (newest.row.continues_attempt_id === null) return newest;
+    const read = yield* Effect.result(
+      Effect.timeout(
+        harness.messages(sessionId, { wholeSession: true }),
+        askTimeout,
+      ),
+    );
+    if (read._tag === "Failure") return newest;
+    const marked = new Set(
+      sessionMarks(read.success).map((mark) => mark.attemptId),
+    );
+    return (
+      lineage.find(
+        (each) =>
+          each.row.continues_attempt_id === null || marked.has(each.row.id),
+      ) ?? newest
+    );
+  });
+
   /** What the next worker's brief says about the attempt before it. */
   const handoffFrom = Effect.fnUntraced(function* (
     store: ObservationStore["Service"],
@@ -3455,6 +3488,15 @@ const make = Effect.fnUntraced(function* (options?: {
        * session the harness no longer holds, starts fresh from {@link handoff}.
        */
       readonly reopenFrom?: AttemptRow | undefined;
+      /**
+       * The attempts that worked in {@link reopenFrom}'s session before it, newest first,
+       * each with its number among the intent's attempts (bug-forge C4 fix 1, L2): its
+       * `continues_attempt_id` lineage back to the attempt that opened the session. What the
+       * resume message names when `reopenFrom` itself never had a turn there.
+       */
+      readonly reopenLineage?:
+        | readonly { readonly row: AttemptRow; readonly number: number }[]
+        | undefined;
     },
   ) {
     const attemptId = identifier.newAttemptId();
@@ -3785,19 +3827,39 @@ const make = Effect.fnUntraced(function* (options?: {
                     scopeBlock,
                     folders,
                   });
+        /*
+         * The attempt the worker last worked as in this session (bug-forge C4 fix 1, L2): the
+         * one reopened, unless its first message never reached the session (a crash between
+         * its row and its session) — then the newest one before it that had a turn there,
+         * which is what the worker remembers. Read from the session's own marks; a read that
+         * fails keeps the attempt reopened.
+         */
+        const told =
+          reopen !== undefined && from !== undefined
+            ? yield* lastWorkedAs(
+                choice.resolved.harness,
+                reopen.sessionId,
+                start.reopenLineage ?? [
+                  {
+                    row: from,
+                    number: start.handoff?.attemptNumber ?? 1,
+                  },
+                ],
+              )
+            : undefined;
         // A reopened session is told what changed, in the brief's own words (bug-forge C4);
         // any other start gets the trigger pointing at its task.
         const task =
-          reopen !== undefined && from !== undefined
+          told !== undefined
             ? resumedSessionMessage({
                 attemptId,
-                previousAttemptId: from.id,
-                previousNumber: start.handoff?.attemptNumber ?? 1,
-                story: resumedStoryOf(from),
+                previousAttemptId: told.row.id,
+                previousNumber: told.number,
+                story: resumedStoryOf(told.row),
                 uncertainCalls:
-                  from.uncertain_call === null
+                  told.row.uncertain_call === null
                     ? []
-                    : from.uncertain_call.split("\n"),
+                    : told.row.uncertain_call.split("\n"),
               })
             : taskReadyMessage(
                 start.handoff === undefined
@@ -4929,6 +4991,10 @@ const make = Effect.fnUntraced(function* (options?: {
           // pause", whoever resumes it.
           afterPause,
           reopenFrom,
+          reopenLineage:
+            reopenFrom === undefined
+              ? undefined
+              : sessionLineage(reopenFrom, attempts),
         },
       ),
     );
@@ -6070,6 +6136,35 @@ export const sessionResumable = (attempt: AttemptRow): boolean =>
   attempt.stopped_at === null &&
   attempt.start_refusal === null &&
   attempt.harness_session_id !== null;
+
+/**
+ * A reopened attempt's `continues_attempt_id` lineage, newest first and itself included, each
+ * with its number among the intent's attempts (bug-forge C4 fix 1, L2). Stops at the attempt
+ * that opened the session, or at a link the intent's attempts do not hold.
+ */
+export const sessionLineage = (
+  from: AttemptRow,
+  attempts: readonly AttemptRow[],
+): readonly { readonly row: AttemptRow; readonly number: number }[] => {
+  const lineage: { readonly row: AttemptRow; readonly number: number }[] = [];
+  let row: AttemptRow | undefined = from;
+  while (
+    row !== undefined &&
+    !lineage.some((seen) => seen.row.id === row?.id)
+  ) {
+    const index = attempts.findIndex((each) => each.id === row?.id);
+    lineage.push({
+      row,
+      number: index < 0 ? attempts.length + 1 : index + 1,
+    });
+    const previous: string | null = row.continues_attempt_id;
+    row =
+      previous === null
+        ? undefined
+        : attempts.find((each) => each.id === previous);
+  }
+  return lineage;
+};
 
 /** How the attempt a reopened session continues was cut off, for its resume message. */
 const resumedStoryOf = (from: AttemptRow): ResumedSessionStory =>
