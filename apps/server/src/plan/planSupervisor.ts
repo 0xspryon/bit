@@ -126,6 +126,7 @@ import {
   type RoundOpeningKind,
   type StageDrafts,
   type WhatChanged,
+  type WorkerSkillLine,
 } from "@bit/prompts";
 import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
 import type { WindDownWhy } from "../persistence/windDownStore";
@@ -161,6 +162,7 @@ import {
   type GoalWorkInFlight,
   type StoredWhatChanged,
 } from "../persistence/goalLoopStore";
+import { sessionSkills } from "../skills/sessionSkills";
 import { optionalBitSkills } from "../skills/skillStore";
 import { GoalCriticalActions } from "./criticalActions";
 
@@ -857,6 +859,11 @@ const make = Effect.fnUntraced(function* (options?: {
      */
     readonly notes: readonly string[];
     readonly scopeBlock: string | undefined;
+    /**
+     * The worker skills the target offers (findings loop F3), for the main agent's index:
+     * what its `add_intent` may name in `worker_skills`.
+     */
+    readonly workerSkills: readonly WorkerSkillLine[];
     readonly briefs: {
       readonly first: PromptTemplate;
       readonly later: PromptTemplate;
@@ -1125,6 +1132,7 @@ const make = Effect.fnUntraced(function* (options?: {
             // acts on it.
             directive: plan.kind === "main" ? input.directive : undefined,
             queuedSteers,
+            workerSkills: ctx.workerSkills,
             // The round's opening is the briefing's first section (goal port G2), not a
             // block before it.
             roundOpening: undefined,
@@ -1190,8 +1198,13 @@ const make = Effect.fnUntraced(function* (options?: {
           // 6b): the stage's role decides, through the role list's one map.
           permissions: sessionPermissions(plan.kind),
           // Its role's skills, the folder checked against the build first (thin
-          // briefing D6): a main agent's `close_draft` brings closing-a-draft.
-          skills: yield* bitSkills.forRole(plan.kind),
+          // briefing D6): a main agent's `close_draft` brings closing-a-draft. The main
+          // agent is also handed the target's planner skills (findings loop F3); a
+          // challenger gets none of the operator's.
+          skills: yield* sessionSkills(bitSkills, stores, {
+            role: plan.kind,
+            targetId: input.targetId,
+          }),
           // Its persona, bit's opening for its role as the protocol, and the task pointer
           // (slice F); the briefing is its task, read through `bit_read_task`.
           // The builder Target settings' preview renders part 1 with (fix 1, L3).
@@ -2132,6 +2145,29 @@ const make = Effect.fnUntraced(function* (options?: {
           Effect.all({
             first: briefText(store, input.targetId, "planner-round"),
             later: briefText(store, input.targetId, "challenger-stage"),
+            // The worker skills the target offers (findings loop F3). Guidance: a read
+            // that fails plans without the index rather than refusing the round.
+            workerSkills: store.skillSet(input.targetId).pipe(
+              Effect.map((set) =>
+                set.skills.flatMap((skill): WorkerSkillLine[] =>
+                  skill.role === "worker" &&
+                  skill.problem === null &&
+                  skill.name !== null &&
+                  skill.description !== null
+                    ? [{ name: skill.name, description: skill.description }]
+                    : [],
+                ),
+              ),
+              Effect.catch((cause) =>
+                Effect.as(
+                  Effect.logWarning(
+                    "a target's worker skills could not be read; the round plans without their index",
+                    { targetId: input.targetId, cause },
+                  ),
+                  [] as readonly WorkerSkillLine[],
+                ),
+              ),
+            ),
           }),
         ),
         Effect.scoped,
@@ -2156,6 +2192,7 @@ const make = Effect.fnUntraced(function* (options?: {
         (note) => note.noteId,
       ),
       scopeBlock,
+      workerSkills: briefs.success.workerSkills,
       briefs: briefs.success,
       opening: opening.success,
       trigger,

@@ -1324,10 +1324,11 @@ export class AgentHarness extends Context.Service<
        */
       readonly systemPrompt?: string | undefined;
       /**
-       * bit's skills for the session's role (thin briefing D6, `skills/skillStore.ts`'s
-       * `BitSkills.forRole`): read-only folders under `<root>/skills/`, offered to the agent
-       * by name and description, their bodies read only when it opens one. On every start,
-       * a resume's included: neither harness keeps them in the session.
+       * The session's skills (thin briefing D6, findings loop F3; `skills/skillStore.ts`'s
+       * `BitSkills.forRole`): bit's own for its role, and the operator's for its target and
+       * intent — read-only folders under `<root>/skills/` and `<root>/target-skills/`,
+       * offered to the agent by name and description, their bodies read only when it opens
+       * one. On every start, a resume's included: neither harness keeps them in the session.
        *
        * **Claude Code**: one local plugin per skill (`plugins`, `skipMcpDiscovery: true`),
        * listed as `bit-<name>:<name>` beside the operator's own skills. **Pi**: one

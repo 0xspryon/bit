@@ -176,9 +176,10 @@ export interface FleetPaths {
   readonly controlFile: string;
   /**
    * bit's skills (thin briefing D6): one copy for the whole fleet, beside `control.sqlite`.
-   * Never per target and never inside a workspace or a role's directory, so no harness reads
-   * an agent-writable copy as its own; `skills/skillStore.ts` restores it before every
-   * session start.
+   * Never inside a workspace or a role's directory, so no harness reads an agent-writable
+   * copy as its own; `skills/skillStore.ts` restores it before every session start. The
+   * operator's skills are rendered beside it, per target, under `target-skills/` (findings
+   * loop F3), by the same module and to the same rules.
    */
   readonly skillsDirectory: string;
   readonly targetDirectory: (targetId: string) => string;

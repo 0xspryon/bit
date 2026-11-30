@@ -187,6 +187,7 @@ import { attemptPart, sessionMarks } from "./sessionSlices";
 import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
+import { sessionSkills } from "../skills/sessionSkills";
 import { optionalBitSkills } from "../skills/skillStore";
 import {
   BIT_ENDED_TURN_TEXT,
@@ -596,6 +597,11 @@ interface Dispatch extends RunInput {
     { readonly fromAttemptId: string; readonly sessionId: string } | undefined;
   /** Why a reopen Resume tried fell back to a fresh session (bug-forge C4), for its card. */
   readonly reopenRefused?: string | undefined;
+  /**
+   * The worker skills chosen for its intent, by name (findings loop F3): what its session is
+   * handed beside bit's own, at its start and at a reopen alike.
+   */
+  readonly workerSkills: readonly string[];
 }
 
 /**
@@ -1721,8 +1727,13 @@ const make = Effect.fnUntraced(function* (options?: {
       multiTurn: true,
       // Every worker, built-in or custom, runs as the worker role (slice 6b).
       permissions: sessionPermissions("worker"),
-      // Its role's skills, the folder checked against the build first (thin briefing D6).
-      skills: yield* skills.forRole("worker"),
+      // Its role's skills, the folder checked against the build first (thin briefing D6),
+      // and its intent's worker skills with the text the target holds now (findings F3).
+      skills: yield* sessionSkills(skills, stores, {
+        role: "worker",
+        targetId: input.targetId,
+        workerSkills: input.workerSkills,
+      }),
       ...(input.systemPrompt === undefined
         ? {}
         : { systemPrompt: input.systemPrompt }),
@@ -3616,6 +3627,19 @@ const make = Effect.fnUntraced(function* (options?: {
                   store.draftConditionsForIntent(claim.intentId),
                   () => [] as readonly { readonly conditions: string }[],
                 ),
+                // The worker skills the target offers now (findings loop F3): the brief
+                // names only the intent's skills that are still there to open.
+                offeredSkills: Effect.orElseSucceed(
+                  Effect.map(store.skillSet(input.targetId), (set) =>
+                    set.skills
+                      .filter(
+                        (skill) =>
+                          skill.role === "worker" && skill.problem === null,
+                      )
+                      .map((skill) => skill.name),
+                  ),
+                  () => [] as readonly (string | null)[],
+                ),
               }),
             ),
           ),
@@ -3630,6 +3654,7 @@ const make = Effect.fnUntraced(function* (options?: {
           scope,
           drafts,
           runLimit,
+          offeredSkills,
         } = read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
@@ -3798,6 +3823,10 @@ const make = Effect.fnUntraced(function* (options?: {
                 shared: input.workspace,
                 previous: start.handoff?.folder ?? undefined,
               };
+        // The intent's skills a worker can open now, as its brief names them (findings F3).
+        const briefSkills = intent.workerSkills.filter((name) =>
+          offeredSkills.includes(name),
+        );
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
         const briefing =
@@ -3811,6 +3840,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   folders === undefined
                     ? undefined
                     : { ...folders, previous: undefined },
+                skills: briefSkills,
               })
             : start.handoff === undefined
               ? workerBriefText(template, {
@@ -3819,6 +3849,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   continuationNote: start.continuation?.note,
                   earlierAttempts: claim.earlierAttempts,
                   folders,
+                  skills: briefSkills,
                 })
               : start.afterPause === true
                 ? resumeAfterPauseBriefText(template, {
@@ -3930,6 +3961,7 @@ const make = Effect.fnUntraced(function* (options?: {
             resumedFrom: start.resumedFrom ?? null,
           },
           definitionId: worker.definitionId,
+          workerSkills: intent.workerSkills,
           ...(start.continuation === undefined
             ? {}
             : { replaces: start.continuation.replacesAttemptId }),

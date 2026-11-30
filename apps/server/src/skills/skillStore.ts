@@ -30,12 +30,42 @@
  * Accepted: every agent already runs as the operator's user with full permissions; closing it
  * would need the folder out of their reach, e.g. another Unix user (thin briefing D review L2).
  *
- * **Never per target and never inside an agent's working folder** (D6), so no harness reads a
- * worker-writable copy as its own, and refreshing it is not tied to migrations: the bytes are
- * the running build's, whatever the database says.
+ * **Never inside an agent's working folder** (D6), so no harness reads a worker-writable copy
+ * as its own, and refreshing it is not tied to migrations: the bytes are the running build's,
+ * whatever the database says.
+ *
+ * ## The operator's skills (findings loop F3)
+ *
+ * The operator writes skills as files in a target's agent definitions folder, which is in the
+ * workspace: any worker can write there. **A harness is never handed those files.** A scan
+ * copies them into the target's skill records, and at each session start bit renders the
+ * records' text into a managed copy of its own, beside `<root>/skills/` and held to the same
+ * rules — exact bytes, read-only, everything else removed, re-checked at every session start:
+ *
+ * ```
+ * <root>/target-skills/                   bit's own
+ *   <target id>/<role>/                   one managed folder per target and role, 0555
+ *     .bit-skills.json                    0444, the names bit manages there
+ *     <name>/                             one Claude Code plugin per skill, as above
+ *       .claude-plugin/plugin.json        {"name":"bit-<name>","description":…}
+ *       skills/<name>/SKILL.md            front matter (name, description) + body
+ * ```
+ *
+ * `<role>` is `planner` or `worker`. Per target, so two targets' skills of one name never
+ * share a file; per role, so a planner skill and a worker skill of one name do not either.
+ * The harness-visible name is the operator's `name`, exactly as for a bundled skill: Claude
+ * Code lists `bit-<name>:<name>` (the plugin's name is in `plugin.json`, not its path), Pi
+ * `<name>`. An operator's skill cannot take a bundled skill's name (the scan refuses it), so
+ * one session never holds two skills of one name.
+ *
+ * A managed folder holds **every** skill its target offers the role, not only the ones the
+ * starting session is handed: two workers of different intents run at once, and making the
+ * folder match one of them would take the other's skills away. A session is handed only the
+ * plugin folders of its own skills; which those are is `sessionSkills.ts`.
  *
  * **Guidance, not authority.** A session is never refused for want of a skill:
- * {@link BitSkills.forRole} answers `[]` when the folder cannot be made right, and logs it.
+ * {@link BitSkills.forRole} answers without the skills whose folder cannot be made right, and
+ * logs it.
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -51,10 +81,16 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { PromptRole } from "@bit/contracts";
+import {
+  MAX_SKILL_DESCRIPTION_CHARS,
+  isSkillName,
+  type PromptRole,
+  type SkillRole,
+} from "@bit/contracts";
 import { ROLE_TOOLS } from "@bit/prompts";
 import { Context, Data, Effect, Layer, Option, Semaphore } from "effect";
 
+import { isTargetId } from "../persistence/fleet";
 import { BIT_SKILLS, type BitSkill } from "./catalogue";
 
 /** The list of skills bit manages, beside them. */
@@ -65,13 +101,39 @@ const FOLDER_MODE = 0o555;
 /** What bit gives itself for a moment to change a read-only folder. */
 const WRITABLE_FOLDER_MODE = 0o755;
 
+/** The folder beside `<root>/skills/` that holds every target's managed skills. */
+export const TARGET_SKILLS_DIRECTORY = "target-skills";
+
 /** One skill as the harnesses are handed it. */
 export interface InstalledSkill {
   readonly name: string;
-  /** The Claude Code plugin folder: `<root>/skills/<name>`. */
+  /** The Claude Code plugin folder: `<managed folder>/<name>`. */
   readonly pluginDir: string;
   /** The Pi `--skill` folder, holding `SKILL.md`: `<pluginDir>/skills/<name>`. */
   readonly skillDir: string;
+}
+
+/** What a skill's two files are rendered from. */
+export interface SkillText {
+  readonly name: string;
+  /** One line, at most 1024 characters. */
+  readonly description: string;
+  /** The `SKILL.md` body after the front matter. */
+  readonly body: string;
+}
+
+/**
+ * The operator's skills a session is handed (findings loop F3), from its target's records.
+ *
+ * `offered` is every skill the target offers `role` now — what the managed folder is made to
+ * hold. `names` are the ones this session gets, in order: a name that is not offered (its
+ * folder is gone, or its file broke since it was chosen) is skipped and logged.
+ */
+export interface TargetSkills {
+  readonly targetId: string;
+  readonly role: SkillRole;
+  readonly offered: readonly SkillText[];
+  readonly names: readonly string[];
 }
 
 /** Why the skills folder could not be made to match the build. */
@@ -85,25 +147,34 @@ export interface RenderedFile {
   readonly text: string;
 }
 
-const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/**
+ * What is wrong with a skill's name or description as text bit would render, one sentence per
+ * problem. The name becomes a folder and a plugin name, and the description a line of front
+ * matter, so both are held to the Agent Skills rule whoever wrote them.
+ */
+const invalidText = (skill: SkillText): string[] => {
+  const problems: string[] = [];
+  if (!isSkillName(skill.name))
+    problems.push(
+      `'${skill.name}' is not a lowercase hyphenated name of at most 64 characters`,
+    );
+  if (
+    skill.description.trim() === "" ||
+    skill.description.length > MAX_SKILL_DESCRIPTION_CHARS ||
+    /[\r\n]/.test(skill.description)
+  )
+    problems.push(
+      `'${skill.name}' has a description that is empty, longer than 1024 characters or more than one line`,
+    );
+  return problems;
+};
 
 /** What is wrong with a catalogue, one sentence per problem; `[]` when nothing is. */
 export const invalidSkills = (skills: readonly BitSkill[]): string[] => {
   const problems: string[] = [];
   const seen = new Set<string>();
   for (const skill of skills) {
-    if (!NAME.test(skill.name) || skill.name.length > 64)
-      problems.push(
-        `'${skill.name}' is not a lowercase hyphenated name of at most 64 characters`,
-      );
-    if (
-      skill.description.trim() === "" ||
-      skill.description.length > 1024 ||
-      /[\r\n]/.test(skill.description)
-    )
-      problems.push(
-        `'${skill.name}' has a description that is empty, longer than 1024 characters or more than one line`,
-      );
+    problems.push(...invalidText(skill));
     if (skill.requiredTools.length === 0)
       problems.push(`'${skill.name}' names no tool it is for`);
     if (seen.has(skill.name)) problems.push(`'${skill.name}' is named twice`);
@@ -117,7 +188,7 @@ export const invalidSkills = (skills: readonly BitSkill[]): string[] => {
  * as double-quoted scalars: a description holding `": "` written plain is a nested mapping, and
  * Pi drops a skill whose front matter does not parse without saying so (measured, Task 7).
  */
-export const renderSkill = (skill: BitSkill): readonly RenderedFile[] => [
+export const renderSkill = (skill: SkillText): readonly RenderedFile[] => [
   {
     path: ".claude-plugin/plugin.json",
     text: `${JSON.stringify(
@@ -150,15 +221,21 @@ export class BitSkills extends Context.Service<
       SkillsUnavailable
     >;
     /**
-     * The skills a session of `role` is handed: those whose tools the role holds, after
-     * {@link ensure}. `[]`, logged once, when the folder cannot be made right.
+     * The skills a session of `role` is handed: bit's own whose tools the role holds, after
+     * {@link ensure}, then the operator's skills `target` names, after its target's managed
+     * folder is made to match `target.offered` (this module's header). Either part is left
+     * out, logged, when its folder cannot be made right.
      */
     readonly forRole: (
       role: PromptRole,
+      target?: TargetSkills,
     ) => Effect.Effect<readonly InstalledSkill[]>;
   }
 >()("bit/skills/BitSkills") {
-  /** bit's skills, kept under `directory` (`FleetPaths.skillsDirectory`). */
+  /**
+   * bit's skills, kept under `directory` (`FleetPaths.skillsDirectory`); the targets' own
+   * beside it, under {@link TARGET_SKILLS_DIRECTORY}.
+   */
   static readonly layer = (directory: string): Layer.Layer<BitSkills> =>
     Layer.effect(BitSkills, makeBitSkills({ directory }));
   /** No skills: what a surface gets where none is configured. */
@@ -264,12 +341,16 @@ interface Folder {
   readonly files: readonly { readonly name: string; readonly text: string }[];
 }
 
-/** The work `ensure` does, synchronously; throws on a filesystem failure. */
+/**
+ * Makes `directory` hold exactly `skills` (this module's header), synchronously; throws on a
+ * filesystem failure. What it removes goes through `graveyard`, which is outside every
+ * managed folder.
+ */
 const reconcile = (
   directory: string,
-  skills: readonly BitSkill[],
+  skills: readonly SkillText[],
+  graveyard: string,
 ): readonly InstalledSkill[] => {
-  const graveyard = graveyardOf(directory);
   emptyGraveyard(graveyard);
   const folders: Folder[] = [];
   const manifest = `${JSON.stringify({ skills: skills.map((skill) => skill.name) }, null, 2)}\n`;
@@ -376,13 +457,32 @@ const reconcile = (
   }));
 };
 
-/** bit's skills under `directory`, from `catalogue` (bit's own unless a test says). */
+/**
+ * A folder on the way to a managed one, made a real folder: a link or a file in its place is
+ * removed first, so a managed folder is never reached through one.
+ */
+const realFolder = (path: string, graveyard: string): void => {
+  const info = entryAt(path);
+  if (info !== undefined && !info.isDirectory()) removeEntry(path, graveyard);
+  if (info === undefined || !info.isDirectory())
+    mkdirSync(path, { recursive: true, mode: WRITABLE_FOLDER_MODE });
+};
+
+/**
+ * bit's skills under `directory`, from `catalogue` (bit's own unless a test says), and the
+ * targets' managed skills under `targetDirectory` (beside `directory` unless a test says).
+ */
 export const makeBitSkills = (input: {
   readonly directory: string;
   readonly catalogue?: readonly BitSkill[] | undefined;
+  readonly targetDirectory?: string | undefined;
 }): Effect.Effect<BitSkills["Service"]> =>
   Effect.gen(function* () {
     const skills = input.catalogue ?? BIT_SKILLS;
+    const targetDirectory =
+      input.targetDirectory ??
+      join(dirname(input.directory), TARGET_SKILLS_DIRECTORY);
+    const graveyard = graveyardOf(input.directory);
     const problems = invalidSkills(skills);
     // One at a time: two sessions starting together would otherwise race on the same files.
     const lock = yield* Semaphore.make(1);
@@ -398,7 +498,7 @@ export const makeBitSkills = (input: {
           )
         : Semaphore.withPermit(lock)(
             Effect.try({
-              try: () => reconcile(input.directory, skills),
+              try: () => reconcile(input.directory, skills, graveyard),
               catch: (cause) =>
                 new SkillsUnavailable({
                   message: `bit's skills could not be written to ${input.directory}: ${String(cause)}`,
@@ -406,7 +506,76 @@ export const makeBitSkills = (input: {
             }),
           );
 
-    const forRole = (role: PromptRole) =>
+    /**
+     * The operator's skills `target` names, from its target's managed folder made to match
+     * what the target offers now. Skips, with one log line, a skill whose text bit will not
+     * render, one that takes a bundled skill's name, and a name that is not offered.
+     */
+    const forTarget = (target: TargetSkills) =>
+      Effect.gen(function* () {
+        if (!isTargetId(target.targetId)) {
+          yield* Effect.logWarning(
+            "a target's skills were not written: its id is not one bit builds a path from",
+            { targetId: target.targetId },
+          );
+          return [] as readonly InstalledSkill[];
+        }
+        const usable: SkillText[] = [];
+        for (const skill of target.offered) {
+          const wrong = [
+            ...invalidText(skill),
+            ...(skills.some((own) => own.name === skill.name)
+              ? [`'${skill.name}' is the name of one of bit's own skills`]
+              : []),
+            ...(usable.some((other) => other.name === skill.name)
+              ? [`'${skill.name}' is named twice`]
+              : []),
+          ];
+          if (wrong.length === 0) usable.push(skill);
+          else
+            yield* Effect.logWarning(
+              "one of a target's skills is not handed to its sessions",
+              { targetId: target.targetId, role: target.role, detail: wrong },
+            );
+        }
+        const installed = yield* Semaphore.withPermit(lock)(
+          Effect.try({
+            try: () => {
+              realFolder(targetDirectory, graveyard);
+              realFolder(join(targetDirectory, target.targetId), graveyard);
+              return reconcile(
+                join(targetDirectory, target.targetId, target.role),
+                usable,
+                graveyard,
+              );
+            },
+            catch: (cause) => String(cause),
+          }),
+        ).pipe(
+          Effect.catch((detail) =>
+            Effect.as(
+              Effect.logWarning(
+                "a target's skills could not be written; its session starts without them",
+                { targetId: target.targetId, role: target.role, detail },
+              ),
+              [] as readonly InstalledSkill[],
+            ),
+          ),
+        );
+        const handed: InstalledSkill[] = [];
+        for (const name of new Set(target.names)) {
+          const found = installed.find((entry) => entry.name === name);
+          if (found !== undefined) handed.push(found);
+          else
+            yield* Effect.logInfo(
+              "a skill chosen for a session is not offered any more; the session starts without it",
+              { targetId: target.targetId, role: target.role, skill: name },
+            );
+        }
+        return handed as readonly InstalledSkill[];
+      });
+
+    const bundledFor = (role: PromptRole) =>
       ensure.pipe(
         Effect.map((installed) =>
           installed.filter((entry) => {
@@ -432,6 +601,14 @@ export const makeBitSkills = (input: {
           }),
         ),
       );
+
+    const forRole = (role: PromptRole, target?: TargetSkills) =>
+      target === undefined
+        ? bundledFor(role)
+        : Effect.zipWith(bundledFor(role), forTarget(target), (own, theirs) => [
+            ...own,
+            ...theirs,
+          ]);
 
     return BitSkills.of({ ensure, forRole });
   });
