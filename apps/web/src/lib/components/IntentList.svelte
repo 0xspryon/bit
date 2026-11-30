@@ -45,6 +45,7 @@
     resumeWorkerIndex,
     startedAutomatically,
     hasUnknownOutcome,
+    withReason,
     type IntentAction,
   } from "../goalFormat";
   import {
@@ -449,7 +450,10 @@
                   <span>
                     <span class="claim">{observation.testedClaim}</span>
                     <span class="meta">
-                      {observation.outcome} ·
+                      {withReason(
+                        observation.outcome,
+                        observation.inconclusiveReason,
+                      )} ·
                       <span class="mono">{observation.observationId}</span>
                     </span>
                   </span>

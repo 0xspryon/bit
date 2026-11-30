@@ -54,6 +54,7 @@
     pillParts,
     resumableAttempt,
     resumeWorkerIndex,
+    reasonLabel,
     verdictLabel,
     whenText,
   } from "../goalFormat";
@@ -590,6 +591,13 @@
               label={verdictLabel(ended.verdict)}
               kind={ended.verdict}
             />
+            <!-- Why an Inconclusive verdict is inconclusive (findings loop F1). -->
+            {#if reasonLabel(ended.inconclusiveReason) !== undefined}
+              <AttemptChip
+                label={reasonLabel(ended.inconclusiveReason) ?? ""}
+                kind="none"
+              />
+            {/if}
           {/if}
         </dd>
         <dt>Reason</dt>
@@ -680,6 +688,9 @@
       <h1 class="worker">{workerName}</h1>
       {#if chip !== undefined}
         <AttemptChip label={chip.label} kind={chip.kind} />
+        {#if chip.reason !== undefined}
+          <AttemptChip label={chip.reason} kind="none" />
+        {/if}
       {/if}
       {#if attempt !== undefined}
         <span class="elapsed mono" title={whenText(attempt.startedAt)}

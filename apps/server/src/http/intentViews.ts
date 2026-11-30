@@ -18,7 +18,10 @@ import {
   type Observation,
   type ObservationOutcome,
 } from "@bit/contracts";
-import { intentInconclusiveReason } from "@bit/contracts";
+import {
+  inconclusiveReasonWords,
+  intentInconclusiveReason,
+} from "@bit/contracts";
 import { Effect, Option } from "effect";
 
 import { observationConditions } from "../mcp/attemptReads";
@@ -172,13 +175,15 @@ export const historyLine = (
       // Its worker ended it with end_attempt (bug-forge C3): the verdict is the worker's.
       const verdict = text(field(payload, "verdict"));
       const worker = workerName(field(payload, "index"));
+      // Why an Inconclusive end is inconclusive (findings loop F1), when it named a reason.
+      const why = inconclusiveReasonWords(field(payload, "inconclusiveReason"));
       return {
         at,
         who: "loop",
         text:
           verdict === null
             ? `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
-            : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${verdict === "positive" ? ", which completes the intent." : "."}`,
+            : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` (${why})`}${verdict === "positive" ? ", which completes the intent." : "."}`,
       };
     }
     case "intent.worker_failed":

@@ -6061,6 +6061,10 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
       );
       const view = views.find((each) => each.intentId === intentId);
       expect(view?.inconclusiveReason).toBe("out_of_time");
+      // And its history line says why the worker ended it Inconclusive.
+      expect(view?.history.map((entry) => entry.text)).toContain(
+        "Worker 1 ended its attempt: Inconclusive (out of time).",
+      );
       expect(view?.attemptList[0]?.end?.inconclusiveReason).toBe("out_of_time");
     } finally {
       await world.runtime.dispose();

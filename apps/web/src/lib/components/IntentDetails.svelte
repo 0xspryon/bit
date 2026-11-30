@@ -31,6 +31,7 @@
     durationText,
     intentActions,
     outcomeSentence,
+    withReason,
     pillWords,
     ranAsPlanned,
     resumableAttempt,
@@ -487,7 +488,9 @@
                   ? ""
                   : `${each.attempt.conditions === "" ? "" : `${each.attempt.conditions} · `}${pillWords(each.attempt.pill, app.harnesses)}`}
               >
-                {#if each.attempt !== undefined && each.attempt.conditions !== ""}{each
+                {#if chip?.reason !== undefined}{chip.reason}<span class="faint"
+                    >{" · "}</span
+                  >{/if}{#if each.attempt !== undefined && each.attempt.conditions !== ""}{each
                     .attempt.conditions}<span class="faint">{" · "}</span
                   >{/if}<span class="faint" title={each.of?.question ?? ""}
                   >{each.of === undefined
@@ -631,7 +634,9 @@
               >
               <span
                 class="who"
-                title="{chip.lead === ''
+                title="{chip.reason === undefined
+                  ? ''
+                  : `${chip.reason} · `}{chip.lead === ''
                   ? ''
                   : `${chip.lead} · `}{attempt.chainIndex === null
                   ? 'Worker'
@@ -640,7 +645,10 @@
                   app.harnesses,
                 )}"
               >
-                {#if chip.lead !== ""}{chip.lead}<span class="faint"
+                <!-- Why its Inconclusive verdict is inconclusive (findings loop F1). -->
+                {#if chip.reason !== undefined}{chip.reason}<span class="faint"
+                    >{" · "}</span
+                  >{/if}{#if chip.lead !== ""}{chip.lead}<span class="faint"
                     >{" · "}</span
                   >{/if}{attempt.chainIndex === null
                   ? "Worker"
@@ -969,7 +977,13 @@
           >
             <div class="observation-head">
               <span class="mono">{observation.observationId}</span>
-              <span class="faint">{observation.outcome}</span>
+              <!-- An inconclusive outcome with why (findings loop F1), when it says. -->
+              <span class="faint"
+                >{withReason(
+                  observation.outcome,
+                  observation.inconclusiveReason,
+                )}</span
+              >
               <span class="faint">{attemptNumber(observation.attemptId)}</span>
             </div>
             <p class="claim">{observation.testedClaim}</p>

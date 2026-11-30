@@ -170,3 +170,13 @@ export const intentInconclusiveReason = (
   }
   return newest?.reason;
 };
+
+/**
+ * A reason read off an event payload or any other untyped value, in a sentence's words —
+ * `rate-limited`, `missing account` — or `undefined` when the value is not one of the
+ * reasons. For the readers that render a recorded event rather than a typed row.
+ */
+export const inconclusiveReasonWords = (value: unknown): string | undefined =>
+  Schema.is(InconclusiveReason)(value)
+    ? INCONCLUSIVE_REASON_LABELS[value].toLowerCase()
+    : undefined;

@@ -43,6 +43,7 @@
     type ScopeState,
   } from "@bit/contracts";
   import { flushSync } from "svelte";
+  import { withReason } from "../goalFormat";
   import { SvelteSet } from "svelte/reactivity";
 
   import type { App } from "../app.svelte";
@@ -583,7 +584,10 @@
                                 >{ref.relation}</span
                               >
                               <span class={["outcome", ref.outcome]}
-                                >{ref.outcome}</span
+                                >{withReason(
+                                  ref.outcome,
+                                  ref.inconclusiveReason,
+                                )}</span
                               >
                               <a
                                 class="obs mono"
