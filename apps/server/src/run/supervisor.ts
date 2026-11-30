@@ -187,6 +187,7 @@ import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
 import {
+  AttemptEnds,
   AttemptSettlements,
   AttemptSteerRefused,
   AttemptStopRefused,
@@ -643,12 +644,18 @@ interface Supervised extends RunningAttempt {
   /** Its tool calls without a result yet, by call id: what a force-stop leaves uncertain. */
   readonly openCalls: Map<string, string>;
   /**
-   * When bit saw its worker's `end_attempt` result reach the worker (bug-forge C3 fix 1,
-   * M1), set under {@link lock}: from then on it takes no message, steer, stop message or
+   * When bit saw its worker's `end_attempt` — first by the write's announcement (bug-forge C3
+   * fix 2), else by its result in the narration or by the row on a later tool call (fix 1,
+   * M1) — set under {@link lock}: from then on it takes no message, steer, stop message or
    * wind-down request, and its turn is ended after {@link WORKER_END_GRACE} — or at its
    * next tool call, whichever comes first.
    */
   workerEnded: number | undefined;
+  /**
+   * The row's `end_at` once {@link workerEnded} is set (fix 2): a tool call the harness
+   * reported after it ends the turn at once; one reported before it was not after the end.
+   */
+  endAt: number | undefined;
   /** When bit asked the harness to end that turn (M1): asked once. */
   endCutAt: number | undefined;
 }
@@ -1808,14 +1815,22 @@ const make = Effect.fnUntraced(function* (options?: {
   const endRecorded = (held: Supervised): Effect.Effect<boolean> =>
     held.workerEnded !== undefined
       ? Effect.succeed(true)
-      : Effect.scoped(
-          Effect.flatMap(stores.open(held.targetId), (store) =>
-            store.loadAttempt(held.attemptId, held.targetId),
-          ),
-        ).pipe(
-          Effect.map((row) => row !== undefined && row.end_at !== null),
-          Effect.orElseSucceed(() => false),
-        );
+      : Effect.map(rowEndAt(held), (at) => at !== undefined);
+
+  /** When the attempt's row says its worker ended it, or undefined: none, or unreadable. */
+  const rowEndAt = (held: Supervised): Effect.Effect<number | undefined> =>
+    Effect.scoped(
+      Effect.flatMap(stores.open(held.targetId), (store) =>
+        store.loadAttempt(held.attemptId, held.targetId),
+      ),
+    ).pipe(
+      Effect.map((row) =>
+        row === undefined || row.end_at === null
+          ? undefined
+          : Number(row.end_at),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
 
   /**
    * Ends the turn of a worker that ended its attempt (M1): the harness's own Stop — Claude
@@ -1868,47 +1883,127 @@ const make = Effect.fnUntraced(function* (options?: {
   });
 
   /**
-   * The `end_attempt` result reached the worker (M1): from now on the attempt takes nothing
-   * more, and after {@link endGrace} its turn is ended.
+   * Marks the attempt ended by its worker (M1), once its row says so: from now on it takes
+   * nothing more. True when this call made the mark — the one that logs it and owns the
+   * grace — false when it was made already, the row has no end, or the run is ending anyway.
    */
-  const noticeWorkerEnd = Effect.fnUntraced(function* (attemptId: string) {
-    const held = supervised.get(attemptId);
-    if (held === undefined || held.workerEnded !== undefined) return;
-    if (!(yield* endRecorded(held))) return;
+  const markWorkerEnd = Effect.fnUntraced(function* (
+    held: Supervised,
+    seenBy: "write" | "narration" | "tool_call",
+  ) {
+    if (held.workerEnded !== undefined) return false;
+    const endAt = yield* rowEndAt(held);
+    if (endAt === undefined) return false;
     const fresh = yield* held.lock.withPermit(
       Effect.sync(() => {
         if (held.ending || held.workerEnded !== undefined) return false;
         held.workerEnded = Date.now();
+        held.endAt = endAt;
         return true;
       }),
     );
-    if (!fresh) return;
-    yield* Effect.logInfo(
-      "a worker ended its attempt with end_attempt; bit ends its turn after a short grace",
-      { attemptId, graceMs: Duration.toMillis(endGrace) },
-    );
+    if (fresh)
+      yield* Effect.logInfo(
+        "a worker ended its attempt with end_attempt; bit ends its turn after a short grace",
+        {
+          attemptId: held.attemptId,
+          seenBy,
+          graceMs: Duration.toMillis(endGrace),
+        },
+      );
+    return fresh;
+  });
+
+  /**
+   * The worker ended its attempt (M1): from now on the attempt takes nothing more, and after
+   * {@link endGrace} its turn is ended. Seen first by the write itself ({@link AttemptEnds},
+   * bug-forge C3 fix 2) — an end from the worker's own loop or from a Claude Code sub-agent
+   * alike — or else by the `end_attempt` result in the worker's narration. Whichever comes
+   * second finds the mark made and does nothing, so the grace runs once.
+   */
+  const noticeWorkerEnd = Effect.fnUntraced(function* (
+    attemptId: string,
+    seenBy: "write" | "narration",
+  ) {
+    const held = supervised.get(attemptId);
+    if (held === undefined) return;
+    if (!(yield* markWorkerEnd(held, seenBy))) return;
     yield* Effect.sleep(endGrace);
     yield* cutAfterEnd(held, "grace");
   });
 
   /**
+   * A tool call after the end ends the turn at once (M1). The backstop of bug-forge C3 fix 2:
+   * when bit has not seen the end yet — its announcement and its narrated result both missed
+   * — the row is read on this call (one indexed read per tool call until the end is seen), and
+   * an end there is marked as seen, with its grace. The turn is cut now only for a call the
+   * harness reported **after** the end was written (`at`, the narration's receipt time, past the
+   * row's `end_at`): a call made before it but read late is not one the end forbade, and the
+   * end_attempt call itself never is.
+   */
+  const cutOnToolCall = Effect.fnUntraced(function* (
+    attemptId: string,
+    tool: string | undefined,
+    at: number,
+  ) {
+    const held = supervised.get(attemptId);
+    if (held === undefined || held.ending) return;
+    const fresh =
+      held.workerEnded === undefined
+        ? yield* markWorkerEnd(held, "tool_call")
+        : false;
+    if (held.workerEnded === undefined) return;
+    if (tool !== "end_attempt" && held.endAt !== undefined && at > held.endAt) {
+      yield* cutAfterEnd(held, "tool_call");
+      return;
+    }
+    // Marked here but not cut: the grace runs from here, as from any other first sight.
+    if (fresh) {
+      yield* Effect.sleep(endGrace);
+      yield* cutAfterEnd(held, "grace");
+    }
+  });
+
+  /**
    * The narration's half of M1: an `end_attempt` result — the tool's answer reaching the
-   * worker — starts the grace; a tool call after it ends the turn at once. Each is forked off
-   * the narrator, so it never holds the stream up, and dies with the run's narration.
+   * worker — starts the grace if the write's announcement has not; any tool call, the
+   * worker's own or one of its sub-agents', ends the turn at once once the attempt has ended
+   * (read from the row on that call if bit has not seen the end yet). Each is forked off the
+   * narrator, so it never holds the stream up, and dies with the run's narration.
    */
   const watchForWorkerEnd = (
     attemptId: string,
     entry: HarnessNarration,
     callTools: Map<string, string>,
+    subagentCalls: Map<string, number>,
   ): Effect.Effect<void> =>
     Effect.suspend(() => {
       const detail = entry.detail;
       if (detail._tag === "toolCall") {
-        if (detail.tool !== undefined)
-          callTools.set(detail.callId, shownToolName(detail.tool));
-        const held = supervised.get(attemptId);
-        return held?.workerEnded !== undefined
-          ? Effect.asVoid(Effect.forkChild(cutAfterEnd(held, "tool_call")))
+        const tool =
+          detail.tool === undefined ? undefined : shownToolName(detail.tool);
+        if (tool !== undefined) callTools.set(detail.callId, tool);
+        return Effect.asVoid(
+          Effect.forkChild(cutOnToolCall(attemptId, tool, entry.at)),
+        );
+      }
+      if (detail._tag === "subagent") {
+        // A sub-agent's own tool calls reach the narration only as its card's count: one
+        // more than last time is a tool call of this session's (fix 2, M1).
+        const calls = detail.calls ?? 0;
+        const before = subagentCalls.get(detail.callId) ?? 0;
+        subagentCalls.set(detail.callId, Math.max(calls, before));
+        const newest = detail.lines.at(-1)?.tool;
+        return calls > before
+          ? Effect.asVoid(
+              Effect.forkChild(
+                cutOnToolCall(
+                  attemptId,
+                  newest === undefined ? undefined : shownToolName(newest),
+                  entry.at,
+                ),
+              ),
+            )
           : Effect.void;
       }
       if (detail._tag === "toolResult") {
@@ -1919,10 +2014,37 @@ const make = Effect.fnUntraced(function* (options?: {
         callTools.delete(detail.callId);
         // Refused or not: the row says whether the attempt has an end.
         if (tool === "end_attempt")
-          return Effect.asVoid(Effect.forkChild(noticeWorkerEnd(attemptId)));
+          return Effect.asVoid(
+            Effect.forkChild(noticeWorkerEnd(attemptId, "narration")),
+          );
       }
       return Effect.void;
     });
+
+  /*
+   * The write's half of M1 (bug-forge C3 fix 2): every end_attempt this process commits is
+   * announced by the worker endpoint, and the grace starts from it — whether the call came
+   * from the worker's own loop or from a sub-agent the narration never shows. Each notice is
+   * forked into this layer's scope, so a slow row read never holds the next one up.
+   */
+  const endsHub = yield* Effect.serviceOption(AttemptEnds);
+  if (Option.isSome(endsHub)) {
+    const subscription = yield* PubSub.subscribe(endsHub.value.published);
+    yield* Effect.forkScoped(
+      Effect.forever(
+        Effect.flatMap(PubSub.take(subscription), (end) =>
+          supervised.get(end.attemptId)?.targetId === end.targetId
+            ? Effect.asVoid(
+                Effect.forkIn(
+                  noticeWorkerEnd(end.attemptId, "write"),
+                  serviceScope,
+                ),
+              )
+            : Effect.void,
+        ),
+      ),
+    );
+  }
 
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
@@ -1937,10 +2059,12 @@ const make = Effect.fnUntraced(function* (options?: {
     const harness = yield* AgentHarness;
     // Each call's tool, by call id: a result does not always name its own (M1 below).
     const callTools = new Map<string, string>();
+    // Each sub-agent's tool calls so far, by its call id (fix 2, M1).
+    const subagentCalls = new Map<string, number>();
     const outcome = yield* Effect.result(
       Stream.runForEach(harness.sessionEvents(harnessSessionId), (entry) =>
         Effect.andThen(
-          watchForWorkerEnd(attemptId, entry, callTools),
+          watchForWorkerEnd(attemptId, entry, callTools, subagentCalls),
           Effect.andThen(
             narratesOnSharedBus(entry)
               ? narrations.publish({
@@ -2810,6 +2934,7 @@ const make = Effect.fnUntraced(function* (options?: {
           forceStopping: false,
           openCalls: report.openCalls,
           workerEnded: undefined,
+          endAt: undefined,
           endCutAt: undefined,
         };
         supervised.set(ids.attemptId, entry);

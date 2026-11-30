@@ -51,7 +51,8 @@ import {
   RecordObservationInputWire,
   RecordObservationResultWire,
 } from "@bit/contracts";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, PubSub, Schema } from "effect";
+import { AttemptEnds } from "../run/steering";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
@@ -645,6 +646,9 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
     );
     const read_task = yield* readTaskHandler;
+    // Where a committed end_attempt is announced (bug-forge C3 fix 2, M1), when this process
+    // runs a supervisor to hear it.
+    const ends = yield* Effect.serviceOption(AttemptEnds);
     return WorkerToolkit.of(
       // Held to the role list at run time too: a handler not listed, or a listed tool
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
@@ -796,7 +800,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         ...attemptReads(stores, Option.getOrUndefined(resolver)),
         end_attempt: Effect.fn("end_attempt")(function* (input) {
           const caller = yield* McpInvocation;
-          return yield* gated(
+          const result = yield* gated(
             onWorkersStore(
               stores,
               {
@@ -810,6 +814,16 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
             (detail) =>
               new EndAttemptRefused({ reason: "task_unread", detail }),
           );
+          // The end is committed: tell the supervisor, which ends the session after its
+          // grace (bug-forge C3 fix 2, M1). From here, not from the worker's narration, so an
+          // end a Claude Code sub-agent made — whose frames the narration never carries — is
+          // seen too. A replay committed nothing new: its first call already said so.
+          if (!result.replayed && Option.isSome(ends))
+            yield* PubSub.publish(ends.value.published, {
+              targetId: caller.targetId,
+              attemptId: result.attemptId,
+            });
+          return result;
         }),
       }),
     );

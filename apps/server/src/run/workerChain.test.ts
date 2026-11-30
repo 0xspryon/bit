@@ -67,7 +67,12 @@ import { callerScopeOf, ObservationStore } from "../persistence/store";
 import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
-import { AttemptSettlements, LoopSignals, type LoopSignal } from "./steering";
+import {
+  AttemptEnds,
+  AttemptSettlements,
+  LoopSignals,
+  type LoopSignal,
+} from "./steering";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalWindDowns } from "../plan/goalWindDown";
 import { PlanSupervisor } from "../plan/planSupervisor";
@@ -497,6 +502,9 @@ const newWorld = (
     Layer.provideMerge(RunNarrations.layer),
     // Settled attempts announced (slice 6a fix 1), as the server wires it.
     Layer.provideMerge(AttemptSettlements.layer),
+    // Committed ends announced (bug-forge C3 fix 2, M1): `announceEnd` publishes as the
+    // worker endpoint's end_attempt does.
+    Layer.provideMerge(AttemptEnds.layer),
     // What the goal loop would hear (goal port D1): `heard` records it.
     Layer.provideMerge(LoopSignals.layer),
     // Every live session's task (goal port slice F): what bit_read_task answers.
@@ -6498,6 +6506,321 @@ describe("end_attempt ends the worker's session (bug-forge C3 fix 1, M1)", () =>
       expect(rows[0]?.stopped_at).toBeNull();
       expect(rows[0]?.stop_reason).toBeNull();
       expect(rows[0]?.handoff_summary).toBe(SUMMARY);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+/* ── bit sees every end_attempt, wherever it came from (bug-forge C3 fix 2, M1) ── */
+
+/** What the worker endpoint's end_attempt does once its end is committed (fix 2, M1). */
+const announceEnd = (world: World, attemptId: string, targetId = TARGET) =>
+  world.runtime.runPromise(
+    Effect.flatMap(AttemptEnds, (ends) =>
+      PubSub.publish(ends.published, { targetId, attemptId }),
+    ),
+  );
+
+/**
+ * A Claude Code sub-agent's card, as the worker's narration carries it: `calls` tool calls
+ * so far, the newest `tool`. Its own tool calls and results never reach the narration as the
+ * worker's — the review's M1 path.
+ */
+const narrateSubagent = (
+  world: World,
+  sessionId: string,
+  calls: number,
+  tool: string,
+) =>
+  narrate(world, sessionId, {
+    _tag: "subagent",
+    callId: "call-agent",
+    tool: "Agent",
+    agentType: "general-purpose",
+    description: "End the attempt",
+    task: "Call end_attempt with a negative verdict.",
+    background: false,
+    status: "running",
+    startedAt: Date.now(),
+    endedAt: null,
+    calls,
+    lines: [{ tool, input: "{}", result: null, failed: false }],
+    activity: null,
+    result: null,
+    failure: null,
+    stop: "with_turn",
+  });
+
+describe("bit sees every end_attempt, not only the ones in the worker's own stream (bug-forge C3 fix 2, M1)", () => {
+  test("an end a sub-agent made — never narrated as the worker's — is cut after the grace from its write: it settles with its verdict and the next worker starts", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      fake.interruptEndsTurn = true;
+      await Bun.sleep(30);
+      // The worker's Agent call, then the sub-agent's own end_attempt: only its card moves.
+      await narrate(world, started.harnessSessionId, {
+        _tag: "toolCall",
+        callId: "call-agent",
+        tool: "Agent",
+        input: "{}",
+      });
+      await narrateSubagent(
+        world,
+        started.harnessSessionId,
+        1,
+        "mcp__bit__end_attempt",
+      );
+      const ended = await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      expect(ended._tag).toBe("Success");
+      const at = Date.now();
+      await announceEnd(world, started.attemptId);
+      const both = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      expect(fake.interrupts).toHaveLength(1);
+      const after = (fake.interrupts[0] ?? 0) - at;
+      expect(after).toBeGreaterThanOrEqual(250);
+      expect(after).toBeLessThan(2_000);
+      expect(both[0]?.status).toBe("succeeded");
+      expect(both[0]?.end_verdict).toBe("negative");
+      expect(both[0]?.handoff_summary).toBe(SUMMARY);
+      expect(both[0]?.stopped_at).toBeNull();
+      expect(await stillHeld(world, started.attemptId)).toBe(false);
+      expect(fake.prompts).toHaveLength(1);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("after a sub-agent's end, the worker's next tool call — or the sub-agent's — ends the turn at once", async () => {
+    for (const next of ["worker", "subagent"] as const) {
+      const world = newWorld(undefined, undefined, "30 seconds");
+      try {
+        const intentId = await seed(world, 0);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        const fake = world.fake.session(started.harnessSessionId);
+        fake.interruptEndsTurn = true;
+        await Bun.sleep(30);
+        await narrateSubagent(
+          world,
+          started.harnessSessionId,
+          1,
+          "mcp__bit__end_attempt",
+        );
+        await endIt(world, started.attemptId, {
+          verdict: "inconclusive",
+          handoffSummary: SUMMARY,
+        });
+        await announceEnd(world, started.attemptId);
+        await Bun.sleep(100);
+        expect(fake.interrupts).toHaveLength(0);
+        const at = Date.now();
+        if (next === "worker")
+          await narrate(world, started.harnessSessionId, {
+            _tag: "toolCall",
+            callId: "call-after",
+            tool: "Bash",
+            input: JSON.stringify({ command: "curl http://lab/carry-1" }),
+          });
+        else await narrateSubagent(world, started.harnessSessionId, 2, "Bash");
+        const done = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status === "completed_inconclusive",
+        );
+        expect(done?.status).toBe("completed_inconclusive");
+        expect((fake.interrupts[0] ?? 0) - at).toBeLessThan(1_000);
+        expect((await attemptsOf(world, intentId))[0]?.status).toBe(
+          "succeeded",
+        );
+      } finally {
+        await world.runtime.dispose();
+      }
+    }
+  });
+
+  test("an end whose announcement and narrated result are both lost is found by the row on the worker's next tool call, which ends the turn at once", async () => {
+    const world = newWorld(undefined, undefined, "30 seconds");
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      fake.interruptEndsTurn = true;
+      await Bun.sleep(30);
+      // The end is written; neither its announcement nor its result reaches bit.
+      await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      await Bun.sleep(100);
+      expect(fake.interrupts).toHaveLength(0);
+      const at = Date.now();
+      await narrate(world, started.harnessSessionId, {
+        _tag: "toolCall",
+        callId: "call-after",
+        tool: "Bash",
+        input: JSON.stringify({ command: "curl http://lab/carry-1" }),
+      });
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_negative",
+      );
+      expect(done?.status).toBe("completed_negative");
+      expect((fake.interrupts[0] ?? 0) - at).toBeLessThan(1_000);
+      const rows = await attemptsOf(world, intentId);
+      expect(rows[0]?.status).toBe("succeeded");
+      expect(rows[0]?.stopped_at).toBeNull();
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the end_attempt call itself does not cut the turn, even when its row is already written by the time bit reads it", async () => {
+    const world = newWorld(undefined, undefined, "30 seconds");
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      fake.interruptEndsTurn = true;
+      await Bun.sleep(30);
+      await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      // Its call narrated late, after the write: still the end itself, not a call after it.
+      await narrate(world, started.harnessSessionId, {
+        _tag: "toolCall",
+        callId: "call-end",
+        tool: "mcp__bit__end_attempt",
+        input: "{}",
+      });
+      await Bun.sleep(150);
+      expect(fake.interrupts).toHaveLength(0);
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_negative",
+      );
+      expect(done?.status).toBe("completed_negative");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a tool call the harness reported before the end, read only after it, is not a call after the end: the grace still runs", async () => {
+    const world = newWorld(undefined, undefined, "30 seconds");
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      fake.interruptEndsTurn = true;
+      await Bun.sleep(30);
+      const before = Date.now() - 5_000;
+      await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      // Received five seconds before the end was written, narrated late.
+      await Effect.runPromise(
+        PubSub.publish(fake.events, {
+          type: "test",
+          sequence: undefined,
+          at: before,
+          outcome: undefined,
+          detail: {
+            _tag: "toolCall",
+            callId: "call-before",
+            tool: "Bash",
+            input: JSON.stringify({ command: "curl http://lab/before" }),
+          },
+        }),
+      );
+      await Bun.sleep(200);
+      expect(fake.interrupts).toHaveLength(0);
+      // Its row read did mark the end, though: a message is refused now.
+      const sent = await messageWorker(world, started.attemptId, "Also /b.");
+      expect(sent._tag === "Failure" && sent.failure.reason).toBe("finishing");
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_negative",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an end announced and narrated at once is seen once: one grace, one cut", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      fake.interruptEndsTurn = true;
+      await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      const at = Date.now();
+      await Promise.all([
+        announceEnd(world, started.attemptId),
+        narrateEnd(world, started.harnessSessionId),
+        announceEnd(world, started.attemptId),
+      ]);
+      const both = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      await Bun.sleep(400);
+      expect(fake.interrupts).toHaveLength(1);
+      const after = (fake.interrupts[0] ?? 0) - at;
+      expect(after).toBeGreaterThanOrEqual(250);
+      expect(after).toBeLessThan(2_000);
+      expect(both[0]?.status).toBe("succeeded");
+      expect(both[0]?.end_verdict).toBe("negative");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an announcement for an attempt of another target, or one not running here, changes nothing", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      fake.interruptEndsTurn = true;
+      await announceEnd(world, started.attemptId, "another-target");
+      await announceEnd(world, "att_not_here");
+      // Not ended: the row says so, and an announcement alone does not.
+      await announceEnd(world, started.attemptId);
+      await Bun.sleep(500);
+      expect(fake.interrupts).toHaveLength(0);
+      expect(await stillHeld(world, started.attemptId)).toBe(true);
+      const sent = await messageWorker(world, started.attemptId, "Also /b.");
+      expect(sent._tag).toBe("Success");
+      await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }
