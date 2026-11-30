@@ -456,6 +456,64 @@ describe("projecting the record", () => {
     expect(resumed(undefined)).toBe("Goal resumed");
   });
 
+  test("each move of a fact is an item of its own kind, in words, with the fact quoted (F2 review 1, L1)", () => {
+    const of = (
+      kind: string,
+      payload: Record<string, unknown>,
+      over: Partial<RecordedEvent> = {},
+    ) => {
+      const item = projectEvent(
+        event({
+          kind,
+          payload: { factId: "fact-1", ...payload },
+          subjectId: "fact-1",
+          ...over,
+        }),
+      );
+      return [item.kind, item.origin, item.headline, item.body, item.sequence];
+    };
+    expect(
+      of("fact.saved", { role: "worker", body: "A 429 means wait.", why: "w" }),
+    ).toEqual([
+      "fact.saved",
+      "record",
+      "Fact saved for review",
+      "A worker saved a fact for the operator's review: “A 429 means wait.” It is given to no agent until it is approved.",
+      7,
+    ]);
+    expect(of("fact.saved", { role: "goal", body: "B." })[3]).toContain(
+      "The goal agent saved a fact",
+    );
+    const operator = {
+      callerScope: `${TARGET}/operator`,
+      attemptId: null,
+      intentId: null,
+    };
+    expect(
+      [
+        of("fact.written", { body: "B.", revision: 1 }, operator),
+        of("fact.approved", { body: "B.", revision: 2 }, operator),
+        of("fact.declined", { body: "B.", reason: "A duplicate." }, operator),
+        of("fact.edited", { body: "C.", previousBody: "B." }, operator),
+        of("fact.retired", { body: "C.", revision: 4 }, operator),
+      ].map(([kind, , headline, body]) => [kind, headline, body]),
+    ).toEqual([
+      ["fact.written", "Fact written", "The operator wrote a fact: “B.”"],
+      ["fact.approved", "Fact approved", "The operator approved a fact: “B.”"],
+      [
+        "fact.declined",
+        "Fact declined",
+        "The operator declined a fact: “B.” Reason: A duplicate.",
+      ],
+      [
+        "fact.edited",
+        "Fact edited",
+        "The operator edited a fact. It now reads: “C.”",
+      ],
+      ["fact.retired", "Fact retired", "The operator retired a fact: “C.”"],
+    ]);
+  });
+
   test("an unknown kind with no caller attempt does not borrow its subject either", () => {
     const item = projectEvent(
       event({

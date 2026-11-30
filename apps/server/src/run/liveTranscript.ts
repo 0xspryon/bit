@@ -296,6 +296,14 @@ const ENDER_WORDS: Readonly<Record<string, string>> = {
   goal_agent: "the goal agent",
 };
 
+/** Who saved a fact with `register_fact`, as a sentence starts. */
+const FACT_SAVER_WORDS: Readonly<Record<string, string>> = {
+  worker: "A worker",
+  main: "The planner",
+  challenger: "A challenger",
+  goal: "The goal agent",
+};
+
 export const projectEvent = (event: RecordedEvent): LiveItem => {
   const base = {
     _tag: "item" as const,
@@ -864,6 +872,42 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
             `Every worker and planner stage the goal asked to wrap up has stopped working${forced > 0 ? `, ${String(forced)} of them force-stopped when the window ran out` : ""}; their sessions are ended as each one lets go. The goal chat stays open.`,
         outcome: null,
       };
+    }
+    // A target's facts (findings loop F2; F2 review 1, L1): each move in words, under its
+    // own kind, so a reader can re-read the facts on it. The fact is quoted whole — a fact
+    // is a few sentences, and the Event log is where a decline's sentence is kept.
+    case "fact.saved":
+    case "fact.written":
+    case "fact.approved":
+    case "fact.declined":
+    case "fact.edited":
+    case "fact.retired": {
+      const fact = `“${text(event.payload, "body")}”`;
+      const words: Record<typeof event.kind, readonly [string, string]> = {
+        "fact.saved": [
+          "Fact saved for review",
+          `${FACT_SAVER_WORDS[text(event.payload, "role")] ?? "An agent"} saved a fact for the operator's review: ${fact} It is given to no agent until it is approved.`,
+        ],
+        "fact.written": ["Fact written", `The operator wrote a fact: ${fact}`],
+        "fact.approved": [
+          "Fact approved",
+          `The operator approved a fact: ${fact}`,
+        ],
+        "fact.declined": [
+          "Fact declined",
+          `The operator declined a fact: ${fact} Reason: ${text(event.payload, "reason")}`,
+        ],
+        "fact.edited": [
+          "Fact edited",
+          `The operator edited a fact. It now reads: ${fact}`,
+        ],
+        "fact.retired": [
+          "Fact retired",
+          `The operator retired a fact: ${fact}`,
+        ],
+      };
+      const [headline, body] = words[event.kind];
+      return { ...base, kind: event.kind, headline, body, outcome: null };
     }
     case "goal.defaults.saved":
       return {

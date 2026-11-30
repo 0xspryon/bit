@@ -873,6 +873,8 @@ export class App {
   #agentSessionsRefresh: (() => void) | undefined;
   /** A Goals list re-read scheduled by live record frames, or `undefined` (C1 fix 2, L1). */
   #goalsRefresh: (() => void) | undefined;
+  /** The pending re-read of the target's facts ({@link #refreshFactsFor}), or none. */
+  #factsRefresh: (() => void) | undefined;
   /**
    * The order the rail's counts were asked for in, by every read that carries them — the
    * page's and the rail's own — and the newest whose answer has been applied. An answer
@@ -7222,6 +7224,7 @@ export class App {
     this.#refreshGoalBriefingFor(targetId, frame);
     this.#refreshPlanRoundsFor(targetId, frame);
     this.#refreshPlannerChannelsFor(targetId, frame);
+    this.#refreshFactsFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
 
@@ -7282,6 +7285,25 @@ export class App {
     this.#goalsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
       this.#goalsRefresh = undefined;
       if (this.#goalsListShown(targetId)) void this.loadGoals(targetId);
+    });
+  }
+
+  /**
+   * Re-reads the target's facts when the record says one moved (F2 review 1, L1): an agent
+   * saved one for review, or one was written, approved, declined, edited or retired — here,
+   * over the API or in another tab. Whatever screen is open: the rail's count of facts
+   * waiting is the one sign that something waits, and the open Facts page shows the answer.
+   *
+   * Debounced by {@link GOALS_REFRESH_MS} (several facts declined together are one read), and
+   * only once the history has arrived, for {@link #refreshIntentsFor}'s reason.
+   */
+  #refreshFactsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record" || !frame.kind.startsWith("fact.")) return;
+    if (this.#factsRefresh !== undefined) return;
+    this.#factsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#factsRefresh = undefined;
+      if (this.viewTargetId === targetId) void this.facts.load(targetId);
     });
   }
 
