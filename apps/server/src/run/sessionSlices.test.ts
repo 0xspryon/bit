@@ -99,4 +99,37 @@ describe("one session, several attempts", () => {
     );
     expect(sessionMarks([...session().slice(0, 2), quoted])).toEqual([]);
   });
+
+  test("a user entry that only quotes a resume message after other words is not a mark", () => {
+    const quoted = said(
+      "user",
+      `Earlier transcript:\n${reopened("att_X", "att_A").text}`,
+    );
+    expect(sessionMarks([...session().slice(0, 2), quoted])).toEqual([]);
+  });
+
+  test("Claude Code's own reply written on resume — model <synthetic>, just before the mark — is in no attempt's part", () => {
+    const synthetic: MessageEntry = {
+      ...said("assistant", "No response requested."),
+      model: "<synthetic>",
+    };
+    const entries = [
+      ...session().slice(0, 4),
+      synthetic,
+      ...session().slice(4, 6),
+      { ...synthetic },
+      ...session().slice(6),
+    ];
+    expect(texts(attemptSlice(entries, "att_A", false))).not.toContain(
+      "No response requested.",
+    );
+    expect(attemptSlice(entries, "att_A", false)).toHaveLength(4);
+    expect(texts(attemptSlice(entries, "att_B", true))).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "B: I remember GET /a.",
+    ]);
+    // A reply of the worker's own just before a mark stays its own.
+    const own = [...session().slice(0, 4), ...session().slice(4)];
+    expect(attemptSlice(own, "att_A", false)).toHaveLength(4);
+  });
 });

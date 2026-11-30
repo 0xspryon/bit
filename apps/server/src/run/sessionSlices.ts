@@ -35,13 +35,13 @@ export const sessionMarks = (
 ): readonly SessionMark[] =>
   entries.flatMap((entry, index) => {
     if (entry.type !== "user" || entry.marker !== undefined) return [];
-    for (const piece of bitMessagePieces(entry.text)) {
-      if (piece.kind !== "bit" || piece.messageKind !== "worker-session-resume")
-        continue;
-      const attemptId = resumedSessionAttemptOf(piece.framing);
-      if (attemptId !== undefined) return [{ index, attemptId }];
-    }
-    return [];
+    // The resume message opens its query, so it is the entry's first piece: a tool's result
+    // that quotes one (read_attempt reading an earlier part) is never a mark.
+    const piece = bitMessagePieces(entry.text)[0];
+    if (piece?.kind !== "bit" || piece.messageKind !== "worker-session-resume")
+      return [];
+    const attemptId = resumedSessionAttemptOf(piece.framing);
+    return attemptId === undefined ? [] : [{ index, attemptId }];
   });
 
 /**
@@ -61,11 +61,40 @@ export const attemptSlice = (
   const marks = sessionMarks(entries);
   if (!continues) {
     const first = marks.find((mark) => mark.attemptId !== attemptId);
-    return first === undefined ? entries : entries.slice(0, first.index);
+    return first === undefined
+      ? entries
+      : entries.slice(0, beforeResume(entries, 0, first.index));
   }
   const own = marks.findIndex((mark) => mark.attemptId === attemptId);
   if (own < 0) return [];
   const start = marks[own]?.index ?? entries.length;
-  const next = marks[own + 1]?.index ?? entries.length;
-  return entries.slice(start, next);
+  const next = marks[own + 1]?.index;
+  return entries.slice(
+    start,
+    next === undefined ? entries.length : beforeResume(entries, start, next),
+  );
+};
+
+/** What Claude Code calls the model of a reply it wrote itself rather than asked one for. */
+const SYNTHETIC_MODEL = "<synthetic>";
+
+/**
+ * Where a part ends before the next attempt's mark (measured live, bug-forge C4): resuming a
+ * session whose last turn was cut off, Claude Code first writes a reply of its own — "No
+ * response requested.", model `<synthetic>` — just before the resume message. Neither worker
+ * said it, and the paused attempt's part ends where it paused, so it belongs to no part.
+ */
+const beforeResume = (
+  entries: readonly MessageEntry[],
+  start: number,
+  mark: number,
+): number => {
+  let end = mark;
+  while (
+    end > start &&
+    entries[end - 1]?.type === "assistant" &&
+    entries[end - 1]?.model === SYNTHETIC_MODEL
+  )
+    end -= 1;
+  return end;
 };
