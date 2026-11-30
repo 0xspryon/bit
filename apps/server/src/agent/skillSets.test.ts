@@ -165,6 +165,12 @@ describe("one SKILL.md, as the skill it is or the reason it is not offered", () 
       "the front matter is not valid YAML",
     ],
     [
+      // Found live: "Use when X: do Y" is the natural way to write a description.
+      "a description with a colon and no quotes",
+      "---\nname: the-folder\ndescription: Use before add_intent: how to word it.\nagent_role: worker\n---\nBody\n",
+      "): put a value that contains a colon in double quotes",
+    ],
+    [
       "front matter that is a list",
       "---\n- a\n- b\n---\nBody\n",
       "the front matter is not a set of keys",

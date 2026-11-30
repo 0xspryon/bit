@@ -92,7 +92,8 @@ export const parseSkillFile = (
       ...base,
       name: null,
       description: null,
-      problem: `the front matter is not valid YAML: ${cause instanceof Error ? cause.message : String(cause)}`,
+      // The usual cause is a description holding ": ", which YAML reads as a nested key.
+      problem: `the front matter is not valid YAML (${cause instanceof Error ? cause.message : String(cause)}): put a value that contains a colon in double quotes`,
     };
   }
   if (front === null || typeof front !== "object" || Array.isArray(front))
