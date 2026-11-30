@@ -81,6 +81,32 @@ describe("who saved several facts (F2 review 1, N3)", () => {
     ]);
   });
 
+  test("two intents whose questions start alike, each on its first attempt, are told apart by the end of their intent's id (found live)", () => {
+    const question =
+      "The target is a harmless local lab the operator runs. Find out whether";
+    expect(
+      savedByNames([
+        by({
+          workerNumber: 1,
+          attemptId: "a1",
+          attemptNumber: 1,
+          intentId: "int_1a22e733da5001S13vlRE7tPoV",
+          intentQuestion: `${question} A.`,
+        }),
+        by({
+          workerNumber: 1,
+          attemptId: "a2",
+          attemptNumber: 1,
+          intentId: "int_1a22e7cdc40001sBYhhL7YCELP",
+          intentQuestion: `${question} B.`,
+        }),
+      ]),
+    ).toEqual([
+      "Worker 1 on “The target is a harmless local lab the o…”, attempt 1 (intent …E7tPoV)",
+      "Worker 1 on “The target is a harmless local lab the o…”, attempt 1 (intent …7YCELP)",
+    ]);
+  });
+
   test("a long question is cut, an intent without one is named by its id, and the other agents and the operator keep their names", () => {
     expect(
       savedByNames([

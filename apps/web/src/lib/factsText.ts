@@ -33,8 +33,9 @@ export const savedBy = (fact: FactView): string =>
 /**
  * Who saved a set of facts, one name per agent (F2 review 1, N3) — per **attempt** for a
  * worker, never per label: "Worker 1" is a place in one intent's chain, so two workers of two
- * intents are both "Worker 1". A worker is named with its intent, and with its attempt too
- * when that still reads the same as another's.
+ * intents are both "Worker 1". A worker is named with its intent; two that still read the
+ * same get their attempt number, and two that still do — two intents whose questions start
+ * alike — the end of their intent's id, which is in the intent's address.
  */
 export const savedByNames = (facts: readonly FactView[]): readonly string[] => {
   const agents = new Map<string, FactAgentView | null>();
@@ -49,7 +50,7 @@ export const savedByNames = (facts: readonly FactView[]): readonly string[] => {
       agent,
     );
   }
-  const named = [...agents.values()].map((agent) => ({
+  let named = [...agents.values()].map((agent) => ({
     agent,
     name:
       agent === null
@@ -58,13 +59,29 @@ export const savedByNames = (facts: readonly FactView[]): readonly string[] => {
           ? agentNameCapital(agent)
           : `${agentNameCapital(agent)} on “${factStart(agent.intentQuestion ?? agent.intentId ?? "an intent", 40)}”`,
   }));
-  return named.map(({ agent, name }) =>
-    agent !== null &&
-    agent.attemptNumber !== null &&
-    named.filter((each) => each.name === name).length > 1
-      ? `${name}, attempt ${String(agent.attemptNumber)}`
-      : name,
+  /** Adds `more` to the names several workers share. */
+  const apart = (more: (agent: FactAgentView) => string | undefined) => {
+    named = named.map(({ agent, name }) => {
+      const extra =
+        agent !== null &&
+        agent.role === "worker" &&
+        named.filter((each) => each.name === name).length > 1
+          ? more(agent)
+          : undefined;
+      return { agent, name: extra === undefined ? name : `${name}${extra}` };
+    });
+  };
+  apart((agent) =>
+    agent.attemptNumber === null
+      ? undefined
+      : `, attempt ${String(agent.attemptNumber)}`,
   );
+  apart((agent) =>
+    agent.intentId === null
+      ? undefined
+      : ` (intent …${agent.intentId.slice(-6)})`,
+  );
+  return named.map((each) => each.name);
 };
 
 /** How an approved agent fact was approved: as written, or with the operator's wording. */
