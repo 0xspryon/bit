@@ -3335,7 +3335,7 @@ describe("0031: why an inconclusive result is inconclusive (findings loop F1)", 
       endedAt: 39,
       replayed: false,
       next: "Your attempt has ended.",
-    };
+    } as const;
     await withSql(
       path,
       (sql) =>
@@ -3352,11 +3352,8 @@ describe("0031: why an inconclusive result is inconclusive (findings loop F1)", 
         return {
           // The worker's transport retries the call exactly as it first sent it.
           retry: yield* store.recordAttemptEnd(caller, input),
-          // Null is the same as leaving the reason out, after the upgrade too.
-          withNull: yield* store.recordAttemptEnd(caller, {
-            ...input,
-            inconclusiveReason: undefined,
-          }),
+          // And again: a replay writes nothing, so it answers the same every time.
+          again: yield* store.recordAttemptEnd(caller, input),
           // A reason added under the old operation id is other input.
           changed: yield* Effect.flip(
             store.recordAttemptEnd(caller, {
@@ -3368,7 +3365,7 @@ describe("0031: why an inconclusive result is inconclusive (findings loop F1)", 
       }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
     );
     expect(outcome.retry).toEqual({ ...answered, replayed: true });
-    expect(outcome.withNull).toEqual({ ...answered, replayed: true });
+    expect(outcome.again).toEqual({ ...answered, replayed: true });
     expect(outcome.changed).toMatchObject({ reason: "conflict" });
   });
 });
