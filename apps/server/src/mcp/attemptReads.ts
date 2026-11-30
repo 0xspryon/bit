@@ -34,7 +34,11 @@ import {
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { attemptPill, pillText, renderTranscript } from "../run/workerChain";
-import { attemptPart } from "../run/sessionSlices";
+import {
+  attemptPart,
+  sessionSiblings,
+  sliceAttemptOf,
+} from "../run/sessionSlices";
 import { McpInvocation } from "./invocation";
 
 /** A read of attempts this server declined. */
@@ -395,6 +399,7 @@ const readScope = Effect.fnUntraced(function* () {
 const transcriptOf = Effect.fnUntraced(function* (
   row: AttemptRow,
   resolver: HarnessResolver["Service"] | undefined,
+  intentAttempts: readonly AttemptRow[] = [row],
 ) {
   if (row.harness_session_id === null)
     return {
@@ -432,12 +437,11 @@ const transcriptOf = Effect.fnUntraced(function* (
           : "its transcript is gone from disk: the harness holds no messages for it; work from its handoff summary and observations",
     };
   // Its own part of a session several attempts worked in (bug-forge C4).
-  const own = attemptPart(read.success, {
-    id: row.id,
-    continues: row.continues_attempt_id !== null,
-    startedAt: row.started_at,
-    endedAt: row.ended_at,
-  });
+  const own = attemptPart(
+    read.success,
+    sliceAttemptOf(row),
+    sessionSiblings(row, intentAttempts),
+  );
   if (own.entries.length === 0)
     return {
       transcript: "",
@@ -448,7 +452,14 @@ const transcriptOf = Effect.fnUntraced(function* (
             ? "it was to reopen an earlier attempt's session and its first message never reached it, so it has no part of that conversation; work from its record"
             : "its transcript holds nothing of it; work from its handoff summary and observations",
     };
-  return { transcript: renderTranscript(own.entries), note: null };
+  return {
+    transcript: renderTranscript(own.entries),
+    // A cut read (bug-forge E, C4 review 2 L1): its part starts at a compaction.
+    note:
+      own.partial === true
+        ? "the harness's history before its last compaction could not be read, so this is only the part after it; work from its handoff summary and observations for the rest"
+        : null,
+  };
 });
 
 /** The two read handlers, over the caller's own scope. */
@@ -560,7 +571,7 @@ export const attemptReads = (
               : `attempt ${input.attempt_id} belongs to another goal; only this goal's attempts are read, and nothing was read`,
         });
       }
-      const transcript = yield* transcriptOf(found.row, resolver);
+      const transcript = yield* transcriptOf(found.row, resolver, found.all);
       return {
         attempt: attemptWire(
           found.row,

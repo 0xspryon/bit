@@ -157,6 +157,11 @@ interface FakeSession {
    * does when its process is ended (bug-forge B fix 1, live).
    */
   abortOnInterrupt?: string | undefined;
+  /**
+   * A read a compaction cut (bug-forge E, C4 review 2 L3): the whole read failed, so the
+   * harness answers from a summary made at this time, then one reply after it — no mark.
+   */
+  cutAt?: number | undefined;
   /** Its answer to a wind-down request (slice 6d), or none when `windDownSilent`. */
   windDownAnswer: string;
   windDownSilent: boolean;
@@ -404,6 +409,18 @@ const fakeHarness = () => {
       Effect.sync(() => {
         wholeReads.push(read?.wholeSession === true);
         const held = session(id);
+        if (held.cutAt !== undefined)
+          return [
+            {
+              ...entry(
+                "user",
+                "This session is being continued from a previous conversation.",
+              ),
+              marker: "compacted",
+              at: held.cutAt,
+            },
+            entry("assistant", "AFTER-THE-COMPACTION"),
+          ];
         const entries: MessageEntry[] = [];
         held.prompts.forEach((prompt, index) => {
           entries.push(entry("user", prompt.text));
@@ -999,6 +1016,23 @@ describe("the chain's pure parts", () => {
     ]);
     expect(steered).toContain("[bit sent: a steer from the main agent");
     expect(steered).not.toContain("STEER-WORDS");
+  });
+
+  test("a compaction's summary reads as the harness's, never as this attempt's own words (bug-forge E, C4 review 2 L2)", () => {
+    const rendered = renderTranscript([
+      {
+        ...entry(
+          "user",
+          "This session is being continued from a previous conversation. Attempt A called record_observation.",
+        ),
+        marker: "compacted",
+      },
+      entry("assistant", "", [{ _tag: "reply", text: "carrying on" }]),
+    ]);
+    expect(rendered.split("\n")[0]).toBe(
+      "[harness compacted the conversation; this summary covers everything before it, earlier attempts included] This session is being continued from a previous conversation. Attempt A called record_observation.",
+    );
+    expect(rendered).not.toContain("[user]");
   });
 
   test("an earlier worker's custom opening never reaches read_attempt's transcript (slice 5b fix 1, L3)", () => {
@@ -7681,7 +7715,7 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       const opening = lastPrompt(world, paused.harnessSessionId);
       expect(splitKind(opening)).toBe("worker-session-resume");
       expect(opening).toContain(
-        `This session now works as attempt ${resumed.attemptId}.`,
+        `This session now works as attempt ${resumed.attemptId}, after attempt ${paused.attemptId}.`,
       );
       expect(opening).toContain(
         `Until now you worked as attempt 1 (${paused.attemptId}); the operator paused this goal and you wound down`,
@@ -8027,14 +8061,14 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       expect(partA).toContain(`Wound down ${a.harnessSessionId}`);
       expect(partA).not.toContain("This session now works as attempt");
       expect(partB).toContain(
-        `This session now works as attempt ${b.attemptId}.`,
+        `This session now works as attempt ${b.attemptId}, after attempt ${a.attemptId}.`,
       );
       expect(partB).not.toContain(c.attemptId);
       expect(partB).not.toContain("I tried what I could.");
       expect(partC).toContain(
-        `This session now works as attempt ${c.attemptId}.`,
+        `This session now works as attempt ${c.attemptId}, after attempt ${b.attemptId}.`,
       );
-      expect(partC).not.toContain(b.attemptId + ".");
+      expect(partC).not.toContain(`works as attempt ${b.attemptId}`);
       // read_attempt on the third says which attempt it continues.
       expect(
         attemptWire(rows[2]!, 3, [], rows).continues_attempt?.note,
@@ -8109,6 +8143,35 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       expect(handoff).toContain("none read from its transcript");
       expect(handoff).not.toContain("/only-in-a");
       await release(world, c.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("read_attempt on a read a compaction cut splits by the rows' times and says what is partial or gone (bug-forge E, C4 review 2 L3)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 1);
+      const a = await pausedAttempt(world, intentId);
+      const b = await resumedOk(world, intentId, a.attemptId);
+      // Compacted while B runs; the whole read fails, so the read opens at the summary.
+      world.fake.session(a.harnessSessionId).cutAt = Date.now();
+      const readB = await readAttempt(world, b.attemptId);
+      expect(readB.transcript).toContain("AFTER-THE-COMPACTION");
+      expect(readB.transcript.split("\n")[0]).toContain(
+        "[harness compacted the conversation;",
+      );
+      expect(readB.transcript_note).toContain(
+        "history before its last compaction could not be read",
+      );
+      const readA = await readAttempt(world, a.attemptId);
+      expect(readA.transcript).toBe("");
+      expect(readA.transcript_note).toContain(
+        "the harness compacted the session after its part",
+      );
+      world.fake.session(a.harnessSessionId).cutAt = undefined;
+      await release(world, b.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }
@@ -8266,7 +8329,7 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       const fake = world.fake.session(a.harnessSessionId);
       const cMark = fake.prompts.findIndex((prompt) =>
         prompt.text.includes(
-          `This session now works as attempt ${c.attemptId}.`,
+          `This session now works as attempt ${c.attemptId}, after attempt ${b.attemptId}.`,
         ),
       );
       expect(cMark).toBeGreaterThan(0);
@@ -8281,7 +8344,7 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       expect(d.harnessSessionId).toBe(a.harnessSessionId);
       const opening = lastPrompt(world, a.harnessSessionId);
       expect(opening).toContain(
-        `This session now works as attempt ${d.attemptId}.`,
+        `This session now works as attempt ${d.attemptId}, after attempt ${b.attemptId}.`,
       );
       // B is the last attempt the worker was: its number, id and story, never C's.
       expect(opening).toContain(

@@ -185,6 +185,14 @@ const bitKindWords = (kind: string): string =>
 export const renderTranscript = (entries: readonly MessageEntry[]): string => {
   const lines: string[] = [];
   for (const entry of entries) {
+    if (entry.type === "user" && entry.marker === "compacted") {
+      // A compaction's summary (bug-forge E, C4 review 2 L2): the harness's account of the
+      // conversation before it, earlier attempts' work included — never this attempt's own.
+      lines.push(
+        `[harness compacted the conversation; this summary covers everything before it, earlier attempts included] ${oneLine(entry.text, 2_000)}`,
+      );
+      continue;
+    }
     if (entry.type === "user") {
       if (entry.text.trim() === "") continue;
       // bit's own messages are marked as bit's, so the reader can tell them from the earlier

@@ -191,6 +191,7 @@ import { optionalBitSkills } from "../skills/skillStore";
 import {
   BIT_ENDED_TURN_TEXT,
   SERVER_STOPPED_TURN_TEXT,
+  WIND_DOWN_FORCE_STOPPED_TEXT,
 } from "./attemptNarration";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
@@ -2190,13 +2191,17 @@ const make = Effect.fnUntraced(function* (options?: {
   ): HarnessNarration => {
     if (entry.detail._tag !== "marker" || entry.detail.marker !== "interrupted")
       return entry;
-    // bit's own cut after end_attempt, or its server stopping (C4 fix 1, N1): never a Stop.
+    // bit's own cut after end_attempt, a wind-down's force-stop (E, L4), or its server
+    // stopping (C4 fix 1, N1): never a Stop.
+    const held = supervised.get(attemptId);
     const text =
-      supervised.get(attemptId)?.endCutAt !== undefined
+      held?.endCutAt !== undefined
         ? BIT_ENDED_TURN_TEXT
-        : closing
-          ? SERVER_STOPPED_TURN_TEXT
-          : undefined;
+        : held?.forceStopping === true && !held.stopRequested
+          ? WIND_DOWN_FORCE_STOPPED_TEXT
+          : closing
+            ? SERVER_STOPPED_TURN_TEXT
+            : undefined;
     return text === undefined
       ? entry
       : { ...entry, detail: { ...entry.detail, text } };

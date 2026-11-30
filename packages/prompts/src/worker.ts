@@ -684,7 +684,7 @@ const RESUMED_SESSION_STORIES: Record<ResumedSessionStory, string> = {
 export const resumedSessionText = (input: ResumedSessionInput): string => {
   const calls = input.uncertainCalls.filter((call) => call.trim() !== "");
   return [
-    `This session now works as attempt ${input.attemptId}.`,
+    resumedSessionHeader(input.attemptId, input.previousAttemptId),
     "",
     `You are resuming the same conversation as a new attempt on the same intent. Until now you worked as attempt ${String(input.previousNumber)} (${input.previousAttemptId}); ${RESUMED_SESSION_STORIES[input.story]}. What you did, saw and recorded before stays yours to build on.`,
     "",
@@ -706,9 +706,30 @@ export const resumedSessionText = (input: ResumedSessionInput): string => {
   ].join("\n");
 };
 
+/**
+ * A reopened session's resume message's first line: the attempt the session now works as, and
+ * the one it last worked as (bug-forge E). bit's own, always first, never a brief file's: it is
+ * what splits one session's conversation into each attempt's part (`sessionSlices.ts`).
+ */
+export const resumedSessionHeader = (
+  attemptId: string,
+  previousAttemptId: string,
+): string =>
+  `This session now works as attempt ${attemptId}, after attempt ${previousAttemptId}.`;
+
+const RESUMED_HEADER =
+  /^This session now works as attempt ([A-Za-z0-9_-]+)(?:, after attempt ([A-Za-z0-9_-]+))?\./;
+
 /** The attempt a reopened session's resume message names: what its first line says. */
 export const resumedSessionAttemptOf = (framing: string): string | undefined =>
-  /^This session now works as attempt ([A-Za-z0-9_-]+)\./.exec(framing)?.[1];
+  RESUMED_HEADER.exec(framing)?.[1];
+
+/**
+ * The attempt the session last worked as, from the same first line; `undefined` for a line
+ * written before bug-forge E, which named only the new attempt.
+ */
+export const resumedSessionPreviousOf = (framing: string): string | undefined =>
+  RESUMED_HEADER.exec(framing)?.[2];
 
 /**
  * A steer from the planner's main agent into a running worker attempt (decision 4): bit's

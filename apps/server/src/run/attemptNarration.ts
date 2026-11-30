@@ -35,7 +35,7 @@ import {
   projectReplay,
   type ReplayUserAs,
 } from "./liveTranscript";
-import { attemptPart } from "./sessionSlices";
+import { attemptPart, type SliceAttempt } from "./sessionSlices";
 
 /**
  * The messages that open an attempt: a trigger pointing at `bit_read_task` (or, before goal
@@ -194,6 +194,19 @@ export const SERVER_STOPPED_TURN_TEXT =
   "bit's server stopped while the worker ran, which ended its turn";
 
 /**
+ * What Claude Code's interrupt marker says when a wind-down ran out of time and bit
+ * force-stopped the worker's turn (bug-forge E, C4 review 2 L4).
+ */
+export const WIND_DOWN_FORCE_STOPPED_TEXT =
+  "bit stopped the worker's turn: its wind-down ran out of time";
+
+/** Whether the attempt's run was ended by a wind-down's force-stop, not anybody's Stop (L4). */
+export const forceStoppedRun = (row: {
+  readonly force_stopped_at: number | null;
+  readonly stopped_at: number | null;
+}): boolean => row.force_stopped_at !== null && row.stopped_at === null;
+
+/**
  * Whether the attempt's run was ended by bit's server stopping (N1): `interrupted` with no
  * Stop of anybody's, no end of its worker's own, and no wind-down that ended another way.
  */
@@ -219,7 +232,8 @@ const isInterruptMarker = (item: LiveItem): boolean =>
  * - after the worker's own end (`endAt`), each marker at or after it, as
  *   {@link BIT_ENDED_TURN_TEXT} — an ended attempt takes no Stop;
  * - when the server's stop ended the run (`serverStopped`), the **last** marker of its part,
- *   when nothing the worker did follows it, as {@link SERVER_STOPPED_TURN_TEXT}. The server
+ *   when nothing the worker did follows it, as {@link SERVER_STOPPED_TURN_TEXT} — or, when a
+ *   wind-down's force-stop ended it (`forceStopped`), as {@link WIND_DOWN_FORCE_STOPPED_TEXT}. The server
  *   records the end after it has ended the session, so the marker's time says nothing; its
  *   place does — the stop was the last thing that happened to the run. An earlier marker
  *   (a turn the operator's Send now cut) stays as the harness wrote it.
@@ -229,6 +243,7 @@ const bitCutMarkers = (
   cut: {
     readonly endAt?: number | null | undefined;
     readonly serverStopped?: boolean | undefined;
+    readonly forceStopped?: boolean | undefined;
   },
 ): readonly LiveItem[] => {
   const endAt = cut.endAt;
@@ -240,7 +255,13 @@ const bitCutMarkers = (
             ? { ...item, body: BIT_ENDED_TURN_TEXT }
             : item,
         );
-  if (cut.serverStopped !== true) return ended;
+  const lastText =
+    cut.forceStopped === true
+      ? WIND_DOWN_FORCE_STOPPED_TEXT
+      : cut.serverStopped === true
+        ? SERVER_STOPPED_TURN_TEXT
+        : undefined;
+  if (lastText === undefined) return ended;
   const last = ended.map(isInterruptMarker).lastIndexOf(true);
   if (
     last < 0 ||
@@ -248,9 +269,16 @@ const bitCutMarkers = (
   )
     return ended;
   return ended.map((item, index) =>
-    index === last ? { ...item, body: SERVER_STOPPED_TURN_TEXT } : item,
+    index === last ? { ...item, body: lastText } : item,
   );
 };
+
+/**
+ * What the page says when the attempt's part comes from a read a compaction cut (bug-forge E,
+ * C4 review 2 L1): the harness's history before the compaction could not be read.
+ */
+export const PARTIAL_HISTORY_NOTE =
+  "Its history before the last compaction could not be read, so this part may be only its end.";
 
 /** How long the harness is given to answer: a round's five seconds, for its reasons. */
 export const ATTEMPT_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
@@ -296,6 +324,8 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
    * Code's last interrupt marker is that stop, and says so.
    */
   readonly serverStopped?: boolean | undefined;
+  /** A wind-down's force-stop ended its run (`forceStoppedRun`, bug-forge E, L4). */
+  readonly forceStopped?: boolean | undefined;
   /**
    * It reopened an earlier attempt's harness session (bug-forge C4): its part of that session
    * begins at its own resume message. Without it, the attempt opened the session, and its part
@@ -308,6 +338,11 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
    */
   readonly startedAt?: number | undefined;
   readonly endedAt?: number | null | undefined;
+  /**
+   * The attempts that worked in the same session (`sessionSiblings`, bug-forge E): what lets
+   * a cut read place a compaction made while paused and tell a killed attempt.
+   */
+  readonly siblings?: readonly SliceAttempt[] | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
   /**
@@ -390,12 +425,16 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
         );
   }
   // Only this attempt's part of a session several attempts worked in (bug-forge C4).
-  const part = attemptPart(fetched.success, {
-    id: input.attemptId,
-    continues: input.continues === true,
-    startedAt: input.startedAt,
-    endedAt: input.endedAt,
-  });
+  const part = attemptPart(
+    fetched.success,
+    {
+      id: input.attemptId,
+      continues: input.continues === true,
+      startedAt: input.startedAt,
+      endedAt: input.endedAt,
+    },
+    input.siblings,
+  );
   const own = part.entries;
   if (own.length === 0) {
     return part.missing === "compacted"
@@ -422,7 +461,11 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
       users: classify,
       fallbackAt: Date.now(),
     }).items,
-    { endAt: input.endAt, serverStopped: input.serverStopped },
+    {
+      endAt: input.endAt,
+      serverStopped: input.serverStopped,
+      forceStopped: input.forceStopped,
+    },
   );
   // Read from the harness's own entries: the operator bubble the replay draws keeps none.
   const written = new Set(own.flatMap((entry) => entry.messageIds ?? []));
@@ -445,7 +488,7 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
     note:
       items.length === 0
         ? `${displayName} holds this attempt's session, and nothing in it can be shown.`
-        : `From ${displayName}.${items.length > kept.length ? ` Shortened to the most recent ${String(kept.length)} items.` : ""}`,
+        : `From ${displayName}.${part.partial === true ? ` ${PARTIAL_HISTORY_NOTE}` : ""}${items.length > kept.length ? ` Shortened to the most recent ${String(kept.length)} items.` : ""}`,
     items: kept,
     truncated: items.length > kept.length,
   } satisfies AttemptNarrationRead;

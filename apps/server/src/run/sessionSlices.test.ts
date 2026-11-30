@@ -53,8 +53,8 @@ const texts = (entries: readonly MessageEntry[]) =>
 describe("one session, several attempts", () => {
   test("the marks name the attempts that reopened it, where they began", () => {
     expect(sessionMarks(session())).toEqual([
-      { index: 4, attemptId: "att_B" },
-      { index: 6, attemptId: "att_C" },
+      { index: 4, attemptId: "att_B", previousAttemptId: "att_A" },
+      { index: 6, attemptId: "att_C", previousAttemptId: "att_B" },
     ]);
   });
 
@@ -196,6 +196,8 @@ describe("a compaction (bug-forge C4 fix 1, M1)", () => {
       "This session is being continued from a previous conversation.",
       "B: after the compaction.",
     ]);
+    // Its part may be only its end: the read is cut (bug-forge E, L1).
+    expect(attemptPart(cut, B).partial).toBe(true);
     // Still running (no end yet) is inside its run too.
     expect(attemptPart(cut, { ...B, endedAt: null }).entries).toHaveLength(2);
     // Ended before the compaction, or started after it: not its part.
@@ -240,5 +242,71 @@ describe("a compaction (bug-forge C4 fix 1, M1)", () => {
         endedAt: null,
       }).entries,
     ).toHaveLength(3);
+  });
+});
+
+describe("a cut read, with the session's other attempts (bug-forge E, C4 review 2 N4)", () => {
+  const cut = [
+    summary(5_000),
+    said("assistant", "after a compaction made while paused"),
+    reopened("att_D", "att_B"),
+    said("assistant", "D: carrying on."),
+  ];
+  const A = { id: "att_A", continues: false, startedAt: 0, endedAt: 1_000 };
+  const B = { id: "att_B", continues: true, startedAt: 2_000, endedAt: 3_000 };
+  // Killed mid-resume: its row is there, its message never reached the session.
+  const C = { id: "att_C", continues: true, startedAt: 3_500, endedAt: 4_000 };
+  const D = { id: "att_D", continues: true, startedAt: 6_000, endedAt: null };
+  const siblings = [A, B, C, D];
+
+  test("a compaction made while no attempt ran goes to the last one before it that reached the session", () => {
+    // C ended last before it, but D's mark says the session last worked as B: C's message
+    // never reached it, so B — whose part the whole read would end at D's mark — gets it.
+    expect(texts(attemptPart(cut, B, siblings).entries)).toEqual([
+      "This session is being continued from a previous conversation.",
+      "after a compaction made while paused",
+    ]);
+    expect(attemptPart(cut, B, siblings).partial).toBe(true);
+    expect(attemptPart(cut, A, siblings).missing).toBe("compacted");
+    // Without the siblings, nobody can be told: the head is nobody's.
+    expect(attemptPart(cut, B).missing).toBe("compacted");
+  });
+
+  test("an attempt a later mark skipped never reached the session; one it names was compacted away", () => {
+    expect(attemptPart(cut, C, siblings).missing).toBe("never_reached");
+    expect(attemptPart(cut, C).missing).toBe("compacted");
+    // With C named by D's mark instead, C was compacted away — and holds the head.
+    const named = [
+      summary(5_000),
+      said("assistant", "after it"),
+      reopened("att_D", "att_C"),
+    ];
+    expect(attemptPart(named, C, siblings).partial).toBe(true);
+    expect(attemptPart(named, B, siblings).missing).toBe("compacted");
+  });
+});
+
+describe("Claude Code's own replies (bug-forge E, C4 review 2 N1)", () => {
+  const synthetic = (text: string): MessageEntry => ({
+    ...said("assistant", text),
+    model: "<synthetic>",
+  });
+
+  test("a <synthetic> reply just before a compaction is left out of the part; elsewhere it stays", () => {
+    const entries = [
+      said("user", taskReadyMessage("worker-attempt")),
+      said("assistant", "A: work."),
+      synthetic("No response requested."),
+      summary(5_000),
+      said("assistant", "A: after it."),
+      synthetic("API Error: overloaded"),
+    ];
+    expect(texts(attemptSlice(entries, "att_A", false))).toEqual([
+      '<bit_message kind="worker-attempt">',
+      "A: work.",
+      "This session is being continued from a previous conversation.",
+      "A: after it.",
+      "API Error: overloaded",
+    ]);
   });
 });
