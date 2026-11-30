@@ -156,6 +156,8 @@ interface FakeSession {
   interruptEndsTurn: boolean;
   /** When it was interrupted, each time. */
   readonly interrupts: number[];
+  /** How many times the run waited for its turn to end (bug-forge C3 fix 2, R2-06). */
+  waits: number;
 }
 
 const entry = (
@@ -247,6 +249,7 @@ const fakeHarness = () => {
       events: Effect.runSync(PubSub.unbounded<HarnessNarration>()),
       interruptEndsTurn: false,
       interrupts: [],
+      waits: 0,
     };
     sessions.set(id, made);
     return made;
@@ -341,6 +344,7 @@ const fakeHarness = () => {
     waitForIdle: (id) =>
       Effect.suspend(() => {
         const held = session(id);
+        held.waits += 1;
         const summaryAsked = held.prompts.some((prompt) =>
           prompt.text.includes('kind="handoff-summary-request"'),
         );
@@ -6821,6 +6825,135 @@ describe("bit sees every end_attempt, not only the ones in the worker's own stre
       const sent = await messageWorker(world, started.attemptId, "Also /b.");
       expect(sent._tag).toBe("Success");
       await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("end_attempt's rules, pinned (bug-forge C3 fix 2, L2)", () => {
+  test("a planner's stop after the end is refused, sending and recording nothing (R2-01)", async () => {
+    const world = newWorld(undefined, undefined, "30 seconds");
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      const fake = world.fake.session(started.harnessSessionId);
+      const before = fake.prompts.length;
+      const stopped = await world.run(
+        Effect.result(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.plannerStop({
+              targetId: TARGET,
+              goalId: "goal-1",
+              roundId: "round-1",
+              attemptId: started.attemptId,
+              reason: "Looping",
+              message: "Stop: you are looping on /api/v2.",
+              callerScope: `${TARGET}/round/round-1`,
+              operationId: "op-stop-end",
+              messageId: "msg-stop-end",
+            }),
+          ),
+        ),
+      );
+      expect(stopped._tag).toBe("Failure");
+      expect(stopped._tag === "Failure" && stopped.failure.reason).toBe(
+        "not_running",
+      );
+      expect(fake.prompts.length).toBe(before);
+      expect(fake.interrupts).toHaveLength(0);
+      await release(world, started.harnessSessionId);
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (each) => each.length === 2,
+      );
+      expect(rows[0]?.status).toBe("succeeded");
+      expect(rows[0]?.stopped_at).toBeNull();
+      expect(rows[0]?.stop_reason).toBeNull();
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the operator's Stop after the end, while the run is in its chain step, waits for that step: the next worker still starts (R2-05)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      // The chain step parks just before it claims for Worker 2.
+      const park = parkUrls(1);
+      await release(world, started.harnessSessionId);
+      await Effect.runPromise(Deferred.await(urlsPark.parked));
+      let answered = false;
+      const stopping = world
+        .run(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.stop(started.attemptId, "Enough."),
+          ),
+        )
+        .finally(() => {
+          answered = true;
+        });
+      await Bun.sleep(200);
+      // Not interrupted: the Stop waits for the chain step it found.
+      expect(answered).toBe(false);
+      await Effect.runPromise(Deferred.succeed(park, undefined));
+      const stopped = await stopping;
+      expect(stopped.status).toBe("succeeded");
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (each) => each.length === 2,
+      );
+      expect(rows[0]?.stopped_at).toBeNull();
+      expect(rows[0]?.handoff_summary).toBe(SUMMARY);
+      expect(rows[1]?.chain_index).toBe(1);
+      expect((await intentOf(world, intentId))?.claimedByAttemptId).toBe(
+        rows[1]?.id,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a message taken before the end opens no turn after it: the run settles when the turn that ended it ends (R2-06)", async () => {
+    const world = newWorld(undefined, undefined, "30 seconds");
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      await Bun.sleep(30);
+      const sent = await messageWorker(world, started.attemptId, "Also /b.");
+      expect(sent._tag).toBe("Success");
+      await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: SUMMARY,
+      });
+      await announceEnd(world, started.attemptId);
+      await Bun.sleep(50);
+      const waitsBefore = fake.waits;
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_negative",
+      );
+      expect(done?.status).toBe("completed_negative");
+      // The message's turn was the one that ended: nothing more was waited for.
+      expect(fake.waits).toBe(waitsBefore);
+      expect((await attemptsOf(world, intentId))[0]?.status).toBe("succeeded");
     } finally {
       await world.runtime.dispose();
     }
