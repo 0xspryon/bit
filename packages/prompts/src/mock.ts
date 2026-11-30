@@ -32,6 +32,7 @@ import type { RenderValues } from "./template";
 import {
   handoffBriefValues,
   resumeAfterPauseValues,
+  resumedSessionValues,
   summaryRequestValues,
   windDownRequestValues,
   workerBriefValues,
@@ -449,6 +450,49 @@ export const briefScenarios = (
             "- http_request: POST /coupons/SAVE10/redeem\n- http_request: GET /orders/8812",
           scopeBlock: SAMPLE_SCOPE_BLOCK,
         }),
+      },
+    ];
+  }
+  if (id === "resumed-session") {
+    return [
+      {
+        id: "wound-down",
+        label: "Reopened after a wind-down",
+        detail:
+          "Attempt 2 (att-31) wound down at the pause; Resume reopens its session as att-32.",
+        values: resumedSessionValues({
+          attemptId: "att-32",
+          previousAttemptId: "att-31",
+          previousNumber: 2,
+          story: "paused",
+          uncertainCalls: [],
+        }),
+      },
+      {
+        id: "cut-off",
+        label: "Reopened after a server stop",
+        detail:
+          "bit's server stopped while att-31 ran a request; its session is reopened as att-32.",
+        values: resumedSessionValues({
+          attemptId: "att-32",
+          previousAttemptId: "att-31",
+          previousNumber: 2,
+          story: "server_stopped",
+          uncertainCalls: [
+            "Bash: curl -X POST http://lab/coupons/SAVE10/redeem",
+          ],
+        }),
+      },
+    ];
+  }
+  if (id === "end-attempt-reminder") {
+    return [
+      {
+        id: "sample",
+        label: "A turn without end_attempt",
+        detail:
+          "Sample goal · worker 1's turn ended and it had not called end_attempt.",
+        values: { variables: {}, blocks: {} },
       },
     ];
   }

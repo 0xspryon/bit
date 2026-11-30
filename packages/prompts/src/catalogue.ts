@@ -132,8 +132,12 @@ import {
   WIND_DOWN_REQUEST_SPEC,
   attemptSteerText,
   attemptStopText,
-  END_ATTEMPT_REMINDER_TEXT,
-  resumedSessionText,
+  END_ATTEMPT_REMINDER_BRIEF,
+  END_ATTEMPT_REMINDER_SPEC,
+  RESUMED_SESSION_BRIEF,
+  RESUMED_SESSION_SPEC,
+  resumedSessionHeader,
+  resumedSessionValues,
   type ResumedSessionInput,
   goalAgentMessageText,
   OPERATOR_WORKER_MESSAGE_TEXT,
@@ -179,14 +183,29 @@ export interface DefinitionSpec {
   readonly noMomentsNote?: string | undefined;
 }
 
-/** One built-in handoff brief. */
+/**
+ * Who receives a brief, as Target settings › Briefs groups them (A10 B1): planner rounds,
+ * the worker chain, the goal chat, and Pause.
+ */
+export const BRIEF_GROUPS = [
+  { id: "planner", label: "Planner rounds", to: "planner" },
+  { id: "worker", label: "Worker chain", to: "workers" },
+  { id: "goal", label: "Goal chat", to: "goal agent" },
+  { id: "pause", label: "Pause", to: "workers, planner" },
+] as const;
+
+export type BriefGroup = (typeof BRIEF_GROUPS)[number]["id"];
+
+/** One built-in handoff brief: one **moment** bit sends a message at (A10 B1). */
 export interface BriefSpec extends TemplateSpec {
   readonly id: PromptBriefId;
+  /** Its label, as the design names it: "Next-worker handoff". */
   readonly name: string;
   readonly description: string;
-  /** The fixed moment the app sends it (A10 T4's "Sent when"). */
+  readonly group: BriefGroup;
+  /** The fixed moment the app sends it (A10 B1's "Sent when …"). */
   readonly sentWhen: string;
-  /** "App → Worker". */
+  /** "bit → next worker". */
   readonly fromTo: string;
   /** Which role's session receives it. */
   readonly to: PromptRole;
@@ -298,10 +317,11 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "planner-round",
     name: "Planner round brief",
+    group: "planner",
     description:
       "What the app hands a round's first stage: the goal's whole record, after that stage's definition opening in its one message.",
     sentWhen: "A round starts",
-    fromTo: "App → first stage",
+    fromTo: "bit → the round's first stage",
     to: "main",
     kind: "planner-round",
     builtIn: ROUND_BRIEF,
@@ -310,10 +330,11 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "planner-notes",
     name: "Planner notes",
+    group: "planner",
     description:
       "The operator's notes to the planner, inside every stage's briefing while any note is unresolved: each with its id, text, the chat it came from and when it was sent.",
     sentWhen: "Inside every round's briefing while any note is unresolved",
-    fromTo: "App → every stage",
+    fromTo: "bit → every stage",
     to: "main",
     kind: "planner-round",
     builtIn: PLANNER_NOTES_BRIEF,
@@ -322,11 +343,12 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "challenger-stage",
     name: "Challenger stage brief",
+    group: "planner",
     description:
       "What every later stage of a round is handed: the same briefing plus every earlier stage's drafts and suggestions. The main agent, last, gets all of it.",
     sentWhen:
       "Each stage after the first: the brief plus earlier stages' drafts and addenda",
-    fromTo: "Stage → next stage",
+    fromTo: "bit → each later stage",
     to: "challenger",
     kind: "planner-challenger",
     builtIn: CHALLENGER_STAGE_BRIEF,
@@ -335,9 +357,10 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "worker-attempt",
     name: "Worker attempt brief",
+    group: "worker",
     description: "What a worker is told when it claims an intent.",
     sentWhen: "A worker claims an intent",
-    fromTo: "App → Worker",
+    fromTo: "bit → worker",
     to: "worker",
     kind: "worker-attempt",
     builtIn: WORKER_BRIEF,
@@ -346,12 +369,13 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "answer-question",
     name: "Answer the planner's question",
+    group: "goal",
     description:
       "What the goal agent is sent when you click Answer on a planner question: the question, so it can work the answer out with you, confirm it, and record it with answer_planner_question.",
     sentWhen: "You click Answer on a planner question on Overview",
     // V2(slice 6): "App → new goal-agent session" once a goal has several sessions; until
     // then it goes into the goal's current conversation.
-    fromTo: "App → goal agent",
+    fromTo: "bit → goal agent",
     to: "goal",
     kind: "answer-question",
     builtIn: ANSWER_QUESTION_BRIEF,
@@ -360,11 +384,12 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "next-worker-handoff",
     name: "Next-worker handoff",
+    group: "worker",
     description:
       "What the next worker on an intent is told about the attempt before it: how it ended, its handoff summary and its last requests.",
     sentWhen:
       "An attempt ends without a positive result and the intent has another worker, or you resume a stopped attempt in another worker",
-    fromTo: "Worker → next Worker",
+    fromTo: "bit → next worker",
     to: "worker",
     kind: "worker-handoff",
     builtIn: HANDOFF_BRIEF,
@@ -373,11 +398,12 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "handoff-summary-request",
     name: "Handoff summary request",
+    group: "worker",
     description:
       "Asks the finishing worker, in its own session, for a summary the next worker continues from.",
     sentWhen:
       "An attempt ends without a positive result and the intent has another worker. Skipped when the attempt failed or was stopped: the next worker reads its transcript instead",
-    fromTo: "App → the finishing worker",
+    fromTo: "bit → finishing worker",
     to: "worker",
     kind: "handoff-summary-request",
     builtIn: SUMMARY_REQUEST_BRIEF,
@@ -386,11 +412,12 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "pause-wind-down-request",
     name: "Pause wind-down request",
+    group: "pause",
     description:
       "Asks every running worker, and a planner round's running stage, to wrap up: record what it has not recorded, then answer with a handoff summary (a worker) or a note of what it recorded (a stage). The session is stopped when the time is up.",
     sentWhen:
       "You pause or end the goal, mark it complete, or the planner records it Met or Not met, while an agent of it is running",
-    fromTo: "App → running worker or planner stage",
+    fromTo: "bit → running workers, planner",
     to: "worker",
     kind: "wind-down-request",
     builtIn: WIND_DOWN_REQUEST_BRIEF,
@@ -399,15 +426,43 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
   {
     id: "resume-after-pause",
     name: "Resume after pause",
+    group: "pause",
     description:
-      "What a new attempt on an intent the pause held is told: how the attempt before it ended, its handoff summary and last requests, and that it can read every earlier attempt. When Resume reopens the paused attempt's own session (same harness instance and worker), it is told instead that it now works as a new attempt, that the target may have changed, to re-read its task and re-check its state, and that a call cut off by the stop may or may not have landed.",
+      "What a new attempt on an intent the pause held is told when it starts a session of its own: how the attempt before it ended, its handoff summary and last requests, and that it can read every earlier attempt. A Resume that reopens the paused attempt's own session sends Resume in the same session instead.",
     sentWhen:
       "You resume a paused goal and an intent whose work the pause held starts again",
-    fromTo: "App → resuming Worker",
+    fromTo: "bit → the new attempt",
     to: "worker",
     kind: "worker-resume",
     builtIn: RESUME_AFTER_PAUSE_BRIEF,
     ...RESUME_AFTER_PAUSE_SPEC,
+  },
+  {
+    id: "resumed-session",
+    name: "Resume in the same session",
+    group: "pause",
+    description:
+      "What a reopened session is told when Resume reopens the paused attempt's own session (same harness instance and worker): that it now works as a new attempt, that the target may have changed, to re-read its task and re-check its state, and that a call cut off by the stop may or may not have landed. bit writes its first line — the attempt the session now works as — before the file's text, whatever the file says: it is where that attempt's part of the conversation begins.",
+    sentWhen:
+      "You resume a paused goal, or Resume an attempt, and bit reopens the cut-off attempt's own harness session",
+    fromTo: "bit → the reopened session",
+    to: "worker",
+    kind: "worker-session-resume",
+    builtIn: RESUMED_SESSION_BRIEF,
+    ...RESUMED_SESSION_SPEC,
+  },
+  {
+    id: "end-attempt-reminder",
+    name: "end_attempt reminder",
+    group: "worker",
+    description:
+      "Sent once to a worker whose turn ended without end_attempt: end the attempt now, with a verdict, a reason and a handoff summary. A worker that still does not call it settles as before.",
+    sentWhen: "A worker's turn ends without end_attempt, once per attempt",
+    fromTo: "bit → worker",
+    to: "worker",
+    kind: "end-attempt-reminder",
+    builtIn: END_ATTEMPT_REMINDER_BRIEF,
+    ...END_ATTEMPT_REMINDER_SPEC,
   },
 ];
 
@@ -1090,22 +1145,31 @@ export const attemptStopMessage = (reason: string, message: string): string =>
  * in its own bit-only tag.
  */
 /**
- * The first message into a reopened session (bug-forge C4): the "Resume after pause" brief as
- * a resumed session reads it, in a `worker-session-resume` tag.
+ * The first message into a reopened session (bug-forge C4): bit's first line naming the
+ * attempt the session now works as, then the target's "Resume in the same session" text
+ * (bug-forge E), in a `worker-session-resume` tag. The first line is never the file's.
  */
-export const resumedSessionMessage = (input: ResumedSessionInput): string =>
+export const resumedSessionMessage = (
+  template: PromptTemplate,
+  input: ResumedSessionInput,
+): string =>
   wrapBitMessage({
     kind: "worker-session-resume",
-    framing: resumedSessionText({
-      ...input,
-      uncertainCalls: input.uncertainCalls.map((call) => neutraliseTag(call)),
-    }),
+    framing: `${resumedSessionHeader(input.attemptId, input.previousAttemptId)}\n\n${render(
+      template,
+      briefSpec("resumed-session"),
+      resumedSessionValues(input),
+    )}`,
   });
 
-export const endAttemptReminderMessage = (): string =>
+/**
+ * The reminder a worker gets once when its turn ends without `end_attempt` (bug-forge C3),
+ * in its own bit-only tag: the target's text for the `end-attempt-reminder` brief (E).
+ */
+export const endAttemptReminderMessage = (template: PromptTemplate): string =>
   wrapBitMessage({
     kind: "end-attempt-reminder",
-    framing: END_ATTEMPT_REMINDER_TEXT,
+    framing: render(template, briefSpec("end-attempt-reminder"), NO_VALUES),
   });
 
 /**
