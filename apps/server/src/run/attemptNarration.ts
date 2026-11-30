@@ -30,7 +30,11 @@ import {
   type MessageEntry,
 } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
-import { projectReplay, type ReplayUserAs } from "./liveTranscript";
+import {
+  projectNarration,
+  projectReplay,
+  type ReplayUserAs,
+} from "./liveTranscript";
 
 /**
  * The messages that open an attempt: a trigger pointing at `bit_read_task` (or, before goal
@@ -134,6 +138,45 @@ export const attemptUserEntries = (
   };
 };
 
+/** An operator message held in memory until the transcript has it (fix 2, L1). */
+export interface UntakenMessageShown {
+  readonly messageId: string;
+  readonly text: string;
+  readonly acceptedAt: number;
+}
+
+/**
+ * A held operator message as the bubble the live stream drew when it was sent (the `sent`
+ * item, `projectNarration`), with an id of its own: the same look before a reload and after.
+ */
+const untakenItem = (
+  attemptId: string,
+  harnessSessionId: string,
+  message: UntakenMessageShown,
+): LiveItem => {
+  const frame = projectNarration({
+    id: 0,
+    targetId: "",
+    subject: { _tag: "attempt", attemptId },
+    harnessSessionId,
+    entry: {
+      type: "bit",
+      sequence: undefined,
+      at: message.acceptedAt,
+      outcome: undefined,
+      detail: {
+        _tag: "sent",
+        sender: "operator",
+        text: message.text,
+        messageId: message.messageId,
+      },
+    },
+  });
+  if (frame?._tag !== "item")
+    throw new Error("a sent message always projects to an item");
+  return { ...frame, id: `untaken:${message.messageId}` };
+};
+
 /** How long the harness is given to answer: a round's five seconds, for its reasons. */
 export const ATTEMPT_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
 
@@ -170,6 +213,17 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
   readonly running: boolean;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
+  /**
+   * The operator's messages this process delivered that the transcript may not hold yet
+   * (bug-forge C3 fix 2, L1), given the message ids the transcript just read does hold: the
+   * run supervisor's in-memory hold. Each is drawn after the transcript as the live bubble
+   * is, so a reload before a Pi worker takes a message still shows it.
+   */
+  readonly untaken?:
+    | ((
+        written: ReadonlySet<string>,
+      ) => Effect.Effect<readonly UntakenMessageShown[]>)
+    | undefined;
 }) {
   const sessionId = input.harnessSessionId;
   if (sessionId === null || sessionId === "") {
@@ -238,13 +292,22 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
         );
   }
   const { entries, classify } = attemptUserEntries(fetched.success);
-  const { items } = projectReplay({
+  const projected = projectReplay({
     entries,
     subject: { _tag: "attempt", attemptId: input.attemptId },
     harnessSessionId: sessionId,
     users: classify,
     fallbackAt: Date.now(),
-  });
+  }).items;
+  // Read from the harness's own entries: the operator bubble the replay draws keeps none.
+  const written = new Set(
+    fetched.success.flatMap((entry) => entry.messageIds ?? []),
+  );
+  const held = input.untaken === undefined ? [] : yield* input.untaken(written);
+  const items = [
+    ...projected,
+    ...held.map((message) => untakenItem(input.attemptId, sessionId, message)),
+  ];
   /*
    * The newest items, as the goal chat keeps them (bug-forge C1 fix 1, L1): an attempt is
    * read to see how it went and how it ended, which is at its end, and a running one's live

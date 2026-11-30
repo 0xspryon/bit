@@ -39,6 +39,7 @@ const read = (
     readonly harnessInstanceId?: string | null;
     readonly running?: boolean;
     readonly limit?: number;
+    readonly untaken?: Parameters<typeof attemptNarration>[0]["untaken"];
   },
   messages: () => Effect.Effect<readonly Said[], HarnessTransportError> = () =>
     Effect.succeed([]),
@@ -63,6 +64,7 @@ const read = (
           : over.harnessInstanceId,
       running: over.running ?? false,
       ...(over.limit === undefined ? {} : { limit: over.limit }),
+      ...(over.untaken === undefined ? {} : { untaken: over.untaken }),
     }),
   );
 
@@ -127,6 +129,56 @@ describe("an attempt the harness still holds", () => {
       `turn.other|bit|${END_ATTEMPT_REMINDER_TEXT}`,
       "turn.operator|Planner|Planner: Stopping you now.",
     ]);
+  });
+
+  test("an operator message its worker has not taken yet is drawn after the transcript as the bubble it was sent as; the ids the transcript holds are handed over (bug-forge C3 fix 2, L1)", async () => {
+    let handed: readonly string[] = [];
+    const answer = await read(
+      {
+        running: true,
+        untaken: (written) =>
+          Effect.sync(() => {
+            handed = [...written].sort();
+            return [
+              {
+                messageId: "m-held",
+                text: "Try PATCH on the memo first.",
+                acceptedAt: 1_800_000_000_000,
+              },
+            ];
+          }),
+      },
+      () =>
+        Effect.succeed([
+          {
+            type: "user",
+            text: taskReadyMessage("worker-attempt"),
+            error: undefined,
+          },
+          { type: "assistant", text: "Working.", error: undefined },
+          {
+            type: "user",
+            text: operatorWorkerMessage("An earlier message, taken."),
+            error: undefined,
+            messageIds: ["m-taken"],
+          },
+          { type: "assistant", text: "On it.", error: undefined },
+        ]),
+    );
+    expect(handed).toEqual(["m-taken"]);
+    expect(
+      answer.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.reply|Reply|Working.",
+      "turn.operator|You|An earlier message, taken.",
+      "turn.reply|Reply|On it.",
+      "turn.operator|You|Try PATCH on the memo first.",
+    ]);
+    const held = answer.items.at(-1);
+    expect(held?.id).toBe("untaken:m-held");
+    expect(held?.messageIds).toEqual(["m-held"]);
+    expect(held?.at).toBe(1_800_000_000_000);
+    expect(held?.attemptId).toBe("att_1");
   });
 
   test("a long one keeps its newest items, so its ending shows, and says so (bug-forge C1 fix 1, L1)", async () => {

@@ -2674,6 +2674,14 @@ const fleetHandlers = HttpApiBuilder.group(
           harnessSessionId: found.attempt.harness_session_id,
           harnessInstanceId: found.attempt.harness_instance_id,
           running: found.attempt.status === "running",
+          // The operator's messages its worker has not taken yet (bug-forge C3 fix 2, L1),
+          // from the supervisor's memory: nothing of them is stored.
+          untaken: (written) =>
+            supervisor.untakenMessages({
+              targetId: row.targetId,
+              attemptId: params.attemptId,
+              written,
+            }),
         });
         return {
           attemptId: params.attemptId,

@@ -7191,6 +7191,95 @@ describe("the operator's message to a running worker (bug-forge C3, A12 W2)", ()
     }
   });
 
+  test("is held in memory until its harness takes it, so a reload still shows it; held nowhere else, and emptied once the transcript has it or the run ends (bug-forge C3 fix 2, L1)", async () => {
+    const world = newWorld();
+    const held = (attemptId: string, written: readonly string[] = []) =>
+      world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.untakenMessages({
+            targetId: TARGET,
+            attemptId,
+            written: new Set(written),
+          }),
+        ),
+      );
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      const printed = await printedWhile(async () => {
+        expect(
+          (await messageWorker(world, started.attemptId, WORDS))._tag,
+        ).toBe("Success");
+        expect(
+          (await messageWorker(world, started.attemptId, `${WORDS} (2)`))._tag,
+        ).toBe("Success");
+      });
+      const first = await held(started.attemptId);
+      expect(first.map((message) => message.text)).toEqual([
+        WORDS,
+        `${WORDS} (2)`,
+      ]);
+      const [one, two] = first;
+      // Another target's view of it holds nothing.
+      expect(
+        await world.run(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.untakenMessages({
+              targetId: "another-target",
+              attemptId: started.attemptId,
+              written: new Set(),
+            }),
+          ),
+        ),
+      ).toEqual([]);
+      // The harness takes the first: still shown until its transcript holds it.
+      await narrate(world, started.harnessSessionId, {
+        _tag: "taken",
+        messageIds: [one?.messageId ?? ""],
+      });
+      await Bun.sleep(30);
+      expect((await held(started.attemptId)).length).toBe(2);
+      // A replay whose transcript holds it drops it, for good.
+      expect(
+        (await held(started.attemptId, [one?.messageId ?? ""])).map(
+          (message) => message.messageId,
+        ),
+      ).toEqual([two?.messageId ?? "none"]);
+      expect(
+        (await held(started.attemptId)).map((message) => message.messageId),
+      ).toEqual([two?.messageId ?? "none"]);
+      // The run ends with the second never taken: the hold is emptied with it.
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      await until(
+        () => stillHeld(world, started.attemptId),
+        (still) => !still,
+      );
+      expect(await held(started.attemptId)).toEqual([]);
+      // Never stored: no log line, no database byte.
+      expect(printed).not.toContain("C3-OPERATOR-WORDS");
+      await world.runtime.dispose();
+      const files = ["hunt.sqlite", "hunt.sqlite-wal", "hunt.sqlite-shm"]
+        .map((name) => join(world.base, "fleet", "targets", TARGET, name))
+        .filter((path) => existsSync(path));
+      expect(files.length).toBeGreaterThan(0);
+      for (const path of files)
+        expect(readFileSync(path).includes("C3-OPERATOR-WORDS")).toBe(false);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("is refused, sending nothing, for a finished attempt, one of another target, and one winding down", async () => {
     const world = newWorld();
     try {

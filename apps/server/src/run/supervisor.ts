@@ -669,6 +669,24 @@ interface Supervised extends RunningAttempt {
 export const WORKER_END_GRACE: Duration.Input = "3 seconds";
 
 /**
+ * An operator message delivered into a running attempt, held **in memory** until its
+ * harness's transcript holds it (bug-forge C3 fix 2, L1). Its words are the operator's: never
+ * stored, never logged.
+ */
+export interface UntakenOperatorMessage {
+  readonly messageId: string;
+  readonly text: string;
+  readonly acceptedAt: number;
+}
+
+/**
+ * How long a message the harness reported taken is still held for a replay whose transcript
+ * does not name it (fix 2, L1): the moment between the take and the harness writing it, and a
+ * bound on a transcript entry that never carries its id.
+ */
+const TAKEN_HOLD_MS = 10_000;
+
+/**
  * What continuing one interrupted attempt needs (S7.3).
  *
  * Deliberately **not** `RunInput` with two extra fields: an intent id is absent, because a
@@ -817,6 +835,20 @@ export class RunSupervisor extends Context.Service<
       { readonly sentAt: number; readonly delivered: boolean },
       AttemptMessageRefused
     >;
+    /**
+     * The operator's messages this process delivered into a running attempt that its
+     * harness's transcript does not hold yet (bug-forge C3 fix 2, L1): a Pi worker takes a
+     * message only at its step's end, so until then a reload's replay would not show it.
+     * **In memory only**, as the conversations' queued steers are: never a row, an event or a
+     * log line. `written` is every message id the transcript just read holds; those are
+     * dropped here, as is one the harness took a while ago, and the whole attempt's once its
+     * run ends.
+     */
+    readonly untakenMessages: (input: {
+      readonly targetId: string;
+      readonly attemptId: string;
+      readonly written: ReadonlySet<string>;
+    }) => Effect.Effect<readonly UntakenOperatorMessage[]>;
     /**
      * The startup half of "the chain survives a restart": every intent whose chain is
      * waiting on a settled attempt is driven on from its stored position. Each target comes
@@ -999,6 +1031,7 @@ export class RunSupervisor extends Context.Service<
             detail: `attempt ${input.attemptId} is not running here: this server has no agent harness, so nothing was sent`,
           }),
         ),
+      untakenMessages: () => Effect.succeed([]),
       resumeChains: () => Effect.succeed(0),
       plannerStop: (input) =>
         Effect.fail(
@@ -1234,6 +1267,17 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /** What each supervisor registers so `running` can answer without asking a fiber. */
   const supervised = new Map<string, Supervised>();
+  /** Operator messages this process has sent, for their ids (fix 2). */
+  let operatorSends = 0;
+  /**
+   * The operator's messages each running attempt was sent and its transcript does not hold
+   * yet (bug-forge C3 fix 2, L1), by attempt then message id, with when the harness took each.
+   * In memory only; emptied as the transcript shows them and when the run ends.
+   */
+  const untaken = new Map<
+    string,
+    Map<string, UntakenOperatorMessage & { takenAt: number | undefined }>
+  >();
   /**
    * Every attempt whose supervisor is forked, from its first moment to its last (fix 3, F1):
    * Stop worker… on one still starting, before it is in {@link supervised}, says whose it
@@ -2046,6 +2090,22 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   }
 
+  /** The harness took held operator messages (fix 2, L1): their hold now runs out. */
+  const noteTaken = (
+    attemptId: string,
+    entry: HarnessNarration,
+  ): Effect.Effect<void> =>
+    Effect.sync(() => {
+      if (entry.detail._tag !== "taken") return;
+      const holding = untaken.get(attemptId);
+      if (holding === undefined) return;
+      for (const id of entry.detail.messageIds) {
+        const message = holding.get(id);
+        if (message !== undefined && message.takenAt === undefined)
+          message.takenAt = entry.at;
+      }
+    });
+
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
     attemptId: string,
@@ -2064,7 +2124,10 @@ const make = Effect.fnUntraced(function* (options?: {
     const outcome = yield* Effect.result(
       Stream.runForEach(harness.sessionEvents(harnessSessionId), (entry) =>
         Effect.andThen(
-          watchForWorkerEnd(attemptId, entry, callTools, subagentCalls),
+          Effect.andThen(
+            noteTaken(attemptId, entry),
+            watchForWorkerEnd(attemptId, entry, callTools, subagentCalls),
+          ),
           Effect.andThen(
             narratesOnSharedBus(entry)
               ? narrations.publish({
@@ -2758,6 +2821,7 @@ const make = Effect.fnUntraced(function* (options?: {
             // that never started gives its entry and activity back now.
             if (!started) {
               supervised.delete(ids.attemptId);
+              untaken.delete(ids.attemptId);
               yield* activity.end(ids.attemptId);
             }
             if (ending._tag === "stopped") {
@@ -3196,6 +3260,7 @@ const make = Effect.fnUntraced(function* (options?: {
             ? Effect.andThen(
                 Effect.sync(() => {
                   supervised.delete(ids.attemptId);
+                  untaken.delete(ids.attemptId);
                 }),
                 Effect.andThen(
                   activity.end(ids.attemptId),
@@ -4936,9 +5001,12 @@ const make = Effect.fnUntraced(function* (options?: {
               detail: `this attempt has ended: its worker ended attempt ${input.attemptId} with end_attempt, and bit is ending its session; nothing was sent`,
             });
           }
+          // One id per message, even two in one millisecond (fix 2, found by L1's test): a
+          // harness takes a message id once, so a shared one would drop the second.
+          operatorSends += 1;
           const messageId = derivedMessageId(
             `${input.attemptId}/operator`,
-            String(Date.now()),
+            `${String(Date.now())}/${String(operatorSends)}`,
           );
           // Preemptive, as the goal agent's and the planner's are: on top of the current step.
           const accepted = yield* Effect.result(
@@ -4961,6 +5029,15 @@ const make = Effect.fnUntraced(function* (options?: {
           }
           held.steered = true;
           const sentAt = Date.now();
+          // Held until the transcript has it (fix 2, L1): a reload before then still shows it.
+          const holding = untaken.get(input.attemptId) ?? new Map();
+          holding.set(messageId, {
+            messageId,
+            text: input.message,
+            acceptedAt: sentAt,
+            takenAt: undefined,
+          });
+          untaken.set(input.attemptId, holding);
           yield* publishSent(held, "operator", input.message, messageId);
           yield* Effect.logInfo("the operator messaged a worker attempt", {
             attemptId: input.attemptId,
@@ -4969,6 +5046,37 @@ const make = Effect.fnUntraced(function* (options?: {
           return { sentAt, delivered: accepted.success.delivered };
         }),
       );
+    });
+
+  const untakenMessages: RunSupervisor["Service"]["untakenMessages"] = (
+    input,
+  ) =>
+    Effect.sync(() => {
+      const holding = untaken.get(input.attemptId);
+      if (
+        holding === undefined ||
+        supervised.get(input.attemptId)?.targetId !== input.targetId
+      )
+        return [];
+      const now = Date.now();
+      const shown: UntakenOperatorMessage[] = [];
+      for (const [id, message] of holding) {
+        if (
+          input.written.has(id) ||
+          (message.takenAt !== undefined &&
+            now - message.takenAt > TAKEN_HOLD_MS)
+        ) {
+          holding.delete(id);
+          continue;
+        }
+        shown.push({
+          messageId: message.messageId,
+          text: message.text,
+          acceptedAt: message.acceptedAt,
+        });
+      }
+      if (holding.size === 0) untaken.delete(input.attemptId);
+      return shown.sort((left, right) => left.acceptedAt - right.acceptedAt);
     });
 
   const resumeChains: RunSupervisor["Service"]["resumeChains"] = Effect.fn(
@@ -5533,6 +5641,7 @@ const make = Effect.fnUntraced(function* (options?: {
     steer,
     goalMessage,
     operatorMessage,
+    untakenMessages,
     resumeChains,
     plannerStop,
     active: Effect.sync(() => {

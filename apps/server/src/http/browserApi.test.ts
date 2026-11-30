@@ -258,6 +258,7 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
           detail: `attempt ${input.attemptId} is not running in this suite`,
         }),
       ),
+    untakenMessages: () => Effect.succeed([]),
     resumeChains: () => Effect.succeed(0),
     plannerStop: (input) =>
       Effect.fail(
