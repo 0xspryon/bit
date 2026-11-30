@@ -1620,6 +1620,40 @@ describe("an intent's own suggestion (goal port P6)", () => {
   });
 });
 
+describe("the worker skills chosen for an intent (findings loop F3)", () => {
+  test("are one plain line of names, in order, above its workers; an intent with none has no such line", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-1",
+        status: "open",
+        workerSkills: ["race-window", "idor-two-accounts"],
+        chain: [worker("default", "a")],
+      }),
+      intentView({
+        intentId: "i-2",
+        status: "open",
+        chain: [worker("default", "a")],
+      }),
+    ]);
+    click(row("i-1").querySelector("button.expand") ?? document.body);
+    await settle();
+    const details = document.getElementById("intent-details-i-1");
+    const line = details?.querySelector("[data-worker-skills]") ?? null;
+    expect(text(line)).toBe("Skills: race-window, idor-two-accounts");
+    // In the Workers block, before the list of workers.
+    expect(
+      line?.nextElementSibling?.outerHTML.startsWith('<ol class="workers'),
+    ).toBe(true);
+    click(row("i-2").querySelector("button.expand") ?? document.body);
+    await settle();
+    expect(
+      document
+        .getElementById("intent-details-i-2")
+        ?.querySelector("[data-worker-skills]") ?? null,
+    ).toBeNull();
+  });
+});
+
 describe("intent history in the pills' words (goal port P6, Q2)", () => {
   test("a suggested worker's line names its instance and model by their labels, never the raw ids", async () => {
     await openIntents([
