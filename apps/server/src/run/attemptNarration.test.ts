@@ -21,7 +21,7 @@ import { HarnessTransportError } from "../harness/errors";
 import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 
-import { attemptNarration } from "./attemptNarration";
+import { attemptNarration, BIT_ENDED_TURN_TEXT } from "./attemptNarration";
 
 type Said = Pick<MessageEntry, "type" | "text" | "error"> &
   Partial<MessageEntry>;
@@ -40,6 +40,7 @@ const read = (
     readonly running?: boolean;
     readonly limit?: number;
     readonly untaken?: Parameters<typeof attemptNarration>[0]["untaken"];
+    readonly endAt?: number | null;
   },
   messages: () => Effect.Effect<readonly Said[], HarnessTransportError> = () =>
     Effect.succeed([]),
@@ -65,6 +66,7 @@ const read = (
       running: over.running ?? false,
       ...(over.limit === undefined ? {} : { limit: over.limit }),
       ...(over.untaken === undefined ? {} : { untaken: over.untaken }),
+      ...(over.endAt === undefined ? {} : { endAt: over.endAt }),
     }),
   );
 
@@ -197,6 +199,44 @@ describe("an attempt the harness still holds", () => {
     expect(answer.note).toBe(
       "From Scripted harness. Shortened to the most recent 2 items.",
     );
+  });
+});
+
+describe("bit's own cut after end_attempt (bug-forge C4, C3 review 3 N3)", () => {
+  const STOPPED = "[Request interrupted by user for tool use]";
+  const entries = (): readonly Said[] => [
+    {
+      type: "user",
+      text: STOPPED,
+      error: undefined,
+      marker: "interrupted",
+      at: 1_000,
+    },
+    { type: "assistant", text: "Ending now.", error: undefined, at: 2_000 },
+    {
+      type: "user",
+      text: STOPPED,
+      error: undefined,
+      marker: "interrupted",
+      at: 3_000,
+    },
+  ];
+  const markers = (answer: Awaited<ReturnType<typeof read>>) =>
+    answer.items
+      .filter((item) => item.headline === "interrupted")
+      .map((item) => item.body);
+
+  test("Claude Code's interrupt marker after the worker's end reads as bit ending the turn, not as a Stop", async () => {
+    const answer = await read({ endAt: 2_500 }, () =>
+      Effect.succeed(entries()),
+    );
+    // The one before the end is a Stop like any other; the one after it is bit's.
+    expect(markers(answer)).toEqual([STOPPED, BIT_ENDED_TURN_TEXT]);
+  });
+
+  test("without an end, every marker stays the harness's own words", async () => {
+    const answer = await read({ endAt: null }, () => Effect.succeed(entries()));
+    expect(markers(answer)).toEqual([STOPPED, STOPPED]);
   });
 });
 

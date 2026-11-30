@@ -67,6 +67,7 @@ import { callerScopeOf, ObservationStore } from "../persistence/store";
 import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { RunNarrations } from "./narration";
+import { BIT_ENDED_TURN_TEXT } from "./attemptNarration";
 import {
   AttemptEnds,
   AttemptSettlements,
@@ -496,6 +497,8 @@ const newWorld = (
       askTimeout: "2 seconds",
       summaryTimeout: "2 seconds",
       endGrace,
+      // A taken operator message's hold (bug-forge C3 fix 2, L1), short for a suite.
+      takenHoldMs: 300,
     }).pipe(
       Layer.provide(HarnessResolver.single),
       Layer.provide(Layer.succeed(AgentHarness, fake.harness)),
@@ -7333,6 +7336,176 @@ describe("the operator's message to a running worker (bug-forge C3, A12 W2)", ()
       // Only the wind-down request went in after the opening.
       expect(prompts.length).toBe(before + 1);
       expect(prompts.some((prompt) => prompt.text.includes(WORDS))).toBe(false);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+/* ── C3 review 3 carry-overs (bug-forge C4) ─────────────────────────────────── */
+
+describe("C3 review 3 carry-overs, pinned (bug-forge C4)", () => {
+  const WORDS = "C4-OPERATOR-WORDS: try PATCH /memo first.";
+  test("a Stop inside the end's grace: the grace that wakes after the run ended asks the harness nothing (L1)", async () => {
+    const world = newWorld(undefined, undefined, "400 millis");
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      await Bun.sleep(30);
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      await announceEnd(world, started.attemptId);
+      await Bun.sleep(30);
+      expect(fake.interrupts).toHaveLength(0);
+      const stopped = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.stop(started.attemptId)),
+      );
+      expect(stopped.status).toBe("succeeded");
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_inconclusive",
+      );
+      await until(
+        () => stillHeld(world, started.attemptId),
+        (still) => !still,
+      );
+      // The run is over well inside the grace: what it asked of the harness is all it asks.
+      const afterRun = fake.interrupts.length;
+      expect(afterRun).toBeGreaterThan(0);
+      await Bun.sleep(900);
+      expect(fake.interrupts).toHaveLength(afterRun);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a taken operator message leaves the hold once its window has passed, though the transcript never names it (R3-03, R3-04, N2)", async () => {
+    const world = newWorld();
+    const held = (attemptId: string) =>
+      world.run(
+        Effect.flatMap(RunSupervisor, (s) =>
+          s.untakenMessages({
+            targetId: TARGET,
+            attemptId,
+            written: new Set(),
+          }),
+        ),
+      );
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      expect((await messageWorker(world, started.attemptId, WORDS))._tag).toBe(
+        "Success",
+      );
+      const [one] = await held(started.attemptId);
+      await narrate(world, started.harnessSessionId, {
+        _tag: "taken",
+        messageIds: [one?.messageId ?? ""],
+      });
+      await Bun.sleep(30);
+      // Inside the window: still shown, as the transcript may not have it yet.
+      expect((await held(started.attemptId)).length).toBe(1);
+      await Bun.sleep(450);
+      // Past it: gone, though no transcript ever named its id.
+      expect(await held(started.attemptId)).toEqual([]);
+      // One never taken stays, however long it waits.
+      expect(
+        (await messageWorker(world, started.attemptId, `${WORDS} (2)`))._tag,
+      ).toBe("Success");
+      await Bun.sleep(450);
+      expect((await held(started.attemptId)).length).toBe(1);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("live, Claude Code's interrupt marker after bit's own cut reads as bit ending the turn; one from a Stop before any end does not (N3)", async () => {
+    const world = newWorld(undefined, undefined, "200 millis");
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const markers = world.runtime.runPromise(
+        Effect.flatMap(RunNarrations, (narrations) =>
+          Stream.runCollect(
+            Stream.take(
+              Stream.filter(
+                narrations.subscribe({ attemptId: started.attemptId }),
+                (item) => item.entry.detail._tag === "marker",
+              ),
+              2,
+            ),
+          ),
+        ),
+      );
+      await Bun.sleep(30);
+      const stopped = {
+        _tag: "marker" as const,
+        marker: "interrupted",
+        text: "[Request interrupted by user for tool use]",
+      };
+      // Before any end: the harness's own words.
+      await narrate(world, started.harnessSessionId, stopped);
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      await announceEnd(world, started.attemptId);
+      const fake = world.fake.session(started.harnessSessionId);
+      await until(
+        async () => fake.interrupts.length,
+        (count) => count > 0,
+      );
+      // After bit's cut: bit's.
+      await narrate(world, started.harnessSessionId, stopped);
+      const seen = [...(await markers)].map((item) =>
+        item.entry.detail._tag === "marker" ? item.entry.detail.text : "",
+      );
+      expect(seen).toEqual([stopped.text, BIT_ENDED_TURN_TEXT]);
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("after an end, a sub-agent's card refreshed with no new tool call does not cut the turn before the grace (R3-05)", async () => {
+    const world = newWorld(undefined, undefined, "30 seconds");
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(started.harnessSessionId);
+      fake.interruptEndsTurn = true;
+      await Bun.sleep(30);
+      // The sub-agent's one call so far, a Bash it ran before the end.
+      await narrateSubagent(world, started.harnessSessionId, 1, "Bash");
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        handoffSummary: SUMMARY,
+      });
+      await announceEnd(world, started.attemptId);
+      await Bun.sleep(100);
+      // The same card again — its closing words, no call — is not a tool call.
+      await narrateSubagent(world, started.harnessSessionId, 1, "Bash");
+      await Bun.sleep(300);
+      expect(fake.interrupts).toHaveLength(0);
+      // A real call after it still cuts at once.
+      await narrateSubagent(world, started.harnessSessionId, 2, "Bash");
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_inconclusive",
+      );
+      expect(fake.interrupts.length).toBeGreaterThan(0);
     } finally {
       await world.runtime.dispose();
     }

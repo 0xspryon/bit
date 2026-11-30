@@ -405,6 +405,35 @@ describe("reconciling an attempt a previous process left running", () => {
     expect(status).toBe("running");
   });
 
+  // C3 review 3, L2 (R3-07): a wind-down's end whose harness still reports a turn running at
+  // startup is not the wind-down's answer — its worker runs on — so the sweep leaves it.
+  test("a wind-down end whose session the harness still reports running is left running, its wind-down unanswered", async () => {
+    const path = newDatabasePath();
+    const outcome = await withRecovery(
+      path,
+      { [SESSION]: "running" },
+      (store) =>
+        Effect.gen(function* () {
+          yield* seed(store, "attempt-1");
+          yield* store.recordAttemptWindDown({
+            attemptId: "attempt-1",
+            why: "paused",
+            message: "Your goal was paused: wrap up.",
+          });
+          yield* store.recordAttemptEnd(caller("attempt-1", 0), {
+            operationId: "end-1",
+            reason: "Wrapping up.",
+            handoffSummary: "Tried POST /redeem twice: 409 both times.",
+          });
+          yield* reconcileUnsettledAttempts();
+          return yield* store.loadAttempt("attempt-1", TARGET);
+        }),
+    );
+    expect(outcome?.status).toBe("running");
+    expect(outcome?.wind_down_end).toBeNull();
+    expect(outcome?.write_fence).toBe(0);
+  });
+
   test("an attempt with no session recorded is uncertain, and says why", async () => {
     // A process that died between creating a session and recording its id leaves this.
     // There is nothing to ask, and that is not the same as nothing having happened.

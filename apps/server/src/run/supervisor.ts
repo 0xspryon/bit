@@ -183,6 +183,7 @@ import { agentNamed, briefText } from "../agent/promptTexts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
 import { optionalBitSkills } from "../skills/skillStore";
+import { BIT_ENDED_TURN_TEXT } from "./attemptNarration";
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
@@ -658,6 +659,13 @@ interface Supervised extends RunningAttempt {
   endAt: number | undefined;
   /** When bit asked the harness to end that turn (M1): asked once. */
   endCutAt: number | undefined;
+  /**
+   * Set when the run's own finalizer begins (bug-forge C4, C3 review 3 L1): the run is over,
+   * whatever ended it. A grace or a backstop forked into the service scope that wakes after
+   * this asks nothing of the harness — its session may be closed, or, once Resume reopens it
+   * under the same id for a new attempt, someone else's.
+   */
+  runOver: boolean;
 }
 
 /**
@@ -950,6 +958,8 @@ export class RunSupervisor extends Context.Service<
     readonly summaryTimeout?: Duration.Input | undefined;
     /** {@link WORKER_END_GRACE}, shorter for a suite. */
     readonly endGrace?: Duration.Input | undefined;
+    /** {@link TAKEN_HOLD_MS}, shorter for a suite. */
+    readonly takenHoldMs?: number | undefined;
   }): Layer.Layer<
     RunSupervisor,
     never,
@@ -1197,10 +1207,12 @@ const make = Effect.fnUntraced(function* (options?: {
   readonly askTimeout?: Duration.Input | undefined;
   readonly summaryTimeout?: Duration.Input | undefined;
   readonly endGrace?: Duration.Input | undefined;
+  readonly takenHoldMs?: number | undefined;
 }) {
   const askTimeout = options?.askTimeout ?? SETTLEMENT_ASK_TIMEOUT;
   const summaryTimeout = options?.summaryTimeout ?? HANDOFF_SUMMARY_TIMEOUT;
   const endGrace = options?.endGrace ?? WORKER_END_GRACE;
+  const takenHoldMs = options?.takenHoldMs ?? TAKEN_HOLD_MS;
   /**
    * The only thing in this file that knows there is more than one harness.
    *
@@ -1896,7 +1908,14 @@ const make = Effect.fnUntraced(function* (options?: {
     const now = Date.now();
     const go = yield* held.lock.withPermit(
       Effect.sync(() => {
-        if (held.ending || held.endCutAt !== undefined) return false;
+        // The run is over (C4, C3 review 3 L1): its session is not this grace's to touch.
+        if (
+          held.ending ||
+          held.runOver ||
+          held.endCutAt !== undefined ||
+          supervised.get(held.attemptId) !== held
+        )
+          return false;
         held.endCutAt = now;
         return true;
       }),
@@ -1922,7 +1941,7 @@ const make = Effect.fnUntraced(function* (options?: {
         { attemptId: held.attemptId, detail: asked.failure.message },
       );
     yield* Effect.sleep(askTimeout);
-    if (held.ending) return;
+    if (held.ending || held.runOver) return;
     const fiber = yield* FiberMap.get(fibers, held.attemptId);
     if (Option.isNone(fiber)) return;
     yield* Effect.logWarning(
@@ -2096,21 +2115,55 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   }
 
-  /** The harness took held operator messages (fix 2, L1): their hold now runs out. */
+  /**
+   * The harness took held operator messages (fix 2, L1): their hold now runs out, and each
+   * leaves the hold on its own once its window has passed (C4, C3 review 3 N2), not only
+   * when a page's replay reads it — a long run with no reload keeps no operator's words.
+   */
   const noteTaken = (
     attemptId: string,
     entry: HarnessNarration,
   ): Effect.Effect<void> =>
-    Effect.sync(() => {
-      if (entry.detail._tag !== "taken") return;
+    Effect.suspend(() => {
+      if (entry.detail._tag !== "taken") return Effect.void;
       const holding = untaken.get(attemptId);
-      if (holding === undefined) return;
+      if (holding === undefined) return Effect.void;
+      const noted: string[] = [];
       for (const id of entry.detail.messageIds) {
         const message = holding.messages.get(id);
-        if (message !== undefined && message.takenAt === undefined)
+        if (message !== undefined && message.takenAt === undefined) {
           message.takenAt = entry.at;
+          noted.push(id);
+        }
       }
+      if (noted.length === 0) return Effect.void;
+      const drop = Effect.sync(() => {
+        for (const id of noted) holding.messages.delete(id);
+        if (holding.messages.size === 0 && untaken.get(attemptId) === holding)
+          untaken.delete(attemptId);
+      });
+      return Effect.asVoid(
+        Effect.forkIn(
+          Effect.andThen(Effect.sleep(Duration.millis(takenHoldMs)), drop),
+          serviceScope,
+        ),
+      );
     });
+
+  /**
+   * Claude Code's interrupt marker where bit itself ended the turn after the worker's
+   * end_attempt (bug-forge C4, C3 review 3 N3): said as bit's cut, never as a Stop of the
+   * operator's — the replay says the same (`attemptNarration.ts`).
+   */
+  const endCutMarker = (
+    attemptId: string,
+    entry: HarnessNarration,
+  ): HarnessNarration =>
+    entry.detail._tag === "marker" &&
+    entry.detail.marker === "interrupted" &&
+    supervised.get(attemptId)?.endCutAt !== undefined
+      ? { ...entry, detail: { ...entry.detail, text: BIT_ENDED_TURN_TEXT } }
+      : entry;
 
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
@@ -2140,7 +2193,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   targetId,
                   subject: { _tag: "attempt", attemptId },
                   harnessSessionId,
-                  entry,
+                  entry: endCutMarker(attemptId, entry),
                 })
               : Effect.void,
             Effect.suspend(() => {
@@ -2821,6 +2874,9 @@ const make = Effect.fnUntraced(function* (options?: {
 
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            // From here no grace of this run asks its harness anything (C4, L1).
+            const over = supervised.get(ids.attemptId);
+            if (over !== undefined) over.runOver = true;
             // A run that started keeps its entry here — its place under the target's cap —
             // and its activity until its chain step has taken the handoff summary and ended
             // the session (fix 1, H1): released at the very end of this fiber, below. One
@@ -3006,6 +3062,7 @@ const make = Effect.fnUntraced(function* (options?: {
           workerEnded: undefined,
           endAt: undefined,
           endCutAt: undefined,
+          runOver: false,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -5066,14 +5123,10 @@ const make = Effect.fnUntraced(function* (options?: {
       const holding = untaken.get(input.attemptId);
       if (holding === undefined || holding.targetId !== input.targetId)
         return [];
-      const now = Date.now();
+      // One the harness took a while ago leaves on its own timer (`noteTaken`, C4 N2).
       const shown: UntakenOperatorMessage[] = [];
       for (const [id, message] of holding.messages) {
-        if (
-          input.written.has(id) ||
-          (message.takenAt !== undefined &&
-            now - message.takenAt > TAKEN_HOLD_MS)
-        ) {
+        if (input.written.has(id)) {
           holding.messages.delete(id);
           continue;
         }

@@ -177,6 +177,32 @@ const untakenItem = (
   return { ...frame, id: `untaken:${message.messageId}` };
 };
 
+/**
+ * What Claude Code's interrupt marker (`[Request interrupted by user for tool use]`) says when
+ * bit itself ended the worker's turn after its end_attempt (bug-forge C4, C3 review 3 N3): the
+ * marker reads as the operator's Stop otherwise.
+ */
+export const BIT_ENDED_TURN_TEXT =
+  "bit ended the worker's turn: it had ended its attempt with end_attempt";
+
+/**
+ * The interrupt markers after the worker's end — bit's cut, never a Stop of the operator's,
+ * which an ended attempt no longer takes — said as {@link BIT_ENDED_TURN_TEXT}.
+ */
+const endCutMarkers = (
+  items: readonly LiveItem[],
+  endAt: number | null | undefined,
+): readonly LiveItem[] =>
+  endAt === null || endAt === undefined
+    ? items
+    : items.map((item) =>
+        item.kind === "turn.other" &&
+        item.headline === "interrupted" &&
+        item.at >= endAt
+          ? { ...item, body: BIT_ENDED_TURN_TEXT }
+          : item,
+      );
+
 /** How long the harness is given to answer: a round's five seconds, for its reasons. */
 export const ATTEMPT_NARRATION_FETCH_TIMEOUT: Duration.Input = "5 seconds";
 
@@ -211,6 +237,11 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
   readonly harnessInstanceId: string | null;
   /** Whether the attempt runs now: an empty answer is then `pending`, not `none`. */
   readonly running: boolean;
+  /**
+   * When its worker ended it with end_attempt (the row's `end_at`): Claude Code's interrupt
+   * marker after it is bit's own cut, and says so (bug-forge C4, C3 review 3 N3).
+   */
+  readonly endAt?: number | null | undefined;
   readonly limit?: number | undefined;
   readonly fetchTimeout?: Duration.Input | undefined;
   /**
@@ -292,13 +323,16 @@ export const attemptNarration = Effect.fnUntraced(function* (input: {
         );
   }
   const { entries, classify } = attemptUserEntries(fetched.success);
-  const projected = projectReplay({
-    entries,
-    subject: { _tag: "attempt", attemptId: input.attemptId },
-    harnessSessionId: sessionId,
-    users: classify,
-    fallbackAt: Date.now(),
-  }).items;
+  const projected = endCutMarkers(
+    projectReplay({
+      entries,
+      subject: { _tag: "attempt", attemptId: input.attemptId },
+      harnessSessionId: sessionId,
+      users: classify,
+      fallbackAt: Date.now(),
+    }).items,
+    input.endAt,
+  );
   // Read from the harness's own entries: the operator bubble the replay draws keeps none.
   const written = new Set(
     fetched.success.flatMap((entry) => entry.messageIds ?? []),
