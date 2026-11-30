@@ -124,6 +124,7 @@ import {
 import {
   WORKER_BRIEF,
   WORKER_ASSET_LINKS_PROTOCOL,
+  FACTS_HEADING,
   factsBlock,
   WORKER_DATA_RULE,
   attemptSteerMessage,
@@ -8849,6 +8850,67 @@ describe("a worker is told the facts its attempt started under (findings loop F2
           ),
         );
         expect(recorded._tag).toBe("Success");
+      } finally {
+        await world.runtime.dispose();
+      }
+    },
+  );
+
+  test.each([
+    ["reopened in its own session", true],
+    ["resumed in a fresh session", false],
+  ] as const)(
+    "a worker paused before facts existed (no revision stamped), %s: only the fresh session is told the current set (F2 review 1, L3)",
+    async (_label, reopenable) => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = reopenable;
+        const intentId = await seed(world, 1);
+        const paused = await pausedAttempt(world, intentId);
+        // As a database from before `0033` holds it: started with no facts, no stamp.
+        const database = new Database(huntPath(world));
+        database
+          .query("UPDATE attempts SET facts_revision = NULL WHERE id = ?")
+          .run(paused.attemptId);
+        database.close();
+        await write(world, "FACT ONE.");
+        const resumed = await resumedOk(world, intentId, paused.attemptId);
+        const prompt = promptOf(world, resumed.harnessSessionId);
+        const row = (await attemptsOf(world, intentId))[1];
+        // What it records copies its stamp.
+        const recorded = await onStore(world, (store) =>
+          store.recordObservation(
+            {
+              _tag: "attempt",
+              callerScope: `${TARGET}/${resumed.attemptId}`,
+              targetId: TARGET,
+              intentId,
+              attemptId: resumed.attemptId,
+              harnessSessionId: resumed.harnessSessionId,
+              workerId: row?.worker_id ?? "",
+              attemptFence: row?.write_fence ?? 0,
+            },
+            multiCaseInput({ operationId: "op-after-upgrade" }),
+          ),
+        );
+        const after = new Database(huntPath(world), { readonly: true });
+        const copied = after
+          .query("SELECT facts_revision FROM observations WHERE id = ?")
+          .get(recorded.observationId) as { facts_revision: number | null };
+        after.close();
+        if (reopenable) {
+          // Its own session, which was told none and keeps the prompt it was opened
+          // with: no block, and no revision claimed for it or for what it records.
+          expect(resumed.harnessSessionId).toBe(paused.harnessSessionId);
+          expect(prompt).not.toContain(FACTS_HEADING);
+          expect(await stampsOf(world, intentId)).toEqual([null, null]);
+          expect(copied.facts_revision).toBeNull();
+        } else {
+          // A new session reads the prompt it is given: the current set, stamped.
+          expect(prompt).toContain(factsBlock(["FACT ONE."]));
+          expect(await stampsOf(world, intentId)).toEqual([null, 1]);
+          expect(copied.facts_revision).toBe(1);
+        }
       } finally {
         await world.runtime.dispose();
       }

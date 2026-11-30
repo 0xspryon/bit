@@ -3937,14 +3937,25 @@ const make = Effect.fnUntraced(function* (options?: {
          * whatever was approved since. Any other start, a Resume in another worker
          * included, takes the target's current set. The revision read here is the one
          * stamped on the new attempt's row, so the row names what was rendered.
+         *
+         * One attempt is told none (F2 review 1, L3): one that reopens the **session** of an
+         * attempt started before facts existed (no revision stamped). That session was
+         * never told any, and a harness keeps the system prompt a session was first opened
+         * with, so the reopened attempt keeps the null stamp and its prompt has no facts
+         * block; its observations copy the null.
          */
         const carriesOn =
           start.continuation?.replacesAttemptId ??
           (start.mode._tag === "continue" ? start.resumedFrom : undefined);
+        const toldNone =
+          reopen !== undefined &&
+          from !== undefined &&
+          from.facts_revision === null;
         const facts = yield* Effect.result(
           Effect.scoped(
             Effect.flatMap(stores.open(input.targetId), (store) =>
               Effect.gen(function* () {
+                if (toldNone) return undefined;
                 const before =
                   carriesOn === undefined
                     ? undefined
@@ -3966,7 +3977,7 @@ const make = Effect.fnUntraced(function* (options?: {
         // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
         const systemPrompt = roleSystemPrompt(agent.success.persona, {
           role: "worker",
-          facts: facts.success.facts.map((fact) => fact.body),
+          facts: facts.success?.facts.map((fact) => fact.body) ?? null,
         });
 
         const dispatch: Dispatch = {
@@ -3991,7 +4002,7 @@ const make = Effect.fnUntraced(function* (options?: {
           task,
           briefing,
           systemPrompt,
-          factsRevision: facts.success.revision,
+          factsRevision: facts.success?.revision,
           fallback: choice.fallback,
           chain: {
             run: claim.chainRun,
