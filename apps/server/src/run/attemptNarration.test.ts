@@ -8,6 +8,7 @@ import { Effect } from "effect";
 
 import {
   attemptStopMessage,
+  END_ATTEMPT_REMINDER_BRIEF,
   END_ATTEMPT_REMINDER_TEXT,
   endAttemptReminderMessage,
   goalAgentWorkerMessage,
@@ -130,7 +131,7 @@ describe("an attempt the harness still holds", () => {
         { type: "assistant", text: "Memo route first.", error: undefined },
         {
           type: "user",
-          text: endAttemptReminderMessage(),
+          text: endAttemptReminderMessage(END_ATTEMPT_REMINDER_BRIEF),
           error: undefined,
         },
         {

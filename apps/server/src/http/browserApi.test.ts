@@ -91,7 +91,11 @@ import { InstanceId } from "../harness/identity";
 import { HarnessResolver } from "../harness/resolver";
 import { stubHarness, STUB_INSTANCE } from "../harness/stubHarness";
 import type { MessageEntry, NarrationDetail } from "../harness/agentHarness";
-import { resumedSessionMessage, taskReadyMessage } from "@bit/prompts";
+import {
+  RESUMED_SESSION_BRIEF,
+  resumedSessionMessage,
+  taskReadyMessage,
+} from "@bit/prompts";
 import { LIVE_HEARTBEAT } from "../run/liveTranscript";
 import { RunNarrations } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
@@ -206,7 +210,7 @@ const cutSession = (): readonly MessageEntry[] => [
   said("assistant", "CUT-HEAD-WORK"),
   said(
     "user",
-    resumedSessionMessage({
+    resumedSessionMessage(RESUMED_SESSION_BRIEF, {
       attemptId: "at_cut_C",
       previousAttemptId: "at_cut_B",
       previousNumber: 2,
@@ -221,7 +225,7 @@ const reopenedSession = (): readonly MessageEntry[] => [
   said("assistant", "OPENER-WORK"),
   said(
     "user",
-    resumedSessionMessage({
+    resumedSessionMessage(RESUMED_SESSION_BRIEF, {
       attemptId: "at_reopened",
       previousAttemptId: "at_opener",
       previousNumber: 1,

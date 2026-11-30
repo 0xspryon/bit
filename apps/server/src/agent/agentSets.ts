@@ -82,6 +82,7 @@ import {
   type FolderRead,
 } from "./agentFiles";
 import { planAgentDelete, usageOf } from "./agentUsage";
+import { scanBriefFolder } from "./briefScan";
 
 type Fleet = FleetStore["Service"];
 type Stores = TargetStores["Service"];
@@ -132,6 +133,15 @@ const lockOf = (targetId: string): Semaphore.Semaphore => {
   return lock;
 };
 
+/** Whether a scan of the target's folder runs now (both pages' `scanning`). */
+export const isScanning = (targetId: string): boolean => scanning.has(targetId);
+
+/** Runs `effect` holding the target's scan lock, as a delete does (bug-forge E). */
+export const withScanLock = <A, E, R>(
+  targetId: string,
+  effect: Effect.Effect<A, E, R>,
+) => Semaphore.withPermit(lockOf(targetId))(effect);
+
 /** Runs `effect` holding the target's lock, counted as a scan while it runs. */
 const asScan = <A, E, R>(targetId: string, effect: Effect.Effect<A, E, R>) =>
   Semaphore.withPermit(lockOf(targetId))(
@@ -150,7 +160,7 @@ const asScan = <A, E, R>(targetId: string, effect: Effect.Effect<A, E, R>) =>
   );
 
 /** The default folder of one registered target. */
-const defaultFolderOf = (fleet: Fleet, targetId: string) =>
+export const defaultFolderOf = (fleet: Fleet, targetId: string) =>
   Effect.map(fleet.target(targetId), (row) =>
     defaultAgentFolder({
       workspacePath: row?.workspacePath,
@@ -462,10 +472,26 @@ const prepareFolder = (folder: string): string | undefined => {
 };
 
 /**
- * One scan of `folder` for the target (this module's header). Answers the view. Never fails
- * for a folder it cannot read: that is said in the view's `error`.
+ * One scan of `folder` for the target (this module's header): the agents half, then the
+ * briefs half (`briefScan.ts`, bug-forge E) — one Refresh reads both, each seeded and read on
+ * its own. Never fails for a folder it cannot read: that is said in each view's `error`.
  */
 const scanFolder = (
+  fleet: Fleet,
+  stores: Stores,
+  targetId: string,
+  folder: string,
+) =>
+  Effect.gen(function* () {
+    yield* scanAgentsFolder(fleet, stores, targetId, folder);
+    const now = yield* Clock.currentTimeMillis;
+    // The agents half made the folder when it could; what stops it stops both halves.
+    const unusable = yield* Effect.sync(() => prepareFolder(folder));
+    yield* scanBriefFolder(stores, targetId, folder, unusable, now);
+  });
+
+/** The agents half of one scan (this module's header, steps 1–5). */
+const scanAgentsFolder = (
   fleet: Fleet,
   stores: Stores,
   targetId: string,
@@ -622,7 +648,7 @@ const scanFolder = (
   });
 
 /** The folder a target reads: its setting, or its default folder before it has one. */
-const folderOf = (fleet: Fleet, stores: Stores, targetId: string) =>
+export const folderOf = (fleet: Fleet, stores: Stores, targetId: string) =>
   Effect.gen(function* () {
     const set = yield* withTargetStore(stores, targetId, (store) =>
       store.agentSet(targetId),
@@ -815,7 +841,7 @@ const folderKey = (folder: string): string => {
  * same files, so they show a missing file as missing too, and each deletes its own copy.
  * One target whose store cannot be read is left out rather than failing the plan.
  */
-const otherTargetsReading = (
+export const otherTargetsReading = (
   fleet: Fleet,
   stores: Stores,
   targetId: string,

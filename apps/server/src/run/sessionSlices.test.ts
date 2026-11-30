@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  RESUMED_SESSION_BRIEF,
   resumedSessionMessage,
   taskReadyMessage,
   wrapBitMessage,
@@ -23,7 +24,7 @@ const said = (type: string, text: string): MessageEntry => ({
 const reopened = (attemptId: string, previous: string) =>
   said(
     "user",
-    resumedSessionMessage({
+    resumedSessionMessage(RESUMED_SESSION_BRIEF, {
       attemptId,
       previousAttemptId: previous,
       previousNumber: 1,
@@ -89,7 +90,7 @@ describe("one session, several attempts", () => {
   test("an agent quoting the resume message is not a mark: only bit's user entries are", () => {
     const quoted = said(
       "assistant",
-      resumedSessionMessage({
+      resumedSessionMessage(RESUMED_SESSION_BRIEF, {
         attemptId: "att_X",
         previousAttemptId: "att_A",
         previousNumber: 1,

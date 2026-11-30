@@ -24,6 +24,7 @@ import {
 } from "@bit/contracts";
 import {
   agentLabel,
+  briefTemplate,
   builtInBrief,
   builtInDefinition,
   roleSpec,
@@ -59,15 +60,34 @@ export const definitionText = (
 ): Effect.Effect<PromptTemplate> =>
   Effect.succeed(builtInMoment(definitionId, moment));
 
-/** bit's text for one brief. */
+/**
+ * The target's text for one brief (bug-forge E, A10 B1): the stored copy its last scan read
+ * from `briefs/` — kept, and still sent, while its file is missing or not offered — or bit's
+ * own text when the target holds none. Read at each send, so a session gets a Refresh's text
+ * from its next brief on. **When** the brief is sent is the caller's, never the file's.
+ *
+ * A store that cannot be read sends bit's text and says so in the log: a brief is never
+ * withheld for want of the operator's wording.
+ */
 export const briefText = (
-  _store: Store,
-  _targetId: string,
+  store: Store,
+  targetId: string,
   briefId: BriefSpec["id"],
 ): Effect.Effect<PromptTemplate> => {
   const spec = builtInBrief(briefId);
   if (spec === undefined) throw new Error(`bit defines no brief ${briefId}`);
-  return Effect.succeed(spec.builtIn);
+  return store.briefRecord(targetId, briefId).pipe(
+    Effect.map((record) => briefTemplate(briefId, record?.body)),
+    Effect.catchCause((cause) =>
+      Effect.as(
+        Effect.logWarning(
+          "a target's stored brief could not be read; bit sends its own text",
+          { targetId, briefId, cause },
+        ),
+        spec.builtIn,
+      ),
+    ),
+  );
 };
 
 /** A role's built-in definition id: whose opening is its protocol. */

@@ -184,6 +184,13 @@ import {
   refreshAgents,
   setAgentFolder,
 } from "../agent/agentSets";
+import {
+  briefDeletePlan,
+  briefDetail,
+  briefFolderView,
+  deleteBrief,
+  refreshBriefs,
+} from "../agent/briefSets";
 import { chooseImporterModel } from "../import/importerModel";
 import { importSessionAgent } from "../import/importerHistory";
 import { importerSessionTitles } from "../import/importerTitle";
@@ -3231,6 +3238,74 @@ const fleetHandlers = HttpApiBuilder.group(
           Effect.catch((error) =>
             error._tag === "AgentNotFound" ||
             error._tag === "AgentDeleteRefused"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** Target settings › Briefs (A10 B1, bug-forge E): every moment, what bit sends. */
+      briefFolder: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* briefFolderView(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      /** Refresh from Briefs: the one scan of agents and briefs. */
+      refreshBriefs: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* refreshBriefs(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      /** One brief, read-only (A10 B4, B5). */
+      briefDetail: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* briefDetail(
+          fleet,
+          stores,
+          row.targetId,
+          params.moment,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "BriefNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** What deleting a brief's stored copy does (A10 B7). */
+      briefDeletePlan: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* briefDeletePlan(
+          fleet,
+          stores,
+          row.targetId,
+          params.moment,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "BriefNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** Deletes the stored copy of a brief whose file is missing (A10 B7). */
+      deleteBrief: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* deleteBrief(
+          fleet,
+          stores,
+          row.targetId,
+          params.moment,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "BriefNotFound" ||
+            error._tag === "BriefDeleteRefused"
               ? Effect.fail(error)
               : Effect.die(error),
           ),

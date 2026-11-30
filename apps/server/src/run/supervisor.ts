@@ -3278,10 +3278,16 @@ const make = Effect.fnUntraced(function* (options?: {
                 const failed =
                   said._tag === "Success" && said.success.outcome === "failed";
                 if (row !== undefined && row.end_at === null && !failed) {
+                  // The target's wording for it (bug-forge E); when it is sent stays bit's.
+                  const reminder = yield* briefText(
+                    store,
+                    input.targetId,
+                    "end-attempt-reminder",
+                  );
                   const sent = yield* Effect.result(
                     harness.prompt(
                       harnessSessionId,
-                      endAttemptReminderMessage(),
+                      endAttemptReminderMessage(reminder),
                       {
                         _tag: "steer",
                         urgency: "queued",
@@ -3598,6 +3604,12 @@ const make = Effect.fnUntraced(function* (options?: {
                   input.targetId,
                   "worker-attempt",
                 ),
+                // The reopened session's own text (bug-forge E): its first line stays bit's.
+                resumedTemplate: briefText(
+                  store,
+                  input.targetId,
+                  "resumed-session",
+                ),
                 // "Run at most (whole target)" (goal port W1).
                 runLimit: store.targetRunLimit(input.targetId),
                 drafts: Effect.orElseSucceed(
@@ -3614,6 +3626,7 @@ const make = Effect.fnUntraced(function* (options?: {
           settings,
           template,
           attemptTemplate,
+          resumedTemplate,
           scope,
           drafts,
           runLimit,
@@ -3864,7 +3877,7 @@ const make = Effect.fnUntraced(function* (options?: {
         // any other start gets the trigger pointing at its task.
         const task =
           told !== undefined
-            ? resumedSessionMessage({
+            ? resumedSessionMessage(resumedTemplate, {
                 attemptId,
                 previousAttemptId: told.row.id,
                 previousNumber: told.number,
