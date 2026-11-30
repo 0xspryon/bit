@@ -2480,6 +2480,22 @@ const facts = statements(
 );
 
 /**
+ * `0034`: **the facts a goal-agent session was last told** (findings loop F2, fix 1).
+ *
+ * `goal_sessions.facts_revision`: the target's facts revision the session's agent was last
+ * given — in its system prompt when its harness session was first opened, or since then
+ * ahead of a message. Null on a session opened before this migration: it was told none, so
+ * its next message carries the current set.
+ *
+ * It is not what the session's *system prompt* holds: that is `system_prompt`, recorded as
+ * sent at the first open and sent again unchanged on every resume, because a harness keeps
+ * the system prompt a session was first opened with (measured on Claude Code).
+ */
+const goalSessionFacts = statements(
+  `ALTER TABLE goal_sessions ADD COLUMN facts_revision INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2531,6 +2547,7 @@ export const MIGRATIONS: Record<
   "0031_inconclusive_reason": inconclusiveReason,
   "0032_skill_records": skillRecords,
   "0033_facts": facts,
+  "0034_goal_session_facts": goalSessionFacts,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

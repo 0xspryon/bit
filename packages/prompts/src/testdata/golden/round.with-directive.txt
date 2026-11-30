@@ -161,6 +161,10 @@ FACTS ABOUT THIS TARGET
 
 The operator has approved no facts about this target yet.
 
+When you learn something every agent working this target should know — a rate limit,
+an account detail, a host that is out of scope, a quirk that cost you time — save it with
+register_fact.
+
 A DIRECTIVE FROM THE GOAL AGENT
 
 This round was opened to carry out an instruction from the goal's own agent,

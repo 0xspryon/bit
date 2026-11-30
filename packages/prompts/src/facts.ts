@@ -2,29 +2,46 @@
  * The facts block (findings loop F2): a target's approved facts, in the system prompt of
  * every role but the importer.
  *
- * **In the system prompt, never in a message**: a harness compacts a conversation, and a
- * compaction must not be able to drop or reword a fact. So the block is part of what a
- * session is opened with — a worker's from the facts revision its attempt was stamped with
- * (on a resume and a reopened session too), a planner stage's and the goal agent's from the
- * revision current when the prompt is built.
+ * **In the system prompt**: a harness compacts a conversation, and a compaction must not be
+ * able to drop or reword a fact. So the block is part of what a session is opened with — a
+ * worker's from the facts revision its attempt was stamped with (on a resume and a reopened
+ * session too), a planner stage's from the revision current when its prompt is built, and
+ * the goal agent's from the revision current when its harness session is first opened.
+ *
+ * **One exception, the goal agent** (F2 fix 1): its session lives across changes of the
+ * set, and a harness does not take a new system prompt into a session it resumes (measured
+ * on Claude Code). So when the set changed since a goal-agent session was last told it, the
+ * current block goes ahead of the next message into that session, in bit's own tag
+ * ({@link factsChangedMessage}). That is the one place facts travel in a message.
  *
  * The block is the list, word for word: each fact as the operator approved it, numbered,
- * oldest first so a new fact is added at the end. With none it says so in one sentence.
+ * oldest first so a new fact is added at the end. With none it says so in one sentence. It
+ * ends with one sentence on saving a new fact: every role that is given the block has
+ * `register_fact`.
  *
  * Browser-safe.
  */
+import { wrapBitMessage } from "./tag";
 import { neutraliseTag } from "./template";
 
 /** The block's first line, so a reader and a test can find it. */
 export const FACTS_HEADING = "FACTS ABOUT THIS TARGET";
 
-/** The whole block when the target has no approved fact. */
+/** What the block says in place of the list when the target has no approved fact. */
 export const NO_FACTS_SENTENCE =
   "The operator has approved no facts about this target yet.";
 
 const FACTS_INTRO = `The operator approved every fact below. Each is true of this target and
 binds you: work from them, do what they say and leave alone what they say not to
 touch. Do not spend a test on re-checking one.`;
+
+/**
+ * The block's last sentence (F2 fix 1): what to do with something worth every agent's
+ * knowing. `register_fact`'s own description says what is and is not worth storing.
+ */
+export const SAVE_A_FACT_SENTENCE = `When you learn something every agent working this target should know — a rate limit,
+an account detail, a host that is out of scope, a quirk that cost you time — save it with
+register_fact.`;
 
 /** One fact as a numbered paragraph; its own later lines sit under its first. */
 const numbered = (body: string, index: number): string => {
@@ -40,28 +57,30 @@ const numbered = (body: string, index: number): string => {
 /** The facts block for `facts`, in the order given. */
 export const factsBlock = (facts: readonly string[]): string =>
   facts.length === 0
-    ? `${FACTS_HEADING}\n\n${NO_FACTS_SENTENCE}`
-    : `${FACTS_HEADING}\n\n${FACTS_INTRO}\n\n${facts.map(numbered).join("\n\n")}`;
+    ? `${FACTS_HEADING}\n\n${NO_FACTS_SENTENCE}\n\n${SAVE_A_FACT_SENTENCE}`
+    : `${FACTS_HEADING}\n\n${FACTS_INTRO}\n\n${facts.map(numbered).join("\n\n")}\n\n${SAVE_A_FACT_SENTENCE}`;
 
 /** The `facts` locked block, as a template's spec declares it. */
 export const FACTS_BLOCK = {
   id: "facts",
   label: "Facts",
-  why: "Inserted by the app: the target's approved facts, word for word. A worker gets the set its attempt started with; a planner stage and the goal agent get the current one.",
+  why: "Inserted by the app: the target's approved facts, word for word. A worker gets the set its attempt started with; a planner stage gets the current one; the goal agent gets the one current when its session is first opened, and a changed set with its next message.",
 } as const;
 
 /**
- * Where a recorded system prompt takes its facts (the goal agent's, which is recorded once
- * and reopened later): a line of its own that {@link withFacts} fills at every open, so a
- * session resumed after an approval is opened with the current set.
+ * What bit puts ahead of the next message into a goal-agent session whose facts are out of
+ * date (F2 fix 1): the current block, whole, in a tag of its own. `first` is a session that
+ * was never told any (one opened before facts existed).
  */
-export const FACTS_SLOT = "{{ B.facts }}";
-
-/**
- * `prompt` with the facts block in place of its {@link FACTS_SLOT}; a prompt recorded
- * before facts existed has no slot and gets the block as its last section.
- */
-export const withFacts = (prompt: string, block: string): string =>
-  prompt.includes(FACTS_SLOT)
-    ? prompt.replace(FACTS_SLOT, () => block)
-    : `${prompt.trimEnd()}\n\n${block}`;
+export const factsChangedMessage = (
+  facts: readonly string[],
+  first = false,
+): string =>
+  wrapBitMessage({
+    kind: "facts-changed",
+    framing: `${
+      first
+        ? "bit now gives every agent the facts the operator approved about this target. This session was opened before it did, so here they are."
+        : "The operator's approved facts about this target changed since you were last told them."
+    } The list below is the current one: it replaces every earlier list, the one in your system prompt included.\n\n${factsBlock(facts)}`,
+  });

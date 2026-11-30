@@ -1430,6 +1430,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [31, "inconclusive_reason"],
       [32, "skill_records"],
       [33, "facts"],
+      [34, "goal_session_facts"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3609,5 +3610,64 @@ describe("0033: a target's facts (findings loop F2)", () => {
       "Failure",
       "Success",
     ]);
+  });
+});
+
+describe("0034: the facts a goal-agent session was last told (findings loop F2, fix 1)", () => {
+  test("upgrading a 0033 database keeps a goal-agent session as it was, told no facts, and the store reads it so", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 34,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const rowsBefore = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO goal_sessions (id, goal_id, target_id,
+              harness_session_id, harness_instance_id, model, opened_at,
+              last_active_at, system_prompt)
+            VALUES ('g-1', 'g-1', 't', 'ses-1', 'claude-code', 'm', 2, 3,
+                    'PERSONA AND RULES, NO FACTS')`;
+        return yield* sql<Record<string, unknown>>`SELECT * FROM goal_sessions`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          rows: yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM goal_sessions`,
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    expect(after.rows).toEqual(
+      rowsBefore.map((row) => ({ ...row, facts_revision: null })),
+    );
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const row = yield* store.goalSessionById("g-1");
+        return {
+          factsRevision: row?.factsRevision,
+          systemPrompt: row?.systemPrompt,
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read).toEqual({
+      factsRevision: null,
+      systemPrompt: "PERSONA AND RULES, NO FACTS",
+    });
   });
 });

@@ -27,8 +27,10 @@ export type RoleProtocolInput =
        * The target's approved facts at the revision the attempt is stamped with (findings
        * loop F2), oldest first: the same set on a resume and in a reopened session. A
        * planner stage's and the goal agent's facts are in their openings' `facts` block.
+       * `null`: no block at all — a session opened before facts existed and reopened since,
+       * which was never told any (F2 review 1, L3).
        */
-      readonly facts: readonly string[];
+      readonly facts: readonly string[] | null;
     }
   | {
       readonly role: "main" | "challenger";
@@ -61,7 +63,7 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
         TASK_PROTOCOL,
         WORKER_ASSET_LINKS_PROTOCOL,
         WORKER_END_PROTOCOL,
-        factsBlock(input.facts),
+        input.facts === null ? "" : factsBlock(input.facts),
       ]);
     case "main":
     case "challenger":

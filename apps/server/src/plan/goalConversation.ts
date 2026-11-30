@@ -59,6 +59,24 @@
  * session that says so). A message naming no session goes to the goal's most recently
  * active open session, or opens the first.
  *
+ * ## The target's facts (findings loop F2, fix 1)
+ *
+ * A harness keeps the system prompt a session was **first opened with**: Claude Code ignores
+ * the one handed to a resume (measured), Pi takes a new one only when its process restarts.
+ * So a goal-agent session's system prompt holds the facts current when its harness session
+ * was first opened, the row records that text and every resume sends it again unchanged —
+ * what bit renders is what the harness uses, on both.
+ *
+ * The row also records the **facts revision the agent was last told** (`facts_revision`).
+ * When the target's revision differs from it, the next message into the session — a
+ * delivery into a live one, or the message that resumes a dormant one — carries the current
+ * block ahead of it in bit's own tag ({@link factsChangedMessage}), and the row moves to
+ * that revision only once the harness has the message. Once per change: nothing is sent on
+ * its own, and nothing more while the revision stands. A session from before facts existed
+ * was told none (`null`) and gets the block with its first message.
+ *
+ * V2(PC): a compaction can reword that copy; the post-compaction slice re-sends it.
+ *
  * ## No idle timeout, and that is a decision rather than an omission
  *
  * The brief offers `GOAL_SESSION_IDLE_TIMEOUT_MS` "if you need one". Nothing here needs
@@ -141,13 +159,12 @@ import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import {
-  FACTS_SLOT,
   factsBlock,
+  factsChangedMessage,
   sessionPermissions,
   goalResumeMessage,
   goalTaskReadyMessage,
   roleSystemPrompt,
-  withFacts,
   type GoalRunningState,
   type GoalSessionDeparture,
 } from "@bit/prompts";
@@ -912,6 +929,61 @@ const make = Effect.fnUntraced(function* () {
         );
 
   /**
+   * The current facts block for the next message into one session, when the target's facts
+   * revision is not the one its agent was last told (this module's header) — or `undefined`
+   * when it is, which is nearly always. The caller puts `text` ahead of the message and runs
+   * `told` once the harness has it: a message refused leaves the revision untold, so the
+   * next one carries the block.
+   *
+   * A read that fails carries nothing and says so in the log: the operator's message still
+   * goes, and the next one asks again.
+   */
+  const factsNoticeFor = (targetId: string, goalSessionId: string) =>
+    stores.open(targetId).pipe(
+      Effect.flatMap((store) =>
+        Effect.all({
+          row: store.goalSessionById(goalSessionId),
+          facts: store.approvedFactsAt(targetId),
+        }),
+      ),
+      Effect.scoped,
+      Effect.map(({ row, facts }) =>
+        row === undefined || row.factsRevision === facts.revision
+          ? undefined
+          : {
+              text: factsChangedMessage(
+                facts.facts.map((fact) => fact.body),
+                row.factsRevision === null,
+              ),
+              told: stores.open(targetId).pipe(
+                Effect.flatMap((store) =>
+                  store.recordGoalSessionFactsTold(
+                    goalSessionId,
+                    facts.revision,
+                  ),
+                ),
+                Effect.scoped,
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    "a goal-agent session was told the target's facts, and that could not be recorded; its next message carries them again",
+                    { goalSessionId, revision: facts.revision, cause },
+                  ),
+                ),
+              ),
+            },
+      ),
+      Effect.catchCause((cause) =>
+        Effect.as(
+          Effect.logWarning(
+            "the target's facts could not be read for a goal-agent session's message; it goes without them, and the next one asks again",
+            { goalSessionId, cause },
+          ),
+          undefined,
+        ),
+      ),
+    );
+
+  /**
    * One message into a live session. A session whose harness process has ended (the driver
    * answers not-found) is let go by the spine and answered `gone` rather than refused, so
    * the operator's send can open it again with this same message (fix 1, F review
@@ -941,6 +1013,11 @@ const make = Effect.fnUntraced(function* () {
         ? undefined
         : yield* tasks.noticeFor(`goal:${entry.id}`);
     /*
+     * And the target's facts, when they changed since this session was last told them (F2
+     * fix 1): the current block, first, in its own tag.
+     */
+    const facts = yield* factsNoticeFor(entry.targetId, entry.id);
+    /*
      * The operator's words, verbatim. The files this message carried are the spine's to
      * store and the driver's to name, in the marked block after the words
      * (`harness/attachments.ts`); nothing re-lists earlier files (U13).
@@ -948,7 +1025,9 @@ const make = Effect.fnUntraced(function* () {
     const accepted = yield* Effect.result(
       sessions.deliver(
         entry,
-        notice === undefined ? text : `${notice.text}\n\n${text}`,
+        [facts?.text, notice?.text, text]
+          .filter((part) => part !== undefined)
+          .join("\n\n"),
         urgency,
         uploads,
         messageId,
@@ -965,6 +1044,7 @@ const make = Effect.fnUntraced(function* () {
     }
     // Told only now the harness has the message (F review 2 L2).
     if (notice !== undefined) yield* notice.told;
+    if (facts !== undefined) yield* facts.told;
     yield* touch(entry.targetId, entry.id);
     const delivered: GoalTurnAccepted = {
       targetId: entry.targetId,
@@ -1070,6 +1150,8 @@ const make = Effect.fnUntraced(function* () {
     entry: LiveConversation,
     options: readonly ModelOptionSelection[] | undefined,
     systemPrompt?: string,
+    /** The facts revision `systemPrompt` holds, for a new harness session (F2 fix 1). */
+    factsRevision?: number,
   ) {
     const recorded = yield* Effect.result(
       stores.open(entry.targetId).pipe(
@@ -1083,6 +1165,7 @@ const make = Effect.fnUntraced(function* () {
             model: entry.model,
             modelOptions: options,
             ...(systemPrompt === undefined ? {} : { systemPrompt }),
+            ...(factsRevision === undefined ? {} : { factsRevision }),
           }),
         ),
         Effect.scoped,
@@ -1347,6 +1430,8 @@ const make = Effect.fnUntraced(function* () {
     let reopenedAfter: GoalSessionDeparture | undefined = undefined;
     /** The target's name, read in `prepare`, for the task `opened` registers (slice F). */
     let goalTargetName = "";
+    /** Recording that the resume's message told the session the changed facts (F2 fix 1). */
+    let factsTold: Effect.Effect<void> | undefined = undefined;
     return yield* sessions.open<
       GoalTurnAccepted,
       GoalConversationRefused,
@@ -1427,60 +1512,6 @@ const make = Effect.fnUntraced(function* () {
           ),
         );
         if (texts._tag === "Failure") return yield* refuse(texts.failure);
-        /*
-         * Its persona, from the target's loaded agents (goal port slice F), into its system
-         * prompt with bit's goal opening as the role protocol and the task pointer. A
-         * resumed session is given the text it was opened with; one opened before agent
-         * files has none recorded and takes today's.
-         */
-        const recordedPrompt = chosenRow?.systemPrompt ?? null;
-        /*
-         * What is recorded holds a slot where the target's facts go, never the facts
-         * (findings loop F2): `promptRecord` is the text the row keeps, `systemPrompt` the one
-         * this open sends, with the facts as they stand now. So a session resumed after an
-         * approval is opened with the current set, and one recorded before facts existed
-         * gets them as its last section (`withFacts`).
-         */
-        let promptRecord: string;
-        if (recordedPrompt !== null) promptRecord = recordedPrompt;
-        else {
-          const agent = yield* Effect.result(
-            stores.open(input.targetId).pipe(
-              Effect.flatMap((store) => goalAgentOf(store, input.targetId)),
-              Effect.scoped,
-            ),
-          );
-          if (agent._tag === "Failure")
-            return yield* new GoalConversationRefused({
-              reason:
-                agent.failure._tag === "AgentUnavailable"
-                  ? "agent_unavailable"
-                  : "store_unavailable",
-              detail: agent.failure.message,
-            });
-          // The builder Target settings' preview renders part 1 with (fix 1, L3).
-          promptRecord = roleSystemPrompt(agent.success.persona, {
-            role: "goal",
-            opening: texts.success.opening,
-            goal: {
-              goalId: input.goalId,
-              targetName,
-              objective: goal.title,
-              factsBlock: FACTS_SLOT,
-            },
-          });
-        }
-        const facts = yield* Effect.result(
-          stores.open(input.targetId).pipe(
-            Effect.flatMap((store) => store.approvedFactsAt(input.targetId)),
-            Effect.scoped,
-          ),
-        );
-        if (facts._tag === "Failure") return yield* refuse(facts.failure);
-        const systemPrompt = withFacts(
-          promptRecord,
-          factsBlock(facts.success.facts.map((fact) => fact.body)),
-        );
         /*
          * The goal agent's pill from the goal's settings (`harness › model › thinking`), for
          * an open that is not a resume (fix 1, L14): before this a fresh conversation always
@@ -1588,6 +1619,85 @@ const make = Effect.fnUntraced(function* () {
             ? reopen.reopen.sessionId
             : undefined;
         /*
+         * Its system prompt (goal port slice F; the facts, F2 fix 1 — this module's header).
+         *
+         * A **resumed** session is sent the text its row records, unchanged: the harness
+         * keeps the prompt the session was first opened with, so anything else would be a
+         * render no agent reads. A **new harness session** — a goal's first, a New session,
+         * or one opened because the recorded one could not be resumed — is built now: the
+         * persona from the target's loaded agents, bit's goal opening as the role protocol
+         * with the facts as they stand, and the task pointer. That text and its facts
+         * revision are what the row records (`firstOpen`).
+         *
+         * One more case, a session resumed from before agent files (no text recorded): it
+         * is built now too, with the facts of the revision it was last told — none at all
+         * for one never told any — and its revision is left as it is.
+         */
+        const recordedPrompt =
+          resume === undefined ? null : (recorded?.systemPrompt ?? null);
+        let systemPrompt: string;
+        let firstOpen: { readonly factsRevision: number } | undefined =
+          undefined;
+        if (recordedPrompt !== null) systemPrompt = recordedPrompt;
+        else {
+          const built = yield* Effect.result(
+            stores.open(input.targetId).pipe(
+              Effect.flatMap((store) =>
+                Effect.all({
+                  agent: goalAgentOf(store, input.targetId),
+                  facts:
+                    resume !== undefined &&
+                    (recorded?.factsRevision ?? null) === null
+                      ? Effect.succeed(undefined)
+                      : store.approvedFactsAt(
+                          input.targetId,
+                          resume === undefined
+                            ? undefined
+                            : (recorded?.factsRevision ?? undefined),
+                        ),
+                }),
+              ),
+              Effect.scoped,
+            ),
+          );
+          if (built._tag === "Failure")
+            return yield* new GoalConversationRefused({
+              reason:
+                built.failure._tag === "AgentUnavailable"
+                  ? "agent_unavailable"
+                  : "store_unavailable",
+              detail: built.failure.message,
+            });
+          const facts = built.success.facts;
+          if (resume === undefined && facts !== undefined)
+            firstOpen = { factsRevision: facts.revision };
+          // The builder Target settings' preview renders part 1 with (fix 1, L3).
+          systemPrompt = roleSystemPrompt(built.success.agent.persona, {
+            role: "goal",
+            opening: texts.success.opening,
+            goal: {
+              goalId: input.goalId,
+              targetName,
+              objective: goal.title,
+              factsBlock:
+                facts === undefined
+                  ? ""
+                  : factsBlock(facts.facts.map((fact) => fact.body)),
+            },
+          });
+        }
+        /*
+         * A resumed session whose facts are out of date is told with this message, as a
+         * live one is (`deliverOrGone`): the block goes first, in its own tag, and the row
+         * moves once the prompt was accepted (`opened`). A new harness session needs none:
+         * its system prompt holds the current set.
+         */
+        const factsNotice =
+          resume === undefined
+            ? undefined
+            : yield* factsNoticeFor(input.targetId, goalSessionId);
+        factsTold = factsNotice?.told;
+        /*
          * What was settled without this session being told (fix 2 to 4, L1): settled while
          * it was dormant, or by a server that stopped before bit's answer reached it. Named in
          * its resume note, one line each, and marked told once the session opened on it, so
@@ -1684,7 +1794,7 @@ const make = Effect.fnUntraced(function* () {
            */
           beforePrompt: (entry: LiveConversation) =>
             Effect.andThen(
-              recordRow(entry, options, promptRecord),
+              recordRow(entry, options, systemPrompt, firstOpen?.factsRevision),
               registerTask(entry, goalTargetName),
             ),
           systemPrompt,
@@ -1698,34 +1808,36 @@ const make = Effect.fnUntraced(function* () {
            * the operator's words after it (`@bit/prompts`).
            */
           openingPrompt: () =>
-            input.bitMessage === true
-              ? // Answer's brief (slice 4b): bit's whole message, after the opening (or the
-                // resume text) in a tag of its own — there are no operator words to frame.
-                `${
-                  resume === undefined
-                    ? goalTaskReadyMessage()
-                    : goalResumeMessage(
-                        texts.success.resume,
-                        undefined,
-                        "operator",
-                        settledByRestart,
-                        reopenFraming,
-                      )
-                }\n\n${input.text}`
-              : resume === undefined
-                ? goalTaskReadyMessage(
-                    input.text,
-                    // A continuation whose session could not be resumed still speaks as
-                    // bit, inside the tag (goal port P4, L2).
-                    input.fromBit === true ? "bit" : "operator",
-                  )
-                : goalResumeMessage(
-                    texts.success.resume,
-                    input.text,
-                    input.fromBit === true ? "bit" : "operator",
-                    settledByRestart,
-                    reopenFraming,
-                  ),
+            `${factsNotice === undefined ? "" : `${factsNotice.text}\n\n`}${
+              input.bitMessage === true
+                ? // Answer's brief (slice 4b): bit's whole message, after the opening (or the
+                  // resume text) in a tag of its own — there are no operator words to frame.
+                  `${
+                    resume === undefined
+                      ? goalTaskReadyMessage()
+                      : goalResumeMessage(
+                          texts.success.resume,
+                          undefined,
+                          "operator",
+                          settledByRestart,
+                          reopenFraming,
+                        )
+                  }\n\n${input.text}`
+                : resume === undefined
+                  ? goalTaskReadyMessage(
+                      input.text,
+                      // A continuation whose session could not be resumed still speaks as
+                      // bit, inside the tag (goal port P4, L2).
+                      input.fromBit === true ? "bit" : "operator",
+                    )
+                  : goalResumeMessage(
+                      texts.success.resume,
+                      input.text,
+                      input.fromBit === true ? "bit" : "operator",
+                      settledByRestart,
+                      reopenFraming,
+                    )
+            }`,
           meta: {
             providerId: provenance.providerId,
             modelId: provenance.modelId,
@@ -1736,6 +1848,8 @@ const make = Effect.fnUntraced(function* () {
       opened: (entry) =>
         Effect.gen(function* () {
           const carriedOn = resumed?._tag === "resume";
+          // The message that resumed it was accepted: the facts it carried are told.
+          if (factsTold !== undefined) yield* factsTold;
           // The resume note reached the session: what it named is told (fix 4, L1).
           if (namedInResume.length > 0)
             yield* stores.open(input.targetId).pipe(

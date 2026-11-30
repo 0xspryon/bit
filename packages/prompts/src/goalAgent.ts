@@ -55,8 +55,8 @@ export interface GoalOpeningInput {
   readonly objective: string;
   /**
    * The facts block as it goes into the opening (findings loop F2): `factsBlock(...)` of the
-   * current set, or `FACTS_SLOT` for a prompt that is recorded and filled at every open.
-   * Absent reads as no approved facts.
+   * set current when the session is first opened. Absent reads as no approved facts; an
+   * empty string leaves the block out, for a session that was never told any.
    */
   readonly factsBlock?: string | undefined;
 }

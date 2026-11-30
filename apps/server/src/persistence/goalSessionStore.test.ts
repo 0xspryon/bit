@@ -151,6 +151,87 @@ describe("a goal's goal-agent sessions (slice 6a)", () => {
   });
 });
 
+describe("the facts a goal-agent session was last told (F2 fix 1)", () => {
+  const opened = (
+    store: Store,
+    harness: string,
+    told?: { readonly systemPrompt: string; readonly factsRevision: number },
+  ) =>
+    store.recordGoalSession({
+      goalSessionId: GOAL,
+      goalId: GOAL,
+      targetId: TARGET,
+      harnessSessionId: harness,
+      harnessInstanceId: "claude-code",
+      model: "anthropic/claude-haiku-4-5",
+      ...told,
+    });
+  const read = (store: Store) =>
+    Effect.map(store.goalSessionById(GOAL), (row) => ({
+      harness: row?.harnessSessionId,
+      prompt: row?.systemPrompt,
+      told: row?.factsRevision,
+    }));
+
+  test("recorded with the system prompt at a first open; a resume that names neither keeps both; a new harness session's replace both", async () => {
+    const outcome = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt(seed);
+        yield* opened(store, "ses-1", {
+          systemPrompt: "PROMPT AT 3",
+          factsRevision: 3,
+        });
+        const first = yield* read(store);
+        // A resume: the same harness session, nothing about the prompt.
+        yield* opened(store, "ses-1");
+        const resumed = yield* read(store);
+        // The session could not be resumed, so a new one was opened at revision 5.
+        yield* opened(store, "ses-2", {
+          systemPrompt: "PROMPT AT 5",
+          factsRevision: 5,
+        });
+        return { first, resumed, fresh: yield* read(store) };
+      }),
+    );
+    expect(outcome.first).toEqual({
+      harness: "ses-1",
+      prompt: "PROMPT AT 3",
+      told: 3,
+    });
+    expect(outcome.resumed).toEqual(outcome.first);
+    expect(outcome.fresh).toEqual({
+      harness: "ses-2",
+      prompt: "PROMPT AT 5",
+      told: 5,
+    });
+  });
+
+  test("a session recorded with no revision was told none; told moves it forwards only, and never touches another session", async () => {
+    const outcome = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt(seed);
+        yield* opened(store, "ses-1");
+        yield* session(store, "gas_2", "ses-2");
+        const none = yield* read(store);
+        yield* store.recordGoalSessionFactsTold(GOAL, 0);
+        const zero = yield* read(store);
+        yield* store.recordGoalSessionFactsTold(GOAL, 4);
+        const four = yield* read(store);
+        // A slower message that carried an older set lands after: it changes nothing.
+        yield* store.recordGoalSessionFactsTold(GOAL, 2);
+        const still = yield* read(store);
+        const other = yield* store.goalSessionById("gas_2");
+        return { none, zero, four, still, other: other?.factsRevision };
+      }),
+    );
+    expect(outcome.none.told).toBeNull();
+    expect(outcome.zero.told).toBe(0);
+    expect(outcome.four.told).toBe(4);
+    expect(outcome.still.told).toBe(4);
+    expect(outcome.other).toBeNull();
+  });
+});
+
 describe("critical actions and goal-agent messages (slice 6a)", () => {
   test("asked once per operation, settled once, and counted for attention until then", async () => {
     const outcome = await withStore((store) =>
