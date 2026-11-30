@@ -33,14 +33,16 @@
  *
  * A session with no compaction is read exactly as before, by the SDK's file read.
  *
- * `sessionStore` is marked `@alpha` in SDK 0.3.310. A later SDK that drops it fails this read,
- * which the caller then gets as a transcript it cannot read; the slicing still splits a cut
- * read by time (`sessionSlices.ts`).
+ * `sessionStore` is marked `@alpha` in SDK 0.3.310. A later SDK that drops it or changes its
+ * shape makes the store-backed reads fail: this read then answers the SDK's plain file read —
+ * the conversation since the last compaction — and says so once on stderr (bug-forge E, C4
+ * review 2 L1). That read opens at a compaction's summary, which is what tells the slicing to
+ * split it by time and the page to say its history is partial (`sessionSlices.ts`).
  */
 import { readFile } from "node:fs/promises";
 
 import {
-  getSessionMessages,
+  getSessionMessages as sdkGetSessionMessages,
   type SessionMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -52,6 +54,11 @@ const entriesStore = (entries: readonly unknown[]): SessionStore => ({
   append: () => Promise.resolve(),
   load: () => Promise.resolve(entries as never),
 });
+
+/** The SDK's read, as this module calls it: swapped in a test for one that fails. */
+export type SessionMessagesRead = typeof sdkGetSessionMessages;
+
+let warnedStoreFailure = false;
 
 /** Whether a parsed transcript line is a compaction's boundary. */
 const isCompactBoundary = (entry: unknown): boolean =>
@@ -68,8 +75,13 @@ const isCompactBoundary = (entry: unknown): boolean =>
 export const wholeSessionMessages = async (
   sessionId: string,
   configDir: string,
-  options: { readonly dir?: string | undefined } = {},
+  options: {
+    readonly dir?: string | undefined;
+    /** The SDK's read; a test's own to make the store-backed reads fail. */
+    readonly read?: SessionMessagesRead | undefined;
+  } = {},
 ): Promise<readonly SessionMessage[]> => {
+  const getSessionMessages = options.read ?? sdkGetSessionMessages;
   const sdkOptions = options.dir === undefined ? {} : { dir: options.dir };
   const file = transcriptFile(configDir, sessionId);
   // No file is the SDK's own answer to give (it answers none with nothing).
@@ -91,15 +103,27 @@ export const wholeSessionMessages = async (
   );
   const seen = new Set<string>();
   const whole: SessionMessage[] = [];
-  for (const end of [...boundaries, entries.length]) {
-    const read = await getSessionMessages(sessionId, {
-      sessionStore: entriesStore(entries.slice(0, end)),
-    });
-    for (const message of read) {
-      if (seen.has(message.uuid)) continue;
-      seen.add(message.uuid);
-      whole.push(message);
+  try {
+    for (const end of [...boundaries, entries.length]) {
+      const read = await getSessionMessages(sessionId, {
+        sessionStore: entriesStore(entries.slice(0, end)),
+      });
+      for (const message of read) {
+        if (seen.has(message.uuid)) continue;
+        seen.add(message.uuid);
+        whole.push(message);
+      }
     }
+  } catch (cause) {
+    // The store-backed read failed (an SDK that changed `sessionStore`): the plain read, which
+    // opens at the last compaction's summary — a cut read the slicing splits by time.
+    if (!warnedStoreFailure) {
+      warnedStoreFailure = true;
+      console.warn(
+        `bit: Claude Code's whole-session read failed, so a compacted session is read from its last compaction only: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+    return getSessionMessages(sessionId, sdkOptions);
   }
   return whole;
 };

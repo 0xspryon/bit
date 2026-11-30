@@ -14,7 +14,11 @@ import {
 import { ROLE_TOOLS } from "./roles";
 import { roleProtocolText } from "./roleSystemPrompt";
 import { isBitOnlyKind, splitBitMessage } from "./tag";
-import { WORKER_END_PROTOCOL, senderMessageOf } from "./worker";
+import {
+  END_ATTEMPT_REMINDER_BRIEF,
+  WORKER_END_PROTOCOL,
+  senderMessageOf,
+} from "./worker";
 
 describe("end_attempt in the worker's protocol", () => {
   test("is a worker tool, and every worker's system prompt says how to end with it", () => {
@@ -26,12 +30,22 @@ describe("end_attempt in the worker's protocol", () => {
   });
 
   test("the reminder is bit's own message, in its own tag", () => {
-    const sent = endAttemptReminderMessage();
+    const sent = endAttemptReminderMessage(END_ATTEMPT_REMINDER_BRIEF);
     const split = splitBitMessage(sent);
     expect(split?.kind).toBe("end-attempt-reminder");
     expect(split?.operatorText).toBeUndefined();
     expect(isBitOnlyKind("end-attempt-reminder")).toBe(true);
     expect(split?.framing).toContain("Call end_attempt now");
+  });
+
+  test("a target's file rewords the reminder; its tag and kind stay bit's (bug-forge E)", () => {
+    const split = splitBitMessage(
+      endAttemptReminderMessage([
+        { kind: "text", text: "FILE WORDING: call end_attempt." },
+      ]),
+    );
+    expect(split?.kind).toBe("end-attempt-reminder");
+    expect(split?.framing).toBe("FILE WORDING: call end_attempt.");
   });
 });
 
@@ -80,7 +94,8 @@ describe("messages to a worker name their sender (A12 W2)", () => {
   test("no sender line in bit's other framings", () => {
     expect(
       senderMessageOf(
-        splitBitMessage(endAttemptReminderMessage())?.framing ?? "",
+        splitBitMessage(endAttemptReminderMessage(END_ATTEMPT_REMINDER_BRIEF))
+          ?.framing ?? "",
       ),
     ).toBeUndefined();
   });

@@ -2290,6 +2290,53 @@ const attemptSessionReopen = statements(
 );
 
 /**
+ * `0030`: **briefs as records** (A10 B1–B8, bug-forge E).
+ *
+ * bit's briefs — the messages it sends into a session that already exists, at one fixed
+ * moment each — become files in `briefs/` beside `agents/`, read by the same scan. Like an
+ * agent file, each brief's text is copied into a record, and sessions are sent the stored
+ * copy; a file that disappears leaves its record, file missing, until the operator deletes it.
+ *
+ * - **`brief_records`**, one row per moment a target holds a stored text for: the moment (one
+ *   of bit's; no `CHECK`, so a moment a later build retires simply stops being read), its
+ *   `body` (the stored text bit sends from), the raw file text and file name it was read from,
+ *   its display hash, the scan's `mark`, its `state` (`loaded`, `file_missing`,
+ *   `claimed_twice` with the files in `claimed_by`, `file_not_offered`), `seeded_revision`, and
+ *   `unknown_variables` (the quiet note: placeholders the moment does not have, sent as
+ *   written). A moment with no row is sent bit's own text.
+ * - `agent_sets` gains the briefs half of a scan: when it last read `briefs/`
+ *   (`briefs_loaded_at`), the files it did not offer (`brief_problems`, a JSON list), why it
+ *   could not read the folder (`briefs_error`), and when it last seeded it and how many files
+ *   (`briefs_seeded_at`, `briefs_seeded_count`).
+ *
+ * Nothing is backfilled: until this build every brief was bit's text.
+ */
+const briefRecords = statements(
+  `CREATE TABLE brief_records (
+     target_id TEXT NOT NULL,
+     moment TEXT NOT NULL CHECK (length(moment) > 0),
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT NOT NULL,
+     text_hash TEXT NOT NULL,
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     unknown_variables TEXT NOT NULL DEFAULT '[]',
+     PRIMARY KEY (target_id, moment)
+   )`,
+  `ALTER TABLE agent_sets ADD COLUMN briefs_loaded_at INTEGER`,
+  `ALTER TABLE agent_sets ADD COLUMN brief_problems TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE agent_sets ADD COLUMN briefs_error TEXT`,
+  `ALTER TABLE agent_sets ADD COLUMN briefs_seeded_at INTEGER`,
+  `ALTER TABLE agent_sets ADD COLUMN briefs_seeded_count INTEGER`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2337,6 +2384,7 @@ export const MIGRATIONS: Record<
   "0027_agent_file_not_offered": agentFileNotOffered,
   "0028_attempt_end": attemptEnd,
   "0029_attempt_session_reopen": attemptSessionReopen,
+  "0030_brief_records": briefRecords,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

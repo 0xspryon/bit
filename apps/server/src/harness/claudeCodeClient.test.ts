@@ -69,6 +69,7 @@ import {
   IMPORTER_RESUME,
   importerOpeningMessage,
   importerResumeMessage,
+  RESUMED_SESSION_BRIEF,
   resumedSessionMessage,
   taskReadyMessage,
 } from "@bit/prompts";
@@ -6892,7 +6893,7 @@ describe("the stored transcript, as the live stream's parts (A6 F10)", () => {
       timestamp: time,
     });
     const resumed = (attemptId: string, previous: string) =>
-      resumedSessionMessage({
+      resumedSessionMessage(RESUMED_SESSION_BRIEF, {
         attemptId,
         previousAttemptId: previous,
         previousNumber: 1,

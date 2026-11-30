@@ -67,11 +67,15 @@ export const DEFAULT_GOAL_TAB: GoalTab = "overview";
 
 /**
  * Target settings' pages (A10), each its own URL: `/t/<id>/settings/goal-defaults`,
- * `/t/<id>/settings/agents` (the agent definitions folder, goal port slice F). Briefs and
- * the per-definition editors are gone: bit's briefs are code, agents are files. Quotas joins
+ * `/t/<id>/settings/agents` (the agent definitions folder, goal port slice F),
+ * `/t/<id>/settings/briefs` (the briefs folder beside it, bug-forge E). Quotas joins
  * this list with the feature it configures (goal-loop slice 7) and stays off it until then.
  */
-export const TARGET_SETTINGS_PAGES = ["goal-defaults", "agents"] as const;
+export const TARGET_SETTINGS_PAGES = [
+  "goal-defaults",
+  "agents",
+  "briefs",
+] as const;
 
 export type TargetSettingsPage = (typeof TARGET_SETTINGS_PAGES)[number];
 
@@ -182,6 +186,8 @@ export type Place =
        * Absent or "" for the list.
        */
       readonly agent?: string | undefined;
+      /** On Briefs, the brief open read-only (A10 B4): `…/settings/briefs/<moment>`. */
+      readonly brief?: string | undefined;
     }
   | EstatePlace
   | { readonly kind: "scope"; readonly targetId: string }
@@ -305,6 +311,9 @@ export const placeOf = (app: App): Place => {
       page: app.targetSettingsPage,
       ...(app.targetSettingsPage === "agents" && app.openAgentName !== ""
         ? { agent: app.openAgentName }
+        : {}),
+      ...(app.targetSettingsPage === "briefs" && app.openBriefMoment !== ""
+        ? { brief: app.openBriefMoment }
         : {}),
     };
   }
@@ -446,7 +455,11 @@ export const pathOf = (place: Place): string => {
         place.agent !== undefined &&
         place.agent !== ""
         ? `${target}/${SETTINGS}/${place.page}/${segment(place.agent)}`
-        : `${target}/${SETTINGS}/${place.page}`;
+        : place.page === "briefs" &&
+            place.brief !== undefined &&
+            place.brief !== ""
+          ? `${target}/${SETTINGS}/${place.page}/${segment(place.brief)}`
+          : `${target}/${SETTINGS}/${place.page}`;
     case "estate":
       // The default view keeps the short URL: see {@link EstatePlace}.
       return place.filter === DEFAULT_FILTER
@@ -572,9 +585,13 @@ export const parsePath = (path: string): Place => {
     // Under Agents, a definition's read-only view (A10 T5); anything under another page is
     // the page itself.
     const agent = page === "agents" ? (parts[4] ?? "") : "";
-    return agent === ""
-      ? { kind: "targetSettings", targetId, page }
-      : { kind: "targetSettings", targetId, page, agent };
+    // Under Briefs, a brief's read-only view (A10 B4).
+    const brief = page === "briefs" ? (parts[4] ?? "") : "";
+    return agent !== ""
+      ? { kind: "targetSettings", targetId, page, agent }
+      : brief !== ""
+        ? { kind: "targetSettings", targetId, page, brief }
+        : { kind: "targetSettings", targetId, page };
   }
 
   if (second === ATTEMPTS) {
@@ -676,6 +693,11 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       }
       if (place.page === "agents" && app.openAgentName !== (place.agent ?? ""))
         app.openAgent(place.agent ?? "");
+      if (
+        place.page === "briefs" &&
+        app.openBriefMoment !== (place.brief ?? "")
+      )
+        app.openBrief(place.brief ?? "");
       return SETTLED;
     case "goal":
       // Another tab of the goal already open is a tab change and nothing more: reopening

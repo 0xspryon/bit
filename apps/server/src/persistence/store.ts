@@ -119,6 +119,10 @@ import {
   type AgentSetOperations,
 } from "./agentSetStore";
 import {
+  makeBriefSetOperations,
+  type BriefSetOperations,
+} from "./briefSetStore";
+import {
   ChainWriteRefused,
   decodeRoundChain,
   encodeRoundChain,
@@ -2912,6 +2916,8 @@ const makeStore = Effect.fnUntraced(function* () {
   });
   /** This target's loaded agent set and the retired editor's edits (`agentSetStore.ts`). */
   const agentSetOperations = yield* makeAgentSetOperations({ appendEvent });
+  /** This target's stored briefs (`briefSetStore.ts`, bug-forge E). */
+  const briefSetOperations = yield* makeBriefSetOperations({ appendEvent });
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
   const chainOperations = yield* makeChainOperations({ appendEvent });
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
@@ -11609,6 +11615,7 @@ const makeStore = Effect.fnUntraced(function* () {
   return ObservationStore.of({
     ...goalSettingsOperations,
     ...agentSetOperations,
+    ...briefSetOperations,
     roundStages: chainOperations.roundStages,
     roundStagesFor: chainOperations.roundStagesFor,
     roundDraftsFor: chainOperations.roundDraftsFor,
@@ -11834,6 +11841,7 @@ export class ObservationStore extends Context.Service<
   ObservationStore,
   Omit<GoalSettingsOperations, "resolveForNewGoal"> &
     AgentSetOperations &
+    BriefSetOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &

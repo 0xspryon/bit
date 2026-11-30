@@ -77,11 +77,20 @@ otherwise end with your reason and a handoff summary alone.`;
 /**
  * What bit sends a worker whose turn ended without `end_attempt` (bug-forge C3): one
  * reminder, in its own bit-only tag. A worker that still does not call it settles as before
- * the tool existed. Fixed text until briefs become files (phase E).
+ * the tool existed. bit's text for the `end-attempt-reminder` brief (bug-forge E): a target's
+ * brief file may reword it; when it is sent stays bit's.
  */
 export const END_ATTEMPT_REMINDER_TEXT = `Your turn ended, but you have not ended your attempt. Call end_attempt now: your verdict
 (positive, negative or inconclusive), a one-paragraph reason, and — unless the verdict is
 positive — a handoff summary for the next worker. Start nothing new before it.`;
+
+/** The reminder as a brief (bug-forge E): no variable, no block. */
+export const END_ATTEMPT_REMINDER_SPEC: TemplateSpec = {
+  variables: [],
+  blocks: [],
+};
+
+export const END_ATTEMPT_REMINDER_BRIEF = [text(END_ATTEMPT_REMINDER_TEXT)];
 
 /**
  * The framing round a message the operator types to a running worker on its attempt page
@@ -674,41 +683,105 @@ const RESUMED_SESSION_STORIES: Record<ResumedSessionStory, string> = {
 };
 
 /**
- * The "Resume after pause" brief as a **reopened** session reads it (bug-forge C4; the brief
- * keeps its id, `resume-after-pause`): the worker keeps its whole conversation, so it is told
- * only what changed — it is a new attempt now, the target may have moved, its task and
- * state are to be read again, and a call cut off by the stop may or may not have landed. The
- * first line names the attempt the session now works as: it is what splits one session's
- * conversation into each attempt's part.
+ * The "Resume in the same session" brief (bug-forge C4; its own moment since bug-forge E,
+ * `resumed-session`): what a **reopened** session reads. The worker keeps its whole
+ * conversation, so it is told only what changed — it is a new attempt now, the target may
+ * have moved, its task and state are to be read again, and a call cut off by the stop may or
+ * may not have landed.
+ *
+ * Its first line — the attempt the session now works as ({@link resumedSessionHeader}) — is
+ * not part of the brief: bit writes it before the brief's text, whatever a file says, because
+ * it is what splits one session's conversation into each attempt's part.
  */
-export const resumedSessionText = (input: ResumedSessionInput): string => {
-  const calls = input.uncertainCalls.filter((call) => call.trim() !== "");
-  return [
-    `This session now works as attempt ${input.attemptId}.`,
-    "",
-    `You are resuming the same conversation as a new attempt on the same intent. Until now you worked as attempt ${String(input.previousNumber)} (${input.previousAttemptId}); ${RESUMED_SESSION_STORIES[input.story]}. What you did, saw and recorded before stays yours to build on.`,
-    "",
-    "Before you carry on:",
-    "",
-    "- The target may have changed while you were paused: what you saw before may no longer hold.",
-    "- Re-read your task with bit_read_task before anything else. bit refuses your bit tools that",
-    "  write until you have, and your bit tools now act for this attempt: use the ones you are",
-    "  offered now, not the names earlier in this conversation.",
-    "- Re-check any state you depend on — a login, a token, an object you created — before you",
-    "  use it again.",
-    "- A tool call cut off by the stop may or may not have landed: check whether it took effect",
-    calls.length === 0
-      ? "  before you repeat it."
-      : "  before you repeat it. These were in flight:",
-    ...calls.map((call) => `  - ${call}`),
-    "- Record what you observe with record_observation, as always, and end with end_attempt when",
-    "  you are done.",
-  ].join("\n");
+export const RESUMED_SESSION_SPEC: TemplateSpec = {
+  variables: [
+    {
+      name: "previous_attempt",
+      required: true,
+      description:
+        "The attempt the session worked as until now: its number among the intent's attempts, and its id",
+      mock: "2 (att-31)",
+    },
+    {
+      name: "resume_story",
+      required: true,
+      description:
+        "How that attempt was cut off: the operator paused the goal and it wound down (or was stopped before it had), or bit's server stopped while it worked",
+      mock: "the operator paused this goal and you wound down; the operator has now resumed it",
+    },
+    {
+      name: "uncertain_calls",
+      required: false,
+      section: true,
+      description:
+        "Only when tool calls were in flight when it was cut off: those calls, one per line",
+      mock: "  These were in flight:\n  - Bash: curl -X POST http://lab/redeem",
+    },
+  ],
+  blocks: [],
 };
+
+export const RESUMED_SESSION_BRIEF = [
+  text(`You are resuming the same conversation as a new attempt on the same intent. Until now you worked as attempt {{ V.previous_attempt }}; {{ V.resume_story }}. What you did, saw and recorded before stays yours to build on.
+
+Before you carry on:
+
+- The target may have changed while you were paused: what you saw before may no longer hold.
+- Re-read your task with bit_read_task before anything else. bit refuses your bit tools that
+  write until you have, and your bit tools now act for this attempt: use the ones you are
+  offered now, not the names earlier in this conversation.
+- Re-check any state you depend on — a login, a token, an object you created — before you
+  use it again.
+- A tool call cut off by the stop may or may not have landed: check whether it took effect
+  before you repeat it.
+{{ V.uncertain_calls }}
+- Record what you observe with record_observation, as always, and end with end_attempt when
+  you are done.`),
+];
+
+/** The "Resume in the same session" brief's values (bug-forge E). */
+export const resumedSessionValues = (input: ResumedSessionInput) => {
+  const calls = input.uncertainCalls.filter((call) => call.trim() !== "");
+  return {
+    variables: {
+      previous_attempt: `${String(input.previousNumber)} (${input.previousAttemptId})`,
+      resume_story: RESUMED_SESSION_STORIES[input.story],
+      uncertain_calls:
+        calls.length === 0
+          ? ""
+          : [
+              "  These were in flight:",
+              ...calls.map((call) => `  - ${call}`),
+            ].join("\n"),
+    },
+    blocks: {},
+  };
+};
+
+/**
+ * A reopened session's resume message's first line: the attempt the session now works as, and
+ * the one it last worked as (bug-forge E). bit's own, always first, never a brief file's: it is
+ * what splits one session's conversation into each attempt's part (`sessionSlices.ts`).
+ */
+export const resumedSessionHeader = (
+  attemptId: string,
+  previousAttemptId: string,
+): string =>
+  `This session now works as attempt ${attemptId}, after attempt ${previousAttemptId}.`;
+
+const RESUMED_HEADER =
+  /^This session now works as attempt ([A-Za-z0-9_-]+)(?:, after attempt ([A-Za-z0-9_-]+))?\./;
 
 /** The attempt a reopened session's resume message names: what its first line says. */
 export const resumedSessionAttemptOf = (framing: string): string | undefined =>
-  /^This session now works as attempt ([A-Za-z0-9_-]+)\./.exec(framing)?.[1];
+  RESUMED_HEADER.exec(framing)?.[1];
+
+/**
+ * The attempt the session last worked as, from the same first line; `undefined` for a line
+ * written before bug-forge E, which named only the new attempt.
+ */
+export const resumedSessionPreviousOf = (framing: string): string | undefined =>
+  RESUMED_HEADER.exec(framing)?.[2];
 
 /**
  * A steer from the planner's main agent into a running worker attempt (decision 4): bit's

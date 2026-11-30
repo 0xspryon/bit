@@ -98,6 +98,9 @@ export const PromptBriefId = Schema.Literals([
   "handoff-summary-request",
   "pause-wind-down-request",
   "resume-after-pause",
+  // bug-forge E: the end_attempt reminder (C3) and the reopened session's text (C4).
+  "end-attempt-reminder",
+  "resumed-session",
 ]);
 export type PromptBriefId = typeof PromptBriefId.Type;
 

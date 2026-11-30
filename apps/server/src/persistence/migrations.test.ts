@@ -338,6 +338,7 @@ describe("a fresh database", () => {
       "attempt_recoveries",
       "attempt_steers",
       "attempts",
+      "brief_records",
       "command_receipts",
       "conversation_turns",
       "draft_suggestions",
@@ -1419,6 +1420,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [27, "agent_file_not_offered"],
       [28, "attempt_end"],
       [29, "attempt_session_reopen"],
+      [30, "brief_records"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2975,5 +2977,87 @@ describe("0029: Resume reopens the paused attempt's session (bug-forge C4)", () 
       { id: "att-old", continues_attempt_id: null, reopen_refused: null },
     ]);
     expect(read.results).toEqual(["Success", "Failure", "Success"]);
+  });
+});
+
+describe("0030: briefs as records (bug-forge E)", () => {
+  test("upgrading a 0029 database keeps its agent folder row, adds the briefs columns empty, and the records' checks hold", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 30,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.asVoid(sql`INSERT INTO agent_sets
+                          (target_id, folder, loaded_at, agents, problems, error, seeded_at,
+                           seeded_count, ignored_files)
+                        VALUES ('acme', '/ws/agent_definitions', 7, '[]',
+                                '[{"file":"x.md","problem":"no front matter"}]', NULL, 7, 5,
+                                '["old.md"]')`),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const row = yield* sql<
+          Record<string, unknown>
+        >`SELECT * FROM agent_sets`;
+        const insert = (state: string, mark: string | null) =>
+          sql`INSERT INTO brief_records
+                (target_id, moment, body, file, file_text, text_hash, loaded_at,
+                 first_seen_at, mark, state)
+              VALUES ('acme', ${`m-${state}-${String(mark)}`}, 'b', 'f.md', 't', 'h', 1, 1,
+                      ${mark}, ${state})`;
+        const results = [];
+        for (const [state, mark] of [
+          ["loaded", "new"],
+          ["file_missing", null],
+          ["claimed_twice", "changed"],
+          ["file_not_offered", null],
+          ["gone", null],
+          ["loaded", "moved"],
+        ] as const)
+          results.push((yield* Effect.result(insert(state, mark)))._tag);
+        const defaults = yield* sql<
+          Record<string, unknown>
+        >`SELECT claimed_by, seeded_revision, unknown_variables FROM brief_records
+          WHERE moment = 'm-loaded-new'`;
+        return { row, results, defaults };
+      }),
+    );
+    expect(read.row).toEqual([
+      {
+        target_id: "acme",
+        folder: "/ws/agent_definitions",
+        loaded_at: 7,
+        agents: "[]",
+        problems: '[{"file":"x.md","problem":"no front matter"}]',
+        error: null,
+        seeded_at: 7,
+        seeded_count: 5,
+        ignored_files: '["old.md"]',
+        briefs_loaded_at: null,
+        brief_problems: "[]",
+        briefs_error: null,
+        briefs_seeded_at: null,
+        briefs_seeded_count: null,
+      },
+    ]);
+    expect(read.results).toEqual([
+      "Success",
+      "Success",
+      "Success",
+      "Success",
+      "Failure",
+      "Failure",
+    ]);
+    expect(read.defaults).toEqual([
+      { claimed_by: "[]", seeded_revision: null, unknown_variables: "[]" },
+    ]);
   });
 });

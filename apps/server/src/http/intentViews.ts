@@ -571,6 +571,11 @@ const intentViewOf = (
       intent.intentId,
     );
     const events = yield* store.intentEvents(intent.intentId);
+    // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
+    const held =
+      intent.status === "open"
+        ? yield* store.pauseHeld(intent.intentId)
+        : undefined;
     const chain =
       goal.defaultWorker === undefined
         ? [...intent.workers, ...intent.suggestedWorkers].map((worker) =>
@@ -863,6 +868,15 @@ const intentViewOf = (
       history,
       completedAt: intent.completedAt,
       statusChangedAt: statusChangedAt(intent, events, attempts),
+      ...(held?.pick === undefined
+        ? {}
+        : {
+            pauseHeld: {
+              resumeFrom: held.resumeFrom,
+              workerIndex: held.workerIndex,
+              pickInstanceId: held.pick.instanceId,
+            },
+          }),
     } satisfies IntentView;
   });
 

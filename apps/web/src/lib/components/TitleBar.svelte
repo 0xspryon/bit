@@ -171,6 +171,7 @@
   const SETTINGS_PAGE_LABELS: Record<string, string> = {
     "goal-defaults": "Goal defaults",
     agents: "Agents",
+    briefs: "Briefs",
   };
   const TAB_LABELS: Record<string, string> = {
     overview: "Overview",
@@ -500,6 +501,15 @@
         >
         <IconAngleRight class="sep" width="12" height="12" />
         <span class="crumb-leaf mono-leaf">{app.openAgentName}</span>
+      {:else if app.targetSettingsPage === "briefs" && app.openBriefMoment !== ""}
+        <!-- A brief read-only (A10 B4): Briefs is the way back, the moment the leaf. -->
+        <button
+          type="button"
+          class="crumb-plain"
+          onclick={() => app.openBrief("")}>Briefs</button
+        >
+        <IconAngleRight class="sep" width="12" height="12" />
+        <span class="crumb-leaf mono-leaf">{app.openBriefMoment}</span>
       {:else}
         <span class="crumb-leaf"
           >{SETTINGS_PAGE_LABELS[app.targetSettingsPage] ??

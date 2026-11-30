@@ -1611,9 +1611,9 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     const nav = [
       ...document.querySelectorAll('nav[aria-label="Target settings"] a'),
     ].map((each) => text(each));
-    // Agents is the agent definitions folder (goal port slice F; Briefs went with the
-    // editors); Quotas stays hidden until its feature exists, and General is not designed.
-    expect(nav).toEqual(["Goal defaults", "Agents"]);
+    // Agents is the agent definitions folder (goal port slice F); Briefs is its briefs/
+    // half (bug-forge E). Quotas stays hidden.
+    expect(nav).toEqual(["Goal defaults", "Agents", "Briefs"]);
     expect(text()).toContain("v7 · edited by you");
     // The goal agent's pill: definition, then harness › model › thinking.
     expect(text()).toContain("goal-agent");

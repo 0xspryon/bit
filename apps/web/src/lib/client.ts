@@ -240,6 +240,8 @@ export const REFUSAL_TAGS = new Set([
   // setting has no default-named agent to fall back to (A10 T7b): the dialog says why.
   "AgentNotFound",
   "AgentDeleteRefused",
+  "BriefNotFound",
+  "BriefDeleteRefused",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -784,6 +786,42 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.deleteAgent({ params: { targetId, name } }),
+      ),
+    ),
+
+  /** Target settings › Briefs (A10 B1, bug-forge E): every moment and what bit sends. */
+  briefFolder: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.briefFolder({ params: { targetId } }),
+      ),
+    ),
+  /** Refresh from Briefs: the one scan of agents and briefs. */
+  refreshBriefs: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.refreshBriefs({ params: { targetId } }),
+      ),
+    ),
+  /** One brief, read-only (A10 B4, B5). */
+  briefDetail: (baseUrl: string, targetId: string, moment: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.briefDetail({ params: { targetId, moment } }),
+      ),
+    ),
+  /** What deleting a brief's stored copy does (A10 B7). */
+  briefDeletePlan: (baseUrl: string, targetId: string, moment: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.briefDeletePlan({ params: { targetId, moment } }),
+      ),
+    ),
+  /** Deletes the stored copy of a brief whose file is missing (A10 B7). */
+  deleteBrief: (baseUrl: string, targetId: string, moment: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.deleteBrief({ params: { targetId, moment } }),
       ),
     ),
 
@@ -1720,22 +1758,6 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.stopScopeImport({ params: { targetId, importId } }),
-      ),
-    ),
-
-  /**
-   * One past attempt's transcript, asked of the harness: the server keeps no copy.
-   *
-   * `source` says what asking found, and `ephemeral` says whether what is shown can
-   * disappear. A transcript the harness has purged comes back as a success with
-   * `source: "absent"`, because for an older attempt that is the expected answer rather
-   * than a fault; one the harness could not be asked about is `"unreachable"`, which says
-   * nothing about whether it still exists.
-   */
-  transcript: (baseUrl: string, targetId: string, attemptId: string) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.transcript({ params: { targetId, attemptId } }),
       ),
     ),
 

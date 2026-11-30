@@ -49,6 +49,13 @@ import {
   AgentNotFound,
 } from "./agentFiles";
 import {
+  BriefDeletePlan,
+  BriefDeleteRefused,
+  BriefDetailView,
+  BriefFolderView,
+  BriefNotFound,
+} from "./briefFiles";
+import {
   ConversationModelDraft,
   ConversationModelRefused,
   ConversationModelSwitched,
@@ -1352,72 +1359,9 @@ export type HarnessInstanceView = typeof HarnessInstanceView.Type;
 /* ── Transcripts ─────────────────────────────────────────────────────────────── */
 
 /**
- * What asking the harness for one attempt's transcript found. Never collapsed into "we have
- * a transcript" — and, now that the harness is the only source, never collapsed into "we do
- * not" either. This application keeps no copy of an agent's conversation.
- *
- * - `harness` — the harness answered with its log of that session. Real, and it lasts
- *   exactly as long as the harness feels like keeping it.
- * - `absent` — the harness was asked and does not hold it: it has forgotten the session,
- *   holds nothing under it, or the attempt never had a session. **Gone**, and for an older
- *   attempt that is the expected answer, not a fault.
- * - `unreachable` — the harness could not be asked: it will not start, the instance is not
- *   one this server configures, or the request failed or timed out. This says **nothing**
- *   about whether the transcript still exists, so it must not be shown as gone.
- */
-export const TranscriptSource = Schema.Literals([
-  "harness",
-  "absent",
-  "unreachable",
-]);
-export type TranscriptSource = typeof TranscriptSource.Type;
-
-/** One message of a transcript, as this application reads one. */
-export const TranscriptEntry = Schema.Struct({
-  index: Schema.Int,
-  /** The harness's own entry type, unmapped: `assistant`, `tool`, `result`. */
-  type: Schema.String,
-  text: Schema.String,
-  error: Schema.optional(Schema.String),
-});
-export type TranscriptEntry = typeof TranscriptEntry.Type;
-
-/**
- * One attempt's transcript, with what asking for it found attached.
- *
- * **The harness is the only source, and it deletes.** Claude Code removes its local
- * transcripts after `cleanupPeriodDays` — 30 by default — and Pi keeps its session files
- * until they are deleted. This application keeps no copy, so for any old attempt
- * the transcript is simply gone and that is the ordinary end of every attempt. {@link
- * ephemeral} is the field that keeps a screen from presenting what is shown as permanent.
- *
- * So a `harness` transcript must read as **"from the harness, may be gone"**; an `absent`
- * one must read as **gone, and normal** — not as a failure and not as an empty
- * conversation; and an `unreachable` one must read as **"could not ask"**, which is neither.
- * That is why this is a 200 for all three and not a 404: "the harness has forgotten it" is
- * the ordinary end state of every attempt old enough, and an error status would make a
- * browser treat the common case as a fault.
- */
-export const AttemptTranscript = Schema.Struct({
-  attemptId: Schema.String,
-  targetId: Schema.String,
-  source: TranscriptSource,
-  /** True only for `harness`: what is shown can disappear. */
-  ephemeral: Schema.Boolean,
-  /** A sentence for the operator, set on every source including a successful read. */
-  note: Schema.String,
-  /** Empty unless `source` is `harness`. */
-  entries: Schema.Array(TranscriptEntry),
-  /** Entries this answer stopped short of. A transcript can be very long. */
-  truncated: Schema.Boolean,
-});
-export type AttemptTranscript = typeof AttemptTranscript.Type;
-
-/**
  * One attempt's conversation, replayed from its harness session as the **same items the live
  * stream carries** (bug-forge C1): what the attempt transcript page draws in the chat's look,
- * read-only. {@link AttemptTranscript} is the flat log the same session reads as; this is
- * the shape a chat renders, and the way a round's stage is replayed ({@link RoundNarration}).
+ * read-only: the shape a chat renders, and the way a round's stage is replayed ({@link RoundNarration}).
  *
  * The four sources are a round's: `harness` (what is shown can disappear), `pending` (the
  * attempt runs and nothing has come back yet), `forgotten` (the harness will not or cannot
@@ -2159,27 +2103,6 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: BriefingCeilingView,
     }),
     /**
-     * One past attempt's transcript: ours if we kept one, the harness's if we did not.
-     *
-     * The attempt is under its target in the path because that is where it is recorded —
-     * attempt rows live in the target's own `hunt.sqlite` and our transcript artefact lives
-     * in that target's `evidence/` directory, so neither is findable without the target id.
-     *
-     * **Answers 200 with `source: "absent"` rather than 404 when there is nothing.** For an
-     * attempt old enough that is the expected end state: we may not have written one, and
-     * the harness deletes its own. `AttemptNotFound` is reserved for the different mistake
-     * of naming an attempt this target does not hold.
-     */
-    HttpApiEndpoint.get(
-      "transcript",
-      "/targets/:targetId/attempts/:attemptId/transcript",
-      {
-        params: { targetId: Schema.String, attemptId: Schema.String },
-        success: AttemptTranscript,
-        error: [AttemptNotFound, TargetNotFound, TargetUnavailable],
-      },
-    ),
-    /**
      * One attempt's conversation as chat items (bug-forge C1): the attempt transcript page.
      * `200` in every case but an attempt this target does not hold.
      */
@@ -2450,6 +2373,68 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [
           AgentNotFound,
           AgentDeleteRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Target settings › Briefs (A10 B1, bug-forge E): every one of bit's moments, what bit
+     * sends for it, and the files of `briefs/` it refused. A read of what bit holds — the
+     * folder is read only by a scan, which reads `agents/` and `briefs/` together.
+     */
+    HttpApiEndpoint.get(
+      "briefFolder",
+      "/targets/:targetId/agent-definitions/briefs",
+      {
+        params: { targetId: Schema.String },
+        success: BriefFolderView,
+        error: [TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** Refresh from Briefs: the same scan as Agents' Refresh, answered as Briefs shows it. */
+    HttpApiEndpoint.post(
+      "refreshBriefs",
+      "/targets/:targetId/agent-definitions/briefs/refresh",
+      {
+        params: { targetId: Schema.String },
+        success: BriefFolderView,
+        error: [TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** One brief, read-only (A10 B4, B5): its stored text and its file as bit read it. */
+    HttpApiEndpoint.get(
+      "briefDetail",
+      "/targets/:targetId/agent-definitions/briefs/:moment",
+      {
+        params: { targetId: Schema.String, moment: Schema.String },
+        success: BriefDetailView,
+        error: [BriefNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** What deleting a brief's stored copy does (A10 B7). Changes nothing. */
+    HttpApiEndpoint.get(
+      "briefDeletePlan",
+      "/targets/:targetId/agent-definitions/briefs/:moment/delete-plan",
+      {
+        params: { targetId: Schema.String, moment: Schema.String },
+        success: BriefDeletePlan,
+        error: [BriefNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * Deletes bit's stored copy of a brief whose file is missing (A10 B7): the moment goes
+     * back to bit's text. bit never deletes a file.
+     */
+    HttpApiEndpoint.delete(
+      "deleteBrief",
+      "/targets/:targetId/agent-definitions/briefs/:moment",
+      {
+        params: { targetId: Schema.String, moment: Schema.String },
+        success: BriefFolderView,
+        error: [
+          BriefNotFound,
+          BriefDeleteRefused,
           TargetNotFound,
           TargetUnavailable,
         ],

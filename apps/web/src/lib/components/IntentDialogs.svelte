@@ -62,14 +62,31 @@
       worker !== undefined &&
       intent !== undefined &&
       attempt.pill.harness !== null &&
-      runsOn(worker.pill.harness, intent.suggestion.instanceId) ===
-        attempt.pill.harness
+      runsOn(
+        heldPickOf(attempt.attemptId) ?? worker.pill.harness,
+        intent.suggestion.instanceId,
+      ) === attempt.pill.harness
     );
   });
   /**
+   * The instance of the pick the pause held for this attempt, when the same chain worker
+   * resumes it (bug-forge E, C4 review 2 N3): the server runs that resume on the operator's
+   * pick again, not on the worker's pill. `undefined` when no pick is held for it, or the
+   * pick left the instance to the pill.
+   */
+  const heldPickOf = (attemptId: string): string | undefined => {
+    const held = intent?.pauseHeld;
+    return held !== undefined &&
+      held.resumeFrom === attemptId &&
+      held.workerIndex === app.intentDialogWorker
+      ? (held.pickInstanceId ?? undefined)
+      : undefined;
+  };
+  /**
    * The instance a chain worker's start resolves to, as the server resolves it (bug-forge C4
    * fix 1, N2): its pill's own instance; for a pill on the default, the intent's suggested
-   * instance when this server configures it, else the default — the first configured one.
+   * instance when this server configures it **and it is ready** (bug-forge E, N3), else the
+   * default — the first configured one.
    * The server compares that resolved instance with the one the attempt ran on, so a pill on
    * the default is a match only while the default is still that instance.
    */
@@ -79,7 +96,9 @@
   ): string | undefined =>
     pill ??
     (suggested !== null &&
-    app.harnesses.some((instance) => instance.instanceId === suggested)
+    app.harnesses.some(
+      (instance) => instance.instanceId === suggested && instance.ready,
+    )
       ? suggested
       : defaultInstance(app.harnesses)?.instanceId);
   let title = $derived(

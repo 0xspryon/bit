@@ -31,3 +31,4 @@ export * from "./catalogue";
 export * from "./mock";
 export * from "./roleSystemPrompt";
 export * from "./agentPreview";
+export * from "./briefFiles";

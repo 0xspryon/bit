@@ -76,7 +76,6 @@ import {
   type AssetScopeLabel,
   type AssetView,
   type AttemptNarration,
-  type AttemptTranscript,
   type GoalBriefingView,
   type GoalObservationView,
   type GoalView,
@@ -185,6 +184,13 @@ import {
   refreshAgents,
   setAgentFolder,
 } from "../agent/agentSets";
+import {
+  briefDeletePlan,
+  briefDetail,
+  briefFolderView,
+  deleteBrief,
+  refreshBriefs,
+} from "../agent/briefSets";
 import { chooseImporterModel } from "../import/importerModel";
 import { importSessionAgent } from "../import/importerHistory";
 import { importerSessionTitles } from "../import/importerTitle";
@@ -202,8 +208,12 @@ import { RunNarrations, type NarrationSubject } from "../run/narration";
 import { activityKey } from "../run/sessionActivity";
 import { waitingWords } from "../harness/questions";
 import { RunSupervisor } from "../run/supervisor";
-import { readTranscript } from "../run/transcript";
-import { attemptNarration, serverStoppedRun } from "../run/attemptNarration";
+import {
+  attemptNarration,
+  forceStoppedRun,
+  serverStoppedRun,
+} from "../run/attemptNarration";
+import { sessionSiblings } from "../run/sessionSlices";
 import {
   DEFAULT_UPLOAD_LIMITS,
   readStoredUpload,
@@ -2597,51 +2607,6 @@ const fleetHandlers = HttpApiBuilder.group(
       harnesses: () => Effect.succeed(harnessViews()),
 
       /**
-       * One past attempt's transcript, asked of the harness now. This server keeps no copy.
-       *
-       * The attempt row is read first, for two reasons that are not the same. It is where
-       * the harness session id and the pinned instance live, which is what the read needs.
-       * And it is what tells an attempt this target does not hold — a genuine mistake,
-       * refused — from an attempt whose transcript is gone, which is the *normal* end state
-       * of anything old enough and answers 200 with `source: "absent"`.
-       *
-       * Everything after that is `run/transcript.ts`, which keeps three answers apart: the
-       * harness has it (`harness`), the harness does not hold it (`absent`), and the harness
-       * could not be asked (`unreachable`).
-       */
-      transcript: Effect.fn(function* ({ params }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const attempt = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.loadAttempt(params.attemptId, row.targetId),
-        ).pipe(Effect.orDie);
-        if (attempt === undefined) {
-          return yield* new AttemptNotFound({
-            targetId: row.targetId,
-            attemptId: params.attemptId,
-          });
-        }
-        const read = yield* readTranscript({
-          resolver: harnesses,
-          harnessSessionId: attempt.harness_session_id,
-          harnessInstanceId: attempt.harness_instance_id,
-        });
-        return {
-          attemptId: params.attemptId,
-          targetId: row.targetId,
-          source: read.source,
-          ephemeral: read.ephemeral,
-          note: read.note,
-          entries: read.entries.map((entry) => ({
-            index: entry.index,
-            type: entry.type,
-            text: entry.text,
-            ...(entry.error === undefined ? {} : { error: entry.error }),
-          })),
-          truncated: read.truncated,
-        } satisfies AttemptTranscript;
-      }),
-
-      /**
        * One attempt's conversation as chat items (bug-forge C1), for the attempt transcript
        * page: the replay a round's stage gets, for a worker's session.
        */
@@ -2659,7 +2624,15 @@ const fleetHandlers = HttpApiBuilder.group(
               params.attemptId,
               ATTEMPT_RECORDS_SENT,
             );
-            return { attempt, goalId: intent?.goalId ?? "", recorded };
+            const intentAttempts = yield* store.attemptsForIntent(
+              attempt.intent_id,
+            );
+            return {
+              attempt,
+              goalId: intent?.goalId ?? "",
+              recorded,
+              intentAttempts,
+            };
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -2676,9 +2649,11 @@ const fleetHandlers = HttpApiBuilder.group(
           running: found.attempt.status === "running",
           endAt: found.attempt.end_at,
           serverStopped: serverStoppedRun(found.attempt),
+          forceStopped: forceStoppedRun(found.attempt),
           continues: found.attempt.continues_attempt_id !== null,
           startedAt: found.attempt.started_at,
           endedAt: found.attempt.ended_at,
+          siblings: sessionSiblings(found.attempt, found.intentAttempts),
           // The operator's messages its worker has not taken yet (bug-forge C3 fix 2, L1),
           // from the supervisor's memory: nothing of them is stored.
           untaken: (written) =>
@@ -3263,6 +3238,74 @@ const fleetHandlers = HttpApiBuilder.group(
           Effect.catch((error) =>
             error._tag === "AgentNotFound" ||
             error._tag === "AgentDeleteRefused"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** Target settings › Briefs (A10 B1, bug-forge E): every moment, what bit sends. */
+      briefFolder: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* briefFolderView(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      /** Refresh from Briefs: the one scan of agents and briefs. */
+      refreshBriefs: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* refreshBriefs(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      /** One brief, read-only (A10 B4, B5). */
+      briefDetail: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* briefDetail(
+          fleet,
+          stores,
+          row.targetId,
+          params.moment,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "BriefNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** What deleting a brief's stored copy does (A10 B7). */
+      briefDeletePlan: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* briefDeletePlan(
+          fleet,
+          stores,
+          row.targetId,
+          params.moment,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "BriefNotFound"
+              ? Effect.fail(error)
+              : Effect.die(error),
+          ),
+        );
+      }),
+
+      /** Deletes the stored copy of a brief whose file is missing (A10 B7). */
+      deleteBrief: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* deleteBrief(
+          fleet,
+          stores,
+          row.targetId,
+          params.moment,
+        ).pipe(
+          Effect.catch((error) =>
+            error._tag === "BriefNotFound" ||
+            error._tag === "BriefDeleteRefused"
               ? Effect.fail(error)
               : Effect.die(error),
           ),
