@@ -12,8 +12,9 @@
  * bit cannot read, front matter that is missing or not YAML, a `name` or `description` that is
  * missing, a name that breaks the Agent Skills naming rule or differs from its folder, an
  * `agent_role` that is missing or disagrees with the folder it is in, a name bit's own skills
- * use, an empty body, and a name two folders of one role claim. The same name in both roles
- * is two skills.
+ * use, an empty body, and a name another folder of the role is named after (the duplicate
+ * alone: the folder named after the skill stays offered). The same name in both roles is two
+ * skills.
  *
  * Only `SKILL.md` is read: other files in a skill's folder are not delivered to a session.
  * Entries that are not folders, and folders whose name starts with a dot, are not skills.

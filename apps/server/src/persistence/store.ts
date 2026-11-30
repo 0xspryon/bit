@@ -5839,6 +5839,28 @@ const makeStore = Effect.fnUntraced(function* () {
             // the original write recorded it, and a retry changes nothing.
             if (promotion !== undefined && !result.replayed)
               yield* applyPromotion(planner, input.intentId, promotion);
+            /*
+             * A retry that names other worker skills is a conflict, not a replay (F3
+             * review 1, N1): the answer does not show the list, so `replayed: true` would
+             * tell a planner its correction was taken when the first list stays.
+             */
+            if (promotion !== undefined && result.replayed) {
+              const stored = (yield* sql<{
+                skill_name: string;
+              }>`SELECT skill_name FROM intent_skills
+                  WHERE intent_id = ${result.intentId} ORDER BY position`.pipe(
+                Effect.mapError(asDatabaseError("transaction")),
+              )).map((row) => row.skill_name);
+              const asked = [...new Set(promotion.workerSkills ?? [])];
+              if (
+                asked.length !== stored.length ||
+                asked.some((name, index) => name !== stored[index])
+              )
+                return yield* new MutationError({
+                  reason: "conflict",
+                  detail: `operation ${input.operationId} was already used with different input: it created intent ${result.intentId} with worker_skills [${stored.join(", ")}], and a retry does not change them. Use a new operation_id for a new intent`,
+                });
+            }
             /**
              * The budget, read back **inside the same transaction as the write**.
              *

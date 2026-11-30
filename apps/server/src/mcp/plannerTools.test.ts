@@ -3362,7 +3362,7 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
         const round = yield* store.openRound(HOST, {
           goalId: GOAL_SKILLS,
           roundId: ROUND_SKILLS,
-          budget: 10,
+          budget: 20,
           harnessInstanceId: "pi",
           providerId: "zai",
           modelId: "glm-5.3-flash",
@@ -3478,6 +3478,78 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
     expect(await skillsOf(first.data["intent_id"])).toEqual(["race-window"]);
     await scanned(OFFERED);
   });
+
+  test("a retry under the same operation id with another skills list is a conflict, and the first list stays (F3 review 1, N1)", async () => {
+    const first = await add("op-skills-conflict", {
+      worker_skills: ["race-window"],
+    });
+    expect(first.isError ? first.text : "accepted").toBe("accepted");
+    for (const other of [
+      { worker_skills: ["idor-two-accounts"] },
+      { worker_skills: ["race-window", "idor-two-accounts"] },
+      { worker_skills: ["no-such-skill"] },
+      {},
+    ]) {
+      const retried = await add("op-skills-conflict", other);
+      expect([retried.isError, retried.data["reason"]]).toEqual([
+        true,
+        "conflict",
+      ]);
+      expect(String(retried.data["detail"])).toContain(
+        `it created intent ${String(first.data["intent_id"])} with worker_skills [race-window]`,
+      );
+    }
+    expect(await skillsOf(first.data["intent_id"])).toEqual(["race-window"]);
+    // The same list still replays, in any spelling of it.
+    const same = await add("op-skills-conflict", {
+      worker_skills: ["race-window", "race-window"],
+    });
+    expect(same.data["replayed"]).toBe(true);
+  });
+
+  test.each([
+    ["the word null", "null"],
+    ["the word in another case, padded", " NULL "],
+    ["an empty string", ""],
+  ] as const)(
+    "worker_skills as %s gives the intent none (F3 review 1, L3)",
+    async (label, value) => {
+      const added = await add(`op-skills-word-${label}`, {
+        worker_skills: value,
+      });
+      expect(added.isError ? added.text : "accepted").toBe("accepted");
+      expect(await skillsOf(added.data["intent_id"])).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["a name as a string", "race-window"],
+    ["a JSON list as a string", '["race-window"]'],
+    ["a number", 3],
+    ["a set of keys", { name: "race-window" }],
+    ["a list holding a number", ["race-window", 3]],
+    ["a list holding an empty name", [""]],
+  ] as const)(
+    "worker_skills as %s is refused with the names it may be, not by the decoder (F3 review 1, L3)",
+    async (label, value) => {
+      const before = await intentCount();
+      const refused = await add(`op-skills-malformed-${label}`, {
+        worker_skills: value,
+      });
+      expect([label, refused.isError, refused.data["reason"]]).toEqual([
+        label,
+        true,
+        "worker_skills",
+      ]);
+      const detail = String(refused.data["detail"]);
+      expect(detail).toContain("worker_skills is a list of worker skill names");
+      expect(detail).toContain(
+        "worker_skills may name: idor-two-accounts, race-window.",
+      );
+      expect(detail).toContain("Nothing was created");
+      expect(await intentCount()).toBe(before);
+    },
+  );
 
   test("a target that offers no worker skill says so", async () => {
     await scanned([record("planner", "pick-a-thesis")]);
