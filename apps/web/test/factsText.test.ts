@@ -1,0 +1,94 @@
+/** The Facts page's words (findings loop F2): who saved a fact, and what a search keeps. */
+import { describe, expect, test } from "bun:test";
+
+import type { FactAgentView, FactView } from "@bit/contracts";
+
+import {
+  agentName,
+  agentNameCapital,
+  approvalWords,
+  factStart,
+  matchingFacts,
+  savedBy,
+} from "../src/lib/factsText";
+
+const agent = (over: Partial<FactAgentView>): FactAgentView => ({
+  role: "worker",
+  goalId: "g",
+  goalTitle: "Account isolation",
+  intentId: "i",
+  intentQuestion: "Can an admin void an invoice?",
+  attemptId: "a",
+  attemptNumber: 1,
+  workerNumber: 3,
+  attemptRunning: false,
+  harness: "pi",
+  harnessSessionId: null,
+  ...over,
+});
+
+const fact = (over: Partial<FactView>): FactView => ({
+  id: "f",
+  status: "approved",
+  body: "The tenant is the X-Org header.",
+  agent: null,
+  why: null,
+  source: null,
+  createdAt: 1,
+  approvedAt: 1,
+  approvedWithEdits: false,
+  editedAt: null,
+  ...over,
+});
+
+describe("who saved a fact", () => {
+  test("each role has its name, and a worker its place in the chain when it has one", () => {
+    expect(agentName(agent({}))).toBe("Worker 3");
+    expect(agentName(agent({ workerNumber: null }))).toBe("a worker");
+    expect(agentName(agent({ role: "main" }))).toBe("the planner");
+    expect(agentName(agent({ role: "challenger" }))).toBe("a challenger");
+    expect(agentName(agent({ role: "goal" }))).toBe("the goal agent");
+    expect(agentNameCapital(agent({ role: "goal" }))).toBe("The goal agent");
+    expect(agentNameCapital(agent({}))).toBe("Worker 3");
+  });
+
+  test("the operator's fact is written by you; an agent's is saved by it and approved by you", () => {
+    expect(savedBy(fact({}))).toBe("Written by you");
+    expect(savedBy(fact({ agent: agent({}) }))).toBe("Saved by Worker 3");
+    expect(approvalWords(fact({}))).toBe("approved by you");
+    expect(approvalWords(fact({ approvedWithEdits: true }))).toBe(
+      "approved by you, with your edits",
+    );
+  });
+});
+
+describe("quoting and searching", () => {
+  test("a dialog quotes the start of a fact on one line", () => {
+    expect(factStart("Short.\n  Two lines.")).toBe("Short. Two lines.");
+    expect(factStart("x".repeat(200), 10)).toBe(`${"x".repeat(10)}…`);
+  });
+
+  test("a search keeps the facts holding every word, in the body, the reason, the source or who saved it", () => {
+    const facts = [
+      fact({ id: "1" }),
+      fact({
+        id: "2",
+        body: "Amounts are in cents.",
+        why: "A 400 on decimals.",
+        source: { observationId: "obs_212", goalId: "g", intentId: "i" },
+        agent: agent({}),
+      }),
+    ];
+    const ids = (query: string) =>
+      matchingFacts(facts, query).map((each) => each.id);
+    expect(ids("")).toEqual(["1", "2"]);
+    expect(ids("  ")).toEqual(["1", "2"]);
+    expect(ids("TENANT header")).toEqual(["1"]);
+    expect(ids("cents decimals")).toEqual(["2"]);
+    expect(ids("obs_212")).toEqual(["2"]);
+    expect(ids("worker 3")).toEqual(["2"]);
+    expect(ids("written by you")).toEqual(["1"]);
+    expect(ids("account isolation void")).toEqual(["2"]);
+    expect(ids("tenant cents")).toEqual([]);
+  });
+});

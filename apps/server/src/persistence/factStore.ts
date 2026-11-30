@@ -280,7 +280,9 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
       Effect.gen(function* () {
         const at = revision ?? (yield* factsRevision(targetId));
         const facts =
-          at <= 0 ? [] : yield* inTx(selectApprovedAt({ targetId, revision: at }));
+          at <= 0
+            ? []
+            : yield* inTx(selectApprovedAt({ targetId, revision: at }));
         return { revision: at, facts } satisfies ApprovedFacts;
       }),
     );
@@ -403,7 +405,9 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
   ) =>
     Effect.gen(function* () {
       const rows = yield* inTx(
-        sql<{ revision: number }>`INSERT INTO fact_revisions (target_id, revision)
+        sql<{
+          revision: number;
+        }>`INSERT INTO fact_revisions (target_id, revision)
             VALUES (${targetId}, 1)
             ON CONFLICT (target_id) DO UPDATE SET revision = revision + 1
             RETURNING revision`,
@@ -657,7 +661,8 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
       Effect.gen(function* () {
         const fact = yield* factIn(targetId, id, ["approved"], "edit");
         // The same text is not a change: no revision is spent on it.
-        if (fact.body === body) return { id, revision: yield* factsRevision(targetId) };
+        if (fact.body === body)
+          return { id, revision: yield* factsRevision(targetId) };
         const now = yield* Clock.currentTimeMillis;
         yield* inTx(
           sql`UPDATE facts SET body = ${body}, edited_at = ${now} WHERE id = ${id}`,

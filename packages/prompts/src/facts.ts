@@ -31,7 +31,9 @@ const numbered = (body: string, index: number): string => {
   const mark = `${String(index + 1)}. `;
   return neutraliseTag(body.trim())
     .split("\n")
-    .map((line, at) => (at === 0 ? `${mark}${line}` : `${" ".repeat(mark.length)}${line}`))
+    .map((line, at) =>
+      at === 0 ? `${mark}${line}` : `${" ".repeat(mark.length)}${line}`,
+    )
     .join("\n");
 };
 

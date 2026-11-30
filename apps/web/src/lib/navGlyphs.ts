@@ -9,6 +9,7 @@ import {
   IconClipboard,
   IconCube,
   IconEye,
+  IconFacts,
   IconGoal,
   IconList,
   IconRobot,
@@ -18,6 +19,7 @@ import {
 
 export const navGlyphs: Record<string, typeof IconGoal> = {
   goals: IconGoal,
+  facts: IconFacts,
   findings: IconSearch,
   observations: IconEye,
   assets: IconCube,

@@ -110,6 +110,7 @@ import { server, type ServerClient } from "./client";
 import { GoalSettingsState } from "./goalSettings.svelte";
 import { AgentFolderState } from "./agentFolder.svelte";
 import { BriefFolderState } from "./briefFolder.svelte";
+import { FactsState } from "./facts.svelte";
 import {
   DEFAULT_GOAL_TAB,
   pathOf,
@@ -757,6 +758,23 @@ export class App {
         return app.viewTargetId;
       },
       signOut: (reason: "expired") => {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** The target's facts (A11, findings loop F2), as the server last said. */
+  readonly facts = new FactsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
         app.signOut(reason);
       },
     }))(this),
@@ -1654,6 +1672,13 @@ export class App {
    */
   navCount(id: string): number | undefined {
     if (id === "goals") return this.goalCount;
+    if (id === "facts") {
+      // A11: the facts waiting for review, as a quiet number; with none waiting, no count.
+      // The page's own answer once it was read, else the count the target opened with.
+      const pending =
+        this.facts.pendingCount ?? this.viewCounts?.pendingFacts ?? 0;
+      return pending > 0 ? pending : undefined;
+    }
     if (id === "observations") return this.viewCounts?.observations;
     if (id === "assets") return this.viewCounts?.assets;
     if (id === "agent-sessions") {
@@ -2669,6 +2694,10 @@ export class App {
       void this.loadScope(this.viewTargetId);
       void this.loadImporterSessions(this.viewTargetId);
     }
+    // Read on every visit: agents save facts while the operator is elsewhere.
+    if (id === "facts" && this.viewTargetId !== "") {
+      void this.facts.load(this.viewTargetId);
+    }
     // Read on every visit: "what is running right now" is the one question this list answers.
     if (id === "agent-sessions" && this.viewTargetId !== "") {
       void this.loadHarnesses();
@@ -2731,6 +2760,7 @@ export class App {
     this.agentFolder.clear();
     this.openBriefMoment = "";
     this.briefFolder.clear();
+    this.facts.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
     this.goalPinning = [];

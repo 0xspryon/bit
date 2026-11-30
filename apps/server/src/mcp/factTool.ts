@@ -146,8 +146,7 @@ export const registerFactHandler = Effect.gen(function* () {
     if (writer === undefined)
       return yield* new RegisterFactRefused({
         reason: "unauthorized",
-        detail:
-          "this credential's role saves no facts; nothing was saved",
+        detail: "this credential's role saves no facts; nothing was saved",
       });
     const saved = yield* withTargetStore(stores, caller.targetId, (store) =>
       store.savePendingFact(writer, {

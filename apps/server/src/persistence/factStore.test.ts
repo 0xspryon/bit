@@ -138,8 +138,14 @@ describe("a target's facts", () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
-        const first = yield* store.writeFact(T, "Two test accounts: alice, bob.");
-        const second = yield* store.writeFact(T, "Do not touch password reset.");
+        const first = yield* store.writeFact(
+          T,
+          "Two test accounts: alice, bob.",
+        );
+        const second = yield* store.writeFact(
+          T,
+          "Do not touch password reset.",
+        );
         return {
           first,
           second,
@@ -153,7 +159,10 @@ describe("a target's facts", () => {
     // The prompt's order: oldest first, so a new fact is added at the end.
     expect(read.set).toEqual({
       revision: 2,
-      bodies: ["Two test accounts: alice, bob.", "Do not touch password reset."],
+      bodies: [
+        "Two test accounts: alice, bob.",
+        "Do not touch password reset.",
+      ],
     });
     // The page's order: newest first.
     expect(read.page.approved.map((fact) => fact.body)).toEqual([
@@ -379,7 +388,10 @@ describe("a target's facts", () => {
     expect(read.revisions).toEqual([1, 2]);
     expect(read.set).toEqual({
       revision: 2,
-      bodies: ["Amounts are in cents.", "A 429 means wait 10 seconds and retry."],
+      bodies: [
+        "Amounts are in cents.",
+        "A 429 means wait 10 seconds and retry.",
+      ],
     });
     expect(read.page.pending).toEqual([]);
     const byId = new Map(read.page.approved.map((fact) => [fact.id, fact]));
@@ -411,7 +423,11 @@ describe("a target's facts", () => {
       Effect.gen(function* () {
         const one = yield* store.writeFact(T, "The limit is 5 a second.");
         const two = yield* store.writeFact(T, "Carol is an admin.");
-        const same = yield* store.editFact(T, one.id, "The limit is 5 a second.");
+        const same = yield* store.editFact(
+          T,
+          one.id,
+          "The limit is 5 a second.",
+        );
         const edited = yield* store.editFact(
           T,
           one.id,
@@ -419,7 +435,13 @@ describe("a target's facts", () => {
         );
         const retired = yield* store.retireFact(T, two.id);
         return {
-          revisions: [one.revision, two.revision, same.revision, edited.revision, retired.revision],
+          revisions: [
+            one.revision,
+            two.revision,
+            same.revision,
+            edited.revision,
+            retired.revision,
+          ],
           set: yield* bodiesAt(store),
           page: yield* store.factsForTarget(T),
           events: yield* factEvents(store),
@@ -543,8 +565,18 @@ describe("a target's facts", () => {
         event.payload["body"],
       ]),
     ).toEqual([
-      [read.ids.a, `${T}/operator`, "Same as the fact just approved.", "429 at 5 a second."],
-      [read.ids.b, `${T}/operator`, "Same as the fact just approved.", "Checkout answers 429."],
+      [
+        read.ids.a,
+        `${T}/operator`,
+        "Same as the fact just approved.",
+        "429 at 5 a second.",
+      ],
+      [
+        read.ids.b,
+        `${T}/operator`,
+        "Same as the fact just approved.",
+        "Checkout answers 429.",
+      ],
     ]);
     expect(read.again).toEqual(["unknown", "unknown", "unknown"]);
   });

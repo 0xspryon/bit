@@ -30,6 +30,7 @@ export const previewCounts: TargetCounts = {
   observations: 148,
   assets: 37,
   events: 212,
+  pendingFacts: 0,
 };
 
 /**
@@ -193,6 +194,9 @@ export const navGroups: ReadonlyArray<{
       // Goals, Observations and Assets are driven by real rows and render their own
       // pages, so they have no placeholder rows either.
       { id: "goals", label: "Goals", icon: "goals" },
+      // What every agent on the target is told (A11, findings loop F2): right after Goals,
+      // with a quiet count of the facts waiting for review.
+      { id: "facts", label: "Facts", icon: "facts" },
       {
         id: "findings",
         label: "Findings",

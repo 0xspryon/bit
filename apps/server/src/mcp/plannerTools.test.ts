@@ -3602,7 +3602,8 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
  */
 describe("register_fact saves a pending fact for the operator's review (findings loop F2)", () => {
   const callers = {
-    worker: (args: Record<string, unknown>) => callWorker("register_fact", args),
+    worker: (args: Record<string, unknown>) =>
+      callWorker("register_fact", args),
     main: (args: Record<string, unknown>) => callPlanner("register_fact", args),
     challenger: (args: Record<string, unknown>) =>
       callChallenger("register_fact", args),
@@ -3703,7 +3704,10 @@ describe("register_fact saves a pending fact for the operator's review (findings
       why: "why",
       source_observation_id: "obs_no_such",
     });
-    expect([refused.isError, refused.data["reason"]]).toEqual([true, "invalid"]);
+    expect([refused.isError, refused.data["reason"]]).toEqual([
+      true,
+      "invalid",
+    ]);
     expect(String(refused.data["detail"])).toContain(
       "leave source_observation_id out",
     );

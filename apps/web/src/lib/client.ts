@@ -242,6 +242,11 @@ export const REFUSAL_TAGS = new Set([
   "AgentDeleteRefused",
   "BriefNotFound",
   "BriefDeleteRefused",
+  // A fact that is no longer on the Facts page, or not in the state the move needs — both
+  // decided in another tab since the page was read (findings loop F2): the page says so in
+  // the server's sentence and shows what is there now.
+  "FactNotFound",
+  "FactMoveRefused",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -822,6 +827,68 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.deleteBrief({ params: { targetId, moment } }),
+      ),
+    ),
+
+  /** A target's facts (findings loop F2): the approved set and those waiting for review. */
+  facts: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.facts({ params: { targetId } }),
+      ),
+    ),
+  /** The operator writes a fact: approved on save. */
+  writeFact: (baseUrl: string, targetId: string, body: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.writeFact({ params: { targetId }, payload: { body } }),
+      ),
+    ),
+  /** Approves a pending fact, as written or with the operator's text. */
+  approveFact: (
+    baseUrl: string,
+    targetId: string,
+    factId: string,
+    body?: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.approveFact({
+          params: { targetId, factId },
+          payload: body === undefined ? {} : { body },
+        }),
+      ),
+    ),
+  /** Declines pending facts with one reason. */
+  declineFacts: (
+    baseUrl: string,
+    targetId: string,
+    ids: readonly [string, ...string[]],
+    reason: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.declineFacts({
+          params: { targetId },
+          payload: { ids, reason },
+        }),
+      ),
+    ),
+  /** Changes an approved fact's text. */
+  editFact: (baseUrl: string, targetId: string, factId: string, body: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.editFact({
+          params: { targetId, factId },
+          payload: { body },
+        }),
+      ),
+    ),
+  /** Retires an approved fact. */
+  retireFact: (baseUrl: string, targetId: string, factId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.retireFact({ params: { targetId, factId } }),
       ),
     ),
 

@@ -1487,9 +1487,11 @@ describe("the goal agent saves a fact for the operator's review (findings loop F
       ).pipe(Effect.orDie),
     );
     const fact = read.page.pending.find((each) => each.id === saved.data["id"]);
-    expect([fact?.agent?.role, fact?.agent?.goalId, fact?.agent?.attemptId]).toEqual(
-      ["goal", GOAL, null],
-    );
+    expect([
+      fact?.agent?.role,
+      fact?.agent?.goalId,
+      fact?.agent?.attemptId,
+    ]).toEqual(["goal", GOAL, null]);
     // Pending: in no agent's set.
     expect(read.set.facts.map((each) => each.id)).not.toContain(
       saved.data["id"],

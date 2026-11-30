@@ -151,9 +151,10 @@ describe("facts is a locked block of the three openings", () => {
   test("the main agent's, a challenger's and the goal agent's opening declare it; an opening saved before it existed gains it, once", () => {
     for (const id of ["main-agent", "challenger", "goal-agent"]) {
       const spec = openingSpec(id);
-      expect([id, spec.blocks.map((item) => item.id).includes("facts")]).toEqual(
-        [id, true],
-      );
+      expect([
+        id,
+        spec.blocks.map((item) => item.id).includes("facts"),
+      ]).toEqual([id, true]);
       // An edit saved before the block existed: bit's text without it.
       const edited = spec.builtIn.filter(
         (part) => !(part.kind === "block" && part.block === "facts"),

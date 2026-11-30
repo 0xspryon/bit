@@ -32,6 +32,7 @@
   import AgentSessions from "./AgentSessions.svelte";
   import Assets from "./Assets.svelte";
   import AutoLoad from "./AutoLoad.svelte";
+  import Facts from "./Facts.svelte";
   import Goals from "./Goals.svelte";
   import PageFrame from "../components/PageFrame.svelte";
   import Sidebar from "../components/Sidebar.svelte";
@@ -83,6 +84,8 @@
       {:else}
         <Assets {app} />
       {/if}
+    {:else if app.navItem === "facts"}
+      <Facts {app} />
     {:else if app.navItem === "agent-sessions"}
       <AgentSessions {app} />
     {:else}
