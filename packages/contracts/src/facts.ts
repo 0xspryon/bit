@@ -9,7 +9,9 @@
  * - **Facts are revisioned per target.** Every approve, edit and retire moves the target's
  *   revision by one; a pending save and a decline do not. A worker attempt is stamped with
  *   the revision it started under and keeps that set for its whole life, a resume included;
- *   a planner round and a goal-agent session get the current set when their prompt is built.
+ *   a planner round gets the current set when its prompt is built. A goal-agent session's
+ *   system prompt holds the set current when it was first opened, and a changed set goes to
+ *   it ahead of its next message (F2 fix 1): the one place facts travel in a message.
  * - A declined fact leaves the page. The decline is one Event-log entry, with the reason,
  *   and appears in no list, brief or prompt.
  *
