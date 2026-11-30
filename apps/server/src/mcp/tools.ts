@@ -46,6 +46,8 @@ import {
   describeScopeState,
   EndAttemptInputWire,
   EndAttemptResultWire,
+  InconclusiveReason,
+  inconclusiveReasonLines,
   RecordAssetInputWire,
   RecordAssetResultWire,
   RecordObservationInputWire,
@@ -73,6 +75,12 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "means it was not supported under those cases (never an unbounded 'not",
   "vulnerable'), and 'inconclusive' means the test could not decide it. A timeout,",
   "error or broken test is inconclusive, not negative.",
+  "",
+  "An inconclusive outcome must say why in inconclusive_reason, one of:",
+  ...inconclusiveReasonLines(),
+  "It is in addition to your interpretation and limitations, not instead of them. Leave",
+  "inconclusive_reason out for a positive or negative outcome: given with one, the call is",
+  "refused and nothing is recorded.",
   "",
   "result_line is what you observed, in the terms of tested_claim, in one line of your",
   "own words: for example 'The second redemption was accepted; the total dropped to 0.'",
@@ -311,7 +319,12 @@ export const AssetListingWire = Schema.Struct({
    * observation recorded without links names its endpoints only in its text.
    */
   tested_by: Schema.Array(
-    Schema.Struct({ observation_id: Schema.String, outcome: Schema.String }),
+    Schema.Struct({
+      observation_id: Schema.String,
+      outcome: Schema.String,
+      /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
+      inconclusive_reason: Schema.optionalKey(InconclusiveReason),
+    }),
   ),
   tested_by_more: Schema.Int,
   /** The observations that needed it (a login, a token), newest first, bounded the same. */
@@ -401,6 +414,11 @@ export const END_ATTEMPT_DESCRIPTION = [
   "when they rule it out, and 'inconclusive' when you cannot get further either way. A",
   "positive verdict needs at least one positive observation you recorded in this",
   "attempt, or it is refused and nothing is recorded; it completes the intent.",
+  "",
+  "An inconclusive verdict must say why in inconclusive_reason, one of:",
+  ...inconclusiveReasonLines(),
+  "Leave inconclusive_reason out for a positive or negative verdict, and for an end without",
+  "a verdict: given with one of those, the call is refused and nothing is recorded.",
   "",
   "reason is one paragraph: why this verdict, naming the observation ids it rests on.",
   "",
@@ -789,6 +807,9 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 tested_by: tested.shown.map((ref) => ({
                   observation_id: ref.observationId,
                   outcome: ref.outcome,
+                  ...(ref.inconclusiveReason === null
+                    ? {}
+                    : { inconclusive_reason: ref.inconclusiveReason }),
                 })),
                 tested_by_more: tested.more,
                 used_by: used.shown.map((ref) => ref.observationId),

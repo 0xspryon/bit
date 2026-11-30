@@ -1327,6 +1327,7 @@ describe("addressing an earlier untested dimension", () => {
         address: "obs_000001_attempt-1#u1",
         addressingSequence: outcome.follow.sequence,
         addressingOutcome: "positive",
+        addressingInconclusiveReason: null,
       },
     ]);
     // The link points at the dimension row the alias resolved to, and that row is the

@@ -521,6 +521,52 @@ describe("projecting the record", () => {
     expect(several.body).toContain("3 dimensions left untested.");
   });
 
+  test("an inconclusive observation that named a reason says it after its claim; one without reads as before (findings loop F1)", () => {
+    const named = projectEvent(
+      event({
+        kind: "observation.recorded",
+        payload: {
+          observationId: "obs-2",
+          outcome: "inconclusive",
+          inconclusiveReason: "rate_limited",
+          testedClaim: "A used code is refused.",
+          untestedDimensionCount: 2,
+        },
+      }),
+    );
+    expect(named.body).toBe(
+      "A used code is refused. (Inconclusive: rate-limited.) (2 dimensions left untested.)",
+    );
+    // The outcome word is unchanged: a transcript pairs a call to its record by it.
+    expect(named.outcome).toBe("inconclusive");
+    const plain = projectEvent(
+      event({
+        kind: "observation.recorded",
+        payload: {
+          observationId: "obs-3",
+          outcome: "inconclusive",
+          testedClaim: "A used code is refused.",
+          untestedDimensionCount: 0,
+        },
+      }),
+    );
+    expect(plain.body).toBe("A used code is refused.");
+    // A value that is not one of the reasons is not printed.
+    expect(
+      projectEvent(
+        event({
+          kind: "observation.recorded",
+          payload: {
+            outcome: "inconclusive",
+            inconclusiveReason: "<b>gave up</b>",
+            testedClaim: "Claim.",
+            untestedDimensionCount: 0,
+          },
+        }),
+      ).body,
+    ).toBe("Claim.");
+  });
+
   test("a started run names the model it is on, and a settled one how it ended", () => {
     const started = projectEvent(
       event({

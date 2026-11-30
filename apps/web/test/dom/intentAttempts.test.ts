@@ -392,3 +392,140 @@ describe("one session, several attempts, on their cards (bug-forge C4)", () => {
     ).toBe(false);
   });
 });
+
+describe("why an attempt is inconclusive, beside its chip (findings loop F1)", () => {
+  /** Worker 1 ended before reasons existed; Worker 2 named one, and so the intent has it. */
+  const NAMED: IntentView = {
+    ...HANDED,
+    inconclusiveReason: "rate_limited",
+    attemptList: HANDED.attemptList.map((each) =>
+      each.attemptId === "att_b"
+        ? {
+            ...each,
+            // The details read the goal's observations only for an intent that has some.
+            observationCount: 1,
+            end: {
+              verdict: "inconclusive" as const,
+              inconclusiveReason: "rate_limited" as const,
+              reason: "429 from the third request on.",
+              summary: "Second worker's notes.",
+              at: AT + 50_000,
+            },
+          }
+        : {
+            ...each,
+            observationCount: 1,
+            end: {
+              verdict: "inconclusive" as const,
+              reason: "Could not tell.",
+              summary: "First worker's notes.",
+              at: AT + 50_000,
+            },
+          },
+    ),
+  };
+
+  const openNamed = async (): Promise<void> => {
+    const fake = new FakeServer();
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onHarnesses = () => ok([]);
+    fake.onIntents = () => ok({ intents: [NAMED] });
+    fake.onGoalObservations = () =>
+      ok({
+        observations: [
+          {
+            observationId: "obs_000001_att_b",
+            intentId: "int_2",
+            testedClaim: "A used code is refused.",
+            resultLine: null,
+            outcome: "inconclusive",
+            inconclusiveReason: "tooling_failure",
+            untestedDimensions: [],
+            attemptId: "att_b",
+            assets: [],
+          },
+          {
+            observationId: "obs_000002_att_a",
+            intentId: "int_2",
+            testedClaim: "An older one, recorded without a reason.",
+            resultLine: null,
+            outcome: "inconclusive",
+            untestedDimensions: [],
+            attemptId: "att_a",
+            assets: [],
+          },
+        ],
+      });
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "intents");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    app.intentExpanded = "int_2";
+    await settle();
+    // The details load the goal's observations once mounted.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await settle();
+  };
+
+  test("the attempt's row says the reason in its own cell beside the chip, before its worker; the chip keeps its word", async () => {
+    await openNamed();
+    const named = attemptRow("att_b");
+    expect(text(named?.querySelector(".chip") ?? null)).toBe("? Inconclusive");
+    expect(text(named?.querySelector(".why") ?? null)).toBe("Rate-limited");
+    expect(named?.querySelector(".why")?.getAttribute("title")).toBe(
+      "Rate-limited",
+    );
+    // In reading order: label, chip, reason, worker.
+    expect(text(named?.querySelector(".attempt-row") ?? null)).toStartWith(
+      "Attempt 2 ? Inconclusive Rate-limited Worker 2 · Server default › claude-haiku-4-5",
+    );
+    expect(text(named?.querySelector(".who") ?? null)).toBe(
+      "Worker 2 · Server default › claude-haiku-4-5",
+    );
+    // Under the row, the same reason on its own line: what a narrow page shows instead
+    // of the cell (the stylesheet shows one of the two).
+    expect(text(named?.querySelector(".under .why-line") ?? null)).toBe(
+      "Inconclusive: Rate-limited",
+    );
+    // An end without a reason is drawn exactly as before: no such cell, no such line.
+    const plain = attemptRow("att_a");
+    expect(text(plain?.querySelector(".chip") ?? null)).toBe("? Inconclusive");
+    expect(plain?.querySelector(".why")).toBeNull();
+    expect(plain?.querySelector(".why-line")).toBeNull();
+    expect(text(plain?.querySelector(".attempt-row") ?? null)).toStartWith(
+      "Attempt 1 ? Inconclusive Worker 1 · Server default › claude-haiku-4-5",
+    );
+    expect(plain?.querySelector(".who")?.getAttribute("title")).toBe(
+      "Worker 1 · Server default › claude-haiku-4-5",
+    );
+  });
+
+  test("the intent's status box and its observations say it too; an observation without a reason says its outcome alone", async () => {
+    await openNamed();
+    expect(text(document.querySelector(".box.completed_inconclusive"))).toBe(
+      "Completed · Inconclusive · Rate-limited — its workers ran out without a positive or a clear negative, under the conditions its attempts recorded.",
+    );
+    expect(
+      text(
+        document
+          .getElementById("observation-obs_000001_att_b")
+          ?.querySelector(".observation-head") ?? null,
+      ),
+    ).toBe("obs_000001_att_b inconclusive · Tooling failure attempt 2");
+    expect(
+      text(
+        document
+          .getElementById("observation-obs_000002_att_a")
+          ?.querySelector(".observation-head") ?? null,
+      ),
+    ).toBe("obs_000002_att_a inconclusive attempt 1");
+  });
+});

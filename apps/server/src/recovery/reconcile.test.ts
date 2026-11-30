@@ -417,6 +417,7 @@ describe("reconciling an attempt a previous process left running", () => {
         yield* store.recordAttemptEnd(caller("attempt-1", 0), {
           operationId: "end-1",
           verdict: "inconclusive",
+          inconclusiveReason: "out_of_time",
           reason: "Could not tell.",
           handoffSummary: "Tried GET /a.",
         });

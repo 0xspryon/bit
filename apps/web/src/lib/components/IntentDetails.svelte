@@ -31,6 +31,7 @@
     durationText,
     intentActions,
     outcomeSentence,
+    withReason,
     pillWords,
     ranAsPlanned,
     resumableAttempt,
@@ -481,6 +482,9 @@
                     kind={chip.kind}
                   />{/if}</span
               >
+              {#if chip?.reason !== undefined}
+                <span class="why" title={chip.reason}>{chip.reason}</span>
+              {/if}
               <span
                 class="who"
                 title={each.attempt === undefined
@@ -629,6 +633,11 @@
               <span class="chip-cell"
                 ><AttemptChip label={chip.label} kind={chip.kind} /></span
               >
+              <!-- Why its Inconclusive verdict is inconclusive (findings loop F1): its own
+                   cell beside the chip, cut only after the worker and pill have given way. -->
+              {#if chip.reason !== undefined}
+                <span class="why" title={chip.reason}>{chip.reason}</span>
+              {/if}
               <span
                 class="who"
                 title="{chip.lead === ''
@@ -725,6 +734,11 @@
             </div>
 
             <div class="under">
+              {#if chip.reason !== undefined}
+                <!-- The same reason on a line of its own, where the row is too narrow for
+                     its cell (a tablet with the side rail open): one of the two shows. -->
+                <p class="quiet why-line">Inconclusive: {chip.reason}</p>
+              {/if}
               {#if recoveryOf(attempt.attemptId) !== undefined}
                 {@const recovery = recoveryOf(attempt.attemptId)}
                 <!-- What startup recovery did with it (bug-forge C1 fix 1, M1): the
@@ -969,7 +983,13 @@
           >
             <div class="observation-head">
               <span class="mono">{observation.observationId}</span>
-              <span class="faint">{observation.outcome}</span>
+              <!-- An inconclusive outcome with why (findings loop F1), when it says. -->
+              <span class="faint"
+                >{withReason(
+                  observation.outcome,
+                  observation.inconclusiveReason,
+                )}</span
+              >
               <span class="faint">{attemptNumber(observation.attemptId)}</span>
             </div>
             <p class="claim">{observation.testedClaim}</p>
@@ -1193,6 +1213,19 @@
     width: 150px;
     min-width: 0;
   }
+  /*
+   * Why an Inconclusive attempt is inconclusive (findings loop F1). It shrinks, but its
+   * basis is its own width where the worker cell's is zero: the worker and pill give way
+   * first, and the reason is cut only once they are gone.
+   */
+  .why {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .who {
     flex: 1;
     min-width: 0;
@@ -1386,7 +1419,17 @@
    * its longest fixed label, "? Outcome unknown" (127 px) and "No result recorded" (fix 2,
    * L2): the pill is what gives way.
    */
+  /* The reason's line under the row: only where the row has no room for its cell. */
+  .why-line {
+    display: none;
+  }
   @container (max-width: 820px) {
+    .attempt:not(.cited) .why {
+      display: none;
+    }
+    .why-line {
+      display: block;
+    }
     .label {
       width: 68px;
     }

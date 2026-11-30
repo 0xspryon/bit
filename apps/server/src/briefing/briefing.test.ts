@@ -27,6 +27,7 @@ import {
   buildBriefing,
   raisedDimensionLines,
   renderBriefing,
+  renderOpenQuestions,
   stablePrefixOf,
 } from "./briefing";
 
@@ -813,5 +814,93 @@ describe("the dimensions an observation raised, for read_observation (goal port 
     expect(raisedDimensionLines("obs_000003_a", questions)).toEqual([
       "- untested dimensions it raised: none",
     ]);
+  });
+});
+
+describe("an inconclusive outcome says why on every question line (findings loop F1)", () => {
+  const raiser = {
+    observationId: "obs_000001_a",
+    sequence: 1,
+    outcome: "inconclusive" as const,
+    inconclusiveReason: "missing_account" as const,
+    includedInBriefing: true,
+  };
+  const addresser = {
+    observationId: "obs_000004_b",
+    sequence: 4,
+    outcome: "inconclusive" as const,
+    inconclusiveReason: "rate_limited" as const,
+    includedInBriefing: true,
+  };
+  const questions = [
+    {
+      address: "obs_000001_a#u0",
+      dimension: "The per-account limit.",
+      raisedBy: raiser,
+      status: "addressedInconclusive",
+      addressedBy: [addresser],
+      scheduledBy: [],
+    },
+  ] as unknown as readonly OpenQuestion[];
+
+  test("the raising and the addressing observation, in Open questions and in read_observation's record", () => {
+    const rendered = renderOpenQuestions(questions).join("\n");
+    expect(rendered).toContain(
+      "  raised by obs_000001_a (sequence 1, outcome inconclusive (missing account))",
+    );
+    expect(rendered).toContain(
+      "  addressed by obs_000004_b (sequence 4, outcome inconclusive (rate-limited))",
+    );
+    expect(raisedDimensionLines("obs_000001_a", questions)).toContain(
+      "    addressed by obs_000004_b (sequence 4, outcome inconclusive (rate-limited))",
+    );
+  });
+
+  test("one addressed with evidence, folded onto a line, names it too; an outcome without a reason prints alone", () => {
+    const folded = renderOpenQuestions(
+      [
+        {
+          ...questions[0],
+          status: "addressedWithEvidence",
+          addressedBy: [
+            addresser,
+            {
+              ...addresser,
+              observationId: "obs_000005_b",
+              outcome: "negative",
+            },
+          ].map((each) =>
+            each.outcome === "negative"
+              ? {
+                  observationId: each.observationId,
+                  sequence: 5,
+                  outcome: each.outcome,
+                  includedInBriefing: true,
+                }
+              : each,
+          ),
+        },
+      ] as unknown as readonly OpenQuestion[],
+      { foldAddressedWithEvidence: true },
+    ).join("\n");
+    expect(folded).toContain(
+      "- [obs_000001_a#u0] addressed with evidence by obs_000004_b (inconclusive (rate-limited)), obs_000005_b (negative)",
+    );
+    // No reason, no suffix: the line reads as it did before reasons existed.
+    const plain = renderOpenQuestions([
+      {
+        ...questions[0],
+        raisedBy: {
+          observationId: "obs_000001_a",
+          sequence: 1,
+          outcome: "inconclusive",
+          includedInBriefing: true,
+        },
+        addressedBy: [],
+      },
+    ] as unknown as readonly OpenQuestion[]).join("\n");
+    expect(plain).toContain(
+      "  raised by obs_000001_a (sequence 1, outcome inconclusive)",
+    );
   });
 });

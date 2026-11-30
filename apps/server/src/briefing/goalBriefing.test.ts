@@ -883,6 +883,88 @@ describe("Running now", () => {
     expect(rendered).toContain("stop_attempt(attempt_id, reason, message)");
   });
 
+  test("what a running attempt recorded so far says why an inconclusive one is inconclusive (findings loop F1)", async () => {
+    const rendered = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(
+          store,
+          "intent-run",
+          "Does the limiter reset on a new window?",
+        );
+        const unsure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-unsure",
+            outcome: "inconclusive",
+            inconclusiveReason: "precondition_unreachable",
+          }),
+        );
+        const sure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({ operationId: "op-sure", outcome: "negative" }),
+        );
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-run",
+          startedAt: Date.now() - 60_000,
+        });
+        const built = yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        );
+        return { text: built.rendered, unsure, sure };
+      }),
+    );
+    const line =
+      rendered.text
+        .split("\n")
+        .find((each) => each.startsWith("   Recorded so far: ")) ?? "";
+    expect(line).toContain(
+      `${rendered.unsure.observationId} (inconclusive (precondition unreachable)): `,
+    );
+    expect(line).toContain(`${rendered.sure.observationId} (negative): `);
+  });
+
+  test("an open question says why the inconclusive observation that raised it is inconclusive (findings loop F1)", async () => {
+    const built = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-q", "Coupons?");
+        const unsure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-raiser",
+            outcome: "inconclusive",
+            inconclusiveReason: "rate_limited",
+            resultLine: "The third redeem answered 429.",
+            untestedDimensions: ["Whether a second account is throttled too."],
+          }),
+        );
+        const sure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-plain-raiser",
+            outcome: "negative",
+            resultLine: "The profile route answered 200.",
+            untestedDimensions: ["The same as an admin."],
+          }),
+        );
+        return {
+          text: (yield* buildGoalBriefing(GOAL)).rendered,
+          unsure: unsure.observationId,
+          sure: sure.observationId,
+        };
+      }),
+    );
+    expect(built.text).toContain(
+      `  raised by ${built.unsure} · inconclusive (rate-limited) · result: The third redeem answered 429.`,
+    );
+    expect(built.text).toContain(
+      `  raised by ${built.sure} · negative · result: The profile route answered 200.`,
+    );
+  });
+
   test("with nothing running the section is left out", async () => {
     const rendered = await withGoal((store) =>
       Effect.gen(function* () {

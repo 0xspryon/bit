@@ -4852,6 +4852,143 @@ describe("a goal's intents", () => {
     expect(created.body["addressesDimension"]).toBe(`${observationId}#u0`);
   });
 
+  test("an inconclusive observation and an Inconclusive end serialise their reason on every route that shows them; any other row carries no such key (findings loop F1)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const caller = {
+      _tag: "attempt" as const,
+      callerScope: `${targetId}/att_seed`,
+      targetId,
+      intentId: "int_seed",
+      attemptId: "att_seed",
+      harnessSessionId: "ses_seed",
+      workerId: "wk_seed",
+      attemptFence: 0,
+    };
+    const ids = await withHunt(targetId, (store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId,
+          goalId,
+          goal: "g",
+          intentId: "int_seed",
+          question: "q",
+          attemptId: "att_seed",
+          workerId: "wk_seed",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt",
+          modelOptions: null,
+          harnessSessionId: null,
+        });
+        const link = [
+          {
+            url: "http://shop.test:8080/cart/coupon",
+            method: "POST",
+            relation: "tested" as const,
+          },
+        ];
+        const unsure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "obs-unsure",
+            outcome: "inconclusive",
+            inconclusiveReason: "rate_limited",
+            untestedDimensions: [],
+            assets: link,
+          }),
+        );
+        const sure = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "obs-sure",
+            outcome: "negative",
+            untestedDimensions: [],
+            assets: link,
+          }),
+        );
+        yield* store.recordAttemptEnd(caller, {
+          operationId: "end-1",
+          verdict: "inconclusive",
+          inconclusiveReason: "missing_account",
+          reason: "The admin routes need a role this attempt lacks.",
+          handoffSummary: "Ask for an admin account.",
+        });
+        return { unsure: unsure.observationId, sure: sure.observationId };
+      }),
+    );
+
+    // The goal's observation digest.
+    const digest = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/observations`),
+    );
+    const observations = digest.body["observations"] as Array<
+      Record<string, unknown>
+    >;
+    expect(
+      observations.map((each) => [
+        each["observationId"],
+        each["outcome"],
+        each["inconclusiveReason"],
+        "inconclusiveReason" in each,
+      ]),
+    ).toEqual([
+      [ids.unsure, "inconclusive", "rate_limited", true],
+      [ids.sure, "negative", undefined, false],
+    ]);
+
+    // The intent's attempt: its end names the reason. The intent itself is not completed,
+    // so it carries none.
+    const listed = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    const intent = (
+      listed.body["intents"] as Array<Record<string, unknown>>
+    )[0];
+    expect(intent !== undefined && "inconclusiveReason" in intent).toBe(false);
+    const attempt = (
+      intent?.["attemptList"] as Array<Record<string, unknown>> | undefined
+    )?.[0];
+    expect(attempt?.["result"]).toBe("inconclusive");
+    expect(attempt?.["end"]).toMatchObject({
+      verdict: "inconclusive",
+      inconclusiveReason: "missing_account",
+      reason: "The admin routes need a role this attempt lacks.",
+    });
+
+    // The asset both observations tested.
+    const assets = await read(await signedIn(`/targets/${targetId}/assets`));
+    const linked = (
+      assets.body["assets"] as Array<Record<string, unknown>>
+    ).flatMap(
+      (asset) => asset["observations"] as Array<Record<string, unknown>>,
+    );
+    expect(
+      linked
+        .map((each) => [
+          each["observationId"],
+          each["inconclusiveReason"],
+          "inconclusiveReason" in each,
+        ])
+        .sort(),
+    ).toEqual(
+      [
+        [ids.unsure, "rate_limited", true],
+        [ids.sure, undefined, false],
+      ].sort(),
+    );
+
+    // The Briefing tab's text: the reason follows the word on the observation's line.
+    const briefing = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/briefing`),
+    );
+    const rendered = String(briefing.body["rendered"]);
+    expect(rendered).toContain(
+      `- ${ids.unsure} · inconclusive (rate-limited) · `,
+    );
+    expect(rendered).toContain(`- ${ids.sure} · negative · `);
+  });
+
   test("a dimension address that names nothing is refused with the store's sentence", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);

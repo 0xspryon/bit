@@ -681,10 +681,14 @@ describe("advertised schema parity", () => {
     expect(advertised).not.toContain("observed_behavior");
     expect(advertised).not.toContain("evidence_refs");
     // Every field is required but `assets`, which is optional while its use is measured
-    // (goal port G1).
+    // (goal port G1), and `inconclusive_reason`, which only an inconclusive outcome
+    // carries (findings loop F1).
     expect(advertised).toContain("assets");
+    expect(advertised).toContain("inconclusive_reason");
     expect(tool?.inputSchema.required.sort()).toEqual(
-      advertised.filter((key) => key !== "assets"),
+      advertised.filter(
+        (key) => key !== "assets" && key !== "inconclusive_reason",
+      ),
     );
   });
 

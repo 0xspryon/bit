@@ -29,6 +29,10 @@
  * Browser-safe: Effect Schema only, no server, Bun, Node or persistence imports.
  */
 import { Schema } from "effect";
+import {
+  INCONCLUSIVE_REASON_PARAMETER,
+  InconclusiveReason,
+} from "./inconclusiveReason";
 import { nullableWord, optionalNone } from "./none";
 
 /**
@@ -433,6 +437,16 @@ const recordObservationInputFields = {
   testedClaim: required("The single narrow claim this observation speaks to."),
   outcome: ObservationOutcome,
   /**
+   * Why the outcome is inconclusive (findings loop F1): required with an `inconclusive`
+   * outcome, refused with any other. The rule is the observation's own — its one outcome —
+   * and not a case's: cases carry no outcome. Absent and null both read as absent
+   * (`optionalNone`); the pairing is held by the store's write, which answers with a
+   * sentence, not here (see `inconclusiveReason.ts`).
+   */
+  inconclusiveReason: optionalNone(InconclusiveReason, {
+    description: INCONCLUSIVE_REASON_PARAMETER,
+  }),
+  /**
    * What was observed, in the tested claim's terms (thin briefing 1). Required on every new
    * write; a stored observation from before it reads `null` ({@link Observation}).
    */
@@ -505,6 +519,7 @@ export const RecordObservationInputWire = Schema.Struct({
     Schema.encodeKeys({
       operationId: "operation_id",
       testedClaim: "tested_claim",
+      inconclusiveReason: "inconclusive_reason",
       resultLine: "result_line",
       untestedDimensions: "untested_dimensions",
       addressesDimensions: "addresses_dimensions",
@@ -529,6 +544,12 @@ const observationCommonFields = {
   sequence: Schema.Int,
   testedClaim: Schema.String,
   outcome: ObservationOutcome,
+  /**
+   * Why an inconclusive outcome is inconclusive (findings loop F1). Absent for a positive
+   * or negative observation, and for an inconclusive one recorded before migration `0031`:
+   * no reason is invented for it.
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
   /**
    * What was observed, in the claim's terms, on one line (thin briefing 1). `null` for every
    * observation recorded before migration `0022` (there is no backfill) and for every

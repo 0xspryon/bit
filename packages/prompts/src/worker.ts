@@ -64,6 +64,11 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   they rule it out, "inconclusive" when you cannot get further either way. A positive
   verdict needs at least one positive observation you recorded in this attempt, or bit
   refuses it.
+- inconclusive_reason: with an inconclusive verdict only, and then required — why you
+  could not get further: rate_limited, missing_account, precondition_unreachable,
+  tooling_failure, out_of_time or other (end_attempt describes each). Leave it out with
+  any other verdict, and with none. An inconclusive observation names its reason the
+  same way, in record_observation's inconclusive_reason.
 - reason: one paragraph — why that verdict, naming the observation ids it rests on.
 - handoff_summary: unless the verdict is positive, a note to the worker who continues this
   intent: what you tried, naming the requests and endpoints; what you saw; what you could
@@ -81,8 +86,9 @@ otherwise end with your reason and a handoff summary alone.`;
  * brief file may reword it; when it is sent stays bit's.
  */
 export const END_ATTEMPT_REMINDER_TEXT = `Your turn ended, but you have not ended your attempt. Call end_attempt now: your verdict
-(positive, negative or inconclusive), a one-paragraph reason, and — unless the verdict is
-positive — a handoff summary for the next worker. Start nothing new before it.`;
+(positive, negative or inconclusive — with inconclusive, also its inconclusive_reason), a
+one-paragraph reason, and — unless the verdict is positive — a handoff summary for the next
+worker. Start nothing new before it.`;
 
 /** The reminder as a brief (bug-forge E): no variable, no block. */
 export const END_ATTEMPT_REMINDER_SPEC: TemplateSpec = {
@@ -540,12 +546,13 @@ yours until you have answered or the time is up.`),
 ];
 
 /** The steps a worker is asked for: record, then the handoff summary the resumed attempt gets. */
-const WORKER_WIND_DOWN_STEPS = `Finish only the step you are in the middle of, then:
+export const WORKER_WIND_DOWN_STEPS = `Finish only the step you are in the middle of, then:
 
 - Record anything you observed and have not recorded yet, with record_observation, as
   always. Record nothing you have not seen.
 - End your attempt with end_attempt. Give a verdict only if your evidence settles the
-  intent; otherwise leave the verdict out. Either way give your reason, and a
+  intent; otherwise leave the verdict out, and inconclusive_reason with it: only an
+  inconclusive verdict names one. Either way give your reason, and a
   handoff summary for the worker who resumes this intent later: what you tried, naming
   the requests and the endpoints; what you saw, with the observation ids you recorded;
   what you could not tell; and what you would try next.

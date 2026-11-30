@@ -405,6 +405,58 @@ describe("the stream (A12 W1–W3)", () => {
     );
   });
 
+  test("an Inconclusive verdict with a reason draws it as a second chip, on the card and in the header; without one neither has it (findings loop F1)", async () => {
+    await arrived({
+      attempt: {
+        result: "inconclusive",
+        end: {
+          verdict: "inconclusive",
+          inconclusiveReason: "missing_account",
+          reason: "The admin routes need a role this attempt was not given.",
+          summary: "Ask for an admin account, then repeat.",
+          at: AT + 2_000,
+        },
+      },
+    });
+    const said = (
+      page()?.querySelector(".end-card")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(said).toContain("Verdict ? Inconclusive Missing account Reason");
+    expect(
+      [...(page()?.querySelectorAll(".end-card .chip") ?? [])].map((chip) =>
+        (chip.textContent ?? "").replace(/\s+/g, " ").trim(),
+      ),
+    ).toEqual(["? Inconclusive", "Missing account"]);
+    const head = (
+      page()?.querySelector("h1.worker")?.parentElement?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("? Inconclusive Missing account");
+  });
+
+  test("an Inconclusive verdict without a reason is one chip, as before (findings loop F1)", async () => {
+    await arrived({
+      attempt: {
+        result: "inconclusive",
+        end: {
+          verdict: "inconclusive",
+          reason: "Could not tell.",
+          summary: "Try again.",
+          at: AT + 2_000,
+        },
+      },
+    });
+    expect(
+      [...(page()?.querySelectorAll(".end-card .chip") ?? [])].map((chip) =>
+        (chip.textContent ?? "").replace(/\s+/g, " ").trim(),
+      ),
+    ).toEqual(["? Inconclusive"]);
+    const head = (
+      page()?.querySelector("h1.worker")?.parentElement?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("? Inconclusive");
+    expect(head).not.toContain("Missing account");
+  });
+
   test("a Positive card has no handoff summary", async () => {
     await arrived({
       attempt: {

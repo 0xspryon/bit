@@ -84,6 +84,7 @@ import {
   type SubagentView,
 } from "@bit/contracts";
 import type { RecordedEvent } from "@bit/contracts";
+import { inconclusiveReasonWords } from "@bit/contracts";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
@@ -408,6 +409,9 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "observation.recorded": {
       const untested = count(event.payload, "untestedDimensionCount");
       const claim = text(event.payload, "testedClaim");
+      const reason = inconclusiveReasonWords(
+        field(event.payload, "inconclusiveReason"),
+      );
       return {
         ...base,
         kind: "observation.recorded",
@@ -415,10 +419,16 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         // The untested tail is said here rather than left for a later screen, because an
         // observation that names what it did *not* cover is the whole reason a negative
         // result is worth as much as a positive one.
-        body:
-          untested === 0
-            ? claim
-            : `${claim} (${untested} dimension${untested === 1 ? "" : "s"} left untested.)`,
+        body: [
+          claim,
+          // Why an inconclusive one is inconclusive (findings loop F1), beside its chip.
+          ...(reason === undefined ? [] : [`(Inconclusive: ${reason}.)`]),
+          ...(untested === 0
+            ? []
+            : [
+                `(${untested} dimension${untested === 1 ? "" : "s"} left untested.)`,
+              ]),
+        ].join(" "),
         outcome: text(event.payload, "outcome") || null,
       };
     }

@@ -54,6 +54,7 @@
     pillParts,
     resumableAttempt,
     resumeWorkerIndex,
+    reasonLabel,
     verdictLabel,
     whenText,
   } from "../goalFormat";
@@ -590,6 +591,13 @@
               label={verdictLabel(ended.verdict)}
               kind={ended.verdict}
             />
+            <!-- Why an Inconclusive verdict is inconclusive (findings loop F1). -->
+            {#if reasonLabel(ended.inconclusiveReason) !== undefined}
+              <AttemptChip
+                label={reasonLabel(ended.inconclusiveReason) ?? ""}
+                kind="none"
+              />
+            {/if}
           {/if}
         </dd>
         <dt>Reason</dt>
@@ -680,6 +688,12 @@
       <h1 class="worker">{workerName}</h1>
       {#if chip !== undefined}
         <AttemptChip label={chip.label} kind={chip.kind} />
+        {#if chip.reason !== undefined}
+          <!-- Why it is inconclusive (findings loop F1): the chip that gives way first. -->
+          <span class="why-chip"
+            ><AttemptChip label={chip.reason} kind="none" /></span
+          >
+        {/if}
       {/if}
       {#if attempt !== undefined}
         <span class="elapsed mono" title={whenText(attempt.startedAt)}
@@ -810,6 +824,16 @@
     color: var(--text-base);
     font: 530 16px/22px var(--font-sans);
     white-space: nowrap;
+  }
+  /*
+   * The reason chip beside the header's chip (findings loop F1). On a narrow header it takes
+   * the whole squeeze, so the verdict chip keeps its word; what is cut is whole on hover, and
+   * whole on the end_attempt card below.
+   */
+  .why-chip {
+    display: inline-flex;
+    flex: 0 9999 auto;
+    min-width: 0;
   }
   .elapsed {
     flex: none;

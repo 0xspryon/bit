@@ -924,6 +924,9 @@ const assetView = (
     observationId: ref.observationId,
     relation: ref.relation,
     outcome: ref.outcome,
+    ...(ref.inconclusiveReason === null
+      ? {}
+      : { inconclusiveReason: ref.inconclusiveReason }),
     testedClaim: ref.testedClaim,
     resultLine: ref.resultLine,
     intentId: ref.intentId,
@@ -3822,6 +3825,9 @@ const fleetHandlers = HttpApiBuilder.group(
             testedClaim: observation.testedClaim,
             resultLine: observation.resultLine,
             outcome: observation.outcome,
+            ...(observation.inconclusiveReason === undefined
+              ? {}
+              : { inconclusiveReason: observation.inconclusiveReason }),
             untestedDimensions: dimensionsOf(observation).map((entry) => ({
               address: entry.address,
               text: entry.dimension,

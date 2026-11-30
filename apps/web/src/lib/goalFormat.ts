@@ -18,7 +18,39 @@ import type {
   TargetView,
 } from "@bit/contracts";
 
+import { inconclusiveReasonLabel } from "@bit/contracts";
+import type { InconclusiveReason } from "@bit/contracts";
 import { pillText, resolvePill } from "./modelPill";
+
+/**
+ * Why a result is inconclusive, as a screen says it beside "Inconclusive" (findings loop
+ * F1): "Rate-limited", "Missing account", … — or `undefined` when it names no reason, which
+ * every result that is not inconclusive does, and every inconclusive one recorded before
+ * reasons existed. Such a row is drawn exactly as it was.
+ */
+export const reasonLabel = (
+  reason: InconclusiveReason | null | undefined,
+): string | undefined =>
+  reason === null || reason === undefined
+    ? undefined
+    : inconclusiveReasonLabel(reason);
+
+/** A word followed by its reason, when it has one: "Inconclusive · Rate-limited". */
+export const withReason = (
+  word: string,
+  reason: InconclusiveReason | null | undefined,
+): string => {
+  const label = reasonLabel(reason);
+  return label === undefined ? word : `${word} · ${label}`;
+};
+
+/** The reason an attempt's own Inconclusive verdict named, or `undefined`. */
+const attemptReason = (
+  attempt: IntentView["attemptList"][number],
+): InconclusiveReason | undefined =>
+  attempt.end?.verdict === "inconclusive"
+    ? attempt.end.inconclusiveReason
+    : undefined;
 
 /**
  * What a goal is called: its title, which is the goal itself (A8). A goal has no separate
@@ -481,6 +513,8 @@ export const attemptStateLabel = (
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "interrupted") return "Interrupted";
   if (attempt.result === "positive") return "Positive";
+  // The reason an Inconclusive end named is on the attempt's own row, beside its chip
+  // (findings loop F1): this one-phrase form sits in the Workers table's narrowest cell.
   if (attempt.result === "inconclusive") return "Inconclusive";
   if (attempt.result === "negative") return "Negative";
   return "No result recorded";
@@ -517,7 +551,8 @@ export const outcomeSentence = (intent: IntentView): string | null => {
     case "completed_positive":
       return `Completed · Positive — at least one observation supports the thesis, ${under}.`;
     case "completed_inconclusive":
-      return `Completed · Inconclusive — its workers ran out without a positive or a clear negative, ${under}.`;
+      // With why, when its worker's end named a reason (findings loop F1).
+      return `Completed · ${withReason("Inconclusive", intent.inconclusiveReason)} — its workers ran out without a positive or a clear negative, ${under}.`;
     case "completed_negative":
       return `Completed · Negative — the thesis was not supported ${under}. That is not "safe": other conditions are untested.`;
     default:
@@ -837,11 +872,31 @@ export const verdictLabel = (
 
 export const attemptChip = (
   attempt: IntentView["attemptList"][number],
-): {
+): AttemptChipWords => {
+  const chip = attemptChipOf(attempt);
+  // Why its Inconclusive verdict is inconclusive (findings loop F1), beside the chip.
+  const reason =
+    chip.kind === "inconclusive"
+      ? reasonLabel(attemptReason(attempt))
+      : undefined;
+  return reason === undefined ? chip : { ...chip, reason };
+};
+
+/** An attempt's chip in words. */
+export interface AttemptChipWords {
   readonly label: string;
   readonly kind: AttemptChipKind;
   readonly lead: string;
-} => {
+  /**
+   * Why an Inconclusive attempt is inconclusive (findings loop F1): "Rate-limited". Absent
+   * for any other chip, and when its worker's end named none.
+   */
+  readonly reason?: string;
+}
+
+const attemptChipOf = (
+  attempt: IntentView["attemptList"][number],
+): AttemptChipWords => {
   const windLead = (why: "paused" | "ended" | "completed"): string =>
     why === "paused"
       ? "Ended when you paused the goal"

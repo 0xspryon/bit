@@ -73,6 +73,7 @@ import {
   optionalNone,
   optionalNoneId,
 } from "@bit/contracts";
+import { InconclusiveReason } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
@@ -608,6 +609,8 @@ export const PlannerObservationWire = Schema.Struct({
   record_format: Schema.Literals(["caseBased", "summary"]),
   tested_claim: Schema.String,
   outcome: ObservationOutcome,
+  /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
+  inconclusive_reason: Schema.optionalKey(InconclusiveReason),
   /** The worker's one line (thin briefing 1); null before `0022`. */
   result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
@@ -640,7 +643,8 @@ export const ListObservations = Tool.make("list_observations", {
     "",
     "An outcome is relative to its tested_claim alone. 'negative' means the claim was",
     "not supported under the cases that were run — never an unbounded 'not",
-    "vulnerable' — and 'inconclusive' means the test could not decide it.",
+    "vulnerable' — and 'inconclusive' means the test could not decide it; an",
+    "inconclusive observation names why in inconclusive_reason.",
   ].join("\n"),
   parameters: Tool.EmptyParams,
   success: ListObservationsOutcome,
@@ -679,6 +683,8 @@ export const ReadObservationOutcome = Schema.Struct({
   attempt_id: Schema.String,
   sequence: Schema.Int,
   outcome: ObservationOutcome,
+  /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
+  inconclusive_reason: Schema.optionalKey(InconclusiveReason),
   /**
    * The full record — the same body a worker's intent briefing prints — followed by the
    * untested dimensions it raised, each with its address and where it stands now (goal
@@ -776,6 +782,9 @@ export const readGoalObservation = (
       attempt_id: found.provenance.attemptId,
       sequence: found.sequence,
       outcome: found.outcome,
+      ...(found.inconclusiveReason === undefined
+        ? {}
+        : { inconclusive_reason: found.inconclusiveReason }),
       record: [
         ...observationRecord(found),
         ...raisedDimensionLines(found.observationId, questions),
@@ -1551,6 +1560,9 @@ export const observationWire = (
   record_format: observation._tag,
   tested_claim: observation.testedClaim,
   outcome: observation.outcome,
+  ...(observation.inconclusiveReason === undefined
+    ? {}
+    : { inconclusive_reason: observation.inconclusiveReason }),
   result_line: observation.resultLine,
   interpretation: observation.interpretation,
   limitations: observation.limitations,

@@ -8,12 +8,16 @@ import type { IntentView } from "@bit/contracts";
 
 import {
   ageText,
+  attemptChip,
   attemptStateLabel,
   clockLeft,
   hasUnknownOutcome,
   notRunnableBecause,
+  outcomeSentence,
+  reasonLabel,
   resumeWorkerIndex,
   windDownLine,
+  withReason,
 } from "../src/lib/goalFormat";
 
 const open = { status: "open", claimedByAttemptId: null } as const;
@@ -205,5 +209,135 @@ describe("ageText (bug-forge C2: A8's Updated column and A9 H3's rounds)", () =>
     expect(ageText(NOW - 2 * 3_600_000, NOW)).toBe("2 h");
     expect(ageText(NOW - 3 * 86_400_000, NOW)).toMatch(/\d/);
     expect(ageText(NOW - 3 * 86_400_000, NOW)).not.toContain("h");
+  });
+});
+
+describe("why a result is inconclusive, beside the word (findings loop F1)", () => {
+  type Attempt = IntentView["attemptList"][number];
+  const attempt = (over: Partial<Attempt>): Attempt =>
+    ({
+      status: "succeeded",
+      startRefusal: null,
+      stop: null,
+      result: null,
+      windDown: null,
+      ...over,
+    }) as Attempt;
+  const ended = (
+    verdict: "positive" | "negative" | "inconclusive" | null,
+    inconclusiveReason?: "rate_limited" | "missing_account",
+  ): NonNullable<Attempt["end"]> => ({
+    verdict,
+    reason: "why",
+    summary: "next",
+    at: 1,
+    ...(inconclusiveReason === undefined ? {} : { inconclusiveReason }),
+  });
+
+  test("every reason has its label, and no reason has none", () => {
+    expect(
+      (
+        [
+          "rate_limited",
+          "missing_account",
+          "precondition_unreachable",
+          "tooling_failure",
+          "out_of_time",
+          "other",
+        ] as const
+      ).map((reason) => reasonLabel(reason)),
+    ).toEqual([
+      "Rate-limited",
+      "Missing account",
+      "Precondition unreachable",
+      "Tooling failure",
+      "Out of time",
+      "Other",
+    ]);
+    expect(reasonLabel(undefined)).toBeUndefined();
+    expect(reasonLabel(null)).toBeUndefined();
+    expect(withReason("inconclusive", "out_of_time")).toBe(
+      "inconclusive · Out of time",
+    );
+    expect(withReason("inconclusive", undefined)).toBe("inconclusive");
+  });
+
+  test("an attempt's chip keeps its word and carries the reason beside it; without one it is as it was", () => {
+    const named = attempt({
+      result: "inconclusive",
+      end: ended("inconclusive", "rate_limited"),
+    });
+    expect(attemptChip(named)).toEqual({
+      label: "Inconclusive",
+      kind: "inconclusive",
+      lead: "",
+      reason: "Rate-limited",
+    });
+    // The Workers table's one-phrase label stays as it was: its cell is the narrowest.
+    expect(attemptStateLabel(named)).toBe("Inconclusive");
+    // An end from before reasons existed, and a result derived from observations alone.
+    for (const plain of [
+      attempt({ result: "inconclusive", end: ended("inconclusive") }),
+      attempt({ result: "inconclusive" }),
+    ]) {
+      expect(attemptChip(plain)).toEqual({
+        label: "Inconclusive",
+        kind: "inconclusive",
+        lead: "",
+      });
+      expect(attemptStateLabel(plain)).toBe("Inconclusive");
+    }
+    // Any other chip carries none.
+    expect(
+      "reason" in
+        attemptChip(attempt({ result: "negative", end: ended("negative") })),
+    ).toBe(false);
+    expect(
+      "reason" in
+        attemptChip(
+          attempt({
+            status: "uncertain",
+            result: "inconclusive",
+            end: ended("inconclusive", "rate_limited"),
+          }),
+        ),
+    ).toBe(false);
+  });
+
+  test("a wind-down's Inconclusive verdict keeps its lead and adds the reason", () => {
+    const chip = attemptChip(
+      attempt({
+        result: "inconclusive",
+        end: ended("inconclusive", "missing_account"),
+        windDown: {
+          why: "paused",
+          at: 1,
+          message: "wrap up",
+          forceStoppedAt: null,
+          uncertainCall: null,
+        },
+      }),
+    );
+    expect(chip).toEqual({
+      label: "Inconclusive",
+      kind: "inconclusive",
+      lead: "Ended when you paused the goal",
+      reason: "Missing account",
+    });
+  });
+
+  test("a completed intent's status box says why, when its worker's end named a reason", () => {
+    const intent = (over: Partial<IntentView>): IntentView =>
+      ({
+        status: "completed_inconclusive",
+        attemptList: [],
+        ...over,
+      }) as IntentView;
+    expect(outcomeSentence(intent({ inconclusiveReason: "out_of_time" }))).toBe(
+      "Completed · Inconclusive · Out of time — its workers ran out without a positive or a clear negative, under the conditions its attempts recorded.",
+    );
+    expect(outcomeSentence(intent({}))).toBe(
+      "Completed · Inconclusive — its workers ran out without a positive or a clear negative, under the conditions its attempts recorded.",
+    );
   });
 });

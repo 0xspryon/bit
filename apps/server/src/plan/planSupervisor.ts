@@ -84,6 +84,7 @@ import {
   type RunningRound,
   defaultPillInstance,
 } from "@bit/contracts";
+import { withInconclusiveReason } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import {
   Cause,
@@ -2466,7 +2467,11 @@ export const whatChangedOf = (
     sinceRound: index === -1 ? null : index + 1,
     intentsCompleted: changed.intentsCompleted.map((intent) => ({
       intentId: intent.intentId,
-      outcome: OUTCOME_WORDS[intent.status] ?? intent.status,
+      // "Inconclusive (rate-limited)" when its worker's end named why (findings loop F1).
+      outcome: withInconclusiveReason(
+        OUTCOME_WORDS[intent.status] ?? intent.status,
+        intent.inconclusiveReason,
+      ),
       question: intent.question,
     })),
     attemptsEnded: changed.attemptsEnded.map((attempt) => ({

@@ -42,7 +42,10 @@ import {
   RecordAssetResult,
   RecordObservationResult,
   EndAttemptResult,
+  InconclusiveReason,
   attemptEndNext,
+  inconclusiveReasonChoices,
+  inconclusiveReasonProblem,
   type EndAttemptInput,
   SummaryObservationConditions,
   RejectIntentResult,
@@ -1523,6 +1526,33 @@ const callerDigest = (
   return fields;
 };
 
+/**
+ * `record_observation`'s refusal for a reason that is missing or misplaced (findings loop
+ * F1), in the tool's own style: what is wrong, what to change, that nothing was recorded,
+ * and how to send it again. It says nothing about ending the attempt: the observation is
+ * what needs fixing.
+ */
+export const observationReasonRefusal = (
+  problem: "missing" | "misplaced",
+  outcome: string,
+): string =>
+  problem === "missing"
+    ? `inconclusive_reason is missing: an inconclusive observation must say why the test could not decide the claim. Add inconclusive_reason with one of: ${inconclusiveReasonChoices()}. Nothing was recorded: send the same observation again under the same operation_id with inconclusive_reason added`
+    : `inconclusive_reason was given with a ${outcome} outcome: it belongs only to an inconclusive observation. Remove inconclusive_reason and keep the outcome as you judged it. Nothing was recorded: send the same observation again under the same operation_id without inconclusive_reason`;
+
+/** Why `end_attempt` needs a handoff summary, as its refusals say it. */
+const handoffSummaryNeed = (verdict: string | null): string =>
+  `${verdict === null ? "an end without a verdict" : `${verdict === "inconclusive" ? "an" : "a"} ${verdict} verdict`} hands the intent on, so write the summary the next worker starts from — what you tried, what you saw, what you could not tell and what you would try next`;
+
+/** `end_attempt`'s refusal for the same two problems, about its verdict. */
+export const attemptEndReasonRefusal = (
+  problem: "missing" | "misplaced",
+  verdict: string | null,
+): string =>
+  problem === "missing"
+    ? `inconclusive_reason is missing: an inconclusive verdict must say why you could not get further. Add inconclusive_reason with one of: ${inconclusiveReasonChoices()}. Nothing was recorded and your attempt has not ended: send the same end_attempt call again under the same operation_id with inconclusive_reason added`
+    : `inconclusive_reason was given with ${verdict === null ? "no verdict" : `a ${verdict} verdict`}: it belongs only to an inconclusive verdict. Remove inconclusive_reason and keep ${verdict === null ? "the call" : "the verdict"} as it is. Nothing was recorded and your attempt has not ended: send the same end_attempt call again under the same operation_id without inconclusive_reason`;
+
 const hashRequest = (
   caller: CallerContext | HostContext,
   input: unknown,
@@ -1587,6 +1617,11 @@ const StoredObservationRow = Schema.Struct({
   worker_id: Schema.String,
   tested_claim: Schema.String,
   outcome: Schema.Literals(["positive", "negative", "inconclusive"]),
+  /**
+   * `0031`: why an inconclusive outcome is inconclusive (findings loop F1). Null on every
+   * row that is not inconclusive, and on an inconclusive one recorded before it.
+   */
+  inconclusive_reason: Schema.NullOr(InconclusiveReason),
   /** `0022`: null on every row recorded before it (thin briefing 1). */
   result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
@@ -2058,6 +2093,11 @@ const AttemptRow = Schema.Struct({
   end_summary: Schema.NullOr(Schema.String),
   end_operation_id: Schema.NullOr(Schema.String),
   /**
+   * Why an inconclusive verdict is inconclusive (findings loop F1, migration 0031). Null for
+   * any other end, and for an inconclusive one made before it.
+   */
+  end_inconclusive_reason: Schema.NullOr(InconclusiveReason),
+  /**
    * The attempt whose harness session this one reopened (bug-forge C4, migration 0029): same
    * session id and folder, its own id, credential and endpoint. Null for one that opened its
    * own session.
@@ -2297,6 +2337,7 @@ const DimensionLinkRow = Schema.Struct({
   created_at: Schema.Finite,
   addressing_sequence: Schema.Int,
   addressing_outcome: Schema.Literals(["positive", "negative", "inconclusive"]),
+  addressing_inconclusive_reason: Schema.NullOr(InconclusiveReason),
 });
 
 export interface DimensionLink {
@@ -2318,6 +2359,8 @@ export interface DimensionLink {
    */
   readonly addressingSequence: number;
   readonly addressingOutcome: "positive" | "negative" | "inconclusive";
+  /** Why that outcome is inconclusive (findings loop F1), or null when it names none. */
+  readonly addressingInconclusiveReason: InconclusiveReason | null;
 }
 
 /**
@@ -2425,6 +2468,9 @@ const toObservation = (
     sequence: row.sequence,
     testedClaim: row.tested_claim,
     outcome: row.outcome,
+    ...(row.inconclusive_reason === null
+      ? {}
+      : { inconclusiveReason: row.inconclusive_reason }),
     resultLine: row.result_line,
     interpretation: row.interpretation,
     limitations: row.limitations,
@@ -2502,6 +2548,8 @@ export interface AssetObservationRef {
   readonly observationId: string;
   readonly relation: "tested" | "used";
   readonly outcome: ObservationOutcome;
+  /** Why that outcome is inconclusive (findings loop F1), or null when it names none. */
+  readonly inconclusiveReason: InconclusiveReason | null;
   readonly testedClaim: string;
   /** The worker's one-line result (thin briefing 1), or null for an older observation. */
   readonly resultLine: string | null;
@@ -3645,6 +3693,21 @@ const makeStore = Effect.fnUntraced(function* () {
 
             yield* checkAttemptAuthority(worker);
 
+            // The pairing rule (findings loop F1): an inconclusive outcome names its
+            // reason, and no other outcome carries one. After the receipt, so a retry of
+            // an accepted call is answered as it was; before anything is written, and
+            // before the column's CHECK could refuse the misplaced half without a sentence.
+            const reasonProblem = inconclusiveReasonProblem(
+              input.outcome,
+              input.inconclusiveReason,
+            );
+            if (reasonProblem !== undefined) {
+              return yield* new MutationError({
+                reason: "invalid",
+                detail: observationReasonRefusal(reasonProblem, input.outcome),
+              });
+            }
+
             // Duplicates are refused rather than collapsed: the primary key would
             // swallow the second silently, and a worker that sent the same address
             // twice has made a mistake worth telling it about.
@@ -3686,14 +3749,16 @@ const makeStore = Effect.fnUntraced(function* () {
 
             yield* sql`INSERT INTO observations (
               id, sequence, record_format, target_id, intent_id, attempt_id,
-              harness_session_id, worker_id, tested_claim, outcome, result_line,
+              harness_session_id, worker_id, tested_claim, outcome, inconclusive_reason,
+              result_line,
               interpretation, limitations, untested_dimensions, recorded_at, setup, cases,
               summary_conditions, summary_observed_behavior, summary_evidence_refs
             ) VALUES (
               ${observationId}, ${sequence}, ${STORED_FORMAT[OBSERVATION_WRITE_FORMAT]},
               ${worker.targetId}, ${worker.intentId}, ${worker.attemptId},
               ${worker.harnessSessionId}, ${worker.workerId},
-              ${input.testedClaim}, ${input.outcome}, ${input.resultLine},
+              ${input.testedClaim}, ${input.outcome},
+              ${input.inconclusiveReason ?? null}, ${input.resultLine},
               ${input.interpretation},
               ${JSON.stringify(input.limitations)},
               ${JSON.stringify(input.untestedDimensions)},
@@ -3770,6 +3835,9 @@ const makeStore = Effect.fnUntraced(function* () {
                 observationId,
                 sequence,
                 outcome: input.outcome,
+                ...(input.inconclusiveReason === undefined
+                  ? {}
+                  : { inconclusiveReason: input.inconclusiveReason }),
                 testedClaim: input.testedClaim,
                 addressedDimensionIds: addressed.map(
                   (link) => link.dimensionId,
@@ -3840,6 +3908,11 @@ const makeStore = Effect.fnUntraced(function* () {
         verdict: input.verdict ?? null,
         reason: input.reason,
         handoffSummary: input.handoffSummary ?? null,
+        // Only when given (findings loop F1), so a receipt written before the field
+        // existed still matches its own retry.
+        ...(input.inconclusiveReason === undefined
+          ? {}
+          : { inconclusiveReason: input.inconclusiveReason }),
       });
       return yield* sql
         .withTransaction(
@@ -3888,11 +3961,26 @@ const makeStore = Effect.fnUntraced(function* () {
                   "verdict is missing: give positive, negative or inconclusive. Only while your goal winds down may an attempt end without one. Nothing was recorded",
               });
             }
+            // The pairing rule (findings loop F1): an inconclusive verdict names its
+            // reason; a positive or negative one, and an end without a verdict, carry none.
+            const reasonProblem = inconclusiveReasonProblem(
+              verdict,
+              input.inconclusiveReason,
+            );
             const summary = (input.handoffSummary ?? "").trim();
-            if (verdict !== "positive" && summary === "") {
+            const summaryMissing = verdict !== "positive" && summary === "";
+            if (reasonProblem !== undefined) {
               return yield* new MutationError({
                 reason: "invalid",
-                detail: `handoff_summary is missing: ${verdict === null ? "an end without a verdict" : `a ${verdict} verdict`} hands the intent on, so write the summary the next worker starts from — what you tried, what you saw, what you could not tell and what you would try next. Nothing was recorded`,
+                // Both at once when the summary is missing too (live, findings loop F1: a
+                // worker told of one, then of the other, spent two calls on it).
+                detail: `${attemptEndReasonRefusal(reasonProblem, verdict)}${summaryMissing ? `. handoff_summary is missing too — add it in that same call: ${handoffSummaryNeed(verdict)}` : ""}`,
+              });
+            }
+            if (summaryMissing) {
+              return yield* new MutationError({
+                reason: "invalid",
+                detail: `handoff_summary is missing: ${handoffSummaryNeed(verdict)}. Nothing was recorded`,
               });
             }
             if (verdict === "positive") {
@@ -3913,7 +4001,8 @@ const makeStore = Effect.fnUntraced(function* () {
             yield* sql`UPDATE attempts
               SET end_at = ${endedAt}, end_verdict = ${verdict}, end_reason = ${reason},
                   end_summary = ${verdict === "positive" ? null : summary},
-                  end_operation_id = ${input.operationId}
+                  end_operation_id = ${input.operationId},
+                  end_inconclusive_reason = ${input.inconclusiveReason ?? null}
               WHERE id = ${worker.attemptId} AND end_at IS NULL`.pipe(
               Effect.mapError(asDatabaseError("transaction")),
             );
@@ -3945,6 +4034,9 @@ const makeStore = Effect.fnUntraced(function* () {
                 attemptId: worker.attemptId,
                 index: attempt.chain_index,
                 verdict,
+                ...(input.inconclusiveReason === undefined
+                  ? {}
+                  : { inconclusiveReason: input.inconclusiveReason }),
                 windingDown,
               },
               recordedAt: endedAt,
@@ -7241,7 +7333,8 @@ const makeStore = Effect.fnUntraced(function* () {
       sql`SELECT links.observation_id, links.dimension_id, links.address,
             links.created_at,
             addressing.sequence AS addressing_sequence,
-            addressing.outcome AS addressing_outcome
+            addressing.outcome AS addressing_outcome,
+            addressing.inconclusive_reason AS addressing_inconclusive_reason
           FROM observation_dimension_links AS links
           INNER JOIN observation_dimensions AS dimensions
             ON dimensions.id = links.dimension_id
@@ -7267,6 +7360,7 @@ const makeStore = Effect.fnUntraced(function* () {
       address: row.address,
       addressingSequence: row.addressing_sequence,
       addressingOutcome: row.addressing_outcome,
+      addressingInconclusiveReason: row.addressing_inconclusive_reason,
     }));
   });
 
@@ -7430,7 +7524,8 @@ const makeStore = Effect.fnUntraced(function* () {
       sql`SELECT links.observation_id, links.dimension_id, links.address,
             links.created_at,
             addressing.sequence AS addressing_sequence,
-            addressing.outcome AS addressing_outcome
+            addressing.outcome AS addressing_outcome,
+            addressing.inconclusive_reason AS addressing_inconclusive_reason
           FROM observation_dimension_links AS links
           INNER JOIN observation_dimensions AS dimensions
             ON dimensions.id = links.dimension_id
@@ -7464,6 +7559,7 @@ const makeStore = Effect.fnUntraced(function* () {
       address: row.address,
       addressingSequence: row.addressing_sequence,
       addressingOutcome: row.addressing_outcome,
+      addressingInconclusiveReason: row.addressing_inconclusive_reason,
     }));
   });
 
@@ -10846,6 +10942,7 @@ const makeStore = Effect.fnUntraced(function* () {
       observation_id: Schema.String,
       relation: Schema.Literals(["tested", "used"]),
       outcome: ObservationOutcome,
+      inconclusive_reason: Schema.NullOr(InconclusiveReason),
       tested_claim: Schema.String,
       result_line: Schema.NullOr(Schema.String),
       intent_id: Schema.String,
@@ -10858,6 +10955,7 @@ const makeStore = Effect.fnUntraced(function* () {
       sql`WITH ranked AS (
             SELECT oa.asset_id AS asset_id, oa.observation_id AS observation_id,
                    oa.relation AS relation, o.outcome AS outcome,
+                   o.inconclusive_reason AS inconclusive_reason,
                    o.tested_claim AS tested_claim, o.result_line AS result_line,
                    o.intent_id AS intent_id,
                    i.goal_id AS goal_id, o.sequence AS sequence,
@@ -10872,7 +10970,8 @@ const makeStore = Effect.fnUntraced(function* () {
             JOIN intents i ON i.id = o.intent_id
             WHERE a.target_id = ${targetId}
           )
-          SELECT asset_id, observation_id, relation, outcome, tested_claim, result_line,
+          SELECT asset_id, observation_id, relation, outcome, inconclusive_reason,
+                 tested_claim, result_line,
                  intent_id, goal_id, sequence, recorded_at, total
           FROM ranked
           WHERE rank <= ${bound}
@@ -10902,6 +11001,7 @@ const makeStore = Effect.fnUntraced(function* () {
           observationId: row.observation_id,
           relation: row.relation,
           outcome: row.outcome,
+          inconclusiveReason: row.inconclusive_reason,
           testedClaim: row.tested_claim,
           resultLine: row.result_line,
           intentId: row.intent_id,

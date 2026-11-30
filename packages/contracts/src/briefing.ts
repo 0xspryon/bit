@@ -9,6 +9,7 @@
  */
 import { Schema } from "effect";
 
+import { InconclusiveReason } from "./inconclusiveReason";
 import { IntentStatus } from "./intent";
 import { Observation, ObservationOutcome } from "./observation";
 
@@ -85,6 +86,11 @@ export const ObservationReference = Schema.Struct({
   observationId: Schema.String,
   sequence: Schema.Int,
   outcome: ObservationOutcome,
+  /**
+   * Why its outcome is inconclusive (findings loop F1). Absent for any other outcome, and
+   * for an inconclusive observation recorded before the reason existed.
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
   /**
    * Whether this briefing carries that observation: its full record in an intent briefing,
    * its line in a goal briefing (thin briefing 2).
@@ -211,10 +217,18 @@ export const GoalBriefingIntent = Schema.Struct({
       Schema.Struct({
         attemptId: Schema.String,
         verdict: Schema.NullOr(Schema.String),
+        /** Why an inconclusive verdict is inconclusive (findings loop F1); absent for none. */
+        inconclusiveReason: Schema.optionalKey(InconclusiveReason),
         reason: Schema.String,
       }),
     ),
   ),
+  /**
+   * Why a completed-inconclusive intent is inconclusive (findings loop F1): the reason its
+   * worker gave when it ended its attempt Inconclusive, the newest such end of its latest
+   * run. Absent for any other status and when no such end named one.
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 
@@ -235,6 +249,8 @@ export const RunningAttemptBrief = Schema.Struct({
     Schema.Struct({
       observationId: Schema.String,
       outcome: Schema.String,
+      /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
+      inconclusiveReason: Schema.optionalKey(InconclusiveReason),
       testedClaim: Schema.String,
     }),
   ),
@@ -255,6 +271,11 @@ export const BriefedObservation = Schema.Struct({
   sequence: Schema.Int,
   intentId: Schema.String,
   outcome: ObservationOutcome,
+  /**
+   * Why its outcome is inconclusive (findings loop F1). Absent for any other outcome, and
+   * for an inconclusive observation recorded before the reason existed.
+   */
+  inconclusiveReason: Schema.optionalKey(InconclusiveReason),
   /** Its tested claim on one line, cut with an ellipsis past a sentence's length. */
   claim: Schema.String,
   /**

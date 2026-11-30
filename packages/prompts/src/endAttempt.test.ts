@@ -4,6 +4,8 @@
  */
 import { describe, expect, test } from "bun:test";
 
+import { INCONCLUSIVE_REASONS } from "@bit/contracts";
+
 import {
   attemptSteerMessage,
   attemptStopMessage,
@@ -17,6 +19,7 @@ import { isBitOnlyKind, splitBitMessage } from "./tag";
 import {
   END_ATTEMPT_REMINDER_BRIEF,
   WORKER_END_PROTOCOL,
+  WORKER_WIND_DOWN_STEPS,
   senderMessageOf,
 } from "./worker";
 
@@ -27,6 +30,25 @@ describe("end_attempt in the worker's protocol", () => {
     expect(protocol).toContain(WORKER_END_PROTOCOL);
     expect(protocol).toContain("A positive verdict completes the intent.");
     expect(protocol).toContain("a verdict is optional");
+  });
+
+  test("it names inconclusive_reason and every reason, for a verdict and for an observation (findings loop F1)", () => {
+    expect(WORKER_END_PROTOCOL).toContain("- inconclusive_reason:");
+    // Every reason the contract has, by its wire value: a reason added there and not here
+    // fails this.
+    for (const reason of INCONCLUSIVE_REASONS)
+      expect(WORKER_END_PROTOCOL).toContain(reason);
+    expect(WORKER_END_PROTOCOL).toContain(
+      "record_observation's inconclusive_reason",
+    );
+    // The wind-down steps say an end without a verdict names none.
+    expect(WORKER_WIND_DOWN_STEPS).toContain(
+      "only an\n  inconclusive verdict names one",
+    );
+    expect(
+      splitBitMessage(endAttemptReminderMessage(END_ATTEMPT_REMINDER_BRIEF))
+        ?.framing,
+    ).toContain("with inconclusive, also its inconclusive_reason");
   });
 
   test("the reminder is bit's own message, in its own tag", () => {

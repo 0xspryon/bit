@@ -64,6 +64,7 @@ import {
   type Observation,
   type OpenQuestion,
 } from "@bit/contracts";
+import { InconclusiveReason } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
@@ -772,7 +773,8 @@ export const ListObservations = Tool.make("list_observations", {
     "",
     "An outcome is relative to its tested_claim alone. 'negative' means the claim was",
     "not supported under the cases that were run — never an unbounded 'not vulnerable' —",
-    "and 'inconclusive' means the test could not decide it. Repeating either to the",
+    "and 'inconclusive' means the test could not decide it, with why in",
+    "inconclusive_reason. Repeating either to the",
     "operator as a clean bill of health would be the worst mistake available here.",
   ].join("\n"),
   parameters: Tool.EmptyParams,
@@ -957,9 +959,30 @@ export const GraphObservationWire = Schema.Struct({
   intent_id: Schema.NullOr(Schema.String),
   tested_claim: Schema.String,
   outcome: Schema.String,
+  /** Why an inconclusive outcome is inconclusive (findings loop F1); absent for none. */
+  inconclusive_reason: Schema.optionalKey(InconclusiveReason),
   /** The worker's one line (thin briefing 1); null before `0022`. */
   result_line: Schema.NullOr(Schema.String),
   conditions: Schema.String,
+});
+
+/** One observation as `read_graph` answers it: other agents' words, bit's tag made inert. */
+export const graphObservationWire = (
+  observation: Observation,
+): typeof GraphObservationWire.Type => ({
+  observation_id: observation.observationId,
+  intent_id: observation.provenance.intentId ?? null,
+  tested_claim: neutraliseTag(observation.testedClaim),
+  outcome: observation.outcome,
+  // Why an inconclusive one is inconclusive (findings loop F1), when it names a reason.
+  ...(observation.inconclusiveReason === undefined
+    ? {}
+    : { inconclusive_reason: observation.inconclusiveReason }),
+  result_line:
+    observation.resultLine === null
+      ? null
+      : neutraliseTag(observation.resultLine),
+  conditions: neutraliseTag(observationConditions(observation)),
 });
 
 export const ReadGraphOutcome = Schema.Struct({
@@ -1892,17 +1915,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               })),
               observations: [...read.observations]
                 .sort((left, right) => left.sequence - right.sequence)
-                .map((observation) => ({
-                  observation_id: observation.observationId,
-                  intent_id: observation.provenance.intentId ?? null,
-                  tested_claim: neutraliseTag(observation.testedClaim),
-                  outcome: observation.outcome,
-                  result_line:
-                    observation.resultLine === null
-                      ? null
-                      : neutraliseTag(observation.resultLine),
-                  conditions: neutraliseTag(observationConditions(observation)),
-                })),
+                .map(graphObservationWire),
               attempts,
             };
             const size = JSON.stringify(answer).length;

@@ -37,10 +37,14 @@
  * sections, and a provider's prefix cache reuses only the framing before the briefing.
  */
 import {
+  intentInconclusiveReason,
+  withInconclusiveReason,
+  type AttemptEndForReason,
   type BriefedObservation,
   type CoverageLine,
   type GoalBriefing,
   type GoalBriefingIntent,
+  type InconclusiveReason,
   type Observation,
   type RunningAttemptBrief,
 } from "@bit/contracts";
@@ -51,6 +55,7 @@ import {
   PREPARATION_HEADING,
   observationBody,
   openQuestionsOf,
+  outcomeOf,
   renderOpenQuestions,
 } from "./briefing";
 import { ObservationStore, type StoredIntent } from "../persistence/store";
@@ -155,11 +160,9 @@ const briefingIntent = (
   intent: StoredIntent,
   roundNumbers: ReadonlyMap<string, number>,
   /** Its attempts' own ends (bug-forge C3), oldest first. */
-  ends: readonly {
-    readonly attemptId: string;
-    readonly verdict: string | null;
-    readonly reason: string;
-  }[] = [],
+  ends: readonly WorkerEnd[] = [],
+  /** Why it is inconclusive (findings loop F1), when its worker's end named a reason. */
+  inconclusiveReason?: InconclusiveReason,
 ): GoalBriefingIntent => ({
   intentId: intent.intentId,
   question: intent.question,
@@ -182,7 +185,16 @@ const briefingIntent = (
   ...(OUTCOME_LABEL[intent.status] !== undefined && ends.length > 0
     ? { workerEnds: ends }
     : {}),
+  ...(inconclusiveReason === undefined ? {} : { inconclusiveReason }),
 });
+
+/** One worker's own end of its attempt, as a completed intent lists it. */
+interface WorkerEnd {
+  readonly attemptId: string;
+  readonly verdict: string | null;
+  readonly inconclusiveReason?: InconclusiveReason;
+  readonly reason: string;
+}
 
 /** The completed outcomes the briefing labels (A9 H5). */
 const OUTCOME_LABEL: Readonly<Record<string, string>> = {
@@ -301,6 +313,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
         .map((observation) => ({
           observationId: observation.observationId,
           outcome: observation.outcome,
+          ...(observation.inconclusiveReason === undefined
+            ? {}
+            : { inconclusiveReason: observation.inconclusiveReason }),
           testedClaim: observation.testedClaim,
         })),
       lastActions: entry.lastActions,
@@ -337,22 +352,40 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   // Each observation's line (thin briefing 2): what supersedes it, its flow, and whether it
   // landed since the previous round — the "what changed" block's own read.
   // How its workers ended their attempts (bug-forge C3, end_attempt), per intent.
-  const ended = new Map<
-    string,
-    { attemptId: string; verdict: string | null; reason: string }[]
-  >();
+  const ended = new Map<string, WorkerEnd[]>();
+  // Every attempt's end as the intent's own reason is read from (findings loop F1).
+  const attemptEnds = new Map<string, AttemptEndForReason[]>();
   for (const row of yield* store.attemptsForGoal(goalId)) {
+    const all = attemptEnds.get(row.intent_id) ?? [];
+    all.push({
+      chainRun: row.chain_run,
+      endAt: row.end_at,
+      verdict: row.end_verdict,
+      inconclusiveReason: row.end_inconclusive_reason,
+    });
+    attemptEnds.set(row.intent_id, all);
     if (row.end_at === null) continue;
     const list = ended.get(row.intent_id) ?? [];
     list.push({
       attemptId: row.id,
       verdict: row.end_verdict,
+      ...(row.end_inconclusive_reason === null
+        ? {}
+        : { inconclusiveReason: row.end_inconclusive_reason }),
       reason: row.end_reason ?? "",
     });
     ended.set(row.intent_id, list);
   }
   const briefedIntents = intents.map((intent) =>
-    briefingIntent(intent, roundNumbers, ended.get(intent.intentId)),
+    briefingIntent(
+      intent,
+      roundNumbers,
+      ended.get(intent.intentId),
+      intentInconclusiveReason(
+        intent.status,
+        attemptEnds.get(intent.intentId) ?? [],
+      ),
+    ),
   );
   const changed = yield* store.whatChangedSince(goalId);
   const index = briefedObservations({
@@ -460,7 +493,7 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
         const entry = indexById.get(observationId);
         return entry === undefined
           ? undefined
-          : `${entry.outcome} · ${resultOrClaim(entry)}`;
+          : `${outcomeOf(entry)} · ${resultOrClaim(entry)}`;
       },
     }),
   );
@@ -508,7 +541,8 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
 export const observationLine = (entry: BriefedObservation): string => {
   const parts = [
     entry.observationId,
-    entry.outcome,
+    // An inconclusive outcome with its reason (findings loop F1), when it names one.
+    outcomeOf(entry),
     actorsText(entry.actors),
     entry.resultLine === null
       ? `tested claim: ${entry.claim}`
@@ -560,7 +594,7 @@ const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
     const entry = byId.get(each.observationId);
     if (entry === undefined) return undefined;
     return (
-      `${entry.observationId} ${entry.outcome}` +
+      `${entry.observationId} ${outcomeOf(entry)}` +
       (entry.supersededBy === null
         ? ""
         : ` (superseded by ${entry.supersededBy})`) +
@@ -716,13 +750,13 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
     // (D1), unbounded, and may break lines. The conditions are read_observation away.
     lines.push(
       ``,
-      `${String(index + 1)}. Completed · ${OUTCOME_LABEL[intent.status] ?? intent.status} — ${intent.question} (${intent.intentId})`,
-      `   Observations: ${under.map((entry) => `${entry.observationId} (${entry.outcome})`).join(", ") || "none"}`,
+      `${String(index + 1)}. Completed · ${withInconclusiveReason(OUTCOME_LABEL[intent.status] ?? intent.status, intent.inconclusiveReason)} — ${intent.question} (${intent.intentId})`,
+      `   Observations: ${under.map((entry) => `${entry.observationId} (${outcomeOf(entry)})`).join(", ") || "none"}`,
       // How its workers ended their attempts (bug-forge C3): the verdict and its reason,
       // one line each. The reason is the worker's words, tag-neutralised and on one line.
       ...(intent.workerEnds ?? []).map(
         (end) =>
-          `   ${end.attemptId} ended by its worker: ${end.verdict ?? "no verdict"} — ${oneLineClaim(end.reason, 300)}`,
+          `   ${end.attemptId} ended by its worker: ${withInconclusiveReason(end.verdict ?? "no verdict", end.inconclusiveReason)} — ${oneLineClaim(end.reason, 300)}`,
       ),
     );
   });
@@ -753,7 +787,7 @@ const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
       `${String(index + 1)}. attempt_id: ${attempt.attemptId} · intent ${attempt.intentId}`,
       `   ${attempt.question}`,
       `   Worker: ${attempt.worker} · running ${String(minutes)} min · ${String(attempt.toolCalls)} tool call(s)`,
-      `   Recorded so far: ${attempt.observations.length === 0 ? "nothing" : attempt.observations.map((observation) => `${observation.observationId} (${observation.outcome}): ${observation.testedClaim}`).join("; ")}`,
+      `   Recorded so far: ${attempt.observations.length === 0 ? "nothing" : attempt.observations.map((observation) => `${observation.observationId} (${withInconclusiveReason(observation.outcome, observation.inconclusiveReason)}): ${observation.testedClaim}`).join("; ")}`,
       `   Last actions: ${attempt.lastActions.length === 0 ? "none seen yet" : ""}`,
       ...attempt.lastActions.map((action) => `     - ${action}`),
       `   Steers it already got: ${attempt.steers.length === 0 ? "none" : ""}`,
@@ -828,7 +862,8 @@ const renderIntents = (
   for (const intent of intents) {
     lines.push(
       ``,
-      `- [${intent.status}] ${intent.intentId} — ${INTENT_STATUS_NOTES[intent.status]}`,
+      // A completed-inconclusive intent with its worker's reason (findings loop F1).
+      `- [${withInconclusiveReason(intent.status, intent.inconclusiveReason)}] ${intent.intentId} — ${INTENT_STATUS_NOTES[intent.status]}`,
       `  ${intent.question}`,
       // Only what is there (thin briefing 2): a top-level direction says nothing here.
       ...(intent.anchoredTo.length === 0

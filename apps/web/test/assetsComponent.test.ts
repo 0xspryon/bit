@@ -902,4 +902,36 @@ describe("an asset's observations (goal port G1)", () => {
     expect(html).not.toContain("Login used for the coupon test.");
     expect(html.split("Worker's result:").length - 1).toBe(1);
   });
+
+  test("an inconclusive observation says why beside its outcome, when it names a reason (findings loop F1)", async () => {
+    const html = await bodyOf((fake) => {
+      fake.onAssets = () =>
+        ok({
+          assets: [
+            assetView({
+              assetId: "a_coupon",
+              observations: [
+                {
+                  ...ref(5, "tested", "inconclusive"),
+                  inconclusiveReason: "rate_limited" as const,
+                },
+                ref(4, "tested", "inconclusive"),
+                ref(3, "tested", "negative"),
+              ],
+            }),
+          ],
+        });
+    });
+    expect(html).toMatch(
+      /<span class="outcome inconclusive[^"]*">inconclusive · Rate-limited<\/span>/,
+    );
+    // One without a reason, and one that is not inconclusive, read as before.
+    expect(html).toMatch(
+      /<span class="outcome inconclusive[^"]*">inconclusive<\/span>/,
+    );
+    expect(html).toMatch(
+      /<span class="outcome negative[^"]*">negative<\/span>/,
+    );
+    expect(html.split("Rate-limited").length - 1).toBe(1);
+  });
 });
