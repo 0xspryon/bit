@@ -343,7 +343,7 @@ describe("one brief, read-only (A10 B4, B5)", () => {
 
   test("an unknown variable is shown as written, untinted; bit's newer text is a plain differs", async () => {
     const fake = new FakeServer();
-    fake.onBriefDetail = (_b, _t, moment) =>
+    fake.onBriefDetail = () =>
       ok(
         briefDetailView("handoff-summary-request", {
           brief: briefRow("handoff-summary-request", {

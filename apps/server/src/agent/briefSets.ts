@@ -153,7 +153,7 @@ const unknownMoment = (moment: string) =>
 
 /** The front matter's comment lines of a file's text, without `# `. */
 const commentsOf = (text: string): readonly string[] =>
-  (/^﻿?---\r?\n([\s\S]*?)\r?\n---/u.exec(text)?.[1] ?? "")
+  (/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/u.exec(text)?.[1] ?? "")
     .split(/\r?\n/)
     .filter((line) => line.trimStart().startsWith("#"))
     .map((line) => line.trimStart().replace(/^#\s?/, ""));
