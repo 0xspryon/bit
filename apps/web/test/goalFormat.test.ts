@@ -273,7 +273,8 @@ describe("why a result is inconclusive, beside the word (findings loop F1)", () 
       lead: "",
       reason: "Rate-limited",
     });
-    expect(attemptStateLabel(named)).toBe("Inconclusive · Rate-limited");
+    // The Workers table's one-phrase label stays as it was: its cell is the narrowest.
+    expect(attemptStateLabel(named)).toBe("Inconclusive");
     // An end from before reasons existed, and a result derived from observations alone.
     for (const plain of [
       attempt({ result: "inconclusive", end: ended("inconclusive") }),

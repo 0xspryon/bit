@@ -475,21 +475,33 @@ describe("why an attempt is inconclusive, beside its chip (findings loop F1)", (
     await settle();
   };
 
-  test("the attempt's row says the reason before its worker, on the row and its title; the chip keeps its word", async () => {
+  test("the attempt's row says the reason in its own cell beside the chip, before its worker; the chip keeps its word", async () => {
     await openNamed();
     const named = attemptRow("att_b");
     expect(text(named?.querySelector(".chip") ?? null)).toBe("? Inconclusive");
+    expect(text(named?.querySelector(".why") ?? null)).toBe("Rate-limited");
+    expect(named?.querySelector(".why")?.getAttribute("title")).toBe(
+      "Rate-limited",
+    );
+    // In reading order: label, chip, reason, worker.
+    expect(text(named?.querySelector(".attempt-row") ?? null)).toStartWith(
+      "Attempt 2 ? Inconclusive Rate-limited Worker 2 · Server default › claude-haiku-4-5",
+    );
     expect(text(named?.querySelector(".who") ?? null)).toBe(
-      "Rate-limited · Worker 2 · Server default › claude-haiku-4-5",
+      "Worker 2 · Server default › claude-haiku-4-5",
     );
-    expect(named?.querySelector(".who")?.getAttribute("title")).toBe(
-      "Rate-limited · Worker 2 · Server default › claude-haiku-4-5",
+    // Under the row, the same reason on its own line: what a narrow page shows instead
+    // of the cell (the stylesheet shows one of the two).
+    expect(text(named?.querySelector(".under .why-line") ?? null)).toBe(
+      "Inconclusive: Rate-limited",
     );
-    // An end without a reason is drawn exactly as before.
+    // An end without a reason is drawn exactly as before: no such cell, no such line.
     const plain = attemptRow("att_a");
     expect(text(plain?.querySelector(".chip") ?? null)).toBe("? Inconclusive");
-    expect(text(plain?.querySelector(".who") ?? null)).toBe(
-      "Worker 1 · Server default › claude-haiku-4-5",
+    expect(plain?.querySelector(".why")).toBeNull();
+    expect(plain?.querySelector(".why-line")).toBeNull();
+    expect(text(plain?.querySelector(".attempt-row") ?? null)).toStartWith(
+      "Attempt 1 ? Inconclusive Worker 1 · Server default › claude-haiku-4-5",
     );
     expect(plain?.querySelector(".who")?.getAttribute("title")).toBe(
       "Worker 1 · Server default › claude-haiku-4-5",

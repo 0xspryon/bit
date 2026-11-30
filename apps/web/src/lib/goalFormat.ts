@@ -513,8 +513,9 @@ export const attemptStateLabel = (
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "interrupted") return "Interrupted";
   if (attempt.result === "positive") return "Positive";
-  if (attempt.result === "inconclusive")
-    return withReason("Inconclusive", attemptReason(attempt));
+  // The reason an Inconclusive end named is on the attempt's own row, beside its chip
+  // (findings loop F1): this one-phrase form sits in the Workers table's narrowest cell.
+  if (attempt.result === "inconclusive") return "Inconclusive";
   if (attempt.result === "negative") return "Negative";
   return "No result recorded";
 };
