@@ -447,6 +447,7 @@ describe("the importer's three tools exist here and nowhere else", () => {
       "read_task",
       "record_asset",
       "record_observation",
+      "register_fact",
     ]);
     for (const tool of IMPORTER_TOOLS) expect(offered).not.toContain(tool);
   });
@@ -988,5 +989,36 @@ describe("an import whose session has ended", () => {
       {},
     );
     expect(called.isError).toBe(false);
+  });
+});
+
+describe("the importer saves no facts (findings loop F2)", () => {
+  test("register_fact is not on its endpoint, and a call reaches no such tool", async () => {
+    expect(await toolNames(importerUrl, importerToken)).not.toContain(
+      "register_fact",
+    );
+    const called = await rpc(
+      importerUrl,
+      "tools/call",
+      {
+        name: "register_fact",
+        arguments: {
+          operation_id: "op-importer-fact",
+          body: "The program's page says the API is rate-limited.",
+          why: "Read off the program page.",
+        },
+      },
+      importerToken,
+    );
+    const result = called.body?.["result"] as { isError?: boolean } | undefined;
+    expect(
+      called.body?.["error"] !== undefined || result?.isError === true,
+    ).toBe(true);
+    const pending = await runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.pendingFactCount(TARGET),
+      ).pipe(Effect.orDie),
+    );
+    expect(pending).toBe(0);
   });
 });

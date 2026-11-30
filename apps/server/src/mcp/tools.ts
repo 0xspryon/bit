@@ -41,6 +41,7 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
+import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   AssetKind,
   describeScopeState,
@@ -485,6 +486,8 @@ export const WorkerToolkit = roleToolkit("worker", {
   read_task: ReadTask,
   record_observation: RecordObservation,
   record_asset: RecordAsset,
+  // A fact about the target, saved pending for the operator's review (findings loop F2).
+  register_fact: RegisterFact,
   list_assets: ListAssets,
   // Read-only, and scoped in code to the worker's own intent (goal-loop slice 5a).
   list_attempts: ListAttempts,
@@ -664,6 +667,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
     );
     const read_task = yield* readTaskHandler;
+    const register_fact = yield* registerFactHandler;
     // Where a committed end_attempt is announced (bug-forge C3 fix 2, M1), when this process
     // runs a supervisor to hear it.
     const ends = yield* Effect.serviceOption(AttemptEnds);
@@ -672,6 +676,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
       roleHandlers("worker", {
         read_task,
+        register_fact,
         record_observation: Effect.fn("record_observation")(function* (input) {
           const caller = yield* McpInvocation;
           return yield* gated(

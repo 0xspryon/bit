@@ -58,6 +58,7 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
+import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   ModelOptionSelection,
   ObservationOutcome,
@@ -1319,6 +1320,7 @@ export const PlannerToolkit = roleToolkit("main", {
   record_round_disposition: RecordRoundDisposition,
   resolve_planner_note: ResolvePlannerNote,
   ask_operator: AskOperator,
+  register_fact: RegisterFact,
   list_intents: ListIntents,
   list_observations: ListObservations,
   read_observation: PlannerReadObservation,
@@ -1801,6 +1803,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
+    const register_fact = yield* registerFactHandler;
     // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
     const signals = yield* Effect.serviceOption(LoopSignals);
     // What each round's main agent has read this round (thin briefing fix 1, M2): one set
@@ -1822,6 +1825,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
             roleHandlers("main", {
               read_task,
+              register_fact,
               add_intent: Effect.fn("add_intent")(function* (input) {
                 const caller = yield* roundCaller();
                 // Read before build (thin briefing fix 1, M2): before anything else, so an

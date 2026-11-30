@@ -54,6 +54,7 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
+import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   FollowUpStatus,
   IntentStatus,
@@ -1032,6 +1033,7 @@ export const GoalToolkit = roleToolkit("goal", {
   answer_planner_question: AnswerPlannerQuestion,
   message_worker: MessageWorker,
   request_worker_stop: RequestWorkerStop,
+  register_fact: RegisterFact,
   get_goal_briefing: GetGoalBriefing,
   read_graph: ReadGraph,
   list_intents: ListIntents,
@@ -1271,6 +1273,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
+    const register_fact = yield* registerFactHandler;
 
     /**
      * One permit per `(caller scope, operation id)`, held for the length of one steer.
@@ -1360,6 +1363,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
         // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
         roleHandlers("goal", {
           read_task,
+          register_fact,
           /**
            * Delivers a directive, and three orderings in it are decisions rather than code.
            *

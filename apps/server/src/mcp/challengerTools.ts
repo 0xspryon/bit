@@ -23,6 +23,7 @@ import { Tool } from "effect/ai";
 import { McpInvocation } from "./invocation";
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
+import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   ListIntents,
   ListObservations,
@@ -121,6 +122,7 @@ export const ChallengerToolkit = roleToolkit("challenger", {
   read_task: ReadTask,
   save_draft: SaveDraft,
   append_suggestion: AppendSuggestion,
+  register_fact: RegisterFact,
   read_drafts: ReadDrafts,
   list_intents: ListIntents,
   list_observations: ListObservations,
@@ -185,11 +187,13 @@ export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
+    const register_fact = yield* registerFactHandler;
     return ChallengerToolkit.of(
       gateHandlers(
         tasks,
         roleHandlers("challenger", {
           read_task,
+          register_fact,
           save_draft: Effect.fn("save_draft")(function* (input) {
             const caller = yield* challengerCaller();
             const saved = yield* onStore(stores, caller.targetId, (store) =>
