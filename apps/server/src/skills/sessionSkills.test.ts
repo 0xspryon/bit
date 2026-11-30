@@ -186,7 +186,9 @@ describe("who is handed which of the operator's skills", () => {
         handed.filter((name) => name !== "closing-a-draft"),
       ]).toEqual([role, []]);
     }
-    // None of those starts wrote a worker folder: no worker session asked for one.
+    // A worker whose intent chose no skill is handed none, and nothing is rendered for it.
+    expect(await at.start("worker")).toEqual([]);
+    expect(await at.start("worker", [])).toEqual([]);
     expect(existsSync(join(at.managed, "acme", "worker"))).toBe(false);
   });
 
@@ -449,6 +451,21 @@ describe("names, not copies", () => {
       MANIFEST_FILE,
       "race-window",
     ]);
+    // Not offered while its file still gives a name and a description: a second folder
+    // claims the name, so neither is offered — and neither is handed.
+    mkdirSync(join(at.skillsOf("acme"), "worker", "race-window-copy"));
+    writeFileSync(
+      join(at.skillsOf("acme"), "worker", "race-window-copy", "SKILL.md"),
+      skill("race-window", "worker", "A copy."),
+    );
+    await at.refresh();
+    expect(await at.start("worker", chosen)).toEqual([]);
+    expect(readdirSync(join(at.managed, "acme", "worker"))).toEqual([
+      MANIFEST_FILE,
+    ]);
+    rmSync(join(at.skillsOf("acme"), "worker", "race-window-copy"), {
+      recursive: true,
+    });
     // Back in the folder and scanned, the same names are handed again.
     at.write("worker", "idor-two-accounts", "Use two accounts.");
     await at.refresh();
