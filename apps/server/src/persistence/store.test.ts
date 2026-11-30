@@ -3276,7 +3276,8 @@ describe("what an attempt records of its model's options", () => {
       providerId: "openai",
       modelId: "gpt-5.6-sol",
       modelOptions,
-      harnessSessionId: "ses_one",
+      // Its own session (bug-forge C4, 0029): two running attempts never share one.
+      harnessSessionId: `ses_${attemptId}`,
     });
 
   test("what was dispatched is on the row and in the event, in one canonical order", async () => {
