@@ -1276,7 +1276,13 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const untaken = new Map<
     string,
-    Map<string, UntakenOperatorMessage & { takenAt: number | undefined }>
+    {
+      readonly targetId: string;
+      readonly messages: Map<
+        string,
+        UntakenOperatorMessage & { takenAt: number | undefined }
+      >;
+    }
   >();
   /**
    * Every attempt whose supervisor is forked, from its first moment to its last (fix 3, F1):
@@ -2100,7 +2106,7 @@ const make = Effect.fnUntraced(function* (options?: {
       const holding = untaken.get(attemptId);
       if (holding === undefined) return;
       for (const id of entry.detail.messageIds) {
-        const message = holding.get(id);
+        const message = holding.messages.get(id);
         if (message !== undefined && message.takenAt === undefined)
           message.takenAt = entry.at;
       }
@@ -5030,8 +5036,11 @@ const make = Effect.fnUntraced(function* (options?: {
           held.steered = true;
           const sentAt = Date.now();
           // Held until the transcript has it (fix 2, L1): a reload before then still shows it.
-          const holding = untaken.get(input.attemptId) ?? new Map();
-          holding.set(messageId, {
+          const holding = untaken.get(input.attemptId) ?? {
+            targetId: held.targetId,
+            messages: new Map(),
+          };
+          holding.messages.set(messageId, {
             messageId,
             text: input.message,
             acceptedAt: sentAt,
@@ -5052,21 +5061,20 @@ const make = Effect.fnUntraced(function* (options?: {
     input,
   ) =>
     Effect.sync(() => {
+      // Its own record of the target, not the running entry's: the hold outlives nothing
+      // but itself, and only the run's end empties it.
       const holding = untaken.get(input.attemptId);
-      if (
-        holding === undefined ||
-        supervised.get(input.attemptId)?.targetId !== input.targetId
-      )
+      if (holding === undefined || holding.targetId !== input.targetId)
         return [];
       const now = Date.now();
       const shown: UntakenOperatorMessage[] = [];
-      for (const [id, message] of holding) {
+      for (const [id, message] of holding.messages) {
         if (
           input.written.has(id) ||
           (message.takenAt !== undefined &&
             now - message.takenAt > TAKEN_HOLD_MS)
         ) {
-          holding.delete(id);
+          holding.messages.delete(id);
           continue;
         }
         shown.push({
@@ -5075,7 +5083,7 @@ const make = Effect.fnUntraced(function* (options?: {
           acceptedAt: message.acceptedAt,
         });
       }
-      if (holding.size === 0) untaken.delete(input.attemptId);
+      if (holding.messages.size === 0) untaken.delete(input.attemptId);
       return shown.sort((left, right) => left.acceptedAt - right.acceptedAt);
     });
 

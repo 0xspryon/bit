@@ -6785,16 +6785,25 @@ describe("bit sees every end_attempt, not only the ones in the worker's own stre
         handoffSummary: SUMMARY,
       });
       const at = Date.now();
-      await Promise.all([
-        announceEnd(world, started.attemptId),
-        narrateEnd(world, started.harnessSessionId),
-        announceEnd(world, started.attemptId),
-      ]);
-      const both = await until(
-        () => attemptsOf(world, intentId),
-        (rows) => rows.length === 2,
-      );
-      await Bun.sleep(400);
+      let both: Awaited<ReturnType<typeof attemptsOf>> = [];
+      const printed = await printedWhile(async () => {
+        await Promise.all([
+          announceEnd(world, started.attemptId),
+          narrateEnd(world, started.harnessSessionId),
+          announceEnd(world, started.attemptId),
+        ]);
+        both = await until(
+          () => attemptsOf(world, intentId),
+          (rows) => rows.length === 2,
+        );
+        await Bun.sleep(400);
+      });
+      // Noticed once — one grace — whichever path saw it first.
+      expect(
+        printed.split(
+          "a worker ended its attempt with end_attempt; bit ends its turn after a short grace",
+        ).length - 1,
+      ).toBe(1);
       expect(fake.interrupts).toHaveLength(1);
       const after = (fake.interrupts[0] ?? 0) - at;
       expect(after).toBeGreaterThanOrEqual(250);
