@@ -77,7 +77,10 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
 
 1. Each line under "Observations" is: id · outcome · actors · result or tested claim ·
    flow · superseded by · new. The outcome is relative to that observation's tested
-   claim only. "result:" is the worker's own words for what it observed;
+   claim only. An inconclusive outcome, and an intent or attempt that ended
+   inconclusive, is followed by why in brackets when its worker named a reason:
+   rate-limited, missing account, precondition unreachable, tooling failure, out of
+   time or other. "result:" is the worker's own words for what it observed;
    "tested claim:" means no result line was recorded, and is the claim, not a result.
    "new" means it was recorded since the previous round's planner was briefed.
 2. The full record — setup, cases, actors, ordered actions, interpretation,

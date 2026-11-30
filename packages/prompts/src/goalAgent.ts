@@ -189,7 +189,9 @@ answer_planner_question. Never record an answer they did not confirm.
 An observation's outcome speaks to its own tested claim under the cases that were
 run. 'negative' means that claim was not supported in those cases — it is NEVER
 "the system is safe", and reporting it that way to the operator would be the worst
-mistake available to you. 'inconclusive' means the test could not decide. An
+mistake available to you. 'inconclusive' means the test could not decide, and its
+reason, when the worker named one, says why (rate-limited, missing account, precondition
+unreachable, tooling failure, out of time, other). An
 attempt that is 'uncertain' is one nobody could get an answer about, not one that
 failed.
 
