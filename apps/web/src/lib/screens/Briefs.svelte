@@ -544,6 +544,7 @@
   .page {
     --edge: 32px;
     position: relative;
+    container-type: inline-size;
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -1160,6 +1161,22 @@
   }
   .row-link.brief-link {
     grid-template-columns: minmax(0, 1fr) 150px 82px 170px;
+  }
+  /* A tablet's width (1024): from → to gives way to the moment; the group says who receives it. */
+  @container (max-width: 820px) {
+    .row-link.brief-link {
+      grid-template-columns: minmax(0, 1fr) 82px 150px;
+    }
+    .from-to {
+      display: none;
+    }
+  }
+  .brief-link .name-line {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .brief-link .name {
+    white-space: nowrap;
   }
   .mark-two {
     display: inline-flex;

@@ -220,6 +220,23 @@ const cutSession = (): readonly MessageEntry[] => [
   ),
   said("assistant", "CUT-C-WORK"),
 ];
+/** The same read, its compaction made while no attempt ran (bug-forge E, N4). */
+const CUT_PAUSED_SESSION = "ses_cut_paused";
+const cutPausedSession = (): readonly MessageEntry[] => [
+  { ...cutSession()[0]!, at: 1_700 },
+  ...cutSession()
+    .slice(1)
+    .map((entry) =>
+      entry.text.includes("at_cut_C")
+        ? {
+            ...entry,
+            text: entry.text
+              .replaceAll("at_cut_C", "at_cp_C")
+              .replaceAll("at_cut_B", "at_cp_B"),
+          }
+        : entry,
+    ),
+];
 const reopenedSession = (): readonly MessageEntry[] => [
   said("user", taskReadyMessage("worker-attempt")),
   said("assistant", "OPENER-WORK"),
@@ -579,7 +596,9 @@ const endpoint = Layer.unwrap(
                           ? stoppedSession()
                           : id === CUT_SESSION
                             ? cutSession()
-                            : [],
+                            : id === CUT_PAUSED_SESSION
+                              ? cutPausedSession()
+                              : [],
                     ),
                 }),
               },
@@ -2656,6 +2675,52 @@ describe("reading an attempt's transcript", () => {
     const C = await narration("at_cut_C");
     expect(JSON.stringify(C["items"])).toContain("CUT-C-WORK");
     expect(String(C["note"])).not.toContain("could not be read");
+  });
+
+  test("a cut read whose compaction was made while paused: the route hands the session's attempts, so the head goes to the last one that ended before it (bug-forge E, N4)", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      for (const [id, started, ended, continues] of [
+        ["at_cp_A", 100, 500, null],
+        ["at_cp_B", 900, 1_500, "at_cp_A"],
+        ["at_cp_C", 2_000, 2_500, "at_cp_B"],
+      ] as const)
+        database.run(
+          `INSERT INTO attempts
+             (id, intent_id, target_id, worker_id, harness_session_id,
+              harness_instance_id, provider_id, model_id, status, started_at, ended_at,
+              write_fence, continues_attempt_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            "in_cp",
+            targetId,
+            "wk_cp",
+            CUT_PAUSED_SESSION,
+            STUB_INSTANCE.instanceId,
+            "stub",
+            "scripted/model",
+            "interrupted",
+            started,
+            ended,
+            0,
+            continues,
+          ],
+        );
+    } finally {
+      database.close();
+    }
+    const B = await read(
+      await signedIn(`/targets/${targetId}/attempts/at_cp_B/narration`),
+    );
+    expect(B.status).toBe(200);
+    expect(JSON.stringify(B.body["items"])).toContain("CUT-HEAD-WORK");
+    const A = await read(
+      await signedIn(`/targets/${targetId}/attempts/at_cp_A/narration`),
+    );
+    expect(A.body["items"]).toEqual([]);
   });
 
   /**
