@@ -23,6 +23,7 @@
  * would need a harness and would test the supervisor's own claims, which
  * `plan/planSupervisor.test.ts` owns.
  */
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1313,6 +1314,41 @@ describe("the goal agent's worker tools", () => {
     ]);
     expect(JSON.stringify(graph.data)).not.toContain(ATTEMPT_ELSEWHERE);
     expect(graph.data["size_chars"]).toBeGreaterThan(0);
+  });
+
+  test("list_intents and read_graph return the worker skills chosen for an intent, in order (findings loop F3)", async () => {
+    const none = await callGoal("list_intents");
+    expect(
+      (none.data["intents"] as Array<Record<string, unknown>>)[0]?.[
+        "worker_skills"
+      ],
+    ).toEqual([]);
+    const database = new Database(databaseFile);
+    try {
+      for (const [position, name] of ["race-window", "idor"].entries())
+        database
+          .query(
+            "INSERT INTO intent_skills (intent_id, position, skill_name) VALUES (?, ?, ?)",
+          )
+          .run(ATTEMPT.intentId, position, name);
+      const listed = await callGoal("list_intents");
+      expect(
+        (listed.data["intents"] as Array<Record<string, unknown>>)[0]?.[
+          "worker_skills"
+        ],
+      ).toEqual(["race-window", "idor"]);
+      const graph = await callGoal("read_graph");
+      expect(
+        (graph.data["intents"] as Array<Record<string, unknown>>).find(
+          (intent) => intent["intent_id"] === ATTEMPT.intentId,
+        )?.["worker_skills"],
+      ).toEqual(["race-window", "idor"]);
+    } finally {
+      database
+        .query("DELETE FROM intent_skills WHERE intent_id = ?")
+        .run(ATTEMPT.intentId);
+      database.close();
+    }
   });
 
   test("a critical message is never handed to delivery: it becomes a request for the operator", async () => {

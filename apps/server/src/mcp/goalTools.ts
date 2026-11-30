@@ -661,6 +661,8 @@ export const GoalIntentWire = Schema.Struct({
   addresses_dimension: Schema.NullOr(Schema.String),
   attempts: Schema.Int,
   created_at: Schema.Finite,
+  /** The worker skills chosen for it, by name, in order (findings loop F3). */
+  worker_skills: Schema.Array(Schema.String),
 });
 
 export const ListIntentsOutcome = Schema.Struct({
@@ -952,6 +954,8 @@ export const GraphIntentWire = Schema.Struct({
   chain: Schema.Array(Schema.String),
   /** The chain's next worker (0-based) while it runs, or null. */
   chain_next: Schema.NullOr(Schema.Int),
+  /** The worker skills chosen for it, by name, in order (findings loop F3). */
+  worker_skills: Schema.Array(Schema.String),
 });
 
 export const GraphObservationWire = Schema.Struct({
@@ -1732,6 +1736,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 addresses_dimension: intent.addressesDimension,
                 attempts: intent.attemptCount,
                 created_at: intent.createdAt,
+                worker_skills: intent.workerSkills,
               })),
             };
           }),
@@ -1912,6 +1917,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                     `${worker.definitionId} (${pillText(worker.pill)})`,
                 ),
                 chain_next: intent.chainNext,
+                worker_skills: intent.workerSkills,
               })),
               observations: [...read.observations]
                 .sort((left, right) => left.sequence - right.sequence)
