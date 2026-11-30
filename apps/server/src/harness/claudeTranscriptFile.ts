@@ -121,6 +121,26 @@ const firstCwd = (file: string, limit: number): string | undefined => {
 };
 
 /**
+ * Session `sessionId`'s transcript file under `configDir`, found as the SDK finds it — in any
+ * project folder under `projects/`, named for the session id — or `undefined` when there is
+ * none. Throws only what listing the folders throws.
+ */
+export const transcriptFile = (
+  configDir: string,
+  sessionId: string,
+): string | undefined => {
+  if (!UUID.test(sessionId)) return undefined;
+  const projects = join(configDir, "projects");
+  if (!existsSync(projects)) return undefined;
+  for (const project of readdirSync(projects, { withFileTypes: true })) {
+    if (!project.isDirectory()) continue;
+    const file = join(projects, project.name, `${sessionId}.jsonl`);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+};
+
+/**
  * Where session `sessionId` ran, from its transcript under `configDir`: the directory, that
  * there is no transcript naming one, or that the transcript cannot be read (with a
  * sentence). `limit` is {@link MAX_HEAD_BYTES} outside tests.

@@ -472,6 +472,14 @@ export interface MessageRead {
    * transcript says it. See `harness/attachments.ts`'s `attachmentReader`.
    */
   readonly uploadsFolder?: string | undefined;
+  /**
+   * The session's whole stored conversation, compactions included (bug-forge C4 fix 1, M1):
+   * what one attempt's part of a session several attempts worked in is cut from
+   * (`run/sessionSlices.ts`). Claude Code's own read starts at its last compaction's
+   * summary, which drops every attempt's mark before it; with this it reads every segment
+   * (`claudeWholeSession.ts`). Pi's read is always its whole branch.
+   */
+  readonly wholeSession?: boolean | undefined;
 }
 
 /*
