@@ -247,6 +247,9 @@ export const REFUSAL_TAGS = new Set([
   // the server's sentence and shows what is there now.
   "FactNotFound",
   "FactMoveRefused",
+  // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
+  // server says so in a sentence rather than with an empty 400.
+  "FactReasonRequired",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
