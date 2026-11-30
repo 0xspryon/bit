@@ -52,6 +52,41 @@ describe("the worker definition's opening", () => {
     expect(untagged(sent).endsWith("Q?")).toBe(true);
   });
 
+  test("the attempt brief names the skills chosen for the intent in one line, before the question; with none it has no such line (findings loop F3)", () => {
+    const plain = untagged(
+      workerAttemptMessage(WORKER_BRIEF, { question: "Q?" }),
+    );
+    const none = untagged(
+      workerAttemptMessage(WORKER_BRIEF, { question: "Q?", skills: [] }),
+    );
+    const some = untagged(
+      workerAttemptMessage(WORKER_BRIEF, {
+        question: "Q?",
+        skills: ["race-window", "idor-two-accounts"],
+      }),
+    );
+    expect(none).toBe(plain);
+    expect(plain).not.toContain("Skills for this intent");
+    // One line of its own, the names in order, then the question last as ever — and
+    // nothing else moved.
+    const line =
+      "Skills for this intent: race-window, idor-two-accounts. Open one when you are about to do what it describes.";
+    expect(some.split("\n").filter((each) => each === line)).toHaveLength(1);
+    expect(some.endsWith(`\n\n${line}\n\nQ?`)).toBe(true);
+    expect(some.replace(`${line}\n\n`, "")).toBe(plain);
+    // After the earlier-attempts note, each its own paragraph.
+    const both = untagged(
+      workerAttemptMessage(WORKER_BRIEF, {
+        question: "Q?",
+        earlierAttempts: 2,
+        skills: ["race-window"],
+      }),
+    );
+    expect(both).toContain(
+      "so you do not repeat what was already tried.\n\nSkills for this intent: race-window. Open one when you are about to do what it describes.\n\nQ?",
+    );
+  });
+
   test("a handoff is the opening, then the Next-worker handoff, in one worker-handoff tag", () => {
     const input = {
       thesis: "Q?",

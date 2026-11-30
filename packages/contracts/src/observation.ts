@@ -33,7 +33,7 @@ import {
   INCONCLUSIVE_REASON_PARAMETER,
   InconclusiveReason,
 } from "./inconclusiveReason";
-import { nullableWord, optionalNone } from "./none";
+import { nullableWord, optionalNone, optionalNoneWord } from "./none";
 
 /**
  * Outcome relative to the recorded `testedClaim` only.
@@ -439,11 +439,11 @@ const recordObservationInputFields = {
   /**
    * Why the outcome is inconclusive (findings loop F1): required with an `inconclusive`
    * outcome, refused with any other. The rule is the observation's own — its one outcome —
-   * and not a case's: cases carry no outcome. Absent and null both read as absent
-   * (`optionalNone`); the pairing is held by the store's write, which answers with a
+   * and not a case's: cases carry no outcome. Absent, null and the word "null" all read as
+   * absent (`optionalNoneWord`); the pairing is held by the store's write, which answers with a
    * sentence, not here (see `inconclusiveReason.ts`).
    */
-  inconclusiveReason: optionalNone(InconclusiveReason, {
+  inconclusiveReason: optionalNoneWord(InconclusiveReason, {
     description: INCONCLUSIVE_REASON_PARAMETER,
   }),
   /**

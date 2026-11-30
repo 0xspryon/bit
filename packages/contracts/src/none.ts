@@ -15,7 +15,9 @@ import { Option, Schema, SchemaTransformation } from "effect";
  * {@link optionalNone}: optional, `null` accepted, and the handler sees one representation —
  * absent. An id- or address-shaped parameter with a fixed format uses {@link optionalNoneId},
  * which also reads the word `"null"` (trimmed, any case) as none: it can never be a valid id.
- * A free-text parameter never does that, because there `"null"` could be meant.
+ * A parameter that takes one word of a closed list uses {@link optionalNoneWord}, which reads
+ * it the same way and still advertises the list. A free-text parameter never does that,
+ * because there `"null"` could be meant.
  *
  * What the tool advertises is the encoded side: `anyOf: [X, null]`, not in `required`.
  * That is exactly what is accepted, so the schema a model is shown and the decoder agree.
@@ -85,6 +87,54 @@ export const optionalNoneId = <
       }),
     ),
   );
+
+/**
+ * An optional parameter that takes one word of a closed list (`inconclusive_reason`; F1
+ * review 1, L2).
+ *
+ * Absent, `null` and the word `"null"` (trimmed, any case) all decode to absent, as for an
+ * id: a closed list of words can never mean the word "null". Any other string decodes through
+ * `schema`, which refuses one off the list by naming every value.
+ *
+ * What the tool advertises is still the list — `{ type: "string", enum: [...] }` or `null` —
+ * and never the word "null": the encoded side is a string held to "one of the words, or the
+ * null word", and says only the words. Effect exports a check's `enum` under `allOf`
+ * (4.0.6 inlines bounds and patterns, not `enum`), so the advertised member reads
+ * `{ type: "string", allOf: [{ enum: [...] }] }`.
+ */
+export const optionalNoneWord = <
+  S extends Schema.Top & {
+    readonly Encoded: string;
+    readonly literals: readonly string[];
+  },
+>(
+  schema: S,
+  options?: NoneOptions,
+) => {
+  const words: readonly string[] = schema.literals;
+  const word = Schema.String.check(
+    Schema.makeFilter(
+      (value: string) => words.includes(value) || isNullWord(value),
+      {
+        expected: words.map((each) => JSON.stringify(each)).join(" | "),
+        toJsonSchema: () => ({ enum: [...words] }),
+      },
+    ),
+  );
+  return Schema.optionalKey(described(Schema.NullOr(word), options)).pipe(
+    Schema.decodeTo(
+      Schema.optionalKey(schema),
+      SchemaTransformation.transformOptional<S["Encoded"], string | null>({
+        decode: (value) =>
+          Option.filter(
+            value,
+            (each): each is string => each !== null && !isNullWord(each),
+          ),
+        encode: (value) => value,
+      }),
+    ),
+  );
+};
 
 /**
  * A required `string | null` parameter whose null has a meaning of its own — a host asset's

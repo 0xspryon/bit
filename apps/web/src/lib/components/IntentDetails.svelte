@@ -554,6 +554,13 @@
           {/if}
         </p>
       {/if}
+      {#if intent.workerSkills.length > 0}
+        <!-- The worker skills chosen for it (findings loop F3): each of its workers is
+             handed these. A plain line of names until the proper design (A9b K2). -->
+        <p class="suggested" data-worker-skills>
+          Skills: <span class="mono">{intent.workerSkills.join(", ")}</span>
+        </p>
+      {/if}
       <ol class="workers">
         {#each intent.chain as worker, index (index)}
           {@const ran = ranAs(index, worker.pill)}

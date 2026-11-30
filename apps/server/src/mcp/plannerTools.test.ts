@@ -3260,9 +3260,259 @@ describe('none values: absent, null and, for an address, the word "null" (option
       "approval_reason",
       "worker_stages",
       "worker_definition",
+      "worker_skills",
     ])
       expect([field, nulls("add_intent", field)]).toEqual([field, 1]);
     expect(nulls("list_intents", "include_finished")).toBe(1);
     expect(schemaOf("list_intents")?.required ?? []).toEqual([]);
+  });
+});
+
+/* ── Worker skills chosen for an intent (findings loop F3) ───────────────────── */
+
+/**
+ * `add_intent`'s `worker_skills`: names of worker skills the target offers **now**, checked
+ * in the add's own transaction against the skill records, stored in order, and returned by
+ * the planner's intent read. A goal of its own, so its budget is its own.
+ */
+describe("add_intent chooses the worker skills an intent's workers get (findings loop F3)", () => {
+  const GOAL_SKILLS = "goal-skills";
+  const ROUND_SKILLS = "rnd-skills";
+  let grantScope: Scope.Closeable;
+  let token = "";
+
+  /** One skill record, offered unless it carries a problem. */
+  const record = (
+    role: "planner" | "worker",
+    name: string,
+    problem: string | null = null,
+  ) => ({
+    role,
+    folder: name,
+    name,
+    description: `When to open ${name}.`,
+    body: problem === null ? `# ${name}` : "",
+    fileText: `---\nname: ${name}\n---\n`,
+    problem,
+    mark: null,
+    loadedAt: 1,
+  });
+
+  /** Makes the target's skill records exactly `skills`, as a scan does. */
+  const scanned = (skills: ReturnType<typeof record>[]) =>
+    runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        store.writeSkillScan(
+          { targetId: TARGET, folder: "/somewhere", loadedAt: 1, gone: 0 },
+          skills,
+        ),
+      ).pipe(Effect.orDie),
+    );
+
+  const OFFERED = [
+    record("worker", "idor-two-accounts"),
+    record("worker", "race-window"),
+    record("worker", "broken-one", "no description"),
+    record("planner", "pick-a-thesis"),
+  ];
+
+  const add = (operationId: string, extra: Record<string, unknown>) =>
+    callPlanner(
+      "add_intent",
+      {
+        operation_id: operationId,
+        question: `A direction sent as ${operationId}.`,
+        anchor_observation_ids: [],
+        ...extra,
+      },
+      token,
+    );
+
+  const skillsOf = (intentId: unknown) =>
+    runtime.runPromise(
+      Effect.map(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.intent(String(intentId)),
+        ),
+        (intent) => intent?.workerSkills,
+      ).pipe(Effect.orDie),
+    );
+
+  const intentCount = () =>
+    runtime.runPromise(
+      Effect.map(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.intentsForGoal(GOAL_SKILLS),
+        ),
+        (intents) => intents.length,
+      ).pipe(Effect.orDie),
+    );
+
+  beforeAll(async () => {
+    grantScope = await Effect.runPromise(Scope.make());
+    token = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        yield* openStartedGoal(store, HOST, {
+          operationId: "op-open-goal-skills",
+          goalId: GOAL_SKILLS,
+          title: "A goal whose planner chooses worker skills.",
+        });
+        const round = yield* store.openRound(HOST, {
+          goalId: GOAL_SKILLS,
+          roundId: ROUND_SKILLS,
+          budget: 10,
+          harnessInstanceId: "pi",
+          providerId: "zai",
+          modelId: "glm-5.3-flash",
+          harnessSessionId: "ses_skills",
+        });
+        const issued = yield* credentials
+          .issue({
+            _tag: "round",
+            targetId: TARGET,
+            goalId: GOAL_SKILLS,
+            roundId: ROUND_SKILLS,
+            roundFence: round.writeFence,
+          })
+          .pipe(Scope.provide(grantScope));
+        return Redacted.value(issued.token);
+      }),
+    );
+    await scanned(OFFERED);
+  });
+
+  afterAll(async () => {
+    await scanned([]);
+    await Effect.runPromise(Scope.close(grantScope, Exit.void));
+  });
+
+  test("offered names are stored in the order given, once each, and list_intents returns them", async () => {
+    const added = await add("op-skills-valid", {
+      worker_skills: ["race-window", "idor-two-accounts", "race-window"],
+    });
+    expect(added.isError ? added.text : "accepted").toBe("accepted");
+    expect(await skillsOf(added.data["intent_id"])).toEqual([
+      "race-window",
+      "idor-two-accounts",
+    ]);
+    const listed = await callPlanner("list_intents", {}, token);
+    const intents = listed.data["intents"] as Array<Record<string, unknown>>;
+    expect(
+      intents.find((each) => each["intent_id"] === added.data["intent_id"])?.[
+        "worker_skills"
+      ],
+    ).toEqual(["race-window", "idor-two-accounts"]);
+  });
+
+  test.each([
+    ["absent", {}],
+    ["null", { worker_skills: null }],
+    ["empty", { worker_skills: [] }],
+  ] as const)(
+    "worker_skills %s gives the intent none",
+    async (label, extra) => {
+      const added = await add(`op-skills-none-${label}`, extra);
+      expect(added.isError ? added.text : "accepted").toBe("accepted");
+      expect(await skillsOf(added.data["intent_id"])).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["a name no skill has", "no-such-skill"],
+    ["a skill that is not offered", "broken-one"],
+    ["a planner skill", "pick-a-thesis"],
+  ] as const)(
+    "%s is refused with the names it may choose, and nothing is created",
+    async (label, name) => {
+      const before = await intentCount();
+      const refused = await add(`op-skills-refused-${name}`, {
+        worker_skills: ["idor-two-accounts", name],
+      });
+      expect([label, refused.isError, refused.data["reason"]]).toEqual([
+        label,
+        true,
+        "worker_skills",
+      ]);
+      const detail = String(refused.data["detail"]);
+      expect(detail).toContain(`'${name}' is not a worker skill`);
+      expect(detail).toContain(
+        "worker_skills may name: idor-two-accounts, race-window.",
+      );
+      expect(detail).not.toContain("pick-a-thesis,");
+      expect(detail).toContain("Nothing was created");
+      expect(await intentCount()).toBe(before);
+      // The whole add rolled back: the same operation id is free for the corrected call.
+      const retried = await add(`op-skills-refused-${name}`, {
+        worker_skills: ["idor-two-accounts"],
+      });
+      expect(retried.isError ? retried.text : "accepted").toBe("accepted");
+      expect(retried.data["replayed"]).toBe(false);
+      expect(await skillsOf(retried.data["intent_id"])).toEqual([
+        "idor-two-accounts",
+      ]);
+    },
+  );
+
+  test("an exact retry replays: the same intent, its skills written once — also after the skill is gone", async () => {
+    const first = await add("op-skills-replay", {
+      worker_skills: ["race-window"],
+    });
+    expect(first.isError ? first.text : "accepted").toBe("accepted");
+    const again = await add("op-skills-replay", {
+      worker_skills: ["race-window"],
+    });
+    expect(again.isError ? again.text : "accepted").toBe("accepted");
+    expect(again.data["replayed"]).toBe(true);
+    expect(again.data["intent_id"]).toBe(first.data["intent_id"]);
+    expect(again.data["intents_added"]).toBe(first.data["intents_added"]);
+    // The names were fixed when the intent was created: a later scan does not unmake them,
+    // and the replay is answered, not refused, once the skill left the records.
+    await scanned([record("worker", "idor-two-accounts")]);
+    const later = await add("op-skills-replay", {
+      worker_skills: ["race-window"],
+    });
+    expect(later.isError ? later.text : "accepted").toBe("accepted");
+    expect(later.data["replayed"]).toBe(true);
+    expect(await skillsOf(first.data["intent_id"])).toEqual(["race-window"]);
+    await scanned(OFFERED);
+  });
+
+  test("a target that offers no worker skill says so", async () => {
+    await scanned([record("planner", "pick-a-thesis")]);
+    const refused = await add("op-skills-none-offered", {
+      worker_skills: ["race-window"],
+    });
+    expect(refused.data["reason"]).toBe("worker_skills");
+    expect(String(refused.data["detail"])).toContain(
+      "It offers none: leave worker_skills out.",
+    );
+    await scanned(OFFERED);
+  });
+
+  test("add_intent's description and parameter say where the names come from", async () => {
+    const response = await rpc(plannerUrl, "tools/list", {}, token);
+    const tools =
+      (
+        response.body?.["result"] as
+          | {
+              tools?: Array<{
+                name: string;
+                description?: string;
+                inputSchema?: {
+                  properties: Record<string, { description?: string }>;
+                };
+              }>;
+            }
+          | undefined
+      )?.tools ?? [];
+    const addIntent = tools.find((each) => each.name === "add_intent");
+    expect(addIntent?.description).toContain(
+      "worker_skills names the WORKER SKILLS its workers are handed",
+    );
+    expect(
+      addIntent?.inputSchema?.properties["worker_skills"]?.description,
+    ).toContain("from the WORKER SKILLS list in your instructions");
   });
 });

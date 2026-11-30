@@ -210,10 +210,13 @@ describe("the wire field, both ways (contract)", () => {
     ).toBe("other");
   });
 
-  test("record_observation: absent and null are one representation, and a value off the list is refused by name", () => {
+  test('record_observation: absent, null and the word "null" are one representation, and a value off the list is refused by name', () => {
     for (const args of [
       observationArgs({}),
       observationArgs({ inconclusive_reason: null }),
+      // What a z.ai model sends for an empty field (F1 review 1, L2).
+      observationArgs({ inconclusive_reason: "null" }),
+      observationArgs({ inconclusive_reason: " NULL\n" }),
     ]) {
       const decoded = Schema.decodeUnknownSync(RecordObservationInputWire)(
         args,
@@ -264,7 +267,12 @@ describe("the wire field, both ways (contract)", () => {
         >
       )["inconclusive_reason"],
     ).toBe("missing_account");
-    for (const args of [base, { ...base, inconclusive_reason: null }])
+    for (const args of [
+      base,
+      { ...base, inconclusive_reason: null },
+      { ...base, inconclusive_reason: "null" },
+      { ...base, inconclusive_reason: " Null " },
+    ])
       expect(
         "inconclusiveReason" in
           Schema.decodeUnknownSync(EndAttemptInputWire)(args),
@@ -332,7 +340,7 @@ describe("what the two tools advertise", () => {
     return schema.properties["inconclusive_reason"] ?? {};
   };
 
-  test("inconclusive_reason is optional, takes the six values or null, and is described", () => {
+  test('inconclusive_reason is optional, takes the six values or null — never the word "null" — and is described', () => {
     for (const tool of [RecordObservation, EndAttempt]) {
       const advertised = property(tool);
       expect(String(advertised["description"])).toContain(
@@ -343,7 +351,9 @@ describe("what the two tools advertise", () => {
         "string",
         "null",
       ]);
-      expect(options[0]?.["enum"]).toEqual([...REASONS]);
+      // The list, as Effect exports a check's `enum` (`optionalNoneWord`).
+      expect(options[0]?.["allOf"]).toEqual([{ enum: [...REASONS] }]);
+      expect(JSON.stringify(advertised)).not.toContain('"null"]');
     }
   });
 
@@ -575,6 +585,8 @@ describe("record_observation holds an inconclusive outcome to its reason (F1)", 
     for (const args of [
       inconclusive(),
       inconclusive({ inconclusive_reason: null }),
+      // The word "null" is no reason either: the same sentence, not a decoder refusal (L2).
+      inconclusive({ inconclusive_reason: "null" }),
     ]) {
       const refused = await call("record_observation", args);
       expect(refused.isError).toBe(true);
@@ -650,6 +662,17 @@ describe("record_observation holds an inconclusive outcome to its reason (F1)", 
       );
       expect(withNull.isError).toBe(false);
       expect(withNull.data["replayed"]).toBe(true);
+      // And so is the word "null", which a z.ai model sends for an empty field (L2).
+      const withWord = await call(
+        "record_observation",
+        multiCaseWireArgs({
+          operation_id,
+          outcome,
+          inconclusive_reason: "null",
+        }),
+      );
+      expect(withWord.isError).toBe(false);
+      expect(withWord.data["replayed"]).toBe(true);
     }
     const { observations } = await stored();
     expect(
@@ -689,7 +712,11 @@ describe("end_attempt holds an inconclusive verdict to its reason (F1)", () => {
   });
 
   test("inconclusive without a reason is refused by name with every value, and the attempt has not ended", async () => {
-    for (const args of [end(), end({ inconclusive_reason: null })]) {
+    for (const args of [
+      end(),
+      end({ inconclusive_reason: null }),
+      end({ inconclusive_reason: "null" }),
+    ]) {
       const refused = await call("end_attempt", args);
       expect(refused.isError).toBe(true);
       expect(refused.data["reason"]).toBe("invalid");

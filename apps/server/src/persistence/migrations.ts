@@ -2368,6 +2368,54 @@ const inconclusiveReason = statements(
 );
 
 /**
+ * `0032`: **the operator's skills, and the skills an intent's workers get** (findings loop
+ * F3).
+ *
+ * - **`skill_records`**, one row per skill folder the last scan found under the target's
+ *   `skills/<role>/`: its role and folder (what identifies it on disk), the name and
+ *   description its file gives, the body bit hands a harness, the file's whole text, and
+ *   `problem` — null when the skill is offered, else why it is not. A scan replaces a
+ *   target's rows with what it read, so a skill whose folder is gone has no row: there is no
+ *   "file missing" state, and nothing runs on a stored copy of a skill that is gone.
+ * - **`skill_scans`**, one row per target: the folder the last scan read, when, how many
+ *   skills left the records in it (`gone`), and why the folder could not be read.
+ * - **`intent_skills`**, the worker skills chosen for an intent when it was created, by name
+ *   and in order. Names, not copies: a session is handed the skill's current text, and a
+ *   name whose skill is gone or not offered is skipped.
+ *
+ * Nothing is backfilled: no target has skills, and no intent chose any.
+ */
+const skillRecords = statements(
+  `CREATE TABLE skill_records (
+     target_id TEXT NOT NULL,
+     role TEXT NOT NULL CHECK (role IN ('planner', 'worker')),
+     folder TEXT NOT NULL CHECK (length(folder) > 0),
+     name TEXT,
+     description TEXT,
+     body TEXT NOT NULL DEFAULT '',
+     file_text TEXT NOT NULL DEFAULT '',
+     problem TEXT CHECK (problem IS NULL OR length(problem) > 0),
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     loaded_at INTEGER NOT NULL,
+     PRIMARY KEY (target_id, role, folder)
+   )`,
+  `CREATE TABLE skill_scans (
+     target_id TEXT PRIMARY KEY,
+     folder TEXT NOT NULL,
+     loaded_at INTEGER,
+     gone INTEGER NOT NULL DEFAULT 0,
+     error TEXT
+   )`,
+  `CREATE TABLE intent_skills (
+     intent_id TEXT NOT NULL REFERENCES intents(id),
+     position INTEGER NOT NULL,
+     skill_name TEXT NOT NULL CHECK (length(skill_name) > 0),
+     PRIMARY KEY (intent_id, position),
+     UNIQUE (intent_id, skill_name)
+   )`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2417,6 +2465,7 @@ export const MIGRATIONS: Record<
   "0029_attempt_session_reopen": attemptSessionReopen,
   "0030_brief_records": briefRecords,
   "0031_inconclusive_reason": inconclusiveReason,
+  "0032_skill_records": skillRecords,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

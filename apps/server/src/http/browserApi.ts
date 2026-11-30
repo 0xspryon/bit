@@ -191,6 +191,7 @@ import {
   deleteBrief,
   refreshBriefs,
 } from "../agent/briefSets";
+import { skillFolderView } from "../agent/skillSets";
 import { chooseImporterModel } from "../import/importerModel";
 import { importSessionAgent } from "../import/importerHistory";
 import { importerSessionTitles } from "../import/importerTitle";
@@ -3251,6 +3252,14 @@ const fleetHandlers = HttpApiBuilder.group(
       briefFolder: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         return yield* briefFolderView(fleet, stores, row.targetId).pipe(
+          Effect.orDie,
+        );
+      }),
+
+      /** A target's skills as bit holds them, and the last scan's summary (findings F3). */
+      skillFolder: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* skillFolderView(fleet, stores, row.targetId).pipe(
           Effect.orDie,
         );
       }),

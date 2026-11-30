@@ -351,6 +351,7 @@ describe("a fresh database", () => {
       "host_scope_labels",
       "import_sessions",
       "intent_anchors",
+      "intent_skills",
       "intents",
       "observation_assets",
       "observation_dimension_links",
@@ -369,6 +370,8 @@ describe("a fresh database", () => {
       "round_steers",
       "scope_entries",
       "sequence_cursor",
+      "skill_records",
+      "skill_scans",
       "target_settings",
     ]);
   });
@@ -1422,6 +1425,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [29, "attempt_session_reopen"],
       [30, "brief_records"],
       [31, "inconclusive_reason"],
+      [32, "skill_records"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3278,5 +3282,202 @@ describe("0031: why an inconclusive result is inconclusive (findings loop F1)", 
       ["a-none-none", "Success"],
     ]);
     expect(read.moved).toBe("Failure");
+  });
+
+  /*
+   * F1 review 1, L1 (the store's decision 6): `end_attempt`'s request hash carries the
+   * reason only when one is given, so a receipt a server wrote before the field existed
+   * still matches the worker's exact retry after the upgrade. The receipt is seeded here as
+   * that server wrote it — the hash over the caller and the four fields the call then had,
+   * spelled out below rather than taken from today's code — and the retry goes through the
+   * current store.
+   */
+  test("an end_attempt accepted before the upgrade still replays after it: same operation id, replayed, no conflict", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 31,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    // The canonical JSON a receipt hash is taken over: keys sorted, as the store writes it.
+    const canonical = (value: unknown): string => {
+      if (value === null || typeof value !== "object")
+        return JSON.stringify(value);
+      if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+      return `{${Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([key, each]) => `${JSON.stringify(key)}:${canonical(each)}`)
+        .join(",")}}`;
+    };
+    const caller = {
+      _tag: "attempt",
+      callerScope: "t/a-1",
+      targetId: "t",
+      intentId: "i-1",
+      attemptId: "a-1",
+      harnessSessionId: "s",
+      workerId: "w",
+      attemptFence: 0,
+    } as const;
+    // The hash covers the caller's authority fields, never its discriminant.
+    const callerFields: Record<string, unknown> = { ...caller };
+    delete callerFields["_tag"];
+    // What a worker sent before F1: an inconclusive verdict, and no reason to give.
+    const input = {
+      operationId: "end-before-f1",
+      verdict: "inconclusive",
+      reason: "The target answered 429 from the third request on.",
+      handoffSummary: "Tried POST /redeem three times; throttled after two.",
+    } as const;
+    const hashBeforeF1 = new Bun.CryptoHasher("sha256")
+      .update(canonical({ caller: callerFields, input }))
+      .digest("hex");
+    const answered = {
+      attemptId: "a-1",
+      verdict: "inconclusive",
+      endedAt: 39,
+      replayed: false,
+      next: "Your attempt has ended.",
+    } as const;
+    await withSql(
+      path,
+      (sql) =>
+        sql`INSERT INTO command_receipts
+              (key, caller_scope, operation, operation_id, request_hash, result, created_at)
+            VALUES (${`${caller.callerScope}:end_attempt:${input.operationId}`},
+              ${caller.callerScope}, 'end_attempt', ${input.operationId},
+              ${hashBeforeF1}, ${JSON.stringify(answered)}, 39)`,
+    );
+    // Opening the store runs 0031 and everything after it.
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return {
+          // The worker's transport retries the call exactly as it first sent it.
+          retry: yield* store.recordAttemptEnd(caller, input),
+          // And again: a replay writes nothing, so it answers the same every time.
+          again: yield* store.recordAttemptEnd(caller, input),
+          // A reason added under the old operation id is other input.
+          changed: yield* Effect.flip(
+            store.recordAttemptEnd(caller, {
+              ...input,
+              inconclusiveReason: "rate_limited",
+            }),
+          ),
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(outcome.retry).toEqual({ ...answered, replayed: true });
+    expect(outcome.again).toEqual({ ...answered, replayed: true });
+    expect(outcome.changed).toMatchObject({ reason: "conflict" });
+  });
+});
+
+describe("0032: the operator's skills, and the skills an intent's workers get (findings loop F3)", () => {
+  test("upgrading a 0031 database adds the three tables empty and leaves its intents as they were, with no skills", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 32,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const intentsBefore = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("intent_skills");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        return yield* sql<Record<string, unknown>>`SELECT * FROM intents`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          intents: yield* sql<Record<string, unknown>>`SELECT * FROM intents`,
+          counts: yield* sql<{ table: string; rows: number }>`
+            SELECT 'skill_records' AS "table", COUNT(*) AS rows FROM skill_records
+            UNION ALL SELECT 'skill_scans', COUNT(*) FROM skill_scans
+            UNION ALL SELECT 'intent_skills', COUNT(*) FROM intent_skills`,
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    expect(after.intents).toEqual(intentsBefore);
+    expect(after.counts).toEqual([
+      { table: "skill_records", rows: 0 },
+      { table: "skill_scans", rows: 0 },
+      { table: "intent_skills", rows: 0 },
+    ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    // And the store reads the old intent with no skills chosen.
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return (yield* store.intent("i-1"))?.workerSkills;
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read).toEqual([]);
+  });
+
+  test("an intent's skills are names in order: one per position, each name once, only for an intent that exists", async () => {
+    const path = newDatabasePath();
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const outcome = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        const add = (intentId: string, position: number, name: string) =>
+          Effect.map(
+            Effect.result(
+              sql`INSERT INTO intent_skills (intent_id, position, skill_name)
+                  VALUES (${intentId}, ${position}, ${name})`,
+            ),
+            (result) => result._tag,
+          );
+        return {
+          writes: [
+            yield* add("i-1", 1, "second"),
+            yield* add("i-1", 0, "first"),
+            // The same position, the same name, an empty name, an intent that is not there.
+            yield* add("i-1", 0, "another"),
+            yield* add("i-1", 2, "first"),
+            yield* add("i-1", 3, ""),
+            yield* add("i-none", 0, "first"),
+          ],
+        };
+      }),
+    );
+    expect(outcome.writes).toEqual([
+      "Success",
+      "Success",
+      "Failure",
+      "Failure",
+      "Failure",
+      "Failure",
+    ]);
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return (yield* store.intent("i-1"))?.workerSkills;
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    // Read in position order, whatever order they were written in.
+    expect(read).toEqual(["first", "second"]);
   });
 });

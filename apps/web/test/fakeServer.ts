@@ -857,6 +857,7 @@ export const intentView = (over: Partial<IntentView> = {}): IntentView => ({
   attempts: 0,
   promotion: null,
   workers: [],
+  workerSkills: [],
   closure: null,
   rejection: null,
   chain: [

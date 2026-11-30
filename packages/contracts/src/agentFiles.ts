@@ -48,9 +48,11 @@ export const MAX_AGENT_DESCRIPTION_CHARS = 300;
 export const AGENT_FOLDER_NAME = "agent_definitions";
 
 /**
- * The two halves of an agent definitions folder (A10, bug-forge D): `agents/` holds one
- * `.md` file per agent definition, `briefs/` one per brief (phase E). The target's folder
- * setting names the folder that holds both; each half is scanned and seeded on its own.
+ * The halves of an agent definitions folder (A10, bug-forge D): `agents/` holds one `.md`
+ * file per agent definition, `briefs/` one per brief (phase E). The target's folder setting
+ * names the folder that holds both; each half is scanned and seeded on its own. The
+ * operator's skills are a third part, `skills/` (`skillFiles.ts`): scanned with them, never
+ * seeded.
  */
 export const AGENTS_SUBFOLDER = "agents";
 export const BRIEFS_SUBFOLDER = "briefs";

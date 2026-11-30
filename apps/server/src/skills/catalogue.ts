@@ -12,6 +12,10 @@
  * names in {@link BitSkill.requiredTools} (`@bit/prompts`' `ROLE_TOOLS`), so a skill about a
  * tool never reaches a role that cannot call it. The role list stays the one place that
  * decides authority; this list only follows it.
+ *
+ * These are bit's own, bundled and not editable. The operator's skills are files in a
+ * target's agent definitions folder (findings loop F3; `@bit/contracts`' `skillFiles.ts`),
+ * handed by role and by intent (`sessionSkills.ts`); none of them may take a name used here.
  */
 import type { PromptRole } from "@bit/contracts";
 import type { RoleToolName } from "@bit/prompts";

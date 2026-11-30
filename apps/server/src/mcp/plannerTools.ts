@@ -163,6 +163,8 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "worker_stage",
       /** `worker_definition` names no active worker definition of this target (slice 5b). */
       "worker_definition",
+      /** `worker_skills` names a skill this target does not offer its workers (findings F3). */
+      "worker_skills",
       "citation",
       "question_limit",
       "duplicate_question",
@@ -205,6 +207,7 @@ export const CHAIN_REASONS = [
   "own_draft",
   "worker_stage",
   "citation",
+  "worker_skills",
 ] as const;
 
 /**
@@ -414,6 +417,13 @@ export const ADD_INTENT_DESCRIPTION = [
   "changes its tools: every worker records observations and reads its own intent's",
   "attempts, whoever it is.",
   "",
+  "worker_skills names the WORKER SKILLS its workers are handed: written procedures",
+  "a worker opens when it is about to do what the skill describes. Your instructions",
+  "list the ones this target offers, each with its description. Pass the names the",
+  "test calls for, the most important first; its workers get exactly those. A name",
+  "the target does not offer is refused, naming the ones you may choose. Omit it when",
+  "none fits.",
+  "",
   "The goal is taken from your credential and is not an argument here. operation_id",
   "is yours: reuse the same value to retry a call safely — a retry replays and does",
   "not spend budget twice — and a new value for a genuinely new intent.",
@@ -462,6 +472,10 @@ export const AddIntentArgs = Schema.Struct({
   worker_definition: optionalNoneId(Schema.NonEmptyString, {
     description:
       "The worker its workers run as, by name, from list_harnesses' worker_definitions. Omit for the goal's default worker.",
+  }),
+  worker_skills: optionalNone(Schema.Array(Schema.NonEmptyString), {
+    description:
+      "The worker skills its workers are handed, by name, from the WORKER SKILLS list in your instructions, the most important first. Omit it (or null) for none.",
   }),
 });
 
@@ -568,6 +582,8 @@ export const PlannerIntentWire = Schema.Struct({
   addresses_dimension: Schema.NullOr(Schema.String),
   /** Attempts made against it so far, settled or not. */
   attempts: Schema.Int,
+  /** The worker skills chosen for it, by name, in order (findings loop F3). */
+  worker_skills: Schema.Array(Schema.String),
 });
 
 export const ListIntentsArgs = Schema.Struct({
@@ -1611,6 +1627,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
         anchored_to: intent.anchoredTo,
         addresses_dimension: intent.addressesDimension,
         attempts: intent.attemptCount,
+        worker_skills: intent.workerSkills,
       })),
       finished_omitted: all.length - wanted.length,
     };
@@ -1849,6 +1866,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                           approvalReason: input.approval_reason ?? null,
                           workerStages: input.worker_stages ?? [],
                           workerDefinition: input.worker_definition,
+                          workerSkills: input.worker_skills,
                         },
                       )
                       .pipe(

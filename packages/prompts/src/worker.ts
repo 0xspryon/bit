@@ -184,6 +184,17 @@ export const workerFoldersText = (
             ]),
       ].join("\n");
 
+/**
+ * The skills chosen for the worker's intent, as one line of its brief (findings loop F3), or
+ * nothing when the intent has none: the harness lists each skill by name, and this says
+ * which are meant for this intent and when to open one.
+ */
+export const intentSkillsNote = (skills: readonly string[]): string =>
+  skills.length === 0
+    ? ""
+    : `Skills for this intent: ${skills.join(", ")}. Open one when you are about to do what it describes.
+`;
+
 export const WORKER_BRIEF_SPEC: TemplateSpec = {
   variables: [
     {
@@ -199,6 +210,14 @@ export const WORKER_BRIEF_SPEC: TemplateSpec = {
       section: true,
       description:
         "Only when the intent has earlier attempts: how many, and that list_attempts and read_attempt read them",
+      mock: "",
+    },
+    {
+      name: "intent_skills",
+      required: false,
+      section: true,
+      description:
+        "Only when skills were chosen for the intent: their names in one line, and when to open one",
       mock: "",
     },
   ],
@@ -232,7 +251,10 @@ export const WORKER_BRIEF = [
   block("folders"),
   block("continuation"),
   // One part: the section stands alone on its line, and an empty one leaves no line.
-  { kind: "text", text: "{{ V.earlier_attempts }}\n{{ V.intent_question }}" },
+  {
+    kind: "text",
+    text: "{{ V.earlier_attempts }}\n{{ V.intent_skills }}\n{{ V.intent_question }}",
+  },
 ] as const;
 
 /* ── The worker's definition (goal-loop slice 5b) ──────────────────────────── */
@@ -272,6 +294,8 @@ export interface WorkerBriefInput {
   readonly earlierAttempts?: number | undefined;
   /** Where it works (goal port W1). Absent: a target without a folder of its own. */
   readonly folders?: WorkerFolders | undefined;
+  /** The skills chosen for its intent, by name, in order (findings loop F3). Absent: none. */
+  readonly skills?: readonly string[] | undefined;
 }
 
 /** The brief's values for one attempt. Each block owns the blank line after it. */
@@ -279,6 +303,7 @@ export const workerBriefValues = (input: WorkerBriefInput) => ({
   variables: {
     intent_question: input.question,
     earlier_attempts: earlierAttemptsNote(input.earlierAttempts ?? 0),
+    intent_skills: intentSkillsNote(input.skills ?? []),
   },
   blocks: {
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,

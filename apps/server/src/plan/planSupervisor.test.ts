@@ -185,6 +185,8 @@ interface Recorder {
   readonly permissions: (string | undefined)[];
   /** The names of the skills each `createSession` was handed (thin briefing 9). */
   readonly skills: (readonly string[] | undefined)[];
+  /** The `systemPrompt` each `createSession` was handed: its persona and role protocol. */
+  readonly systemPrompts: (string | undefined)[];
   readonly ended: string[];
   readonly options: (readonly { id: string; value: string }[] | undefined)[];
 }
@@ -209,16 +211,24 @@ const planRefused = (
   return failure;
 };
 
-/** bit's skills as a stub that names one skill after the role it was asked for. */
+/**
+ * bit's skills as a stub that names one skill after the role it was asked for, then the
+ * operator's skills it was asked to hand that session (findings loop F3), by name.
+ */
 const skillsByRole = BitSkills.of({
   ensure: Effect.succeed([]),
-  forRole: (role) =>
+  forRole: (role, target) =>
     Effect.succeed([
       {
         name: `for-${role}`,
         pluginDir: `/skills/for-${role}`,
         skillDir: `/skills/for-${role}/skills/for-${role}`,
       },
+      ...(target?.names ?? []).map((name) => ({
+        name,
+        pluginDir: `/target-skills/${target?.targetId ?? ""}/${target?.role ?? ""}/${name}`,
+        skillDir: `/target-skills/${target?.targetId ?? ""}/${target?.role ?? ""}/${name}/skills/${name}`,
+      })),
     ]),
 });
 
@@ -232,6 +242,7 @@ const emptyRecorder = (): Recorder => ({
   parents: [],
   permissions: [],
   skills: [],
+  systemPrompts: [],
   ended: [],
   options: [],
 });
@@ -336,6 +347,7 @@ const fakeClient = (
           recorder.parents.push(input.parentSessionId);
           recorder.permissions.push(input.permissions);
           recorder.skills.push(input.skills?.map((skill) => skill.name));
+          recorder.systemPrompts.push(input.systemPrompt);
           recorder.options.push(input.options);
           return Effect.succeed({ id });
         }),
@@ -3072,6 +3084,35 @@ describe("a round runs its chain", () => {
             ),
           ),
         ).pipe(Effect.orDie);
+        // The target's skills as a scan left them (findings loop F3): two planner skills,
+        // two worker skills, and one of each that is not offered.
+        yield* Effect.flatMap(TargetStores, (stores) =>
+          withTargetStore(stores, TARGET, (store) =>
+            store.writeSkillScan(
+              { targetId: TARGET, folder: "/defs", loadedAt: 1, gone: 0 },
+              (
+                [
+                  ["planner", "pick-a-thesis", null],
+                  ["planner", "write-conditions", null],
+                  ["planner", "broken-planner", "no description"],
+                  ["worker", "race-window", null],
+                  ["worker", "idor-two-accounts", null],
+                  ["worker", "broken-worker", "no description"],
+                ] as const
+              ).map(([role, name, problem]) => ({
+                role,
+                folder: name,
+                name,
+                description: `When to open ${name}.`,
+                body: problem === null ? `# ${name}` : "",
+                fileText: `# ${name}`,
+                problem,
+                mark: null,
+                loadedAt: 1,
+              })),
+            ),
+          ),
+        ).pipe(Effect.orDie);
         const planner = yield* PlanSupervisor;
         const started = yield* planner.start(input);
 
@@ -3120,12 +3161,26 @@ describe("a round runs its chain", () => {
       "preapproved",
       "full",
     ]);
-    // Each stage is handed its own role's skills (thin briefing 9).
+    // Each stage is handed its own role's skills (thin briefing 9), and the main agent
+    // alone the planner skills the target offers (findings loop F3): no worker skill, none
+    // that is not offered, and none of either for a challenger.
     expect(recorder.skills).toEqual([
       ["for-challenger"],
       ["for-challenger"],
-      ["for-main"],
+      ["for-main", "pick-a-thesis", "write-conditions"],
     ]);
+    // The main agent's protocol lists the worker skills it may choose, one line each; a
+    // challenger's does not.
+    const index =
+      "- idor-two-accounts — When to open idor-two-accounts.\n- race-window — When to open race-window.\n";
+    expect(recorder.systemPrompts[2]).toContain(`WORKER SKILLS`);
+    expect(recorder.systemPrompts[2]).toContain(index);
+    expect(recorder.systemPrompts[2]).not.toContain("broken-worker");
+    expect(recorder.systemPrompts[2]).not.toContain("pick-a-thesis");
+    for (const challengerPrompt of recorder.systemPrompts.slice(0, 2)) {
+      expect(challengerPrompt).not.toContain("WORKER SKILLS");
+      expect(challengerPrompt).not.toContain("race-window");
+    }
     // Each stage on its own endpoint: two challengers, then the planner endpoint.
     expect(recorder.registrations.map((entry) => entry.url)).toEqual([
       "http://127.0.0.1:9/api/v1/challenger/mcp",

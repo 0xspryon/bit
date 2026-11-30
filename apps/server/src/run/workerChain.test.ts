@@ -22,9 +22,11 @@ import {
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -75,6 +77,7 @@ import {
 } from "../persistence/store";
 import { buildGoalBriefing } from "../briefing/goalBriefing";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { BitSkills } from "../skills/skillStore";
 import { RunNarrations } from "./narration";
 import { attemptNarration, BIT_ENDED_TURN_TEXT } from "./attemptNarration";
 import {
@@ -128,11 +131,22 @@ import {
 } from "@bit/prompts";
 
 const directories: string[] = [];
+/** bit's skill folders are read-only (`skills/skillStore.ts`): writable again, to remove. */
+const unlockSkills = (path: string): void => {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info === undefined || info.isSymbolicLink()) return;
+  chmodSync(path, info.isDirectory() ? 0o755 : 0o644);
+  if (info.isDirectory())
+    for (const name of readdirSync(path)) unlockSkills(join(path, name));
+};
+
 afterEach(() => {
   while (directories.length > 0) {
     const directory = directories.pop();
-    if (directory !== undefined)
-      rmSync(directory, { recursive: true, force: true });
+    if (directory === undefined) continue;
+    for (const folder of ["skills", "target-skills"])
+      unlockSkills(join(directory, "fleet", folder));
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -149,6 +163,11 @@ interface FakeSession {
   readonly reopens: { model: string; directory: string }[];
   /** Every model it was opened on, in order. */
   readonly models: string[];
+  /**
+   * The skills each open of it was handed (findings loop F3): each skill's name and the
+   * `SKILL.md` text its folder held at that moment, read as a harness would.
+   */
+  readonly skills: { name: string; text: string }[][];
   outcome: TerminalOutcome;
   summary: string;
   summaryHangs: boolean;
@@ -289,6 +308,7 @@ const fakeHarness = () => {
       waits: 0,
       reopens: [],
       models: [],
+      skills: [],
     };
     sessions.set(id, made);
     return made;
@@ -316,6 +336,12 @@ const fakeHarness = () => {
             });
           }
           held.models.push(input.model);
+          held.skills.push(
+            (input.skills ?? []).map((skill) => ({
+              name: skill.name,
+              text: readFileSync(join(skill.skillDir, "SKILL.md"), "utf8"),
+            })),
+          );
           held.systemPrompt = input.systemPrompt;
           held.directory = input.directory;
           created.push(id);
@@ -586,6 +612,9 @@ const newWorld = (
     }).pipe(
       Layer.provide(HarnessResolver.single),
       Layer.provide(Layer.succeed(AgentHarness, fake.harness)),
+      // bit's skills on disk, as the server provides them (findings loop F3): a worker's
+      // session is handed real folders under this world's data root.
+      Layer.provide(BitSkills.layer(join(base, "fleet", "skills"))),
     ),
   ).pipe(
     Layer.provideMerge(stores),
@@ -7877,6 +7906,102 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       expect(
         attemptWire(rows[1]!, 2, [], rows).continues_attempt,
       ).toMatchObject({ attempt_id: paused.attemptId, number: 1 });
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("it is handed its intent's skills again, by the same names with the text the target holds now; one deleted meanwhile is skipped (findings loop F3)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = await seed(world, 0);
+      const skill = (name: string, body: string) => ({
+        role: "worker" as const,
+        folder: name,
+        name,
+        description: `When to open ${name}.`,
+        body,
+        fileText: body,
+        problem: null,
+        mark: null,
+        loadedAt: 1,
+      });
+      const scanned = (skills: ReturnType<typeof skill>[]) =>
+        onStore(world, (store) =>
+          store.writeSkillScan(
+            { targetId: TARGET, folder: "/defs", loadedAt: 1, gone: 0 },
+            skills,
+          ),
+        );
+      await scanned([
+        skill("race-window", "Send both requests at once."),
+        skill("idor-two-accounts", "Use two accounts."),
+        skill("not-chosen", "Never handed to this intent."),
+      ]);
+      // The names chosen when the intent was created, in order.
+      const database = new Database(huntPath(world));
+      for (const [position, name] of [
+        "race-window",
+        "idor-two-accounts",
+      ].entries())
+        database
+          .query(
+            "INSERT INTO intent_skills (intent_id, position, skill_name) VALUES (?, ?, ?)",
+          )
+          .run(intentId, position, name);
+      database.close();
+
+      // Started by hand rather than through `pausedAttempt`: its task is read while it runs.
+      const paused = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const fake = world.fake.session(paused.harnessSessionId);
+      expect(fake.skills[0]?.map((each) => each.name)).toEqual([
+        "race-window",
+        "idor-two-accounts",
+      ]);
+      expect(fake.skills[0]?.[0]?.text).toContain(
+        "Send both requests at once.",
+      );
+      expect(await taskOf(world, paused.attemptId)).toContain(
+        "Skills for this intent: race-window, idor-two-accounts. Open one when you are about to do what it describes.",
+      );
+      await pauseGoal(world);
+      await askWindDown(world, paused.attemptId);
+      await release(world, paused.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+
+      // While it is paused the operator edits one skill and deletes the other; a scan
+      // reads both changes.
+      await scanned([
+        skill("race-window", "Send both requests within 5 ms."),
+        skill("not-chosen", "Never handed to this intent."),
+      ]);
+      const resumed = await resumedOk(world, intentId, paused.attemptId);
+      expect(fake.reopens).toHaveLength(1);
+      // The same names: the one still offered, with its text as it is now.
+      expect(fake.skills[1]?.map((each) => each.name)).toEqual(["race-window"]);
+      expect(fake.skills[1]?.[0]?.text).toContain(
+        "Send both requests within 5 ms.",
+      );
+      expect(fake.skills[1]?.[0]?.text).not.toContain("at once");
+      // Its brief names only what it can still open.
+      const task = await taskOf(world, resumed.attemptId);
+      expect(task).toContain(
+        "Skills for this intent: race-window. Open one when you are about to do what it describes.",
+      );
+      expect(task).not.toContain("idor-two-accounts");
+      // The intent keeps both names: the deleted skill is skipped, not forgotten.
+      expect((await intentOf(world, intentId))?.workerSkills).toEqual([
+        "race-window",
+        "idor-two-accounts",
+      ]);
       await release(world, resumed.harnessSessionId);
     } finally {
       await world.runtime.dispose();

@@ -126,6 +126,10 @@ import {
   type BriefSetOperations,
 } from "./briefSetStore";
 import {
+  makeSkillSetOperations,
+  type SkillSetOperations,
+} from "./skillSetStore";
+import {
   ChainWriteRefused,
   decodeRoundChain,
   encodeRoundChain,
@@ -1089,6 +1093,11 @@ export interface StoredIntent {
   readonly chainNext: number | null;
   /** When it reached its current outcome, or `null`. */
   readonly completedAt: number | null;
+  /**
+   * The worker skills chosen for it when it was created, by name and in order (findings loop
+   * F3). Names only: each of its workers is handed the skills' current text.
+   */
+  readonly workerSkills: readonly string[];
 }
 
 /**
@@ -1263,6 +1272,13 @@ export interface RoundPromotionInput {
    * against the target's active worker definitions. Absent: the round's default worker's.
    */
   readonly workerDefinition?: string | undefined;
+  /**
+   * The worker skills its workers are handed, by name and in order (findings loop F3). Every
+   * name must be a worker skill the target offers when the intent is created — checked in
+   * the add's own transaction, against the skill records — or the add is refused naming the
+   * ones it may choose. Absent or empty: none. A name given twice is stored once.
+   */
+  readonly workerSkills?: readonly string[] | undefined;
 }
 
 /** What closing a draft needs. */
@@ -1895,6 +1911,7 @@ const IntentRowSchema = Schema.Struct({
   chain_run: Schema.Int,
   chain_next: Schema.NullOr(Schema.Int),
   completed_at: Schema.NullOr(Schema.Finite),
+  worker_skills: jsonList,
 });
 
 const decodeRejection = Schema.decodeUnknownOption(
@@ -1935,7 +1952,11 @@ const intentSelect = `SELECT intents.id AS id, intents.goal_id AS goal_id,
     intents.promotion AS promotion, intents.workers AS workers,
     intents.closure AS closure, intents.rejection AS rejection,
     intents.suggested_workers AS suggested_workers, intents.chain_run AS chain_run,
-    intents.chain_next AS chain_next, intents.completed_at AS completed_at
+    intents.chain_next AS chain_next, intents.completed_at AS completed_at,
+    (SELECT json_group_array(skill_name) FROM (
+       SELECT skill_name FROM intent_skills
+       WHERE intent_skills.intent_id = intents.id ORDER BY position
+     )) AS worker_skills
   FROM intents
   LEFT JOIN observation_dimensions AS dimensions
     ON dimensions.id = intents.addresses_dimension`;
@@ -1985,6 +2006,7 @@ const toStoredIntent = (
   chainRun: row.chain_run,
   chainNext: row.chain_next,
   completedAt: row.completed_at,
+  workerSkills: row.worker_skills,
 });
 
 /**
@@ -2966,6 +2988,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const agentSetOperations = yield* makeAgentSetOperations({ appendEvent });
   /** This target's stored briefs (`briefSetStore.ts`, bug-forge E). */
   const briefSetOperations = yield* makeBriefSetOperations({ appendEvent });
+  /** This target's skills (`skillSetStore.ts`, findings loop F3). */
+  const skillSetOperations = yield* makeSkillSetOperations();
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
   const chainOperations = yield* makeChainOperations({ appendEvent });
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
@@ -5419,6 +5443,27 @@ const makeStore = Effect.fnUntraced(function* () {
             WHERE id = ${promotion.draftId}`.pipe(
           Effect.mapError(asDatabaseError("transaction")),
         );
+      }
+      // Its worker skills (findings loop F3): names the target offers its workers now.
+      const chosenSkills = [...new Set(promotion.workerSkills ?? [])];
+      if (chosenSkills.length > 0) {
+        const offered = (yield* skillSetOperations.skillSet(
+          planner.targetId,
+        )).skills
+          .filter((skill) => skill.role === "worker" && skill.problem === null)
+          .map((skill) => skill.name ?? skill.folder);
+        const unknown = chosenSkills.filter((name) => !offered.includes(name));
+        if (unknown.length > 0) {
+          return yield* new ChainWriteRefused({
+            reason: "worker_skills",
+            detail: `${unknown.map((name) => `'${name}'`).join(", ")} ${unknown.length === 1 ? "is not a worker skill" : "are not worker skills"} this target offers. ${offered.length === 0 ? "It offers none: leave worker_skills out." : `worker_skills may name: ${offered.join(", ")}.`} Nothing was created`,
+          });
+        }
+        for (const [position, name] of chosenSkills.entries())
+          yield* sql`INSERT INTO intent_skills (intent_id, position, skill_name)
+              VALUES (${intentId}, ${position}, ${name})`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
       }
       const workers: IntentWorker[] = [];
       for (const number of promotion.workerStages) {
@@ -11716,6 +11761,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...goalSettingsOperations,
     ...agentSetOperations,
     ...briefSetOperations,
+    ...skillSetOperations,
     roundStages: chainOperations.roundStages,
     roundStagesFor: chainOperations.roundStagesFor,
     roundDraftsFor: chainOperations.roundDraftsFor,
@@ -11942,6 +11988,7 @@ export class ObservationStore extends Context.Service<
   Omit<GoalSettingsOperations, "resolveForNewGoal"> &
     AgentSetOperations &
     BriefSetOperations &
+    SkillSetOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &

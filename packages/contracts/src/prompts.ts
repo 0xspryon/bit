@@ -32,6 +32,9 @@ import { Schema } from "effect";
  * - `worker_files` — where a worker's files are and how to treat them, in the main agent's
  *   and the goal agent's protocols (thin briefing 5; a block since fix 1, L5), so an
  *   operator's saved edit of either opening still carries it.
+ * - `worker_skills` — the worker skills the target offers, one `name — description` line
+ *   each, in the main agent's protocol (findings loop F3): what `add_intent`'s
+ *   `worker_skills` may name.
  */
 export const PROMPT_BLOCK_IDS = [
   "scope",
@@ -43,6 +46,7 @@ export const PROMPT_BLOCK_IDS = [
   "record_rules",
   "worker_files",
   "wind_down_steps",
+  "worker_skills",
 ] as const;
 export const PromptBlockId = Schema.Literals(PROMPT_BLOCK_IDS);
 export type PromptBlockId = typeof PromptBlockId.Type;

@@ -1,7 +1,7 @@
 /**
  * The shared "none" schemas every MCP tool parameter uses (operator, 2026-11-27):
- * `optionalNone` reads absent and `null` as none, `optionalNoneId` reads the word `"null"`
- * as none too, and what a tool advertises is what it accepts.
+ * `optionalNone` reads absent and `null` as none, `optionalNoneId` and `optionalNoneWord`
+ * read the word `"null"` as none too, and what a tool advertises is what it accepts.
  */
 import { describe, expect, test } from "bun:test";
 import { Schema } from "effect";
@@ -13,6 +13,7 @@ import {
   ObservationAssetInput,
   optionalNone,
   optionalNoneId,
+  optionalNoneWord,
 } from "@bit/contracts";
 
 const Params = Schema.Struct({
@@ -21,6 +22,9 @@ const Params = Schema.Struct({
   list: optionalNone(Schema.Array(Schema.NonEmptyString)),
   id: optionalNoneId(Schema.NonEmptyString.check(Schema.isPattern(/^drf_/)), {
     description: "A draft id.",
+  }),
+  word: optionalNoneWord(Schema.Literals(["slow", "fast"]), {
+    description: "A speed.",
   }),
   required: Schema.NonEmptyString,
 });
@@ -95,6 +99,45 @@ describe("optionalNoneId", () => {
   });
 });
 
+describe("optionalNoneWord: one word of a closed list (F1 review 1, L2)", () => {
+  test('absent, null, "null" and " NULL " all decode to absent', () => {
+    for (const word of [undefined, null, "null", " NULL ", "Null\n"]) {
+      const decoded = decode(word === undefined ? {} : { word });
+      expect(decoded.ok).toBe(true);
+      if (!decoded.ok) continue;
+      expect("word" in decoded.value).toBe(false);
+    }
+  });
+
+  test("a word of the list decodes, and one off it is refused naming every word", () => {
+    const decoded = decode({ word: "fast" });
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) expect(decoded.value.word).toBe("fast");
+    for (const word of ["quick", "nullable", ""]) {
+      const refused = decode({ word });
+      expect(refused.ok).toBe(false);
+      if (refused.ok) continue;
+      expect(refused.message).toContain('"slow"');
+      expect(refused.message).toContain('"fast"');
+    }
+  });
+
+  test('the tool advertises the list and null, never the word "null"', () => {
+    const advertised = (
+      Tool.getJsonSchemaFromSchema(Params) as {
+        properties: Record<string, unknown>;
+      }
+    ).properties["word"];
+    expect(advertised).toEqual({
+      anyOf: [
+        { type: "string", allOf: [{ enum: ["slow", "fast"] }] },
+        { type: "null" },
+      ],
+      description: "A speed.",
+    });
+  });
+});
+
 describe("what a tool advertises is what it accepts", () => {
   const schema = Tool.getJsonSchemaFromSchema(Params) as {
     properties: Record<
@@ -106,7 +149,7 @@ describe("what a tool advertises is what it accepts", () => {
 
   test("a none-able parameter is optional and names null", () => {
     expect(schema.required ?? []).toEqual(["required"]);
-    for (const name of ["text", "flag", "list", "id"]) {
+    for (const name of ["text", "flag", "list", "id", "word"]) {
       const types = (schema.properties[name]?.anyOf ?? []).map(
         (each) => each.type,
       );
