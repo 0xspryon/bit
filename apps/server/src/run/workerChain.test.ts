@@ -191,6 +191,7 @@ const entry = (
 const fakeHarness = () => {
   const sessions = new Map<string, FakeSession>();
   const ended: string[] = [];
+  const wholeReads: boolean[] = [];
   const created: string[] = [];
   const bearers: string[] = [];
   let minted = 0;
@@ -399,8 +400,9 @@ const fakeHarness = () => {
         }
         return { activity: "idle" as const, outcome: session(id).outcome };
       }),
-    messages: (id) =>
+    messages: (id, read) =>
       Effect.sync(() => {
+        wholeReads.push(read?.wholeSession === true);
         const held = session(id);
         const entries: MessageEntry[] = [];
         held.prompts.forEach((prompt, index) => {
@@ -497,6 +499,8 @@ const fakeHarness = () => {
     harness,
     session,
     ended,
+    /** Whether each transcript read asked for the whole session (C4 fix 1, M1). */
+    wholeReads,
     created,
     bearers,
     refuseSteers: (value: boolean) => {
@@ -8081,7 +8085,10 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       );
       await pauseGoal(world, false);
       // read_attempt, as the planner and the goal agent read it.
+      world.fake.wholeReads.length = 0;
       const readB = await readAttempt(world, b.attemptId);
+      // The whole session, so a compaction cannot drop where its part begins (M1).
+      expect(world.fake.wholeReads).toEqual([true]);
       expect(readB.transcript).toContain(`Wound down ${a.harnessSessionId}`);
       expect(readB.transcript).not.toContain("I tried what I could.");
       expect(readB.transcript).not.toContain("/only-in-a");
@@ -8091,9 +8098,12 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       expect(readA.transcript).toContain("/only-in-a");
       // The chain's own read: the next worker's handoff from B names B's last requests —
       // none — never A's.
+      world.fake.wholeReads.length = 0;
       const c = await resumedOk(world, intentId, b.attemptId, {
         workerIndex: 1,
       });
+      expect(world.fake.wholeReads.length).toBeGreaterThan(0);
+      expect(world.fake.wholeReads.every(Boolean)).toBe(true);
       expect(c.harnessSessionId).not.toBe(a.harnessSessionId);
       const handoff = await taskOf(world, c.attemptId);
       expect(handoff).toContain("none read from its transcript");

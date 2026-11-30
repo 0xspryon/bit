@@ -178,6 +178,16 @@ const said = (type: string, text: string): MessageEntry => ({
   model: undefined,
   at: undefined,
 });
+/** A session the server's stop cut (bug-forge C4 fix 1, N1). */
+const STOPPED_SESSION = "ses_server_stopped";
+const stoppedSession = (): readonly MessageEntry[] => [
+  said("user", taskReadyMessage("worker-attempt")),
+  said("assistant", "Working on it."),
+  {
+    ...said("user", "[Request interrupted by user for tool use]"),
+    marker: "interrupted",
+  },
+];
 const reopenedSession = (): readonly MessageEntry[] => [
   said("user", taskReadyMessage("worker-attempt")),
   said("assistant", "OPENER-WORK"),
@@ -531,7 +541,11 @@ const endpoint = Layer.unwrap(
                 harness: stubHarness({
                   messages: (id) =>
                     Effect.succeed(
-                      id === REOPENED_SESSION ? reopenedSession() : [],
+                      id === REOPENED_SESSION
+                        ? reopenedSession()
+                        : id === STOPPED_SESSION
+                          ? stoppedSession()
+                          : [],
                     ),
                 }),
               },
@@ -2456,6 +2470,46 @@ describe("reading an attempt's transcript", () => {
     const opener = await bodies("at_opener");
     expect(opener).toContain("OPENER-WORK");
     expect(opener).not.toContain("REOPENED-WORK");
+  });
+
+  test("a run the server's stop ended: its last interrupt line reads as the server stopping, never as the operator (bug-forge C4 fix 1, N1)", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO attempts
+           (id, intent_id, target_id, worker_id, harness_session_id,
+            harness_instance_id, provider_id, model_id, status, started_at, ended_at,
+            write_fence)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "at_server_stopped",
+          "in_s",
+          targetId,
+          "wk_s",
+          STOPPED_SESSION,
+          STUB_INSTANCE.instanceId,
+          "stub",
+          "scripted/model",
+          "interrupted",
+          30,
+          35,
+          0,
+        ],
+      );
+    } finally {
+      database.close();
+    }
+    const answered = await read(
+      await signedIn(
+        `/targets/${targetId}/attempts/at_server_stopped/narration`,
+      ),
+    );
+    expect(answered.status).toBe(200);
+    const items = JSON.stringify(answered.body["items"]);
+    expect(items).toContain("bit's server stopped while the worker ran");
+    expect(items).not.toContain("Request interrupted by user");
   });
 
   /**
