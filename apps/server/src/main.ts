@@ -174,6 +174,7 @@ import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
 import { WorkerActivity } from "./run/workerActivity";
 import { BitSkills, makeBitSkills } from "./skills/skillStore";
 import {
+  AttemptEnds,
   AttemptSettlements,
   LoopSignals,
   WorkerSteering,
@@ -787,6 +788,8 @@ const withoutHarness = Layer.mergeAll(
   SessionTasks.none,
   // Nothing runs, so nothing publishes; present so the goal loop's shape is the same.
   LoopSignals.layer,
+  // No worker runs, so no end is committed; present so the endpoint's shape is the same.
+  AttemptEnds.layer,
 );
 
 /**
@@ -898,6 +901,9 @@ const agent =
         // Every settled attempt, announced (slice 6a fix 1): the run supervisor publishes,
         // the critical actions withdraw what waited on it. One hub, so both see it.
         Layer.provideMerge(AttemptSettlements.layer),
+        // Every committed end_attempt (bug-forge C3 fix 2, M1): the worker endpoint publishes,
+        // the run supervisor ends that worker's session. One hub, handed to the listener below.
+        Layer.provideMerge(AttemptEnds.layer),
         // The goal loop's signals (slice 6c): both supervisors, the planner's tools and the
         // browser API publish into this one hub, and the goal loop reads it.
         Layer.provideMerge(LoopSignals.layer),
@@ -1012,6 +1018,9 @@ const endpoint = Layer.unwrap(
       // The goal loop's one signal hub (slice 6c): the browser API's approvals, reopens,
       // settings saves and pauses publish into the hub the loop reads.
       | LoopSignals
+      // The committed-end hub (bug-forge C3 fix 2, M1): the worker endpoint's end_attempt
+      // publishes into the one the run supervisor reads.
+      | AttemptEnds
       // What running workers have done (goal-loop slice 5a): the browser's briefing panel
       // shows "Running now" from the one registry the run supervisor writes.
       | WorkerActivity
@@ -1089,6 +1098,8 @@ const endpoint = Layer.unwrap(
             stop: Context.get(shared, RunSupervisor).plannerStop,
           }),
           Layer.succeed(LoopSignals, Context.get(shared, LoopSignals)),
+          // `end_attempt` announces its committed end on the hub the supervisor reads (M1).
+          Layer.succeed(AttemptEnds, Context.get(shared, AttemptEnds)),
           Layer.succeed(HarnessResolver, Context.get(shared, HarnessResolver)),
         ),
         /**

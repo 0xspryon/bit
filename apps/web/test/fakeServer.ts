@@ -1249,6 +1249,15 @@ export class FakeServer implements ServerClient {
   ) => Answer<"stopRun"> = (_baseUrl, targetId, attemptId) =>
     ok(runStopped({ targetId, attemptId }));
 
+  /** The operator's message to a worker (bug-forge C3): taken, at the fake's clock. */
+  onMessageAttempt: (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+    message: string,
+  ) => Answer<"messageAttempt"> = (_baseUrl, _targetId, attemptId) =>
+    ok({ attemptId, sentAt: 1_000, delivered: true });
+
   onGoals: (baseUrl: string, targetId: string) => Answer<"goals"> = () =>
     ok({ goals: [] });
 
@@ -2001,6 +2010,16 @@ export class FakeServer implements ServerClient {
   ) =>
     this.record("stopRun", [baseUrl, targetId, attemptId, reason], () =>
       this.onStopRun(baseUrl, targetId, attemptId),
+    );
+
+  messageAttempt = (
+    baseUrl: string,
+    targetId: string,
+    attemptId: string,
+    message: string,
+  ) =>
+    this.record("messageAttempt", [baseUrl, targetId, attemptId, message], () =>
+      this.onMessageAttempt(baseUrl, targetId, attemptId, message),
     );
 
   goals = (baseUrl: string, targetId: string) =>

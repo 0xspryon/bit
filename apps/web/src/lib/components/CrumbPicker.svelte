@@ -205,6 +205,15 @@
     flex: none;
     min-width: 0;
   }
+  /*
+   * A long name's crumb gives way when the crumbs run out of room (bug-forge C3: an attempt
+   * page's Intents and intent crumbs follow it, at 1024): its own name ellipses first.
+   */
+  .crumb-picker:has(> .crumb.long) {
+    flex: 0 10 auto;
+    min-width: 80px;
+    max-width: 440px;
+  }
   .crumb {
     display: flex;
     align-items: center;
@@ -225,7 +234,7 @@
   }
   .crumb.long {
     gap: 5px;
-    max-width: 440px;
+    max-width: 100%;
     padding: 0 6px 0 8px;
     font-weight: 400;
   }

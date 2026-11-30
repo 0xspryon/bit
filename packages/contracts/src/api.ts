@@ -59,6 +59,7 @@ import {
   ConversationStopRefused,
 } from "./conversationTurn";
 import { ConversationContext } from "./conversationContext";
+import { CONVERSATION_MESSAGE_MAX_CHARS } from "./conversation";
 import { AssetView } from "./asset";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
 import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
@@ -1454,6 +1455,51 @@ export const AttemptNarration = Schema.Struct({
 export type AttemptNarration = typeof AttemptNarration.Type;
 
 /**
+ * The operator's message to a running worker, from its attempt page (bug-forge C3, A12 W2).
+ *
+ * **bit stores nothing of it**: the route delivers it into the attempt's harness session —
+ * on top of the worker's current step, as the planner's and the goal agent's steers are — and
+ * answers. The words live in the harness's own transcript, which the page replays; a page
+ * watching the attempt sees them on the live stream as they are sent.
+ */
+export const AttemptMessageDraft = Schema.Struct({
+  message: Schema.String.check(
+    Schema.isNonEmpty(),
+    Schema.isMaxLength(CONVERSATION_MESSAGE_MAX_CHARS),
+  ),
+});
+export type AttemptMessageDraft = typeof AttemptMessageDraft.Type;
+
+export const AttemptMessageSent = Schema.Struct({
+  attemptId: Schema.String,
+  /** When the harness took it, by this server's clock. */
+  sentAt: EpochMillis,
+  /** The harness's own word on whether it went straight in (false: queued behind work). */
+  delivered: Schema.Boolean,
+});
+export type AttemptMessageSent = typeof AttemptMessageSent.Type;
+
+/**
+ * Why a message to a worker was not sent: `not_running` — nothing runs under that attempt
+ * in this server (finished, another target's, or left by a process that is gone);
+ * `winding_down` — its goal's Pause or End has reached it; `finishing` — its turn is over and
+ * it is being settled; `not_delivered` — the harness would not take it. Nothing was sent.
+ */
+export class AttemptMessageRefused extends Schema.TaggedError<AttemptMessageRefused>()(
+  "AttemptMessageRefused",
+  {
+    reason: Schema.Literals([
+      "not_running",
+      "winding_down",
+      "finishing",
+      "not_delivered",
+    ]),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
+/**
  * An attempt that is not in the target this request named.
  *
  * Its own refusal rather than an empty transcript, because the two are different mistakes:
@@ -2144,6 +2190,26 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         params: { targetId: Schema.String, attemptId: Schema.String },
         success: AttemptNarration,
         error: [AttemptNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /**
+     * The operator's message to a running worker (bug-forge C3, A12 W2): delivered at its next
+     * step boundary, its claim kept. Nothing of the text is stored (see
+     * {@link AttemptMessageDraft}).
+     */
+    HttpApiEndpoint.post(
+      "messageAttempt",
+      "/targets/:targetId/attempts/:attemptId/messages",
+      {
+        params: { targetId: Schema.String, attemptId: Schema.String },
+        payload: AttemptMessageDraft,
+        success: AttemptMessageSent,
+        error: [
+          AttemptMessageRefused,
+          AttemptNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
       },
     ),
     /**

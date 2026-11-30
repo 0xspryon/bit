@@ -13,9 +13,10 @@
 
   import MenuButton from "./MenuButton.svelte";
   import {
+    AGENT_ROWS,
+    AGENT_SEARCH,
     AGENTS_SETTINGS_ID,
     agentsSettingsItem,
-    definitionHeading,
     definitionItems,
   } from "../agentMenu";
   import { IconAngleDown, IconWarning } from "../icons";
@@ -61,11 +62,10 @@
   {disabled}
   fixed
   width={600}
-  heading={definitionHeading(role, workers, value)}
-  items={[
-    ...definitionItems(workers, value),
-    ...(ondefinition === undefined ? [] : [agentsSettingsItem()]),
-  ]}
+  search={AGENT_SEARCH}
+  rows={AGENT_ROWS}
+  items={definitionItems(workers, value)}
+  pinned={ondefinition === undefined ? undefined : agentsSettingsItem()}
   onpick={(id) => {
     if (id === SETTINGS) ondefinition?.({ kind: "settings" });
     else onchange(id);

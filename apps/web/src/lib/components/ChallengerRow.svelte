@@ -21,9 +21,10 @@
 
   import MenuButton from "./MenuButton.svelte";
   import {
+    AGENT_ROWS,
+    AGENT_SEARCH,
     AGENTS_SETTINGS_ID,
     agentsSettingsItem,
-    definitionHeading,
     definitionItems,
   } from "../agentMenu";
   import ModelPillPicker from "./ModelPillPicker.svelte";
@@ -171,15 +172,10 @@
         disabled={!editable}
         width={600}
         fixed
-        heading={definitionHeading(
-          "challenger",
-          challengers,
-          agent.definitionId,
-        )}
-        items={[
-          ...definitionItems(challengers, agent.definitionId),
-          ...(ondefinition === undefined ? [] : [agentsSettingsItem()]),
-        ]}
+        search={AGENT_SEARCH}
+        rows={AGENT_ROWS}
+        items={definitionItems(challengers, agent.definitionId)}
+        pinned={ondefinition === undefined ? undefined : agentsSettingsItem()}
         onpick={(id) => {
           if (id === SETTINGS) ondefinition?.({ kind: "settings" });
           else onchange({ ...agent, definitionId: id });

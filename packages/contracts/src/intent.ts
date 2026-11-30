@@ -28,6 +28,8 @@
  */
 import { Schema } from "effect";
 
+import { AttemptEndView } from "./attemptEnd";
+
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationAssetLink, ObservationOutcome } from "./observation";
@@ -507,6 +509,11 @@ export const IntentAttemptView = Schema.Struct({
       }),
     ),
   ),
+  /**
+   * Its worker's own end (bug-forge C3, `end_attempt`): the verdict, the reason and the
+   * handoff summary. Absent or null for an attempt that did not call it.
+   */
+  end: Schema.optional(Schema.NullOr(AttemptEndView)),
   /** Why it failed, for an attempt that failed for a technical reason. */
   failure: Schema.NullOr(Schema.String),
   /** The stopped or uncertain attempt this one resumed, with Resume in another worker…. */

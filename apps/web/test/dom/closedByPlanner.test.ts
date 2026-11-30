@@ -202,9 +202,10 @@ describe("closed by planner (A9 H4d2)", () => {
         "li.cited a.transcript-link",
       ) ?? []),
     ].map((each) => each.getAttribute("href"));
+    // Each under its own intent's page (bug-forge C3, A12): the cited attempts are int_1's.
     expect(links).toEqual([
-      "/t/acme-corp/attempts/att_7",
-      "/t/acme-corp/attempts/att_6",
+      "/t/acme-corp/goals/goal_1/intents/int_1/attempts/att_7",
+      "/t/acme-corp/goals/goal_1/intents/int_1/attempts/att_6",
     ]);
     // No raw attempt ids on screen, and no Workers table for an intent that never ran.
     expect(text(root)).not.toContain("att_");

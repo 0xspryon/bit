@@ -124,13 +124,18 @@ const pauseHeldOf = (payload: string | null): PauseHeld | undefined => {
       readonly resumeFrom?: unknown;
       readonly workerIndex?: unknown;
       readonly woundDown?: unknown;
+      readonly verdict?: unknown;
     };
     return typeof parsed.resumeFrom === "string" &&
       typeof parsed.workerIndex === "number"
       ? {
           resumeFrom: parsed.resumeFrom,
           workerIndex: parsed.workerIndex,
-          woundDown: parsed.woundDown === true,
+          // A verdict given while it wound down (bug-forge C3) moved the chain on to the
+          // next worker: the attempt's own pick is not that worker's to inherit.
+          woundDown:
+            parsed.woundDown === true &&
+            (parsed.verdict === undefined || parsed.verdict === null),
         }
       : undefined;
   } catch {

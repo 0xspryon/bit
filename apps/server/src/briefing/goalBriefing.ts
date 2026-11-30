@@ -154,6 +154,12 @@ export interface PreparedGoalBriefing {
 const briefingIntent = (
   intent: StoredIntent,
   roundNumbers: ReadonlyMap<string, number>,
+  /** Its attempts' own ends (bug-forge C3), oldest first. */
+  ends: readonly {
+    readonly attemptId: string;
+    readonly verdict: string | null;
+    readonly reason: string;
+  }[] = [],
 ): GoalBriefingIntent => ({
   intentId: intent.intentId,
   question: intent.question,
@@ -172,6 +178,9 @@ const briefingIntent = (
     : {}),
   ...(intent.status === "rejected" && intent.rejection !== null
     ? { rejectionReason: intent.rejection.reason }
+    : {}),
+  ...(OUTCOME_LABEL[intent.status] !== undefined && ends.length > 0
+    ? { workerEnds: ends }
     : {}),
 });
 
@@ -327,8 +336,23 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
 
   // Each observation's line (thin briefing 2): what supersedes it, its flow, and whether it
   // landed since the previous round — the "what changed" block's own read.
+  // How its workers ended their attempts (bug-forge C3, end_attempt), per intent.
+  const ended = new Map<
+    string,
+    { attemptId: string; verdict: string | null; reason: string }[]
+  >();
+  for (const row of yield* store.attemptsForGoal(goalId)) {
+    if (row.end_at === null) continue;
+    const list = ended.get(row.intent_id) ?? [];
+    list.push({
+      attemptId: row.id,
+      verdict: row.end_verdict,
+      reason: row.end_reason ?? "",
+    });
+    ended.set(row.intent_id, list);
+  }
   const briefedIntents = intents.map((intent) =>
-    briefingIntent(intent, roundNumbers),
+    briefingIntent(intent, roundNumbers, ended.get(intent.intentId)),
   );
   const changed = yield* store.whatChangedSince(goalId);
   const index = briefedObservations({
@@ -694,6 +718,12 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
       ``,
       `${String(index + 1)}. Completed · ${OUTCOME_LABEL[intent.status] ?? intent.status} — ${intent.question} (${intent.intentId})`,
       `   Observations: ${under.map((entry) => `${entry.observationId} (${entry.outcome})`).join(", ") || "none"}`,
+      // How its workers ended their attempts (bug-forge C3): the verdict and its reason,
+      // one line each. The reason is the worker's words, tag-neutralised and on one line.
+      ...(intent.workerEnds ?? []).map(
+        (end) =>
+          `   ${end.attemptId} ended by its worker: ${end.verdict ?? "no verdict"} — ${oneLineClaim(end.reason, 300)}`,
+      ),
     );
   });
   return lines;

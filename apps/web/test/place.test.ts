@@ -27,6 +27,7 @@ import {
 import { historyWrite } from "../src/lib/placeHistory";
 import { FakeCountdown } from "./fakeCountdown";
 import {
+  attemptNarration,
   FakeServer,
   importerSessionView,
   ok,
@@ -89,9 +90,16 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
   ],
   // The importer on its empty session, before a first message gives it an id (U8).
   ["/t/acme-corp/assets/chat", { kind: "newChat", targetId: T }],
+  // An attempt's worker transcript, under its goal and intent (bug-forge C3, A12).
   [
-    "/t/acme-corp/attempts/attempt-7",
-    { kind: "attempt", targetId: T, attemptId: "attempt-7" },
+    "/t/acme-corp/goals/goal-1/intents/intent-1/attempts/attempt-7",
+    {
+      kind: "attempt",
+      targetId: T,
+      attemptId: "attempt-7",
+      goalId: "goal-1",
+      intentId: "intent-1",
+    },
   ],
   [
     "/t/acme-corp/settings/goal-defaults",
@@ -250,6 +258,11 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
   ],
   [
     "/t/acme-corp/attempts/attempt-7/raw",
+    { kind: "attempt", targetId: T, attemptId: "attempt-7" },
+  ],
+  // The older path to an attempt, read and never written once its goal is known (C3).
+  [
+    "/t/acme-corp/attempts/attempt-7",
     { kind: "attempt", targetId: T, attemptId: "attempt-7" },
   ],
   // Percent-encoding, decoded where it can be and left alone where it cannot: a stray `%`
@@ -673,22 +686,45 @@ describe("replaying a place", () => {
     });
   });
 
-  test("an attempt reads the transcript, with the rail on Workers", async () => {
-    // The path never says `workers`, because the resource being linked to is the attempt
-    // (design decision 1). The rail has to be set by the replay instead.
-    const app = await landed({
-      kind: "attempt",
-      targetId: T,
-      attemptId: "attempt-7",
-    });
-    expect(app.navItem).toBe("workers");
+  test("an older attempt link reads the transcript and lands on the attempt's own page under its goal (bug-forge C3, A12)", async () => {
+    const app = await landed(
+      { kind: "attempt", targetId: T, attemptId: "attempt-7" },
+      (fake) => {
+        fake.onAttemptNarration = (_b, targetId, attemptId) =>
+          ok(
+            attemptNarration({
+              targetId,
+              attemptId,
+              goalId: "goal-1",
+              intentId: "intent-1",
+            }),
+          );
+      },
+    );
+    expect(app.navItem).toBe("goals");
+    expect(app.openGoalId).toBe("goal-1");
+    expect(app.openGoalTab).toBe("intents");
     expect(app.transcriptAttemptId).toBe("attempt-7");
-    expect(app.transcript).not.toBeUndefined();
+    expect(app.attemptPageOpen).toBe(true);
     expect(placeOf(app)).toEqual({
       kind: "attempt",
       targetId: T,
       attemptId: "attempt-7",
+      goalId: "goal-1",
+      intentId: "intent-1",
     });
+    expect(pathOf(placeOf(app))).toBe(
+      "/t/acme-corp/goals/goal-1/intents/intent-1/attempts/attempt-7",
+    );
+    // The Intents tab's own link puts the attempt page away: the list again.
+    void applyPlace(app, {
+      kind: "goal",
+      targetId: T,
+      goalId: "goal-1",
+      tab: "intents",
+    });
+    expect(app.attemptPageOpen).toBe(false);
+    expect(app.transcriptAttemptId).toBe("");
   });
 
   test("every place reads back as itself", async () => {
@@ -702,7 +738,19 @@ describe("replaying a place", () => {
      */
     for (const [, place] of INVENTORY) {
       if (place.kind === "targets") continue;
-      const app = await landed(place);
+      // An attempt's transcript names its goal and intent, as the server's does.
+      const app = await landed(place, (fake) => {
+        if (place.kind !== "attempt") return;
+        fake.onAttemptNarration = (_b, targetId, attemptId) =>
+          ok(
+            attemptNarration({
+              targetId,
+              attemptId,
+              goalId: place.goalId ?? "",
+              intentId: place.intentId ?? "",
+            }),
+          );
+      });
       expect(placeOf(app)).toEqual(place);
     }
   });

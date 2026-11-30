@@ -387,8 +387,16 @@ describe("a section entry with a transcript read behind it", () => {
      */
     const { app, history, act, traverse } = await signedIn(
       served((fake) => {
-        fake.onAttemptNarration = () =>
-          ok(attemptNarration({ targetId: "alpha" }));
+        // The attempt's page lives under its goal (bug-forge C3, A12).
+        fake.onAttemptNarration = (_b, _t, attemptId) =>
+          ok(
+            attemptNarration({
+              targetId: "alpha",
+              attemptId,
+              goalId: "goal_1",
+              intentId: "int_1",
+            }),
+          );
       }),
     );
     await act(() => {
@@ -401,11 +409,12 @@ describe("a section entry with a transcript read behind it", () => {
       void app.loadTranscript("alpha", "att_7");
     });
 
+    const page = "/t/alpha/goals/goal_1/intents/int_1/attempts/att_7";
     expect(history.entries).toEqual([
       "/",
       "/t/alpha",
       "/t/alpha/workers",
-      "/t/alpha/attempts/att_7",
+      page,
     ]);
 
     await traverse(-1);
@@ -423,8 +432,9 @@ describe("a section entry with a transcript read behind it", () => {
 
     // Forward still reads the transcript the path names, so nothing was lost by closing it.
     await traverse(+2);
-    expect(history.here).toBe("/t/alpha/attempts/att_7");
+    expect(history.here).toBe(page);
     expect(app.transcriptAttemptId).toBe("att_7");
+    expect(app.attemptPageOpen).toBe(true);
   });
 });
 
@@ -450,6 +460,34 @@ describe("the link the shell used to write", () => {
     });
 
     expect(history.entries).toEqual(["/t/alpha"]);
+  });
+});
+
+describe("an older attempt link (bug-forge C3, A12)", () => {
+  test("is renamed in place to the attempt's own path under its goal, so Back does not land on it", async () => {
+    const app = new App(
+      served((fake) => {
+        fake.onAttemptNarration = (_b, _t, attemptId) =>
+          ok(
+            attemptNarration({
+              targetId: "alpha",
+              attemptId,
+              goalId: "goal_1",
+              intentId: "int_1",
+            }),
+          );
+      }),
+      new FakeCountdown(),
+    );
+    const { history, traverse } = tab(app, "/t/alpha/attempts/att_7");
+    app.password = "correct-horse";
+    await app.connect();
+    await settle();
+    // The route reading the entry the tab was opened on, reflection held while it applies.
+    await traverse(0);
+    expect(history.entries).toEqual([
+      "/t/alpha/goals/goal_1/intents/int_1/attempts/att_7",
+    ]);
   });
 });
 

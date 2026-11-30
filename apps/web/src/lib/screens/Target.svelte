@@ -35,7 +35,6 @@
   import Goals from "./Goals.svelte";
   import PageFrame from "../components/PageFrame.svelte";
   import Sidebar from "../components/Sidebar.svelte";
-  import AttemptTranscript from "./AttemptTranscript.svelte";
   import { IconSearch } from "../icons";
   import { navItems } from "../mock";
   import type { App } from "../app.svelte";
@@ -86,9 +85,6 @@
       {/if}
     {:else if app.navItem === "agent-sessions"}
       <AgentSessions {app} />
-    {:else if app.navItem === "workers" && app.transcriptAttemptId !== ""}
-      <!-- An attempt's transcript page (bug-forge C1): the link's resource, read-only. -->
-      <AttemptTranscript {app} />
     {:else}
       <PageFrame
         title={label}

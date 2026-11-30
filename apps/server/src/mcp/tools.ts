@@ -44,12 +44,15 @@ import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
   describeScopeState,
+  EndAttemptInputWire,
+  EndAttemptResultWire,
   RecordAssetInputWire,
   RecordAssetResultWire,
   RecordObservationInputWire,
   RecordObservationResultWire,
 } from "@bit/contracts";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, PubSub, Schema } from "effect";
+import { AttemptEnds } from "../run/steering";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
@@ -391,6 +394,55 @@ export const ListAssets = Tool.make("list_assets", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+export const END_ATTEMPT_DESCRIPTION = [
+  "End your attempt yourself, once: the last thing you do in it.",
+  "",
+  "verdict is 'positive' when your observations confirm the intent's claim, 'negative'",
+  "when they rule it out, and 'inconclusive' when you cannot get further either way. A",
+  "positive verdict needs at least one positive observation you recorded in this",
+  "attempt, or it is refused and nothing is recorded; it completes the intent.",
+  "",
+  "reason is one paragraph: why this verdict, naming the observation ids it rests on.",
+  "",
+  "handoff_summary is required unless the verdict is positive: the note the next worker",
+  "on this intent starts from — what you tried, naming the requests and endpoints; what",
+  "you saw; what you could not tell; and what you would try next. A positive verdict",
+  "hands nothing on, so a summary given with it is not kept.",
+  "",
+  "While your goal winds down (bit told you so), verdict is optional: give one only if",
+  "your evidence settles the intent; with none the attempt ends paused, and the worker",
+  "that resumes it starts from your summary.",
+  "",
+  "operation_id is yours: a retry under the same value is answered again and changes",
+  "nothing; an attempt ends once, so a second call under another value is refused. After",
+  "it returns, call no more tools: bit ends your session within seconds — at once if you",
+  "start another tool call — and your writes are refused.",
+].join("\n");
+
+export class EndAttemptRefused extends Schema.TaggedError<EndAttemptRefused>()(
+  "EndAttemptRefused",
+  {
+    reason: Schema.Literals([
+      "conflict",
+      "unauthorized",
+      "invalid",
+      "stale",
+      "stored",
+      "unavailable",
+      "task_unread",
+    ]),
+    detail: Schema.String,
+  },
+) {}
+
+export const EndAttempt = Tool.make("end_attempt", {
+  description: END_ATTEMPT_DESCRIPTION,
+  parameters: EndAttemptInputWire,
+  success: EndAttemptResultWire,
+  failure: EndAttemptRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 /**
  * The worker's toolkit, and only the worker's.
  *
@@ -419,6 +471,8 @@ export const WorkerToolkit = roleToolkit("worker", {
   // Read-only, and scoped in code to the worker's own intent (goal-loop slice 5a).
   list_attempts: ListAttempts,
   read_attempt: ReadAttempt,
+  // Its own end (bug-forge C3, A12 W4): verdict, reason, handoff summary.
+  end_attempt: EndAttempt,
 });
 
 /** The reasons both worker tools refuse with. One list, so the two cannot diverge. */
@@ -592,6 +646,9 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
     );
     const read_task = yield* readTaskHandler;
+    // Where a committed end_attempt is announced (bug-forge C3 fix 2, M1), when this process
+    // runs a supervisor to hear it.
+    const ends = yield* Effect.serviceOption(AttemptEnds);
     return WorkerToolkit.of(
       // Held to the role list at run time too: a handler not listed, or a listed tool
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
@@ -741,6 +798,33 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           };
         }),
         ...attemptReads(stores, Option.getOrUndefined(resolver)),
+        end_attempt: Effect.fn("end_attempt")(function* (input) {
+          const caller = yield* McpInvocation;
+          const result = yield* gated(
+            onWorkersStore(
+              stores,
+              {
+                targetId: caller.targetId,
+                tool: "end_attempt",
+                consequence: "your attempt was NOT ended",
+                refuse: (refusal) => new EndAttemptRefused(refusal),
+              },
+              (store) => store.recordAttemptEnd(caller, input),
+            ),
+            (detail) =>
+              new EndAttemptRefused({ reason: "task_unread", detail }),
+          );
+          // The end is committed: tell the supervisor, which ends the session after its
+          // grace (bug-forge C3 fix 2, M1). From here, not from the worker's narration, so an
+          // end a Claude Code sub-agent made — whose frames the narration never carries — is
+          // seen too. A replay committed nothing new: its first call already said so.
+          if (!result.replayed && Option.isSome(ends))
+            yield* PubSub.publish(ends.value.published, {
+              targetId: caller.targetId,
+              attemptId: result.attemptId,
+            });
+          return result;
+        }),
       }),
     );
   }),

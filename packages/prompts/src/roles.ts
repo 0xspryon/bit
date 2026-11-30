@@ -30,8 +30,9 @@
  *   (`stop_attempt`, once per attempt per round, slice 6c — the 2026-11-08 "planner never
  *   stops a worker" was reversed on 2026-11-09). Endpoint `planner/mcp`, credential `round`.
  * - `worker` — runs one intent and records what it observed; reads its own intent's earlier
- *   attempts (`list_attempts`, `read_attempt`, slice 5a), and no other intent's. Endpoint
- *   `mcp`, credential `attempt`.
+ *   attempts (`list_attempts`, `read_attempt`, slice 5a), and no other intent's; ends its
+ *   attempt with its own verdict, reason and handoff summary (`end_attempt`, bug-forge C3).
+ *   Endpoint `mcp`, credential `attempt`.
  * - `challenger` — a stage of the planner chain before the main agent (goal-loop slice 4a):
  *   saves drafts and appends suggestions to earlier ones, and reads the graph. It cannot
  *   create an intent or stop a worker. Endpoint `challenger/mcp`, credential `challenger`,
@@ -85,6 +86,7 @@ export const ROLE_TOOLS = {
     "list_assets",
     "list_attempts",
     "read_attempt",
+    "end_attempt",
   ],
   challenger: [
     "read_task",

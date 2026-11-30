@@ -21,12 +21,14 @@
  * agent they ran as, and nothing here writes them. An import session counts only while this
  * process holds it (`ImportHolds` in `agentSets.ts`): one that ended, or that a crash left
  * open, keeps the importer it ran under — continuing it later is refused by name if that
- * importer is gone, which is the honest answer, and a fresh session is one click away.
+ * importer is gone (the reopen and the replay check the target's records, bug-forge C3 L-A),
+ * which is the honest answer, and a fresh session is one click away.
  *
  * A refusal says what the operator can do about it (fix 1, L2), role by role: pick another
  * main agent or default worker where a picker exists; for the goal agent — chosen by role,
- * not picked — add or keep the goal-role definition that would then be chosen; for the
- * importer, end the import sessions that hold it. Putting the file back always keeps it.
+ * not picked — add, name or narrow down to the goal-role definition that would then be
+ * chosen, deleting the records of files removed; for the importer, a server restart, after
+ * which its sessions no longer hold it. Putting the file back always keeps it.
  */
 import {
   builtInGoalSettings,
@@ -218,18 +220,36 @@ const refusalReason = (
       const others = snapshot.records
         .filter((each) => each.role === "goal" && each.name !== name)
         .map((each) => each.name);
-      const what =
-        others.length === 0
-          ? "Add another definition with role goal to the folder and Refresh, then delete: as the only goal agent it is chosen."
-          : name === fallback
-            ? `Keep just one of ${listed(others)} in the folder and Refresh, then delete: the only goal agent is chosen.`
-            : `Name one of ${listed(others)} ${fallback}, or keep just one of them, and Refresh, then delete.`;
-      return `Deleting it would leave these goals' chats with no goal agent: bit chooses the only definition with role goal, or the one named ${fallback}, and none would be left. ${what} ${back}`;
+      // Every goal-role record counts, its file there or missing, until it is deleted
+      // (bug-forge C3, D review 2 L-B): moving a file out is not enough.
+      if (others.length === 0)
+        return `Deleting it would leave these goals' chats with no goal agent: bit chooses the only definition with role goal, or the one named ${fallback}, and none would be left. Add another definition with role goal to the folder and Refresh, then delete: as the only goal agent it is chosen. ${back}`;
+      const narrowDown = `remove all but one of ${listed(others)} from the folder, Refresh, and delete the records of the ones removed once they show file missing — a goal-role record counts until it is deleted —`;
+      return name === fallback
+        ? `Deleting it would leave these goals' chats with no goal agent bit can choose: bit chooses the sole goal-role definition or the one named ${fallback}, and with ${listed(others)} left neither holds. To leave one, ${narrowDown} then delete ${name}. ${back}`
+        : `Deleting it would leave these goals' chats with no goal agent bit can choose: bit chooses the sole goal-role definition or the one named ${fallback}, and with ${listed(others)} left neither holds. Name one of them ${fallback} and Refresh, or ${narrowDown} then delete. ${back}`;
     }
     case "importer":
-      return `Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and ${itself}. An import session's importer cannot be changed: end those sessions${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
-    default:
-      return `Deleting it would leave these settings with no ${words}: bit falls back to its default-named ${words}, and ${itself}. Pick another ${role === "worker" ? "default worker" : words} in each${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
+      // There is no control that ends a held import session (bug-forge C3, D review 2 L-B):
+      // a session counts while this server holds it, and no longer after a restart — and a
+      // session whose importer is gone is then not continued.
+      return `Deleting it would leave these import sessions with no importer: bit falls back to its default-named importer, and ${itself}. An import session's importer cannot be changed, and it counts while this server holds the session: after the server restarts it no longer does, and the delete goes through (a session whose importer is gone is not continued; a new one starts on another importer)${fallback === name ? "" : `. Or ${addNamed}, then delete`}. ${back}`;
+    default: {
+      // "Pick another" only where the picker has another to pick (bug-forge C3, D review 2 N-2):
+      // a picker offers only a loaded record, never a file-missing, not-offered or
+      // claimed-twice one (`agentMenu.ts`; bug-forge C3 fix 1, N2).
+      const pickable = snapshot.records.some(
+        (each) =>
+          each.role === role &&
+          each.name !== name &&
+          (each.state ?? "loaded") === "loaded",
+      );
+      const what = role === "worker" ? "default worker" : words;
+      const pick = pickable
+        ? `Pick another ${what} in each`
+        : `Add another definition with role ${role} to the folder, Refresh and pick it as the ${what} in each`;
+      return `Deleting it would leave these settings with no ${words}: bit falls back to its default-named ${words}, and ${itself}. ${pick}${fallback === name ? "" : `, or ${addNamed}`}, then delete. ${back}`;
+    }
   }
 };
 

@@ -261,6 +261,8 @@
             kind: "attempt",
             targetId: app.viewTargetId,
             attemptId: intent.claimedByAttemptId,
+            goalId: app.openGoalId,
+            intentId: intent.intentId,
           });
         return;
       case "stop":

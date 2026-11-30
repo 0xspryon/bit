@@ -36,6 +36,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  AttemptMessageRefused,
   IMPORTER_MESSAGE_MAX_CHARS,
   builtInGoalSettings,
   goalGlance,
@@ -250,6 +251,14 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
           detail: `attempt ${input.attemptId} is not running in this suite`,
         }),
       ),
+    operatorMessage: (input) =>
+      Effect.fail(
+        new AttemptMessageRefused({
+          reason: "not_running",
+          detail: `attempt ${input.attemptId} is not running in this suite`,
+        }),
+      ),
+    untakenMessages: () => Effect.succeed([]),
     resumeChains: () => Effect.succeed(0),
     plannerStop: (input) =>
       Effect.fail(
@@ -2289,6 +2298,36 @@ describe("reading an attempt's transcript", () => {
     expect(answered.body["ephemeral"]).toBe(false);
     expect(answered.body["entries"]).toEqual([]);
     expect(String(answered.body["note"])).toContain("no such binary");
+  });
+
+  /**
+   * The operator's message to a worker (bug-forge C3): an attempt this target does not hold
+   * is a 404, one with nothing running under it a typed 409 — and an empty message is
+   * refused before anything is asked.
+   */
+  test("a message to a worker: 404 for an attempt the target does not hold, 409 when nothing runs under it", async () => {
+    const unknown = await read(
+      await signedIn(`/targets/${targetId}/attempts/att_nobody/messages`, {
+        method: "POST",
+        body: { message: "hello" },
+      }),
+    );
+    expect(unknown.status).toBe(404);
+    expect(unknown.body["_tag"]).toBe("AttemptNotFound");
+    const idle = await read(
+      await signedIn(`/targets/${targetId}/attempts/${attemptId}/messages`, {
+        method: "POST",
+        body: { message: "hello" },
+      }),
+    );
+    expect(idle.status).toBe(409);
+    expect(idle.body["_tag"]).toBe("AttemptMessageRefused");
+    expect(idle.body["reason"]).toBe("not_running");
+    const empty = await signedIn(
+      `/targets/${targetId}/attempts/${attemptId}/messages`,
+      { method: "POST", body: { message: "" } },
+    );
+    expect(empty.status).toBe(400);
   });
 
   /**

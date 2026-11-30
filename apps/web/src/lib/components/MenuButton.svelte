@@ -42,7 +42,7 @@
    * the trigger, as does a pick. A press outside closes without moving focus.
    */
   import type { Snippet } from "svelte";
-  import { IconCheck } from "../icons";
+  import { IconCheck, IconFolder, IconSearch } from "../icons";
 
   let {
     items,
@@ -57,6 +57,9 @@
     fixed = false,
     icon,
     heading,
+    search,
+    rows,
+    pinned,
   }: {
     items: readonly MenuItem[];
     /** The trigger's accessible name, and the menu's. */
@@ -84,7 +87,48 @@
     icon?: Snippet<[MenuItem]> | undefined;
     /** A header row above the entries; not an entry, so the keys skip it. */
     heading?: MenuHeading | undefined;
+    /**
+     * A search field over the entries, with this placeholder (bug-forge C3, A9 H4/H6, A10
+     * T1: "Search agents"): typing filters them by label and hint. The menu opens on it.
+     */
+    search?: string | undefined;
+    /**
+     * How many entries show before the list scrolls under a fade (A9 H6: five). Absent:
+     * every entry shows, as before.
+     */
+    rows?: number | undefined;
+    /** An entry pinned under the list, never filtered or scrolled away ("Open Agents settings…"). */
+    pinned?: MenuItem | undefined;
   } = $props();
+
+  let query = $state("");
+  /** The entries the search leaves, in their order. */
+  let shownItems = $derived.by(() => {
+    const words = query.trim().toLowerCase();
+    if (search === undefined || words === "") return items;
+    return items.filter((item) =>
+      `${item.label} ${item.hint ?? ""}`.toLowerCase().includes(words),
+    );
+  });
+  let searchField = $state<HTMLInputElement | undefined>(undefined);
+  /** Whether the scrolled list has more below its fold: the fade shows then. */
+  let moreBelow = $state(false);
+  const watchScroll = (list: HTMLElement) => {
+    const update = () => {
+      moreBelow = list.scrollTop + list.clientHeight < list.scrollHeight - 2;
+    };
+    update();
+    list.addEventListener("scroll", update);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(update);
+    observer?.observe(list);
+    return () => {
+      list.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  };
 
   /** Where a `fixed` menu sits, from its trigger's box when it opens. */
   let place = $state<
@@ -144,6 +188,12 @@
 
   $effect(() => {
     if (!open || menu === undefined) return;
+    // A searchable menu opens on its search field (A9 H6), emptied.
+    if (search !== undefined) {
+      query = "";
+      searchField?.focus();
+      return;
+    }
     const all = entries();
     const current =
       menu.querySelector<HTMLButtonElement>(
@@ -155,6 +205,21 @@
   function onkeydown(event: KeyboardEvent): void {
     const all = entries();
     const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    // From the search field, Down goes into the list and Enter picks the first entry.
+    if (document.activeElement === searchField) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        all[0]?.focus();
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const first = shownItems.find((item) => item.disabled !== true);
+        if (first !== undefined) pick(first.id);
+        return;
+      }
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+    }
     const move = (to: number) => {
       event.preventDefault();
       all.at(((to % all.length) + all.length) % all.length)?.focus();
@@ -198,6 +263,57 @@
     close(false);
   }}
 />
+
+{#snippet entryList()}
+  {#each shownItems as item (item.id)}
+    <button
+      type="button"
+      role={item.current === undefined ? "menuitem" : "menuitemradio"}
+      class={["item", item.badge !== undefined && "definition"]}
+      aria-checked={item.current === undefined
+        ? undefined
+        : item.current
+          ? "true"
+          : "false"}
+      disabled={item.disabled === true}
+      title={item.title}
+      onclick={() => pick(item.id)}
+    >
+      {#if item.current !== undefined || icon === undefined}
+        <span class="mark" aria-hidden="true">
+          {#if item.current === true}<IconCheck width="12" height="12" />{/if}
+        </span>
+      {/if}
+      {#if icon !== undefined}
+        <span class="icon" aria-hidden="true">{@render icon(item)}</span>
+      {/if}
+      <span class="text">
+        <span class="label"
+          >{item.label}{#if item.mark !== undefined}<span
+              class={["item-mark", item.warn === true && "warn"]}
+              >{item.mark}</span
+            >{/if}</span
+        >
+        {#if item.hint !== undefined}
+          <span class="hint">{item.hint}</span>
+        {/if}
+      </span>
+      {#if item.badge !== undefined}
+        <span class="item-badge">{item.badge}</span>
+      {/if}
+      {#if item.aside !== undefined}
+        <span class="item-aside">{item.aside}</span>
+      {/if}
+    </button>
+    {#if item.separator === true}
+      <span class="rule" role="separator"></span>
+    {/if}
+  {:else}
+    {#if search !== undefined}
+      <p class="none">Nothing matches.</p>
+    {/if}
+  {/each}
+{/snippet}
 
 <span class="menu-root" bind:this={root}>
   <button
@@ -254,53 +370,55 @@
           {/if}
         </div>
       {/if}
-      {#each items as item (item.id)}
+      {#if search !== undefined}
+        <label class="search">
+          <IconSearch width="12" height="12" aria-hidden="true" />
+          <input
+            bind:this={searchField}
+            bind:value={query}
+            type="search"
+            placeholder={search}
+            aria-label={search}
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </label>
+      {/if}
+      {#if search !== undefined || rows !== undefined}
+        <div
+          class={[
+            "list",
+            rows !== undefined && "scrolls",
+            rows !== undefined && moreBelow && "faded",
+          ]}
+          style:max-height={rows === undefined
+            ? undefined
+            : `calc(${String(rows)} * var(--menu-row, 50px) + ${String(rows - 1)} * 2px)`}
+          {@attach rows === undefined ? undefined : watchScroll}
+        >
+          {@render entryList()}
+        </div>
+      {:else}
+        {@render entryList()}
+      {/if}
+      {#if pinned !== undefined}
+        <span class="rule" role="separator"></span>
         <button
           type="button"
-          role={item.current === undefined ? "menuitem" : "menuitemradio"}
-          class={["item", item.badge !== undefined && "definition"]}
-          aria-checked={item.current === undefined
-            ? undefined
-            : item.current
-              ? "true"
-              : "false"}
-          disabled={item.disabled === true}
-          title={item.title}
-          onclick={() => pick(item.id)}
+          role="menuitem"
+          class="item pinned"
+          title={pinned.title}
+          onclick={() => pick(pinned.id)}
         >
-          {#if item.current !== undefined || icon === undefined}
-            <span class="mark" aria-hidden="true">
-              {#if item.current === true}<IconCheck
-                  width="12"
-                  height="12"
-                />{/if}
-            </span>
-          {/if}
-          {#if icon !== undefined}
-            <span class="icon" aria-hidden="true">{@render icon(item)}</span>
-          {/if}
-          <span class="text">
-            <span class="label"
-              >{item.label}{#if item.mark !== undefined}<span
-                  class={["item-mark", item.warn === true && "warn"]}
-                  >{item.mark}</span
-                >{/if}</span
-            >
-            {#if item.hint !== undefined}
-              <span class="hint">{item.hint}</span>
-            {/if}
-          </span>
-          {#if item.badge !== undefined}
-            <span class="item-badge">{item.badge}</span>
-          {/if}
-          {#if item.aside !== undefined}
-            <span class="item-aside">{item.aside}</span>
+          <span class="icon" aria-hidden="true"
+            ><IconFolder width="13" height="13" /></span
+          >
+          <span class="text"><span class="label">{pinned.label}</span></span>
+          {#if pinned.aside !== undefined}
+            <span class="pinned-aside">{pinned.aside}</span>
           {/if}
         </button>
-        {#if item.separator === true}
-          <span class="rule" role="separator"></span>
-        {/if}
-      {/each}
+      {/if}
     </div>
   {/if}
 </span>
@@ -441,6 +559,61 @@
     line-height: 16px;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  /* The search field over a definition menu (A9 H6): the menu opens on it. */
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    margin: 0 0 4px;
+    padding: 0 10px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    color: var(--icon-muted);
+  }
+  .search:focus-within {
+    border-color: var(--border-strong);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-base);
+    font: 400 12.5px/18px var(--font-sans);
+    outline: none;
+  }
+  .search input::placeholder {
+    color: var(--text-faint);
+  }
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  /* Five rows in view, the rest scrolling under a fade (A9 H6). */
+  .list.scrolls {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .list.faded {
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  }
+  .none {
+    margin: 0;
+    padding: 10px;
+    color: var(--text-faint);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .item.pinned {
+    align-items: center;
+  }
+  .pinned-aside {
+    flex: none;
+    margin-left: auto;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-sans);
   }
   .heading {
     display: flex;

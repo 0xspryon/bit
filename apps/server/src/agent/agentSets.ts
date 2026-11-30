@@ -324,6 +324,11 @@ export const reconcileScan = (input: {
   for (const prior of previous) {
     if (seen.has(prior.name)) continue;
     const claimed = read.claimed.get(prior.name);
+    // Its file now names another agent, one claimed twice (bug-forge C3, D review 2 N-1):
+    // it no longer defines this one, so this record's file is missing, not "not offered".
+    const namesAnother = [...read.claimed].some(
+      ([name, files]) => name !== prior.name && files.includes(prior.file),
+    );
     written.push({
       ...prior,
       mark: null,
@@ -332,7 +337,7 @@ export const reconcileScan = (input: {
       state:
         claimed !== undefined
           ? "claimed_twice"
-          : notOffered.has(prior.file)
+          : notOffered.has(prior.file) && !namesAnother
             ? "file_not_offered"
             : "file_missing",
       claimedBy: claimed ?? [],

@@ -105,7 +105,11 @@ import {
   type AnswerQuestionInput,
   type PlannerNoteLine,
 } from "./channels";
-import { wrapBitMessage, type BitMessageKind } from "./tag";
+import {
+  OPERATOR_MESSAGE_FOLLOWS,
+  wrapBitMessage,
+  type BitMessageKind,
+} from "./tag";
 import {
   hashText,
   neutraliseTag,
@@ -128,7 +132,9 @@ import {
   WIND_DOWN_REQUEST_SPEC,
   attemptSteerText,
   attemptStopText,
+  END_ATTEMPT_REMINDER_TEXT,
   goalAgentMessageText,
+  OPERATOR_WORKER_MESSAGE_TEXT,
   handoffBriefValues,
   resumeAfterPauseValues,
   summaryRequestValues,
@@ -1075,6 +1081,28 @@ export const attemptStopMessage = (reason: string, message: string): string =>
   wrapBitMessage({
     kind: "attempt-stop",
     framing: attemptStopText(neutraliseTag(reason), neutraliseTag(message)),
+  });
+
+/**
+ * The reminder a worker gets once when its turn ends without `end_attempt` (bug-forge C3),
+ * in its own bit-only tag.
+ */
+export const endAttemptReminderMessage = (): string =>
+  wrapBitMessage({
+    kind: "end-attempt-reminder",
+    framing: END_ATTEMPT_REMINDER_TEXT,
+  });
+
+/**
+ * The operator's message to a running worker (bug-forge C3, A12 W2): bit's framing in an
+ * `operator-message` tag, then the operator's words, unaltered, after it — so a replay draws
+ * them as the operator's.
+ */
+export const operatorWorkerMessage = (message: string): string =>
+  wrapBitMessage({
+    kind: "operator-message",
+    framing: `${OPERATOR_WORKER_MESSAGE_TEXT}\n\n${OPERATOR_MESSAGE_FOLLOWS}`,
+    operatorMessage: message,
   });
 
 /** A steer from the main agent into a running attempt, in its own tag (decision 4). */

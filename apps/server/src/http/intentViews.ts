@@ -29,6 +29,7 @@ import {
   type StoredIntent,
 } from "../persistence/store";
 import {
+  attemptEndOf,
   attemptPill,
   attemptRunStatus,
   effectiveChain,
@@ -164,6 +165,19 @@ export const historyLine = (
           state === "stored"
             ? `${workerName(field(payload, "index"))} ended without a positive result and wrote a handoff summary${chainStoppedAfter ? "." : "; the next worker continues from it."}`
             : `${workerName(field(payload, "index"))} ended without a positive result; no handoff summary (${text(field(payload, "reason")) ?? "none was written"})${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
+      };
+    }
+    case "intent.attempt_ended": {
+      // Its worker ended it with end_attempt (bug-forge C3): the verdict is the worker's.
+      const verdict = text(field(payload, "verdict"));
+      const worker = workerName(field(payload, "index"));
+      return {
+        at,
+        who: "loop",
+        text:
+          verdict === null
+            ? `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
+            : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${verdict === "positive" ? ", which completes the intent." : "."}`,
       };
     }
     case "intent.worker_failed":
@@ -587,7 +601,8 @@ const intentViewOf = (
         harnessSessionId: row.harness_session_id,
         startedAt: row.started_at,
         endedAt: row.ended_at,
-        result: resultOf(own),
+        // Its worker's own verdict (bug-forge C3), when it gave one; else its observations'.
+        result: attemptEndOf(row)?.verdict ?? resultOf(own),
         observationCount: own.length,
         conditions: [...new Set(own.map(observationConditions))].join(" · "),
         handoff:
@@ -658,6 +673,7 @@ const intentViewOf = (
                 end: row.status === "running" ? null : windDownEndOfRow(row),
                 refused: row.wind_down_refused,
               },
+        end: attemptEndOf(row) ?? null,
         failure: row.failure,
         resumedFrom: row.resumed_from,
         startedAutomatically: row.started_automatically === 1,

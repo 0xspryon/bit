@@ -1189,6 +1189,13 @@ export const projectPart = (
 export type ReplayUserEntries =
   /** A conversation's: the operator's own words, a `turn.operator` item each. */
   | "operator"
+  /**
+   * A worker attempt's since bug-forge C3 (A12 W2): each message as the caller classifies
+   * it — a message bubble under its sender's headline ("You", "Goal chat", "Planner"), a
+   * line of bit's own, or nothing (the opening trigger, whose task the `read_task` call
+   * shows).
+   */
+  | ((entry: MessageEntry) => ReplayUserAs)
   /** A planner round's: a steer it was sent, a `turn.other` item labelled `user`. */
   | "other"
   /**
@@ -1197,6 +1204,12 @@ export type ReplayUserEntries =
    * item labelled `bit`, which the chat draws as bit's message as the goal chat does.
    */
   | "bit";
+
+/** How a classified `user` entry is drawn (see {@link ReplayUserEntries}). */
+export type ReplayUserAs =
+  | { readonly as: "message"; readonly headline: string }
+  | { readonly as: "bit" }
+  | { readonly as: "drop" };
 
 /** What {@link projectReplay} made of a session's stored messages. */
 export interface ReplayProjection {
@@ -1304,6 +1317,26 @@ export const projectReplay = (input: {
           // Words the harness stored in the user's place, never sent by anyone: drawn as
           // what they mark, so a Stop shows where it landed and is not read as a message.
           note(at, entry.marker, entry.text, false);
+        } else if (typeof input.users === "function") {
+          const as = input.users(entry);
+          if (as.as === "message")
+            items.push({
+              ...baseAt(at),
+              kind: "turn.operator",
+              headline: as.headline,
+              body: truncateNarration(entry.text),
+              tool: null,
+              toolName: null,
+              input: null,
+              output: null,
+              callId: null,
+              outcome: null,
+              ...(entry.messageIds === undefined ||
+              entry.messageIds.length === 0
+                ? {}
+                : { messageIds: [...entry.messageIds] }),
+            });
+          else if (as.as === "bit") note(at, "bit", entry.text, false);
         } else if (input.users === "operator") {
           // Straight after another message, with nothing the harness wrote between: that
           // one's turn ended before it wrote anything, and its message went on with this one.
@@ -1478,6 +1511,32 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
       // The turn ended before it wrote anything and its message went on with the next
       // (A6 U6 review 2). The same item a replay draws for two stored messages in a row.
       return carriedItem(base, detail.messageIds);
+    case "sent":
+      /*
+       * A message bit delivered into a worker's session (bug-forge C3, A12 W2): the
+       * operator's, the goal chat's or the planner's, drawn as a message bubble the moment
+       * the harness took it. `headline` names the sender — "You", "Goal chat" or "Planner" —
+       * and the body is what the bubble shows. Live only: the harness's transcript holds the
+       * message, and a replay draws the same bubble from it.
+       */
+      return {
+        ...base,
+        kind: "turn.operator",
+        headline:
+          detail.sender === "operator"
+            ? "You"
+            : detail.sender === "goal_chat"
+              ? "Goal chat"
+              : "Planner",
+        body: truncateNarration(detail.text),
+        tool: null,
+        toolName: null,
+        input: null,
+        output: null,
+        callId: null,
+        outcome: null,
+        messageIds: [detail.messageId],
+      };
     case "marker":
       // Words the harness wrote in the user's place (A6 U6 review 3): the item a replay
       // draws for the stored entry (`projectReplay`'s `note`), so a Stop shows where it

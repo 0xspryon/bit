@@ -139,6 +139,25 @@ export const agentNamed = (
   });
 
 /**
+ * Whether a target still holds the importer an import session runs as (bug-forge C3, phase
+ * D review 2 L-A): a record of that name with the importer role, whatever its file's state
+ * (a missing file still runs on its stored copy). `true` for a target with no records yet —
+ * nothing was ever loaded, so nothing was deleted — and when the records cannot be read.
+ */
+export const importerAgentHeld = (
+  store: Store,
+  targetId: string,
+  agentId: string,
+): Effect.Effect<boolean> =>
+  Effect.map(loadedAgents(store, targetId), (agents) =>
+    agents.length === 0
+      ? true
+      : agents.some(
+          (agent) => agent.name === agentId && agent.role === "importer",
+        ),
+  ).pipe(Effect.orElseSucceed(() => true));
+
+/**
  * The agents one target's goal settings may name: its loaded set, in the order pickers list
  * roles. **The one lookup** every settings save, Suggest, Resume and `add_intent` checks
  * against.

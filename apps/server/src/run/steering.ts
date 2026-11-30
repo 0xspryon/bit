@@ -129,6 +129,35 @@ export class AttemptSettlements extends Context.Service<
   );
 }
 
+/** One `end_attempt` that just committed, as {@link AttemptEnds} carries it. */
+export interface AttemptEndRecorded {
+  readonly targetId: string;
+  readonly attemptId: string;
+}
+
+/**
+ * Every `end_attempt` this process commits, as it commits (bug-forge C3 fix 2, M1): what
+ * tells the run supervisor a worker ended its attempt **wherever the call came from** — its
+ * own loop, or a Claude Code sub-agent whose frames never reach the worker's narration. The
+ * worker endpoint publishes after the row's transaction; the supervisor starts the grace on
+ * it. Its own service, for {@link WorkerSteering}'s reason: the MCP tools must not import the
+ * supervisor. Taken optionally by both sides — a suite without it falls back on the
+ * narration and the row check on the worker's next tool call.
+ */
+export class AttemptEnds extends Context.Service<
+  AttemptEnds,
+  {
+    readonly published: PubSub.PubSub<AttemptEndRecorded>;
+  }
+>()("bit/run/AttemptEnds") {
+  static readonly layer: Layer.Layer<AttemptEnds> = Layer.effect(
+    AttemptEnds,
+    Effect.map(PubSub.unbounded<AttemptEndRecorded>(), (published) =>
+      AttemptEnds.of({ published }),
+    ),
+  );
+}
+
 /* ── The planner's stop (goal-loop slice 6c) ──────────────────────────────── */
 
 /** A stop from a planner round's main agent on a running attempt of its own goal. */

@@ -17,6 +17,7 @@
 import type { LiveItem } from "@bit/contracts";
 
 import type {
+  ChatComposerSource,
   ChatSession,
   ChatTurnState,
   ChatWords,
@@ -176,6 +177,12 @@ export interface ReadOnlyChatInput {
    * no box at all (bug-forge C1's attempt transcript: a worker is never typed into).
    */
   readonly closed?: string | undefined;
+  /**
+   * A box after all (bug-forge C3, A12 W1): the worker transcript's composer, which sends
+   * the operator's message into the attempt's session — or, on a finished attempt, the same
+   * box disabled. Read when the shell draws. Takes the place of {@link closed}.
+   */
+  readonly composer?: (() => ChatComposerSource) | undefined;
   /** A sentence over the thread — what the stage was given — or `""`. */
   readonly marker?: () => string;
   /** The narration connection's notice (`connectionNote`), or `""`. */
@@ -191,30 +198,42 @@ export interface ReadOnlyChatInput {
 /** The {@link ChatSession} for a read-only transcript: no composer of its own, ever. */
 export const readOnlyChat = (
   input: ReadOnlyChatInput,
-): ChatSession<ThreadTurn> => ({
-  label: input.label,
-  get empty() {
-    return typeof input.empty === "string" ? input.empty : input.empty();
-  },
-  get groups() {
-    return input.groups();
-  },
-  get note() {
-    return input.marker?.() ?? "";
-  },
-  get connection() {
-    return input.connection?.() ?? "";
-  },
-  get turn() {
-    return input.turn();
-  },
-  ...(input.stop === undefined ? {} : { stop: input.stop }),
-  ...(input.closed === undefined ? {} : { composer: { closed: input.closed } }),
-  words: input.words,
-  get footer() {
-    return input.footer();
-  },
-  // Nothing in a read-only transcript is sent now: no bubble carries the mark.
-  sentNowTitle: "",
-  ...(input.loadFile === undefined ? {} : { loadFile: input.loadFile }),
-});
+): ChatSession<ThreadTurn> => {
+  const session: ChatSession<ThreadTurn> = {
+    label: input.label,
+    get empty() {
+      return typeof input.empty === "string" ? input.empty : input.empty();
+    },
+    get groups() {
+      return input.groups();
+    },
+    get note() {
+      return input.marker?.() ?? "";
+    },
+    get connection() {
+      return input.connection?.() ?? "";
+    },
+    get turn() {
+      return input.turn();
+    },
+    ...(input.stop === undefined ? {} : { stop: input.stop }),
+    ...(input.closed === undefined || input.composer !== undefined
+      ? {}
+      : { composer: { closed: input.closed } }),
+    words: input.words,
+    get footer() {
+      return input.footer();
+    },
+    // Nothing in a read-only transcript is sent now: no bubble carries the mark.
+    sentNowTitle: "",
+    ...(input.loadFile === undefined ? {} : { loadFile: input.loadFile }),
+  };
+  // A getter, so the box follows the state it reads (spreading one would freeze it).
+  const composer = input.composer;
+  if (composer !== undefined)
+    Object.defineProperty(session, "composer", {
+      get: composer,
+      enumerable: true,
+    });
+  return session;
+};

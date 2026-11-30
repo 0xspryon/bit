@@ -1091,12 +1091,12 @@ describe("fix round 1", () => {
       ) ?? document.body,
     );
     for (let index = 0; index < 3; index += 1) await settle();
-    expect(app.navItem).toBe("workers");
+    // The worker transcript under its goal (bug-forge C3, A12): on the Intents tab.
+    expect(app.navItem).toBe("goals");
+    expect(app.attemptPageOpen).toBe(true);
     expect(app.transcriptAttemptId).toBe("att-1");
     const page = document.querySelector(".attempt-page");
     expect(text(page?.querySelector("ol.groups") ?? null)).toContain("On it.");
-    // Read-only: a worker is never typed into.
-    expect(page?.querySelector("textarea")).toBeNull();
     // Nothing of it is drawn inline on the Intents tab any more.
     expect(document.querySelector(".entry-type")).toBeNull();
   });
@@ -1419,10 +1419,12 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     expect(
       document.querySelector('[role="menu"]')?.classList.contains("fixed"),
     ).toBe(true);
-    // A10 T1's header row, above the entries and not one of them (bug-forge D fix 1, N2).
-    const heading = document.querySelector('[role="menu"] > .heading');
-    expect(heading?.previousElementSibling === null).toBe(true);
-    expect(text(heading).replace(/\d+/, "N")).toBe("Worker N role: worker");
+    // No header row (bug-forge C3, A9 H4): the menu opens on its Search agents field.
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu?.querySelector(".heading")).toBeNull();
+    const search = menu?.querySelector<HTMLInputElement>("input[type=search]");
+    expect(search?.getAttribute("placeholder")).toBe("Search agents");
+    expect(document.activeElement === search).toBe(true);
     click(
       [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(
         (each) => text(each).startsWith("worker-race"),
@@ -1469,9 +1471,11 @@ describe("custom worker definitions in the dialogs (slice 5b)", () => {
     const entries = await pickerEntries(dialog);
     // Only the loaded workers are offered; the one no longer loaded is the trigger's,
     // flagged, never offered (goal port slice F).
+    // …then Open Agents settings…, pinned under the list (bug-forge C3).
     expect(entries.map((entry) => entry.split(" ")[0])).toEqual([
       "worker",
       "worker-race",
+      "Open",
     ]);
     click(
       [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(

@@ -2242,6 +2242,29 @@ const agentFileNotOffered = statements(
 );
 
 /**
+ * `0028`: **a worker ends its own attempt** (bug-forge C3, A12 W4, `end_attempt`).
+ *
+ * - `end_at` — when its `end_attempt` was recorded; null for an attempt that did not call it.
+ * - `end_verdict` — `positive`, `negative` or `inconclusive`; null for an `end_attempt` made
+ *   during a Pause or End wind-down without one (the attempt then ends Paused).
+ * - `end_reason` — its one-paragraph reason; `end_summary` — its handoff summary for the next
+ *   worker (required unless the verdict is positive, so null only then).
+ * - `end_operation_id` — the call's operation id: a retry under it gets the same answer, any
+ *   other call is refused.
+ *
+ * Plain columns on `attempts`, written once in the tool's transaction with its receipt and
+ * its event. Nothing is backfilled: no attempt before this called it.
+ */
+const attemptEnd = statements(
+  `ALTER TABLE attempts ADD COLUMN end_at INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN end_verdict TEXT
+     CHECK (end_verdict IS NULL OR end_verdict IN ('positive', 'negative', 'inconclusive'))`,
+  `ALTER TABLE attempts ADD COLUMN end_reason TEXT`,
+  `ALTER TABLE attempts ADD COLUMN end_summary TEXT`,
+  `ALTER TABLE attempts ADD COLUMN end_operation_id TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2287,6 +2310,7 @@ export const MIGRATIONS: Record<
   "0025_attempt_wind_down_end": attemptWindDownEnd,
   "0026_agent_records": agentRecords,
   "0027_agent_file_not_offered": agentFileNotOffered,
+  "0028_attempt_end": attemptEnd,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

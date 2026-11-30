@@ -16,7 +16,7 @@ import { systemPromptText } from "./agents";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
 import { TASK_PROTOCOL } from "./task";
-import { WORKER_ASSET_LINKS_PROTOCOL } from "./worker";
+import { WORKER_ASSET_LINKS_PROTOCOL, WORKER_END_PROTOCOL } from "./worker";
 
 /** What a role's protocol is rendered from. */
 export type RoleProtocolInput =
@@ -39,15 +39,19 @@ const joined = (parts: readonly string[]): string =>
   parts.filter((part) => part.trim() !== "").join("\n\n");
 
 /**
- * What bit adds after the body for a role: a worker's task protocol and what its
- * observations link; a planner stage's opening and the task protocol; the goal agent's
+ * What bit adds after the body for a role: a worker's task protocol, what its
+ * observations link and how it ends its attempt; a planner stage's opening and the task protocol; the goal agent's
  * rendered opening and the task protocol; nothing for the importer, whose pages come in its
  * opening message.
  */
 export const roleProtocolText = (input: RoleProtocolInput): string => {
   switch (input.role) {
     case "worker":
-      return joined([TASK_PROTOCOL, WORKER_ASSET_LINKS_PROTOCOL]);
+      return joined([
+        TASK_PROTOCOL,
+        WORKER_ASSET_LINKS_PROTOCOL,
+        WORKER_END_PROTOCOL,
+      ]);
     case "main":
     case "challenger":
       return joined([input.opening, TASK_PROTOCOL]);

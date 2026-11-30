@@ -462,8 +462,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   );
 
   /**
-   * The outcomes of the observations a chain run recorded: what the intent's outcome is
-   * derived from when its chain ends.
+   * What a chain run's attempts came to: what the intent's outcome is derived from when its
+   * chain ends. An attempt its worker ended with a verdict (bug-forge C3, `end_attempt`)
+   * counts as that verdict alone; any other, as the observations it recorded.
    */
   const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
     function* (intentId: string, run: number) {
@@ -472,7 +473,12 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
           FROM observations
           JOIN attempts ON attempts.id = observations.attempt_id
           WHERE observations.intent_id = ${intentId}
-            AND attempts.chain_run = ${run}`,
+            AND attempts.chain_run = ${run}
+            AND attempts.end_verdict IS NULL
+          UNION ALL
+          SELECT end_verdict AS outcome FROM attempts
+          WHERE intent_id = ${intentId} AND chain_run = ${run}
+            AND end_verdict IS NOT NULL`,
       );
       return rows.map((row) => row.outcome);
     },

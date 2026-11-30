@@ -344,7 +344,12 @@ export const resumeWorkerIndex = (
   intent: IntentView,
   attempt: IntentView["attemptList"][number] | undefined,
 ): number => {
-  if (attempt?.windDown != null && attempt.stop === null)
+  // A verdict it gave while winding down (bug-forge C3) moved the chain on: not the same one.
+  if (
+    attempt?.windDown != null &&
+    attempt.stop === null &&
+    attempt.end?.verdict == null
+  )
     return Math.min(
       Math.max(0, attempt.chainIndex ?? 0),
       Math.max(0, intent.chain.length - 1),
@@ -820,6 +825,16 @@ export type AttemptChipKind =
  * says who ended it ("Stopped by planner", "Ended when you paused the goal"), or `""`.
  * {@link attemptStateLabel} stays the one-phrase form the chain's worker list uses.
  */
+/** A worker's verdict as its chip says it (A12 W4): "Positive", "Negative", "Inconclusive". */
+export const verdictLabel = (
+  verdict: "positive" | "negative" | "inconclusive",
+): string =>
+  verdict === "positive"
+    ? "Positive"
+    : verdict === "negative"
+      ? "Negative"
+      : "Inconclusive";
+
 export const attemptChip = (
   attempt: IntentView["attemptList"][number],
 ): {
@@ -866,6 +881,14 @@ export const attemptChip = (
   if (attempt.windDown != null) {
     const end = attempt.windDown.end ?? null;
     const lead = windLead(attempt.windDown.why);
+    // A verdict its worker gave with end_attempt while winding down (bug-forge C3).
+    const verdict = attempt.end?.verdict ?? null;
+    if (verdict !== null)
+      return {
+        label: verdictLabel(verdict),
+        kind: verdict,
+        lead,
+      };
     if (end === "server_stopped")
       return { label: "Server stopped", kind: "unknown", lead };
     if (end === "lost") return { label: "Session lost", kind: "unknown", lead };

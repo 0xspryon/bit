@@ -264,14 +264,26 @@
       ?.focus();
   };
 
-  /** An attempt's transcript page (bug-forge C1): `/t/<target>/attempts/<attempt>`. */
-  const transcriptPlace = (attemptId: string) => ({
-    kind: "attempt" as const,
-    targetId: app.viewTargetId,
-    attemptId,
-  });
-  const openTranscript = (attemptId: string): void => {
-    void applyPlace(app, transcriptPlace(attemptId));
+  /**
+   * An attempt's worker transcript (bug-forge C3, A12): under its goal and intent,
+   * `…/goals/<g>/intents/<i>/attempts/<a>`.
+   */
+  const transcriptPlace = (
+    attemptId: string,
+    /** The intent it ran under: a cited attempt is usually another intent's. */
+    of: string | undefined = intent.intentId,
+  ) =>
+    of === undefined
+      ? { kind: "attempt" as const, targetId: app.viewTargetId, attemptId }
+      : {
+          kind: "attempt" as const,
+          targetId: app.viewTargetId,
+          attemptId,
+          goalId: app.openGoalId,
+          intentId: of,
+        };
+  const openTranscript = (attemptId: string, of?: string): void => {
+    void applyPlace(app, transcriptPlace(attemptId, of ?? intent.intentId));
   };
 
   /** What an attempt's ⋯ menu offers (H4g), View transcript first. */
@@ -503,14 +515,16 @@
               >
               <a
                 class="transcript-link"
-                href={pathOf(transcriptPlace(each.attemptId))}
+                href={pathOf(
+                  transcriptPlace(each.attemptId, each.of?.intentId),
+                )}
                 aria-label="Transcript of the cited {each.attempt === undefined
                   ? 'attempt'
                   : `attempt ${String(each.attempt.number)}`}"
                 onclick={(event) => {
                   if (!routedInApp(event)) return;
                   event.preventDefault();
-                  openTranscript(each.attemptId);
+                  openTranscript(each.attemptId, each.of?.intentId);
                 }}>Transcript <IconExternal width="9" height="9" /></a
               >
             </div>

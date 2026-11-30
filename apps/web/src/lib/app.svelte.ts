@@ -3346,6 +3346,8 @@ export class App {
     session?: string,
   ) {
     this.#retireArrivalNote();
+    // Another goal's attempt page is not this goal's (bug-forge C3): it goes with it.
+    if (this.openGoalId !== goalId) this.#closeTranscript();
     this.openGoalId = goalId;
     this.openGoalTab = tab;
     this.goalEndOpen = false;
@@ -3793,7 +3795,38 @@ export class App {
   /** Shows another tab of the open goal. The URL follows, one history entry per tab. */
   showGoalTab(tab: GoalTab) {
     if (this.openGoalId === "") return;
+    // A tab of the goal leaves its attempt page (bug-forge C3, A12): the Intents tab too.
+    this.#closeTranscript();
     this.openGoalTab = tab;
+  }
+
+  /**
+   * Whether an attempt's page is on screen (bug-forge C3, A12 W1): it lives under its goal,
+   * on the Intents tab, with the goal's frame around it.
+   */
+  get attemptPageOpen(): boolean {
+    return (
+      this.navItem === "goals" &&
+      this.openGoalId !== "" &&
+      this.openGoalTab === "intents" &&
+      this.transcriptAttemptId !== ""
+    );
+  }
+
+  /**
+   * The intent the open attempt page's attempt ran under, once it is known: from the
+   * transcript's answer, else from the goal's intents. `""` until then.
+   */
+  get transcriptIntentId(): string {
+    const id = this.transcriptAttemptId;
+    if (id === "") return "";
+    if (this.transcript !== undefined && this.transcript.attemptId === id)
+      return this.transcript.intentId;
+    return (
+      this.intents.find((intent) =>
+        intent.attemptList.some((attempt) => attempt.attemptId === id),
+      )?.intentId ?? ""
+    );
   }
 
   /**
@@ -5226,12 +5259,15 @@ export class App {
    */
   showAllIntents() {
     if (this.openGoalId === "") return;
+    this.#closeTranscript();
     this.openGoalTab = "intents";
     this.intentShown = { intentId: "", at: Date.now() };
   }
 
   showIntent(intentId: string, observationId?: string, attemptId?: string) {
     if (this.openGoalId === "") return;
+    // Back to the open intent from its attempt's page (A12): the page is put away.
+    this.#closeTranscript();
     this.openGoalTab = "intents";
     this.intentStatusFilter = "all";
     this.intentExpanded = intentId;
@@ -5608,6 +5644,13 @@ export class App {
             attemptId: started.attemptId,
             at: Date.now(),
           };
+          // Asked from the attempt's own page (A12 ⋯ menu; the orchestrator's decision on
+          // bug-forge C3's open question 6): the new attempt's page opens, under the same goal.
+          if (
+            this.attemptPageOpen &&
+            this.transcriptAttemptId === dialog.attemptId
+          )
+            void this.loadTranscript(targetId, started.attemptId);
         }
         void this.loadIntents(goalId);
       }
@@ -7302,6 +7345,7 @@ export class App {
    * for it.
    */
   #closeTranscript() {
+    this.attemptSendDetail = "";
     this.transcript = undefined;
     this.transcriptFloor = undefined;
     this.transcriptAttemptId = "";
@@ -7318,6 +7362,8 @@ export class App {
    * `transcriptDetail` is reserved for a server that did not answer at all.
    */
   async loadTranscript(targetId: string, attemptId: string) {
+    // Another attempt's refusal is not this one's (fix 1, N1).
+    if (this.transcriptAttemptId !== attemptId) this.attemptSendDetail = "";
     this.transcriptAttemptId = attemptId;
     this.transcriptLoading = true;
     this.transcriptDetail = "";
@@ -7350,14 +7396,100 @@ export class App {
       }
       this.transcript = call.value;
       this.transcriptFloor = floor;
-      // The page names its goal, intent and attempt from the goal's own intents: the goal
-      // it ran under is opened behind it, once, unless it is the one open already.
+      /*
+       * The page lives under its goal (bug-forge C3, A12): the goal it ran under is opened,
+       * on its Intents tab, unless it is open already — and the rail goes to Goals. An old
+       * `/t/<t>/attempts/<a>` link lands here too, and its URL then becomes the attempt's
+       * own under the goal.
+       */
       const goalId = call.value.goalId;
-      if (goalId !== "" && this.openGoalId !== goalId)
-        this.openGoal(goalId, "intents");
+      if (goalId !== "") {
+        this.navItem = "goals";
+        if (this.openGoalId !== goalId) {
+          // `openGoal` puts away another goal's attempt page; this one is kept.
+          this.openGoalId = goalId;
+          this.openGoal(goalId, "intents");
+        } else this.openGoalTab = "intents";
+        this.intentExpanded = call.value.intentId;
+      }
     } finally {
       if (this.transcriptAttemptId === attemptId)
         this.transcriptLoading = false;
+    }
+  }
+
+  /**
+   * The worker composer's drafts on attempt pages (bug-forge C3, A12 W2): this tab's, one per
+   * attempt (fix 1, N1), so a draft typed for one worker never shows in another's box.
+   */
+  attemptDrafts = $state<Record<string, string>>({});
+  /** The open attempt page's draft. */
+  get attemptDraft(): string {
+    return this.attemptDrafts[this.transcriptAttemptId] ?? "";
+  }
+  set attemptDraft(value: string) {
+    this.#setAttemptDraft(this.transcriptAttemptId, value);
+  }
+  #setAttemptDraft(attemptId: string, value: string) {
+    if (attemptId === "") return;
+    const drafts = { ...this.attemptDrafts };
+    if (value === "") delete drafts[attemptId];
+    else drafts[attemptId] = value;
+    this.attemptDrafts = drafts;
+  }
+
+  /** A message to the worker is with the server. */
+  attemptSending = $state(false);
+  /** Why the last message to the worker was not sent, or `""`. */
+  attemptSendDetail = $state("");
+
+  /**
+   * Sends the operator's message to the running worker of the open attempt page (A12 W2):
+   * the server delivers it at the worker's next step and stores nothing of it. The words
+   * come back on the live stream as the server takes them, and from the harness's own
+   * transcript after a reload — this tab keeps no copy once it is sent.
+   */
+  async sendAttemptMessage(): Promise<void> {
+    const attemptId = this.transcriptAttemptId;
+    const targetId = this.viewTargetId;
+    const message = this.attemptDraft.trim();
+    if (attemptId === "" || targetId === "" || message === "") return;
+    if (this.attemptSending) return;
+    this.attemptSending = true;
+    this.attemptSendDetail = "";
+    try {
+      const call = await this.client.messageAttempt(
+        this.serverUrl,
+        targetId,
+        attemptId,
+        message,
+      );
+      if (call._tag === "Ok") {
+        // Sent: that attempt's draft goes, wherever the page is now.
+        this.#setAttemptDraft(attemptId, "");
+        return;
+      }
+      if (this.transcriptAttemptId !== attemptId) return;
+      if (call._tag === "Unreachable") {
+        this.attemptSendDetail =
+          "No server answered at this address; the message was not sent.";
+        return;
+      }
+      const error = call.error;
+      if (error._tag === "Unauthenticated") {
+        this.signOut("expired");
+        return;
+      }
+      this.attemptSendDetail =
+        "detail" in error && typeof error.detail === "string"
+          ? `Not sent: ${error.detail}`
+          : "message" in error && typeof error.message === "string"
+            ? `Not sent: ${error.message}`
+            : "The message was not sent.";
+      // What the page shows of the attempt may be behind: read its intent again.
+      if (this.openGoalId !== "") void this.loadIntents(this.openGoalId);
+    } finally {
+      this.attemptSending = false;
     }
   }
 

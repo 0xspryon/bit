@@ -132,13 +132,60 @@ export const reconcileAttempt = Effect.fn("reconcileAttempt")(function* (
     attempt.harness_session_id,
     attempt.harness_instance_id,
   );
-  const proposed = mapObserved(report.observed);
+  /*
+   * Its worker ended it with a verdict before the process died (bug-forge C3 fix 1, L1): the
+   * end is durable, so the attempt is `succeeded` — what the harness says now is about the
+   * turn after it, which the dead process would have cut. Its chain step then reads the
+   * verdict, reason and summary as a live run's does. A wind-down's end (its verdict
+   * optional) is left to the wind-down's own rules, and a session still live is left alone.
+   */
+  const endedWithVerdict =
+    attempt.end_at !== null &&
+    attempt.end_verdict !== null &&
+    attempt.wind_down_at === null;
+  const mapped = mapObserved(report.observed);
+  /*
+   * Its worker ended it with end_attempt while its goal wound down (bug-forge C3 fix 2, N1):
+   * that end is its answer to the wind-down, so — with nothing else in flight — the wind-down
+   * ran its course and the attempt is `interrupted`, Paused with its summary, as a live run's
+   * is; only the grace after the end was cut. A call other than the end still open when the
+   * server stopped is genuinely unknown: then the attempt stays as the harness's answer maps,
+   * naming just that call.
+   */
+  const endedInWindDown =
+    attempt.end_at !== null && attempt.wind_down_at !== null;
+  const inFlight = (attempt.wind_down_open_calls ?? "")
+    .split("\n")
+    .filter((line) => line.trim() !== "" && !line.startsWith("end_attempt:"));
+  const answeredWindDown =
+    endedInWindDown && inFlight.length === 0 && mapped !== "running";
+  const proposed =
+    endedWithVerdict && mapped !== "running"
+      ? "succeeded"
+      : answeredWindDown
+        ? "interrupted"
+        : mapped;
 
   const outcome = yield* store.recordRecovery({
     attemptId: attempt.id,
     observed: report.observed,
     proposedStatus: proposed,
-    detail: report.detail,
+    detail:
+      proposed === mapped
+        ? report.detail
+        : answeredWindDown
+          ? `its worker ended the attempt ${attempt.end_verdict === null ? "without a verdict" : attempt.end_verdict} with end_attempt while its goal wound down, before the server stopped, and nothing else was in flight; the harness said: ${report.detail}`
+          : `its worker ended the attempt ${attempt.end_verdict ?? ""} with end_attempt before it was cut off, and that end stands; the harness said: ${report.detail}`,
+    ...(endedInWindDown
+      ? {
+          windDown: answeredWindDown
+            ? { answered: true as const }
+            : {
+                answered: false as const,
+                inFlight: inFlight.length === 0 ? null : inFlight.join("\n"),
+              },
+        }
+      : {}),
   });
 
   // Only once the durable fence has moved. Revoking first would open a window where

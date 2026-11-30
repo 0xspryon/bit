@@ -6,7 +6,13 @@ import { expect, test } from "bun:test";
 
 import type { AgentDefinitionView } from "@bit/contracts";
 
-import { definitionHeading, definitionItems } from "../src/lib/agentMenu";
+import {
+  AGENT_ROWS,
+  AGENT_SEARCH,
+  AGENTS_SETTINGS_ID,
+  agentsSettingsItem,
+  definitionItems,
+} from "../src/lib/agentMenu";
 
 const challengers: AgentDefinitionView[] = [
   {
@@ -93,13 +99,12 @@ test("a definition whose file is in the folder but not offered is marked so, as 
   ).toEqual(["not offered:true"]);
 });
 
-test("the menu's header row names the role, how many it lists and its role value (A10 T1, fix 1 N2)", () => {
-  expect(definitionHeading("challenger", challengers, "challenger")).toEqual({
-    label: "Challenger",
-    count: 2,
-    aside: "role: challenger",
+test("no header row since bug-forge C3: the menu is a search field, the rows and Open Agents settings… pinned", () => {
+  expect(AGENT_SEARCH).toBe("Search agents");
+  expect(AGENT_ROWS).toBe(5);
+  expect(agentsSettingsItem()).toEqual({
+    id: AGENTS_SETTINGS_ID,
+    label: "Open Agents settings…",
+    aside: "Target settings › Agents",
   });
-  expect(definitionHeading("challenger", challengers, "boundary").count).toBe(
-    3,
-  );
 });

@@ -66,7 +66,7 @@ import {
   agentById,
   type AgentDefinition,
 } from "../agent/registry";
-import { agentUnavailableDetail } from "./importerHistory";
+import { agentDeletedDetail, agentUnavailableDetail } from "./importerHistory";
 import {
   IMPORTER_OPENING,
   IMPORTER_RESUME,
@@ -3557,6 +3557,54 @@ describe("a reopen that resumes", () => {
       reason: "agent_unavailable",
       detail: sentence,
     });
+    await restarted.dispose();
+  });
+
+  test("an import left open by a crash whose importer was deleted since is not continued, resumed or fresh, and the replay says so (bug-forge C3, D review 2 L-A)", async () => {
+    const { built, runtime, started } = await importWith([PAGE_GOOD], {
+      links: [PAGE_GOOD],
+    });
+    if (started._tag !== "started") throw new Error("the import did not start");
+    built.script.holds.set(
+      "ses_import",
+      directoryOf(built.root, started.importId),
+    );
+    const prompted = built.script.prompts.length;
+    await runtime.dispose();
+    // The target's records hold agents, and no importer of the name the session runs as:
+    // it was deleted from Target settings › Agents.
+    const database = new Database(
+      join(built.root, "targets", TARGET, HUNT_FILE),
+    );
+    try {
+      database.run("DELETE FROM agent_records WHERE name = 'importer'");
+      database.run(
+        `INSERT OR REPLACE INTO agent_records
+           (target_id, name, role, description, body, file, text_hash, loaded_at,
+            first_seen_at, state)
+         VALUES (?, 'worker', 'worker', 'Runs.', 'W.', 'worker.md', '', 1, 1, 'loaded')`,
+        [TARGET],
+      );
+    } finally {
+      database.close();
+    }
+    const sentence = agentDeletedDetail(started.importId, "importer");
+
+    const restarted = ManagedRuntime.make(built.layer);
+    const replayed = await replayOf(restarted, started.importId);
+    expect(replayed.continuation).toBe("refused");
+    expect(replayed.note).toContain(sentence);
+    const sent = await sendTo(restarted, started.importId, "Continue.");
+    expect(sent._tag).toBe("Failure");
+    if (sent._tag !== "Failure") return;
+    expect(sent.failure).toMatchObject({
+      _tag: "ImporterConversationRefused",
+      reason: "agent_unavailable",
+      detail: sentence,
+    });
+    // Nothing was said to the session, and no successor was opened.
+    expect(built.script.prompts).toHaveLength(prompted);
+    expect(agentsOf(built.root)).toHaveLength(1);
     await restarted.dispose();
   });
 

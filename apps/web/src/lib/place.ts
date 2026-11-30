@@ -198,10 +198,18 @@ export type Place =
    * the importer. It names no session — there is none yet — so a reload opens an empty one.
    */
   | { readonly kind: "newChat"; readonly targetId: string }
+  /**
+   * One attempt's worker transcript (bug-forge C3, A12 W1): under its goal and intent,
+   * `/t/<id>/goals/<goal>/intents/<intent>/attempts/<attempt>`, on the goal's Intents tab.
+   * Without a goal and an intent it is the older `/t/<id>/attempts/<attempt>`, read and
+   * never written once the attempt's goal is known: the page then takes its own path.
+   */
   | {
       readonly kind: "attempt";
       readonly targetId: string;
       readonly attemptId: string;
+      readonly goalId?: string | undefined;
+      readonly intentId?: string | undefined;
     };
 
 /**
@@ -299,6 +307,21 @@ export const placeOf = (app: App): Place => {
         ? { agent: app.openAgentName }
         : {}),
     };
+  }
+
+  // An attempt's page, under its goal (bug-forge C3, A12): its own path once its intent is
+  // known — until then, the older one, which the read lands on.
+  if (app.attemptPageOpen) {
+    const intentId = app.transcriptIntentId;
+    return intentId === ""
+      ? { kind: "attempt", targetId, attemptId: app.transcriptAttemptId }
+      : {
+          kind: "attempt",
+          targetId,
+          attemptId: app.transcriptAttemptId,
+          goalId: app.openGoalId,
+          intentId,
+        };
   }
 
   if (app.navItem === "goals") {
@@ -436,7 +459,12 @@ export const pathOf = (place: Place): string => {
     case "newChat":
       return `${target}/assets/chat`;
     case "attempt":
-      return `${target}/${ATTEMPTS}/${segment(place.attemptId)}`;
+      return place.goalId !== undefined &&
+        place.goalId !== "" &&
+        place.intentId !== undefined &&
+        place.intentId !== ""
+        ? `${target}/goals/${segment(place.goalId)}/intents/${segment(place.intentId)}/${ATTEMPTS}/${segment(place.attemptId)}`
+        : `${target}/${ATTEMPTS}/${segment(place.attemptId)}`;
   }
 };
 
@@ -472,6 +500,21 @@ export const parsePath = (path: string): Place => {
         kind: "targetSettings",
         targetId,
         page: "goal-defaults",
+      };
+    }
+    // An attempt's page under its goal and intent (bug-forge C3, A12).
+    if (
+      parts[4] === "intents" &&
+      (parts[5] ?? "") !== "" &&
+      parts[6] === ATTEMPTS &&
+      (parts[7] ?? "") !== ""
+    ) {
+      return {
+        kind: "attempt",
+        targetId,
+        attemptId: parts[7] ?? "",
+        goalId: third,
+        intentId: parts[5] ?? "",
       };
     }
     // A tab this app does not have is the goal on its landing tab: one level out.
@@ -639,7 +682,9 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       // it would re-read every panel and drop the conversation this tab holds, which a
       // Back between two tabs of one goal must not do.
       if (app.navItem === "goals" && app.openGoalId === place.goalId) {
-        app.openGoalTab = place.tab;
+        // `showGoalTab`, which also puts an attempt's page away (bug-forge C3): the Intents
+        // tab's own link, from an attempt of it, is the list again.
+        app.showGoalTab(place.tab);
         if (
           place.intent !== undefined &&
           (app.intentExpanded !== place.intent ||
@@ -726,15 +771,21 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       return SETTLED;
     case "attempt":
       /*
-       * The rail goes to Workers, which the path does not say — decision 1's consequence.
-       * The transcript panel is mounted on that section for exactly this arrival
-       * (`Target.svelte`): the read alone would put a transcript in state that no screen
-       * displayed, which is what this case did before S3.
+       * The worker transcript under its goal (bug-forge C3, A12 W1). Already on it: nothing
+       * to do. Otherwise the goal opens on its Intents tab — when the path names it — and
+       * the read opens the attempt's page; an older `/attempts/<id>` link has no goal, so
+       * the read opens it once the server names the goal. The route waits for the read, so
+       * the path written after is the attempt's own.
        */
-      app.toSection("workers");
-      // The other case with an answer worth waiting for: the rail is on Workers at once,
-      // but the path says `attempts/<id>` only once `transcriptAttemptId` is set, which is
-      // after the read.
+      if (
+        app.attemptPageOpen &&
+        app.transcriptAttemptId === place.attemptId &&
+        (place.goalId === undefined || place.goalId === app.openGoalId)
+      )
+        return SETTLED;
+      app.toSection("goals");
+      if (place.goalId !== undefined && place.goalId !== "")
+        app.openGoal(place.goalId, "intents");
       return app.loadTranscript(targetId, place.attemptId);
   }
 };

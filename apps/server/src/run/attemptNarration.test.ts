@@ -6,7 +6,15 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 
-import { wrapBitMessage } from "@bit/prompts";
+import {
+  attemptStopMessage,
+  END_ATTEMPT_REMINDER_TEXT,
+  endAttemptReminderMessage,
+  goalAgentWorkerMessage,
+  operatorWorkerMessage,
+  taskReadyMessage,
+  wrapBitMessage,
+} from "@bit/prompts";
 
 import type { MessageEntry } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
@@ -31,6 +39,7 @@ const read = (
     readonly harnessInstanceId?: string | null;
     readonly running?: boolean;
     readonly limit?: number;
+    readonly untaken?: Parameters<typeof attemptNarration>[0]["untaken"];
   },
   messages: () => Effect.Effect<readonly Said[], HarnessTransportError> = () =>
     Effect.succeed([]),
@@ -55,11 +64,12 @@ const read = (
           : over.harnessInstanceId,
       running: over.running ?? false,
       ...(over.limit === undefined ? {} : { limit: over.limit }),
+      ...(over.untaken === undefined ? {} : { untaken: over.untaken }),
     }),
   );
 
 describe("an attempt the harness still holds", () => {
-  test("comes back as the attempt's own chat items, bit's brief by its framing", async () => {
+  test("comes back as the attempt's own chat items; its opening is not drawn (A12 W1: no start marker)", async () => {
     const brief = wrapBitMessage({
       kind: "worker-attempt",
       framing: "Test whether the cart trusts the price field.",
@@ -72,15 +82,103 @@ describe("an attempt the harness still holds", () => {
     );
     expect(answer.source).toBe("harness");
     expect(answer.ephemeral).toBe(true);
-    expect(answer.items.length).toBe(2);
+    expect(answer.items.length).toBe(1);
     expect(answer.items.every((item) => item.attemptId === "att_1")).toBe(true);
     const said = answer.items.map((item) => item.body).join("\n");
-    expect(said).toContain("Test whether the cart trusts the price field.");
+    expect(said).not.toContain("Test whether the cart trusts the price field.");
     expect(said).not.toContain("<bit_message");
     expect(said).toContain("Looking at the cart.");
-    // bit's message, as the chat draws one of bit's own lines (bug-forge C1 fix 1, L3).
-    expect(answer.items[0]?.kind).toBe("turn.other");
-    expect(answer.items[0]?.headline).toBe("bit");
+  });
+
+  test("the operator's, the goal chat's and the planner's messages are bubbles naming their sender; bit's own requests are bit's lines (bug-forge C3, A12 W2/W3)", async () => {
+    const answer = await read({}, () =>
+      Effect.succeed([
+        {
+          type: "user",
+          text: taskReadyMessage("worker-attempt"),
+          error: undefined,
+        },
+        { type: "assistant", text: "Working.", error: undefined },
+        {
+          type: "user",
+          // Claude Code stores steers taken together as one entry.
+          text: `${goalAgentWorkerMessage("Change one memo.", true)}\n${operatorWorkerMessage("Try the memo route first.")}`,
+          error: undefined,
+          messageIds: ["m-goal", "m-op"],
+        },
+        { type: "assistant", text: "Memo route first.", error: undefined },
+        {
+          type: "user",
+          text: endAttemptReminderMessage(),
+          error: undefined,
+        },
+        {
+          type: "user",
+          text: attemptStopMessage("premise disproven", "Stopping you now."),
+          error: undefined,
+        },
+      ]),
+    );
+    expect(
+      answer.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.reply|Reply|Working.",
+      "turn.operator|Goal chat|Goal chat: Change one memo.",
+      "turn.operator|You|Try the memo route first.",
+      "turn.reply|Reply|Memo route first.",
+      `turn.other|bit|${END_ATTEMPT_REMINDER_TEXT}`,
+      "turn.operator|Planner|Planner: Stopping you now.",
+    ]);
+  });
+
+  test("an operator message its worker has not taken yet is drawn after the transcript as the bubble it was sent as; the ids the transcript holds are handed over (bug-forge C3 fix 2, L1)", async () => {
+    let handed: readonly string[] = [];
+    const answer = await read(
+      {
+        running: true,
+        untaken: (written) =>
+          Effect.sync(() => {
+            handed = [...written].sort();
+            return [
+              {
+                messageId: "m-held",
+                text: "Try PATCH on the memo first.",
+                acceptedAt: 1_800_000_000_000,
+              },
+            ];
+          }),
+      },
+      () =>
+        Effect.succeed([
+          {
+            type: "user",
+            text: taskReadyMessage("worker-attempt"),
+            error: undefined,
+          },
+          { type: "assistant", text: "Working.", error: undefined },
+          {
+            type: "user",
+            text: operatorWorkerMessage("An earlier message, taken."),
+            error: undefined,
+            messageIds: ["m-taken"],
+          },
+          { type: "assistant", text: "On it.", error: undefined },
+        ]),
+    );
+    expect(handed).toEqual(["m-taken"]);
+    expect(
+      answer.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.reply|Reply|Working.",
+      "turn.operator|You|An earlier message, taken.",
+      "turn.reply|Reply|On it.",
+      "turn.operator|You|Try PATCH on the memo first.",
+    ]);
+    const held = answer.items.at(-1);
+    expect(held?.id).toBe("untaken:m-held");
+    expect(held?.messageIds).toEqual(["m-held"]);
+    expect(held?.at).toBe(1_800_000_000_000);
+    expect(held?.attemptId).toBe("att_1");
   });
 
   test("a long one keeps its newest items, so its ending shows, and says so (bug-forge C1 fix 1, L1)", async () => {

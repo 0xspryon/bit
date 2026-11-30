@@ -454,6 +454,16 @@ describe("a scan", () => {
     expect(`${String(plan.deletable)}:${plan.otherTargets.join(",")}`).toBe(
       "true:beta",
     );
+    // An archived target reading the same folder is not named (D review 2 N-3): it scans
+    // nothing and shows nothing.
+    await w.run((fleet) => fleet.archive("beta"));
+    const archived = await w.run((fleet, stores) =>
+      agentDeletePlan(fleet, stores, "acme", "race"),
+    );
+    expect(archived.otherTargets).toEqual([]);
+    const control = new Database(w.paths.controlFile);
+    control.run("UPDATE targets SET archived_at = NULL WHERE id = 'beta'");
+    control.close();
     const deleted = await w.run((fleet, stores) =>
       deleteAgent(fleet, stores, "acme", "race"),
     );
@@ -574,6 +584,32 @@ describe("a file still in the folder is never missing (fix 1, M1)", () => {
       fixed.agents.filter((agent) => agent.name === "challenger").map(row),
     ).toEqual(["challenger:default:-:loaded"]);
     expect(fixed.summary).toMatchObject({ fileMissing: 0, notOffered: 0 });
+    await w.runtime.dispose();
+  });
+
+  test("a file renamed onto a name another file has: the name it held is missing, not 'not offered' (bug-forge C3, D review 2 N-1)", async () => {
+    const w = await world(true);
+    await w.refresh();
+    const agents = join(w.work, "agent_definitions", "agents");
+    writeFileSync(
+      join(agents, "racer.md"),
+      "---\nname: racer\nrole: worker\ndescription: Races.\n---\n\nRACE.\n",
+    );
+    await w.refresh();
+    // racer.md now names `worker`, which worker.md defines too: a duplicate.
+    writeFileSync(
+      join(agents, "racer.md"),
+      "---\nname: worker\nrole: worker\ndescription: Races.\n---\n\nRACE.\n",
+    );
+    const view = await w.refresh();
+    expect(
+      view.agents
+        .filter((agent) => agent.name === "racer" || agent.name === "worker")
+        .map(row),
+    ).toEqual([
+      "racer:custom:-:file_missing",
+      "worker:default:-:claimed_twice",
+    ]);
     await w.runtime.dispose();
   });
 

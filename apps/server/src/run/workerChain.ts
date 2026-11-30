@@ -31,6 +31,7 @@ import {
   toolInputLine,
   type MessageEntry,
 } from "../harness/agentHarness";
+import type { AttemptEndView } from "@bit/contracts";
 import type { AttemptRow, StoredIntent } from "../persistence/store";
 
 /**
@@ -93,15 +94,38 @@ export const effectiveChain = (
   ].map((worker) => withIntentSuggestion(intent, worker));
 
 /** How a settled attempt is told to the next worker (A10 T4's `attempt_outcome`). */
+/**
+ * An attempt's own end (bug-forge C3, `end_attempt`) as its views and its chain read it, or
+ * `undefined` when its worker did not call it.
+ */
+export const attemptEndOf = (
+  row: Partial<
+    Pick<AttemptRow, "end_at" | "end_verdict" | "end_reason" | "end_summary">
+  >,
+): AttemptEndView | undefined =>
+  row.end_at === null || row.end_at === undefined
+    ? undefined
+    : {
+        verdict: row.end_verdict ?? null,
+        reason: row.end_reason ?? "",
+        summary: row.end_summary ?? null,
+        at: row.end_at,
+      };
+
 export const handoffOutcomeOf = (
   attempt: Pick<AttemptRow, "status" | "stopped_at"> &
-    Partial<Pick<AttemptRow, "stopped_by">>,
+    Partial<
+      Pick<AttemptRow, "stopped_by" | "end_at" | "end_verdict" | "end_reason">
+    >,
   outcomes: readonly string[],
 ): HandoffAttemptOutcome => {
   if (attempt.stopped_at !== null)
     return attempt.stopped_by === "planner"
       ? "when the planner stopped it"
       : "when the operator stopped it";
+  // Its worker's own verdict (bug-forge C3) is how it ended: a positive one hands nothing on.
+  const verdict = attemptEndOf(attempt)?.verdict;
+  if (verdict === "negative" || verdict === "inconclusive") return verdict;
   if (attempt.status === "failed") return "in an error";
   if (attempt.status === "uncertain" || attempt.status === "interrupted")
     return "with its outcome uncertain";
