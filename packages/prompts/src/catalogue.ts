@@ -333,7 +333,7 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     group: "planner",
     description:
       "The operator's notes to the planner, inside every stage's briefing while any note is unresolved: each with its id, text, the chat it came from and when it was sent.",
-    sentWhen: "Inside every round's briefing while any note is unresolved",
+    sentWhen: "A round's briefing is built while any note is unresolved",
     fromTo: "bit → every stage",
     to: "main",
     kind: "planner-round",
@@ -347,7 +347,7 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     description:
       "What every later stage of a round is handed: the same briefing plus every earlier stage's drafts and suggestions. The main agent, last, gets all of it.",
     sentWhen:
-      "Each stage after the first: the brief plus earlier stages' drafts and addenda",
+      "Each stage after a round's first starts: the brief plus earlier stages' drafts and addenda",
     fromTo: "bit → each later stage",
     to: "challenger",
     kind: "planner-challenger",

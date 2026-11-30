@@ -109,6 +109,7 @@ import {
 import { server, type ServerClient } from "./client";
 import { GoalSettingsState } from "./goalSettings.svelte";
 import { AgentFolderState } from "./agentFolder.svelte";
+import { BriefFolderState } from "./briefFolder.svelte";
 import {
   DEFAULT_GOAL_TAB,
   pathOf,
@@ -745,6 +746,25 @@ export class App {
    * (goal port slice F), as the server last said.
    */
   readonly agentFolder = new AgentFolderState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut: (reason: "expired") => {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
+  /** On Target settings › Briefs, the brief open read-only (A10 B4); "" for the list. */
+  openBriefMoment = $state("");
+  /** Target settings › Briefs (A10 B1–B8, bug-forge E), as the server last said. */
+  readonly briefFolder = new BriefFolderState(
     ((app: App) => ({
       get client() {
         return app.client;
@@ -2709,6 +2729,8 @@ export class App {
     this.targetSettingsPage = "goal-defaults";
     this.openAgentName = "";
     this.agentFolder.clear();
+    this.openBriefMoment = "";
+    this.briefFolder.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
     this.goalPinning = [];
@@ -4077,6 +4099,7 @@ export class App {
     this.toSection("settings");
     this.targetSettingsPage = page;
     this.openAgentName = "";
+    this.openBriefMoment = "";
     const targetId = this.viewTargetId;
     // The briefing ceiling is shown on Goal defaults (T5).
     void this.goalSettings.loadBriefingCeiling();
@@ -4084,7 +4107,33 @@ export class App {
       void this.goalSettings.loadDefaults(targetId);
       return;
     }
+    if (page === "briefs") {
+      void this.briefFolder.load(targetId);
+      return;
+    }
     void this.agentFolder.load(targetId);
+  }
+
+  /**
+   * Opens one brief read-only on Target settings › Briefs (A10 B4), or the list with `""`.
+   * Its view is read from the server each time it opens.
+   */
+  openBrief(moment: string) {
+    if (this.navItem !== "settings" || this.targetSettingsPage !== "briefs")
+      this.openTargetSettings("briefs");
+    this.openBriefMoment = moment;
+    if (moment !== "")
+      void this.briefFolder.loadDetail(this.viewTargetId, moment);
+  }
+
+  /** A brief's path on the open target (A10 B4). */
+  briefHref(moment: string): string {
+    return pathOf({
+      kind: "targetSettings",
+      targetId: this.viewTargetId,
+      page: "briefs",
+      brief: moment,
+    });
   }
 
   /**

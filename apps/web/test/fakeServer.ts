@@ -35,11 +35,15 @@ import {
   goalGlance,
   claudeCodeToolName,
 } from "@bit/contracts";
-import { BUILT_IN_AGENTS } from "@bit/prompts";
+import { BRIEF_MOMENTS, BUILT_IN_AGENTS, briefBodyText } from "@bit/prompts";
 import type {
   AgentDeletePlan,
   AgentDetailView,
   AgentFolderView,
+  BriefDeletePlan,
+  BriefDetailView,
+  BriefFolderView,
+  BriefRowView,
   LoadedAgentView,
   AgentSessionView,
   AgentSessionsView,
@@ -594,6 +598,63 @@ export const agentDetailView = (
     ...over,
   };
 };
+
+/** One moment as Target settings › Briefs lists it (A10 B1): seeded, default, loaded. */
+export const briefRow = (
+  moment: BriefRowView["moment"],
+  over: Partial<BriefRowView> = {},
+): BriefRowView => ({
+  moment,
+  label: "default",
+  file: `${moment}.md`,
+  mark: null,
+  state: "loaded",
+  claimedBy: [],
+  loadedAt: 1_795_000_000_000,
+  unknownVariables: [],
+  notOffered: [],
+  sending: "stored",
+  ...over,
+});
+
+/** Target settings › Briefs as the server answers it: bit's seeded briefs, loaded. */
+export const briefFolderView = (
+  over: Partial<BriefFolderView> = {},
+): BriefFolderView => ({
+  targetId: "acme-corp",
+  folder: "/work/acme/agent_definitions",
+  briefsFolder: "/work/acme/agent_definitions/briefs",
+  loadedAt: 1_795_000_000_000,
+  scanning: false,
+  seeded: null,
+  summary: {
+    new: 0,
+    changed: 0,
+    fileMissing: 0,
+    claimedTwice: 0,
+    notOffered: 0,
+  },
+  briefs: BRIEF_MOMENTS.map((spec) => briefRow(spec.id)),
+  problems: [],
+  error: null,
+  ...over,
+});
+
+/** One brief, read-only (A10 B4), as the server answers it: bit's seeded text. */
+export const briefDetailView = (
+  moment: BriefRowView["moment"],
+  over: Partial<BriefDetailView> = {},
+): BriefDetailView => ({
+  targetId: "acme-corp",
+  brief: briefRow(moment),
+  path: `/work/acme/agent_definitions/briefs/${moment}.md`,
+  comments: ["Seeded by bit. This file is yours: bit never edits it."],
+  body: briefBodyText(
+    BRIEF_MOMENTS.find((spec) => spec.id === moment)?.builtIn ?? [],
+  ),
+  newerDefault: null,
+  ...over,
+});
 
 /** One goal's settings as the server answers them; copied from the built-in record by default. */
 export const goalSettingsView = (
@@ -1665,6 +1726,37 @@ export class FakeServer implements ServerClient {
       refusal: null,
     } satisfies AgentDeletePlan);
 
+  onBriefFolder: (
+    ...args: Parameters<ServerClient["briefFolder"]>
+  ) => Answer<"briefFolder"> = (_baseUrl, targetId) =>
+    ok(briefFolderView({ targetId }));
+
+  onRefreshBriefs: (
+    ...args: Parameters<ServerClient["refreshBriefs"]>
+  ) => Answer<"refreshBriefs"> = (_baseUrl, targetId) =>
+    ok(briefFolderView({ targetId }));
+
+  onBriefDetail: (
+    ...args: Parameters<ServerClient["briefDetail"]>
+  ) => Answer<"briefDetail"> = (_baseUrl, _targetId, moment) =>
+    ok(briefDetailView(moment as BriefRowView["moment"]));
+
+  onBriefDeletePlan: (
+    ...args: Parameters<ServerClient["briefDeletePlan"]>
+  ) => Answer<"briefDeletePlan"> = (_baseUrl, _targetId, moment) =>
+    ok({
+      moment: moment as BriefRowView["moment"],
+      file: `${moment}.md`,
+      folder: "/work/acme/agent_definitions/briefs",
+      deletable: true,
+      otherTargets: [],
+    } satisfies BriefDeletePlan);
+
+  onDeleteBrief: (
+    ...args: Parameters<ServerClient["deleteBrief"]>
+  ) => Answer<"deleteBrief"> = (_baseUrl, targetId) =>
+    ok(briefFolderView({ targetId }));
+
   onDeleteAgent: (
     ...args: Parameters<ServerClient["deleteAgent"]>
   ) => Answer<"deleteAgent"> = (_baseUrl, targetId) =>
@@ -2201,6 +2293,16 @@ export class FakeServer implements ServerClient {
     this.record("agentDeletePlan", args, () => this.onAgentDeletePlan(...args));
   deleteAgent = (...args: Parameters<ServerClient["deleteAgent"]>) =>
     this.record("deleteAgent", args, () => this.onDeleteAgent(...args));
+  briefFolder = (...args: Parameters<ServerClient["briefFolder"]>) =>
+    this.record("briefFolder", args, () => this.onBriefFolder(...args));
+  refreshBriefs = (...args: Parameters<ServerClient["refreshBriefs"]>) =>
+    this.record("refreshBriefs", args, () => this.onRefreshBriefs(...args));
+  briefDetail = (...args: Parameters<ServerClient["briefDetail"]>) =>
+    this.record("briefDetail", args, () => this.onBriefDetail(...args));
+  briefDeletePlan = (...args: Parameters<ServerClient["briefDeletePlan"]>) =>
+    this.record("briefDeletePlan", args, () => this.onBriefDeletePlan(...args));
+  deleteBrief = (...args: Parameters<ServerClient["deleteBrief"]>) =>
+    this.record("deleteBrief", args, () => this.onDeleteBrief(...args));
 
   agentSessions = (...args: Parameters<ServerClient["agentSessions"]>) =>
     this.record("agentSessions", args, () => this.onAgentSessions(...args));

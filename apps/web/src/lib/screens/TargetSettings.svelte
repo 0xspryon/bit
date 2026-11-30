@@ -3,14 +3,17 @@
    * Target settings (A10): what the sidenav footer's Settings button opens, for one target.
    * A settings nav of its own beside the page it shows.
    *
-   * Goal defaults (T1) and Agents — the agent definitions folder (goal port slice F; bit's
-   * briefs are code and the in-app editors are gone). **Quotas is hidden** until the feature it shows arrives
+   * Goal defaults (T1), Agents — the agent definitions folder (goal port slice F) — and Briefs,
+   * its `briefs/` half (A10 B1–B8, bug-forge E). **Quotas is hidden** until the feature it shows arrives
    * (goal-loop slice 7) — hidden, not disabled: a nav entry that leads nowhere is a promise
    * the build cannot keep. General is not designed, so it is left out too.
    */
   import AgentDefinition from "./AgentDefinition.svelte";
   import AgentDefinitions from "./AgentDefinitions.svelte";
   import AgentDeleteDialog from "../components/AgentDeleteDialog.svelte";
+  import BriefDeleteDialog from "../components/BriefDeleteDialog.svelte";
+  import BriefDetail from "./BriefDetail.svelte";
+  import Briefs from "./Briefs.svelte";
   import GoalDefaults from "./GoalDefaults.svelte";
   import type { App } from "../app.svelte";
   import type { TargetSettingsPage } from "../place";
@@ -20,6 +23,7 @@
   const PAGES: readonly { id: TargetSettingsPage; label: string }[] = [
     { id: "goal-defaults", label: "Goal defaults" },
     { id: "agents", label: "Agents" },
+    { id: "briefs", label: "Briefs" },
   ];
 </script>
 
@@ -52,6 +56,12 @@
   <div class="page">
     {#if app.targetSettingsPage === "goal-defaults"}
       <GoalDefaults {app} />
+    {:else if app.targetSettingsPage === "briefs"}
+      {#if app.openBriefMoment !== ""}
+        <BriefDetail {app} />
+      {:else}
+        <Briefs {app} />
+      {/if}
     {:else if app.openAgentName !== ""}
       <AgentDefinition {app} />
     {:else}
@@ -59,6 +69,7 @@
     {/if}
   </div>
   <AgentDeleteDialog {app} />
+  <BriefDeleteDialog {app} />
 </div>
 
 <style>

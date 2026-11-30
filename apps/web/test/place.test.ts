@@ -109,6 +109,20 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/settings/agents",
     { kind: "targetSettings", targetId: T, page: "agents" },
   ],
+  // Target settings › Briefs and one brief read-only (A10 B1, B4; bug-forge E).
+  [
+    "/t/acme-corp/settings/briefs",
+    { kind: "targetSettings", targetId: T, page: "briefs" },
+  ],
+  [
+    "/t/acme-corp/settings/briefs/worker-attempt",
+    {
+      kind: "targetSettings",
+      targetId: T,
+      page: "briefs",
+      brief: "worker-attempt",
+    },
+  ],
 ];
 
 describe("the addressable inventory", () => {
@@ -212,8 +226,7 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/goals/defaults",
     { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
-  // A definition under Agents opens read-only (A10 T5, bug-forge D); the old Briefs page
-  // is Goal defaults until Briefs arrives (phase E).
+  // A definition under Agents opens read-only (A10 T5, bug-forge D).
   [
     "/t/acme-corp/settings/agents/main-agent",
     {
@@ -222,10 +235,6 @@ const GARBAGE: readonly (readonly [string, Place])[] = [
       page: "agents",
       agent: "main-agent",
     },
-  ],
-  [
-    "/t/acme-corp/settings/briefs/worker-attempt",
-    { kind: "targetSettings", targetId: T, page: "goal-defaults" },
   ],
   // Goal defaults has no items under it: the page itself.
   [
