@@ -6114,6 +6114,20 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
       expect(unnamed?.detail).toContain("inconclusive_reason is missing");
       expect(unnamed?.detail).toContain("rate_limited");
       expect(unnamed?.detail).toContain("your attempt has not ended");
+      // Its summary is there, so the refusal is about the reason alone.
+      expect(unnamed?.detail).not.toContain("handoff_summary");
+      // With neither, one refusal names both: one call to fix them, not two.
+      const neither = refusalOf(
+        await endIt(world, started.attemptId, {
+          verdict: "inconclusive",
+          inconclusiveReason: null,
+        }),
+      );
+      expect(neither?.reason).toBe("invalid");
+      expect(neither?.detail).toContain("inconclusive_reason is missing");
+      expect(neither?.detail).toContain(
+        "handoff_summary is missing too — add it in that same call: an inconclusive verdict hands the intent on",
+      );
       const misplaced = refusalOf(
         await endIt(world, started.attemptId, {
           verdict: "negative",

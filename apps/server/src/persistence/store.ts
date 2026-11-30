@@ -1540,6 +1540,10 @@ export const observationReasonRefusal = (
     ? `inconclusive_reason is missing: an inconclusive observation must say why the test could not decide the claim. Add inconclusive_reason with one of: ${inconclusiveReasonChoices()}. Nothing was recorded: send the same observation again under the same operation_id with inconclusive_reason added`
     : `inconclusive_reason was given with a ${outcome} outcome: it belongs only to an inconclusive observation. Remove inconclusive_reason and keep the outcome as you judged it. Nothing was recorded: send the same observation again under the same operation_id without inconclusive_reason`;
 
+/** Why `end_attempt` needs a handoff summary, as its refusals say it. */
+const handoffSummaryNeed = (verdict: string | null): string =>
+  `${verdict === null ? "an end without a verdict" : `${verdict === "inconclusive" ? "an" : "a"} ${verdict} verdict`} hands the intent on, so write the summary the next worker starts from — what you tried, what you saw, what you could not tell and what you would try next`;
+
 /** `end_attempt`'s refusal for the same two problems, about its verdict. */
 export const attemptEndReasonRefusal = (
   problem: "missing" | "misplaced",
@@ -3963,17 +3967,20 @@ const makeStore = Effect.fnUntraced(function* () {
               verdict,
               input.inconclusiveReason,
             );
+            const summary = (input.handoffSummary ?? "").trim();
+            const summaryMissing = verdict !== "positive" && summary === "";
             if (reasonProblem !== undefined) {
               return yield* new MutationError({
                 reason: "invalid",
-                detail: attemptEndReasonRefusal(reasonProblem, verdict),
+                // Both at once when the summary is missing too (live, findings loop F1: a
+                // worker told of one, then of the other, spent two calls on it).
+                detail: `${attemptEndReasonRefusal(reasonProblem, verdict)}${summaryMissing ? `. handoff_summary is missing too — add it in that same call: ${handoffSummaryNeed(verdict)}` : ""}`,
               });
             }
-            const summary = (input.handoffSummary ?? "").trim();
-            if (verdict !== "positive" && summary === "") {
+            if (summaryMissing) {
               return yield* new MutationError({
                 reason: "invalid",
-                detail: `handoff_summary is missing: ${verdict === null ? "an end without a verdict" : `a ${verdict} verdict`} hands the intent on, so write the summary the next worker starts from — what you tried, what you saw, what you could not tell and what you would try next. Nothing was recorded`,
+                detail: `handoff_summary is missing: ${handoffSummaryNeed(verdict)}. Nothing was recorded`,
               });
             }
             if (verdict === "positive") {
