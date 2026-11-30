@@ -14,6 +14,7 @@
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
   import { pillWords, ranAsPlanned, workerFromText } from "../goalFormat";
+  import { defaultInstance } from "../modelPill";
   import type { App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -44,7 +45,7 @@
    * Whether this Resume reopens the attempt's own harness session (bug-forge C4), as the
    * server decides it: the attempt was cut off without a verdict (Paused, or a server stop or
    * crash), no later attempt reopened it, and the same chain worker runs it as the same
-   * definition on the instance it ran on. The server still falls back to fresh when the
+   * definition on the instance it ran on ({@link runsOn}). The server still falls back to fresh when the
    * harness no longer holds the session.
    */
   let reopens = $derived.by(() => {
@@ -59,11 +60,28 @@
       attempt.chainIndex === app.intentDialogWorker &&
       resumeDefinition === attempt.definitionId &&
       worker !== undefined &&
-      (worker.pill.harness === null ||
-        attempt.pill.harness === null ||
-        worker.pill.harness === attempt.pill.harness)
+      intent !== undefined &&
+      attempt.pill.harness !== null &&
+      runsOn(worker.pill.harness, intent.suggestion.instanceId) ===
+        attempt.pill.harness
     );
   });
+  /**
+   * The instance a chain worker's start resolves to, as the server resolves it (bug-forge C4
+   * fix 1, N2): its pill's own instance; for a pill on the default, the intent's suggested
+   * instance when this server configures it, else the default — the first configured one.
+   * The server compares that resolved instance with the one the attempt ran on, so a pill on
+   * the default is a match only while the default is still that instance.
+   */
+  const runsOn = (
+    pill: string | null,
+    suggested: string | null,
+  ): string | undefined =>
+    pill ??
+    (suggested !== null &&
+    app.harnesses.some((instance) => instance.instanceId === suggested)
+      ? suggested
+      : defaultInstance(app.harnesses)?.instanceId);
   let title = $derived(
     dialog === null
       ? ""

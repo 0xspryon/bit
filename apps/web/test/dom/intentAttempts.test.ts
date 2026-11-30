@@ -10,7 +10,13 @@ import type { GoalStatus, IntentView } from "@bit/contracts";
 import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, goalView, intentView, ok } from "../fakeServer";
+import {
+  FakeServer,
+  goalView,
+  harnessInstance,
+  intentView,
+  ok,
+} from "../fakeServer";
 import { mountInto, settle, type Mounted } from "./dom";
 
 let mounted: Mounted[] = [];
@@ -120,11 +126,22 @@ const REOPENED = intentView({
     attempt({
       attemptId: "att_p",
       number: 1,
+      pill: {
+        harness: "claude-code",
+        model: "claude-haiku-4-5",
+        thinking: null,
+      },
       resumedAs: { attemptId: "att_q", number: 2 },
     }),
     attempt({
       attemptId: "att_q",
       number: 2,
+      // What ran: the resolved instance, as the server sends it (`attemptPill`).
+      pill: {
+        harness: "claude-code",
+        model: "claude-haiku-4-5",
+        thinking: null,
+      },
       resumedFrom: "att_p",
       continuesAttempt: { attemptId: "att_p", number: 1 },
     }),
@@ -139,12 +156,28 @@ const REOPENED = intentView({
   ],
 });
 
-const open = async (status: GoalStatus, intentId: string): Promise<App> => {
+/** Claude Code first (the server's default instance), then Pi: the C4 dialog tests'. */
+const INSTANCES = [
+  harnessInstance(),
+  harnessInstance({ instanceId: "pi", displayName: "Pi", isDefault: false }),
+];
+
+const open = async (
+  status: GoalStatus,
+  intentId: string,
+  over: {
+    readonly instances?: typeof INSTANCES;
+    readonly reopened?: IntentView;
+  } = {},
+): Promise<App> => {
   const fake = new FakeServer();
   const goal = goalView({ goalId: "goal_1", status });
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
-  fake.onIntents = () => ok({ intents: [STOPPED, HANDED, REOPENED] });
+  // Other tests draw pills with no instance list, as "Server default".
+  fake.onHarnesses = () => ok(over.instances ?? []);
+  fake.onIntents = () =>
+    ok({ intents: [STOPPED, HANDED, over.reopened ?? REOPENED] });
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -238,7 +271,7 @@ describe("one session, several attempts, on their cards (bug-forge C4)", () => {
   });
 
   test("Resume's dialog says when the same worker reopens the attempt's own session, and when a fresh one starts", async () => {
-    const app = await open("running", "int_3");
+    const app = await open("running", "int_3", { instances: INSTANCES });
     app.openIntentDialog({
       kind: "resume",
       intentId: "int_3",
@@ -262,5 +295,62 @@ describe("one session, several attempts, on their cards (bug-forge C4)", () => {
     expect(text(document.querySelector("#intent-dialog-form"))).toContain(
       "A new attempt continues from attempt 1: it gets the Next-worker handoff brief",
     );
+  });
+
+  test("the dialog's guess matches the server's check: a worker pill on the default reopens only while the default is the instance the attempt ran on (bug-forge C4 fix 1, N2)", async () => {
+    const reopensFor = async (over: Parameters<typeof open>[2]) => {
+      const app = await open("running", "int_3", {
+        instances: INSTANCES,
+        ...over,
+      });
+      app.openIntentDialog({
+        kind: "resume",
+        intentId: "int_3",
+        attemptId: "att_q",
+      });
+      await settle();
+      const shown = document.querySelector(".reopens") !== null;
+      app.closeIntentDialog();
+      for (const each of mounted) each.destroy();
+      mounted = [];
+      return shown;
+    };
+    // The default is Claude Code, where it ran: the server reopens, and so says the dialog.
+    expect(await reopensFor({})).toBe(true);
+    // The default moved to Pi since: the server resolves the pill to Pi and starts fresh.
+    expect(await reopensFor({ instances: [...INSTANCES].reverse() })).toBe(
+      false,
+    );
+    // The intent suggests Pi, which this server configures: the pill resolves to Pi.
+    expect(
+      await reopensFor({
+        reopened: {
+          ...REOPENED,
+          suggestion: { instanceId: "pi", model: null, modelOptions: null },
+        },
+      }),
+    ).toBe(false);
+    // A suggestion this server does not configure falls back to the default, as the server's.
+    expect(
+      await reopensFor({
+        reopened: {
+          ...REOPENED,
+          suggestion: { instanceId: "gone", model: null, modelOptions: null },
+        },
+      }),
+    ).toBe(true);
+    // An attempt that recorded no instance is a match for none.
+    expect(
+      await reopensFor({
+        reopened: {
+          ...REOPENED,
+          attemptList: REOPENED.attemptList.map((each) =>
+            each.attemptId === "att_q"
+              ? { ...each, pill: { ...each.pill, harness: null } }
+              : each,
+          ),
+        },
+      }),
+    ).toBe(false);
   });
 });
