@@ -148,6 +148,12 @@ export const multiCaseInput = (
   limitations: ["A request header is not a network address."],
   untestedDimensions: ["The per-account limit was never approached."],
   addressesDimensions: [],
+  // An inconclusive observation names why (findings loop F1). A test that asks only for
+  // the outcome gets `other`, so it stays a valid write; one about the reason passes its
+  // own, and one about a missing reason takes the key off the result.
+  ...(overrides.outcome === "inconclusive"
+    ? { inconclusiveReason: "other" as const }
+    : {}),
   ...overrides,
 });
 

@@ -31,7 +31,9 @@ import { SqlClient } from "effect/sql";
 
 import {
   DEFAULT_TARGET_CONCURRENT,
+  InconclusiveReason,
   ModelOptionSelection,
+  intentInconclusiveReason,
 } from "@bit/contracts";
 
 import { DatabaseError, asDatabaseError } from "./sql";
@@ -206,6 +208,8 @@ export interface StoredWhatChanged {
   readonly intentsCompleted: readonly {
     readonly intentId: string;
     readonly status: string;
+    /** Why a completed-inconclusive intent is inconclusive (findings loop F1), if named. */
+    readonly inconclusiveReason?: InconclusiveReason;
     readonly question: string;
     readonly completedAt: number;
   }[];
@@ -594,6 +598,34 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             AND completed_at IS NOT NULL AND completed_at >= ${fromTime}
           ORDER BY completed_at, id`,
       );
+      // Every attempt of the intents that came out inconclusive, for the reason their
+      // workers' ends named (findings loop F1): `intentInconclusiveReason` reads the run.
+      const endRows = yield* query(
+        sql<{
+          intent_id: string;
+          chain_run: number | null;
+          end_at: number | null;
+          end_verdict: string | null;
+          end_inconclusive_reason: string | null;
+        }>`SELECT attempts.intent_id AS intent_id, attempts.chain_run AS chain_run,
+            attempts.end_at AS end_at, attempts.end_verdict AS end_verdict,
+            attempts.end_inconclusive_reason AS end_inconclusive_reason
+          FROM attempts JOIN intents ON intents.id = attempts.intent_id
+          WHERE intents.goal_id = ${goalId}
+            AND intents.status = 'completed_inconclusive'
+            AND intents.completed_at IS NOT NULL
+            AND intents.completed_at >= ${fromTime}`,
+      );
+      const isReason = Schema.is(InconclusiveReason);
+      const ends = endRows.map((row) => ({
+        intent_id: row.intent_id,
+        chainRun: row.chain_run === null ? null : Number(row.chain_run),
+        endAt: row.end_at === null ? null : Number(row.end_at),
+        verdict: row.end_verdict,
+        inconclusiveReason: isReason(row.end_inconclusive_reason)
+          ? row.end_inconclusive_reason
+          : null,
+      }));
       const attempts = yield* query(
         sql<{
           id: string;
@@ -637,12 +669,19 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
                 briefedAt: fromTime,
                 briefedAtSequence: fromSequence,
               },
-        intentsCompleted: intents.map((row) => ({
-          intentId: row.id,
-          status: row.status,
-          question: row.question,
-          completedAt: Number(row.completed_at),
-        })),
+        intentsCompleted: intents.map((row) => {
+          const reason = intentInconclusiveReason(
+            row.status,
+            ends.filter((end) => end.intent_id === row.id),
+          );
+          return {
+            intentId: row.id,
+            status: row.status,
+            ...(reason === undefined ? {} : { inconclusiveReason: reason }),
+            question: row.question,
+            completedAt: Number(row.completed_at),
+          };
+        }),
         attemptsEnded: attempts.map((row) => ({
           attemptId: row.id,
           intentId: row.intent_id,

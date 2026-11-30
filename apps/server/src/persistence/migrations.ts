@@ -2337,6 +2337,37 @@ const briefRecords = statements(
 );
 
 /**
+ * `0031`: **why an inconclusive result is inconclusive** (findings loop F1).
+ *
+ * - `observations.inconclusive_reason` — the reason an observation whose `outcome` is
+ *   `inconclusive` names (`record_observation`).
+ * - `attempts.end_inconclusive_reason` — the reason a worker names when it ends its attempt
+ *   with the verdict `inconclusive` (`end_attempt`), beside `0028`'s end columns.
+ *
+ * Each `CHECK` holds the half of the pairing every row can keep: **a reason only on an
+ * inconclusive result**. It does not require one, because the inconclusive observations and
+ * ends recorded before this migration have none and none is invented for them — "required"
+ * is held where a new result is written (the store's two writes, which answer the tool with
+ * a sentence). `IS`, not `=`, so a null verdict cannot pass the check as unknown.
+ *
+ * The check does not list the reasons. The list is the contract's (`InconclusiveReason`),
+ * which gates every write and every read of the column; a later slice adds a reason, and a
+ * list in the `CHECK` would make that a rebuild of two tables other tables reference.
+ *
+ * Nothing is backfilled.
+ */
+const inconclusiveReason = statements(
+  `ALTER TABLE observations ADD COLUMN inconclusive_reason TEXT CHECK (
+     inconclusive_reason IS NULL
+     OR (outcome IS 'inconclusive' AND length(inconclusive_reason) > 0)
+   )`,
+  `ALTER TABLE attempts ADD COLUMN end_inconclusive_reason TEXT CHECK (
+     end_inconclusive_reason IS NULL
+     OR (end_verdict IS 'inconclusive' AND length(end_inconclusive_reason) > 0)
+   )`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2385,6 +2416,7 @@ export const MIGRATIONS: Record<
   "0028_attempt_end": attemptEnd,
   "0029_attempt_session_reopen": attemptSessionReopen,
   "0030_brief_records": briefRecords,
+  "0031_inconclusive_reason": inconclusiveReason,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

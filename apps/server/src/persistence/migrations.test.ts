@@ -1421,6 +1421,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [28, "attempt_end"],
       [29, "attempt_session_reopen"],
       [30, "brief_records"],
+      [31, "inconclusive_reason"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2875,7 +2876,11 @@ describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
         return {
           columns: columns
             .map((column) => column.name)
-            .filter((name) => name.startsWith("end_")),
+            // 0031's `end_inconclusive_reason` has its own tests below.
+            .filter(
+              (name) =>
+                name.startsWith("end_") && name !== "end_inconclusive_reason",
+            ),
           kept,
           fresh,
         };
@@ -3059,5 +3064,219 @@ describe("0030: briefs as records (bug-forge E)", () => {
     expect(read.defaults).toEqual([
       { claimed_by: "[]", seeded_revision: null, unknown_variables: "[]" },
     ]);
+  });
+});
+
+describe("0031: why an inconclusive result is inconclusive (findings loop F1)", () => {
+  const observation = (
+    sql: SqlClient.SqlClient,
+    id: string,
+    sequence: number,
+    outcome: string,
+    reason?: string | null,
+  ) =>
+    reason === undefined
+      ? sql`INSERT INTO observations (id, sequence, record_format, target_id,
+              intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+              outcome, interpretation, limitations, untested_dimensions, recorded_at,
+              setup, cases)
+            VALUES (${id}, ${sequence}, 'case_based', 't', 'i-1', 'a-1', 's', 'w',
+              'claim', ${outcome}, 'i', '[]', '[]', 35, 'setup', '[]')`
+      : sql`INSERT INTO observations (id, sequence, record_format, target_id,
+              intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+              outcome, inconclusive_reason, interpretation, limitations,
+              untested_dimensions, recorded_at, setup, cases)
+            VALUES (${id}, ${sequence}, 'case_based', 't', 'i-1', 'a-1', 's', 'w',
+              'claim', ${outcome}, ${reason}, 'i', '[]', '[]', 35, 'setup', '[]')`;
+  const attempt = (
+    sql: SqlClient.SqlClient,
+    id: string,
+    verdict: string | null,
+    reason?: string | null,
+  ) =>
+    reason === undefined
+      ? sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+              model_id, status, started_at, ended_at, end_at, end_verdict, end_reason,
+              end_summary, end_operation_id)
+            VALUES (${id}, 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40, 39,
+              ${verdict}, 'why', 'summary', ${`op-${id}`})`
+      : sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+              model_id, status, started_at, ended_at, end_at, end_verdict, end_reason,
+              end_summary, end_operation_id, end_inconclusive_reason)
+            VALUES (${id}, 'i-1', 't', 'w', 'p', 'm', 'succeeded', 30, 40, 39,
+              ${verdict}, 'why', 'summary', ${`op-${id}`}, ${reason})`;
+
+  test("upgrading a 0030 database keeps its inconclusive observations and attempt ends, with no reason invented", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 31,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        // The rows alone are under test: the goal and intent they would name are not seeded.
+        yield* sql.unsafe("PRAGMA foreign_keys = OFF");
+        yield* attempt(sql, "a-1", "inconclusive");
+        yield* attempt(sql, "a-2", "negative");
+        yield* attempt(sql, "a-3", null);
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id,
+              model_id, status, started_at)
+            VALUES ('a-4', 'i-1', 't', 'w', 'p', 'm', 'running', 30)`;
+        yield* observation(sql, "o-1", 1, "inconclusive");
+        yield* observation(sql, "o-2", 2, "positive");
+        yield* observation(sql, "o-3", 3, "negative");
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          observations: yield* sql<
+            Record<string, unknown>
+          >`SELECT id, sequence, outcome, tested_claim, interpretation, setup,
+              inconclusive_reason
+            FROM observations ORDER BY id`,
+          attempts: yield* sql<
+            Record<string, unknown>
+          >`SELECT id, status, end_at, end_verdict, end_reason, end_summary,
+              end_operation_id, end_inconclusive_reason
+            FROM attempts ORDER BY id`,
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    expect(after.observations).toEqual(
+      (
+        [
+          ["o-1", 1, "inconclusive"],
+          ["o-2", 2, "positive"],
+          ["o-3", 3, "negative"],
+        ] as const
+      ).map(([id, sequence, outcome]) => ({
+        id,
+        sequence,
+        outcome,
+        tested_claim: "claim",
+        interpretation: "i",
+        setup: "setup",
+        inconclusive_reason: null,
+      })),
+    );
+    expect(after.attempts).toEqual([
+      {
+        id: "a-1",
+        status: "succeeded",
+        end_at: 39,
+        end_verdict: "inconclusive",
+        end_reason: "why",
+        end_summary: "summary",
+        end_operation_id: "op-a-1",
+        end_inconclusive_reason: null,
+      },
+      {
+        id: "a-2",
+        status: "succeeded",
+        end_at: 39,
+        end_verdict: "negative",
+        end_reason: "why",
+        end_summary: "summary",
+        end_operation_id: "op-a-2",
+        end_inconclusive_reason: null,
+      },
+      {
+        id: "a-3",
+        status: "succeeded",
+        end_at: 39,
+        end_verdict: null,
+        end_reason: "why",
+        end_summary: "summary",
+        end_operation_id: "op-a-3",
+        end_inconclusive_reason: null,
+      },
+      {
+        id: "a-4",
+        status: "running",
+        end_at: null,
+        end_verdict: null,
+        end_reason: null,
+        end_summary: null,
+        end_operation_id: null,
+        end_inconclusive_reason: null,
+      },
+    ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+  });
+
+  test("a reason is kept only on an inconclusive result; an inconclusive result may have none; a blank reason is refused", async () => {
+    const path = newDatabasePath();
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const read = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql.unsafe("PRAGMA foreign_keys = OFF");
+        const observations = [];
+        for (const [id, outcome, reason] of [
+          ["o-inc", "inconclusive", "rate_limited"],
+          ["o-inc-none", "inconclusive", null],
+          ["o-inc-blank", "inconclusive", ""],
+          ["o-pos", "positive", "rate_limited"],
+          ["o-neg", "negative", "other"],
+          ["o-pos-none", "positive", null],
+        ] as const)
+          observations.push([
+            id,
+            (yield* Effect.result(
+              observation(sql, id, observations.length + 1, outcome, reason),
+            ))._tag,
+          ]);
+        const attempts = [];
+        for (const [id, verdict, reason] of [
+          ["a-inc", "inconclusive", "out_of_time"],
+          ["a-inc-none", "inconclusive", null],
+          ["a-inc-blank", "inconclusive", ""],
+          ["a-pos", "positive", "out_of_time"],
+          ["a-neg", "negative", "other"],
+          // A wind-down's end without a verdict: a null verdict must not pass as unknown.
+          ["a-none", null, "out_of_time"],
+          ["a-none-none", null, null],
+        ] as const)
+          attempts.push([
+            id,
+            (yield* Effect.result(attempt(sql, id, verdict, reason)))._tag,
+          ]);
+        // An update cannot move a reason onto another result either.
+        const moved = yield* Effect.result(
+          sql`UPDATE attempts SET end_verdict = 'negative' WHERE id = 'a-inc'`,
+        );
+        return { observations, attempts, moved: moved._tag };
+      }),
+    );
+    expect(read.observations).toEqual([
+      ["o-inc", "Success"],
+      ["o-inc-none", "Success"],
+      ["o-inc-blank", "Failure"],
+      ["o-pos", "Failure"],
+      ["o-neg", "Failure"],
+      ["o-pos-none", "Success"],
+    ]);
+    expect(read.attempts).toEqual([
+      ["a-inc", "Success"],
+      ["a-inc-none", "Success"],
+      ["a-inc-blank", "Failure"],
+      ["a-pos", "Failure"],
+      ["a-neg", "Failure"],
+      ["a-none", "Failure"],
+      ["a-none-none", "Success"],
+    ]);
+    expect(read.moved).toBe("Failure");
   });
 });
