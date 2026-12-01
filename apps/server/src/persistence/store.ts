@@ -584,7 +584,8 @@ export type CallerIdentity =
  * `recordRoundSteer` (and, until 2026-11-07, `endGoalAsAgent`). What remains host-authorised is the work the
  * *operator* does — creating a goal, abandoning an intent, opening a round from the browser
  * — and that is a different claim rather than an unfinished one. An earlier version of this
- * comment said `create_exploration_intent` would take a round caller "in slice 7"; it does.
+ * comment said `add_intent` (the creation tool's name until findings loop F5) would take a
+ * round caller "in slice 7"; it does.
  */
 export interface HostContext {
   readonly callerScope: string;
@@ -602,7 +603,7 @@ export interface HostContext {
  * | Scope                        | Caller          | May write                                        |
  * | ---------------------------- | --------------- | ------------------------------------------------ |
  * | `<targetId>/<attemptId>`     | a worker attempt | `record_observation`, `record_asset`             |
- * | `<targetId>/round/<roundId>` | a planner round  | `create_exploration_intent`, and a round disposition            |
+ * | `<targetId>/round/<roundId>` | a planner round  | its intents (the three `create_…_intent` tools), and a round disposition |
  * | `<targetId>/goal/<goalId>`   | a goal agent     | a round steer, and the goal's own ending         |
  * | `<targetId>/import/<importId>` | the scope importer | scope entries, and imported assets           |
  * | `<targetId>/operator`        | the host, acting for the operator | goals, intents, claims, abandonments |
@@ -3716,7 +3717,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * ended: a true statement, and the one this check is deliberately permissive for.
    *
    * An earlier version of this comment said slice 7 *would* close it and that nothing
-   * called `create_exploration_intent` with a round caller yet. Both were true when written and a reader
+   * called `add_intent` (the tool's name then) with a round caller yet. Both were true when written and a reader
    * would now conclude the gap is open.
    */
   const checkRoundAuthority = Effect.fnUntraced(function* (
@@ -6353,7 +6354,8 @@ const makeStore = Effect.fnUntraced(function* () {
    * could be spent by somebody else would be a bug: **a caller scope names exactly one
    * round**. `callerScopeOf` builds it as `<targetId>/round/<roundId>` from ids minted by
    * `identifier.ts`, never from anything a model or an operator supplied, so no two rounds
-   * share a scope and no other kind of caller can write an `create_exploration_intent` receipt into one.
+   * share a scope and no other kind of caller can write an `add_intent` receipt into one —
+   * the operation every creation tool records, whatever the tool is called (see below).
    *
    * Preferred to a `created_by_round_id` column on `intents` because that column would be
    * written and never read: the budget is the only question anybody asks of it, the
@@ -6401,7 +6403,7 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
-   * The round-scoped checks `create_exploration_intent` makes that the host's own path does not.
+   * The round-scoped checks a round's creation tools make that the host's own path does not.
    *
    * Two hooks rather than one, because the two groups of checks can only be made at
    * different points in the write below and putting them in one place would mean doing a
@@ -7327,7 +7329,7 @@ const makeStore = Effect.fnUntraced(function* () {
              * Not a second call the handler makes afterwards, and the difference is not
              * tidiness: a sweep that settled this round between the write and a follow-up
              * read would make that read refuse `stale`, and the planner would be told its
-             * successful `create_exploration_intent` had failed. In here the count sees the receipt this
+             * successful creation had failed. In here the count sees the receipt this
              * transaction just wrote — and on a *replay* it sees the one the original
              * wrote — so the number is right on both paths.
              */
@@ -10112,7 +10114,7 @@ const makeStore = Effect.fnUntraced(function* () {
    *   nothing.
    *
    * **A round whose budget is spent may still record a disposition**, and nothing here has
-   * to do anything for that to be true: the budget lives on the `create_exploration_intent` path alone
+   * to do anything for that to be true: the budget lives on the intent-creation path alone
    * (`RoundIntentRefused.budget_spent`), and this write consults it nowhere. Said plainly
    * because it is a requirement, and a requirement satisfied by an absence is one a later
    * change can break without noticing.
@@ -10281,7 +10283,8 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /*
-   * One page of a goal's rounds, newest first, with each round's `create_exploration_intent` count in the
+   * One page of a goal's rounds, newest first, with each round's count of created intents
+   * (its `add_intent` receipts, the operation all three creation tools record) in the
    * same statement, and how many rounds the goal has (goal port G2, G1 review L4): the
    * Planner tab's list, read every few seconds while a round runs. `roundsForGoal` reads
    * every round and counts per round, which the briefing's round numbering needs and a
@@ -14787,7 +14790,7 @@ export class ObservationStore extends Context.Service<
         DatabaseError | StoredRowError
       >;
       /**
-       * The newest `limit` rounds of one goal with their `create_exploration_intent` counts, in one
+       * The newest `limit` rounds of one goal with how many intents each created, in one
        * statement, and how many rounds the goal has (goal port G2, G1 review L4).
        */
       readonly roundPageForGoal: (

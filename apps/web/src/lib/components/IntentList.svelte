@@ -628,8 +628,13 @@
                   notConfirmed={intentNotConfirmed(intent)}
                 />
                 {#if intentKindAside(intent) !== undefined}
-                  <!-- How strong the result is: "markers absent · 2 workers". -->
-                  <span class="aside" data-kind-result
+                  <!-- How strong the result is: "markers absent · 2 workers". It wraps
+                       rather than being cut (F5 review 1, N1): at 1280 px "precondition
+                       unreachable · 1 worker" lost its worker count to the ellipsis. -->
+                  <span
+                    class="aside wraps"
+                    data-kind-result
+                    title={intentKindAside(intent)}
                     >{intentKindAside(intent)}</span
                   >
                 {/if}
@@ -1130,6 +1135,12 @@
   }
   .aside.warn {
     color: var(--state-fg-warning);
+  }
+  /* A result's strength is read whole: two lines fit the row's height. */
+  .aside.wraps {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
   }
   .num {
     padding: 0 12px;
