@@ -52,6 +52,7 @@ import {
   describeScopeState,
   END_ATTEMPT_RESULT_LINES,
   resultDismissedDetail,
+  resultVoidedDetail,
   EndAttemptInputWire,
   EndAttemptResultWire,
   InconclusiveReason,
@@ -1105,10 +1106,15 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                   kind: Parameters<typeof resultDismissedDetail>[0]["kind"],
                   reason: string,
                   dismissal: number,
+                  /** Voided, not dismissed (F5 review 1, N3): whose decision it was. */
+                  voidedBy?: "triager" | "operator",
                 ) =>
                   new EndAttemptRefused({
                     reason: "triage_dismissed",
-                    detail: resultDismissedDetail({ kind, reason, dismissal }),
+                    detail:
+                      voidedBy === undefined
+                        ? resultDismissedDetail({ kind, reason, dismissal })
+                        : resultVoidedDetail({ kind, reason }),
                   });
                 const begun = yield* onWorkersStore(stores, store, (target) =>
                   target.beginAttemptEnd(caller, input),
@@ -1119,6 +1125,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                     begun.resultKind,
                     begun.reason,
                     begun.dismissal,
+                    begun.voidedBy,
                   );
                 const settled = yield* triage.value
                   .check(
@@ -1141,6 +1148,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                     settled.resultKind ?? "fact_check",
                     settled.reason,
                     settled.dismissal,
+                    settled.voidedBy,
                   );
                 if (settled._tag !== "ended")
                   return yield* new EndAttemptRefused({

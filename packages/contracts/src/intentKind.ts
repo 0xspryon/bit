@@ -567,6 +567,22 @@ export const resultDismissedDetail = (input: {
 };
 
 /**
+ * What `end_attempt` says when a result was **voided, not dismissed** (F5 review 1, N3): the
+ * positive observation it rested on was dismissed while the result was being checked — by
+ * the operator's Dismiss, or by a re-check — so the check came to nothing. It used to be
+ * told as "The triager dismissed this result (dismissal 1 of 3)" and counted as one of the
+ * worker's three: wrong about who decided, and about what was decided. `reason` is the
+ * row's own sentence, which names who dismissed the observation and why.
+ */
+export const resultVoidedDetail = (input: {
+  readonly kind: IntentKind;
+  readonly reason: string;
+}): string => {
+  const field = RESULT_FIELD[input.kind] ?? "the result";
+  return `${input.reason.trim()} That is not the triager's verdict on your result, and it counts as none of its ${String(MAX_RESULT_DISMISSALS)} dismissals. Your attempt was NOT ended and is still running, and nothing was recorded. If other requests show it, record them with record_observation as a positive, citing them, then call end_attempt with ${field} again under a new operation_id. Without a positive observation that stands, the result is ${notShownResult(input.kind)}.`;
+};
+
+/**
  * What `end_attempt` says to a positive result sent again over **only the requests an
  * earlier check of it already dismissed** (F5 review 1, F2): it is not checked again. A
  * new reason does not change what the requests show — that was the route by which a

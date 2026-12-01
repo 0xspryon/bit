@@ -1646,7 +1646,35 @@ interface TriageSettleRow {
   readonly observation_id: string | null;
   /** `observation`, or `result` for a positive result checked in `end_attempt` (F5). */
   readonly subject: string;
+  readonly decided_by: string | null;
 }
+
+/**
+ * Whether a result's row is one **voided** rather than dismissed (F5 review 1, N3): the
+ * positive it rested on was dismissed while the result was checked, so the check came to
+ * nothing. The row keeps F4's shape — `dismissed`, with no observation under it — and is
+ * told apart by having **no dismissal number**: it was nobody's verdict on the result, so
+ * it counts as none of the worker's three, is no evidence the requests were checked, and
+ * contests no observation. `VOIDED_RESULT_SQL` is the same test in a statement.
+ */
+const isVoidedResult = (row: {
+  readonly subject: string;
+  readonly status: string;
+  readonly dismissal: number | null;
+  readonly observation_id: string | null;
+}): boolean =>
+  row.subject === "result" &&
+  row.status === "dismissed" &&
+  row.dismissal === null &&
+  row.observation_id === null;
+
+/** {@link isVoidedResult} as a condition on `observation_triage`. */
+const VOIDED_RESULT_SQL =
+  "(subject = 'result' AND status = 'dismissed' AND dismissal IS NULL AND observation_id IS NULL)";
+
+/** Who a voided result's row names: whoever dismissed the positive it rested on. */
+const voidedByOf = (decidedBy: string | null): "triager" | "operator" =>
+  decidedBy === "operator" ? "operator" : "triager";
 
 /** What {@link ObservationStore.beginTriage} answers. */
 export type TriageBegun =
@@ -1676,6 +1704,12 @@ export type TriageSettled = {
       readonly dismissal: number;
       /** The intent's kind, for a dismissed **result**: what its refusal names. */
       readonly resultKind?: IntentKind;
+      /**
+       * Set when a result was **voided, not dismissed** (F5 review 1, N3): the positive it
+       * rested on was dismissed while it was checked, by whoever this names. No verdict
+       * of the triager's on the result, and no dismissal of the worker's three.
+       */
+      readonly voidedBy?: "triager" | "operator";
     }
 );
 
@@ -1690,6 +1724,8 @@ export type AttemptEndBegun =
       readonly reason: string;
       readonly dismissal: number;
       readonly resultKind: IntentKind;
+      /** See {@link TriageSettled}: voided, by whom, rather than dismissed. */
+      readonly voidedBy?: "triager" | "operator";
     };
 
 /**
@@ -4580,7 +4616,7 @@ const makeStore = Effect.fnUntraced(function* () {
       yield* sql<TriageSettleRow>`SELECT id, target_id, intent_id, attempt_id,
           operation_key, operation_id, caller_scope, harness_session_id, worker_id,
           request_hash, claim_key, tested_claim, input, status, verdict_reason,
-          dismissal, observation_id, subject
+          dismissal, observation_id, subject, decided_by
         FROM observation_triage WHERE id = ${triageId}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
       );
@@ -4622,6 +4658,9 @@ const makeStore = Effect.fnUntraced(function* () {
         dismissal: Number(row.dismissal ?? 1),
         ...(row.subject === "result"
           ? { resultKind: (yield* intentKindFacts(row.intent_id)).kind }
+          : {}),
+        ...(isVoidedResult(row)
+          ? { voidedBy: voidedByOf(row.decided_by) }
           : {}),
         ...base,
       };
@@ -5073,7 +5112,11 @@ const makeStore = Effect.fnUntraced(function* () {
                 status: string;
                 verdict_reason: string | null;
                 dismissal: number | null;
-              }>`SELECT id, request_hash, status, verdict_reason, dismissal
+                observation_id: string | null;
+                subject: string;
+                decided_by: string | null;
+              }>`SELECT id, request_hash, status, verdict_reason, dismissal,
+                    observation_id, subject, decided_by
                   FROM observation_triage WHERE operation_key = ${key}`.pipe(
                 Effect.mapError(asDatabaseError("transaction")),
               );
@@ -5087,6 +5130,9 @@ const makeStore = Effect.fnUntraced(function* () {
                     reason: row.verdict_reason ?? "",
                     dismissal: Number(row.dismissal ?? 1),
                     resultKind: (yield* intentKindFacts(worker.intentId)).kind,
+                    ...(isVoidedResult(row)
+                      ? { voidedBy: voidedByOf(row.decided_by) }
+                      : {}),
                   };
                 if (row.status === "running")
                   return { _tag: "running" as const, triageId: row.id };
@@ -5185,7 +5231,8 @@ const makeStore = Effect.fnUntraced(function* () {
               }>`SELECT requests FROM observation_triage
                   WHERE attempt_id IN ${sql.in(counted.chain)}
                     AND subject = 'result' AND status = 'dismissed'
-                    AND claim_key = ${claimKey}`.pipe(
+                    AND claim_key = ${claimKey}
+                    AND NOT ${sql.literal(VOIDED_RESULT_SQL)}`.pipe(
                 Effect.mapError(asDatabaseError("transaction")),
               );
               const dismissedOver = new Set(
@@ -5293,15 +5340,64 @@ const makeStore = Effect.fnUntraced(function* () {
       Effect.mapError(asDatabaseError("transaction")),
     );
     const anchor = anchors[0]?.id;
-    // A result with no positive observation left under it does not stand either.
-    const settled =
-      outcome.status !== "dismissed" && anchor === undefined
-        ? ({
-            status: "dismissed",
-            reason:
-              "The positive observation this result rested on was dismissed while it was checked.",
-          } as const)
-        : outcome;
+    /*
+     * A result with no positive observation left under it does not stand — and is not
+     * **dismissed** either (F5 review 1, N3). The observation it rested on was dismissed
+     * while the result was checked, by the operator's Dismiss or by a re-check: that is
+     * not the triager's verdict on the result. So the row is voided — who dismissed the
+     * observation, no dismissal number — the worker's three are untouched, and the
+     * refusal it reads says whose decision it was. (A real dismissal of the result is
+     * the triager's and is handled below, whatever happened to the observation.)
+     */
+    if (outcome.status !== "dismissed" && anchor === undefined) {
+      const by = yield* sql<{
+        decided_by: string | null;
+        verdict_reason: string | null;
+      }>`SELECT decided_by, verdict_reason FROM observation_triage
+          WHERE attempt_id = ${row.attempt_id} AND subject = 'observation'
+            AND status = 'dismissed' AND observation_id IS NOT NULL
+          ORDER BY updated_at DESC, id DESC LIMIT 1`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      const voidedBy = voidedByOf(by[0]?.decided_by ?? null);
+      const reason = `Not checked to its end: the positive observation this result rested on was dismissed by ${voidedBy === "operator" ? "the operator" : "a re-check of the triager's"} while the result was with the triager${(by[0]?.verdict_reason ?? "").trim() === "" ? "." : ` (${(by[0]?.verdict_reason ?? "").trim()})`}`;
+      yield* sql`UPDATE observation_triage
+          SET status = 'dismissed', verdict_reason = ${reason},
+              decided_by = ${voidedBy}, dismissal = NULL, updated_at = ${at}
+          WHERE id = ${row.id}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      yield* appendEvent({
+        kind: "observation.triage.dismissed",
+        targetId: row.target_id,
+        intentId: row.intent_id,
+        attemptId: row.attempt_id,
+        callerScope: row.caller_scope,
+        operation: "triage",
+        operationId: row.operation_id,
+        subjectId: row.id,
+        payload: {
+          triageId: row.id,
+          subject: "result",
+          // Voided, not a dismissal of the worker's three: no number.
+          voided: true,
+          testedClaim: row.tested_claim,
+          decidedBy: voidedBy,
+          reason,
+        },
+        recordedAt: at,
+      });
+      return {
+        _tag: "dismissed" as const,
+        reason,
+        // No dismissal of the result was counted; the number is not said.
+        dismissal: 0,
+        resultKind: facts.kind,
+        voidedBy,
+        ...base,
+      };
+    }
+    const settled = outcome;
     if (settled.status === "dismissed") {
       const dismissal = yield* dismissTriageRow(row, settled.reason, at);
       return {
@@ -8913,6 +9009,7 @@ const makeStore = Effect.fnUntraced(function* () {
             FROM observation_triage
             WHERE attempt_id IN ${sql.in(attempts)}
               AND subject = 'result' AND status IN ('valid', 'dismissed')
+              AND NOT ${sql.literal(VOIDED_RESULT_SQL)}
             ORDER BY updated_at, id`.pipe(
           Effect.mapError(asDatabaseError("query")),
         );

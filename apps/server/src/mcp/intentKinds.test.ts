@@ -1612,6 +1612,97 @@ describe("what the triage of a result is held to", () => {
     }
   });
 
+  test("a result whose only positive was dismissed by the operator while it was checked is voided, not dismissed: said as the operator's, counted as none of the three, and no bar to a later check (F5 review 1, N3 and L6)", async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "Exports are scoped to the caller's account.",
+      question: "Request another account's export.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const by = await worker(intentId);
+    // Its positive could not be checked: recorded, pending, the operator's to settle.
+    script.push({
+      status: "pending",
+      cause: "proxy_unreachable",
+      reason: "the proxy's tools failed",
+    });
+    const recorded = await by.call(
+      "record_observation",
+      multiCaseWireArgs({
+        operation_id: op("obs"),
+        requests: [{ caido_id: "5012", kind: "sent" }],
+      }),
+    );
+    expect(recorded.isError).toBe(false);
+    const positive = (await claims(by.attemptId)).find(
+      (each) => each.subject === "observation",
+    );
+    expect(positive?.status).toBe("pending");
+
+    const ran = checks;
+    let release: () => void = () => undefined;
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The triager would have called the result valid.
+    script.push({ status: "valid", reason: "5012 shows it." });
+    const end = (operationId: string) =>
+      by.call("end_attempt", {
+        operation_id: operationId,
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      });
+    const operationId = op("end");
+    let first: Answer;
+    try {
+      const sent = end(operationId);
+      for (let tries = 0; tries < 200 && checks === ran; tries += 1)
+        await Bun.sleep(10);
+      // While it is checked, the operator dismisses the observation under it.
+      await withStore((store) =>
+        store.resolvePendingTriage(positive?.triageId ?? "", {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "5012 is alice's own export.",
+        }),
+      );
+      release();
+      first = await sent;
+    } finally {
+      release();
+      hold = undefined;
+    }
+    expect(first.data["reason"]).toBe("triage_dismissed");
+    const detail = refused(first);
+    expect(detail).toBe(
+      "Not checked to its end: the positive observation this result rested on was dismissed by the operator while the result was with the triager (5012 is alice's own export.) That is not the triager's verdict on your result, and it counts as none of its 3 dismissals. Your attempt was NOT ended and is still running, and nothing was recorded. If other requests show it, record them with record_observation as a positive, citing them, then call end_attempt with fact_check_result again under a new operation_id. Without a positive observation that stands, the result is fact_check_result 'not_confirmed' with verdict 'negative', or with verdict 'inconclusive' when you could not decide.",
+    );
+    expect(detail).not.toContain("The triager dismissed this result");
+    expect(detail).not.toContain("dismissal 1 of 3");
+    // The row: dismissed, by the operator, with no dismissal number; no end written.
+    const voided = (await claims(by.attemptId)).find(
+      (each) => each.subject === "result",
+    );
+    expect(voided?.status).toBe("dismissed");
+    expect(voided?.decidedBy).toBe("operator");
+    expect(voided?.dismissal).toBeNull();
+    expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+    // The same call again is answered the same way, and checks nothing.
+    expect(refused(await end(operationId))).toBe(detail);
+    expect(checks).toBe(ran + 1);
+
+    // A new positive over the very same request, and the result is checked again: the
+    // voided row is no evidence that request was ever checked, so nothing bars it — and
+    // a real dismissal now is the first of three, not the second.
+    await observe(by, "positive", "The export held account B's rows.");
+    script.push({ status: "dismissed", reason: "5012 shows her own rows." });
+    const second = refused(await end(op("end")));
+    expect(second).toContain("The triager dismissed this result");
+    expect(second).toContain("dismissal 1 of 3");
+    expect(checks).toBe(ran + 2);
+  });
+
   test("the third dismissal names the result that can still be given, and a fourth call is not checked", async () => {
     const { by, end } = await checked("fact_check");
     const ran = checks;
