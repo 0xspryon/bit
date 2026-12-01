@@ -24,6 +24,7 @@
     TRIAGE_CAUSE_LABELS,
     citedRequestWords,
     type IntentView,
+    type ObservationTriage,
   } from "@bit/contracts";
 
   import AttemptChip from "./AttemptChip.svelte";
@@ -96,6 +97,21 @@
     );
     return found === undefined ? "" : `attempt ${String(found.number)}`;
   };
+
+  /**
+   * Why an observation is contested, as a sentence (F5 review 1, L8 / M3): who dismissed
+   * which attempt's result over a request it cites, and why. The result is its own
+   * attempt's, or — after a pause or a Resume — that of another attempt of the same
+   * harness session (F5 review 2, L5), which is then named.
+   */
+  const contestedWhy = (
+    contested: NonNullable<ObservationTriage["contested"]>,
+  ): string =>
+    `${contested.decidedBy === "operator" ? "You" : "The triager"} dismissed the result ${
+      contested.byAttemptId === undefined
+        ? "this attempt ended with"
+        : `${attemptNumber(contested.byAttemptId) || "another attempt"} ended with, in the same worker session,`
+    } over a request this observation cites${contested.reason === null ? "" : `: ${contested.reason}`} The observation still stands; bit does not decide between the two checks.`;
 
   /** What came of a goal agent's critical request (slice 6a), in a few words. */
   const criticalOutcome = (
@@ -1077,7 +1093,7 @@
                   <span
                     class="triage-chip contested"
                     data-contested
-                    title={`${observation.triage.contested.decidedBy === "operator" ? "You" : "The triager"} dismissed the result this attempt ended with over a request this observation cites${observation.triage.contested.reason === null ? "" : `: ${observation.triage.contested.reason}`} The observation still stands; bit does not decide between the two checks.`}
+                    title={contestedWhy(observation.triage.contested)}
                     >Contested by its attempt's result check</span
                   >
                 {/if}

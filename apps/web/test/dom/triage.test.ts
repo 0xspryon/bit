@@ -313,6 +313,37 @@ describe("an observation its own attempt's result check contests (F5 review 1, L
     );
   });
 
+  test("contested by a later attempt of the same worker session — after a pause — it names that attempt (F5 review 2, L5)", async () => {
+    await openGoal("int_1", (fake) => {
+      fake.onGoalObservations = () =>
+        ok({
+          observations: [
+            {
+              ...OBSERVATION,
+              triage: {
+                triageId: "tri_3",
+                status: "valid",
+                cause: null,
+                decidedBy: "triager",
+                contested: {
+                  triageId: "tri_8",
+                  reason: "6204 shows the limit documented, not enforced.",
+                  decidedBy: "triager",
+                  byAttemptId: "att_later",
+                },
+              },
+            },
+          ],
+        });
+    });
+    // The attempt is not one of this intent's listed ones here, so it is not numbered.
+    expect(
+      document.querySelector("[data-contested]")?.getAttribute("title"),
+    ).toBe(
+      "The triager dismissed the result another attempt ended with, in the same worker session, over a request this observation cites: 6204 shows the limit documented, not enforced. The observation still stands; bit does not decide between the two checks.",
+    );
+  });
+
   test("an observation whose triage is uncontested shows no mark", async () => {
     await openGoal("int_1");
     expect(document.querySelector("[data-contested]")).toBeNull();

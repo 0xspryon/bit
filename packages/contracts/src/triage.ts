@@ -354,15 +354,19 @@ export const ObservationTriage = Schema.Struct({
   decidedBy: Schema.NullOr(TriageDecider),
   /**
    * **Contested by its attempt's result check** (F5 review 1, L8 / M3). Present when the
-   * newest settled check of the result its own attempt ended with — over a request this
+   * newest settled check of the result its worker ended with — over a request this
    * observation cites — came to *dismissed*.
+   *
+   * Its worker is its harness session (F5 review 2, L5): the attempt that recorded it, or
+   * one that reopened the same session after a pause or a Resume. The guard, the gate and
+   * the dismissal count follow the session, and so does the mark.
    *
    * The two triage points can disagree on identical evidence: seen live, a weak triager
    * called an observation valid and then dismissed the attempt's result over the same
    * request. bit does not decide which check was right, and it does not dismiss the
    * observation — the same triager may be the one that is wrong. It stops presenting the
    * observation as settled: the mark travels with the observation's triage state, so
-   * every reader of one has the other. It goes when a later check of that attempt's
+   * every reader of one has the other. It goes when a later check of that session's
    * result over one of the same requests stands as valid.
    */
   contested: Schema.optionalKey(
@@ -372,6 +376,12 @@ export const ObservationTriage = Schema.Struct({
       /** The triager's reason, or the operator's. Untrusted text. */
       reason: Schema.NullOr(Schema.String),
       decidedBy: Schema.NullOr(TriageDecider),
+      /**
+       * The attempt whose result check it was, when that is **another** attempt of the
+       * same harness session — the one that carried the session on, or the one it
+       * continued (L5). Absent when it was the observation's own attempt.
+       */
+      byAttemptId: Schema.optionalKey(Schema.String),
     }),
   ),
 });
@@ -385,7 +395,12 @@ export const observationTriageWords = (triage: {
   readonly status: string;
   readonly cause: TriageCause | null;
   readonly decidedBy?: TriageDecider | null;
-  readonly contested?: { readonly decidedBy: TriageDecider | null } | undefined;
+  readonly contested?:
+    | {
+        readonly decidedBy: TriageDecider | null;
+        readonly byAttemptId?: string | undefined;
+      }
+    | undefined;
 }): string =>
   `${
     triage.status === "valid"
@@ -403,7 +418,12 @@ export const observationTriageWords = (triage: {
     // Never said as settled once its own attempt's result check disagreed (L8 / M3).
     triage.contested === undefined
       ? ""
-      : ` · ${CONTESTED_MARK}: ${triage.contested.decidedBy === "operator" ? "the operator" : "the triager"} dismissed the result its attempt ended with over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`
+      : ` · ${CONTESTED_MARK}: ${triage.contested.decidedBy === "operator" ? "the operator" : "the triager"} dismissed the result ${
+          triage.contested.byAttemptId === undefined
+            ? "its attempt ended with"
+            : // The same worker, working as another attempt of its session (L5).
+              `attempt ${triage.contested.byAttemptId} ended with, in the same worker session,`
+        } over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`
   }`;
 
 /** What the operator's three actions on a pending positive are called. */

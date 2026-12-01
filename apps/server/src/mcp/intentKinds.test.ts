@@ -1537,6 +1537,101 @@ describe("an observation its own attempt's result check contests is marked, not 
     expect((await read())?.triage?.contested).toBeUndefined();
     expect(await briefed()).not.toContain(CONTESTED_MARK);
   });
+
+  test("the mark follows the harness session, as the guard, the gate and the dismissal count do: a result dismissed after a reopen marks the earlier attempt's observation over the same request, and no other session's (F5 review 2, L5)", async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute, and enforces it.",
+      question: "Read the limits route, then send 40 requests in a minute.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const positive = async (by: Worker, claim: string) => {
+      script.push({
+        status: "valid",
+        reason: "185 shows the documented limit.",
+      });
+      const recorded = await by.call(
+        "record_observation",
+        multiCaseWireArgs({
+          operation_id: op("obs"),
+          tested_claim: claim,
+          requests: [{ caido_id: "185", kind: "sent" }],
+        }),
+      );
+      expect(recorded.isError).toBe(false);
+      return String(recorded.data["observation_id"]);
+    };
+    const contestedOf = async (observationId: string) =>
+      (await withStore((store) => store.observationsForIntent(intentId))).find(
+        (each) => each.observationId === observationId,
+      )?.triage?.contested;
+    const settle = (by: Worker) =>
+      withStore((store) => store.settleAttempt(by.attemptId, "interrupted"));
+
+    // Another session of the chain that cites the same request, before any of it: its
+    // observation is never this session's to mark.
+    const other = await worker(intentId);
+    const others = await positive(other, "The route documents 30 a minute.");
+    await settle(other);
+
+    // Attempt 1 records a valid positive over request 185 and ends nothing: its goal is
+    // paused. The unpause reopens the same harness session under a new attempt, which
+    // cites the same request again and ends "confirmed".
+    const first = await worker(intentId, { index: 1 });
+    const before = await positive(first, "The route documents 30 a minute.");
+    await settle(first);
+    const resumed = await worker(intentId, { continues: first, index: 1 });
+    const after = await positive(
+      resumed,
+      "The route documents 30 a minute (read again after the pause).",
+    );
+    script.push({
+      status: "dismissed",
+      reason:
+        "185 shows the limit documented; no cited request shows it enforced.",
+    });
+    refused(
+      await resumed.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      }),
+    );
+
+    // The attempt that ended: marked, as before.
+    const own = await contestedOf(after);
+    if (own === undefined)
+      throw new Error("the ending attempt's is not marked");
+    expect(own).toEqual({
+      triageId: expect.any(String),
+      reason:
+        "185 shows the limit documented; no cited request shows it enforced.",
+      decidedBy: "triager",
+    });
+    // The attempt it continued — the same worker, the same session, the same request:
+    // marked too, and told which attempt's result check it was.
+    expect(await contestedOf(before)).toEqual({
+      ...own,
+      byAttemptId: resumed.attemptId,
+    });
+    // A session of its own is not this one's: not marked.
+    expect(await contestedOf(others)).toBeUndefined();
+
+    // What an agent reads says whose result it was.
+    const attempt = await resumed.call("read_attempt", {
+      attempt_id: first.attemptId,
+    });
+    expect(
+      String(
+        (attempt.data["observations"] as Record<string, unknown>[]).find(
+          (each) => each["observation_id"] === before,
+        )?.["triage"],
+      ),
+    ).toBe(
+      `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result attempt ${resumed.attemptId} ended with, in the same worker session, over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
+    );
+  });
 });
 
 describe("the chain counts a fact check or a verification Positive only beside the kind's own result (F5 review 1, F1)", () => {

@@ -8937,6 +8937,45 @@ const makeStore = Effect.fnUntraced(function* () {
   };
 
   /**
+   * The harness session of each given attempt, and of every other attempt of those
+   * sessions: attempt id → the attempt that **opened** its session (F5 review 2, L5). An
+   * attempt that reopened a session (`continues_attempt_id`, a Resume or an unpause)
+   * carries on the same worker's work, and a session is only ever reopened on its own
+   * intent — so the intents' attempts are all that has to be read. What
+   * {@link sessionAttempts} walks one attempt at a time inside a transaction, for a
+   * read of many.
+   */
+  const sessionsOf = Effect.fnUntraced(function* (
+    attemptIds: readonly string[],
+  ) {
+    const rows = yield* sql<{
+      id: string;
+      continues_attempt_id: string | null;
+    }>`SELECT id, continues_attempt_id FROM attempts
+        WHERE intent_id IN (
+          SELECT intent_id FROM attempts WHERE id IN ${sql.in(attemptIds)}
+        )`.pipe(Effect.mapError(asDatabaseError("query")));
+    const before = new Map(
+      rows.map((row) => [row.id, row.continues_attempt_id] as const),
+    );
+    const opener = (attemptId: string): string => {
+      let root = attemptId;
+      for (let hops = 0; hops < 64; hops += 1) {
+        const earlier = before.get(root) ?? null;
+        if (earlier === null) break;
+        root = earlier;
+      }
+      return root;
+    };
+    const wanted = new Set(attemptIds.map(opener));
+    return new Map(
+      rows
+        .map((row) => [row.id, opener(row.id)] as const)
+        .filter(([, root]) => wanted.has(root)),
+    );
+  });
+
+  /**
    * Puts each observation's cited requests and its triage state on it (findings loop F4):
    * `requests` only on one that cites any, `triage` only on a positive that was triaged —
    * so an observation recorded before either existed reads exactly as it did.
@@ -8993,9 +9032,16 @@ const makeStore = Effect.fnUntraced(function* () {
         });
       /*
        * Contested by its attempt's result check (F5 review 1, L8 / M3): for each triaged
-       * positive that cites a request, the newest **settled** check of the result its own
-       * attempt ended with, over a request it cites. Dismissed: the two triage points
+       * positive that cites a request, the newest **settled** check of the result its
+       * worker ended with, over a request it cites. Dismissed: the two triage points
        * disagree on the same evidence, and the observation says so. Valid: they agree.
+       *
+       * "Its worker" is its **harness session** (F5 review 2, L5): the attempt that
+       * recorded it and every attempt that reopened the same session. The guard, the
+       * *markers absent* gate and the dismissal count already follow the session; while
+       * the mark followed the attempt, a pause left the earlier attempt's observation
+       * over the very request a later check dismissed unmarked. Another session — the
+       * chain's next worker — is never this one's: its check contests nothing here.
        */
       const attempts = [
         ...new Set(
@@ -9010,6 +9056,9 @@ const makeStore = Effect.fnUntraced(function* () {
         ),
       ];
       if (attempts.length > 0) {
+        const sessions = yield* sessionsOf(attempts);
+        const sessionOf = (attemptId: string): string =>
+          sessions.get(attemptId) ?? attemptId;
         const checks = yield* sql<{
           id: string;
           attempt_id: string;
@@ -9019,7 +9068,7 @@ const makeStore = Effect.fnUntraced(function* () {
           requests: string;
         }>`SELECT id, attempt_id, status, verdict_reason, decided_by, requests
             FROM observation_triage
-            WHERE attempt_id IN ${sql.in(attempts)}
+            WHERE attempt_id IN ${sql.in([...new Set([...attempts, ...sessions.keys()])])}
               AND subject = 'result' AND status IN ('valid', 'dismissed')
               AND NOT ${sql.literal(VOIDED_RESULT_SQL)}
             ORDER BY updated_at, id`.pipe(
@@ -9030,10 +9079,11 @@ const makeStore = Effect.fnUntraced(function* () {
           const own = requests.get(observation.observationId);
           if (state === undefined || own === undefined) continue;
           const mine = new Set(own.map((each) => each.caidoId));
+          const session = sessionOf(observation.provenance.attemptId);
           const last = checks
             .filter(
               (check) =>
-                check.attempt_id === observation.provenance.attemptId &&
+                sessionOf(check.attempt_id) === session &&
                 citedIdsOf(check.requests).some((id) => mine.has(id)),
             )
             .at(-1);
@@ -9044,6 +9094,10 @@ const makeStore = Effect.fnUntraced(function* () {
                 triageId: last.id,
                 reason: last.verdict_reason,
                 decidedBy: last.decided_by,
+                // Whose result it was, when not the observation's own attempt's.
+                ...(last.attempt_id === observation.provenance.attemptId
+                  ? {}
+                  : { byAttemptId: last.attempt_id }),
               },
             });
         }
