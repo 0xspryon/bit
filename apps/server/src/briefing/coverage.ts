@@ -364,6 +364,10 @@ export const briefedObservations = (input: {
         supersededBy: superseded.get(id) ?? null,
         intentSettled: settledIntents.has(observation.provenance.intentId),
         flow: flowOf(observation),
+        // A positive that could not be checked yet (findings loop F4).
+        ...(observation.triage?.status === "pending"
+          ? { triagePending: observation.triage.cause }
+          : {}),
       };
     });
 };

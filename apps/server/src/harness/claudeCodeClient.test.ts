@@ -78,6 +78,7 @@ import { SETTLEMENT_ASK_TIMEOUT } from "../run/settlement";
 import { attemptPart, type SliceAttempt } from "../run/sessionSlices";
 import {
   claudeCodeCategories,
+  BIT_MCP_TOOL_TIMEOUT_MS,
   claudeCodeHarness,
   DEFAULT_CLI_STOP_BOUNDS,
   DEFAULT_INTERRUPT_TIMEOUT,
@@ -727,6 +728,8 @@ describe("the MCP credential", () => {
       url: "http://127.0.0.1:9/api/v1/mcp",
       headers: { authorization: "Bearer s3cret" },
       alwaysLoad: true,
+      // bit's own tools may run for minutes (findings loop F4): the per-server limit.
+      timeout: BIT_MCP_TOOL_TIMEOUT_MS,
     });
   });
 
@@ -10828,6 +10831,7 @@ describe("a skill body's shell lines never run (F3 review 1, L1)", () => {
       "goal",
       "importer",
       "main",
+      "triager",
       "worker",
     ]);
     for (const [role, permissions] of roles) {

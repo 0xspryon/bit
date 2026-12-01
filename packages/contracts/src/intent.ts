@@ -34,6 +34,7 @@ import { InconclusiveReason } from "./inconclusiveReason";
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationAssetLink, ObservationOutcome } from "./observation";
+import { ObservationTriage, StoredCitedRequest, TriageView } from "./triage";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -441,10 +442,20 @@ export const IntentAttemptView = Schema.Struct({
   startedAt: EpochMillis,
   endedAt: Schema.NullOr(EpochMillis),
   /**
-   * Its own result, from the observations it recorded ({@link deriveIntentOutcome}'s rule,
-   * over this attempt's alone), or null when it recorded none.
+   * Its own result: its worker's verdict when it gave one, else from the observations it
+   * recorded ({@link deriveIntentOutcome}'s rule, over this attempt's alone), or null when
+   * it recorded none. Never a Positive that triage took away: see {@link positiveDismissed}.
    */
   result: Schema.NullOr(ObservationOutcome),
+  /**
+   * It claimed a positive that no longer stands (findings loop F4; F4 review 1, L4): its
+   * worker ended it Positive, or it recorded a positive that was dismissed afterwards, and
+   * no positive of it is left. `result` is then what is left (usually null) and its chip
+   * says "Positive dismissed" — never a green Positive, which is what the chain does not
+   * count either. The dismissal and its reason are among its {@link triage} records.
+   * Absent otherwise.
+   */
+  positiveDismissed: Schema.optionalKey(Schema.Literal(true)),
   observationCount: Schema.Int,
   /** The conditions its observations were tested under, joined; empty when it recorded none. */
   conditions: Schema.String,
@@ -566,6 +577,14 @@ export const IntentAttemptView = Schema.Struct({
   goalMessages: Schema.Array(AttemptGoalMessageView),
   /** Stop requests and undelivered critical messages about it (slice 6a), oldest first. */
   criticalRequests: Schema.Array(AttemptCriticalRequestView),
+  /**
+   * Every positive this attempt recorded and what its triage made of it (findings loop F4),
+   * in the order recorded: valid, pending, still being checked, or dismissed — a dismissed
+   * one is listed here and nowhere else. Absent for an attempt that recorded no positive.
+   */
+  triage: Schema.optionalKey(Schema.Array(TriageView)),
+  /** A triager is checking a positive of this attempt right now: its worker waits on it. */
+  triageRunning: Schema.optionalKey(Schema.Literal(true)),
 });
 export type IntentAttemptView = typeof IntentAttemptView.Type;
 
@@ -686,6 +705,18 @@ export const IntentView = Schema.Struct({
       pickInstanceId: Schema.NullOr(Schema.String),
     }),
   ),
+  /**
+   * The positives of this intent nobody has checked yet (findings loop F4): triage pending,
+   * or still with the triager. While there is one the intent cannot reach an outcome; a
+   * pending one waits for the operator's Re-triage, Mark valid or Dismiss. Absent when none.
+   */
+  triagePending: Schema.optionalKey(Schema.Array(TriageView)),
+  /**
+   * An Open intent whose chain reached its end while a positive of it was unchecked: held
+   * open by triage, which neither the loop nor Resume moves — only that positive's triage
+   * does. Absent otherwise.
+   */
+  heldByTriage: Schema.optionalKey(Schema.Literal(true)),
 });
 export type IntentView = typeof IntentView.Type;
 
@@ -888,5 +919,9 @@ export const GoalObservationView = Schema.Struct({
   attemptId: Schema.String,
   /** The assets it linked (goal port G1), tested first; empty for none. */
   assets: Schema.Array(ObservationAssetLink),
+  /** The stored proxy requests it cites (findings loop F4); absent when it cites none. */
+  requests: Schema.optionalKey(Schema.Array(StoredCitedRequest)),
+  /** Where a positive's triage stands (F4): valid, or pending with why. Absent when untriaged. */
+  triage: Schema.optionalKey(ObservationTriage),
 });
 export type GoalObservationView = typeof GoalObservationView.Type;

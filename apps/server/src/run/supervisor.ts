@@ -153,6 +153,8 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import type { HandoffRecord } from "../persistence/workerChainStore";
+import { LEAVE_KINDS } from "../persistence/goalLoopStore";
+import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
 import {
   callLines,
   windDownCutOff,
@@ -203,6 +205,7 @@ import {
   AttemptSteerRefused,
   AttemptStopRefused,
   LoopSignals,
+  TriageCuts,
   announce,
   type AttemptSteerInput,
   type AttemptSteered,
@@ -221,6 +224,7 @@ import {
   effectiveChain,
   handoffOutcomeOf,
   lastRequestsOf,
+  lateDismissalLine,
 } from "./workerChain";
 import {
   SETTLEMENT_ASK_TIMEOUT,
@@ -277,6 +281,8 @@ export interface WorkerUrls {
   readonly plannerMcp: string;
   /** Where a challenger stage's MCP client connects (goal-loop slice 4a). */
   readonly challengerMcp: string;
+  /** Where a triager's MCP client connects (findings loop F4). */
+  readonly triagerMcp: string;
   /**
    * Where a **goal agent**'s MCP client connects, carrying its goal credential.
    *
@@ -316,6 +322,7 @@ export class WorkerEndpoints extends Context.Service<
           mcp: endpoint.mcpUrl,
           plannerMcp: endpoint.plannerMcpUrl,
           challengerMcp: endpoint.challengerMcpUrl,
+          triagerMcp: endpoint.triagerMcpUrl,
           goalMcp: endpoint.goalMcpUrl,
           importerMcp: endpoint.importerMcpUrl,
         }),
@@ -891,6 +898,19 @@ export class RunSupervisor extends Context.Service<
       targets: readonly ({ readonly targetId: string } & Placement)[],
     ) => Effect.Effect<number>;
     /**
+     * A positive of this intent was checked or decided (findings loop F4): if the intent
+     * was held open for it and nothing of it is unchecked any more, its claim goes back to
+     * the attempt that held it and that attempt's chain step runs again — a positive that
+     * stands completes the intent, one that was dismissed hands on to the next worker.
+     * Changes nothing for an intent that is not held. Never fails.
+     */
+    readonly afterTriage: (
+      place: {
+        readonly targetId: string;
+        readonly intentId: string;
+      } & Placement,
+    ) => Effect.Effect<void>;
+    /**
      * A planner round's main agent stops a stray worker of its own goal (goal-loop slice 6c,
      * `stop_attempt`): the stop message is delivered first, if the harness still takes it,
      * then the stop is recorded — "Stopped by planner", with the reason, the message and the
@@ -1068,6 +1088,8 @@ export class RunSupervisor extends Context.Service<
         ),
       untakenMessages: () => Effect.succeed([]),
       resumeChains: () => Effect.succeed(0),
+      // No chain is driven without a harness: an intent held open by triage stays held.
+      afterTriage: () => Effect.void,
       plannerStop: (input) =>
         Effect.fail(
           new AttemptStopRefused({
@@ -1257,6 +1279,9 @@ const make = Effect.fnUntraced(function* (options?: {
   const settlementsHub = yield* Effect.serviceOption(AttemptSettlements);
   /** The goal loop's signals (slice 6c), when the process runs one. */
   const signals = yield* Effect.serviceOption(LoopSignals);
+  // Where a wind-down says a triage must be cut short (findings loop F4), when this
+  // process runs triage.
+  const triageCuts = yield* Effect.serviceOption(TriageCuts);
   const endpoints = yield* WorkerEndpoints;
   const narrations = yield* RunNarrations;
   // The process's shared registry when one is provided (the round briefing reads it), else
@@ -2756,6 +2781,20 @@ const make = Effect.fnUntraced(function* (options?: {
       () => [] as readonly string[],
     );
     const lastRequests = yield* lastRequestsFor(attempt);
+    // What was dismissed of this attempt after it had been recorded (findings loop F4): one
+    // line each for the next worker, after the summary it is handed.
+    const dismissed = yield* Effect.orElseSucceed(
+      store.lateDismissalsOf(attempt.id),
+      () => [],
+    );
+    const dismissedNote =
+      dismissed.length === 0
+        ? undefined
+        : dismissed.map((each) => lateDismissalLine(each)).join("\n");
+    const ownSummary =
+      attempt.stopped_by === "planner" && attempt.stop_message !== null
+        ? plannerStopNote(attempt.stop_reason, attempt.stop_message)
+        : (attempt.handoff_summary ?? undefined);
     return {
       attemptId: attempt.id,
       attemptNumber: number === 0 ? attempts.length : number,
@@ -2764,10 +2803,9 @@ const make = Effect.fnUntraced(function* (options?: {
       outcome: handoffOutcomeOf(attempt, outcomes),
       // A planner's stop (slice 6c): its message to the stopped worker is the next one's
       // handoff note, in place of a summary nobody asked for.
-      summary:
-        attempt.stopped_by === "planner" && attempt.stop_message !== null
-          ? plannerStopNote(attempt.stop_reason, attempt.stop_message)
-          : (attempt.handoff_summary ?? undefined),
+      summary: ownSummary,
+      // Said after the summary, or after why there is none (findings loop F4).
+      dismissed: dismissedNote,
       summaryMissing:
         attempt.stopped_by === "planner" && attempt.stop_message !== null
           ? undefined
@@ -3631,6 +3669,37 @@ const make = Effect.fnUntraced(function* (options?: {
                   store.draftConditionsForIntent(claim.intentId),
                   () => [] as readonly { readonly conditions: string }[],
                 ),
+                /*
+                 * What earlier attempts of this intent recorded as positive and triage
+                 * dismissed afterwards (F4 review 1, L1), one line each, by attempt number.
+                 * A handoff carries the attempt before it; a worker started from the first
+                 * worker again has no handoff, and was told nothing — while that attempt's
+                 * own summary still said it completed the intent.
+                 */
+                earlierDismissed: Effect.orElseSucceed(
+                  Effect.gen(function* () {
+                    const claims = (yield* store.triagesForIntent(
+                      claim.intentId,
+                    )).filter(
+                      (each) =>
+                        each.status === "dismissed" &&
+                        each.observationId !== null,
+                    );
+                    if (claims.length === 0) return undefined;
+                    const attempts = yield* store.attemptsForIntent(
+                      claim.intentId,
+                    );
+                    return claims
+                      .map((each) => {
+                        const at = attempts.findIndex(
+                          (attempt) => attempt.id === each.attemptId,
+                        );
+                        return `- ${lateDismissalLine(each, at < 0 ? "an earlier attempt" : `attempt ${String(at + 1)}`)}`;
+                      })
+                      .join("\n");
+                  }),
+                  () => undefined,
+                ),
                 // The worker skills the target offers now (findings loop F3): the brief
                 // names only the intent's skills that are still there to open.
                 offeredSkills: Effect.orElseSucceed(
@@ -3659,6 +3728,7 @@ const make = Effect.fnUntraced(function* (options?: {
           drafts,
           runLimit,
           offeredSkills,
+          earlierDismissed,
         } = read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
@@ -3840,6 +3910,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 scopeBlock,
                 continuationNote: undefined,
                 earlierAttempts: claim.earlierAttempts,
+                earlierDismissed,
                 folders:
                   folders === undefined
                     ? undefined
@@ -3852,6 +3923,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   scopeBlock,
                   continuationNote: start.continuation?.note,
                   earlierAttempts: claim.earlierAttempts,
+                  earlierDismissed,
                   folders,
                   skills: briefSkills,
                 })
@@ -3867,6 +3939,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     outcome: start.handoff.outcome,
                     summary: start.handoff.summary,
                     summaryMissing: start.handoff.summaryMissing,
+                    dismissed: start.handoff.dismissed,
                     lastRequests: start.handoff.lastRequests,
                     woundDown: start.handoff.woundDown,
                     cutOff: start.handoff.cutOff,
@@ -3884,6 +3957,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     outcome: start.handoff.outcome,
                     summary: start.handoff.summary,
                     summaryMissing: start.handoff.summaryMissing,
+                    dismissed: start.handoff.dismissed,
                     lastRequests: start.handoff.lastRequests,
                     scopeBlock,
                     folders,
@@ -4251,21 +4325,135 @@ const make = Effect.fnUntraced(function* (options?: {
         // Its worker's own end (bug-forge C3, `end_attempt`), when it called it.
         const ended = attemptEndOf(attempt);
 
-        // 1. A positive verdict completes the intent at once. A positive observation alone
-        //    does only for a worker that never called end_attempt (the fallback, after its
-        //    one reminder): with an end, the verdict is what counts.
+        /*
+         * 0. A positive nobody has checked yet holds the intent open (findings loop F4): an
+         *    outcome is not recorded while a claim of this intent is still with the triager
+         *    (running) or could not be checked (triage pending). The attempt's session is
+         *    ended and the intent goes back to open under `intent.chain.triage_pending`,
+         *    which neither the loop nor Resume moves. Once every such claim is settled —
+         *    by a re-triage or by the operator — the claim is given back to this attempt
+         *    and this step runs again ({@link afterTriage}), as if the verdict had come in
+         *    the call.
+         */
+        const unchecked = yield* store.uncheckedPositives(intentId);
+        const holdForTriage = Effect.gen(function* () {
+          /*
+           * Its summary is asked for now, while its session is still open: a positive that
+           * is dismissed later hands the intent to the next worker, and by then this
+           * session is long ended. One that turns out valid never uses it. Not asked of an
+           * attempt that gave one with end_attempt, that failed, was stopped or wound down,
+           * or whose handoff is already recorded.
+           */
+          if (
+            ended?.summary == null &&
+            attempt.handoff_state === null &&
+            attempt.status === "succeeded" &&
+            attempt.stopped_at === null &&
+            attempt.wind_down_at === null &&
+            !stopRequested()
+          ) {
+            yield* store.recordHandoff(attempt.id, {
+              state: "pending",
+              summary: null,
+              reason: null,
+            });
+            const attempts = yield* store.attemptsForIntent(intentId);
+            const handoff = yield* requestSummary(
+              store,
+              targetId,
+              attempt,
+              attempts.findIndex((candidate) => candidate.id === attempt.id) +
+                1,
+              stopRequested,
+            );
+            yield* store.recordHandoff(attempt.id, handoff);
+            yield* store.recordChainEvent({
+              intentId,
+              kind: "intent.handoff",
+              payload: {
+                attemptId: attempt.id,
+                index: attempt.chain_index,
+                state: handoff.state,
+                reason: handoff.reason,
+                heldByTriage: true,
+              },
+            });
+          }
+          yield* endAttemptSession(attempt);
+          yield* store
+            .endChain({
+              intentId,
+              heldBy: attempt.id,
+              status: "open",
+              kind: TRIAGE_HOLD_KIND,
+              payload: {
+                chainRun: intent.chainRun,
+                index: attempt.chain_index,
+                triages: unchecked.map((each) => each.triageId),
+                observations: unchecked.flatMap((each) =>
+                  each.observationId === null ? [] : [each.observationId],
+                ),
+              },
+            })
+            .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
+          yield* Effect.logInfo(
+            "an intent is held open by a positive that has not been checked",
+            { intentId, attemptId: attempt.id, unchecked: unchecked.length },
+          );
+          // Its place under the caps is free again: the loop may start other work.
+          yield* announce(signals, {
+            _tag: "runEnded",
+            targetId,
+            goalId: intent.goalId,
+            intentId,
+          });
+        });
+        /*
+         * A positive verdict whose every positive was dismissed after it was recorded
+         * (a re-triage, or the operator's Dismiss) has nothing left to rest on: it does not
+         * complete the intent. The chain goes on as for an attempt with no result, and the
+         * next worker's handoff says why.
+         */
+        const voided =
+          ended?.verdict === "positive" &&
+          !outcomes.includes("positive") &&
+          (yield* store.triagesForAttempt(attempt.id)).some(
+            (claim) => claim.status === "dismissed",
+          );
+        // A summary taken when the hold began stands; the dismissal and its reason are
+        // told to the next worker beside it (`handoffFrom`).
         if (
-          ended?.verdict === "positive" ||
-          (ended === undefined && outcomes.includes("positive"))
+          voided &&
+          attempt.handoff_state !== "not_asked" &&
+          attempt.handoff_state !== "stored"
         ) {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
             summary: null,
             reason:
-              ended === undefined
-                ? "it recorded a positive result, which completed the intent"
-                : "it ended the attempt Positive, which completed the intent",
+              "it ended Positive, and its positive result was dismissed afterwards; the next worker reads the attempt itself",
           });
+        }
+
+        // 1. A positive verdict completes the intent at once. A positive observation alone
+        //    does only for a worker that never called end_attempt (the fallback, after its
+        //    one reminder): with an end, the verdict is what counts.
+        if (
+          !voided &&
+          (ended?.verdict === "positive" ||
+            (ended === undefined && outcomes.includes("positive")))
+        ) {
+          if (unchecked.length > 0) return yield* holdForTriage;
+          // A summary taken while its positive waited for triage is kept (findings loop F4).
+          if (attempt.handoff_state !== "stored")
+            yield* store.recordHandoff(attempt.id, {
+              state: "not_asked",
+              summary: null,
+              reason:
+                ended === undefined
+                  ? "it recorded a positive result, which completed the intent"
+                  : "it ended the attempt Positive, which completed the intent",
+            });
           // Workers before it that failed or were skipped are said, as the end of a
           // chain says them (5a review 4, nit 4): "1 of 2 workers ran; worker 1 failed".
           const coverage = yield* chainCoverage(store, intent);
@@ -4296,6 +4484,7 @@ const make = Effect.fnUntraced(function* (options?: {
           // outcome. Without one it is a paused-stop, as before.
           const after = (attempt.chain_index ?? 0) + 1;
           if (ended?.verdict != null && after >= chain.length) {
+            if (unchecked.length > 0) return yield* holdForTriage;
             yield* store.recordHandoff(attempt.id, {
               state: "stored",
               summary: ended.summary,
@@ -4372,7 +4561,8 @@ const make = Effect.fnUntraced(function* (options?: {
         // 3. The last worker ended.
         const next = (attempt.chain_index ?? 0) + 1;
         if (next >= chain.length) {
-          if (!plannerStopped)
+          if (unchecked.length > 0) return yield* holdForTriage;
+          if (!plannerStopped && !voided)
             yield* store.recordHandoff(
               attempt.id,
               ended?.summary != null
@@ -4389,8 +4579,8 @@ const make = Effect.fnUntraced(function* (options?: {
         }
 
         // 4. The handoff, then the next worker.
-        if (plannerStopped) {
-          // Recorded above: the stop message is the handoff.
+        if (plannerStopped || voided) {
+          // Recorded above: the stop message, or why its positive no longer stands.
         } else if (attempt.status === "failed") {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
@@ -5500,6 +5690,36 @@ const make = Effect.fnUntraced(function* (options?: {
       return shown.sort((left, right) => left.acceptedAt - right.acceptedAt);
     });
 
+  const afterTriage: RunSupervisor["Service"]["afterTriage"] = (place) =>
+    chainLock(place.intentId)
+      .withPermit(
+        Effect.gen(function* () {
+          const reclaimed = yield* Effect.scoped(
+            Effect.flatMap(stores.open(place.targetId), (store) =>
+              store.reclaimTriageHeld(place.intentId, LEAVE_KINDS),
+            ),
+          );
+          if (reclaimed === undefined) return;
+          yield* Effect.logInfo(
+            "an intent held open by triage is driven on: nothing of it is unchecked any more",
+            { intentId: place.intentId, attemptId: reclaimed.attemptId },
+          );
+          yield* chainStep(place.targetId, place.intentId, {
+            workspace: place.workspace,
+            title: place.title,
+            targetFolder: place.targetFolder,
+          });
+        }),
+      )
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(
+            "an intent held open by triage could not be driven on; the next settlement or start tries again",
+            { targetId: place.targetId, intentId: place.intentId, cause },
+          ),
+        ),
+      );
+
   const resumeChains: RunSupervisor["Service"]["resumeChains"] = Effect.fn(
     "RunSupervisor.resumeChains",
   )(function* (targets) {
@@ -5907,6 +6127,18 @@ const make = Effect.fnUntraced(function* (options?: {
             if (yield* endRecorded(held)) return { _tag: "finishing" } as const;
             if (held.windingDown !== undefined)
               return { _tag: "delivered", at: held.windingDown.at } as const;
+            // A triager checking a positive of its is cut short (findings loop F4): the
+            // worker waits in that call, and would take this request only once it returns.
+            // The positive is recorded as awaiting a check, and the call answers.
+            if (Option.isSome(triageCuts))
+              yield* PubSub.publish(triageCuts.value.published, {
+                targetId: input.targetId,
+                attemptId: input.attemptId,
+                why:
+                  input.why === "paused"
+                    ? "its goal was paused while the triager ran"
+                    : "its goal was ended while the triager ran",
+              });
             // Delivered as a steer, preemptively: at the worker's next step boundary, after
             // the tool call it is in returns (Pi), or by ending the turn it is in (Claude
             // Code's Send now, which keeps the last tool result).
@@ -6064,6 +6296,7 @@ const make = Effect.fnUntraced(function* (options?: {
     operatorMessage,
     untakenMessages,
     resumeChains,
+    afterTriage,
     plannerStop,
     active: Effect.sync(() => {
       const runs = new Map<string, ActiveRun>();
@@ -6124,6 +6357,8 @@ interface HandoffSource {
   readonly outcome: HandoffAttemptOutcome;
   readonly summary: string | undefined;
   readonly summaryMissing: string | undefined;
+  /** Its positives dismissed after they were recorded (findings loop F4), one line each. */
+  readonly dismissed: string | undefined;
   readonly lastRequests: string;
   /** It was asked to wind down by its goal's pause (slice 6d). */
   readonly woundDown: boolean;

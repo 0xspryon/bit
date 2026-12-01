@@ -7,10 +7,12 @@
  * {@link placeOfSession}, which is where a row's destination became an address.
  */
 import { dayText } from "./dates";
-import type {
-  AgentSessionKind,
-  AgentSessionView,
-  HarnessInstanceView,
+import {
+  MAX_TRIAGE_DISMISSALS,
+  TRIAGE_CAUSE_LABELS,
+  type AgentSessionKind,
+  type AgentSessionView,
+  type HarnessInstanceView,
 } from "@bit/contracts";
 
 import type { Place } from "./place";
@@ -20,6 +22,7 @@ export const KIND_LABEL: Record<AgentSessionKind, string> = {
   importer: "Importer",
   worker: "Worker",
   planner: "Planner",
+  triager: "Triager",
 };
 
 /**
@@ -110,7 +113,13 @@ export const tallySentence = (
 export const placeOfSession = (
   session: Pick<
     AgentSessionView,
-    "kind" | "sessionId" | "subjectId" | "goalSessionId" | "goalId" | "intentId"
+    | "kind"
+    | "sessionId"
+    | "subjectId"
+    | "goalSessionId"
+    | "goalId"
+    | "intentId"
+    | "check"
   >,
   targetId: string,
 ): Place => {
@@ -147,8 +156,81 @@ export const placeOfSession = (
             attempt: session.subjectId,
           }
         : { kind: "attempt", targetId, attemptId: session.subjectId };
+    // A check session lives on the attempt it checked (findings loop F4, A7 E9): its row's
+    // address is that attempt's place. A click opens the session itself, with no box, on this
+    // page, with that place as its way back; a middle-click opens the attempt.
+    case "triager": {
+      const attemptId = session.check?.attemptId ?? session.subjectId;
+      return session.goalId !== undefined && session.intentId !== undefined
+        ? {
+            kind: "goal",
+            targetId,
+            goalId: session.goalId,
+            tab: "intents",
+            intent: session.intentId,
+            attempt: attemptId,
+          }
+        : { kind: "attempt", targetId, attemptId };
+    }
   }
 };
+
+/**
+ * A check session's second line (findings loop F4, A7 E9): its verdict in the agent's own
+ * word — Valid, Dismissed (with which dismissal it was), Couldn't check (with why, and that
+ * the intent waits on the operator) — or what it is doing while it runs. Only "couldn't
+ * check" is in colour: that intent now waits on the operator. The row never raises Needs
+ * you itself; the intent does.
+ */
+export const checkLine = (
+  session: Pick<AgentSessionView, "state" | "check">,
+): {
+  readonly text: string;
+  readonly tone: "muted" | "warning" | "danger";
+  readonly mark: "running" | "valid" | "dismissed" | "unchecked";
+} => {
+  const check = session.check;
+  if (check === undefined)
+    return { text: "", tone: "muted", mark: "unchecked" };
+  const run =
+    check.runs > 1
+      ? ` · run ${String(check.run)} of ${String(check.runs)}`
+      : "";
+  if (session.state === "live")
+    return {
+      text: `Checking ${check.observationId ?? "a positive"} against the requests it cites${run}`,
+      tone: "muted",
+      mark: "running",
+    };
+  if (check.verdict === "valid")
+    return { text: `Valid${run}`, tone: "muted", mark: "valid" };
+  if (check.verdict === "dismissed")
+    return {
+      text: `Dismissed${check.dismissal === null ? "" : ` · ${String(check.dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)}`}${run}`,
+      tone: "muted",
+      mark: "dismissed",
+    };
+  const couldnt = `Couldn't check${check.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[check.cause].toLowerCase()}`}`;
+  // Only while its claim is still unsettled does this run's row say the operator is
+  // waited on (F4 review 1, N4): a later run, or the operator, may have settled it since.
+  return check.claimPending
+    ? {
+        text: `${couldnt} · the intent waits on you${run}`,
+        tone: "warning",
+        mark: "unchecked",
+      }
+    : {
+        text: `${couldnt} · settled since${run}`,
+        tone: "muted",
+        mark: "unchecked",
+      };
+};
+
+/** "12 check sessions are hidden." — or null when the toggle hides none (A7 E9). */
+export const hiddenChecksLine = (count: number | undefined): string | null =>
+  count === undefined || count === 0
+    ? null
+    : `${String(count)} check ${count === 1 ? "session is" : "sessions are"} hidden.`;
 
 /* ── A7 U8b: the grouped list ─────────────────────────────────────────────── */
 

@@ -20,11 +20,17 @@
   import { splitBitMessage } from "@bit/prompts";
   import { tick, untrack } from "svelte";
 
-  import type { IntentView } from "@bit/contracts";
+  import {
+    TRIAGE_CAUSE_LABELS,
+    citedRequestWords,
+    type IntentView,
+  } from "@bit/contracts";
 
   import AttemptChip from "./AttemptChip.svelte";
   import Button from "./Button.svelte";
   import MenuButton from "./MenuButton.svelte";
+  import TriagePendingCard from "./TriagePendingCard.svelte";
+  import TriageRecords from "./TriageRecords.svelte";
   import {
     attemptChip,
     attemptStateLabel,
@@ -462,6 +468,23 @@
     </div>
   {/if}
 
+  {#if (intent.triagePending ?? []).length > 0}
+    <!-- Positives nobody has checked (findings loop F4, A9b K6): each holds the intent open. -->
+    <section class="block triage-pending">
+      {#each intent.triagePending ?? [] as triage (triage.triageId)}
+        <TriagePendingCard
+          {app}
+          {triage}
+          workerRunning={intent.attemptList.some(
+            (attempt) =>
+              attempt.attemptId === triage.attemptId &&
+              attempt.status === "running",
+          )}
+        />
+      {/each}
+    </section>
+  {/if}
+
   {#if intent.status === "closed_by_planner" && cited.length > 0}
     <section class="block">
       <h3>Cited attempts · and the conditions they tested</h3>
@@ -644,6 +667,21 @@
                    cell beside the chip, cut only after the worker and pill have given way. -->
               {#if chip.reason !== undefined}
                 <span class="why" title={chip.reason}>{chip.reason}</span>
+              {/if}
+              <!-- A positive of it nobody has checked (findings loop F4): the triager
+                   has it now, or it waits for the operator. -->
+              {#if attempt.triageRunning === true}
+                <span
+                  class="triage-chip"
+                  title="Its worker waits inside record_observation while the triager checks a positive"
+                  >Waiting for the triager</span
+                >
+              {:else if (attempt.triage ?? []).some((claim) => claim.status === "pending")}
+                <span
+                  class="triage-chip pending"
+                  title="A positive of this attempt could not be checked: it holds the intent open"
+                  >Triage pending</span
+                >
               {/if}
               <span
                 class="who"
@@ -901,6 +939,17 @@
                   </p>
                 {/if}
               {/if}
+              {#if (attempt.triage ?? []).length > 0}
+                <!-- Its positives and what the triager made of each (F4, A9b K7). A
+                     dismissed one is listed here and nowhere else. -->
+                <TriageRecords
+                  claims={attempt.triage ?? []}
+                  {now}
+                  worker={attempt.chainIndex === null
+                    ? "The worker"
+                    : `Worker ${String(attempt.chainIndex + 1)}`}
+                />
+              {/if}
               {#if attempt.steers.length > 0}
                 <details class="fold">
                   <summary
@@ -998,12 +1047,34 @@
                 )}</span
               >
               <span class="faint">{attemptNumber(observation.attemptId)}</span>
+              {#if observation.triage !== undefined}
+                <!-- Where its triage stands (findings loop F4). -->
+                <span
+                  class={["triage-chip", observation.triage.status]}
+                  data-triage-status={observation.triage.status}
+                  >{observation.triage.status === "valid"
+                    ? observation.triage.decidedBy === "operator"
+                      ? "Triage · marked valid by you"
+                      : "Triage · valid"
+                    : `Triage pending${observation.triage.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[observation.triage.cause].toLowerCase()}`}`}</span
+                >
+              {/if}
             </div>
             <p class="claim">{observation.testedClaim}</p>
             {#if observation.resultLine !== null}
               <p class="result">
                 <span class="quiet">Worker's result:</span>
                 {observation.resultLine}
+              </p>
+            {/if}
+            {#if (observation.requests ?? []).length > 0}
+              <p class="result cited-requests">
+                <span class="quiet">Cited requests:</span>
+                <span class="mono"
+                  >{(observation.requests ?? [])
+                    .map(citedRequestWords)
+                    .join(", ")}</span
+                >
               </p>
             {/if}
             {#if observation.assets.length === 0}
@@ -1326,6 +1397,28 @@
   }
   .fold.boxed {
     max-width: none;
+  }
+  /* A positive's triage, beside an attempt's chip and an observation's id (F4). */
+  .triage-chip {
+    flex: 0 0 auto;
+    padding: 0 7px;
+    border: 1px dashed var(--border-base);
+    border-radius: 9px;
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-sans);
+    white-space: nowrap;
+  }
+  .triage-chip.pending {
+    border: 1px solid var(--state-border-warning);
+    color: var(--state-fg-warning);
+  }
+  .triage-chip.valid {
+    border-style: solid;
+  }
+  .triage-pending {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
   .body {
     margin-top: 6px;

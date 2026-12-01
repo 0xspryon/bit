@@ -54,6 +54,7 @@ const ROLE_WORDS: Record<PromptRole, string> = {
   main: "main agent",
   challenger: "challenger",
   worker: "worker",
+  triager: "triager",
 };
 
 /** "3 goals", "1 goal". */

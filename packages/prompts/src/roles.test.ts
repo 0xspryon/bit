@@ -5,18 +5,23 @@ import {
   ROLE_PERMISSIONS,
   ROLES,
   fullAccessExplanation,
+  roleSystemPrompt,
   runsWithFullAccess,
   sessionPermissions,
+  triagerUnconfinedWarning,
 } from "./index";
 
 describe("each role's permissions, per harness", () => {
-  test("on Claude Code, workers, the goal agent and the planner's main agent run with full permissions; challengers and the importer keep what they had", () => {
+  test("on Claude Code, workers, the goal agent and the planner's main agent run with full permissions; challengers and the importer keep what they had, and the triager runs only what is pre-approved", () => {
     expect(ROLE_PERMISSIONS["claude-code"]).toEqual({
       importer: "preapproved",
       goal: "full",
       main: "full",
       worker: "full",
       challenger: "preapproved",
+      // Confined to reading here (findings loop F4): it must never be able to send a
+      // request. On Pi nothing confines it, which the UI warns of (F4 review 1, M1).
+      triager: "preapproved",
     });
   });
 
@@ -27,6 +32,7 @@ describe("each role's permissions, per harness", () => {
       main: "full",
       worker: "full",
       challenger: "full",
+      triager: "full",
     });
   });
 
@@ -71,6 +77,61 @@ describe("what the full-access mark says, per harness (slice 6c §7, goal port D
     );
     expect(fullAccessExplanation(undefined)).toBe(
       fullAccessExplanation("claude-code"),
+    );
+  });
+});
+
+describe("a triager is confined to reading on Claude Code only (F4 review 1, M1)", () => {
+  const ON_PI =
+    "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.";
+
+  test("the warning beside a Pi triager's pill says what is true there and what Claude Code does instead", () => {
+    expect(triagerUnconfinedWarning("pi")).toBe(
+      `${ON_PI} On a Claude Code instance it runs only what that instance's settings allow.`,
+    );
+  });
+
+  test("no warning on Claude Code, nor for a driver this server no longer configures", () => {
+    expect(triagerUnconfinedWarning("claude-code")).toBeUndefined();
+    expect(triagerUnconfinedWarning(undefined)).toBeUndefined();
+    expect(triagerUnconfinedWarning("opencode")).toBeUndefined();
+  });
+
+  test("the warning follows the one permissions map, not a driver's name", () => {
+    for (const driver of ["claude-code", "pi"] as const)
+      expect(triagerUnconfinedWarning(driver) !== undefined).toBe(
+        ROLE_PERMISSIONS[driver].triager === "full",
+      );
+  });
+
+  test("the full-access mark on a triager says the check's own sentence; every other role keeps the harness's", () => {
+    expect(fullAccessExplanation("pi", "triager")).toBe(ON_PI);
+    expect(fullAccessExplanation("pi", "worker")).toBe(
+      fullAccessExplanation("pi"),
+    );
+    // A Claude Code triager carries no mark; asked anyway, it reads as the harness's.
+    expect(fullAccessExplanation("claude-code", "triager")).toBe(
+      fullAccessExplanation("claude-code"),
+    );
+  });
+});
+
+describe("what bit's own rules tell a triager, on any harness (F4 review 1)", () => {
+  const prompt = roleSystemPrompt("persona", { role: "triager" });
+
+  test("M1: whatever else its session could run is not for this job — the only thing a Pi triager is held by", () => {
+    expect(prompt).toContain(
+      "never run a command against the target, send it a request, or replay or edit a stored one.",
+    );
+  });
+
+  test("L2: it establishes which session sent each cited request and says so; a sender it cannot see is couldn't check, never valid", () => {
+    expect(prompt).toContain(
+      "For every cited request, establish which session sent it",
+    );
+    expect(prompt).toContain("say in your reason which session that was");
+    expect(prompt).toContain(
+      "answer couldnt_check with cause proxy_unreachable and say the session headers\nwere hidden. Never answer valid for a request whose sender you could not see.",
     );
   });
 });

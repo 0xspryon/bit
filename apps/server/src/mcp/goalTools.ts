@@ -1888,6 +1888,13 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   intents: store.intentsForGoal(caller.goalId),
                   observations: store.observationsForGoal(caller.goalId),
                   attempts: store.attemptsForGoal(caller.goalId),
+                  // What triage dismissed (findings loop F4): a dismissed positive is no
+                  // attempt's result here either (F4 review 1, L1).
+                  dismissed: Effect.map(
+                    store.triagesForGoal(caller.goalId),
+                    (claims) =>
+                      claims.filter((claim) => claim.status === "dismissed"),
+                  ),
                   sequence: store.currentSequence,
                 }),
             );
@@ -1904,6 +1911,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 read.attempts.filter(
                   (other) => other.intent_id === row.intent_id,
                 ),
+                read.dismissed.filter((claim) => claim.attemptId === row.id),
               );
             });
             const answer = {

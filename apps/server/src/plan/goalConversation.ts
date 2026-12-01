@@ -71,9 +71,14 @@
  * When the target's revision differs from it, the next message into the session — a
  * delivery into a live one, or the message that resumes a dormant one — carries the current
  * block ahead of it in bit's own tag ({@link factsChangedMessage}), and the row moves to
- * that revision only once the harness has the message. Once per change: nothing is sent on
- * its own, and nothing more while the revision stands. A session from before facts existed
- * was told none (`null`) and gets the block with its first message.
+ * that revision only once the agent has it: for a delivery into a live session, when the
+ * harness narrates the message **taken** into the conversation (F2 review 2, L1 — accepting
+ * it only queues it, and a queued message can be lost with the harness process); for the
+ * message that resumes a dormant session, when the harness accepted it as that process's
+ * opening prompt. A message still waiting to be taken leaves the row where it was, so one
+ * sent meanwhile carries the block too. Once per change otherwise: nothing is sent on its
+ * own, and nothing more while the revision stands. A session from before facts existed was
+ * told none (`null`) and gets the block with its first message.
  *
  * V2(PC): a compaction can reword that copy; the post-compaction slice re-sends it.
  *
@@ -932,8 +937,8 @@ const make = Effect.fnUntraced(function* () {
    * The current facts block for the next message into one session, when the target's facts
    * revision is not the one its agent was last told (this module's header) — or `undefined`
    * when it is, which is nearly always. The caller puts `text` ahead of the message and runs
-   * `told` once the harness has it: a message refused leaves the revision untold, so the
-   * next one carries the block.
+   * `told` once the agent has it (taken, for a live session): a message refused, or never
+   * taken, leaves the revision untold, so the next one carries the block.
    *
    * A read that fails carries nothing and says so in the log: the operator's message still
    * goes, and the next one asks again.
@@ -997,13 +1002,6 @@ const make = Effect.fnUntraced(function* () {
     onTaken: Effect.Effect<void> | undefined,
   ) {
     /*
-     * The waiter is in place before the harness is asked, under an id minted here, so a
-     * take that lands before `deliver` returns still finds it.
-     */
-    const messageId = onTaken === undefined ? undefined : newDeliveryId();
-    if (messageId !== undefined && onTaken !== undefined)
-      takenWaiters.set(messageId, { goalSessionId: entry.id, run: onTaken });
-    /*
      * A new revision of its task it has not read goes with this message, ahead of it, in
      * its own tag — never as a message of its own, which would start a turn with nothing to
      * do (`agent/sessionTasks.ts`, fix 1 M1).
@@ -1017,6 +1015,27 @@ const make = Effect.fnUntraced(function* () {
      * fix 1): the current block, first, in its own tag.
      */
     const facts = yield* factsNoticeFor(entry.targetId, entry.id);
+    /*
+     * What runs once the harness has **taken** this message into the conversation: the
+     * caller's own `onTaken`, and the record that the agent was told the facts this message
+     * carries (F2 review 2, L1). Accepting a message only queues it — behind a running turn
+     * it waits in the harness process — and a queued message lost with that process took
+     * the facts with it while the row already said "told". So the row moves on `taken`, as
+     * a critical action's answer does; a message never taken leaves it where it was, and
+     * the next one carries the block again.
+     *
+     * The waiter is in place before the harness is asked, under an id minted here, so a
+     * take that lands before `deliver` returns still finds it.
+     */
+    const whenTaken =
+      facts === undefined
+        ? onTaken
+        : onTaken === undefined
+          ? facts.told
+          : Effect.andThen(facts.told, onTaken);
+    const messageId = whenTaken === undefined ? undefined : newDeliveryId();
+    if (messageId !== undefined && whenTaken !== undefined)
+      takenWaiters.set(messageId, { goalSessionId: entry.id, run: whenTaken });
     /*
      * The operator's words, verbatim. The files this message carried are the spine's to
      * store and the driver's to name, in the marked block after the words
@@ -1042,9 +1061,9 @@ const make = Effect.fnUntraced(function* () {
         return { _tag: "gone" as const, failure: accepted.failure };
       return yield* refuse(accepted.failure);
     }
-    // Told only now the harness has the message (F review 2 L2).
+    // Told only now the harness has the message (F review 2 L2). The facts are told when
+    // the agent takes it (`whenTaken` above), not here.
     if (notice !== undefined) yield* notice.told;
-    if (facts !== undefined) yield* facts.told;
     yield* touch(entry.targetId, entry.id);
     const delivered: GoalTurnAccepted = {
       targetId: entry.targetId,

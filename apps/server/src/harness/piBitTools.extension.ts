@@ -54,6 +54,8 @@
  * replay tells a dismissed question from one that was never answered.
  */
 import { closeSync, readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 
 interface McpTool {
   readonly name: string;
@@ -128,6 +130,47 @@ const parseBody = (text: string): unknown => {
   return found;
 };
 
+/**
+ * One POST, answered with its status and whole body.
+ *
+ * `node:http`, not `fetch` (findings loop F4): Node's `fetch` gives up when no response
+ * headers arrive within 300 s (`UND_ERR_HEADERS_TIMEOUT`, measured on Node 24 against bit's
+ * MCP endpoint, which answers a tool call only once the tool returns), and a positive's
+ * `record_observation` waits on its triage. A plain request has no such clock: the call
+ * lasts as long as bit takes to answer it, or until Pi aborts it with `signal`.
+ */
+const post = (
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  signal?: AbortSignal,
+): Promise<{ readonly status: number; readonly text: string }> =>
+  new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+    const request = send(
+      target,
+      {
+        method: "POST",
+        headers: { ...headers, "content-length": Buffer.byteLength(body) },
+        ...(signal === undefined ? {} : { signal }),
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("error", reject);
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode ?? 0,
+            text: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    request.on("error", reject);
+    request.end(body);
+  });
+
 const rpc = async (
   url: string,
   token: string,
@@ -136,9 +179,9 @@ const rpc = async (
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> => {
   const name = typeof params.name === "string" ? params.name : undefined;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
+  const response = await post(
+    url,
+    {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
       authorization: `Bearer ${token}`,
@@ -146,7 +189,7 @@ const rpc = async (
       "mcp-protocol-version": PROTOCOL,
       ...(name === undefined ? {} : { "mcp-name": name }),
     },
-    body: JSON.stringify({
+    JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
       method,
@@ -162,10 +205,10 @@ const rpc = async (
         },
       },
     }),
-    ...(signal === undefined ? {} : { signal }),
-  });
-  const text = await response.text();
-  if (!response.ok)
+    signal,
+  );
+  const text = response.text;
+  if (response.status < 200 || response.status >= 300)
     throw new Error(
       `bit MCP ${method}: HTTP ${String(response.status)} ${text.slice(0, 200)}`,
     );

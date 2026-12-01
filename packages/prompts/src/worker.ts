@@ -51,6 +51,25 @@ seen yet, so you need not call record_asset for it first. A URL bit cannot read 
 whole observation and nothing is recorded: fix that entry and send it again.`;
 
 /**
+ * How a worker cites the stored proxy requests an observation rests on (findings loop F4).
+ * In its system prompt beside the asset links: a positive without a citation is refused, and
+ * a triager checks every positive against its citations before the call returns.
+ */
+export const WORKER_CITATIONS_PROTOCOL = `CITING YOUR REQUESTS
+
+A positive observation must cite the stored proxy requests it rests on, in requests — at
+least one, or bit refuses it. Send your test requests with the proxy's MCP send tools, which
+store them and return their ids, and cite each as { caido_id, kind: "sent" }. Cite a request
+that already existed as { caido_id, kind: "referenced", why_not_replayed } — replay it and
+cite the replay as sent instead, unless it changes state or is one-time or expiring.
+Before record_observation returns for a positive, a triager checks the claim against those
+requests, which can take a few minutes: wait for it. Valid: it is recorded. Dismissed: the
+call fails with the triager's reason and nothing is recorded — fix the evidence and record
+again under a new operation_id; after the third dismissal of one claim, record it as
+inconclusive with inconclusive_reason triage_dismissed. Not checkable right now: it is
+recorded as awaiting a check, and you carry on. Other outcomes may cite requests too.`;
+
+/**
  * How a worker ends its attempt (bug-forge C3, A12 W4): with `end_attempt`, its own verdict,
  * a reason and — unless the verdict is Positive — a handoff summary for the next worker. In
  * the worker's system prompt beside the task protocol, like the asset links: bit's rules, in
@@ -66,7 +85,7 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   refuses it.
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
-  tooling_failure, out_of_time or other (end_attempt describes each). Leave it out with
+  tooling_failure, out_of_time, triage_dismissed or other (end_attempt describes each). Leave it out with
   any other verdict, and with none. An inconclusive observation names its reason the
   same way, in record_observation's inconclusive_reason.
 - reason: one paragraph — why that verdict, naming the observation ids it rests on.
@@ -140,14 +159,29 @@ export const senderMessageOf = (framing: string): string | undefined => {
  * (goal-loop slice 5a): only when the intent has earlier attempts (a reopened intent, a
  * worker after a restart), so a fresh first attempt's brief is unchanged.
  */
-export const earlierAttemptsNote = (count: number): string =>
+export const earlierAttemptsNote = (
+  count: number,
+  /**
+   * The positives earlier attempts recorded that were dismissed afterwards (findings loop
+   * F4; F4 review 1, L1), one line each. A worker started from the first worker again has
+   * no handoff to carry them, and an earlier attempt's own summary may still say it
+   * completed the intent — so the brief says what no longer stands.
+   */
+  dismissed?: string,
+): string =>
   count === 0
     ? ""
     : `This intent has ${String(count)} earlier attempt${count === 1 ? "" : "s"}. You can read them with
 list_attempts and read_attempt(attempt_id): each attempt's status, worker, handoff
 summary, observations and transcript as far as bit can read it. Read them before you
 start, so you do not repeat what was already tried.
-`;
+${
+  dismissed === undefined || dismissed.trim() === ""
+    ? ""
+    : `What an earlier attempt claimed and no longer stands, whatever its own summary says:
+${dismissed}
+`
+}`;
 
 /**
  * Where a worker works (goal port W1): its own folder, the target's shared folder, and the
@@ -292,6 +326,11 @@ export interface WorkerBriefInput {
   readonly continuationNote?: string | undefined;
   /** How many attempts the intent had before this one (slice 5a). Absent: none. */
   readonly earlierAttempts?: number | undefined;
+  /**
+   * Their positives that were dismissed after they were recorded, one line each (F4 review
+   * 1, L1). Absent: none was.
+   */
+  readonly earlierDismissed?: string | undefined;
   /** Where it works (goal port W1). Absent: a target without a folder of its own. */
   readonly folders?: WorkerFolders | undefined;
   /** The skills chosen for its intent, by name, in order (findings loop F3). Absent: none. */
@@ -302,7 +341,10 @@ export interface WorkerBriefInput {
 export const workerBriefValues = (input: WorkerBriefInput) => ({
   variables: {
     intent_question: input.question,
-    earlier_attempts: earlierAttemptsNote(input.earlierAttempts ?? 0),
+    earlier_attempts: earlierAttemptsNote(
+      input.earlierAttempts ?? 0,
+      input.earlierDismissed,
+    ),
     intent_skills: intentSkillsNote(input.skills ?? []),
   },
   blocks: {
@@ -346,6 +388,12 @@ export interface HandoffBriefInput {
   readonly summary?: string | undefined;
   /** Why there is no summary, when there is none. */
   readonly summaryMissing?: string | undefined;
+  /**
+   * What of its results was dismissed after it recorded them (findings loop F4): one line a
+   * dismissed positive, with who dismissed it and why. Said after the summary — or after
+   * why there is none — so the next worker reads it whichever it got.
+   */
+  readonly dismissed?: string | undefined;
   /** Its last requests, as bit read them from its transcript; empty when none were read. */
   readonly lastRequests: string;
   readonly scopeBlock?: string | undefined;
@@ -449,10 +497,15 @@ export const handoffBriefValues = (input: HandoffBriefInput) => ({
       input.conditions.trim() === "" ? "none stated" : input.conditions,
     attempt_number: `${String(input.attemptNumber)} (${input.attemptId})`,
     attempt_outcome: input.outcome,
-    attempt_summary:
+    attempt_summary: `${
       input.summary !== undefined && input.summary.trim() !== ""
         ? input.summary
-        : `No summary: ${input.summaryMissing ?? "none was written"}. Read the attempt itself with read_attempt("${input.attemptId}").`,
+        : `No summary: ${input.summaryMissing ?? "none was written"}. Read the attempt itself with read_attempt("${input.attemptId}").`
+    }${
+      input.dismissed === undefined || input.dismissed.trim() === ""
+        ? ""
+        : `\n\n${input.dismissed}`
+    }`,
     attempt_last_requests:
       input.lastRequests.trim() === ""
         ? "none read from its transcript"

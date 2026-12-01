@@ -27,6 +27,10 @@ import { neutraliseTag } from "./template";
 /** The block's first line, so a reader and a test can find it. */
 export const FACTS_HEADING = "FACTS ABOUT THIS TARGET";
 
+/** How the block's message opens for a session that was never told any facts. */
+const FACTS_FIRST_TOLD_OPENING =
+  "bit now gives every agent the facts the operator approved about this target.";
+
 /** What the block says in place of the list when the target has no approved fact. */
 export const NO_FACTS_SENTENCE =
   "The operator has approved no facts about this target yet.";
@@ -80,7 +84,15 @@ export const factsChangedMessage = (
     kind: "facts-changed",
     framing: `${
       first
-        ? "bit now gives every agent the facts the operator approved about this target. This session was opened before it did, so here they are."
+        ? `${FACTS_FIRST_TOLD_OPENING} This session was opened before it did, so here they are.`
         : "The operator's approved facts about this target changed since you were last told them."
     } The list below is the current one: it replaces every earlier list, the one in your system prompt included.\n\n${factsBlock(facts)}`,
   });
+
+/**
+ * Whether a `facts-changed` message's framing is the first telling's (F2 review 2, N1): the
+ * session was never told any facts, so nothing "changed" for it. What a transcript reads to
+ * word bit's line.
+ */
+export const isFirstFactsTelling = (framing: string): boolean =>
+  framing.trimStart().startsWith(FACTS_FIRST_TOLD_OPENING);

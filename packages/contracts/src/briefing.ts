@@ -7,6 +7,7 @@
  *
  * Browser-safe: Effect Schema only.
  */
+import { TriageCause } from "./triage";
 import { Schema } from "effect";
 
 import { InconclusiveReason } from "./inconclusiveReason";
@@ -229,6 +230,12 @@ export const GoalBriefingIntent = Schema.Struct({
    * run. Absent for any other status and when no such end named one.
    */
   inconclusiveReason: Schema.optionalKey(InconclusiveReason),
+  /**
+   * The positives of this intent nobody has checked yet (findings loop F4), by observation
+   * id — or by the claim's own id while its triage still runs. While there is one the
+   * intent reaches no outcome, whatever its workers concluded. Absent when there is none.
+   */
+  triagePending: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 
@@ -318,6 +325,11 @@ export const BriefedObservation = Schema.Struct({
    * an observation with no asset link.
    */
   flow: Schema.Array(Schema.String),
+  /**
+   * A positive whose triage is pending (findings loop F4): why it could not be checked.
+   * Absent for every other observation — a valid positive's line says nothing more.
+   */
+  triagePending: Schema.optionalKey(Schema.NullOr(TriageCause)),
 });
 export type BriefedObservation = typeof BriefedObservation.Type;
 

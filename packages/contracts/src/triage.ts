@@ -1,0 +1,394 @@
+/**
+ * Citations and triage (findings loop F4).
+ *
+ * ## Citations
+ *
+ * An observation may cite the stored proxy requests it rests on, and a **positive** one
+ * must cite at least one. A citation is plain data: the proxy's own id for the request, and
+ * whether this attempt **sent** it or only **referenced** one that already existed (with why
+ * it was not replayed). bit stores them untouched and never talks to the proxy: reading a
+ * cited request is the agents' own MCP tooling.
+ *
+ * ## Triage
+ *
+ * A positive is checked by a fresh **triager** session before the worker's
+ * `record_observation` call returns. The triager sees only the claim and the cited requests
+ * and answers one of three ways ({@link TriageVerdict}); what bit keeps is the claim's
+ * {@link TriageStatus}:
+ *
+ * - `running` — a triager is checking it now. The observation is not recorded yet.
+ * - `valid` — checked, or confirmed by the operator. The observation is recorded and counts.
+ * - `dismissed` — the stored requests do not show what is claimed. No observation counts;
+ *   the claim, its conditions, its citations and the reason stay as a **triage record**
+ *   under the attempt that made it.
+ * - `pending` — it could not be checked, for a typed {@link TriageCause}. The observation is
+ *   recorded as positive, its intent cannot close, and only a re-triage or the operator
+ *   moves it.
+ *
+ * Browser-safe: Effect Schema only.
+ */
+import { Schema, SchemaTransformation } from "effect";
+
+import { optionalNone } from "./none";
+
+/** Whether the attempt sent the cited request, or cites one that already existed. */
+export const CitedRequestKind = Schema.Literals([
+  "sent",
+  "referenced",
+]).annotate({
+  description:
+    "sent: this attempt sent the request with the proxy's send tools. referenced: the request already existed and was not replayed.",
+});
+export type CitedRequestKind = typeof CitedRequestKind.Type;
+
+/** The most requests one observation may cite. */
+export const MAX_CITED_REQUESTS = 40;
+
+/** The most characters of a cited request's id, and of why it was not replayed. */
+export const MAX_REQUEST_ID_CHARS = 128;
+export const MAX_NOT_REPLAYED_CHARS = 500;
+
+/**
+ * The proxy's id for a request, as text. A number is read as its digits: proxies hand out
+ * integer ids, and a model that sends `5010` for `"5010"` means the same request.
+ */
+const RequestId = Schema.Union([Schema.String, Schema.Finite])
+  .annotate({
+    description:
+      "The stored request's id, exactly as the proxy's MCP tools returned it.",
+  })
+  .pipe(
+    Schema.decodeTo(
+      Schema.String.check(
+        Schema.makeFilter<string>(
+          (value) =>
+            value.length === 0
+              ? "a cited request needs its id"
+              : value.length > MAX_REQUEST_ID_CHARS
+                ? `a request id holds at most ${String(MAX_REQUEST_ID_CHARS)} characters`
+                : undefined,
+          { expected: "a request id" },
+        ),
+      ),
+      SchemaTransformation.transform<string, string | number>({
+        decode: (value) => String(value).trim(),
+        encode: (value) => value,
+      }),
+    ),
+  );
+
+const citedRequestFields = {
+  /** The proxy's id for the stored request. Named for the proxy bit is run with today. */
+  caidoId: RequestId,
+  kind: CitedRequestKind,
+  /**
+   * Why a referenced request was not replayed: it changes state, or it is one-time or
+   * expiring. Absent for a request this attempt sent.
+   */
+  whyNotReplayed: optionalNone(
+    Schema.String.check(Schema.isMaxLength(MAX_NOT_REPLAYED_CHARS)),
+    {
+      description:
+        "For a referenced request: why you did not replay it (it changes state, or it is one-time or expiring). Leave it out for a request you sent.",
+    },
+  ),
+};
+
+/** One request an observation cites. */
+export const CitedRequest = Schema.Struct(citedRequestFields);
+export type CitedRequest = typeof CitedRequest.Type;
+
+/** The snake_case encoding of {@link CitedRequest}: what `record_observation` takes. */
+export const CitedRequestWire = Schema.Struct(citedRequestFields).pipe(
+  Schema.encodeKeys({
+    caidoId: "caido_id",
+    whyNotReplayed: "why_not_replayed",
+  }),
+);
+
+/** A cited request as stored and shown: the id, how it is cited and, when given, why. */
+export const StoredCitedRequest = Schema.Struct({
+  caidoId: Schema.String,
+  kind: CitedRequestKind,
+  whyNotReplayed: Schema.NullOr(Schema.String),
+});
+export type StoredCitedRequest = typeof StoredCitedRequest.Type;
+
+/** One citation in a line: `5010 (sent)`, `4991 (referenced: it deletes the cart)`. */
+export const citedRequestWords = (request: StoredCitedRequest): string =>
+  `${request.caidoId} (${request.kind}${
+    request.whyNotReplayed === null ? "" : `: ${request.whyNotReplayed}`
+  })`;
+
+/** Where a triaged claim stands. See this module's header. */
+export const TriageStatus = Schema.Literals([
+  "running",
+  "valid",
+  "dismissed",
+  "pending",
+]);
+export type TriageStatus = typeof TriageStatus.Type;
+
+/** What a triager answers. `couldnt_check` leaves the claim pending. */
+export const TriageVerdict = Schema.Literals([
+  "valid",
+  "dismissed",
+  "couldnt_check",
+]);
+export type TriageVerdict = typeof TriageVerdict.Type;
+
+/**
+ * Why a claim could not be checked. A closed set, because each is acted on differently:
+ * start the proxy, select the right project, try again, look at the triager's session.
+ */
+export const TriageCause = Schema.Literals([
+  "proxy_unreachable",
+  "request_not_found",
+  "timed_out",
+  "triager_failed",
+]);
+export type TriageCause = typeof TriageCause.Type;
+
+/** The causes a triager itself can name, with `couldnt_check`: the rest are bit's to see. */
+export const TriagerCause = Schema.Literals([
+  "proxy_unreachable",
+  "request_not_found",
+]);
+export type TriagerCause = typeof TriagerCause.Type;
+
+/** Each cause as a chip says it. */
+export const TRIAGE_CAUSE_LABELS: Readonly<Record<TriageCause, string>> = {
+  proxy_unreachable: "Proxy unreachable",
+  request_not_found: "Cited request not found",
+  timed_out: "Timed out",
+  triager_failed: "Triager failed",
+};
+
+/** Each cause as the card's first sentence says it. */
+export const TRIAGE_CAUSE_SENTENCES: Readonly<Record<TriageCause, string>> = {
+  proxy_unreachable: "Could not be checked: the proxy was unreachable.",
+  request_not_found:
+    "Could not be checked: a cited request is not in the proxy's history.",
+  timed_out: "Could not be checked: the triager timed out.",
+  triager_failed:
+    "Could not be checked: the triager failed — its session ended without a verdict.",
+};
+
+/**
+ * What a triage-pending card says first (A9b K6): the cause, that nothing waits on the
+ * worker, and the two ways forward.
+ */
+export const triagePendingSentence = (
+  cause: TriageCause | null,
+  workerRunning: boolean,
+): string =>
+  `${cause === null ? "Could not be checked." : TRIAGE_CAUSE_SENTENCES[cause]} ${
+    workerRunning
+      ? "The worker is not waiting on it."
+      : "The worker has finished."
+  } Re-triage, or decide yourself.`;
+
+/** Who settled a claim: the triager, or the operator from the card. */
+export const TriageDecider = Schema.Literals(["triager", "operator"]);
+export type TriageDecider = typeof TriageDecider.Type;
+
+/** What started one run of the triager on a claim. */
+export const TriageTrigger = Schema.Literals([
+  /** The worker's own `record_observation` call. */
+  "call",
+  /** The one automatic re-triage, for a claim a server stop interrupted. */
+  "restart",
+  /** The operator's Re-triage. */
+  "operator",
+]);
+export type TriageTrigger = typeof TriageTrigger.Type;
+
+/**
+ * How many times one attempt may have the same claim dismissed. On the last one the worker
+ * is told to record the claim as inconclusive (`triage_dismissed`), and a further positive
+ * for it is refused without a triage.
+ */
+export const MAX_TRIAGE_DISMISSALS = 3;
+
+/** The most characters of a verdict's or an operator's reason. */
+export const MAX_TRIAGE_REASON_CHARS = 2_000;
+
+/**
+ * One claim's identity within an attempt, for counting its dismissals: the tested claim
+ * with case, punctuation and spacing folded away. A claim reworded is another claim; the
+ * count is a brake on resubmitting one claim, not proof that two wordings differ.
+ */
+export const triageClaimKey = (testedClaim: string): string =>
+  testedClaim
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+/** What a worker is told when its positive was checked and stands. */
+export const TRIAGE_VALID_DETAIL =
+  "The triager checked this positive against the requests you cited: valid. It is recorded.";
+
+/** What a worker is told when its positive could not be checked. */
+export const triagePendingDetail = (cause: TriageCause): string =>
+  `This positive is recorded and awaits a check: ${TRIAGE_CAUSE_SENTENCES[
+    cause
+  ].replace(
+    /^Could not be checked: /u,
+    "",
+  )} Nothing waits on you: carry on, and do not record it again. Its intent stays open until the check is made.`;
+
+/**
+ * What a worker is told when the triager dismissed its positive: the reason, which
+ * dismissal this is for the claim, and what to do next.
+ */
+export const triageDismissedDetail = (
+  reason: string,
+  dismissal: number,
+): string =>
+  dismissal >= MAX_TRIAGE_DISMISSALS
+    ? `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} for this claim): ${reason} Do not record this claim as positive again in this attempt: record it as inconclusive with inconclusive_reason "triage_dismissed", say in limitations what the triager found missing, and carry on.`
+    : `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} for this claim): ${reason} If the claim still holds, fix the evidence — send or cite the requests that show it — and record it again under a new operation_id.`;
+
+/** What a worker is told when it records, as positive, a claim already dismissed three times. */
+export const TRIAGE_STRIKES_REFUSAL = `This claim was dismissed by the triager ${String(MAX_TRIAGE_DISMISSALS)} times in this attempt, so it was not sent again and nothing was recorded. Record it as inconclusive with inconclusive_reason "triage_dismissed", and carry on.`;
+
+/** What `record_observation` says when a positive cites no request. */
+export const NO_CITED_REQUEST_REFUSAL =
+  'A positive observation must cite at least one stored proxy request in requests, and this call cited none, so nothing was recorded. Send the request with the proxy\'s send tools and cite the id it returns as { "caido_id": "<id>", "kind": "sent" }; cite a request that already existed, and that you did not replay because it changes state or is one-time, as { "caido_id": "<id>", "kind": "referenced", "why_not_replayed": "<why>" }. Then send the observation again under the same operation_id.';
+
+/** One run of the triager on a claim: a session of its own. */
+export const TriageRunView = Schema.Struct({
+  runId: Schema.String,
+  /** Which run of the claim this is, from 1. */
+  number: Schema.Int,
+  trigger: TriageTrigger,
+  /** The harness's id for the triager's session, or null when none opened. */
+  sessionId: Schema.NullOr(Schema.String),
+  instanceId: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  thinking: Schema.NullOr(Schema.String),
+  startedAt: Schema.Finite,
+  endedAt: Schema.NullOr(Schema.Finite),
+  /** What it answered; null while it runs and when it ended without a verdict. */
+  verdict: Schema.NullOr(TriageVerdict),
+  /** Why it left the claim pending, when it did. */
+  cause: Schema.NullOr(TriageCause),
+  /** Its reason, in its own words: untrusted agent text. */
+  reason: Schema.NullOr(Schema.String),
+});
+export type TriageRunView = typeof TriageRunView.Type;
+
+/**
+ * One triaged claim as the browser reads it: an observation's triage state, a pending
+ * card, or a dismissed record under its attempt.
+ */
+export const TriageView = Schema.Struct({
+  triageId: Schema.String,
+  /** The observation it became; null while running and for a claim dismissed in its call. */
+  observationId: Schema.NullOr(Schema.String),
+  attemptId: Schema.String,
+  intentId: Schema.String,
+  goalId: Schema.NullOr(Schema.String),
+  status: TriageStatus,
+  cause: Schema.NullOr(TriageCause),
+  /** The triager's reason, or the operator's for a Dismiss. Untrusted text. */
+  reason: Schema.NullOr(Schema.String),
+  decidedBy: Schema.NullOr(TriageDecider),
+  /** Which dismissal of this claim in its attempt this was (1–3), for a dismissed one. */
+  dismissal: Schema.NullOr(Schema.Int),
+  testedClaim: Schema.String,
+  resultLine: Schema.String,
+  requests: Schema.Array(StoredCitedRequest),
+  runs: Schema.Array(TriageRunView),
+  createdAt: Schema.Finite,
+  updatedAt: Schema.Finite,
+});
+export type TriageView = typeof TriageView.Type;
+
+/** What an observation carries of its triage: enough for its chip and its line. */
+export const ObservationTriage = Schema.Struct({
+  triageId: Schema.String,
+  status: Schema.Literals(["valid", "pending"]),
+  cause: Schema.NullOr(TriageCause),
+  decidedBy: Schema.NullOr(TriageDecider),
+});
+export type ObservationTriage = typeof ObservationTriage.Type;
+
+/** An observation's triage in a line an agent reads: `triage valid`, `triage pending (…)`. */
+export const observationTriageWords = (triage: {
+  readonly status: string;
+  readonly cause: TriageCause | null;
+  readonly decidedBy?: TriageDecider | null;
+}): string =>
+  triage.status === "valid"
+    ? triage.decidedBy === "operator"
+      ? "triage: marked valid by the operator"
+      : "triage: valid"
+    : triage.status === "pending"
+      ? `triage pending (${
+          triage.cause === null
+            ? "not checked"
+            : TRIAGE_CAUSE_LABELS[triage.cause].toLowerCase()
+        }) — its intent stays open until it is checked`
+      : `triage: ${triage.status}`;
+
+/** What the operator's three actions on a pending positive are called. */
+export const TriageAction = Schema.Literals([
+  "retriage",
+  "mark_valid",
+  "dismiss",
+]);
+export type TriageAction = typeof TriageAction.Type;
+
+/** No claim of this id on this target. */
+export class TriageNotFound extends Schema.TaggedError<TriageNotFound>()(
+  "TriageNotFound",
+  { triageId: Schema.String, detail: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/**
+ * An action on a positive that was not taken, in a sentence: it is no longer waiting for a
+ * check (`not_pending`), a check of it is already running (`check_running`), a Dismiss came
+ * without its reason (`reason_required`), or no triager can be run here (`unavailable`).
+ * Nothing changed.
+ */
+export class TriageActionRefused extends Schema.TaggedError<TriageActionRefused>()(
+  "TriageActionRefused",
+  {
+    reason: Schema.Literals([
+      "not_pending",
+      "check_running",
+      "reason_required",
+      "unavailable",
+    ]),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** The operator's Dismiss of a pending positive: the reason is required. */
+export const TriageDismissal = Schema.Struct({
+  reason: Schema.optional(Schema.String),
+});
+export type TriageDismissal = typeof TriageDismissal.Type;
+
+/** No run of this id on this target. */
+export class TriageRunNotFound extends Schema.TaggedError<TriageRunNotFound>()(
+  "TriageRunNotFound",
+  { runId: Schema.String, detail: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}

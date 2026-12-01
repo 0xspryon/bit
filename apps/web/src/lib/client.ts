@@ -250,6 +250,11 @@ export const REFUSAL_TAGS = new Set([
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
   "FactReasonRequired",
+  // A pending positive's action that was not taken, or a claim or check session that is
+  // not this target's (findings loop F4): the card says why in the server's sentence.
+  "TriageNotFound",
+  "TriageActionRefused",
+  "TriageRunNotFound",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble
@@ -895,6 +900,43 @@ export const server = {
       ),
     ),
 
+  /** Re-triage a pending positive (findings loop F4): a fresh check of the stored claim. */
+  retriage: (baseUrl: string, targetId: string, triageId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.retriage({ params: { targetId, triageId } }),
+      ),
+    ),
+  /** Mark a pending positive valid, without the triager. */
+  markTriageValid: (baseUrl: string, targetId: string, triageId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.markTriageValid({ params: { targetId, triageId } }),
+      ),
+    ),
+  /** Dismiss a pending positive, with the reason the next worker is told. */
+  dismissTriage: (
+    baseUrl: string,
+    targetId: string,
+    triageId: string,
+    reason: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.dismissTriage({
+          params: { targetId, triageId },
+          payload: { reason },
+        }),
+      ),
+    ),
+  /** One triager session, read-only: its run, its claim and its conversation. */
+  triageSession: (baseUrl: string, targetId: string, runId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.triageSession({ params: { targetId, runId } }),
+      ),
+    ),
+
   /** One goal's settings, where they came from and what changed since. */
   goalSettings: (baseUrl: string, targetId: string, goalId: string) =>
     run(
@@ -1448,6 +1490,7 @@ export const server = {
               : { pageSize: String(query.pageSize) as "25" | "50" | "100" }),
             ...(query.timeZone === undefined ? {} : { tz: query.timeZone }),
             ...(query.titles === true ? { titles: "1" as const } : {}),
+            ...(query.checks === true ? { checks: "1" as const } : {}),
           },
         }),
       ),
@@ -1984,4 +2027,6 @@ export interface AgentSessionsRequest {
   readonly pageSize?: (typeof AGENT_SESSION_PAGE_SIZES)[number] | undefined;
   readonly timeZone?: string | undefined;
   readonly titles?: boolean | undefined;
+  /** Show check sessions among the rest: the Hide checks toggle turned off (F4, A7 E9). */
+  readonly checks?: boolean | undefined;
 }

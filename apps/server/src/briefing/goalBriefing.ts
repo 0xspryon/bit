@@ -39,6 +39,7 @@
 import {
   intentInconclusiveReason,
   withInconclusiveReason,
+  TRIAGE_CAUSE_LABELS,
   type AttemptEndForReason,
   type BriefedObservation,
   type CoverageLine,
@@ -163,7 +164,10 @@ const briefingIntent = (
   ends: readonly WorkerEnd[] = [],
   /** Why it is inconclusive (findings loop F1), when its worker's end named a reason. */
   inconclusiveReason?: InconclusiveReason,
+  /** Its positives nobody has checked yet (findings loop F4). */
+  triagePending: readonly string[] = [],
 ): GoalBriefingIntent => ({
+  ...(triagePending.length === 0 ? {} : { triagePending }),
   intentId: intent.intentId,
   question: intent.question,
   status: intent.status,
@@ -376,6 +380,10 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     });
     ended.set(row.intent_id, list);
   }
+  // The positives nobody has checked yet (findings loop F4): pending, or with the triager.
+  const unchecked = (yield* store.triagesForGoal(goalId)).filter(
+    (claim) => claim.status === "pending" || claim.status === "running",
+  );
   const briefedIntents = intents.map((intent) =>
     briefingIntent(
       intent,
@@ -385,6 +393,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
         intent.status,
         attemptEnds.get(intent.intentId) ?? [],
       ),
+      unchecked
+        .filter((claim) => claim.intentId === intent.intentId)
+        .map((claim) => claim.observationId ?? claim.triageId),
     ),
   );
   const changed = yield* store.whatChangedSince(goalId);
@@ -551,6 +562,11 @@ export const observationLine = (entry: BriefedObservation): string => {
   if (entry.flow.length > 1) parts.push(`[flow: ${entry.flow.join(" → ")}]`);
   if (entry.supersededBy !== null)
     parts.push(`superseded by ${entry.supersededBy}`);
+  // A positive nobody has checked yet (findings loop F4): it holds its intent open.
+  if (entry.triagePending !== undefined)
+    parts.push(
+      `triage pending${entry.triagePending === null ? "" : ` (${TRIAGE_CAUSE_LABELS[entry.triagePending].toLowerCase()})`}`,
+    );
   if (entry.isNew) parts.push("new");
   return `- ${parts.join(" · ")}`;
 };
@@ -875,6 +891,13 @@ const renderIntents = (
       ...(intent.rejectionReason === undefined
         ? []
         : [`  rejected by the operator: ${intent.rejectionReason}`]),
+      // Held open by a positive nobody has checked (findings loop F4): neither answered
+      // nor failed, and nothing a round does moves it.
+      ...(intent.triagePending === undefined
+        ? []
+        : [
+            `  held open: ${intent.triagePending.join(", ")} ${intent.triagePending.length === 1 ? "is a positive" : "are positives"} the triager has not checked (triage pending). It reaches no outcome until the operator settles that; do not plan a retest of it meanwhile.`,
+          ]),
     );
   }
   return lines;

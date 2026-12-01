@@ -24,7 +24,7 @@
  *
  * Browser-safe: Effect Schema only. No server, Bun, Node or persistence imports.
  */
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 import { MODEL_OPTION_DEFAULT_CHOICE } from "./modelOption";
 
@@ -41,6 +41,9 @@ export const CHALLENGER_DEFINITION_ID = "challenger";
 export const WORKER_DEFINITION_ID = "worker";
 /** The goal agent's definition: the goal chat's agent. */
 export const GOAL_AGENT_DEFINITION_ID = "goal-agent";
+
+/** The triager's definition id (findings loop F4): checks a positive against its citations. */
+export const TRIAGER_DEFINITION_ID = "triager";
 
 /** The most challengers one chain holds, before its main agent. */
 export const MAX_CHALLENGERS = 6;
@@ -145,6 +148,16 @@ export const BriefingSettings = Schema.Struct({
 });
 export type BriefingSettings = typeof BriefingSettings.Type;
 
+/**
+ * The triager a new record names (findings loop F4): bit's built-in definition on the
+ * default pill, which for this one role does not mean "the first instance's default model"
+ * — {@link defaultTriagerPill} picks a fast model.
+ */
+export const builtInTriager = (): WorkerChoice => ({
+  definitionId: TRIAGER_DEFINITION_ID,
+  pill: defaultModelPill(),
+});
+
 const GoalSettingsFields = Schema.Struct({
   /** Preselected in a new goal's chat; each goal changes it there (T1, not on H6). */
   goalAgent: ModelPill,
@@ -169,6 +182,14 @@ const GoalSettingsFields = Schema.Struct({
   planAutomatically: Schema.Boolean,
   /** Run at most this many of the goal's intents at once, when the loop starts them. */
   maxConcurrent: Schema.Finite,
+  /**
+   * The agent that checks a worker's positive against the requests it cites (findings loop
+   * F4), and where it runs. A record stored before it existed reads the built-in one. A
+   * change applies to the next positive: one being checked keeps the triager it started with.
+   */
+  triager: WorkerChoice.pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => builtInTriager())),
+  ),
 });
 type GoalSettingsShape = typeof GoalSettingsFields.Type;
 
@@ -609,6 +630,31 @@ export const goalSettingsCheck = (
           )),
     );
   }
+  const triagerRole = roleOf(settings.triager.definitionId);
+  if (catalogue === undefined) {
+    // No roles are judged without the loaded set (`roleOf`).
+  } else if (triagerRole === undefined) {
+    add(
+      "triager.definitionId",
+      `The triager names ${quoted(settings.triager.definitionId)}, which is not in this target's loaded agent definitions.`,
+    );
+  } else if (triagerRole !== "triager") {
+    add(
+      "triager.definitionId",
+      `The triager names ${quoted(settings.triager.definitionId)}, a ${triagerRole} agent, not a triager.`,
+    );
+  }
+  if (catalogue !== undefined) {
+    problems.push(
+      ...pillProblems(
+        settings.triager.pill,
+        "triager.pill",
+        "The triager",
+        catalogue.instances,
+        scope.previous?.triager.pill,
+      ),
+    );
+  }
   const whole = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
   if (
@@ -690,6 +736,10 @@ export const normalizedGoalSettings = <S extends GoalSettingsShape>(
     ...settings.defaultWorker,
     pill: normalizedPill(settings.defaultWorker.pill),
   },
+  triager: {
+    ...settings.triager,
+    pill: normalizedPill(settings.triager.pill),
+  },
 });
 
 /** The main agent of a chain: the last entry, which validation guarantees is the main agent. */
@@ -748,6 +798,7 @@ export const builtInGoalSettings = (): GoalSettings => ({
   // its loop by itself. Goals that exist, and a target's saved defaults, keep their value.
   planAutomatically: true,
   maxConcurrent: 1,
+  triager: builtInTriager(),
 });
 
 /**
@@ -794,6 +845,7 @@ export const GoalSettingsSection = Schema.Literals([
   "planner_chain",
   "planner",
   "workers",
+  "triage",
   "briefing",
   "running",
 ]);
@@ -816,6 +868,8 @@ const sectionValue = (
       ];
     case "workers":
       return settings.defaultWorker;
+    case "triage":
+      return settings.triager;
     case "briefing":
       return settings.briefing;
     case "running":
@@ -845,6 +899,8 @@ export const sectionLabel = (section: GoalSettingsSection): string => {
       return "planner";
     case "workers":
       return "workers";
+    case "triage":
+      return "triage";
     case "briefing":
       return "briefing";
     case "running":
@@ -858,6 +914,7 @@ export const AgentDefinitionRole = Schema.Literals([
   "main",
   "worker",
   "goal",
+  "triager",
 ]);
 export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
 
@@ -904,6 +961,7 @@ export const missingAgentDefinitions = (
   const named = [
     ...settings.plannerChain.map((agent) => agent.definitionId),
     settings.defaultWorker.definitionId,
+    settings.triager.definitionId,
   ];
   return named.filter(
     (id, index) => !known.has(id) && named.indexOf(id) === index,
@@ -1018,3 +1076,117 @@ export const BriefingCeilingView = Schema.Struct({
   maxChars: Schema.Int,
 });
 export type BriefingCeilingView = typeof BriefingCeilingView.Type;
+
+/**
+ * A model's version as numbers, read after `family` in its id: `claude-haiku-4-5` and
+ * `anthropic/claude-haiku-4.5` are both `[4, 5]`, `glm-5.3-flash` is `[5, 3]`. An id that
+ * names the family with no number — an alias such as `haiku` — is `[]`, the lowest.
+ */
+const versionAfter = (
+  id: string,
+  family: RegExp,
+): readonly number[] | undefined => {
+  const match = family.exec(id.toLowerCase());
+  if (match === null) return undefined;
+  const numbers = /^[-_. ]?(\d+(?:[-_.]\d+)*)/.exec(
+    id.toLowerCase().slice(match.index + match[0].length),
+  );
+  return numbers === null
+    ? []
+    : (numbers[1] ?? "").split(/[-_.]/).map((part) => Number(part));
+};
+
+const higher = (left: readonly number[], right: readonly number[]): boolean => {
+  for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
+    const a = left[at] ?? -1;
+    const b = right[at] ?? -1;
+    if (a !== b) return a > b;
+  }
+  return false;
+};
+
+/**
+ * Where a triager whose pill names nothing runs (findings loop F4; the operator's round-3
+ * decision): the **highest Haiku** any configured instance lists, else the **highest GLM
+ * Flash**, else the first model of the first instance — at `low` thinking where the model
+ * offers that level. A check that runs on every positive wants a fast, cheap model.
+ *
+ * An instance that is not ready, or whose catalogue was not read, is passed over for the
+ * first two; ties go to the instance configured first. `undefined` only with no instance.
+ */
+export const defaultTriagerPill = (
+  instances: SettingsCatalogue["instances"],
+): ModelPill | undefined => {
+  const usable = instances.filter(
+    (instance) => instance.ready !== false && instance.catalogueKnown !== false,
+  );
+  const best = (family: RegExp) => {
+    let found:
+      | {
+          readonly harness: string;
+          readonly model: string;
+          readonly version: readonly number[];
+        }
+      | undefined;
+    for (const instance of usable)
+      for (const model of instance.models) {
+        const version = versionAfter(model.id, family);
+        if (version === undefined) continue;
+        if (found === undefined || higher(version, found.version))
+          found = { harness: instance.instanceId, model: model.id, version };
+      }
+    return found;
+  };
+  // GLM Flash: `glm-5.3-flash`, `opencode/glm-5.3-flash-free` — the version sits between.
+  const flash = (() => {
+    let found:
+      | {
+          readonly harness: string;
+          readonly model: string;
+          readonly version: readonly number[];
+        }
+      | undefined;
+    for (const instance of usable)
+      for (const model of instance.models) {
+        const id = model.id.toLowerCase();
+        if (!/glm/.test(id) || !/flash/.test(id)) continue;
+        const version = versionAfter(id, /glm/) ?? [];
+        if (found === undefined || higher(version, found.version))
+          found = { harness: instance.instanceId, model: model.id, version };
+      }
+    return found;
+  })();
+  const picked = best(/haiku/) ?? flash;
+  const first = instances[0];
+  const harness = picked?.harness ?? first?.instanceId;
+  if (harness === undefined) return undefined;
+  const instance = instances.find((each) => each.instanceId === harness);
+  const model =
+    picked?.model ?? first?.models[0]?.id ?? first?.defaultModel ?? null;
+  const levels =
+    instance?.models
+      .find((each) => each.id === model)
+      ?.optionDescriptors?.[0]?.options.map((each) => each.id) ?? [];
+  return {
+    harness,
+    model,
+    thinking: levels.includes("low") ? "low" : null,
+  };
+};
+
+/**
+ * The pill a triager actually runs on: its own when it names a harness or a model, else
+ * {@link defaultTriagerPill}'s. A pill that names only a thinking level keeps it on the
+ * default model when that model offers it.
+ */
+export const triagerPillFor = (
+  pill: ModelPill,
+  instances: SettingsCatalogue["instances"],
+): ModelPill => {
+  if (pill.harness !== null || pill.model !== null) return pill;
+  const chosen = defaultTriagerPill(instances);
+  if (chosen === undefined) return pill;
+  return pill.thinking === null
+    ? chosen
+    : { ...chosen, thinking: pill.thinking };
+};

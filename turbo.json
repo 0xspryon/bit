@@ -28,6 +28,7 @@
         "GOAL_BRIEFING_MAX_CHARS",
         "BIT_ROUND_HEARTBEAT_MS",
         "GOAL_WIND_DOWN_MS",
+        "TRIAGE_BUDGET_MS",
         "UPLOAD_MAX_BYTES",
         "UPLOAD_MAX_FILES",
         "UPLOAD_MAX_IMAGE_BYTES",

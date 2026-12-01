@@ -12,6 +12,7 @@
 import {
   catalogueEntryOf,
   defaultPillInstance,
+  triagerPillFor,
   displayedModelOption,
   modelDisplayName,
   modelOptionDescriptors,
@@ -89,10 +90,15 @@ export const defaultInstance = (
 
 /** Reads a stored pill of a role through this server's catalogue and defaults. */
 export const resolvePill = (
-  pill: ModelPill,
+  stored: ModelPill,
   instances: readonly HarnessInstanceView[],
   role: PromptRole,
 ): ResolvedPill => {
+  // A triager's default is not "the first instance's default model" (findings loop F4):
+  // a pill that names neither harness nor model reads through the fast-model rule the
+  // server runs it by.
+  const read = role === "triager" ? triagerPillFor(stored, instances) : stored;
+  const pill = read;
   const instance =
     pill.harness === null
       ? defaultInstance(instances)

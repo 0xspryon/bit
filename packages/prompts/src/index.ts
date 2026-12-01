@@ -28,6 +28,7 @@ export * from "./goalAgent";
 export * from "./round";
 export * from "./channels";
 export * from "./worker";
+export * from "./triager";
 export * from "./catalogue";
 export * from "./mock";
 export * from "./roleSystemPrompt";

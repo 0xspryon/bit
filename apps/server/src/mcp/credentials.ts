@@ -141,6 +141,7 @@ export type {
   GoalBinding,
   ImporterBinding,
   RoundBinding,
+  TriagerBinding,
 } from "../persistence/store";
 
 /**
@@ -272,6 +273,14 @@ export const callerOf = (grant: Grant): CallerContext => {
         targetId: grant.targetId,
         importId: grant.importId,
       };
+    case "triager":
+      return {
+        _tag: "triager",
+        callerScope: grant.callerScope,
+        targetId: grant.targetId,
+        triageId: grant.triageId,
+        runId: grant.runId,
+      };
   }
 };
 
@@ -292,6 +301,8 @@ const grantOf = (
     case "goal":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "importer":
+      return { ...binding, callerScope, issuedAt, expiresAt };
+    case "triager":
       return { ...binding, callerScope, issuedAt, expiresAt };
   }
 };
@@ -448,6 +459,12 @@ export class McpCredentials extends Context.Service<
      * work.
      */
     readonly revokeImport: (importId: string) => Effect.Effect<number>;
+    /**
+     * Revokes every live grant of one triage run (findings loop F4), returning how many
+     * there were. The run's own scope revokes its grant when it closes; this is the check
+     * after it, as {@link revokeImport} is for an import.
+     */
+    readonly revokeTriageRun: (runId: string) => Effect.Effect<number>;
     /** Live grants. Used by tests to prove nothing outlived its scope. */
     readonly size: Effect.Effect<number>;
   }
@@ -587,6 +604,13 @@ export class McpCredentials extends Context.Service<
         (grant) => grant._tag === "importer" && grant.importId === importId,
       );
 
+    const revokeTriageRun: McpCredentials["Service"]["revokeTriageRun"] = (
+      runId: string,
+    ) =>
+      revokeMatching(
+        (grant) => grant._tag === "triager" && grant.runId === runId,
+      );
+
     const resolve: McpCredentials["Service"]["resolve"] = Effect.fnUntraced(
       function* (token: string) {
         const key = hash(token);
@@ -617,6 +641,7 @@ export class McpCredentials extends Context.Service<
       revokeGoal,
       revokeGoalSession,
       revokeImport,
+      revokeTriageRun,
       size: Effect.sync(() => grants.size),
     });
   });

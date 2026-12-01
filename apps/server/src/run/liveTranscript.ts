@@ -71,6 +71,10 @@
  */
 import {
   LIVE_HEARTBEAT_SECONDS,
+  MAX_TRIAGE_DISMISSALS,
+  TRIAGE_CAUSE_LABELS,
+  TRIAGE_CAUSE_SENTENCES,
+  TriageCause,
   ScopeKind,
   SteerNotDeliveredReason,
   bareToolName,
@@ -753,6 +757,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "intent.chain.no_result":
     case "intent.chain.start_refused":
     case "intent.chain.none_ran":
+    case "intent.chain.triage_pending": // held open by an unchecked positive (F4)
     case "intent.closed_by_planner":
     case "intent.reopened":
     case "intent.approved":
@@ -909,6 +914,85 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       const [headline, body] = words[event.kind];
       return { ...base, kind: event.kind, headline, body, outcome: null };
     }
+    // A positive's triage (findings loop F4): what the worker's transcript shows between
+    // its record_observation call and that call's answer, and what a goal's page re-reads
+    // its intents on. The triager's reason is quoted whole: it is what the worker was told.
+    case "observation.triage.started": {
+      const cited = count(event.payload, "citedRequests");
+      return {
+        ...base,
+        kind: "triage.started",
+        headline: "Sent a positive to the triager",
+        body: `Waiting for the triager: it checks the claim “${text(event.payload, "testedClaim")}” against the ${String(cited)} request${cited === 1 ? "" : "s"} it cites. The worker gets its answer before it goes on.`,
+        outcome: null,
+      };
+    }
+    case "observation.triage.valid":
+    case "observation.triage.marked_valid": {
+      const operator = event.kind === "observation.triage.marked_valid";
+      const reason = text(event.payload, "reason");
+      const observation = text(event.payload, "observationId");
+      return {
+        ...base,
+        kind: "triage.valid",
+        headline: operator ? "Marked valid by you" : "Triage valid",
+        body: operator
+          ? `You confirmed ${observation} without the triager.`
+          : `${field(event.payload, "late") === true ? "On a re-triage, the" : "The"} triager found ${observation} valid${reason === "" ? "." : `: ${reason}`}`,
+        outcome: "valid",
+      };
+    }
+    case "observation.triage.dismissed":
+    case "observation.triage.operator_dismissed": {
+      const operator = event.kind === "observation.triage.operator_dismissed";
+      const reason = text(event.payload, "reason");
+      const dismissal = count(event.payload, "dismissal");
+      const late = field(event.payload, "late") === true;
+      return {
+        ...base,
+        kind: "triage.dismissed",
+        headline: operator
+          ? "Dismissed by you"
+          : late
+            ? "Triage dismissed on a re-triage"
+            : `Triage dismissed · ${String(Math.max(1, dismissal))} of ${String(MAX_TRIAGE_DISMISSALS)}`,
+        body: `${operator ? "You" : "Triager"}: ${reason}${
+          late
+            ? " The positive no longer counts, and its intent reopens for the next worker."
+            : dismissal >= MAX_TRIAGE_DISMISSALS
+              ? " Nothing was recorded. After a third dismissal the worker records the claim as Inconclusive · triage dismissed."
+              : " Nothing was recorded; the worker may fix its evidence and record it again."
+        }`,
+        outcome: "dismissed",
+      };
+    }
+    case "observation.triage.pending": {
+      const cause = text(event.payload, "cause");
+      const reason = text(event.payload, "reason");
+      return {
+        ...base,
+        kind: "triage.pending",
+        headline: `Triage pending${
+          Schema.is(TriageCause)(cause)
+            ? ` · ${TRIAGE_CAUSE_LABELS[cause].toLowerCase()}`
+            : ""
+        }`,
+        body: `${
+          Schema.is(TriageCause)(cause)
+            ? TRIAGE_CAUSE_SENTENCES[cause]
+            : "Could not be checked."
+        } The positive is recorded and its intent stays open until it is checked. Nothing waits on the worker.${reason === "" ? "" : ` (${reason})`}`,
+        outcome: "pending",
+      };
+    }
+    case "observation.triage.retriage_requested":
+      return {
+        ...base,
+        kind: "triage.retriage",
+        headline: "Re-triage started by you",
+        body: `You asked for ${text(event.payload, "observationId")} to be checked again; a fresh triager session checks the stored claim.`,
+        outcome: null,
+      };
     case "goal.defaults.saved":
       return {
         ...base,

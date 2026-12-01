@@ -105,13 +105,35 @@ export const AttemptEndView = Schema.Struct({
 });
 export type AttemptEndView = typeof AttemptEndView.Type;
 
+const LAST_WORDS =
+  "Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call.";
+
 /**
  * What the worker is told comes next, by verdict. bit ends its session after a short grace,
  * or at its next tool call (bug-forge C3 fix 1, M1).
+ *
+ * `awaitingTriage` is how many positives of the intent nobody has checked yet (findings
+ * loop F4). While there is one the intent is **held open**: a Positive verdict does not
+ * complete it and no next worker starts, until each is settled. The answer used to say
+ * "which completes the intent" regardless (F4 review 1, N1); it says what is true.
  */
-export const attemptEndNext = (verdict: AttemptVerdict | null): string =>
-  verdict === "positive"
-    ? "Your attempt has ended Positive, which completes the intent. Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call."
-    : verdict === null
-      ? "Your attempt has ended without a verdict while the goal winds down: it ends Paused, and the worker that resumes it starts from your summary. Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call."
-      : `Your attempt has ended ${verdict === "negative" ? "Negative" : "Inconclusive"}. The next worker on this intent, if there is one, continues from your summary. Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call.`;
+export const attemptEndNext = (
+  verdict: AttemptVerdict | null,
+  awaitingTriage = 0,
+): string => {
+  const held =
+    awaitingTriage <= 0
+      ? undefined
+      : `${awaitingTriage === 1 ? "A positive of this intent is" : `${String(awaitingTriage)} positives of this intent are`} still awaiting triage, so the intent stays open until ${awaitingTriage === 1 ? "it is" : "they are"} checked`;
+  if (verdict === "positive")
+    return held === undefined
+      ? `Your attempt has ended Positive, which completes the intent. ${LAST_WORDS}`
+      : `Your attempt has ended Positive. ${held}: it completes then, if a positive of yours stands. ${LAST_WORDS}`;
+  if (verdict === null)
+    return `Your attempt has ended without a verdict while the goal winds down: it ends Paused, and the worker that resumes it starts from your summary. ${LAST_WORDS}`;
+  return `Your attempt has ended ${verdict === "negative" ? "Negative" : "Inconclusive"}. ${
+    held === undefined
+      ? "The next worker on this intent, if there is one, continues from your summary."
+      : `${held}; after that the next worker on it, if there is one, continues from your summary.`
+  } ${LAST_WORDS}`;
+};

@@ -1,0 +1,921 @@
+/**
+ * Triage (findings loop F4): a fresh triager session checks a worker's positive against the
+ * stored proxy requests it cites, while the worker's `record_observation` call waits.
+ *
+ * ## The flow, and who owns each part
+ *
+ * 1. The worker's tool call persists the claim as **triage running** under its operation id
+ *    (`store.beginTriage`, one short transaction).
+ * 2. {@link Triage.check} runs the claim's triage — or joins the one already in flight for
+ *    it — and waits for what it comes to. **The triage is not the request's**: it runs in a
+ *    fiber of this service, so a worker whose harness gave up on the call and retried under
+ *    the same operation id waits for the same triage, never a second one.
+ * 3. One run of the triager ({@link runTriager}) is a session of its own, opened like a
+ *    planner stage: the run's row first, then the session it names, then a credential that
+ *    opens only the triager's endpoint, the registration, and one message — the claim, its
+ *    conditions and the cited request ids, never the worker's transcript. It ends when the
+ *    triager calls `submit_verdict`, when its turn ends without one, or when its **budget**
+ *    runs out; its scope then interrupts and ends the session, withdraws the registration
+ *    and revokes the credential, whatever happened.
+ * 4. The outcome is written once (`store.settleTriage`): valid and the observation is
+ *    recorded; dismissed and nothing is, with the reason kept and counted; anything else
+ *    and it is recorded **pending** with a typed cause.
+ *
+ * ## The budget, and the limits it sits under
+ *
+ * A worker's harness gives up on a tool call that is silent for too long, so the wait has
+ * to end first. Measured on 2026-12-01 (`spike/toolCallLimitProbe.ts`, the report's table):
+ *
+ * - **Claude Code** ends an `http` MCP tool call after **60 s** ("The operation timed
+ *   out."), and — with that limit raised — after **300 s** without a response or progress.
+ *   Both are lifted for bit's own server by the registration's per-server `timeout`
+ *   (`claudeCodeClient.ts`, {@link BIT_MCP_TOOL_TIMEOUT_MS}).
+ * - **Pi**'s bit tools called the endpoint with Node's `fetch`, which fails at **300 s**
+ *   (`UND_ERR_HEADERS_TIMEOUT`); the extension now uses `node:http`, which has no such
+ *   limit.
+ * - bit's own listener does not cut a request it is still answering: `Bun.serve`'s
+ *   `idleTimeout` (60 s here) left a 300 s call alone.
+ *
+ * {@link TRIAGE_BUDGET_MS} is four minutes: "a few minutes" for a fast model reading a
+ * handful of requests, under the 300 s floor either harness would hold to if bit's own
+ * raise were ever lost, and under a goal's five-minute wind-down window.
+ *
+ * ## Stop, Pause, End
+ *
+ * A worker that is stopped, or whose goal winds down, takes its triage with it: the run is
+ * interrupted — which ends the triager's session properly — and the claim is recorded
+ * pending (`triager_failed`, with why), not lost. Two signals cut a triage: an attempt
+ * settling ({@link AttemptSettlements}) and a wind-down asking it to wrap up
+ * ({@link TriageCuts}); the worker's call then answers "recorded, awaiting a check" and the
+ * worker can take the wind-down request.
+ *
+ * ## After the call
+ *
+ * A claim left pending is the operator's: Re-triage ({@link Triage.retriage}), Mark valid or
+ * Dismiss. The one automatic re-triage is at startup ({@link Triage.begin}), for a claim a
+ * server stop interrupted — never twice, which the row holds (`auto_retriaged`). A
+ * re-triage uses the stored claim; no worker is involved.
+ *
+ * Whatever settles a claim, the chain is told ({@link LoopSignals}' `triageSettled`): an
+ * intent that claim held open is driven on as if the verdict had come in the call.
+ *
+ * ## Run at most
+ *
+ * A triager session is not an attempt: it claims no intent and no folder, so it counts
+ * toward neither a goal's nor the target's "Run at most" — a worker waiting on its own
+ * triage can never be blocked by it.
+ */
+import {
+  bitMcpServerName,
+  triagerPillFor,
+  type SettingsCatalogue,
+  type TriageCause,
+  type TriageTrigger,
+  type TriageVerdict,
+} from "@bit/contracts";
+import {
+  roleSystemPrompt,
+  sessionPermissions,
+  triageClaimMessage,
+  type TriageClaim,
+} from "@bit/prompts";
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  PubSub,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect";
+
+import { agentNamed } from "../agent/promptTexts";
+import { thinkingOptions } from "../harness/modelOptions";
+import { HarnessResolver, isReady } from "../harness/resolver";
+import { roleDirectory } from "../harness/roleDirectory";
+import { McpCredentials } from "../mcp/credentials";
+import { FleetStore } from "../persistence/fleet";
+import { LEAVE_KINDS } from "../persistence/goalLoopStore";
+import { newTriageRunId } from "../persistence/identifier";
+import {
+  TriageInputJson,
+  storedRequests,
+  type ObservationStore,
+  type TriageSettled,
+} from "../persistence/store";
+import { TargetStores } from "../persistence/targetStores";
+import { RUN_STOPPED_BY_SERVER } from "../persistence/triageStore";
+import {
+  AttemptSettlements,
+  LoopSignals,
+  TriageCuts,
+  announce,
+} from "./steering";
+import { WorkerEndpoints } from "./supervisor";
+import { TRIAGE_BUDGET_MS, Triage, TriageUnavailable } from "./triageApi";
+
+export { TRIAGE_BUDGET_MS, Triage, TriageUnavailable } from "./triageApi";
+
+/** How long a harness is given to answer an ask that is not the triage itself. */
+const ASK_TIMEOUT = Duration.seconds(10);
+
+/** How long `submit_verdict`'s own answer is given to reach the triager before its session ends. */
+const VERDICT_ANSWER_GRACE = Duration.millis(400);
+
+/**
+ * How long a triager that has given its verdict is given to end its own turn before bit
+ * ends its session (F4 review 1, N2). Its protocol tells it to stop after `submit_verdict`,
+ * and a model says a last sentence first; ending the session under that sentence left a Pi
+ * check's transcript closing on "This turn was stopped before it finished." for a verdict
+ * that was taken. A turn that does not end in this time is ended as before. The worker's
+ * call waits this much longer at most, well inside what the budget leaves under either
+ * harness's limit.
+ */
+export const VERDICT_LAST_WORDS_MS = 5_000;
+
+/** What one run of the triager came to. */
+type RunOutcome =
+  | {
+      readonly _tag: "verdict";
+      readonly verdict: TriageVerdict;
+      readonly cause: TriageCause | null;
+      readonly reason: string;
+    }
+  | {
+      readonly _tag: "none";
+      readonly cause: TriageCause;
+      readonly reason: string;
+    };
+
+/** The harness instances as the triager's default-model rule reads them. */
+export const triagerCatalogue = (
+  resolver: HarnessResolver["Service"],
+): SettingsCatalogue["instances"] =>
+  resolver.instances.map((listing) => ({
+    instanceId: listing.instance.instanceId,
+    displayName: listing.instance.displayName,
+    isDefault: listing.isDefault,
+    ready: isReady(listing),
+    catalogueKnown:
+      isReady(listing) && listing.instance.catalogueRead !== false,
+    defaultModel: listing.instance.defaultModel,
+    models: listing.instance.models,
+  }));
+
+/** The triage service, built: see this module's header. */
+export const triageLayer = (options?: {
+  readonly budgetMs?: number | undefined;
+  /** {@link VERDICT_LAST_WORDS_MS}, for a test that does not want to wait it out. */
+  readonly lastWordsMs?: number | undefined;
+}): Layer.Layer<
+  Triage,
+  never,
+  TargetStores | FleetStore | HarnessResolver | McpCredentials | WorkerEndpoints
+> =>
+  Layer.effect(
+    Triage,
+    Effect.gen(function* () {
+      const stores = yield* TargetStores;
+      const fleet = yield* FleetStore;
+      const resolver = yield* HarnessResolver;
+      const credentials = yield* McpCredentials;
+      const endpoints = yield* WorkerEndpoints;
+      const signals = yield* Effect.serviceOption(LoopSignals);
+      const settlements = yield* Effect.serviceOption(AttemptSettlements);
+      const cuts = yield* Effect.serviceOption(TriageCuts);
+      const layerScope = yield* Effect.scope;
+      const budgetMs = options?.budgetMs ?? TRIAGE_BUDGET_MS;
+      const lastWordsMs = options?.lastWordsMs ?? VERDICT_LAST_WORDS_MS;
+
+      /** A first triage in flight: the claim's attempt, its run's fiber and its result. */
+      interface Flight {
+        readonly targetId: string;
+        attemptId: string | undefined;
+        run: Fiber.Fiber<RunOutcome> | undefined;
+        /** Why it was cut short, when it was. */
+        cut: string | undefined;
+        readonly done: Deferred.Deferred<TriageSettled, TriageUnavailable>;
+      }
+      const flights = new Map<string, Flight>();
+      /** Re-checks in flight, by claim: what Mark valid and Dismiss stop. */
+      const rechecks = new Map<string, Fiber.Fiber<void>>();
+      /**
+       * Claims a re-check has been taken for and not yet started on (F4 review 1, N3):
+       * between a request being accepted and its fiber being recorded, a second request
+       * for the same claim is told one is running.
+       */
+      const requested = new Set<string>();
+      /** Each open run's verdict signal, by run id. */
+      const verdicts = new Map<string, Deferred.Deferred<void>>();
+
+      const withStore = <A, E>(
+        targetId: string,
+        use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+      ) => Effect.scoped(Effect.flatMap(stores.open(targetId), use));
+
+      /** Tells the chain a claim of this intent was settled. */
+      const settled = (targetId: string, intentId: string) =>
+        withStore(targetId, (store) => store.intent(intentId)).pipe(
+          Effect.flatMap((intent) =>
+            intent === undefined
+              ? Effect.void
+              : announce(signals, {
+                  _tag: "triageSettled",
+                  targetId,
+                  goalId: intent.goalId,
+                  intentId,
+                }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "a settled triage could not be announced; an intent it holds is looked at again at the next start",
+              { targetId, intentId, cause },
+            ),
+          ),
+        );
+
+      /**
+       * One run of the triager on one claim, to its end. Never fails: whatever goes
+       * wrong is a run with no verdict and a typed cause. Interruption passes through,
+       * after this scope has interrupted and ended the session.
+       */
+      const runTriager = (
+        targetId: string,
+        triageId: string,
+        trigger: TriageTrigger,
+        onStarted: Effect.Effect<void> = Effect.void,
+      ): Effect.Effect<RunOutcome> => {
+        const failed = (reason: string): RunOutcome => ({
+          _tag: "none",
+          cause: "triager_failed",
+          reason,
+        });
+        const body = Effect.gen(function* () {
+          const store = yield* stores.open(targetId);
+          const row = yield* store.triage(triageId);
+          const stored = yield* store.triageClaim(triageId);
+          if (row === undefined || stored === undefined)
+            return failed(`triage ${triageId} is not recorded`);
+          const input = yield* Schema.decodeUnknownEffect(TriageInputJson)(
+            stored.input,
+          );
+          // 1. Which triager, and where it runs: the goal's own choice, read now — a
+          //    change applies to the next positive, never to one being checked.
+          const settings =
+            row.goalId === null
+              ? undefined
+              : yield* store.goalSettings(row.goalId);
+          if (settings === undefined)
+            return failed("the claim's goal is gone, so no triager is set");
+          const choice = settings.settings.triager;
+          const agent = yield* Effect.result(
+            agentNamed(store, targetId, choice.definitionId, "triager"),
+          );
+          if (agent._tag === "Failure") return failed(agent.failure.message);
+          const pill = triagerPillFor(choice.pill, triagerCatalogue(resolver));
+          const chosen = yield* Effect.result(
+            resolver.resolve(pill.harness ?? undefined),
+          );
+          // A removed or down instance is named, never swapped for another (D3).
+          if (chosen._tag === "Failure")
+            return failed(
+              `its harness could not be used: ${chosen.failure.message}`,
+            );
+          const harness = chosen.success.harness;
+          const model = pill.model ?? harness.instance.defaultModel;
+          const thinking = thinkingOptions(harness, model, pill.thinking);
+          const provenance = harness.modelProvenance(model);
+          const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
+
+          // 2. The row first, then the session it names.
+          const runId = newTriageRunId();
+          const sessionId = harness.newSessionId();
+          const opened = yield* Effect.result(
+            store.startTriageRun({
+              runId,
+              triageId,
+              trigger,
+              definitionId: choice.definitionId,
+              harnessSessionId: sessionId,
+              instanceId: harness.instance.instanceId,
+              providerId: provenance.providerId,
+              modelId: provenance.modelId,
+              model,
+              thinking: thinking.options?.[0]?.value ?? null,
+            }),
+          );
+          if (opened._tag === "Failure")
+            return failed(
+              `its run could not be recorded: ${opened.failure.message}`,
+            );
+          yield* onStarted;
+          let ended: { cause: TriageCause; reason: string } | undefined;
+          // Closed last of all: by then the session is gone and the verdict, if any, is
+          // on the row.
+          yield* Effect.addFinalizer((exit) =>
+            Effect.ignore(
+              store.finishTriageRun(
+                runId,
+                ended ??
+                  (Exit.hasInterrupts(exit)
+                    ? {
+                        cause: "triager_failed",
+                        reason:
+                          flights.get(triageId)?.cut ??
+                          "the check was stopped before it gave a verdict",
+                      }
+                    : undefined),
+              ),
+            ),
+          );
+          const none = (cause: TriageCause, reason: string): RunOutcome => {
+            ended = { cause, reason };
+            return { _tag: "none", cause, reason };
+          };
+
+          const urls = yield* endpoints.urls;
+          // A sibling of the planning directories, never inside the workspace workers
+          // run in (`harness/roleDirectory.ts`).
+          const target = yield* fleet.target(targetId);
+          const directory = yield* Effect.result(
+            roleDirectory({
+              ensure: fleet.ensurePlanningDirectory(targetId, runId),
+              workspace: target?.workspacePath,
+            }),
+          );
+          if (directory._tag === "Failure")
+            return none(
+              "triager_failed",
+              `its directory could not be used: ${directory.failure.message}`,
+            );
+
+          const created = yield* Effect.result(
+            harness.createSession({
+              title: `Triage · ${row.observationId ?? triageId}`,
+              model,
+              directory: directory.success,
+              sessionId,
+              // Read-only on Claude Code: only what the operator's settings pre-approve
+              // (the proxy MCP's read tools) and its one bit tool. The role decides. Pi
+              // ignores this — it has no gate — so a Pi triager is held only by its
+              // protocol's words, and the UI warns of it (`triagerUnconfinedWarning`).
+              permissions: sessionPermissions("triager"),
+              systemPrompt: roleSystemPrompt(agent.success.persona, {
+                role: "triager",
+              }),
+              ...(thinking.options === undefined
+                ? {}
+                : { options: thinking.options }),
+            }),
+          );
+          if (created._tag === "Failure")
+            return none(
+              "triager_failed",
+              `its session on ${ranOn} would not open: ${created.failure.message}`,
+            );
+          const session = created.success;
+          if (session.id !== sessionId)
+            yield* Effect.ignore(store.bindTriageRunSession(runId, session.id));
+          // Released last but one: the session is ended properly whatever the run came
+          // to, after its registration is withdrawn and its credential revoked.
+          yield* Effect.addFinalizer(() =>
+            Effect.ignore(
+              harness.endSession(session).pipe(Effect.timeout(ASK_TIMEOUT)),
+            ),
+          );
+
+          // 3. Its own credential, for its own endpoint, revoked when this scope closes.
+          const credential = yield* credentials.issue(
+            { _tag: "triager", targetId, triageId, runId },
+            budgetMs + 60_000,
+          );
+          const serverName = bitMcpServerName(runId);
+          const registered = yield* Effect.result(
+            Effect.acquireRelease(
+              harness.registerMcpServer(session.id, serverName, {
+                url: urls.triagerMcp,
+                headers: {
+                  authorization: Redacted.make(
+                    `Bearer ${Redacted.value(credential.token)}`,
+                  ),
+                },
+                directory: directory.success,
+              }),
+              () =>
+                Effect.ignore(
+                  harness.unregisterMcpServer(session.id, serverName),
+                ),
+            ),
+          );
+          if (registered._tag === "Failure")
+            return none(
+              "triager_failed",
+              `its tool could not be registered: ${registered.failure.message}`,
+            );
+          // A stop or a timeout while it runs: interrupt its session before the
+          // registration, the credential and the session go.
+          yield* Effect.addFinalizer((exit) =>
+            Exit.hasInterrupts(exit) || ended?.cause === "timed_out"
+              ? Effect.ignore(
+                  harness
+                    .interruptSession(session.id)
+                    .pipe(Effect.timeout(ASK_TIMEOUT)),
+                )
+              : Effect.void,
+          );
+
+          const given = yield* Deferred.make<void>();
+          verdicts.set(runId, given);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              verdicts.delete(runId);
+            }),
+          );
+
+          // 4. The one message: the claim, its conditions and the cited request ids.
+          const claim: TriageClaim = {
+            observationId: triageId,
+            testedClaim: input.testedClaim,
+            resultLine: input.resultLine,
+            setup: input.setup,
+            cases: input.cases.map((each) => ({
+              id: each.id,
+              purpose: each.purpose,
+              actors: each.actors,
+              actions: each.actions.map((action) => ({
+                actorId: action.actorId,
+                method: action.method,
+                endpoint: action.endpoint,
+                description: action.description,
+                observedBehavior: action.observedBehavior,
+              })),
+            })),
+            requests: storedRequests(input),
+          };
+          const prompted = yield* Effect.result(
+            harness.prompt(session.id, triageClaimMessage(claim)),
+          );
+          if (prompted._tag === "Failure")
+            return none(
+              "triager_failed",
+              `${ranOn} would not take its message: ${prompted.failure.message}`,
+            );
+
+          // 5. Its verdict, the end of its turn without one, or the budget.
+          const waited = yield* Effect.raceFirst(
+            Effect.as(Deferred.await(given), "verdict" as const),
+            Effect.as(
+              Effect.result(harness.waitForIdle(session.id)),
+              "idle" as const,
+            ),
+          ).pipe(Effect.timeoutOption(Duration.millis(budgetMs)));
+          // `submit_verdict` announces the verdict from inside its own call. Its answer
+          // is given a moment to reach the triager before the session's registration is
+          // withdrawn — otherwise the check's transcript ends on a tool call that reads
+          // "connection closed", for a verdict that was taken (seen live on Claude Code).
+          // Then the triager is let end its own turn, within a bound (F4 review 1, N2):
+          // ended under its last sentence, a Pi check's transcript closed on "This turn
+          // was stopped before it finished."
+          if (Option.isSome(waited) && waited.value === "verdict") {
+            yield* Effect.sleep(VERDICT_ANSWER_GRACE);
+            yield* Effect.ignore(harness.waitForIdle(session.id)).pipe(
+              Effect.timeoutOption(Duration.millis(lastWordsMs)),
+            );
+          }
+          const answered = yield* store.triageRun(runId);
+          if (answered?.verdict != null)
+            return {
+              _tag: "verdict",
+              verdict: answered.verdict,
+              cause: answered.cause,
+              reason: answered.reason ?? "",
+            } satisfies RunOutcome;
+          if (Option.isNone(waited))
+            return none(
+              "timed_out",
+              `the triager gave no verdict within ${String(Math.round(budgetMs / 1000))} seconds`,
+            );
+          const status = yield* Effect.result(
+            Effect.timeout(harness.sessionStatus(session.id), ASK_TIMEOUT),
+          );
+          return none(
+            "triager_failed",
+            `its session on ${ranOn} ended without a verdict${
+              status._tag === "Success" &&
+              status.success.outcome !== undefined &&
+              status.success.outcome !== "succeeded"
+                ? ` (the harness reports it ${status.success.outcome})`
+                : ""
+            }`,
+          );
+        });
+        return Effect.scoped(body).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause as Cause.Cause<never>)
+              : Effect.as(
+                  Effect.logError("a triage run failed", {
+                    targetId,
+                    triageId,
+                    cause,
+                  }),
+                  failed(
+                    "the check could not be run: an error inside bit, logged by the server",
+                  ),
+                ),
+          ),
+        );
+      };
+
+      /** A run's outcome as the claim's first settlement. */
+      const settlementOf = (outcome: RunOutcome) =>
+        outcome._tag === "none"
+          ? ({
+              status: "pending",
+              cause: outcome.cause,
+              reason: outcome.reason,
+            } as const)
+          : outcome.verdict === "valid"
+            ? ({ status: "valid", reason: outcome.reason } as const)
+            : outcome.verdict === "dismissed"
+              ? ({ status: "dismissed", reason: outcome.reason } as const)
+              : ({
+                  status: "pending",
+                  cause: outcome.cause ?? "proxy_unreachable",
+                  reason: outcome.reason,
+                } as const);
+
+      /** The whole first triage of one claim: the run, then the one settlement. */
+      const first = (targetId: string, triageId: string, flight: Flight) =>
+        Effect.gen(function* () {
+          const row = yield* withStore(targetId, (store) =>
+            store.triage(triageId),
+          );
+          flight.attemptId ??= row?.attemptId;
+          const run = yield* Effect.forkChild(
+            runTriager(targetId, triageId, "call"),
+          );
+          flight.run = run;
+          // A cut that landed before there was a run to interrupt is honoured now (F4
+          // review 1, N6): the flight carries it, and the run is stopped at once.
+          if (flight.cut !== undefined) yield* Fiber.interrupt(run);
+          const exit = yield* Fiber.await(run);
+          /*
+           * A run that was cut gave no verdict — unless it already had (F4 review 1, N6):
+           * `submit_verdict` writes the verdict on the run's row before this run reads it
+           * back, and a cut inside that moment (the grace after the verdict) left the
+           * claim pending beside a run that says valid or dismissed. The row is the
+           * triager's word, so it stands.
+           */
+          const given = Exit.isSuccess(exit)
+            ? undefined
+            : (yield* withStore(targetId, (store) =>
+                store.triage(triageId),
+              ))?.runs
+                .filter((each) => each.verdict !== null)
+                .at(-1);
+          const outcome: RunOutcome = Exit.isSuccess(exit)
+            ? exit.value
+            : given !== undefined && given.verdict !== null
+              ? {
+                  _tag: "verdict",
+                  verdict: given.verdict,
+                  cause: given.cause,
+                  reason: given.reason ?? "",
+                }
+              : {
+                  _tag: "none",
+                  cause: "triager_failed",
+                  reason:
+                    flight.cut ??
+                    "the check was stopped before it gave a verdict",
+                };
+          const result = yield* withStore(targetId, (store) =>
+            store.settleTriage(triageId, settlementOf(outcome)),
+          );
+          yield* Effect.logInfo("a positive was triaged", {
+            targetId,
+            triageId,
+            outcome:
+              outcome._tag === "verdict" ? outcome.verdict : outcome.cause,
+            recorded: result._tag,
+          });
+          return result;
+        }).pipe(
+          Effect.mapError(
+            (failure) =>
+              new TriageUnavailable({
+                detail: `the triage of this positive could not be recorded: ${failure.message}`,
+              }),
+          ),
+          Effect.exit,
+          Effect.flatMap((exit) =>
+            Effect.gen(function* () {
+              flights.delete(triageId);
+              if (Exit.isSuccess(exit)) {
+                yield* Deferred.succeed(flight.done, exit.value);
+                yield* settled(targetId, exit.value.intentId);
+                return;
+              }
+              const failure = Cause.findErrorOption(exit.cause);
+              yield* Deferred.fail(
+                flight.done,
+                Option.isSome(failure)
+                  ? failure.value
+                  : new TriageUnavailable({
+                      detail:
+                        "the triage of this positive was interrupted before it was recorded; it is recorded when the server next starts",
+                    }),
+              );
+            }),
+          ),
+        );
+
+      const check: Triage["Service"]["check"] = (
+        targetId,
+        triageId,
+        attemptId,
+      ) =>
+        Effect.suspend(() => {
+          const flying = flights.get(triageId);
+          if (flying !== undefined) return Deferred.await(flying.done);
+          const flight: Flight = {
+            targetId,
+            attemptId,
+            run: undefined,
+            cut: undefined,
+            done: Deferred.makeUnsafe<TriageSettled, TriageUnavailable>(),
+          };
+          flights.set(triageId, flight);
+          return Effect.andThen(
+            Effect.forkIn(first(targetId, triageId, flight), layerScope),
+            Deferred.await(flight.done),
+          );
+        });
+
+      /**
+       * Cuts every first triage of one attempt short, with why. A flight whose run has not
+       * been forked yet is marked all the same: `first` stops that run as soon as there is
+       * one (F4 review 1, N6).
+       */
+      const cut = (attemptId: string, why: string) =>
+        Effect.suspend(() => {
+          const running = [...flights.values()].filter(
+            (flight) => flight.attemptId === attemptId,
+          );
+          return Effect.forEach(
+            running,
+            (flight) => {
+              flight.cut ??= why;
+              return flight.run === undefined
+                ? Effect.void
+                : Fiber.interrupt(flight.run);
+            },
+            { discard: true },
+          );
+        });
+
+      /** One re-check of a pending claim, to its settlement. */
+      const recheck = (
+        targetId: string,
+        triageId: string,
+        trigger: Exclude<TriageTrigger, "call">,
+        started: Deferred.Deferred<void>,
+      ) =>
+        Effect.gen(function* () {
+          const outcome = yield* runTriager(
+            targetId,
+            triageId,
+            trigger,
+            Deferred.succeed(started, undefined),
+          );
+          // A run that never opened its row answers here too.
+          yield* Deferred.succeed(started, undefined);
+          const resolution =
+            outcome._tag === "none"
+              ? ({
+                  status: "pending",
+                  cause: outcome.cause,
+                  reason: outcome.reason,
+                } as const)
+              : outcome.verdict === "valid"
+                ? ({
+                    status: "valid",
+                    decidedBy: "triager",
+                    reason: outcome.reason,
+                  } as const)
+                : outcome.verdict === "dismissed"
+                  ? ({
+                      status: "dismissed",
+                      decidedBy: "triager",
+                      reason: outcome.reason,
+                    } as const)
+                  : ({
+                      status: "pending",
+                      cause: outcome.cause ?? "proxy_unreachable",
+                      reason: outcome.reason,
+                    } as const);
+          const resolved = yield* Effect.result(
+            withStore(targetId, (store) =>
+              store.resolvePendingTriage(triageId, resolution),
+            ),
+          );
+          if (resolved._tag === "Failure") {
+            // Settled meanwhile by the operator: their decision stands.
+            yield* Effect.logInfo(
+              "a re-triage's result was not recorded: the claim was settled meanwhile",
+              { triageId, detail: resolved.failure.message },
+            );
+            return;
+          }
+          yield* Effect.logInfo("a pending positive was re-triaged", {
+            targetId,
+            triageId,
+            trigger,
+            status: resolved.success.status,
+          });
+          yield* settled(targetId, resolved.success.intentId);
+        }).pipe(
+          Effect.ensuring(
+            Effect.andThen(
+              Deferred.succeed(started, undefined),
+              Effect.sync(() => {
+                rechecks.delete(triageId);
+              }),
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logError("a re-triage failed", { triageId, cause }),
+          ),
+        );
+
+      const retriage: Triage["Service"]["retriage"] = <E = never>(
+        targetId: string,
+        triageId: string,
+        trigger: Exclude<TriageTrigger, "call">,
+        announced?: Effect.Effect<unknown, E>,
+      ): Effect.Effect<void, TriageUnavailable | E> =>
+        Effect.suspend(() => {
+          // Taken with no yield between the look and the mark, so of two requests for one
+          // claim exactly one goes on (F4 review 1, N3).
+          if (
+            rechecks.has(triageId) ||
+            flights.has(triageId) ||
+            requested.has(triageId)
+          )
+            return Effect.fail<TriageUnavailable | E>(
+              new TriageUnavailable({
+                detail: "A check of this positive is already running.",
+                busy: true,
+              }),
+            );
+          requested.add(triageId);
+          const go: Effect.Effect<void, TriageUnavailable | E> = Effect.gen(
+            function* () {
+              // The caller's record of the request, for the one check that will run.
+              if (announced !== undefined) yield* announced;
+              const started = yield* Deferred.make<void>();
+              const fiber = yield* Effect.forkIn(
+                recheck(targetId, triageId, trigger, started),
+                layerScope,
+              );
+              rechecks.set(triageId, fiber);
+              requested.delete(triageId);
+              yield* Deferred.await(started);
+            },
+          );
+          return go.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                requested.delete(triageId);
+              }),
+            ),
+          );
+        });
+
+      const decided: Triage["Service"]["decided"] = (input) =>
+        Effect.gen(function* () {
+          const running = rechecks.get(input.triageId);
+          if (running !== undefined) yield* Fiber.interrupt(running);
+          yield* settled(input.targetId, input.intentId);
+        });
+
+      const begin: Triage["Service"]["begin"] = Effect.gen(function* () {
+        const targets = yield* fleet
+          .targets()
+          .pipe(Effect.orElseSucceed(() => []));
+        for (const target of targets) {
+          if (target.archivedAt !== undefined) continue;
+          const targetId = target.targetId;
+          yield* Effect.gen(function* () {
+            const left = yield* withStore(targetId, (store) =>
+              store.interruptedTriages(targetId),
+            );
+            // A claim the stop caught mid-triage is recorded now, as awaiting a check.
+            for (const triageId of left.running) {
+              yield* withStore(targetId, (store) =>
+                store.settleTriage(triageId, {
+                  status: "pending",
+                  cause: "triager_failed",
+                  reason: RUN_STOPPED_BY_SERVER,
+                }),
+              );
+            }
+            // One automatic re-triage each, and only for what the stop interrupted.
+            const again = yield* withStore(targetId, (store) =>
+              store.autoRetriageable([...left.running, ...left.retriage]),
+            );
+            for (const triageId of again)
+              yield* retriage(targetId, triageId, "restart").pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    "a claim's automatic re-triage could not be started; it stays pending for the operator",
+                    { targetId, triageId, cause },
+                  ),
+                ),
+              );
+            if (left.running.length > 0 || again.length > 0)
+              yield* Effect.logInfo(
+                "triage left by a stopped server was picked up",
+                {
+                  targetId,
+                  recordedPending: left.running.length,
+                  retriaged: again.length,
+                },
+              );
+            // Every intent a triage holds is looked at once: a settlement the dead
+            // process recorded and never acted on is acted on now.
+            const held = yield* withStore(targetId, (store) =>
+              store.triageHeldIntents(targetId, LEAVE_KINDS),
+            );
+            for (const intentId of held) yield* settled(targetId, intentId);
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError(
+                "a target's interrupted triage could not be picked up",
+                { targetId, cause },
+              ),
+            ),
+          );
+        }
+      });
+
+      // An attempt that settled takes its running triage with it.
+      if (Option.isSome(settlements))
+        yield* Effect.forkScoped(
+          Stream.runForEach(
+            Stream.fromPubSub(settlements.value.published),
+            (attempt) =>
+              cut(
+                attempt.attemptId,
+                `its worker's attempt ended (${attempt.status}) while the triager ran`,
+              ),
+          ),
+        );
+      // And so does a wind-down's request to it.
+      if (Option.isSome(cuts))
+        yield* Effect.forkScoped(
+          Stream.runForEach(Stream.fromPubSub(cuts.value.published), (asked) =>
+            cut(asked.attemptId, asked.why),
+          ),
+        );
+      return Triage.of({
+        check,
+        verdictGiven: (runId) =>
+          Effect.suspend(() => {
+            const given = verdicts.get(runId);
+            return given === undefined
+              ? Effect.void
+              : Effect.asVoid(Deferred.succeed(given, undefined));
+          }),
+        retriage,
+        decided,
+        checking: (triageId) =>
+          flights.has(triageId) ||
+          rechecks.has(triageId) ||
+          requested.has(triageId),
+        begin,
+        budgetMs,
+      });
+    }),
+  );
+
+/** The publisher half of {@link TriageCuts}, for a caller that only announces. */
+export const publishTriageCut = (
+  cuts: Option.Option<TriageCuts["Service"]>,
+  cut: {
+    readonly targetId: string;
+    readonly attemptId: string;
+    readonly why: string;
+  },
+): Effect.Effect<void> =>
+  Option.isSome(cuts)
+    ? Effect.asVoid(PubSub.publish(cuts.value.published, cut))
+    : Effect.void;

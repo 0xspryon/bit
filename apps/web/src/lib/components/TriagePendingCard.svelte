@@ -1,0 +1,297 @@
+<script lang="ts">
+  /**
+   * The triage-pending card (findings loop F4, A9b K6): a positive the triager could not
+   * check, which holds its intent open until the operator decides.
+   *
+   * Its first line is the cause and says nothing waits on the worker; then the positive and
+   * the requests it cites; then the three ways forward. **Re-triage** runs the triager again
+   * on the stored claim. **Mark valid** confirms it without the triager. **Dismiss…** needs
+   * a reason — its button stays disabled until there is one — and says what follows. bit does
+   * not retry on its own, so the card stays until one of the three is chosen.
+   */
+  import {
+    TRIAGE_CAUSE_LABELS,
+    triagePendingSentence,
+    type TriageView,
+  } from "@bit/contracts";
+
+  import type { App } from "../app.svelte";
+  import Button from "./Button.svelte";
+  import CopyButton from "./CopyButton.svelte";
+
+  let {
+    app,
+    triage,
+    workerRunning,
+  }: {
+    app: App;
+    triage: TriageView;
+    /** Whether the attempt that recorded it still runs: the card's first line says which. */
+    workerRunning: boolean;
+  } = $props();
+
+  let dismissing = $state(false);
+  let confirming = $state(false);
+  let reason = $state("");
+  let busy = $derived(app.triage.busy === triage.triageId);
+  let refusal = $derived(app.triage.refusals[triage.triageId] ?? "");
+  /** The run the operator's Re-triage started, as a count of the claim's runs. */
+  let asked = $derived(app.triage.started[triage.triageId]);
+  /** A check of it is running: the triager still has it, or the operator just asked again. */
+  let checking = $derived(
+    triage.status === "running" ||
+      triage.runs.some((run) => run.endedAt === null) ||
+      asked !== undefined,
+  );
+  let label = $derived(triage.observationId ?? triage.triageId);
+  $effect(() => {
+    // The page re-read it with the run that click started finished: "Checking…" goes.
+    if (
+      asked !== undefined &&
+      triage.runs.length >= asked &&
+      triage.runs.every((run) => run.endedAt !== null)
+    )
+      app.triage.settled(triage.triageId);
+  });
+</script>
+
+<section
+  class="triage-card"
+  data-triage={triage.triageId}
+  aria-label="Triage pending"
+>
+  <p class="head">
+    <strong>Triage pending</strong>
+    <span class="what"
+      >· {label} could not be checked · holds this intent open</span
+    >
+    {#if triage.cause !== null}
+      <span class="cause">{TRIAGE_CAUSE_LABELS[triage.cause]}</span>
+    {/if}
+  </p>
+  <p class="why">
+    {#if triage.status === "running"}
+      The triager is checking this positive now. The intent stays open until it
+      answers.
+    {:else}
+      {triagePendingSentence(triage.cause, workerRunning)}
+    {/if}
+  </p>
+  {#if triage.reason !== null && triage.status !== "running"}
+    <p class="detail">{triage.reason}</p>
+  {/if}
+  <p class="claim">{triage.testedClaim}</p>
+  <p class="result">{triage.resultLine}</p>
+  <ul class="cited" aria-label="Cited requests">
+    {#each triage.requests as request (request.caidoId + request.kind)}
+      <li>
+        <span class="req mono">{request.caidoId}</span>
+        <CopyButton text={request.caidoId} label="Copy request id" />
+        <span class="kind">{request.kind}</span>
+        {#if request.whyNotReplayed !== null}
+          <span class="not-replayed">{request.whyNotReplayed}</span>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+
+  {#if triage.status !== "running"}
+    {#if dismissing}
+      <div class="decide">
+        <label class="reason">
+          <span>Why it is dismissed</span>
+          <textarea
+            rows="2"
+            bind:value={reason}
+            placeholder="What the cited requests show instead"></textarea>
+        </label>
+        <p class="follows">
+          The intent reopens for the next worker, with your reason.
+        </p>
+        <div class="actions">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={reason.trim() === "" || busy}
+            onclick={async () => {
+              if (await app.triage.dismiss(triage.triageId, reason.trim()))
+                dismissing = false;
+            }}>Dismiss</Button
+          >
+          <Button
+            size="sm"
+            disabled={busy}
+            onclick={() => {
+              dismissing = false;
+            }}>Cancel</Button
+          >
+        </div>
+      </div>
+    {:else if confirming}
+      <div class="decide">
+        <p class="follows">You are confirming this without the triager.</p>
+        <div class="actions">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy}
+            onclick={async () => {
+              if (await app.triage.markValid(triage.triageId))
+                confirming = false;
+            }}>Mark valid</Button
+          >
+          <Button
+            size="sm"
+            disabled={busy}
+            onclick={() => {
+              confirming = false;
+            }}>Cancel</Button
+          >
+        </div>
+      </div>
+    {:else}
+      <div class="actions">
+        <Button
+          size="sm"
+          disabled={busy || checking}
+          onclick={() => void app.triage.retriage(triage.triageId)}
+          >{checking ? "Checking…" : "Re-triage"}</Button
+        >
+        <Button
+          size="sm"
+          disabled={busy}
+          onclick={() => {
+            confirming = true;
+          }}>Mark valid</Button
+        >
+        <Button
+          size="sm"
+          disabled={busy}
+          onclick={() => {
+            dismissing = true;
+          }}>Dismiss…</Button
+        >
+      </div>
+    {/if}
+  {/if}
+  {#if refusal !== ""}
+    <p class="refusal" role="alert">{refusal}</p>
+  {/if}
+</section>
+
+<style>
+  .triage-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 760px;
+    padding: 12px 14px;
+    border: 1px solid var(--state-border-warning);
+    border-radius: 6px;
+    background: var(--bg-base);
+  }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin: 0;
+    color: var(--state-fg-warning);
+    font: 400 12.5px/18px var(--font-sans);
+  }
+  .head strong {
+    font-weight: 500;
+  }
+  .what {
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .cause {
+    padding: 0 7px;
+    border: 1px solid var(--state-border-warning);
+    border-radius: 9px;
+    font: 400 11px/16px var(--font-sans);
+    white-space: nowrap;
+  }
+  .why {
+    margin: 0;
+    color: var(--text-base);
+    font: 400 13px/20px var(--font-sans);
+  }
+  .detail,
+  .result {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .claim {
+    margin: 4px 0 0;
+    color: var(--text-base);
+    font: 400 12.5px/18px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .cited {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .cited li {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .req {
+    color: var(--text-base);
+  }
+  .mono {
+    font-family: var(--font-mono);
+  }
+  .not-replayed {
+    overflow-wrap: anywhere;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .decide {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .reason {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--text-muted);
+    font: 400 12px/16px var(--font-sans);
+  }
+  .reason textarea {
+    padding: 6px 8px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-base);
+    font: 400 13px/18px var(--font-sans);
+    resize: vertical;
+  }
+  .follows {
+    margin: 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .refusal {
+    margin: 4px 0 0;
+    color: var(--state-fg-danger);
+    font: 400 12px/18px var(--font-sans);
+  }
+</style>

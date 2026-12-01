@@ -92,6 +92,8 @@ export const PromptRole = Schema.Literals([
   "main",
   "worker",
   "challenger",
+  // Checks a worker's positive against the requests it cites (findings loop F4).
+  "triager",
 ]);
 export type PromptRole = typeof PromptRole.Type;
 

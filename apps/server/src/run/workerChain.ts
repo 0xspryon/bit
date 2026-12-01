@@ -290,3 +290,40 @@ export const pillText = (pill: ModelPill): string =>
   [pill.harness ?? "default harness", pill.model ?? "default model"]
     .concat(pill.thinking === null ? [] : [pill.thinking])
     .join(" › ");
+
+/**
+ * One positive that was dismissed **after** it was recorded — by a re-triage or by the
+ * operator — as another worker is told it (findings loop F4): who dismissed it and why, in
+ * one line. One wording for the three places that say it, so they agree (F4 review 1, L1):
+ * the next worker's handoff, a fresh first worker's brief, and `list_attempts`.
+ *
+ * `of` names whose positive it was: "this attempt" in a handoff, which is about one attempt;
+ * "attempt 2" where several are listed.
+ */
+export const lateDismissalLine = (
+  claim: {
+    readonly testedClaim: string;
+    readonly reason: string | null;
+    readonly decidedBy: "triager" | "operator" | null;
+  },
+  of = "this attempt",
+): string =>
+  `A positive ${of} recorded ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
+
+/**
+ * Whether an attempt's own Positive verdict still stands (findings loop F4): not when triage
+ * took a positive of its away and none is left. The rule `chainRunOutcomes` holds in SQL
+ * and the chain's step holds for the claimed attempt, as the reads say it (F4 review 1,
+ * L1 and L4): such an attempt is not "positive" to an agent listing attempts, nor to the
+ * operator reading its chip.
+ */
+export const positiveVerdictVoided = (attempt: {
+  readonly endVerdict: string | null;
+  /** The outcomes of the observations that still count for it. */
+  readonly outcomes: readonly string[];
+  /** Whether any positive of its was dismissed, in its call or afterwards. */
+  readonly dismissed: boolean;
+}): boolean =>
+  attempt.endVerdict === "positive" &&
+  attempt.dismissed &&
+  !attempt.outcomes.includes("positive");

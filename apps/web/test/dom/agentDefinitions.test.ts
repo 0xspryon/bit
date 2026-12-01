@@ -105,7 +105,7 @@ const folderWith = (targetId: string) =>
       {
         file: "scanner.md",
         problem:
-          "role 'scanner': a role is importer, goal, main, challenger or worker",
+          "role 'scanner': a role is importer, goal, main, challenger, worker or triager",
       },
     ],
   });
@@ -139,7 +139,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       "1 file not offered · pickers don't list them. Fix the file, then Refresh.",
     );
     expect(page).toContain(
-      "scanner.md role 'scanner': a role is importer, goal, main, challenger or worker",
+      "scanner.md role 'scanner': a role is importer, goal, main, challenger, worker or triager",
     );
     expect(
       [...document.querySelectorAll(".group-head")].map((head) => text(head)),
@@ -149,6 +149,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       "Planner main agent 1 role: main",
       "Challenger 4 role: challenger",
       "Worker 1 role: worker",
+      "Triager 1 role: triager",
     ]);
   });
 
@@ -509,7 +510,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       [...document.querySelectorAll(".panel .role .mono")].map((each) =>
         text(each),
       ),
-    ).toEqual(["importer", "goal", "main", "challenger", "worker"]);
+    ).toEqual(["importer", "goal", "main", "challenger", "worker", "triager"]);
   });
 
   test("a definition opens read-only: its file, the role's real tools, Used by; What bit sends shows the three parts", async () => {

@@ -97,6 +97,7 @@ export const ROLE_DEFINITION: Record<PromptRole, string> = {
   main: "main-agent",
   challenger: "challenger",
   worker: "worker",
+  triager: "triager",
 };
 
 /** An agent a session needs is not in the target's loaded set, or has another role. */
@@ -121,6 +122,7 @@ const roleWords = (role: PromptRole): string =>
     main: "planner main agent",
     challenger: "challenger",
     worker: "worker",
+    triager: "triager",
   })[role];
 
 /** The target's loaded agents: the set its last Refresh read, or none before the first. */
@@ -190,23 +192,24 @@ export const agentDefinitionsFor = (
   Effect.Error<ReturnType<Store["agentSet"]>>
 > =>
   Effect.map(loadedAgents(store, targetId), (agents) =>
-    (["challenger", "main", "worker", "goal"] as const).flatMap((role) =>
-      agents
-        .filter((agent) => agent.role === role)
-        .map((agent) => ({
-          id: agent.name,
-          role,
-          description: agent.description,
-          // What a picker's row shows (A10 T1), and whether it is offered for a new pick.
-          label: agentLabel({
-            name: agent.name,
-            textHash: agent.textHash ?? "",
-            seededRevision: agent.seededRevision ?? undefined,
-          }),
-          mark: agent.mark ?? null,
-          file: agent.file,
-          state: agent.state ?? "loaded",
-        })),
+    (["challenger", "main", "worker", "goal", "triager"] as const).flatMap(
+      (role) =>
+        agents
+          .filter((agent) => agent.role === role)
+          .map((agent) => ({
+            id: agent.name,
+            role,
+            description: agent.description,
+            // What a picker's row shows (A10 T1), and whether it is offered for a new pick.
+            label: agentLabel({
+              name: agent.name,
+              textHash: agent.textHash ?? "",
+              seededRevision: agent.seededRevision ?? undefined,
+            }),
+            mark: agent.mark ?? null,
+            file: agent.file,
+            state: agent.state ?? "loaded",
+          })),
     ),
   );
 

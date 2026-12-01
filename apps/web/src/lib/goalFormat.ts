@@ -484,6 +484,14 @@ export const windDownLine = (
     : `${verb} · ${plural(windDown.agents, "agent", "agents")} ${still} · ${clockLeft(windDown.deadlineAt, now)} left`;
 };
 
+/**
+ * What an attempt's chip says when the positive it claimed was dismissed and none is left
+ * (findings loop F4; F4 review 1, L4): its worker's Positive verdict, or the positive it
+ * recorded, no longer stands. In the neutral colour, never the green of a Positive; the
+ * dismissal and its reason are in the attempt's triage records below the row.
+ */
+export const POSITIVE_DISMISSED = "Positive dismissed";
+
 /** An attempt's own state as its chip says it (H4g). */
 export const attemptStateLabel = (
   attempt: IntentView["attemptList"][number],
@@ -512,6 +520,8 @@ export const attemptStateLabel = (
   }
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "interrupted") return "Interrupted";
+  // It claimed a positive that triage took away (F4 review 1, L4): never "Positive".
+  if (attempt.positiveDismissed === true) return POSITIVE_DISMISSED;
   if (attempt.result === "positive") return "Positive";
   // The reason an Inconclusive end named is on the attempt's own row, beside its chip
   // (findings loop F1): this one-phrase form sits in the Workers table's narrowest cell.
@@ -772,7 +782,7 @@ export const sessionName = (
 
 export const attentionLine = (
   goal: Pick<GoalView, "openPlannerQuestions"> &
-    Partial<Pick<GoalView, "pendingCriticalActions">>,
+    Partial<Pick<GoalView, "pendingCriticalActions" | "triagePending">>,
 ): string => {
   const parts = [
     ...(goal.openPlannerQuestions > 0
@@ -784,6 +794,12 @@ export const attentionLine = (
     ...((goal.pendingCriticalActions ?? 0) > 0
       ? [
           `${String(goal.pendingCriticalActions)} critical ${goal.pendingCriticalActions === 1 ? "action" : "actions"}`,
+        ]
+      : []),
+    // A positive the triager could not check (findings loop F4): only you move it.
+    ...((goal.triagePending ?? 0) > 0
+      ? [
+          `${String(goal.triagePending)} ${goal.triagePending === 1 ? "positive" : "positives"} waiting for triage`,
         ]
       : []),
   ];
@@ -938,6 +954,9 @@ const attemptChipOf = (
     const lead = windLead(attempt.windDown.why);
     // A verdict its worker gave with end_attempt while winding down (bug-forge C3).
     const verdict = attempt.end?.verdict ?? null;
+    // A Positive one that triage took away is not shown as one (F4 review 1, L4).
+    if (verdict === "positive" && attempt.positiveDismissed === true)
+      return { label: POSITIVE_DISMISSED, kind: "none", lead };
     if (verdict !== null)
       return {
         label: verdictLabel(verdict),
@@ -959,6 +978,8 @@ const attemptChipOf = (
     return { label: "Failed", kind: "failed", lead: "" };
   if (attempt.status === "interrupted")
     return { label: "Interrupted", kind: "stopped", lead: "" };
+  if (attempt.positiveDismissed === true)
+    return { label: POSITIVE_DISMISSED, kind: "none", lead: "" };
   if (attempt.result === "positive")
     return { label: "Positive", kind: "positive", lead: "" };
   if (attempt.result === "inconclusive")

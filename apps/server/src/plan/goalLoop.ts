@@ -652,6 +652,36 @@ export class GoalLoop extends Context.Service<
               return Effect.asVoid(
                 Effect.forkIn(openFirstRound(targetId, goalId), layerScope),
               );
+            // A positive of the intent was checked or decided (findings loop F4): an intent
+            // it held open is driven on by its chain — in a fiber of its own, since a chain
+            // step may start the next worker — whatever Plan automatically says: this ends
+            // work the goal already did, it plans nothing.
+            case "triageSettled":
+              return Effect.asVoid(
+                Effect.forkIn(
+                  Effect.gen(function* () {
+                    const row = yield* fleet.target(targetId);
+                    if (row === undefined) return;
+                    yield* runs.afterTriage({
+                      targetId,
+                      intentId: signal.intentId,
+                      workspace:
+                        row.workspacePath ?? options?.workspaceRoot ?? "",
+                      targetFolder: row.workspacePath !== undefined,
+                      title: `bit: ${row.name}`,
+                    });
+                    yield* requestCheck(targetId);
+                  }).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logError(
+                        "an intent held open by triage could not be driven on",
+                        { targetId, intentId: signal.intentId, cause },
+                      ),
+                    ),
+                  ),
+                  layerScope,
+                ),
+              );
           }
         };
 

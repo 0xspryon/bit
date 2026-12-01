@@ -586,6 +586,7 @@ const world = (options?: {
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
                 challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
+                triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
                 goalMcp:
                   settings.goalMcp ?? "http://127.0.0.1:9/api/v1/goal/mcp",
                 importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
@@ -1378,8 +1379,31 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await third.runtime.dispose();
   });
 
+  /** What the harness narrates when it takes messages into the conversation. */
+  const takenNarration = (messageIds: readonly string[]): HarnessNarration => ({
+    type: "user",
+    sequence: undefined,
+    at: Date.now(),
+    outcome: undefined,
+    detail: { _tag: "taken", messageIds },
+  });
+  /** Waits until the session's row says it was told `revision`. */
+  const toldIs = async (runtime: ChatRuntime, revision: number) => {
+    const until = Date.now() + 2_000;
+    while (Date.now() < until) {
+      if ((await rowOf(runtime))?.factsRevision === revision) return true;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return (await rowOf(runtime))?.factsRevision === revision;
+  };
+
   test("into a live session: an approval, an edit and a retirement each reach the agent with the next message, once, as the whole current set; a message with nothing changed carries nothing", async () => {
-    const { first, ready } = world();
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    /** The harness takes the last message sent: only then is the session told. */
+    const take = () =>
+      Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
     await ready;
     await sending(first.runtime, "what is happening?");
     expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
@@ -1394,7 +1418,10 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     expect(lastPrompt(first)).toBe(
       `${factsChangedMessage(["FACT ONE."])}\n\ncarry on`,
     );
-    expect((await rowOf(first.runtime))?.factsRevision).toBe(1);
+    // Accepted is not taken (F2 review 2, L1): the row moves when the harness takes it.
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
+    take();
+    expect(await toldIs(first.runtime, 1)).toBe(true);
     await sending(first.runtime, "and another thing");
     expect(lastPrompt(first)).toBe("and another thing");
 
@@ -1407,7 +1434,8 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     expect(lastPrompt(first)).toBe(
       `${factsChangedMessage(["FACT ONE, REWORDED.", "FACT TWO."])}\n\ngo on`,
     );
-    expect((await rowOf(first.runtime))?.factsRevision).toBe(3);
+    take();
+    expect(await toldIs(first.runtime, 3)).toBe(true);
 
     // Every fact retired: the block says there are none.
     await inStore(first.runtime, (store) => store.retireFact(TARGET, one.id));
@@ -1417,7 +1445,8 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
       `${factsChangedMessage([])}\n\nstill there?`,
     );
     expect(lastPrompt(first)).toContain(NO_FACTS_SENTENCE);
-    expect((await rowOf(first.runtime))?.factsRevision).toBe(5);
+    take();
+    expect(await toldIs(first.runtime, 5)).toBe(true);
     await sending(first.runtime, "good");
     expect(lastPrompt(first)).toBe("good");
     // The system prompt was sent once, at the open, and nothing re-sent it.
@@ -1427,6 +1456,40 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
         each.text.includes(FACTS_HEADING),
       ),
     ).toHaveLength(3);
+    await first.runtime.dispose();
+  });
+
+  test("a message accepted and never taken leaves the session untold: the next one carries the set again, and a take of another message tells nothing (F2 review 2, L1)", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    await writeFact(first.runtime, "FACT ONE.");
+    // Queued behind a running turn: the harness accepted it and has not taken it.
+    await sending(first.runtime, "one");
+    expect(lastPrompt(first)).toBe(
+      `${factsChangedMessage(["FACT ONE."])}\n\none`,
+    );
+    const queued = steerIds.at(-1) ?? "";
+    Queue.offerUnsafe(events, takenNarration(["someone-else"]));
+    await Effect.runPromise(Effect.sleep("40 millis"));
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
+    // Lost with its process, as far as bit can tell: the next message carries the set again.
+    await sending(first.runtime, "two");
+    expect(lastPrompt(first)).toBe(
+      `${factsChangedMessage(["FACT ONE."])}\n\ntwo`,
+    );
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
+    // Taken at last: told, once, and the message after it carries nothing.
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect(await toldIs(first.runtime, 1)).toBe(true);
+    // The first one taken late changes nothing: the store never moves the revision back.
+    Queue.offerUnsafe(events, takenNarration([queued]));
+    await Effect.runPromise(Effect.sleep("40 millis"));
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(1);
+    await sending(first.runtime, "three");
+    expect(lastPrompt(first)).toBe("three");
     await first.runtime.dispose();
   });
 
@@ -1521,6 +1584,54 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await sending(second.runtime, "and now?");
     expect(lastPrompt(second)).toBe("and now?");
     await second.runtime.dispose();
+    // bit's line for it says this is the first telling: nothing had changed for a session
+    // that was never told any facts (F2 review 2, N1).
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit gave the goal agent the target's approved facts as they stand now: this session was opened before bit told agents any.",
+      "turn.operator|You|hello again",
+    ]);
+    await reloaded.runtime.dispose();
+  });
+
+  test("where the goal session's prompt is assembled, a goal title and a fact that spell a block slot or a variable stay text: the block is there once, where bit's own text has it (F2 review 2, N2)", async () => {
+    const { first, ready } = world();
+    await ready;
+    const SLOT = "{{ B.facts }}";
+    const TITLE = `Redeem once. ${SLOT} {{ O.objective }} {{ V.goal_title }}`;
+    const SLOTTED = "goal_slotted";
+    await inStore(first.runtime, (store) =>
+      openStartedGoal(
+        store,
+        { callerScope: operatorScope(TARGET), targetId: TARGET },
+        { operationId: "op_goal_slotted", goalId: SLOTTED, title: TITLE },
+      ),
+    );
+    const FACT = `One. ${SLOT} {{ O.objective }} $& $1`;
+    await writeFact(first.runtime, FACT);
+    await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: SLOTTED,
+          text: "hello",
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const prompt = first.recorder.created.at(-1)?.systemPrompt ?? "";
+    // The block once, word for word, the fact's own spellings included.
+    expect(prompt.split(FACTS_HEADING)).toHaveLength(2);
+    expect(prompt).toContain(factsBlock([FACT]));
+    // The title as typed: nothing filled a slot or a variable it spells.
+    expect(prompt).toContain(TITLE);
+    // And the block sits where bit's text has it, after the title — not at a spelling.
+    expect(prompt.indexOf(FACTS_HEADING)).toBeGreaterThan(
+      prompt.lastIndexOf(TITLE),
+    );
+    await first.runtime.dispose();
   });
 
   test("a session resumed from before agent files has no prompt recorded: the one built for it holds no facts block, since it was told none", async () => {

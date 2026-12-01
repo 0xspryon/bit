@@ -200,7 +200,14 @@ export const GoalAttention = Schema.Struct({
    * worker stop), until it is answered.
    */
   reasons: Schema.Array(
-    Schema.Literals(["approvals", "planner_questions", "critical_actions"]),
+    Schema.Literals([
+      "approvals",
+      "planner_questions",
+      "critical_actions",
+      // A positive the triager could not check (findings loop F4): only the operator's
+      // Re-triage, Mark valid or Dismiss moves it, and its intent stays open until then.
+      "triage_pending",
+    ]),
   ),
 });
 export type GoalAttention = typeof GoalAttention.Type;
@@ -273,6 +280,13 @@ export const GoalView = Schema.Struct({
    * Each puts `critical_actions` in {@link attention}'s reasons while the goal runs.
    */
   pendingCriticalActions: Schema.Int,
+  /**
+   * Positives of this goal whose triage is pending (findings loop F4): the triager could not
+   * check them, and nothing moves one but the operator. Each puts `triage_pending` in
+   * {@link attention}'s reasons, on a running or a paused goal. Absent on an answer from a
+   * build before triage: none.
+   */
+  triagePending: Schema.optionalKey(Schema.Int),
   /**
    * Open intents whose newest attempt ended with its outcome unknown (`uncertain`): a
    * server stop or a restart's recovery could not learn how it ended, and nothing has run

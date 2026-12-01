@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DefinitionAction } from "../modelPill";
+  import { resolvePill, type DefinitionAction } from "../modelPill";
   /**
    * The goal settings sections (A9 H6, A10 T1): **one component for a goal's Settings tab and
    * Target settings › Goal defaults**, so the two never drift. The defaults page adds the Goal
@@ -33,6 +33,7 @@
     type HarnessInstanceView,
     type SettingsProblem,
   } from "@bit/contracts";
+  import { triagerUnconfinedWarning } from "@bit/prompts";
 
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
@@ -123,6 +124,32 @@
   );
   let problems = $derived(check.problems);
   /**
+   * The triager would run on the model the default worker runs on (A15 S3): a check by the
+   * model that made the claim adds little. A warning, never a block; compared against the
+   * default worker only, since a goal's actual workers vary by intent.
+   */
+  let triagerSameModel = $derived.by(() => {
+    const triager = resolvePill(draft.triager.pill, instances, "triager");
+    const worker = resolvePill(draft.defaultWorker.pill, instances, "worker");
+    return (
+      triager.model !== "" &&
+      triager.model === worker.model &&
+      (triager.instance?.instanceId ?? draft.triager.pill.harness) ===
+        (worker.instance?.instanceId ?? draft.defaultWorker.pill.harness)
+    );
+  });
+  /**
+   * The triager would run on a harness that does not confine it (F4 review 1, M1): a check
+   * is meant only to read, and on Pi nothing holds it to that. Said beside the pill, in
+   * full, whenever the pill — or bit's default for one that names nothing — resolves to
+   * such an instance. A warning, never a block: the operator may choose Pi for triage.
+   */
+  let triagerUnconfined = $derived(
+    triagerUnconfinedWarning(
+      resolvePill(draft.triager.pill, instances, "triager").instance?.driver,
+    ),
+  );
+  /**
    * The warnings to show. **One source**: the server's, which knows whether each harness is
    * ready right now, for the record it answered with; the form's own only for a draft that
    * differs from that record, where the server has not looked yet.
@@ -163,6 +190,7 @@
     path === "endAsNotMetAfter" ||
     path === "maxConcurrent" ||
     path.startsWith("defaultWorker") ||
+    path.startsWith("triager") ||
     (showGoalAgent && path === "goalAgent");
   /**
    * The problems this page has no field for. The footer never counts a problem it does not
@@ -447,6 +475,61 @@
             edit({ defaultWorker: { ...draft.defaultWorker, pill: next } })}
         />
         {@render fieldProblems("defaultWorker")}
+      </div>
+    </div>
+  </section>
+
+  <!-- The agent that checks a worker's positive (findings loop F4, A15 S1–S3). -->
+  <section aria-labelledby="settings-triage">
+    <h2 id="settings-triage">Triage</h2>
+    <div class="field">
+      <div class="about">
+        <h3>Triager</h3>
+        <p>
+          Checks each positive a worker records against the proxy requests it
+          cites, while the worker waits. A change applies to the next positive:
+          one being checked keeps the triager it started with.
+        </p>
+      </div>
+      <div class="control pills">
+        <WorkerDefinitionPicker
+          value={draft.triager.definitionId}
+          {definitions}
+          disabled={!editable}
+          role="triager"
+          label="Triager definition"
+          {ondefinition}
+          onchange={(definitionId) =>
+            edit({ triager: { ...draft.triager, definitionId } })}
+        />
+        <ModelPillPicker
+          value={draft.triager.pill}
+          {instances}
+          disabled={!editable}
+          role="triager"
+          label="Triager harness, model and thinking"
+          subject="The triager"
+          note="Saved with these settings; it applies to the next positive a worker records."
+          warning={triagerSameModel || triagerUnconfined !== undefined}
+          onchange={(next) =>
+            edit({ triager: { ...draft.triager, pill: next } })}
+        />
+        {@render fieldProblems("triager")}
+        {#if triagerUnconfined !== undefined}
+          <p
+            class="field-warning"
+            role="status"
+            data-warning="triager-unconfined"
+          >
+            {triagerUnconfined}
+          </p>
+        {/if}
+        {#if triagerSameModel}
+          <p class="field-warning" role="status">
+            Same model as the default worker — a check by the model that made
+            the claim adds little.
+          </p>
+        {/if}
       </div>
     </div>
   </section>

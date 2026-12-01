@@ -172,7 +172,14 @@ export const agentView = (
 /* ── Goal agent definitions ───────────────────────────────────────────────── */
 
 /** The roles a goal's settings may name a definition of, in the order menus list them. */
-const SETTINGS_ROLE_ORDER = ["challenger", "main", "worker", "goal"] as const;
+const SETTINGS_ROLE_ORDER = [
+  "challenger",
+  "main",
+  "worker",
+  "goal",
+  // The triager a goal's settings name (findings loop F4).
+  "triager",
+] as const;
 
 /**
  * bit's own definitions a goal's settings may name, by id (goal-loop slice 2), read off

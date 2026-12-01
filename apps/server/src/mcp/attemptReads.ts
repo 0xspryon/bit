@@ -21,11 +21,18 @@
  * it settles would let `read_attempt` answer after the harness has dropped it (a Pi
  * session file deleted, a Claude Code project folder cleaned up).
  */
-import { InconclusiveReason, type Observation } from "@bit/contracts";
+import {
+  InconclusiveReason,
+  MAX_TRIAGE_DISMISSALS,
+  citedRequestWords,
+  observationTriageWords,
+  type Observation,
+} from "@bit/contracts";
 import { neutraliseTag } from "@bit/prompts";
 import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
+import { oneLine } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
 import {
   definitionOfWorker,
@@ -33,13 +40,39 @@ import {
   type ObservationStore,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { attemptPill, pillText, renderTranscript } from "../run/workerChain";
+import {
+  attemptPill,
+  lateDismissalLine,
+  pillText,
+  positiveVerdictVoided,
+  renderTranscript,
+} from "../run/workerChain";
 import {
   attemptPart,
   sessionSiblings,
   sliceAttemptOf,
 } from "../run/sessionSlices";
 import { McpInvocation } from "./invocation";
+
+/**
+ * An observation's triage state and its citations, one line each, as `read_observation` and
+ * `read_attempt` give them (findings loop F4). Nothing for an observation that has neither.
+ * Request ids and a "why not replayed" are the worker's text: bit's tag is made inert.
+ */
+export const evidenceLines = (
+  observation: Pick<Observation, "triage" | "requests">,
+): { readonly triage?: string; readonly cited_requests?: string } => ({
+  ...(observation.triage === undefined
+    ? {}
+    : { triage: observationTriageWords(observation.triage) }),
+  ...(observation.requests === undefined || observation.requests.length === 0
+    ? {}
+    : {
+        cited_requests: neutraliseTag(
+          observation.requests.map(citedRequestWords).join("; "),
+        ),
+      }),
+});
 
 /** A read of attempts this server declined. */
 export class AttemptReadRefused extends Schema.TaggedError<AttemptReadRefused>()(
@@ -74,9 +107,22 @@ export const AttemptWire = Schema.Struct({
   definition: Schema.String,
   started_at: Schema.String,
   ended_at: Schema.NullOr(Schema.String),
-  /** Its own result from what it recorded, or null when it recorded nothing. */
+  /**
+   * Its own result: its worker's verdict, else what its observations came to, or null when
+   * it recorded nothing. A Positive verdict whose positive was dismissed does not stand
+   * (findings loop F4): the result is then what is left — usually null — and
+   * `positives_dismissed` says why.
+   */
   result: Schema.NullOr(Schema.String),
   observation_count: Schema.Int,
+  /**
+   * The positives it recorded that were dismissed **afterwards**, by a re-triage or by the
+   * operator, one line each: who dismissed it and why (F4 review 1, L1). They do not count,
+   * whatever the attempt's own summary or `ended_by_worker.verdict` still says. Absent when
+   * none was. (A dismissal in the call itself was that worker's failed tool result;
+   * `read_attempt` lists those too, under `triage_dismissals`.)
+   */
+  positives_dismissed: Schema.optional(Schema.Array(Schema.String)),
   handoff_summary: Schema.NullOr(Schema.String),
   /** Why there is no handoff summary, when there is none. */
   handoff_note: Schema.NullOr(Schema.String),
@@ -170,12 +216,23 @@ export const AttemptObservationWire = Schema.Struct({
       relation: Schema.Literals(["tested", "used"]),
     }),
   ),
+  /** Where a positive's triage stands, in one line (findings loop F4); absent if untriaged. */
+  triage: Schema.optionalKey(Schema.String),
+  /** The stored proxy requests it cites, in one line; absent when it cites none. */
+  cited_requests: Schema.optionalKey(Schema.String),
 });
 
 export const ReadAttemptOutcome = Schema.Struct({
   attempt: AttemptWire,
   question: Schema.String,
   observations: Schema.Array(AttemptObservationWire),
+  /**
+   * The positives of this attempt the triager dismissed (findings loop F4), oldest first,
+   * one line each: the claim, the reason and the requests it cited. They are not
+   * observations — nothing of them counts — and they are listed nowhere else. Empty when
+   * none was dismissed.
+   */
+  triage_dismissals: Schema.Array(Schema.String),
   /**
    * The steers it received: when, and — for the main agent whose steers they were — what
    * they said. A worker reads no steer's words (goal port P5).
@@ -208,6 +265,9 @@ export const LIST_ATTEMPTS_DESCRIPTION = [
   "the worker that ran it, its handoff summary, its result, how many observations it",
   "recorded and its folder (where its worker's files are; null for an old attempt).",
   "An attempt its worker ended Inconclusive names why in ended_by_worker.inconclusive_reason.",
+  "A positive that was dismissed after it was recorded is named in positives_dismissed, with",
+  "the reason: it does not count, and the attempt's result is then not positive whatever",
+  "its own summary says.",
   "Read-only. Only your own intent's attempts are listed.",
 ].join("\n");
 
@@ -261,6 +321,16 @@ export const observationConditions = (observation: Observation): string =>
         .filter((part) => part.trim() !== "")
         .join(" · ");
 
+/** A claim of an attempt that triage dismissed, as much of it as an attempt's line needs. */
+export interface DismissedClaim {
+  readonly attemptId: string;
+  /** Null for a claim dismissed in its own call: it never became an observation. */
+  readonly observationId: string | null;
+  readonly testedClaim: string;
+  readonly reason: string | null;
+  readonly decidedBy: "triager" | "operator" | null;
+}
+
 const iso = (at: number | null): string | null =>
   at === null ? null : new Date(at).toISOString();
 
@@ -279,6 +349,12 @@ export const attemptWire = (
   observations: readonly Observation[],
   /** Its intent's attempts, oldest first: what numbers the attempt it continues (C4). */
   intentAttempts: readonly AttemptRow[] = [],
+  /**
+   * Its claims that triage dismissed (findings loop F4), oldest first: those dismissed
+   * after they were recorded are listed, and any of them voids a Positive verdict that has
+   * no positive left under it.
+   */
+  dismissed: readonly DismissedClaim[] = [],
 ): AttemptWire => ({
   attempt_id: row.id,
   number,
@@ -289,11 +365,26 @@ export const attemptWire = (
   definition: row.definition_id ?? definitionOfWorker(row.worker),
   started_at: new Date(row.started_at).toISOString(),
   ended_at: iso(row.ended_at),
-  // Its worker's own verdict (bug-forge C3) when it gave one; else what it recorded.
-  result:
-    row.end_verdict ??
-    resultOf(observations.map((observation) => observation.outcome)),
+  // Its worker's own verdict (bug-forge C3) when it gave one; else what it recorded. A
+  // Positive verdict whose positive triage took away is not one (F4 review 1, L1): the
+  // chain does not count it (`chainRunOutcomes`), so a worker listing attempts is not told
+  // it either.
+  result: positiveVerdictVoided({
+    endVerdict: row.end_verdict,
+    outcomes: observations.map((observation) => observation.outcome),
+    dismissed: dismissed.length > 0,
+  })
+    ? resultOf(observations.map((observation) => observation.outcome))
+    : (row.end_verdict ??
+      resultOf(observations.map((observation) => observation.outcome))),
   observation_count: observations.length,
+  ...(dismissed.some((claim) => claim.observationId !== null)
+    ? {
+        positives_dismissed: dismissed
+          .filter((claim) => claim.observationId !== null)
+          .map((claim) => neutraliseTag(lateDismissalLine(claim))),
+      }
+    : {}),
   // Other agents' words, with bit's tag made inert (fix 1, M1).
   handoff_summary:
     row.handoff_summary === null ? null : neutraliseTag(row.handoff_summary),
@@ -508,6 +599,11 @@ export const attemptReads = (
           const observations = yield* store.observationsForIntent(
             scope.intentId,
           );
+          // What triage dismissed of each (findings loop F4): a dismissed positive is no
+          // attempt's result (F4 review 1, L1).
+          const dismissed = (yield* store.triagesForIntent(
+            scope.intentId,
+          )).filter((claim) => claim.status === "dismissed");
           return {
             intent_id: scope.intentId,
             question: intent?.question ?? "",
@@ -519,6 +615,7 @@ export const attemptReads = (
                   (observation) => observation.provenance.attemptId === row.id,
                 ),
                 rows,
+                dismissed.filter((claim) => claim.attemptId === row.id),
               ),
             ),
           };
@@ -554,6 +651,10 @@ export const attemptReads = (
           const goalMessages = (yield* store.attemptGoalMessagesForIntent(
             row.intent_id,
           )).filter((message) => message.attemptId === row.id);
+          // What the triager dismissed of it (findings loop F4): records, not observations.
+          const dismissed = (yield* store.triagesForAttempt(row.id)).filter(
+            (claim) => claim.status === "dismissed",
+          );
           return {
             row,
             all,
@@ -562,6 +663,7 @@ export const attemptReads = (
             observations,
             steers,
             goalMessages,
+            dismissed,
           };
         }),
       ).pipe(
@@ -591,6 +693,7 @@ export const attemptReads = (
           found.number,
           found.observations,
           found.all,
+          found.dismissed,
         ),
         question: found.question,
         observations: found.observations.map((observation) => ({
@@ -611,7 +714,13 @@ export const attemptReads = (
             identity: link.identity,
             relation: link.relation,
           })),
+          ...evidenceLines(observation),
         })),
+        triage_dismissals: found.dismissed.map((claim) =>
+          neutraliseTag(
+            `dismissed${claim.dismissal === null ? " after it was recorded" : ` (${String(claim.dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)})`} by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}: “${oneLine(claim.testedClaim, 300)}” — ${oneLine(claim.reason ?? "no reason recorded", 600)} [cited: ${claim.requests.map(citedRequestWords).join("; ")}]`,
+          ),
+        ),
         steers: found.steers.map((steer) => steerWire(steer, scope)),
         // A goal agent's message to that worker reads as a steer does (slice 6a on main's
         // rule, goal port P7): a worker learns one came, never what it said.

@@ -76,6 +76,14 @@ import {
   ConversationStopRefused,
 } from "./conversationTurn";
 import { ConversationContext } from "./conversationContext";
+import {
+  TriageActionRefused,
+  TriageDismissal,
+  TriageNotFound,
+  TriageRunNotFound,
+  TriageRunView,
+  TriageView,
+} from "./triage";
 import { CONVERSATION_MESSAGE_MAX_CHARS } from "./conversation";
 import { AssetView } from "./asset";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
@@ -1411,6 +1419,24 @@ export const AttemptNarration = Schema.Struct({
 export type AttemptNarration = typeof AttemptNarration.Type;
 
 /**
+ * One triager session as its read-only page draws it (findings loop F4, A7 E9): the run,
+ * the claim it checked, the attempt that made the claim — where the page links back to —
+ * and the session's conversation in the shape an attempt's is replayed in (its items carry
+ * the run's id as their `attemptId`, so the same transcript mount draws them).
+ */
+export const TriageSessionView = Schema.Struct({
+  run: TriageRunView,
+  triage: TriageView,
+  /** The attempt's number within its intent, and the intent's question; null if gone. */
+  attemptNumber: Schema.NullOr(Schema.Int),
+  question: Schema.NullOr(Schema.String),
+  /** The run's place among its claim's runs: "run 2 of 3". */
+  runs: Schema.Int,
+  narration: AttemptNarration,
+});
+export type TriageSessionView = typeof TriageSessionView.Type;
+
+/**
  * The operator's message to a running worker, from its attempt page (bug-forge C3, A12 W2).
  *
  * **bit stores nothing of it**: the route delivers it into the attempt's harness session —
@@ -2487,6 +2513,70 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
           TargetNotFound,
           TargetUnavailable,
         ],
+      },
+    ),
+    /**
+     * Re-triage (findings loop F4): checks a pending positive again from its stored claim
+     * and citations, with a fresh triager session and no worker. Answers once the check has
+     * started; the claim's state changes when it ends.
+     */
+    HttpApiEndpoint.post(
+      "retriage",
+      "/targets/:targetId/triage/:triageId/retriage",
+      {
+        params: { targetId: Schema.String, triageId: Schema.String },
+        success: TriageView,
+        error: [
+          TriageNotFound,
+          TriageActionRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Mark valid: the operator confirms a pending positive without the triager. */
+    HttpApiEndpoint.post(
+      "markTriageValid",
+      "/targets/:targetId/triage/:triageId/mark-valid",
+      {
+        params: { targetId: Schema.String, triageId: Schema.String },
+        success: TriageView,
+        error: [
+          TriageNotFound,
+          TriageActionRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Dismiss: the operator dismisses a pending positive, with a reason. It no longer
+     * counts, its intent reopens for the next worker, and the reason is in that worker's
+     * handoff.
+     */
+    HttpApiEndpoint.post(
+      "dismissTriage",
+      "/targets/:targetId/triage/:triageId/dismiss",
+      {
+        params: { targetId: Schema.String, triageId: Schema.String },
+        payload: TriageDismissal,
+        success: TriageView,
+        error: [
+          TriageNotFound,
+          TriageActionRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** One triager session, read-only: what it checked, what it did and its verdict. */
+    HttpApiEndpoint.get(
+      "triageSession",
+      "/targets/:targetId/triage-runs/:runId",
+      {
+        params: { targetId: Schema.String, runId: Schema.String },
+        success: TriageSessionView,
+        error: [TriageRunNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
     /** Refresh from Briefs: the same scan as Agents' Refresh, answered as Briefs shows it. */
