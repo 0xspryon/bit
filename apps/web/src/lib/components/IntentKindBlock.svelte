@@ -16,6 +16,7 @@
    */
   import {
     MARKER_KIND_LABELS,
+    isIntentCompleted,
     markerResultLabel,
     type IntentView,
   } from "@bit/contracts";
@@ -39,6 +40,8 @@
   let running = $derived(
     intent.attemptList.some((attempt) => attempt.status === "running"),
   );
+  /** Whether the intent has reached an outcome: its workers are done. */
+  let settled = $derived(isIntentCompleted(intent.status));
   /** The attempt whose marker results are shown, when one has reported them. */
   let reportedBy = $derived(
     markers.find((marker) => marker.attemptNumber !== undefined)?.attemptNumber,
@@ -80,8 +83,12 @@
             {marker.text}
           </span>
           {#if marker.result === undefined}
+            <!-- Before any worker, and while one runs: not checked yet. Once the intent is
+                 settled, a marker no attempt reported is said to be that, not unchecked. -->
             <span class="result unchecked" data-marker-result="none"
-              >Not checked yet{running ? " · a worker is running" : ""}</span
+              >{settled
+                ? "No worker reported it"
+                : `Not checked yet${running ? " · a worker is running" : ""}`}</span
             >
           {:else}
             <span

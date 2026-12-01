@@ -50,6 +50,10 @@ describe("the worker's brief by intent kind", () => {
     );
     expect(section).toContain("read_intent(intent_id)");
     expect(section).toContain("- int_a\n- int_b");
+    // A positive end reports the markers too, so the page can show what was seen.
+    expect(section).toContain(
+      'verdict "positive" with no finding_result — and marker_results',
+    );
     expect(section).toContain('finding_result "markers_absent"');
     expect(section).toContain(
       'bit accepts it only when every negative control is "observed"',

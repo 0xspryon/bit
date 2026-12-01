@@ -428,6 +428,19 @@ describe("a finding intent's pane (A9b K2, K4)", () => {
     );
   });
 
+  test("a settled finding intent whose worker reported no marker says so, rather than Not checked yet", async () => {
+    await open();
+    await expand("int_limited");
+    const results = [
+      ...(details("int_limited")?.querySelectorAll(".marker .result") ?? []),
+    ].map((result) => text(result));
+    expect(results).toEqual([
+      "No worker reported it",
+      "No worker reported it",
+      "No worker reported it",
+    ]);
+  });
+
   test("a fact check quotes its statement; the lead's pane names the finding intents that built on it", async () => {
     await open();
     await expand("int_fact");

@@ -252,6 +252,7 @@ export const END_ATTEMPT_RESULT_LINES: readonly string[] = [
   "verdict:",
   `  finding_result      — ${resultPairs("finding_result")}. A positive end carries no`,
   "                        finding_result: the confirmation is your positive observation.",
+  "                        Give marker_results with it all the same.",
   `  fact_check_result   — ${resultPairs("fact_check_result")}.`,
   `  verification_result — ${resultPairs("verification_result")}.`,
   "A result field your intent's kind does not take is refused, naming the right one, and",
