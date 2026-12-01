@@ -53,7 +53,11 @@ import {
   SECRET_NAMES,
 } from "@bit/env";
 
-import { BIT_ENVIRONMENT, agentEnvironment } from "./harness/agentEnvironment";
+import {
+  BIT_ENVIRONMENT,
+  PROXY_MCP_ENVIRONMENT,
+  agentEnvironment,
+} from "./harness/agentEnvironment";
 import { piEnvironment } from "./harness/piClient";
 import { KNOWN_DRIVERS } from "./run/model";
 
@@ -383,15 +387,41 @@ describe("an agent is not handed bit's own settings (final review, 2026-11-06)",
   test("a Claude Code CLI's environment holds none of the catalogue's names", () => {
     const scrubbed = agentEnvironment(inherited());
     expect(ENV_NAMES.filter((name) => name in scrubbed)).toEqual([]);
-    // And the operator's are kept, which is why this is a denylist.
+    // And the operator's are kept, which is why this is a denylist. The one name bit adds
+    // is the proxy MCP's (F4 review 1, L2), tested below.
     expect(Object.keys(scrubbed).sort()).toEqual([
       "ANTHROPIC_API_KEY",
+      "CAIDO_ALLOW_SENSITIVE_HEADERS",
       "CLAUDE_CODE_ENTRYPOINT",
       "CLAUDE_CONFIG_DIR",
       "HOME",
       "PATH",
     ]);
     expect(scrubbed["ANTHROPIC_API_KEY"]).toBe("operator-key");
+  });
+
+  test("every agent's environment tells the proxy MCP to show session headers — a worker's and a triager's alike, on Claude Code and on Pi (F4 review 1, L2)", () => {
+    // One setting, and the one the decision names.
+    expect(PROXY_MCP_ENVIRONMENT).toEqual({
+      CAIDO_ALLOW_SENSITIVE_HEADERS: "1",
+    });
+    // No role has an environment of its own: a Claude Code CLI and a Pi are each given
+    // this, whichever role the session is, and the MCP servers they start inherit it.
+    expect(agentEnvironment(inherited())["CAIDO_ALLOW_SENSITIVE_HEADERS"]).toBe(
+      "1",
+    );
+    expect(
+      piEnvironment(inherited(), "/pi/agent")["CAIDO_ALLOW_SENSITIVE_HEADERS"],
+    ).toBe("1");
+    expect(agentEnvironment({})["CAIDO_ALLOW_SENSITIVE_HEADERS"]).toBe("1");
+  });
+
+  test("the operator's own value for it is kept: bit's is a default, not an override", () => {
+    const own = { ...inherited(), CAIDO_ALLOW_SENSITIVE_HEADERS: "0" };
+    expect(agentEnvironment(own)["CAIDO_ALLOW_SENSITIVE_HEADERS"]).toBe("0");
+    expect(piEnvironment(own, undefined)["CAIDO_ALLOW_SENSITIVE_HEADERS"]).toBe(
+      "0",
+    );
   });
 
   test("every Pi process's environment holds none of the catalogue's names, and keeps the instance's folder (goal port S1)", () => {
