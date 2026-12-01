@@ -282,7 +282,14 @@ const op = (word: string) => `op-${word}-${String((operation += 1))}`;
 const refusals: string[] = [];
 const refused = (answer: Answer): string => {
   expect(answer.isError).toBe(true);
-  const detail = String(answer.data["detail"] ?? answer.text);
+  // A refusal's detail is a sentence. Read as one, never stringified: an object would
+  // become "[object Object]" and pass the "never reads as end now" test below unread.
+  const told: unknown = answer.data["detail"] ?? answer.text;
+  if (typeof told !== "string")
+    throw new Error(
+      `a refusal's detail is not a sentence: ${JSON.stringify(told)}`,
+    );
+  const detail = told;
   refusals.push(detail);
   return detail;
 };
