@@ -302,9 +302,9 @@ const intentRecord = (input: {
     lines.push(
       ``,
       ...observationRecord(observation),
-      ...(evidence.triage === undefined
-        ? []
-        : [`- triage: ${evidence.triage}`]),
+      // The words name themselves ("triage: valid", "triage pending (…)"): a label in
+      // front of them printed "triage: triage: valid" (F5 review 2, N6).
+      ...(evidence.triage === undefined ? [] : [`- ${evidence.triage}`]),
       ...(evidence.cited_requests === undefined
         ? []
         : [`- cited requests: ${evidence.cited_requests}`]),

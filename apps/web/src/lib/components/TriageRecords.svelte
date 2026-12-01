@@ -57,6 +57,15 @@
         : `${dismissed === 0 ? " · " : ", then "}${word(last)}`
     }`,
   );
+  /**
+   * The newest record is your own dismissal (F5 review 2, N6). The rule below is about
+   * the triager's dismissals — up to three, each one the worker may answer with better
+   * evidence — and it read as if yours were one of them. Yours is final, and counts as
+   * none of the worker's.
+   */
+  let dismissedByYou = $derived(
+    last?.status === "dismissed" && last.decidedBy === "operator",
+  );
   /** The model the triager ran on, from the claim's newest run. */
   const ranOn = (claim: TriageView): string => {
     const run = claim.runs.at(-1);
@@ -109,11 +118,19 @@
       </li>
     {/each}
   </ol>
-  <p class="rule">
-    A worker may fix its evidence up to {MAX_TRIAGE_DISMISSALS} times. After a third
-    dismissal the worker records it as Inconclusive · triage dismissed and carries
-    on.
-  </p>
+  {#if dismissedByYou}
+    <p class="rule" data-rule="yours">
+      You dismissed it, so it does not count. That is your decision, not one of
+      the triager's {MAX_TRIAGE_DISMISSALS} dismissals: the worker is not asked to
+      fix its evidence.
+    </p>
+  {:else}
+    <p class="rule" data-rule="triager">
+      A worker may fix its evidence up to {MAX_TRIAGE_DISMISSALS} times. After a third
+      dismissal the worker records it as Inconclusive · triage dismissed and carries
+      on.
+    </p>
+  {/if}
 </details>
 
 <style>

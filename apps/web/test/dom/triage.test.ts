@@ -563,6 +563,41 @@ describe("the triage records' summary when the newest check is a dismissal (F5 f
   });
 });
 
+describe("the triage records' closing rule under your own dismissal (F5 review 2, N6)", () => {
+  test("when the newest record is your dismissal, the rule about a worker fixing its evidence is not said: yours is final and none of the worker's three", async () => {
+    const YOURS = triageView({
+      triageId: "tri_30",
+      status: "dismissed",
+      cause: null,
+      decidedBy: "operator",
+      reason: "5010 is the owner's own cart.",
+    });
+    await openGoal("int_1", (fake) => {
+      fake.onIntents = () =>
+        ok({
+          intents: [
+            intentView({
+              intentId: "int_1",
+              question: "Can one tenant read another's invoice?",
+              status: "open",
+              attempts: 1,
+              attemptList: [attempt({ triage: [DISMISSED_1, YOURS] })],
+            }),
+            CHECKING,
+          ],
+        });
+    });
+    const rules = [
+      ...document.querySelectorAll(
+        'li[data-attempt="att_1"] [data-triage-records] .rule',
+      ),
+    ].map((each) => text(each));
+    expect(rules).toEqual([
+      "You dismissed it, so it does not count. That is your decision, not one of the triager's 3 dismissals: the worker is not asked to fix its evidence.",
+    ]);
+  });
+});
+
 describe("an attempt's triage records (A9b K7)", () => {
   test("every positive is listed in order, numbered, with its verdict, n of 3 and the triager's reason; the rule is stated", async () => {
     await openGoal("int_1");

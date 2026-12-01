@@ -1501,6 +1501,13 @@ describe("an observation its own attempt's result check contests is marked, not 
     expect(String(line?.["triage"])).toBe(
       `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result its attempt ended with over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
     );
+    // The worker's own read of the intent prints the same words, once: the line used to
+    // open "- triage: triage: valid" (F5 review 2, N6).
+    const own = String(
+      (await by.call("read_intent", { intent_id: intentId })).data["record"],
+    );
+    expect(own).toContain(`\n- triage: valid · ${CONTESTED_MARK}: the triager`);
+    expect(own).not.toContain("triage: triage");
     // list_attempts says it on the attempt's own row (F5 review 2, L4): fix round 1's
     // report said it did, and it did not.
     const listed = (
