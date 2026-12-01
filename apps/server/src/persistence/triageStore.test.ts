@@ -619,7 +619,7 @@ describe("a run of the triager, and its one verdict", () => {
       verdict: "dismissed",
       reason: "5010 shows the caller's own data.",
       instanceId: "cc-main",
-    driver: "claude-code",
+      driver: "claude-code",
       model: "claude-haiku-4-5",
       thinking: "low",
       trigger: "call",

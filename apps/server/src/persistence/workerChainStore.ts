@@ -469,7 +469,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * A Positive verdict whose positives triage took away counts as nothing (findings loop
    * F4): the attempt has a dismissed claim and no positive observation left standing, so
    * its verdict rests on nothing. Seen live: an operator's Dismiss of a held positive
-   * completed its intent Positive on the worker's own word.
+   * completed its intent Positive on the worker's own word. So does one whose **result**
+   * was dismissed (findings loop F5) — a fact check "confirmed" that the triager or the
+   * operator took away — whatever observations of the attempt still stand.
    */
   const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
     function* (intentId: string, run: number) {
@@ -489,9 +491,16 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
               AND EXISTS (SELECT 1 FROM observation_triage
                            WHERE observation_triage.attempt_id = attempts.id
                              AND observation_triage.status = 'dismissed')
-              AND NOT EXISTS (SELECT 1 FROM counted_observations
-                               WHERE counted_observations.attempt_id = attempts.id
-                                 AND counted_observations.outcome = 'positive')
+              AND (
+                NOT EXISTS (SELECT 1 FROM counted_observations
+                             WHERE counted_observations.attempt_id = attempts.id
+                               AND counted_observations.outcome = 'positive')
+                OR EXISTS (SELECT 1 FROM observation_triage
+                            WHERE observation_triage.attempt_id = attempts.id
+                              AND observation_triage.subject = 'result'
+                              AND observation_triage.status = 'dismissed'
+                              AND observation_triage.observation_id IS NOT NULL)
+              )
             )`,
       );
       return rows.map((row) => row.outcome);

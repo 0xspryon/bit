@@ -4,7 +4,7 @@
  * One long-lived agent session per goal, created on the first message and reused after.
  * The operator types, the agent answers, and what the agent *does* about the graph it does
  * through its own tools — it steers the planner, it wakes one, it reads, it can end the
- * goal. **It has no `add_intent`** (the slice's first ruling): an intent is committed by a
+ * goal. **It has no `create_exploration_intent`** (the slice's first ruling): an intent is committed by a
  * planner round, where the budget, the anchoring rule and the duplicate join live, and a
  * goal agent that could write one would make all three bypassable by asking politely.
  *

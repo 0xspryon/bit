@@ -342,6 +342,7 @@ describe("a fresh database", () => {
       "asset_scope_labels",
       "assets",
       "attempt_goal_messages",
+      "attempt_reads",
       "attempt_recoveries",
       "attempt_steers",
       "attempts",
@@ -354,6 +355,8 @@ describe("a fresh database", () => {
       "fact_history",
       "fact_revisions",
       "facts",
+      "finding_intent_links",
+      "finding_intent_markers",
       "goal_critical_actions",
       "goal_defaults",
       "goal_sessions",
@@ -2898,10 +2901,14 @@ describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
         return {
           columns: columns
             .map((column) => column.name)
-            // 0031's `end_inconclusive_reason` has its own tests below.
+            // 0031's `end_inconclusive_reason` and 0036's result columns have their own
+            // tests below.
             .filter(
               (name) =>
-                name.startsWith("end_") && name !== "end_inconclusive_reason",
+                name.startsWith("end_") &&
+                name !== "end_inconclusive_reason" &&
+                name !== "end_result" &&
+                name !== "end_marker_results",
             ),
           kept,
           fresh,
@@ -3432,7 +3439,14 @@ describe("0032: the operator's skills, and the skills an intent's workers get (f
         };
       }),
     );
-    expect(after.intents).toEqual(intentsBefore);
+    // As they were; 0036 makes every older intent an exploration one, with no statement.
+    expect(after.intents).toEqual(
+      intentsBefore.map((row) => ({
+        ...row,
+        kind: "exploration",
+        statement: null,
+      })),
+    );
     expect(after.counts).toEqual([
       { table: "skill_records", rows: 0 },
       { table: "skill_scans", rows: 0 },
@@ -3543,7 +3557,13 @@ describe("0033: a target's facts (findings loop F2)", () => {
     );
     // The old attempt is as it was, with no revision invented for it.
     expect(after.attempts).toEqual(
-      rowsBefore.map((row) => ({ ...row, facts_revision: null })),
+      rowsBefore.map((row) => ({
+        ...row,
+        facts_revision: null,
+        // 0036's result columns: an older attempt gave none.
+        end_result: null,
+        end_marker_results: null,
+      })),
     );
     expect(after.counts).toEqual([
       { table: "facts", rows: 0 },

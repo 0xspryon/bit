@@ -261,9 +261,14 @@ export const triageLayer = (options?: {
           const stored = yield* store.triageClaim(triageId);
           if (row === undefined || stored === undefined)
             return failed(`triage ${triageId} is not recorded`);
-          const input = yield* Schema.decodeUnknownEffect(TriageInputJson)(
-            stored.input,
-          );
+          // An observation's claim is the worker's input as it was sent. A result's
+          // (findings loop F5) has no input of that shape: its claim is on the row.
+          const input =
+            stored.subject === "result"
+              ? undefined
+              : yield* Schema.decodeUnknownEffect(TriageInputJson)(
+                  stored.input,
+                );
           // 1. Which triager, and where it runs: the goal's own choice, read now — a
           //    change applies to the next positive, never to one being checked.
           const settings =
@@ -439,25 +444,36 @@ export const triageLayer = (options?: {
           );
 
           // 4. The one message: the claim, its conditions and the cited request ids.
-          const claim: TriageClaim = {
-            observationId: triageId,
-            testedClaim: input.testedClaim,
-            resultLine: input.resultLine,
-            setup: input.setup,
-            cases: input.cases.map((each) => ({
-              id: each.id,
-              purpose: each.purpose,
-              actors: each.actors,
-              actions: each.actions.map((action) => ({
-                actorId: action.actorId,
-                method: action.method,
-                endpoint: action.endpoint,
-                description: action.description,
-                observedBehavior: action.observedBehavior,
-              })),
-            })),
-            requests: storedRequests(input),
-          };
+          const claim: TriageClaim =
+            input === undefined
+              ? {
+                  observationId: triageId,
+                  subject: "result",
+                  testedClaim: stored.testedClaim,
+                  resultLine: stored.resultLine,
+                  setup: "",
+                  cases: [],
+                  requests: stored.requests,
+                }
+              : {
+                  observationId: triageId,
+                  testedClaim: input.testedClaim,
+                  resultLine: input.resultLine,
+                  setup: input.setup,
+                  cases: input.cases.map((each) => ({
+                    id: each.id,
+                    purpose: each.purpose,
+                    actors: each.actors,
+                    actions: each.actions.map((action) => ({
+                      actorId: action.actorId,
+                      method: action.method,
+                      endpoint: action.endpoint,
+                      description: action.description,
+                      observedBehavior: action.observedBehavior,
+                    })),
+                  })),
+                  requests: storedRequests(input),
+                };
           const prompted = yield* Effect.result(
             harness.prompt(session.id, triageClaimMessage(claim)),
           );

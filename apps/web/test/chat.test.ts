@@ -149,7 +149,7 @@ const record = (over: Partial<LiveItem> = {}): LiveItem => {
  * The MCP server name the round's tools really arrive under.
  *
  * Built by `@bit/contracts` rather than typed out, which is the whole point of this file's
- * change: the merge rule shipped broken because this suite hard-coded `tool: "add_intent"`
+ * change: the merge rule shipped broken because this suite hard-coded `tool: "create_exploration_intent"`
  * and the harness never sends that. A fixture built from the same module the reducer is
  * written against cannot drift from the reducer.
  */
@@ -166,7 +166,7 @@ const SERVER = bitMcpServerName(ROUND);
  */
 const call = (
   callId: string,
-  bare = "add_intent",
+  bare = "create_exploration_intent",
   input = `{"question":"can the limiter be bypassed?"}`,
 ) => {
   const wire = claudeCodeToolName(SERVER, bare);
@@ -188,10 +188,10 @@ const result = (callId: string, failed: boolean) =>
     // tool name at all — so what is in these two fields is immaterial to the pairing. They
     // are still the real wire forms, so the fixture cannot be read as evidence for the
     // bare name working anywhere.
-    tool: claudeCodeToolName(SERVER, "add_intent"),
-    toolName: "add_intent",
+    tool: claudeCodeToolName(SERVER, "create_exploration_intent"),
+    toolName: "create_exploration_intent",
     callId,
-    headline: "add_intent",
+    headline: "create_exploration_intent",
     body: "",
     output: failed ? "duplicate: an open intent already asks this" : "int_real",
     outcome: failed ? "failed" : "ok",
@@ -280,17 +280,17 @@ describe("the tool name the merge rule has to match", () => {
 
   test("the fixtures carry the namespaced name the driver really sends", () => {
     const claude = call("call-1");
-    // Not `add_intent`: the round id is in the name.
-    expect(claude.tool).toBe(`mcp__bit-${ROUND}__add_intent`);
+    // Not `create_exploration_intent`: the round id is in the name.
+    expect(claude.tool).toBe(`mcp__bit-${ROUND}__create_exploration_intent`);
     expect(claude.tool).not.toBe(claude.toolName);
     // And the reduced field is what the rule matches on, produced by the same function the
     // server calls.
-    expect(claude.toolName).toBe("add_intent");
+    expect(claude.toolName).toBe("create_exploration_intent");
   });
 
   test("the rule fires on the driver's form, and `tool` alone would not match", () => {
     const view = chat({
-      items: [call("call-1", "add_intent"), record({})],
+      items: [call("call-1", "create_exploration_intent"), record({})],
     });
     const rows = view.groups[0]?.rows ?? [];
     expect(rows.length).toBe(1);
@@ -308,7 +308,7 @@ describe("the tool name the merge rule has to match", () => {
 });
 
 describe("the one-line domain summary", () => {
-  test("an add_intent call says the question it proposed", () => {
+  test("an create_exploration_intent call says the question it proposed", () => {
     // The brief's requirement. Without it the row is the raw MCP tool name over two empty
     // disclosure labels, and the question reaches the screen only once the record arrives —
     // which is exactly what a pending call cannot rely on.
@@ -345,7 +345,7 @@ describe("the one-line domain summary", () => {
   });
 
   test("a summary is never guessed from arguments that will not parse", () => {
-    // A large `add_intent` is capped at `NARRATION_FIELD_MAX` with a marker appended, so it
+    // A large `create_exploration_intent` is capped at `NARRATION_FIELD_MAX` with a marker appended, so it
     // arrives as invalid JSON. The row then carries no summary and the arguments are still
     // there to open; inventing a sentence from a half-parsed payload is the one failure a
     // summary must not have.
@@ -355,10 +355,10 @@ describe("the one-line domain summary", () => {
       `{"somethingElse":"x"}`,
       `"not an object"`,
     ]) {
-      expect(domainSummary({ toolName: "add_intent", input })).toBeNull();
+      expect(domainSummary({ toolName: "create_exploration_intent", input })).toBeNull();
     }
     expect(domainSummary({ toolName: null, input: "{}" })).toBeNull();
-    expect(domainSummary({ toolName: "add_intent", input: null })).toBeNull();
+    expect(domainSummary({ toolName: "create_exploration_intent", input: null })).toBeNull();
     // A read-only tool has no summary to give.
     expect(
       domainSummary({ toolName: "list_intents", input: `{"goalId":"g"}` }),
@@ -379,7 +379,7 @@ describe("the one-line domain summary", () => {
 });
 
 describe("the pending-until-recorded merge rule", () => {
-  test("an add_intent call renders once, and the record's id is what survives", () => {
+  test("an create_exploration_intent call renders once, and the record's id is what survives", () => {
     const asked = call("call-1");
     const committed = record({ id: "record:evt-real", body: "int_real added" });
     const view = chat({ items: [asked, result("call-1", false), committed] });
@@ -473,7 +473,7 @@ describe("the pending-until-recorded merge rule", () => {
         call("call-1"),
         activity({
           kind: "tool.result",
-          tool: "add_intent",
+          tool: "create_exploration_intent",
           callId: null,
           outcome: "ok",
           output: "whose?",
@@ -1356,8 +1356,8 @@ describe("U4: consecutive tool calls fold into one line", () => {
         activity({ body: "fetching" }),
         call("c1", "fetch_page"),
         result("c1", false),
-        call("c2", "add_intent"),
-        call("c3", "add_intent"),
+        call("c2", "create_exploration_intent"),
+        call("c3", "create_exploration_intent"),
         activity({ body: "written" }),
         call("c4", "fetch_page"),
       ],
@@ -1372,7 +1372,7 @@ describe("U4: consecutive tool calls fold into one line", () => {
       ),
     ).toEqual([
       "row:fetching",
-      "Ran 3 commands · fetch_page, add_intent",
+      "Ran 3 commands · fetch_page, create_exploration_intent",
       "row:written",
       "Ran 1 command · fetch_page",
     ]);
@@ -1384,9 +1384,9 @@ describe("U4: consecutive tool calls fold into one line", () => {
     const [run] = threadEntries(
       rowsFor(
         [
-          call("c1", "add_intent"),
+          call("c1", "create_exploration_intent"),
           result("c1", true),
-          call("c2", "add_intent"),
+          call("c2", "create_exploration_intent"),
           call("c3", "fetch_page"),
           { ...result("c3", true), toolName: "fetch_page" },
         ],
@@ -1406,7 +1406,7 @@ describe("U4: consecutive tool calls fold into one line", () => {
     if (quiet?._tag !== "tools") throw new Error("not a run");
     expect(toolRunAttention(quiet.summary)).toEqual([]);
     expect(quiet.summary.pending).toBe(false);
-    const [inFlight] = threadEntries(rowsFor([call("c8", "add_intent")], true));
+    const [inFlight] = threadEntries(rowsFor([call("c8", "create_exploration_intent")], true));
     if (inFlight?._tag !== "tools") throw new Error("not a run");
     expect(inFlight.summary.pending).toBe(true);
   });

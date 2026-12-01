@@ -99,7 +99,7 @@ describe("the gate", () => {
       Effect.gen(function* () {
         yield* tasks.register(session);
         yield* tasks.read(session.key);
-        // add_intent: the write itself changes the graph the task is built from.
+        // create_exploration_intent: the write itself changes the graph the task is built from.
         const own = yield* tasks.gated(
           session.key,
           write(log, "add", () => {

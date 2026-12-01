@@ -346,7 +346,7 @@ const CONTINUE_ON_START = entry<boolean, true>({
  * **Five by default**, a starting point rather than a finding. It is read with the rest of
  * the server's configuration and written onto each round's row — so the limit a round was
  * opened under is a fact about that round and not about whatever this variable happens to
- * say later. **`add_intent` is what enforces it**, inside the write transaction (the
+ * say later. **`create_exploration_intent` is what enforces it**, inside the write transaction (the
  * spec's decision 10): `addRoundIntent` re-reads the round's budget and its count in the
  * same transaction as the insert, and refuses `budget_spent` naming what to do instead.
  *

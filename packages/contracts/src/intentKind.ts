@@ -173,7 +173,10 @@ export const markerLines = (markers: readonly IntentMarker[]): string[] =>
  * A finding intent's result. **Negative only in this slice**: a confirmed finding is a
  * report a reviewer accepted (F6), so a Positive end carries no `finding_result` yet.
  */
-export const FindingResult = Schema.Literals(["markers_absent", "inconclusive"]);
+export const FindingResult = Schema.Literals([
+  "markers_absent",
+  "inconclusive",
+]);
 export type FindingResult = typeof FindingResult.Type;
 
 export const FactCheckResult = Schema.Literals(["confirmed", "not_confirmed"]);
@@ -269,8 +272,7 @@ export const END_ATTEMPT_RESULT_LINES: readonly string[] = [
   "If it could not check, your attempt ends and the result waits for the operator.",
 ];
 
-const STILL_RUNNING =
-  "Nothing was recorded and your attempt is still running.";
+const STILL_RUNNING = "Nothing was recorded and your attempt is still running.";
 
 /** The parameter descriptions of the three fields, one line each. */
 export const RESULT_FIELD_PARAMETERS: Readonly<Record<ResultField, string>> = {

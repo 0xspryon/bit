@@ -39,9 +39,9 @@
  * ## Four endpoints, one per role, and why it is not one endpoint with a filter
  *
  * A worker attempt is offered `record_observation`, `record_asset` and `list_assets`; a
- * planner round is offered `add_intent`, `record_round_disposition`, the graph reads and
+ * planner round is offered `create_exploration_intent`, `record_round_disposition`, the graph reads and
  * `list_harnesses`; a goal agent is offered `steer_planner`, `wake_planner` and reads (no
- * `end_goal`: ending a goal is the operator's), and **no `add_intent`**; the scope importer is offered `add_scope_entry`,
+ * `end_goal`: ending a goal is the operator's), and **no `create_exploration_intent`**; the scope importer is offered `add_scope_entry`,
  * `record_imported_asset` and `read_scope`, and **nothing else is**. No role sees
  * another's. That is the slice-7 ruling extended to the fourth role, and the shape it takes
  * here is **one `McpServer` per path** — {@link MCP_PATH}, {@link PLANNER_MCP_PATH},

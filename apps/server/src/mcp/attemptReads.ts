@@ -329,6 +329,8 @@ export interface DismissedClaim {
   readonly testedClaim: string;
   readonly reason: string | null;
   readonly decidedBy: "triager" | "operator" | null;
+  /** A result the attempt ended with (findings loop F5), not a positive it recorded. */
+  readonly subject?: "observation" | "result" | undefined;
 }
 
 const iso = (at: number | null): string | null =>
@@ -373,6 +375,9 @@ export const attemptWire = (
     endVerdict: row.end_verdict,
     outcomes: observations.map((observation) => observation.outcome),
     dismissed: dismissed.length > 0,
+    resultDismissed: dismissed.some(
+      (each) => each.subject === "result" && each.observationId !== null,
+    ),
   })
     ? resultOf(observations.map((observation) => observation.outcome))
     : (row.end_verdict ??

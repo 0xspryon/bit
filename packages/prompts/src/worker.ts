@@ -14,6 +14,12 @@
  * Every block owns the blank line after it, so an absent one — nothing in scope, nothing
  * interrupted — leaves no gap.
  */
+import {
+  markerLines,
+  type IntentKind,
+  type IntentMarker,
+} from "@bit/contracts";
+
 import { block, text, type TemplateSpec } from "./template";
 
 /**
@@ -228,6 +234,98 @@ export const intentSkillsNote = (skills: readonly string[]): string =>
     ? ""
     : `Skills for this intent: ${skills.join(", ")}. Open one when you are about to do what it describes.
 `;
+
+/* ── The intent's kind, as its worker reads it (findings loop F5) ──────────── */
+
+/** What {@link intentKindSection} is built from: the intent as stored. */
+export interface IntentKindBrief {
+  readonly intentId: string;
+  readonly kind: IntentKind;
+  /** A finding intent's declared markers, with their ids. */
+  readonly markers?: readonly IntentMarker[] | undefined;
+  /** The exploration intents a finding intent builds on. */
+  readonly linkedIntentIds?: readonly string[] | undefined;
+  /** What a fact-check intent checks. */
+  readonly statement?: string | null | undefined;
+}
+
+/**
+ * What a worker is told about its intent's kind, after the intent's own words: what the
+ * kind asks of it, a finding intent's markers verbatim and the intents to read first, and
+ * the exact shape its `end_attempt` takes. Nothing for an exploration intent, whose brief
+ * is what it always was.
+ *
+ * It travels **inside the intent's question** ({@link withIntentKind}), not as a variable or
+ * block of its own: a target's own brief file names the question and nothing newer, so
+ * this reaches a worker whatever file the operator wrote.
+ */
+export const intentKindSection = (intent: IntentKindBrief): string => {
+  const recording =
+    "Record what you learn on the way with record_observation, as always: an observation is knowledge, and the result goes in end_attempt.";
+  if (intent.kind === "finding") {
+    const linked = intent.linkedIntentIds ?? [];
+    return [
+      `THIS IS A FINDING INTENT (${intent.intentId}). The text above is a claim, not a question: you confirm it, or fail to confirm it, against markers the planner declared before you started. They are fixed. Check each one.`,
+      "",
+      "Markers:",
+      ...markerLines(intent.markers ?? []).map((line) => `- ${line}`),
+      "A present marker is what you see when the claim holds. An absent marker is what you see when it is false — not merely that the present marker is missing. The negative control proves your setup worked: run it in this attempt, whatever the answer.",
+      ...(linked.length === 0
+        ? []
+        : [
+            "",
+            "It builds on these exploration intents. Read each one first with read_intent(intent_id) — its question, its attempts and every observation in full. bit refuses what you record until you have read them all:",
+            ...linked.map((id) => `- ${id}`),
+          ]),
+      "",
+      "How it ends, with end_attempt:",
+      '- You saw a present marker: record it with record_observation as a positive, citing the request, then verdict "positive" with no finding_result.',
+      '- The markers are absent: verdict "negative", finding_result "markers_absent", and marker_results with one entry per marker ("observed", "not_observed" or "not_checked", and a note naming the request). bit accepts it only when every negative control is "observed": an absent result from a setup that did not work says nothing, and is refused.',
+      '- You could not decide: verdict "inconclusive", finding_result "inconclusive", inconclusive_reason, and marker_results for what you did check.',
+      recording,
+    ].join("\n");
+  }
+  if (intent.kind === "fact_check")
+    return [
+      `THIS IS A FACT-CHECK INTENT (${intent.intentId}). Check one statement about the target, and nothing else:`,
+      `  ${(intent.statement ?? "").trim()}`,
+      "The check must be able to come out either way: do not assume the statement is true.",
+      "",
+      "How it ends, with end_attempt:",
+      '- The requests show it: record that with record_observation as a positive, citing them, then verdict "positive" with fact_check_result "confirmed". A triager checks the result against the requests you cited before your attempt ends; if it dismisses the result you are told why and your attempt carries on.',
+      '- The requests show otherwise: verdict "negative" with fact_check_result "not_confirmed".',
+      '- You could not tell: verdict "inconclusive" with fact_check_result "not_confirmed" and inconclusive_reason.',
+      recording,
+    ].join("\n");
+  if (intent.kind === "verification")
+    return [
+      `THIS IS A VERIFICATION INTENT (${intent.intentId}). Re-run what the text above describes and report whether it reproduces. Never infer "fixed" from a failed reproduction: a request that no longer works may mean the session, the account or the route changed. Record anything new you notice as an observation; do not chase it.`,
+      "",
+      "How it ends, with end_attempt:",
+      '- It reproduces: record that with record_observation as a positive, citing the requests, then verdict "positive" with verification_result "reproduced". A triager checks the result against the requests you cited before your attempt ends.',
+      '- It does not: verdict "negative" with verification_result "not_reproduced".',
+      '- You could not tell: verdict "inconclusive" with verification_result "inconclusive" and inconclusive_reason.',
+      recording,
+    ].join("\n");
+  return "";
+};
+
+/** An intent's question as its worker's brief carries it: with its kind's section after it. */
+export const withIntentKind = (
+  question: string,
+  intent: IntentKindBrief,
+): string => {
+  const section = intentKindSection(intent);
+  return section === "" ? question : `${question}\n\n${section}`;
+};
+
+/**
+ * What the next worker on a **finding** intent is told about the summary it inherits when
+ * the worker before it ended Negative (findings loop F5): negatives are not triaged, so the
+ * guard is the chain — the next worker checks, it does not take the "no" on trust.
+ */
+export const FINDING_NEGATIVE_HANDOFF_NOTE =
+  "The worker before you reported this claim's markers absent. That is a claim to check, not a result: re-run the markers and the negative control yourself, with your own requests, and report what you see — whether or not it agrees with the summary above.";
 
 export const WORKER_BRIEF_SPEC: TemplateSpec = {
   variables: [

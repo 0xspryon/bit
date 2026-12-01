@@ -444,6 +444,7 @@ describe("the importer's three tools exist here and nowhere else", () => {
       "list_assets",
       "list_attempts",
       "read_attempt",
+      "read_intent",
       "read_task",
       "record_asset",
       "record_observation",

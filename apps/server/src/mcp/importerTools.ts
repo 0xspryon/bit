@@ -30,7 +30,7 @@
  * ## Why this is allowed when ScopeWeaver's `AddAutoScope` is not
  *
  * The forbidden act is *an agent widening the scope it is about to be judged against*.
- * This agent cannot test anything: it has no `record_asset`, no `add_intent`, no attempt
+ * This agent cannot test anything: it has no `record_asset`, no `create_exploration_intent`, no attempt
  * behind it, and it finishes before any goal exists. It is transcription from a document
  * the operator chose, into a list the operator then reads — and the operator's review is a
  * real step only because creating a target starts no work (D13).
@@ -324,7 +324,7 @@ export const ReadScope = Tool.make("read_scope", {
  * The rule this name carries, in the form `tools.ts` states it: a tool goes in here only
  * if the scope importer may use it — and the converse, which matters more here than
  * anywhere else, is that `add_scope_entry` and `record_imported_asset` go in *no other*
- * toolkit, ever. `record_asset` is a worker's (D9), `add_intent` is a round's, and this
+ * toolkit, ever. `record_asset` is a worker's (D9), `create_exploration_intent` is a round's, and this
  * agent has neither.
  */
 // Built from the role list in `@bit/prompts` (`mcp/roleToolkit.ts`): its names, its order.

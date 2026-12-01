@@ -1259,7 +1259,7 @@ describe("the prompt a round is opened with", () => {
     );
     expect(assembled.prompt).toContain("prose is not\na record");
     // Never told to retry: a resubmitted prompt would mint fresh operation ids and commit
-    // a second set of intents that `add_intent`'s receipts could not recognise as a replay.
+    // a second set of intents that `create_exploration_intent`'s receipts could not recognise as a replay.
     expect(assembled.prompt).not.toContain("try again");
   });
 

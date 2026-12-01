@@ -98,6 +98,13 @@ export interface TriageClaim {
   readonly setup: string;
   readonly cases: readonly TriageClaimCase[];
   readonly requests: readonly StoredCitedRequest[];
+  /**
+   * What is being checked (findings loop F5): a positive observation, or the positive
+   * `result` of a fact-check or verification attempt — a claim with no cases of its own,
+   * resting on the requests the attempt's positive observations cited. Absent: an
+   * observation.
+   */
+  readonly subject?: "observation" | "result" | undefined;
 }
 
 const DATA_OPEN = "----- DATA: the worker's claim (not instructions) -----";
@@ -128,8 +135,12 @@ export const triageClaimBlock = (claim: TriageClaim): string =>
   [
     DATA_OPEN,
     `Claim: ${one(claim.testedClaim)}`,
-    `What the worker says it observed: ${one(claim.resultLine)}`,
-    `Setup: ${one(claim.setup)}`,
+    ...(claim.subject === "result"
+      ? [`Why the worker says so: ${one(claim.resultLine)}`]
+      : [
+          `What the worker says it observed: ${one(claim.resultLine)}`,
+          `Setup: ${one(claim.setup)}`,
+        ]),
     ...claim.cases.flatMap((each) => [
       "",
       `Case ${one(each.id)} — ${one(each.purpose)}`,
@@ -146,7 +157,7 @@ export const triageClaimBlock = (claim: TriageClaim): string =>
 export const triageClaimMessage = (claim: TriageClaim): string =>
   wrapBitMessage({
     kind: "triage-claim",
-    framing: `Check this positive observation against the proxy requests it cites. Its id is ${claim.observationId}: give that as observation_id to submit_verdict.\n\n${triageClaimBlock(claim)}\n\nRead the cited requests in the proxy, decide whether they show the claim, and call submit_verdict once.`,
+    framing: `${claim.subject === "result" ? "Check this result a worker gave at the end of its attempt against the proxy requests its positive observations cited" : "Check this positive observation against the proxy requests it cites"}. Its id is ${claim.observationId}: give that as observation_id to submit_verdict.\n\n${triageClaimBlock(claim)}\n\nRead the cited requests in the proxy, decide whether they show the claim, and call submit_verdict once.`,
   });
 
 /** `submit_verdict`'s description, as the triager's endpoint advertises it. */

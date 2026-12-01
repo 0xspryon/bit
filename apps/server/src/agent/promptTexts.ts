@@ -181,7 +181,7 @@ export const importerAgentHeld = (
 
 /**
  * The agents one target's goal settings may name: its loaded set, in the order pickers list
- * roles. **The one lookup** every settings save, Suggest, Resume and `add_intent` checks
+ * roles. **The one lookup** every settings save, Suggest, Resume and `create_exploration_intent` checks
  * against.
  */
 export const agentDefinitionsFor = (
@@ -240,7 +240,7 @@ export const importerAgentsFor = (
 
 /**
  * Why a worker cannot be put on an intent here, or `undefined` when it can: Suggest a
- * worker…, Resume in another worker… and the main agent's `add_intent` all check it. It must
+ * worker…, Resume in another worker… and the main agent's `create_exploration_intent` all check it. It must
  * be a worker of the target's loaded set.
  */
 export const workerChoiceProblem = (

@@ -229,7 +229,7 @@ const ATTEMPT_SUBJECT_KINDS: ReadonlySet<string> = new Set([
  * are the only host-originated round events, both written by `plan/planSupervisor.ts` with
  * no caller authority at all, so the round is the `subject_id`. Every other item that
  * belongs to a round gets it from the **caller scope** instead — `intent.added` from a
- * round's `add_intent` is a round's write, and its subject is the intent.
+ * round's `create_exploration_intent` is a round's write, and its subject is the intent.
  */
 const ROUND_SUBJECT_KINDS: ReadonlySet<string> = new Set([
   "plan.round.started",
@@ -1261,7 +1261,7 @@ export const projectPart = (
             ? "A tool call the harness had not yet named."
             : "",
         tool: detail.tool ?? null,
-        // The same name with our MCP prefix off, so a consumer can recognise `add_intent`
+        // The same name with our MCP prefix off, so a consumer can recognise `create_exploration_intent`
         // without knowing which driver reported it or which round registered it. The
         // planner chat's merge rule matches on this and shipped broken matching on `tool`.
         toolName: bareToolName(detail.tool, serverName) ?? null,

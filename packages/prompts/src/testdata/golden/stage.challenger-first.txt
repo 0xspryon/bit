@@ -53,7 +53,7 @@ HOW TO READ THE RECORD
    Plan from claims, flows and open questions.
 4. Open questions: uninvestigated open questions are the first candidates for new
    directions: each is a gap a worker named and nobody has tested. To take one on, put
-   its exact address (obs_…#uN) in addresses_dimensions — add_intent's
+   its exact address (obs_…#uN) in addresses_dimensions — create_exploration_intent's
    addresses_dimension, for an intent. Nothing is inferred from wording, and nothing
    closes a question: its grouping says only what has been recorded against it.
 5. Intents: a completed outcome speaks to its thesis under the conditions tested,

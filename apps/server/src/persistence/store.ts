@@ -51,10 +51,23 @@ import {
   RecordObservationResult,
   EndAttemptResult,
   InconclusiveReason,
+  IntentKind,
+  MARKER_KIND_LABELS,
+  MARKER_TEXT_MAX_CHARS,
+  MAX_RESULT_DISMISSALS,
+  MarkerKind,
+  endResultOf,
+  endResultProblem,
+  resultIsTriaged,
+  resultStrikesRefusal,
+  withMarkerIds,
+  type AttemptResult,
+  type IntentMarker,
   attemptEndNext,
   inconclusiveReasonChoices,
   inconclusiveReasonProblem,
-  type EndAttemptInput,
+  EndAttemptInput,
+  type AttemptVerdict,
   SummaryObservationConditions,
   RejectIntentResult,
   IntentRejection,
@@ -308,6 +321,28 @@ export class RoundIntentRefused extends Schema.TaggedError<RoundIntentRefused>()
 }
 
 /**
+ * A round's intent whose **kind** was not what it must be (findings loop F5): refused in the
+ * add's own transaction, so nothing is written.
+ *
+ * - `markers` — a finding intent without a present, an absent and a negative-control
+ *   marker, or with a blank or over-long one.
+ * - `linked_intents` — a finding intent that links no exploration intent, one that is not
+ *   an exploration intent of this goal, or one with no observation yet.
+ * - `statement` — a fact-check intent with nothing to check.
+ */
+export class IntentKindRefused extends Schema.TaggedError<IntentKindRefused>()(
+  "IntentKindRefused",
+  {
+    reason: Schema.Literals(["markers", "linked_intents", "statement"]),
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+/**
  * The authenticated caller, as one of three kinds of authority.
  *
  * Every field is derived from the bearer credential the host issued before it created the
@@ -546,7 +581,7 @@ export type CallerIdentity =
  * `recordRoundSteer` (and, until 2026-11-07, `endGoalAsAgent`). What remains host-authorised is the work the
  * *operator* does — creating a goal, abandoning an intent, opening a round from the browser
  * — and that is a different claim rather than an unfinished one. An earlier version of this
- * comment said `add_intent` would take a round caller "in slice 7"; it does.
+ * comment said `create_exploration_intent` would take a round caller "in slice 7"; it does.
  */
 export interface HostContext {
   readonly callerScope: string;
@@ -564,7 +599,7 @@ export interface HostContext {
  * | Scope                        | Caller          | May write                                        |
  * | ---------------------------- | --------------- | ------------------------------------------------ |
  * | `<targetId>/<attemptId>`     | a worker attempt | `record_observation`, `record_asset`             |
- * | `<targetId>/round/<roundId>` | a planner round  | `add_intent`, and a round disposition            |
+ * | `<targetId>/round/<roundId>` | a planner round  | `create_exploration_intent`, and a round disposition            |
  * | `<targetId>/goal/<goalId>`   | a goal agent     | a round steer, and the goal's own ending         |
  * | `<targetId>/import/<importId>` | the scope importer | scope entries, and imported assets           |
  * | `<targetId>/operator`        | the host, acting for the operator | goals, intents, claims, abandonments |
@@ -1162,6 +1197,14 @@ export interface StoredIntent {
    * F3). Names only: each of its workers is handed the skills' current text.
    */
   readonly workerSkills: readonly string[];
+  /** What it is for (findings loop F5): fixed at creation; `exploration` before kinds. */
+  readonly kind: IntentKind;
+  /** What a fact-check intent checks, in the planner's words; null for any other kind. */
+  readonly statement: string | null;
+  /** A finding intent's declared markers, each with its id (`P1`, `A1`, `N1`); else empty. */
+  readonly markers: readonly IntentMarker[];
+  /** The exploration intents a finding intent builds on, in order; else empty. */
+  readonly linkedIntentIds: readonly string[];
 }
 
 /**
@@ -1564,6 +1607,10 @@ export const TriageInputJson = Schema.fromJsonString(
 );
 const encodeTriageInput = Schema.encodeSync(TriageInputJson);
 
+/** An `end_attempt` call as it was sent, stored whole on its result's triage row (F5). */
+const EndInputJson = Schema.fromJsonString(EndAttemptInput);
+const encodeEndInput = Schema.encodeSync(EndInputJson);
+
 /** The requests an input cites, as they are stored and shown. */
 export const storedRequests = (
   input: Pick<RecordObservationInput, "requests">,
@@ -1593,6 +1640,8 @@ interface TriageSettleRow {
   readonly verdict_reason: string | null;
   readonly dismissal: number | null;
   readonly observation_id: string | null;
+  /** `observation`, or `result` for a positive result checked in `end_attempt` (F5). */
+  readonly subject: string;
 }
 
 /** What {@link ObservationStore.beginTriage} answers. */
@@ -1615,12 +1664,29 @@ export type TriageSettled = {
   readonly attemptId: string;
 } & (
   | { readonly _tag: "recorded"; readonly result: RecordObservationResult }
+  /** A positive result's triage (findings loop F5): the attempt's end, as it was written. */
+  | { readonly _tag: "ended"; readonly result: EndAttemptResult }
   | {
       readonly _tag: "dismissed";
       readonly reason: string;
       readonly dismissal: number;
+      /** The intent's kind, for a dismissed **result**: what its refusal names. */
+      readonly resultKind?: IntentKind;
     }
 );
+
+/** What {@link ObservationStore.beginAttemptEnd} answers: see its own note. */
+export type AttemptEndBegun =
+  | { readonly _tag: "ended"; readonly result: EndAttemptResult }
+  | { readonly _tag: "running"; readonly triageId: string }
+  | { readonly _tag: "started"; readonly triageId: string }
+  | {
+      readonly _tag: "dismissed";
+      readonly triageId: string;
+      readonly reason: string;
+      readonly dismissal: number;
+      readonly resultKind: IntentKind;
+    };
 
 /**
  * The event log's counter, and the outbox's.
@@ -1724,6 +1790,10 @@ const newDimensionId = identifier.newDimensionId;
 
 /** JSON text columns, declared once so reads and writes cannot disagree. */
 const jsonList = Schema.fromJsonString(Schema.Array(Schema.String));
+/** A finding intent's markers as their rows are read: kind and text, in stored order. */
+const jsonMarkers = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ kind: MarkerKind, text: Schema.String })),
+);
 const jsonCases = Schema.fromJsonString(
   Schema.NonEmptyArray(ObservationTestCase),
 );
@@ -2053,6 +2123,11 @@ const IntentRowSchema = Schema.Struct({
   chain_next: Schema.NullOr(Schema.Int),
   completed_at: Schema.NullOr(Schema.Finite),
   worker_skills: jsonList,
+  // What it is for, and what a kind carries beside its question (findings loop F5).
+  kind: IntentKind,
+  statement: Schema.NullOr(Schema.String),
+  markers: jsonMarkers,
+  linked_intent_ids: jsonList,
 });
 
 const decodeRejection = Schema.decodeUnknownOption(
@@ -2097,7 +2172,16 @@ const intentSelect = `SELECT intents.id AS id, intents.goal_id AS goal_id,
     (SELECT json_group_array(skill_name) FROM (
        SELECT skill_name FROM intent_skills
        WHERE intent_skills.intent_id = intents.id ORDER BY position
-     )) AS worker_skills
+     )) AS worker_skills,
+    intents.kind AS kind, intents.statement AS statement,
+    (SELECT json_group_array(json_object('kind', kind, 'text', text)) FROM (
+       SELECT kind, text FROM finding_intent_markers
+       WHERE finding_intent_markers.intent_id = intents.id ORDER BY position
+     )) AS markers,
+    (SELECT json_group_array(exploration_intent_id) FROM (
+       SELECT exploration_intent_id FROM finding_intent_links
+       WHERE finding_intent_links.finding_intent_id = intents.id ORDER BY position
+     )) AS linked_intent_ids
   FROM intents
   LEFT JOIN observation_dimensions AS dimensions
     ON dimensions.id = intents.addresses_dimension`;
@@ -2148,6 +2232,10 @@ const toStoredIntent = (
   chainNext: row.chain_next,
   completedAt: row.completed_at,
   workerSkills: row.worker_skills,
+  kind: row.kind,
+  statement: row.statement,
+  markers: withMarkerIds(row.markers),
+  linkedIntentIds: row.linked_intent_ids,
 });
 
 /**
@@ -2260,6 +2348,13 @@ const AttemptRow = Schema.Struct({
    * any other end, and for an inconclusive one made before it.
    */
   end_inconclusive_reason: Schema.NullOr(InconclusiveReason),
+  /**
+   * The result its worker gave beside the verdict (findings loop F5, migration 0036), and
+   * what it saw of each declared marker, as JSON. Null for an exploration intent's attempt,
+   * and for any end before results existed.
+   */
+  end_result: Schema.NullOr(Schema.String),
+  end_marker_results: Schema.NullOr(Schema.String),
   /**
    * The attempt whose harness session this one reopened (bug-forge C4, migration 0029): same
    * session id and folder, its own id, credential and endpoint. Null for one that opened its
@@ -3618,7 +3713,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * ended: a true statement, and the one this check is deliberately permissive for.
    *
    * An earlier version of this comment said slice 7 *would* close it and that nothing
-   * called `add_intent` with a round caller yet. Both were true when written and a reader
+   * called `create_exploration_intent` with a round caller yet. Both were true when written and a reader
    * would now conclude the gap is open.
    */
   const checkRoundAuthority = Effect.fnUntraced(function* (
@@ -4296,6 +4391,51 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * Marks a running claim dismissed by the triager: its reason kept on the row, and the
+   * claim's dismissal count in its attempt one higher. Shared by an observation's claim
+   * and a result's (findings loop F5); answers which dismissal of the claim this was.
+   */
+  const dismissTriageRow = Effect.fnUntraced(function* (
+    row: TriageSettleRow,
+    reason: string,
+    at: number,
+  ) {
+    const claim = yield* dismissalCount(row.attempt_id, row.claim_key);
+    const dismissal = claim.count + 1;
+    yield* sql`INSERT INTO triage_dismissals (attempt_id, claim_key, count)
+        VALUES (${claim.root}, ${row.claim_key}, 1)
+        ON CONFLICT(attempt_id, claim_key) DO UPDATE SET count = count + 1`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    yield* sql`UPDATE observation_triage
+        SET status = 'dismissed', verdict_reason = ${reason},
+            decided_by = 'triager', dismissal = ${dismissal}, updated_at = ${at}
+        WHERE id = ${row.id}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    yield* appendEvent({
+      kind: "observation.triage.dismissed",
+      targetId: row.target_id,
+      intentId: row.intent_id,
+      attemptId: row.attempt_id,
+      callerScope: row.caller_scope,
+      operation: "triage",
+      operationId: row.operation_id,
+      subjectId: row.id,
+      payload: {
+        triageId: row.id,
+        ...(row.subject === "result" ? { subject: "result" } : {}),
+        dismissal,
+        testedClaim: row.tested_claim,
+        decidedBy: "triager",
+        reason,
+      },
+      recordedAt: at,
+    });
+    return dismissal;
+  });
+
+  /**
    * The second half of a positive's `record_observation` (findings loop F4): what its
    * triage came to, written once. Only a `running` claim is settled — a second settlement
    * (a verdict racing a stop, a restart's sweep) reads what the first one wrote and changes
@@ -4327,6 +4467,10 @@ const makeStore = Effect.fnUntraced(function* () {
         Effect.gen(function* () {
           const row = yield* triageRowOrFail(triageId);
           if (row.status !== "running") return yield* settledTriageOf(row);
+          // A positive result checked inside `end_attempt` (findings loop F5): no
+          // observation is written for it — what settles is the attempt's own end.
+          if (row.subject === "result")
+            return yield* settleResultTriage(row, outcome, at);
           const input = yield* decodeTriageInput(row);
           const base = {
             targetId: row.target_id,
@@ -4334,35 +4478,7 @@ const makeStore = Effect.fnUntraced(function* () {
             attemptId: row.attempt_id,
           };
           if (outcome.status === "dismissed") {
-            const claim = yield* dismissalCount(row.attempt_id, row.claim_key);
-            const dismissal = claim.count + 1;
-            yield* sql`INSERT INTO triage_dismissals (attempt_id, claim_key, count)
-                VALUES (${claim.root}, ${row.claim_key}, 1)
-                ON CONFLICT(attempt_id, claim_key) DO UPDATE SET count = count + 1`.pipe(
-              Effect.mapError(asDatabaseError("transaction")),
-            );
-            yield* sql`UPDATE observation_triage
-                SET status = 'dismissed', verdict_reason = ${outcome.reason},
-                    decided_by = 'triager', dismissal = ${dismissal}, updated_at = ${at}
-                WHERE id = ${triageId}`.pipe(
-              Effect.mapError(asDatabaseError("transaction")),
-            );
-            yield* appendEvent({
-              kind: "observation.triage.dismissed",
-              ...base,
-              callerScope: row.caller_scope,
-              operation: "triage",
-              operationId: row.operation_id,
-              subjectId: triageId,
-              payload: {
-                triageId,
-                dismissal,
-                testedClaim: row.tested_claim,
-                decidedBy: "triager",
-                reason: outcome.reason,
-              },
-              recordedAt: at,
-            });
+            const dismissal = yield* dismissTriageRow(row, outcome.reason, at);
             return {
               _tag: "dismissed" as const,
               triageId,
@@ -4447,7 +4563,7 @@ const makeStore = Effect.fnUntraced(function* () {
       yield* sql<TriageSettleRow>`SELECT id, target_id, intent_id, attempt_id,
           operation_key, operation_id, caller_scope, harness_session_id, worker_id,
           request_hash, claim_key, tested_claim, input, status, verdict_reason,
-          dismissal, observation_id
+          dismissal, observation_id, subject
         FROM observation_triage WHERE id = ${triageId}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
       );
@@ -4487,11 +4603,37 @@ const makeStore = Effect.fnUntraced(function* () {
         _tag: "dismissed" as const,
         reason: row.verdict_reason ?? "",
         dismissal: Number(row.dismissal ?? 1),
+        ...(row.subject === "result"
+          ? { resultKind: (yield* intentKindFacts(row.intent_id)).kind }
+          : {}),
         ...base,
       };
     const receipt = yield* findReceipt(row.operation_key).pipe(
       Effect.mapError(lift("command_receipts", row.operation_key)),
     );
+    // A settled result (findings loop F5): its call's answer is the attempt's end.
+    if (row.subject === "result") {
+      const input = yield* Schema.decodeUnknownEffect(EndInputJson)(
+        row.input,
+      ).pipe(Effect.orElseSucceed(() => undefined));
+      return {
+        _tag: "ended" as const,
+        result: Option.isSome(receipt)
+          ? yield* replayResult(
+              row.operation_key,
+              EndAttemptResult,
+              receipt.value.result,
+            )
+          : {
+              attemptId: row.attempt_id,
+              verdict: input?.verdict ?? null,
+              endedAt: 0,
+              replayed: false,
+              next: "This attempt had already ended when its result was checked. The result is recorded with the check it got.",
+            },
+        ...base,
+      };
+    }
     if (Option.isNone(receipt))
       return yield* new StoredRowError({
         table: "observation_triage",
@@ -4529,162 +4671,464 @@ const makeStore = Effect.fnUntraced(function* () {
    */
   const recordAttemptEnd = Effect.fn("ObservationStore.recordAttemptEnd")(
     function* (caller: CallerContext, input: EndAttemptInput) {
-      const worker = yield* attemptCallerOrFail(caller, "end an attempt");
-      const endedAt = yield* Clock.currentTimeMillis;
-      const key = `${worker.callerScope}:end_attempt:${input.operationId}`;
-      const requestHash = hashRequest(worker, {
-        operationId: input.operationId,
-        verdict: input.verdict ?? null,
-        reason: input.reason,
-        handoffSummary: input.handoffSummary ?? null,
-        // Only when given (findings loop F1), so a receipt written before the field
-        // existed still matches its own retry.
+      const ended = yield* endAttemptWith(caller, input, false);
+      // Without triage every accepted end is written in the call.
+      if (ended._tag === "ended") return ended.result;
+      return yield* Effect.die(
+        new Error("an untriaged end_attempt answered without an end"),
+      );
+    },
+  );
+
+  /**
+   * `end_attempt` where a triager runs (findings loop F5): the same call, except that a
+   * **positive result** of a fact-check or verification intent is not written yet. Its
+   * claim is persisted as triage running under the call's operation id — exactly as a
+   * positive observation's is ({@link beginTriage}) — and the caller runs the triager and
+   * calls {@link settleTriage}, which writes the end when the result is valid or could not
+   * be checked, and nothing when it is dismissed: the attempt then stays alive.
+   *
+   * What it answers: `ended` (written now, or a replay), `started` (a new result claim, its
+   * triage the caller's to run), `running` (a triage of this very call is in flight) or
+   * `dismissed` (this call was dismissed: the same reason again, never a second triage).
+   */
+  const beginAttemptEnd = Effect.fn("ObservationStore.beginAttemptEnd")(
+    (caller: CallerContext, input: EndAttemptInput) =>
+      endAttemptWith(caller, input, true),
+  );
+
+  /** What an `end_attempt` call's receipt and its result's triage row are keyed by. */
+  const endRequestHash = (worker: AttemptCaller, input: EndAttemptInput) =>
+    hashRequest(worker, {
+      operationId: input.operationId,
+      verdict: input.verdict ?? null,
+      reason: input.reason,
+      handoffSummary: input.handoffSummary ?? null,
+      // Only when given (findings loop F1), so a receipt written before the field
+      // existed still matches its own retry.
+      ...(input.inconclusiveReason === undefined
+        ? {}
+        : { inconclusiveReason: input.inconclusiveReason }),
+      // The result fields (findings loop F5), for the same reason.
+      ...(input.findingResult === undefined
+        ? {}
+        : { findingResult: input.findingResult }),
+      ...(input.factCheckResult === undefined
+        ? {}
+        : { factCheckResult: input.factCheckResult }),
+      ...(input.verificationResult === undefined
+        ? {}
+        : { verificationResult: input.verificationResult }),
+      ...(input.markerResults === undefined
+        ? {}
+        : { markerResults: input.markerResults }),
+    });
+
+  /** An intent's kind and what its kind declares, inside the caller's transaction. */
+  const intentKindFacts = Effect.fnUntraced(function* (intentId: string) {
+    const rows = yield* sql<{
+      kind: string;
+      question: string;
+      statement: string | null;
+    }>`SELECT kind, question, statement FROM intents WHERE id = ${intentId}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    const kind = (rows[0]?.kind ?? "exploration") as IntentKind;
+    const markers =
+      kind !== "finding"
+        ? []
+        : yield* sql<{
+            kind: MarkerKind;
+            text: string;
+          }>`SELECT kind, text FROM finding_intent_markers
+              WHERE intent_id = ${intentId} ORDER BY position`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+    return {
+      kind,
+      question: rows[0]?.question ?? "",
+      statement: rows[0]?.statement ?? null,
+      markers: withMarkerIds(markers),
+    };
+  });
+
+  /**
+   * Everything a new end is held to, inside the caller's transaction, and what its write
+   * needs: one end per attempt, the attempt's authority, a reason, a verdict (unless it is
+   * winding down), **the result its intent's kind takes** (findings loop F5,
+   * `endResultProblem` — where "markers absent" without a passing negative control is
+   * refused), the inconclusive reason's pairing, a handoff summary, and a positive verdict
+   * only over a positive observation of this attempt. A refusal writes nothing and leaves
+   * the attempt running.
+   */
+  const checkedAttemptEnd = Effect.fnUntraced(function* (
+    worker: AttemptCaller,
+    input: EndAttemptInput,
+  ) {
+    // One end per attempt: said before the authority check, which refuses an ended
+    // attempt's writes as stale.
+    const before = yield* attemptOrFail(worker.attemptId);
+    if (before !== undefined && before.end_at !== null) {
+      return yield* new MutationError({
+        reason: "conflict",
+        detail: `attempt ${worker.attemptId} was already ended with end_attempt (operation ${before.end_operation_id ?? "unknown"}, verdict ${before.end_verdict ?? "none"}); an attempt ends once, and nothing was changed`,
+      });
+    }
+    const attempt = yield* checkAttemptAuthority(worker);
+    const reason = input.reason.trim();
+    if (reason === "") {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail:
+          "reason is empty: say in one paragraph why you end the attempt with this verdict, naming the observations it rests on. Nothing was recorded",
+      });
+    }
+    const verdict = input.verdict ?? null;
+    const windingDown = attempt.wind_down_at !== null;
+    if (verdict === null && !windingDown) {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail:
+          "verdict is missing: give positive, negative or inconclusive. Only while your goal winds down may an attempt end without one. Nothing was recorded",
+      });
+    }
+    // The result, by the intent's kind (findings loop F5): none on an exploration
+    // intent, the kind's own field otherwise, agreeing with the verdict — and markers
+    // absent only over a negative control that held.
+    const facts = yield* intentKindFacts(worker.intentId);
+    const resultInput = {
+      intentId: worker.intentId,
+      kind: facts.kind,
+      verdict,
+      findingResult: input.findingResult,
+      factCheckResult: input.factCheckResult,
+      verificationResult: input.verificationResult,
+      markerResults: input.markerResults,
+      markers: facts.markers,
+    };
+    const resultProblem = endResultProblem(resultInput);
+    if (resultProblem !== undefined) {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail: resultProblem,
+      });
+    }
+    // The pairing rule (findings loop F1): an inconclusive verdict names its
+    // reason; a positive or negative one, and an end without a verdict, carry none.
+    const reasonProblem = inconclusiveReasonProblem(
+      verdict,
+      input.inconclusiveReason,
+    );
+    const summary = (input.handoffSummary ?? "").trim();
+    const summaryMissing = verdict !== "positive" && summary === "";
+    if (reasonProblem !== undefined) {
+      return yield* new MutationError({
+        reason: "invalid",
+        // Both at once when the summary is missing too (live, findings loop F1: a
+        // worker told of one, then of the other, spent two calls on it).
+        detail: `${attemptEndReasonRefusal(reasonProblem, verdict)}${summaryMissing ? `. handoff_summary is missing too — add it in that same call: ${handoffSummaryNeed(verdict)}` : ""}`,
+      });
+    }
+    if (summaryMissing) {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail: `handoff_summary is missing: ${handoffSummaryNeed(verdict)}. Nothing was recorded`,
+      });
+    }
+    if (verdict === "positive") {
+      const positives = yield* sql<{
+        n: number;
+      }>`SELECT COUNT(*) AS n FROM counted_observations AS observations
+          WHERE attempt_id = ${worker.attemptId} AND outcome = 'positive'`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      if ((positives[0]?.n ?? 0) === 0) {
+        return yield* new MutationError({
+          reason: "invalid",
+          detail:
+            "a positive verdict needs at least one positive observation recorded in this attempt, and it has none. Record the observation that confirms the claim with record_observation first, or end with negative or inconclusive. Nothing was recorded",
+        });
+      }
+    }
+    return {
+      facts,
+      verdict,
+      reason,
+      summary,
+      windingDown,
+      chainIndex: attempt.chain_index,
+      result: endResultOf(resultInput),
+    };
+  });
+
+  /**
+   * Writes an accepted end: the attempt's end columns, the call's receipt and the intent's
+   * history event, in the caller's transaction. `ifRunning` is for an end written when its
+   * result's triage settles: an attempt a Stop settled meanwhile keeps the end it got.
+   */
+  const writeAttemptEnd = Effect.fnUntraced(function* (
+    worker: {
+      readonly callerScope: string;
+      readonly targetId: string;
+      readonly intentId: string;
+      readonly attemptId: string;
+    },
+    input: EndAttemptInput,
+    checked: {
+      readonly verdict: AttemptVerdict | null;
+      readonly reason: string;
+      readonly summary: string;
+      readonly windingDown: boolean;
+      readonly chainIndex: number | null;
+      readonly result: AttemptResult | null;
+    },
+    write: {
+      readonly key: string;
+      readonly requestHash: string;
+      readonly endedAt: number;
+    },
+  ) {
+    const { verdict } = checked;
+    const markerResults =
+      input.markerResults === undefined || input.markerResults.length === 0
+        ? null
+        : JSON.stringify(input.markerResults);
+    yield* sql`UPDATE attempts
+      SET end_at = ${write.endedAt}, end_verdict = ${verdict},
+          end_reason = ${checked.reason},
+          end_summary = ${verdict === "positive" ? null : checked.summary},
+          end_operation_id = ${input.operationId},
+          end_inconclusive_reason = ${input.inconclusiveReason ?? null},
+          end_result = ${checked.result}, end_marker_results = ${markerResults}
+      WHERE id = ${worker.attemptId} AND end_at IS NULL`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    // Positives of the intent nobody has checked yet (findings loop F4) — and a positive
+    // result the triager could not check (F5): while there is one the intent is held
+    // open, and the answer says so rather than "which completes the intent".
+    const unchecked = yield* sql<{
+      n: number;
+    }>`SELECT COUNT(*) AS n FROM observation_triage
+        WHERE intent_id = ${worker.intentId}
+          AND status IN ('running', 'pending')`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    const awaitingTriage = unchecked[0]?.n ?? 0;
+    const result: EndAttemptResult = {
+      attemptId: worker.attemptId,
+      verdict,
+      endedAt: write.endedAt,
+      replayed: false,
+      next: attemptEndNext(verdict, awaitingTriage),
+    };
+    yield* sql`INSERT INTO command_receipts (
+      key, caller_scope, operation, operation_id, request_hash, result, created_at
+    ) VALUES (
+      ${write.key}, ${worker.callerScope}, 'end_attempt', ${input.operationId},
+      ${write.requestHash}, ${JSON.stringify(result)}, ${write.endedAt}
+    )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+    // The intent's history line (subject: the intent), as the chain's events are.
+    yield* appendEvent({
+      kind: "intent.attempt_ended",
+      targetId: worker.targetId,
+      callerScope: worker.callerScope,
+      intentId: null,
+      attemptId: null,
+      operation: "end_attempt",
+      operationId: input.operationId,
+      subjectId: worker.intentId,
+      payload: {
+        intentId: worker.intentId,
+        attemptId: worker.attemptId,
+        index: checked.chainIndex,
+        verdict,
         ...(input.inconclusiveReason === undefined
           ? {}
           : { inconclusiveReason: input.inconclusiveReason }),
-      });
+        // The result it gave beside the verdict (findings loop F5), when its kind takes one.
+        ...(checked.result === null ? {} : { result: checked.result }),
+        windingDown: checked.windingDown,
+        // Only when the intent is held (F4 review 1, N1): its history line then
+        // does not say a Positive end completes it.
+        ...(awaitingTriage > 0 ? { awaitingTriage } : {}),
+      },
+      recordedAt: write.endedAt,
+    });
+    return result;
+  });
+
+  /** What a positive result claims, as its triager reads it. */
+  const resultClaim = (
+    facts: {
+      readonly kind: IntentKind;
+      readonly question: string;
+      readonly statement: string | null;
+    },
+    result: AttemptResult,
+  ): string =>
+    facts.kind === "fact_check"
+      ? `Fact check ${result}: ${(facts.statement ?? facts.question).trim()}`
+      : `Verification ${result}: ${facts.question.trim()}`;
+
+  const endAttemptWith = (
+    caller: CallerContext,
+    input: EndAttemptInput,
+    triaged: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const worker = yield* attemptCallerOrFail(caller, "end an attempt");
+      const endedAt = yield* Clock.currentTimeMillis;
+      const key = `${worker.callerScope}:end_attempt:${input.operationId}`;
+      const requestHash = endRequestHash(worker, input);
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
+            const conflict = new MutationError({
+              reason: "conflict",
+              detail: `operation ${input.operationId} was already used with different input; your attempt's end stands as first recorded`,
+            });
             const existing = yield* findReceipt(key).pipe(
               Effect.mapError(lift("command_receipts", key)),
             );
             if (Option.isSome(existing)) {
-              if (existing.value.request_hash !== requestHash) {
-                return yield* new MutationError({
-                  reason: "conflict",
-                  detail: `operation ${input.operationId} was already used with different input; your attempt's end stands as first recorded`,
-                });
-              }
+              if (existing.value.request_hash !== requestHash)
+                return yield* conflict;
               const original = yield* replayResult(
                 key,
                 EndAttemptResult,
                 existing.value.result,
               );
-              return { ...original, replayed: true };
+              return {
+                _tag: "ended" as const,
+                result: { ...original, replayed: true },
+              };
             }
-            // One end per attempt: said before the authority check, which refuses an ended
-            // attempt's writes as stale.
-            const before = yield* attemptOrFail(worker.attemptId);
-            if (before !== undefined && before.end_at !== null) {
-              return yield* new MutationError({
-                reason: "conflict",
-                detail: `attempt ${worker.attemptId} was already ended with end_attempt (operation ${before.end_operation_id ?? "unknown"}, verdict ${before.end_verdict ?? "none"}); an attempt ends once, and nothing was changed`,
-              });
-            }
-            const attempt = yield* checkAttemptAuthority(worker);
-            const reason = input.reason.trim();
-            if (reason === "") {
-              return yield* new MutationError({
-                reason: "invalid",
-                detail:
-                  "reason is empty: say in one paragraph why you end the attempt with this verdict, naming the observations it rests on. Nothing was recorded",
-              });
-            }
-            const verdict = input.verdict ?? null;
-            const windingDown = attempt.wind_down_at !== null;
-            if (verdict === null && !windingDown) {
-              return yield* new MutationError({
-                reason: "invalid",
-                detail:
-                  "verdict is missing: give positive, negative or inconclusive. Only while your goal winds down may an attempt end without one. Nothing was recorded",
-              });
-            }
-            // The pairing rule (findings loop F1): an inconclusive verdict names its
-            // reason; a positive or negative one, and an end without a verdict, carry none.
-            const reasonProblem = inconclusiveReasonProblem(
-              verdict,
-              input.inconclusiveReason,
-            );
-            const summary = (input.handoffSummary ?? "").trim();
-            const summaryMissing = verdict !== "positive" && summary === "";
-            if (reasonProblem !== undefined) {
-              return yield* new MutationError({
-                reason: "invalid",
-                // Both at once when the summary is missing too (live, findings loop F1: a
-                // worker told of one, then of the other, spent two calls on it).
-                detail: `${attemptEndReasonRefusal(reasonProblem, verdict)}${summaryMissing ? `. handoff_summary is missing too — add it in that same call: ${handoffSummaryNeed(verdict)}` : ""}`,
-              });
-            }
-            if (summaryMissing) {
-              return yield* new MutationError({
-                reason: "invalid",
-                detail: `handoff_summary is missing: ${handoffSummaryNeed(verdict)}. Nothing was recorded`,
-              });
-            }
-            if (verdict === "positive") {
-              const positives = yield* sql<{
-                n: number;
-              }>`SELECT COUNT(*) AS n FROM counted_observations AS observations
-                  WHERE attempt_id = ${worker.attemptId} AND outcome = 'positive'`.pipe(
+            // A result claim this very call already opened (findings loop F5): its
+            // triage is joined, or its dismissal answered again — never a second triage.
+            if (triaged) {
+              const rows = yield* sql<{
+                id: string;
+                request_hash: string;
+                status: string;
+                verdict_reason: string | null;
+                dismissal: number | null;
+              }>`SELECT id, request_hash, status, verdict_reason, dismissal
+                  FROM observation_triage WHERE operation_key = ${key}`.pipe(
                 Effect.mapError(asDatabaseError("transaction")),
               );
-              if ((positives[0]?.n ?? 0) === 0) {
+              const row = rows[0];
+              if (row !== undefined) {
+                if (row.request_hash !== requestHash) return yield* conflict;
+                if (row.status === "dismissed")
+                  return {
+                    _tag: "dismissed" as const,
+                    triageId: row.id,
+                    reason: row.verdict_reason ?? "",
+                    dismissal: Number(row.dismissal ?? 1),
+                    resultKind: (yield* intentKindFacts(worker.intentId)).kind,
+                  };
+                if (row.status === "running")
+                  return { _tag: "running" as const, triageId: row.id };
+                // Settled while the attempt was no longer running: there was no end
+                // of this attempt left to write.
                 return yield* new MutationError({
-                  reason: "invalid",
-                  detail:
-                    "a positive verdict needs at least one positive observation recorded in this attempt, and it has none. Record the observation that confirms the claim with record_observation first, or end with negative or inconclusive. Nothing was recorded",
+                  reason: "stale",
+                  detail: `attempt ${worker.attemptId} had already ended when its result was checked; nothing was changed`,
                 });
               }
             }
-            yield* sql`UPDATE attempts
-              SET end_at = ${endedAt}, end_verdict = ${verdict}, end_reason = ${reason},
-                  end_summary = ${verdict === "positive" ? null : summary},
-                  end_operation_id = ${input.operationId},
-                  end_inconclusive_reason = ${input.inconclusiveReason ?? null}
-              WHERE id = ${worker.attemptId} AND end_at IS NULL`.pipe(
-              Effect.mapError(asDatabaseError("transaction")),
-            );
-            // Positives of the intent nobody has checked yet (findings loop F4): while
-            // there is one the intent is held open, and the answer says so rather than
-            // "which completes the intent" (F4 review 1, N1).
-            const unchecked = yield* sql<{
-              n: number;
-            }>`SELECT COUNT(*) AS n FROM observation_triage
-                WHERE intent_id = ${worker.intentId}
-                  AND status IN ('running', 'pending')`.pipe(
-              Effect.mapError(asDatabaseError("transaction")),
-            );
-            const awaitingTriage = unchecked[0]?.n ?? 0;
-            const result: EndAttemptResult = {
-              attemptId: worker.attemptId,
-              verdict,
-              endedAt,
-              replayed: false,
-              next: attemptEndNext(verdict, awaitingTriage),
-            };
-            yield* sql`INSERT INTO command_receipts (
-              key, caller_scope, operation, operation_id, request_hash, result, created_at
-            ) VALUES (
-              ${key}, ${worker.callerScope}, 'end_attempt', ${input.operationId},
-              ${requestHash}, ${JSON.stringify(result)}, ${endedAt}
-            )`.pipe(Effect.mapError(asDatabaseError("transaction")));
-            // The intent's history line (subject: the intent), as the chain's events are.
-            yield* appendEvent({
-              kind: "intent.attempt_ended",
-              targetId: worker.targetId,
-              callerScope: worker.callerScope,
-              intentId: null,
-              attemptId: null,
-              operation: "end_attempt",
-              operationId: input.operationId,
-              subjectId: worker.intentId,
-              payload: {
+            const checked = yield* checkedAttemptEnd(worker, input);
+            if (
+              triaged &&
+              checked.result !== null &&
+              resultIsTriaged(checked.result)
+            ) {
+              // What the triager checks it against: the requests this attempt's own
+              // standing positive observations cite, each once, in the order cited.
+              const cited = yield* sql<{
+                caido_id: string;
+                kind: "sent" | "referenced";
+                why_not_replayed: string | null;
+              }>`SELECT observation_requests.caido_id AS caido_id,
+                    observation_requests.kind AS kind,
+                    observation_requests.why_not_replayed AS why_not_replayed
+                  FROM observation_requests
+                  JOIN counted_observations AS observations
+                    ON observations.id = observation_requests.observation_id
+                  WHERE observations.attempt_id = ${worker.attemptId}
+                    AND observations.outcome = 'positive'
+                  ORDER BY observations.sequence, observation_requests.position`.pipe(
+                Effect.mapError(asDatabaseError("transaction")),
+              );
+              const seen = new Set<string>();
+              const requests: StoredCitedRequest[] = [];
+              for (const each of cited) {
+                if (seen.has(each.caido_id)) continue;
+                seen.add(each.caido_id);
+                requests.push({
+                  caidoId: each.caido_id,
+                  kind: each.kind,
+                  whyNotReplayed: each.why_not_replayed,
+                });
+              }
+              if (requests.length === 0) {
+                return yield* new MutationError({
+                  reason: "invalid",
+                  detail: `a '${checked.result}' result is checked against the stored proxy requests your positive observations of this attempt cite, and they cite none. Nothing was recorded and your attempt is still running. Record the observation that shows it with record_observation, citing the request in requests, then call end_attempt again under the same operation_id`,
+                });
+              }
+              const testedClaim = resultClaim(checked.facts, checked.result);
+              const claimKey = triageClaimKey(testedClaim);
+              const counted = yield* dismissalCount(worker.attemptId, claimKey);
+              if (counted.count >= MAX_RESULT_DISMISSALS) {
+                return yield* new MutationError({
+                  reason: "invalid",
+                  detail: resultStrikesRefusal(checked.facts.kind),
+                });
+              }
+              const cursor = yield* bumpSequence(TRIAGE_SEQUENCE_NAME).pipe(
+                Effect.mapError(lift("sequence_cursor", TRIAGE_SEQUENCE_NAME)),
+              );
+              const triageId = `tri_${cursor.value.toString().padStart(6, "0")}_${worker.attemptId}`;
+              yield* sql`INSERT INTO observation_triage (
+                  id, target_id, intent_id, attempt_id, operation_key, operation_id,
+                  caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+                  tested_claim, result_line, input, requests, status, subject,
+                  created_at, updated_at
+                ) VALUES (
+                  ${triageId}, ${worker.targetId}, ${worker.intentId},
+                  ${worker.attemptId}, ${key}, ${input.operationId},
+                  ${worker.callerScope}, ${worker.harnessSessionId},
+                  ${worker.workerId}, ${requestHash}, ${claimKey}, ${testedClaim},
+                  ${checked.reason}, ${encodeEndInput(input)},
+                  ${JSON.stringify(requests)}, 'running', 'result', ${endedAt},
+                  ${endedAt}
+                )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+              yield* appendEvent({
+                kind: "observation.triage.started",
+                targetId: worker.targetId,
+                callerScope: worker.callerScope,
                 intentId: worker.intentId,
                 attemptId: worker.attemptId,
-                index: attempt.chain_index,
-                verdict,
-                ...(input.inconclusiveReason === undefined
-                  ? {}
-                  : { inconclusiveReason: input.inconclusiveReason }),
-                windingDown,
-                // Only when the intent is held (F4 review 1, N1): its history line then
-                // does not say a Positive end completes it.
-                ...(awaitingTriage > 0 ? { awaitingTriage } : {}),
-              },
-              recordedAt: endedAt,
+                operation: "end_attempt",
+                operationId: input.operationId,
+                subjectId: triageId,
+                payload: {
+                  triageId,
+                  subject: "result",
+                  testedClaim,
+                  citedRequests: requests.length,
+                },
+                recordedAt: endedAt,
+              });
+              return { _tag: "started" as const, triageId };
+            }
+            const result = yield* writeAttemptEnd(worker, input, checked, {
+              key,
+              requestHash,
+              endedAt,
             });
-            return result;
+            return { _tag: "ended" as const, result };
           }),
         )
         .pipe(
@@ -4694,8 +5138,153 @@ const makeStore = Effect.fnUntraced(function* () {
               : error,
           ),
         );
-    },
-  );
+    });
+
+  /**
+   * Settles a **result** claim (findings loop F5): what the triage of a positive
+   * fact-check or verification result came to.
+   *
+   * - `valid` / `pending` — the attempt's end is written now, as `end_attempt` would have
+   *   written it, if the attempt is still running and has not ended; the row is settled
+   *   resting on the attempt's newest standing positive observation. A pending one holds
+   *   its intent open like any unchecked positive, and waits for the operator.
+   * - `dismissed` — nothing is written to the attempt: it stays alive, the row keeps the
+   *   reason, and the result's dismissal count in the attempt goes up by one.
+   */
+  const settleResultTriage = Effect.fnUntraced(function* (
+    row: TriageSettleRow,
+    outcome:
+      | { readonly status: "valid"; readonly reason: string | null }
+      | {
+          readonly status: "pending";
+          readonly cause: TriageCause;
+          readonly reason: string | null;
+        }
+      | { readonly status: "dismissed"; readonly reason: string },
+    at: number,
+  ) {
+    const base = {
+      triageId: row.id,
+      targetId: row.target_id,
+      intentId: row.intent_id,
+      attemptId: row.attempt_id,
+    };
+    const facts = yield* intentKindFacts(row.intent_id);
+    const anchors = yield* sql<{
+      id: string;
+    }>`SELECT id FROM counted_observations
+        WHERE attempt_id = ${row.attempt_id} AND outcome = 'positive'
+        ORDER BY sequence DESC LIMIT 1`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    const anchor = anchors[0]?.id;
+    // A result with no positive observation left under it does not stand either.
+    const settled =
+      outcome.status !== "dismissed" && anchor === undefined
+        ? ({
+            status: "dismissed",
+            reason:
+              "The positive observation this result rested on was dismissed while it was checked.",
+          } as const)
+        : outcome;
+    if (settled.status === "dismissed") {
+      const dismissal = yield* dismissTriageRow(row, settled.reason, at);
+      return {
+        _tag: "dismissed" as const,
+        reason: settled.reason,
+        dismissal,
+        resultKind: facts.kind,
+        ...base,
+      };
+    }
+    yield* sql`UPDATE observation_triage
+        SET status = ${settled.status},
+            cause = ${settled.status === "pending" ? settled.cause : null},
+            verdict_reason = ${settled.reason},
+            decided_by = ${settled.status === "valid" ? "triager" : null},
+            observation_id = ${anchor ?? null}, updated_at = ${at}
+        WHERE id = ${row.id}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    const input = yield* Schema.decodeUnknownEffect(EndInputJson)(
+      row.input,
+    ).pipe(
+      Effect.mapError(
+        (issue) =>
+          new StoredRowError({
+            table: "observation_triage",
+            rowId: row.id,
+            detail: `the stored end no longer matches the contract: ${String(issue)}`,
+            cause: issue,
+          }),
+      ),
+    );
+    const attempt = yield* attemptOrFail(row.attempt_id);
+    const verdict = input.verdict ?? null;
+    const result: EndAttemptResult =
+      attempt !== undefined &&
+      attempt.end_at === null &&
+      attempt.status === "running"
+        ? yield* writeAttemptEnd(
+            {
+              callerScope: row.caller_scope,
+              targetId: row.target_id,
+              intentId: row.intent_id,
+              attemptId: row.attempt_id,
+            },
+            input,
+            {
+              verdict,
+              reason: input.reason.trim(),
+              summary: (input.handoffSummary ?? "").trim(),
+              windingDown: attempt.wind_down_at !== null,
+              chainIndex: attempt.chain_index,
+              result: endResultOf({
+                intentId: row.intent_id,
+                kind: facts.kind,
+                verdict,
+                findingResult: input.findingResult,
+                factCheckResult: input.factCheckResult,
+                verificationResult: input.verificationResult,
+                markers: [],
+              }),
+            },
+            {
+              key: row.operation_key,
+              requestHash: row.request_hash,
+              endedAt: at,
+            },
+          )
+        : {
+            attemptId: row.attempt_id,
+            verdict,
+            endedAt: at,
+            replayed: false,
+            next: "This attempt had already ended when its result was checked. The result is recorded with the check it got.",
+          };
+    yield* appendEvent({
+      kind:
+        settled.status === "valid"
+          ? "observation.triage.valid"
+          : "observation.triage.pending",
+      ...base,
+      callerScope: row.caller_scope,
+      operation: "triage",
+      operationId: row.operation_id,
+      subjectId: row.id,
+      payload: {
+        triageId: row.id,
+        subject: "result",
+        observationId: anchor ?? null,
+        testedClaim: row.tested_claim,
+        ...(settled.status === "pending" ? { cause: settled.cause } : {}),
+        ...(settled.reason === null ? {} : { reason: settled.reason }),
+        decidedBy: settled.status === "valid" ? "triager" : null,
+      },
+      recordedAt: at,
+    });
+    return { _tag: "ended" as const, result, ...base };
+  });
 
   const findAssetByIdentity = SqlSchema.findOneOption({
     Request: Schema.Struct({
@@ -5643,7 +6232,7 @@ const makeStore = Effect.fnUntraced(function* () {
    * could be spent by somebody else would be a bug: **a caller scope names exactly one
    * round**. `callerScopeOf` builds it as `<targetId>/round/<roundId>` from ids minted by
    * `identifier.ts`, never from anything a model or an operator supplied, so no two rounds
-   * share a scope and no other kind of caller can write an `add_intent` receipt into one.
+   * share a scope and no other kind of caller can write an `create_exploration_intent` receipt into one.
    *
    * Preferred to a `created_by_round_id` column on `intents` because that column would be
    * written and never read: the budget is the only question anybody asks of it, the
@@ -5691,7 +6280,7 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
-   * The round-scoped checks `add_intent` makes that the host's own path does not.
+   * The round-scoped checks `create_exploration_intent` makes that the host's own path does not.
    *
    * Two hooks rather than one, because the two groups of checks can only be made at
    * different points in the write below and putting them in one place would mean doing a
@@ -5756,6 +6345,14 @@ const makeStore = Effect.fnUntraced(function* () {
      */
     checks: RoundIntentChecks<E> | undefined,
   ) => {
+    /*
+     * The receipt's operation is still spelled `add_intent`, the name the planner's tool
+     * had before intent kinds (findings loop F5): stored rows carry it, every round's
+     * budget is a count of receipts with it, and all three creation tools
+     * (`create_exploration_intent`, `create_finding_intent`, `create_fact_check_intent`)
+     * write it — so one round's budget counts every kind, and an operation id is one
+     * intent whichever tool it was sent to. It names a stored operation, not a tool.
+     */
     const key = `${host.callerScope}:add_intent:${input.operationId}`;
     const requestHash = hashRequest(
       { callerScope: host.callerScope, targetId: host.targetId },
@@ -5903,16 +6500,41 @@ const makeStore = Effect.fnUntraced(function* () {
       const suggestedOptions = canonicalModelOptions(
         input.suggestedModelOptions ?? null,
       );
+      // Its kind, fixed here and never changed (findings loop F5); an exploration intent
+      // when none was given, as every intent was before kinds.
+      const kind: IntentKind = input.kind ?? "exploration";
+      const statement =
+        kind === "fact_check" ? (input.statement ?? "").trim() : "";
       yield* sql`INSERT INTO intents (
               id, goal_id, target_id, question, created_at, addresses_dimension,
-              status, suggested_instance_id, suggested_model, suggested_model_options
+              status, suggested_instance_id, suggested_model, suggested_model_options,
+              kind, statement
             ) VALUES (
               ${input.intentId}, ${input.goalId}, ${host.targetId},
               ${input.question}, ${createdAt}, ${addressesDimensionId},
               'open', ${input.suggestedInstanceId ?? null},
               ${input.suggestedModel ?? null},
-              ${suggestedOptions === null ? null : JSON.stringify(suggestedOptions)}
+              ${suggestedOptions === null ? null : JSON.stringify(suggestedOptions)},
+              ${kind}, ${statement === "" ? null : statement}
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+      // What a finding intent declares before any worker runs: its markers, in order, and
+      // the exploration intents it builds on. Written once, here; no path edits them.
+      if (kind === "finding") {
+        for (const [position, marker] of (input.markers ?? []).entries())
+          yield* sql`INSERT INTO finding_intent_markers (
+                intent_id, position, kind, text
+              ) VALUES (
+                ${input.intentId}, ${position}, ${marker.kind}, ${marker.text.trim()}
+              )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+        for (const [position, linked] of (
+          input.linkedIntentIds ?? []
+        ).entries())
+          yield* sql`INSERT INTO finding_intent_links (
+                finding_intent_id, exploration_intent_id, position
+              ) VALUES (${input.intentId}, ${linked}, ${position})`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+      }
 
       for (const [position, anchorId] of input.anchorObservationIds.entries()) {
         yield* sql`INSERT INTO intent_anchors (
@@ -5959,6 +6581,9 @@ const makeStore = Effect.fnUntraced(function* () {
           intentId: input.intentId,
           goalId: input.goalId,
           question: input.question,
+          // Only for a kind other than the default, so an exploration intent's event is
+          // what it always was.
+          ...(kind === "exploration" ? {} : { kind }),
           anchoredTo: input.anchorObservationIds,
           addressesDimensionId,
           topLevel: result.topLevel,
@@ -6379,6 +7004,95 @@ const makeStore = Effect.fnUntraced(function* () {
     });
   });
 
+  /**
+   * What a round's intent must carry for its kind (findings loop F5), checked in the add's
+   * transaction before anything is written:
+   *
+   * - **finding** — at least one `present`, one `absent` and one `negative_control` marker,
+   *   none blank or over {@link MARKER_TEXT_MAX_CHARS} characters; and at least one linked
+   *   intent, each an **exploration intent of this goal with at least one observation**.
+   *   Closure is not required: a finding intent may build on an exploration that is still
+   *   open, but never on one nothing was recorded under — there would be nothing to build
+   *   on. Links to another goal's intents arrive with reads across goals (F8).
+   * - **fact_check** — a statement to check.
+   * - any other kind carries nothing more.
+   */
+  const checkIntentKind = Effect.fnUntraced(function* (
+    goalId: string,
+    input: AddIntentInput,
+  ) {
+    const kind = input.kind ?? "exploration";
+    if (kind === "fact_check") {
+      if ((input.statement ?? "").trim() === "")
+        return yield* new IntentKindRefused({
+          reason: "statement",
+          detail:
+            "statement is empty: say what is to be checked as one statement a worker can confirm or fail to confirm with a handful of requests. Nothing was created",
+        });
+      return;
+    }
+    if (kind !== "finding") return;
+    const markers = input.markers ?? [];
+    for (const each of ["present", "absent", "negative_control"] as const) {
+      if (!markers.some((marker) => marker.kind === each))
+        return yield* new IntentKindRefused({
+          reason: "markers",
+          detail: `a finding intent declares its markers before any worker runs, and this one has no ${MARKER_KIND_LABELS[each].toLowerCase()} marker. Give at least one of each: present_markers (what a worker sees when the claim holds), absent_markers (what it sees when the claim is false — not merely the lack of the present marker) and negative_controls (the request that proves the test itself worked). Nothing was created`,
+        });
+    }
+    for (const marker of markers) {
+      const text = marker.text.trim();
+      if (text === "" || Array.from(text).length > MARKER_TEXT_MAX_CHARS)
+        return yield* new IntentKindRefused({
+          reason: "markers",
+          detail: `${text === "" ? `a ${MARKER_KIND_LABELS[marker.kind].toLowerCase()} marker is blank` : `a ${MARKER_KIND_LABELS[marker.kind].toLowerCase()} marker is ${String(Array.from(text).length)} characters`}: a marker is one thing a worker can point at in a response, in at most ${String(MARKER_TEXT_MAX_CHARS)} characters. Nothing was created`,
+        });
+    }
+    const linked = input.linkedIntentIds ?? [];
+    if (linked.length === 0)
+      return yield* new IntentKindRefused({
+        reason: "linked_intents",
+        detail:
+          "a finding intent builds on exploration intents, and linked_intent_ids names none. Name the exploration intents of this goal whose observations point at the claim (list_intents gives their ids); each needs at least one observation. Nothing was created",
+      });
+    const seen = new Set<string>();
+    for (const linkedId of linked) {
+      if (seen.has(linkedId))
+        return yield* new IntentKindRefused({
+          reason: "linked_intents",
+          detail: `linked_intent_ids lists '${linkedId}' twice. Nothing was created`,
+        });
+      seen.add(linkedId);
+      const rows = yield* sql<{
+        goal_id: string;
+        kind: string;
+        observations: number;
+      }>`SELECT intents.goal_id AS goal_id, intents.kind AS kind,
+            (SELECT COUNT(*) FROM counted_observations
+              WHERE counted_observations.intent_id = intents.id) AS observations
+          FROM intents WHERE intents.id = ${linkedId}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      const row = rows[0];
+      // An id of another goal reads exactly like an unknown one: nothing of it is named.
+      if (row === undefined || row.goal_id !== goalId)
+        return yield* new IntentKindRefused({
+          reason: "linked_intents",
+          detail: `'${linkedId}' is not an intent of this goal. A finding intent links only its own goal's exploration intents; list_intents gives their ids. Nothing was created`,
+        });
+      if (row.kind !== "exploration")
+        return yield* new IntentKindRefused({
+          reason: "linked_intents",
+          detail: `intent ${linkedId} is ${row.kind === "finding" ? "a finding" : row.kind === "fact_check" ? "a fact-check" : "a verification"} intent. A finding intent builds on exploration intents: link the ones whose observations point at the claim. Nothing was created`,
+        });
+      if (Number(row.observations) === 0)
+        return yield* new IntentKindRefused({
+          reason: "linked_intents",
+          detail: `intent ${linkedId} has no observation yet, so there is nothing to build a finding intent on. Link an exploration intent that has recorded at least one observation — it need not be completed — or wait for this one's worker to record something. Nothing was created`,
+        });
+    }
+  });
+
   const addRoundIntent = Effect.fn("ObservationStore.addRoundIntent")(
     function* (
       caller: CallerContext,
@@ -6392,7 +7106,11 @@ const makeStore = Effect.fnUntraced(function* () {
         targetId: planner.targetId,
       };
       const checks: RoundIntentChecks<
-        MutationError | RoundIntentRefused | DatabaseError | StoredRowError
+        | MutationError
+        | RoundIntentRefused
+        | IntentKindRefused
+        | DatabaseError
+        | StoredRowError
       > = {
         beforeValidation: Effect.gen(function* () {
           if (input.goalId !== planner.goalId) {
@@ -6428,6 +7146,8 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: `this round's budget of ${String(round.budget)} intent(s) is spent — you have already added ${String(counted.added)} — so this one was NOT created. Stop adding intents and record this round's disposition: 'actionable' is the right answer when the intents you did add are worth running. The budget is a property of the round, so a new operation id will not raise it.`,
             });
           }
+          // What its kind must carry (findings loop F5), before anything is written.
+          yield* checkIntentKind(planner.goalId, input);
         }),
         afterDimension: (addressesDimensionId) =>
           Effect.gen(function* () {
@@ -6486,7 +7206,7 @@ const makeStore = Effect.fnUntraced(function* () {
              * Not a second call the handler makes afterwards, and the difference is not
              * tidiness: a sweep that settled this round between the write and a follow-up
              * read would make that read refuse `stale`, and the planner would be told its
-             * successful `add_intent` had failed. In here the count sees the receipt this
+             * successful `create_exploration_intent` had failed. In here the count sees the receipt this
              * transaction just wrote — and on a *replay* it sees the one the original
              * wrote — so the number is right on both paths.
              */
@@ -8029,6 +8749,7 @@ const makeStore = Effect.fnUntraced(function* () {
       }>`SELECT id, observation_id, status, cause, decided_by
           FROM observation_triage
           WHERE observation_id IN ${sql.in(slice)}
+            AND subject = 'observation'
             AND status IN ('valid', 'pending')`.pipe(
         Effect.mapError(asDatabaseError("query")),
       );
@@ -9214,7 +9935,7 @@ const makeStore = Effect.fnUntraced(function* () {
    *   nothing.
    *
    * **A round whose budget is spent may still record a disposition**, and nothing here has
-   * to do anything for that to be true: the budget lives on the `add_intent` path alone
+   * to do anything for that to be true: the budget lives on the `create_exploration_intent` path alone
    * (`RoundIntentRefused.budget_spent`), and this write consults it nowhere. Said plainly
    * because it is a requirement, and a requirement satisfied by an absence is one a later
    * change can break without noticing.
@@ -9383,7 +10104,7 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /*
-   * One page of a goal's rounds, newest first, with each round's `add_intent` count in the
+   * One page of a goal's rounds, newest first, with each round's `create_exploration_intent` count in the
    * same statement, and how many rounds the goal has (goal port G2, G1 review L4): the
    * Planner tab's list, read every few seconds while a round runs. `roundsForGoal` reads
    * every round and counts per round, which the briefing's round numbering needs and a
@@ -11031,6 +11752,102 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   );
 
+  /* ── The read gate of a finding intent (findings loop F5) ─────────────────── */
+
+  /**
+   * The attempt that opened an attempt's harness session: itself, or — for one that
+   * reopened a session (`continues_attempt_id`, a Resume or an unpause) — the first of
+   * that line. What a session has read is kept under it, so it survives the reopen.
+   */
+  const sessionRootOf = Effect.fnUntraced(function* (attemptId: string) {
+    let root = attemptId;
+    for (let hops = 0; hops < 64; hops += 1) {
+      const rows = yield* sql<{
+        continues_attempt_id: string | null;
+      }>`SELECT continues_attempt_id FROM attempts WHERE id = ${root}`.pipe(
+        Effect.mapError(lift("attempts", root)),
+      );
+      const before = rows[0]?.continues_attempt_id ?? null;
+      if (before === null) break;
+      root = before;
+    }
+    return root;
+  });
+
+  /**
+   * Records that an attempt's worker was returned one intent by `read_intent`. Kept in the
+   * file, not in memory as a round's reads are (`mcp/roundReads.ts`): a finding intent's
+   * worker must have read each linked intent before its first write, and a server restart
+   * or a reopened session must not make it read again — or let it skip the read.
+   */
+  const markIntentRead = Effect.fn("ObservationStore.markIntentRead")(
+    function* (attemptId: string, intentId: string) {
+      const at = yield* Clock.currentTimeMillis;
+      const root = yield* sessionRootOf(attemptId);
+      yield* sql`INSERT INTO attempt_reads (attempt_id, intent_id, read_at)
+          VALUES (${root}, ${intentId}, ${at})
+          ON CONFLICT(attempt_id, intent_id) DO NOTHING`.pipe(
+        Effect.mapError(lift("attempt_reads", attemptId)),
+      );
+    },
+  );
+
+  /**
+   * The linked intents of an attempt's intent its session has not read yet, in the
+   * planner's order. Empty for any intent but a finding one, and once each was read — by
+   * this attempt or by the one whose session it reopened. A **new** session (the chain's
+   * next worker) starts with nothing read.
+   */
+  const unreadLinkedIntents = Effect.fn("ObservationStore.unreadLinkedIntents")(
+    function* (attemptId: string) {
+      const root = yield* sessionRootOf(attemptId);
+      const rows = yield* sql<{
+        intent_id: string;
+      }>`SELECT finding_intent_links.exploration_intent_id AS intent_id
+          FROM attempts
+          JOIN finding_intent_links
+            ON finding_intent_links.finding_intent_id = attempts.intent_id
+          WHERE attempts.id = ${attemptId}
+            AND NOT EXISTS (
+              SELECT 1 FROM attempt_reads
+               WHERE attempt_reads.attempt_id = ${root}
+                 AND attempt_reads.intent_id =
+                     finding_intent_links.exploration_intent_id)
+          ORDER BY finding_intent_links.position`.pipe(
+        Effect.mapError(lift("attempt_reads", attemptId)),
+      );
+      return rows.map((row) => row.intent_id);
+    },
+  );
+
+  /**
+   * Which finding intents build on each exploration intent of one goal: exploration intent
+   * id → the finding intents that link it, oldest first. What puts `→ <finding intent>` on
+   * an exploration observation's line once its lead has been taken up.
+   */
+  const findingLinksForGoal = Effect.fn("ObservationStore.findingLinksForGoal")(
+    function* (goalId: string) {
+      const rows = yield* sql<{
+        exploration_intent_id: string;
+        finding_intent_id: string;
+      }>`SELECT finding_intent_links.exploration_intent_id AS exploration_intent_id,
+            finding_intent_links.finding_intent_id AS finding_intent_id
+          FROM finding_intent_links
+          JOIN intents ON intents.id = finding_intent_links.finding_intent_id
+          WHERE intents.goal_id = ${goalId}
+          ORDER BY intents.created_at, intents.id`.pipe(
+        Effect.mapError(lift("finding_intent_links", goalId)),
+      );
+      const links = new Map<string, string[]>();
+      for (const row of rows)
+        links.set(row.exploration_intent_id, [
+          ...(links.get(row.exploration_intent_id) ?? []),
+          row.finding_intent_id,
+        ]);
+      return links as ReadonlyMap<string, readonly string[]>;
+    },
+  );
+
   const attemptsForGoal = Effect.fn("ObservationStore.attemptsForGoal")(
     function* (goalId: string) {
       return yield* selectAttemptsForGoal(goalId).pipe(
@@ -12550,6 +13367,7 @@ const makeStore = Effect.fnUntraced(function* () {
     settleTriage,
     ...triageOperations,
     recordAttemptEnd,
+    beginAttemptEnd,
     recordRecovery,
     openReplacementAttempt,
     observationsForIntent,
@@ -12605,6 +13423,9 @@ const makeStore = Effect.fnUntraced(function* () {
     importSession,
     attemptsForGoal,
     attemptsForIntent,
+    markIntentRead,
+    unreadLinkedIntents,
+    findingLinksForGoal,
   });
 });
 
@@ -12789,6 +13610,7 @@ export class ObservationStore extends Context.Service<
         },
         | MutationError
         | RoundIntentRefused
+        | IntentKindRefused
         | ChainWriteRefused
         | DatabaseError
         | StoredRowError
@@ -13131,6 +13953,17 @@ export class ObservationStore extends Context.Service<
         input: EndAttemptInput,
       ) => Effect.Effect<
         EndAttemptResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /**
+       * `end_attempt` where a triager runs (findings loop F5): a positive fact-check or
+       * verification result is opened as a claim to triage instead of written.
+       */
+      readonly beginAttemptEnd: (
+        caller: CallerContext,
+        input: EndAttemptInput,
+      ) => Effect.Effect<
+        AttemptEndBegun,
         MutationError | DatabaseError | StoredRowError
       >;
       readonly recordRecovery: (
@@ -13747,6 +14580,22 @@ export class ObservationStore extends Context.Service<
       readonly attemptsForIntent: (
         intentId: string,
       ) => Effect.Effect<readonly AttemptRow[], DatabaseError | StoredRowError>;
+      /** Records that an attempt's worker read one intent with `read_intent` (F5). */
+      readonly markIntentRead: (
+        attemptId: string,
+        intentId: string,
+      ) => Effect.Effect<void, DatabaseError | StoredRowError>;
+      /** The linked intents of an attempt's finding intent its session has not read (F5). */
+      readonly unreadLinkedIntents: (
+        attemptId: string,
+      ) => Effect.Effect<readonly string[], DatabaseError | StoredRowError>;
+      /** Exploration intent id → the finding intents of the goal that build on it (F5). */
+      readonly findingLinksForGoal: (
+        goalId: string,
+      ) => Effect.Effect<
+        ReadonlyMap<string, readonly string[]>,
+        DatabaseError | StoredRowError
+      >;
       /**
        * Every round of one goal, newest first, each with how many intents it added.
        *
@@ -13760,7 +14609,7 @@ export class ObservationStore extends Context.Service<
         DatabaseError | StoredRowError
       >;
       /**
-       * The newest `limit` rounds of one goal with their `add_intent` counts, in one
+       * The newest `limit` rounds of one goal with their `create_exploration_intent` counts, in one
        * statement, and how many rounds the goal has (goal port G2, G1 review L4).
        */
       readonly roundPageForGoal: (

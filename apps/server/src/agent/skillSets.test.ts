@@ -167,7 +167,7 @@ describe("one SKILL.md, as the skill it is or the reason it is not offered", () 
     [
       // Found live: "Use when X: do Y" is the natural way to write a description.
       "a description with a colon and no quotes",
-      "---\nname: the-folder\ndescription: Use before add_intent: how to word it.\nagent_role: worker\n---\nBody\n",
+      "---\nname: the-folder\ndescription: Use before create_exploration_intent: how to word it.\nagent_role: worker\n---\nBody\n",
       "): put a value that contains a colon in double quotes",
     ],
     [

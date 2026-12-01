@@ -11,7 +11,7 @@
  *
  * | Tool | Writes |
  * | --- | --- |
- * | `add_intent` | yes — wraps `store.addRoundIntent` |
+ * | `create_exploration_intent` | yes — wraps `store.addRoundIntent` |
  * | `close_draft` | yes — closes a draft attempts already answer (slice 4a) |
  * | `record_round_disposition` | yes — and ends the goal on `objective_met`; refused while a note the round took is unresolved (slice 4b) |
  * | `resolve_planner_note` | yes — adopts or declines one of the round's notes (slice 4b) |
@@ -38,7 +38,7 @@
  * reads the graph **live**, including its own writes within the round (the spec's decision
  * 9). The round row's `started_at_sequence` is provenance and never a snapshot, and a
  * worker settling an attempt mid-round moves the graph under the planner's feet. That is
- * also why the duplicate and budget rules are enforced at write time inside `add_intent`
+ * also why the duplicate and budget rules are enforced at write time inside `create_exploration_intent`
  * rather than left to the planner's last read: a live read protects the planner only
  * against itself (decision 10).
  *
@@ -47,7 +47,7 @@
  * is in the briefing or one `read_observation` away, and shipping a second complete copy
  * of every one through a tool would double the cost of the same bytes. The one
  * thing the digest carries that a planner cannot get from prose is the dimension
- * **address**, because that is what `add_intent` takes.
+ * **address**, because that is what `create_exploration_intent` takes.
  *
  * ## Refusals are results, not transport errors
  *
@@ -75,7 +75,8 @@ import {
   optionalNone,
   optionalNoneId,
 } from "@bit/contracts";
-import { InconclusiveReason } from "@bit/contracts";
+import { InconclusiveReason, IntentKind } from "@bit/contracts";
+import { ReadIntent, goalReadIntent } from "./intentRead";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
@@ -169,6 +170,12 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       /** `worker_skills` names a skill this target does not offer its workers (findings F3). */
       "worker_skills",
       "citation",
+      /** A finding intent's markers are not what they must be (findings loop F5). */
+      "markers",
+      /** A finding intent links an intent it may not build on (findings loop F5). */
+      "linked_intents",
+      /** A fact-check intent has no statement to check (findings loop F5). */
+      "statement",
       "question_limit",
       "duplicate_question",
       "unknown_note",
@@ -176,7 +183,7 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "note_resolved",
       "notes_unresolved",
       /**
-       * `add_intent` anchored to, or `close_draft` cited, a record this session has not
+       * `create_exploration_intent` anchored to, or `close_draft` cited, a record this session has not
        * read this round (thin briefing fix 1, M2): the detail names the ids to read.
        */
       "unread",
@@ -355,7 +362,7 @@ export const plannerHarnessesOf = (
     models: listing.instance.models.map((model) => model.id),
   }));
 
-/* ── add_intent ──────────────────────────────────────────────────────────────── */
+/* ── The creation tools: one per intent kind (findings loop F5) ─────────────── */
 
 /**
  * The read-before-build rule (thin briefing fix 1, M2), one line each, as the tools that
@@ -370,9 +377,13 @@ export const CLOSING_A_DRAFT_SKILL_HINT =
 export const READ_BEFORE_CITE_RULE =
   "Every cited attempt must be one read_attempt returned to you in this round; an unread one refuses the whole call.";
 
-export const ADD_INTENT_DESCRIPTION = [
-  "Create one intent: a specific direction to investigate under the goal you are",
-  "planning. An intent is a question a bounded test could speak to, not a task list.",
+export const CREATE_EXPLORATION_INTENT_DESCRIPTION = [
+  "Create one EXPLORATION intent: a specific direction to investigate under the goal",
+  "you are planning. An intent is a question a bounded test could speak to, not a task",
+  "list. Its workers answer it with observations, which are knowledge; it has no",
+  "result of its own. This is the ordinary intent. For a claim you want confirmed",
+  "against markers you declare up front, use create_finding_intent; to have one",
+  "statement about the target checked, use create_fact_check_intent.",
   "",
   "ANCHORING IS THE RULE THAT MATTERS. An intent anchors only to recorded",
   "observations, and only to ones under this goal. It can never anchor to another",
@@ -432,7 +443,7 @@ export const ADD_INTENT_DESCRIPTION = [
   "not spend budget twice — and a new value for a genuinely new intent.",
 ].join("\n");
 
-export const AddIntentArgs = Schema.Struct({
+export const CreateExplorationIntentArgs = Schema.Struct({
   operation_id: Schema.NonEmptyString.annotate({
     description:
       "Stable operation identity. An exact retry replays and spends no budget; the same id with different arguments is refused as a conflict.",
@@ -491,7 +502,7 @@ export const AddIntentArgs = Schema.Struct({
 });
 
 /**
- * What `add_intent`'s `worker_skills` chose: the names, `undefined` for none, or `malformed`
+ * What `create_exploration_intent`'s `worker_skills` chose: the names, `undefined` for none, or `malformed`
  * for a value that is not a list of names. A list can never mean the word "null" or an empty
  * string, so both read as none (the optional-nulls rule, as for an id).
  */
@@ -509,7 +520,7 @@ export const chosenSkills = (
     : "malformed";
 };
 
-export const AddIntentOutcome = Schema.Struct({
+export const CreateIntentOutcome = Schema.Struct({
   intent_id: Schema.String,
   goal_id: Schema.String,
   anchored_to: Schema.Array(Schema.String),
@@ -526,12 +537,155 @@ export const AddIntentOutcome = Schema.Struct({
   intents_remaining: Schema.Int,
   /** `proposed` when it waits for the operator's approval, else `open`. */
   status: Schema.String,
+  /** What it was created as: the tool's own kind. */
+  kind: IntentKind,
 });
 
-export const AddIntent = Tool.make("add_intent", {
-  description: ADD_INTENT_DESCRIPTION,
-  parameters: AddIntentArgs,
-  success: AddIntentOutcome,
+export const CreateExplorationIntent = Tool.make("create_exploration_intent", {
+  description: CREATE_EXPLORATION_INTENT_DESCRIPTION,
+  parameters: CreateExplorationIntentArgs,
+  success: CreateIntentOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/** What the two newer creation tools share with the first: who runs the intent, and how. */
+const createdIntentFields = {
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays and spends no budget; the same id with different arguments is refused as a conflict.",
+  }),
+  worker_skills: optionalNone(
+    Schema.Union([Schema.Array(Schema.NonEmptyString), Schema.Unknown]),
+    {
+      description:
+        "The worker skills its workers are handed: a list of names from the WORKER SKILLS list in your instructions, the most important first. Omit it (or null) for none.",
+    },
+  ),
+  worker_definition: optionalNoneId(Schema.NonEmptyString, {
+    description:
+      "The worker its workers run as, by name, from list_harnesses' worker_definitions. Omit for the goal's default worker.",
+  }),
+  needs_approval: optionalNone(Schema.Boolean, {
+    description:
+      "True holds it as proposed until the operator approves it. Say why in approval_reason.",
+  }),
+  approval_reason: optionalNone(Schema.String),
+};
+
+export const CREATE_FINDING_INTENT_DESCRIPTION = [
+  "Create one FINDING intent: a claim you want confirmed, or shown not to hold,",
+  "against markers you declare now, before any worker runs. Use it when exploration",
+  "observations point at one flaw; an open question belongs in",
+  "create_exploration_intent.",
+  "",
+  "question is the CLAIM, in one sentence: which request, as whom, produces what it",
+  "should not. A finding intent confirms a claim; it does not answer a question.",
+  "",
+  "THE MARKERS ARE FIXED ONCE CREATED, and a worker checks each one:",
+  "  present_markers   — what a worker sees in a response when the claim holds: a",
+  "                      field, a status, a value it can point at.",
+  "  absent_markers    — what it sees when the claim is false: a refusal status, an",
+  "                      empty collection. Not merely the lack of the present marker.",
+  "  negative_controls — the request that proves the test itself worked, whatever the",
+  "                      answer: the owner's own request succeeding, a signed-out",
+  "                      request refused. A worker's 'markers absent' counts only when",
+  "                      every control held; otherwise it is recorded inconclusive.",
+  "Give at least one of each, each one thing in a sentence or two.",
+  "",
+  "linked_intent_ids names the exploration intents of this goal the claim builds on,",
+  "by id (list_intents gives them). At least one, and each must already have at least",
+  "one observation — it need not be completed. Its workers must read every linked",
+  "intent before they record anything. An intent of another goal, a finding intent, or",
+  "an intent with no observation is refused with reason 'linked_intents'.",
+  "",
+  "A worker that sees a present marker records it as a positive observation and ends",
+  "Positive. One that finds the markers absent ends Negative, and the next worker of",
+  "the intent re-runs them: one worker's no is a weak no. The briefing then names the",
+  "intent on one line with how many workers reached that result; read_intent gives",
+  "the rest.",
+  "",
+  "It counts against this round's intent budget like any intent. worker_skills,",
+  "worker_definition, needs_approval and operation_id mean what they mean on",
+  "create_exploration_intent.",
+].join("\n");
+
+export const CreateFindingIntentArgs = Schema.Struct({
+  ...createdIntentFields,
+  question: Schema.NonEmptyString.annotate({
+    description:
+      "The claim to confirm, in one sentence: which request, as whom, produces what it should not.",
+  }),
+  present_markers: Schema.Array(Schema.NonEmptyString).annotate({
+    description:
+      "What a worker sees when the claim holds. At least one; each one thing it can point at in a response.",
+  }),
+  absent_markers: Schema.Array(Schema.NonEmptyString).annotate({
+    description:
+      "What a worker sees when the claim is false — not merely the lack of the present marker. At least one.",
+  }),
+  negative_controls: Schema.Array(Schema.NonEmptyString).annotate({
+    description:
+      "The request that proves the test itself worked, whatever the answer. At least one.",
+  }),
+  linked_intent_ids: Schema.Array(Schema.NonEmptyString).annotate({
+    description:
+      "The exploration intents of this goal the claim builds on, by id. At least one; each needs at least one observation.",
+  }),
+});
+
+export const CreateFindingIntent = Tool.make("create_finding_intent", {
+  description: CREATE_FINDING_INTENT_DESCRIPTION,
+  parameters: CreateFindingIntentArgs,
+  success: CreateIntentOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/**
+ * `create_fact_check_intent`, as far as it goes before the planner is shown pending facts
+ * (F2b): the planner states what is to be checked itself. F2b adds the pending fact's id,
+ * so a confirmed check the triager rules valid approves that fact.
+ */
+export const CREATE_FACT_CHECK_INTENT_DESCRIPTION = [
+  "Create one FACT-CHECK intent: have a worker check one statement about how the",
+  "target behaves — a rate limit, which header carries the tenant, which accounts",
+  "exist — before intents are written that depend on it.",
+  "",
+  "statement is what is to be checked, as one measurable sentence a worker can",
+  "confirm or fail to confirm with a handful of requests. question says how: what the",
+  "worker should measure, and what it must see for yes and for no. Write it so the",
+  "check can come out either way; a statement about a flaw belongs in",
+  "create_finding_intent.",
+  "",
+  "Its worker ends with fact_check_result 'confirmed' or 'not_confirmed'. A confirmed",
+  "result is checked by a triager against the requests the worker cites before it",
+  "counts. The briefing lists each fact check on one line with what came of it;",
+  "read_intent gives the rest. A confirmed check changes nothing by itself: if the",
+  "statement should be told to every agent, save it with register_fact, naming the",
+  "observation it rests on, for the operator's approval.",
+  "",
+  "It counts against this round's intent budget like any intent. worker_skills,",
+  "worker_definition, needs_approval and operation_id mean what they mean on",
+  "create_exploration_intent.",
+].join("\n");
+
+export const CreateFactCheckIntentArgs = Schema.Struct({
+  ...createdIntentFields,
+  statement: Schema.NonEmptyString.annotate({
+    description:
+      "What is to be checked, as one measurable sentence about how the target behaves.",
+  }),
+  question: Schema.NonEmptyString.annotate({
+    description:
+      "How to check it: what the worker should measure, and what it must see for yes and for no.",
+  }),
+});
+
+export const CreateFactCheckIntent = Tool.make("create_fact_check_intent", {
+  description: CREATE_FACT_CHECK_INTENT_DESCRIPTION,
+  parameters: CreateFactCheckIntentArgs,
+  success: CreateIntentOutcome,
   failure: PlannerToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
@@ -614,6 +768,8 @@ export const PlannerIntentWire = Schema.Struct({
   attempts: Schema.Int,
   /** The worker skills chosen for it, by name, in order (findings loop F3). */
   worker_skills: Schema.Array(Schema.String),
+  /** What it is for (findings loop F5); read_intent gives a non-exploration one in full. */
+  kind: IntentKind,
 });
 
 export const ListIntentsArgs = Schema.Struct({
@@ -661,7 +817,7 @@ export const PlannerObservationWire = Schema.Struct({
   result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   limitations: Schema.Array(Schema.String),
-  /** Each with the exact address `add_intent`'s `addresses_dimension` takes. */
+  /** Each with the exact address `create_exploration_intent`'s `addresses_dimension` takes. */
   untested_dimensions: Schema.Array(
     Schema.Struct({ address: Schema.String, dimension: Schema.String }),
   ),
@@ -685,7 +841,7 @@ export const ListObservations = Tool.make("list_observations", {
     "per-action counts — is one read_observation call away. Use this tool to read the",
     "graph LIVE: to see",
     "an observation a worker recorded after your briefing was built, and to get the",
-    "dimension addresses you need for add_intent.",
+    "dimension addresses you need for create_exploration_intent.",
     "",
     "An outcome is relative to its tested_claim alone. 'negative' means the claim was",
     "not supported under the cases that were run — never an unbounded 'not",
@@ -706,7 +862,7 @@ export const ReadObservationArgs = Schema.Struct({
 });
 
 export const PlannerQuestionWire = Schema.Struct({
-  /** What `add_intent`'s `addresses_dimension` takes, verbatim. */
+  /** What `create_exploration_intent`'s `addresses_dimension` takes, verbatim. */
   address: Schema.String,
   /** The sentence the worker wrote. */
   dimension: Schema.String,
@@ -777,13 +933,13 @@ export const ReadObservation = Tool.make("read_observation", {
 
 /**
  * The main agent's `read_observation` (thin briefing fix 1, M2): the same read, with the
- * line saying that `add_intent` accepts only anchors it returned this round. A challenger
+ * line saying that `create_exploration_intent` accepts only anchors it returned this round. A challenger
  * keeps {@link ReadObservation}: it adds no intent, so the rule is not its.
  */
 export const PlannerReadObservation = Tool.make("read_observation", {
   description: [
     ...READ_OBSERVATION_LINES,
-    "add_intent accepts an anchor only after this tool returned it to you in this round.",
+    "create_exploration_intent accepts an anchor only after this tool returned it to you in this round.",
   ].join("\n"),
   parameters: ReadObservationArgs,
   success: ReadObservationOutcome,
@@ -881,7 +1037,7 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
     "schedule again — a 'scheduled' question with work_still_out false is a question",
     "whose attempts are all finished without answering it.",
     "",
-    "This is where add_intent's addresses_dimension values come from.",
+    "This is where create_exploration_intent's addresses_dimension values come from.",
   ].join("\n"),
   parameters: Tool.EmptyParams,
   success: ListOpenQuestionsOutcome,
@@ -889,7 +1045,7 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
-/** One worker the main agent may name in `add_intent`: its name and description (slice F). */
+/** One worker the main agent may name in `create_exploration_intent`: its name and description (slice F). */
 export const PlannerWorkerDefinitionWire = Schema.Struct({
   id: Schema.String,
   description: Schema.String,
@@ -920,7 +1076,7 @@ export const ListHarnesses = Tool.make("list_harnesses", {
     "choose.",
     "",
     "worker_definitions lists this target's workers by name (id), each with its",
-    "description: what add_intent's worker_definition may name. Pick the one whose",
+    "description: what create_exploration_intent's worker_definition may name. Pick the one whose",
     "description fits the kind of test the intent needs.",
   ].join("\n"),
   parameters: Tool.EmptyParams,
@@ -1105,7 +1261,7 @@ export const RESOLVE_NOTE_DESCRIPTION = [
   "accepted.",
   "",
   "  adopted  — the note became intents of this goal: name them in intent_ids (ones you",
-  "             promoted this round with add_intent, or ones already under the goal).",
+  "             promoted this round with create_exploration_intent, or ones already under the goal).",
   "             reason may say how, briefly.",
   "  declined — no intent carries it: reason says why, in words the operator reads on",
   "             the goal's Overview. A real reason is a legitimate answer.",
@@ -1324,7 +1480,9 @@ export const stopReasonProblem = (reason: string): string | undefined => {
 
 export const PlannerToolkit = roleToolkit("main", {
   read_task: ReadTask,
-  add_intent: AddIntent,
+  create_exploration_intent: CreateExplorationIntent,
+  create_finding_intent: CreateFindingIntent,
+  create_fact_check_intent: CreateFactCheckIntent,
   close_draft: CloseDraft,
   read_drafts: ReadDrafts,
   record_round_disposition: RecordRoundDisposition,
@@ -1332,6 +1490,7 @@ export const PlannerToolkit = roleToolkit("main", {
   ask_operator: AskOperator,
   register_fact: RegisterFact,
   list_intents: ListIntents,
+  read_intent: ReadIntent,
   list_observations: ListObservations,
   read_observation: PlannerReadObservation,
   list_open_questions: ListOpenQuestions,
@@ -1441,6 +1600,15 @@ const asRefusal = (error: {
         CHANNEL_REASONS.find((reason) => reason === error.reason) ?? "invalid",
         error.detail ?? error.message ?? "that write was refused",
       );
+    case "IntentKindRefused":
+      return refused(
+        error.reason === "markers" ||
+          error.reason === "linked_intents" ||
+          error.reason === "statement"
+          ? error.reason
+          : "invalid",
+        error.detail ?? error.message ?? "that intent was refused",
+      );
     case "RoundIntentRefused":
       return new PlannerToolRefused({
         reason:
@@ -1547,7 +1715,7 @@ const onCallersStore = <A>(
 /**
  * One intent id per `operation_id`, derived rather than minted.
  *
- * **This is what makes `add_intent` retry-safe, and minting would have broken it.** The
+ * **This is what makes `create_exploration_intent` retry-safe, and minting would have broken it.** The
  * receipt's request hash covers the whole input including the intent id, so a retry that
  * minted a *fresh* id would hash differently and be refused as a `conflict` — exactly the
  * case `operation_id` exists to make safe. Deriving the id from the round's caller scope
@@ -1668,10 +1836,14 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
         addresses_dimension: intent.addressesDimension,
         attempts: intent.attemptCount,
         worker_skills: intent.workerSkills,
+        kind: intent.kind,
       })),
       finished_omitted: all.length - wanted.length,
     };
   }),
+
+  // One intent of the caller's goal in full (findings loop F5): what the briefing folds.
+  read_intent: goalReadIntent(stores),
 
   list_observations: Effect.fn("list_observations")(function* () {
     const caller = yield* planningCaller();
@@ -1735,7 +1907,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
 });
 
 /**
- * Refuses an `add_intent` whose anchors this session has not read this round (thin
+ * Refuses an `create_exploration_intent` whose anchors this session has not read this round (thin
  * briefing fix 1, M2), naming them.
  *
  * Only an id that is one of this goal's observations is held to the rule: anything else
@@ -1822,6 +1994,163 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
     const graph = graphReads(stores);
     const attempts = attemptReads(stores, Option.getOrUndefined(resolver));
 
+    /**
+     * Creates one intent of any kind a round may create (findings loop F5): the one path
+     * all three creation tools take, so the budget, the approval rule, the worker choice
+     * and the skills are held the same way whatever the kind. What a kind adds — a finding
+     * intent's markers and links, a fact check's statement — travels in the input and is
+     * checked by the store inside the write.
+     */
+    const createIntent = (
+      caller: RoundCaller,
+      input: {
+        readonly kind: IntentKind;
+        readonly operationId: string;
+        readonly question: string;
+        readonly anchorObservationIds?: readonly string[];
+        readonly addressesDimension?: string | null;
+        readonly suggestedInstanceId?: string | undefined;
+        readonly suggestedModel?: string | undefined;
+        readonly suggestedModelOptions?:
+          readonly ModelOptionSelection[] | undefined;
+        readonly markers?: readonly {
+          readonly kind: "present" | "absent" | "negative_control";
+          readonly text: string;
+        }[];
+        readonly linkedIntentIds?: readonly string[];
+        readonly statement?: string;
+        readonly draftId?: string | null;
+        readonly note?: string | null;
+        readonly needsApproval: boolean;
+        readonly approvalReason: string | null;
+        readonly workerStages?: readonly number[];
+        readonly workerDefinition: string | undefined;
+        readonly workerSkills: unknown;
+      },
+    ) =>
+      Effect.gen(function* () {
+        // A worker the main agent names must be one of the target's loaded workers
+        // (goal port slice F), refused by name otherwise.
+        if (input.workerDefinition !== undefined) {
+          const definitions = yield* onCallersStore(
+            stores,
+            caller.targetId,
+            (store) => agentDefinitionsFor(store, caller.targetId),
+          );
+          const problem = workerChoiceProblem(
+            definitions,
+            input.workerDefinition,
+          );
+          if (problem !== undefined)
+            return yield* refused(
+              "worker_definition",
+              `${problem} list_harnesses lists the worker definitions you may name; nothing was created.`,
+            );
+        }
+        // Not a list of names (F3 review 1, L3): refused with the names it may be.
+        const workerSkills = chosenSkills(input.workerSkills);
+        if (workerSkills === "malformed") {
+          const offered = yield* onCallersStore(
+            stores,
+            caller.targetId,
+            (store) => store.skillSet(caller.targetId),
+          ).pipe(
+            Effect.map((set) =>
+              set.skills
+                .filter(
+                  (skill) => skill.role === "worker" && skill.problem === null,
+                )
+                .map((skill) => skill.name ?? skill.folder),
+            ),
+          );
+          return yield* refused(
+            "worker_skills",
+            `worker_skills is a list of worker skill names, e.g. ["a-skill"]; ${JSON.stringify(input.workerSkills)} is not one. ${offered.length === 0 ? "This target offers none: leave worker_skills out." : `worker_skills may name: ${offered.join(", ")}.`} Nothing was created`,
+          );
+        }
+        const added = yield* onCallersStore(stores, caller.targetId, (store) =>
+          store
+            .addRoundIntent(
+              caller,
+              {
+                operationId: input.operationId,
+                goalId: caller.goalId,
+                // Derived, never minted. See `derivedIntentId` for why a fresh id would
+                // make every retry a conflict.
+                intentId: derivedIntentId(
+                  caller.callerScope,
+                  input.operationId,
+                ),
+                question: input.question,
+                anchorObservationIds: input.anchorObservationIds ?? [],
+                addressesDimension: input.addressesDimension ?? null,
+                // Forwarded only when present, so an absent suggestion stays absent in the
+                // store rather than becoming an empty opinion.
+                ...(input.suggestedInstanceId === undefined
+                  ? {}
+                  : { suggestedInstanceId: input.suggestedInstanceId }),
+                ...(input.suggestedModel === undefined
+                  ? {}
+                  : { suggestedModel: input.suggestedModel }),
+                ...(input.suggestedModelOptions === undefined
+                  ? {}
+                  : { suggestedModelOptions: input.suggestedModelOptions }),
+                // The kind and what it carries, only for a kind other than the default:
+                // an exploration intent's receipt hashes as it did before kinds.
+                ...(input.kind === "exploration" ? {} : { kind: input.kind }),
+                ...(input.markers === undefined
+                  ? {}
+                  : { markers: input.markers }),
+                ...(input.linkedIntentIds === undefined
+                  ? {}
+                  : { linkedIntentIds: input.linkedIntentIds }),
+                ...(input.statement === undefined
+                  ? {}
+                  : { statement: input.statement }),
+              },
+              {
+                draftId: input.draftId ?? null,
+                note: input.note ?? null,
+                needsApproval: input.needsApproval,
+                approvalReason: input.approvalReason,
+                workerStages: input.workerStages ?? [],
+                workerDefinition: input.workerDefinition,
+                workerSkills,
+              },
+            )
+            .pipe(
+              Effect.flatMap((added) =>
+                Effect.map(store.intent(added.intentId), (stored) => ({
+                  ...added,
+                  status: stored?.status ?? "open",
+                  kind: stored?.kind ?? input.kind,
+                })),
+              ),
+            ),
+        );
+        // Promoted open (slice 6c): the goal loop may start its first worker.
+        if (added.status === "open" && !added.replayed)
+          yield* announce(signals, {
+            _tag: "intentOpened",
+            targetId: caller.targetId,
+            goalId: added.goalId,
+            intentId: added.intentId,
+          });
+        return {
+          intent_id: added.intentId,
+          goal_id: added.goalId,
+          anchored_to: added.anchoredTo,
+          addresses_dimension_id: added.addressesDimensionId,
+          top_level: added.topLevel,
+          replayed: added.replayed,
+          budget: added.budget,
+          intents_added: added.intentsAdded,
+          intents_remaining: Math.max(0, added.budget - added.intentsAdded),
+          status: added.status,
+          kind: added.kind,
+        };
+      });
+
     return PlannerToolkit.of(
       // The writes wait for the round's main agent to read its task (goal port slice F);
       // stop_attempt is one of them (B1).
@@ -1836,139 +2165,86 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             roleHandlers("main", {
               read_task,
               register_fact,
-              add_intent: Effect.fn("add_intent")(function* (input) {
-                const caller = yield* roundCaller();
-                // Read before build (thin briefing fix 1, M2): before anything else, so an
-                // unread anchor refuses the whole call and nothing is written.
-                yield* refuseUnreadAnchors(
-                  stores,
-                  reads,
-                  caller,
-                  input.anchor_observation_ids,
-                );
-                // A worker the main agent names must be one of the target's loaded workers
-                // (goal port slice F), refused by name otherwise.
-                if (input.worker_definition !== undefined) {
-                  const definitions = yield* onCallersStore(
+              create_exploration_intent: Effect.fn("create_exploration_intent")(
+                function* (input) {
+                  const caller = yield* roundCaller();
+                  // Read before build (thin briefing fix 1, M2): before anything else, so an
+                  // unread anchor refuses the whole call and nothing is written.
+                  yield* refuseUnreadAnchors(
                     stores,
-                    caller.targetId,
-                    (store) => agentDefinitionsFor(store, caller.targetId),
+                    reads,
+                    caller,
+                    input.anchor_observation_ids,
                   );
-                  const problem = workerChoiceProblem(
-                    definitions,
-                    input.worker_definition,
-                  );
-                  if (problem !== undefined)
-                    return yield* refused(
-                      "worker_definition",
-                      `${problem} list_harnesses lists the worker definitions you may name; nothing was created.`,
-                    );
-                }
-                // Not a list of names (F3 review 1, L3): refused with the names it may be.
-                const workerSkills = chosenSkills(input.worker_skills);
-                if (workerSkills === "malformed") {
-                  const offered = yield* onCallersStore(
-                    stores,
-                    caller.targetId,
-                    (store) => store.skillSet(caller.targetId),
-                  ).pipe(
-                    Effect.map((set) =>
-                      set.skills
-                        .filter(
-                          (skill) =>
-                            skill.role === "worker" && skill.problem === null,
-                        )
-                        .map((skill) => skill.name ?? skill.folder),
-                    ),
-                  );
-                  return yield* refused(
-                    "worker_skills",
-                    `worker_skills is a list of worker skill names, e.g. ["a-skill"]; ${JSON.stringify(input.worker_skills)} is not one. ${offered.length === 0 ? "This target offers none: leave worker_skills out." : `worker_skills may name: ${offered.join(", ")}.`} Nothing was created`,
-                  );
-                }
-                const added = yield* onCallersStore(
-                  stores,
-                  caller.targetId,
-                  (store) =>
-                    store
-                      .addRoundIntent(
-                        caller,
-                        {
-                          operationId: input.operation_id,
-                          goalId: caller.goalId,
-                          // Derived, never minted. See `derivedIntentId` for why a fresh id would
-                          // make every retry a conflict.
-                          intentId: derivedIntentId(
-                            caller.callerScope,
-                            input.operation_id,
-                          ),
-                          question: input.question,
-                          anchorObservationIds: input.anchor_observation_ids,
-                          addressesDimension: input.addresses_dimension ?? null,
-                          // Forwarded only when present, so an absent suggestion stays absent in the
-                          // store rather than becoming an empty opinion.
-                          ...(input.suggested_instance_id === undefined
-                            ? {}
-                            : {
-                                suggestedInstanceId:
-                                  input.suggested_instance_id,
-                              }),
-                          ...(input.suggested_model === undefined
-                            ? {}
-                            : { suggestedModel: input.suggested_model }),
-                          ...(input.suggested_model_options === undefined
-                            ? {}
-                            : {
-                                suggestedModelOptions:
-                                  input.suggested_model_options,
-                              }),
-                        },
-                        {
-                          draftId: input.from_draft_id ?? null,
-                          note: input.note ?? null,
-                          needsApproval: input.needs_approval ?? false,
-                          approvalReason: input.approval_reason ?? null,
-                          workerStages: input.worker_stages ?? [],
-                          workerDefinition: input.worker_definition,
-                          workerSkills,
-                        },
-                      )
-                      .pipe(
-                        Effect.flatMap((added) =>
-                          Effect.map(
-                            store.intent(added.intentId),
-                            (stored) => ({
-                              ...added,
-                              status: stored?.status ?? "open",
-                            }),
-                          ),
-                        ),
-                      ),
-                );
-                // Promoted open (slice 6c): the goal loop may start its first worker.
-                if (added.status === "open" && !added.replayed)
-                  yield* announce(signals, {
-                    _tag: "intentOpened",
-                    targetId: caller.targetId,
-                    goalId: added.goalId,
-                    intentId: added.intentId,
+                  return yield* createIntent(caller, {
+                    kind: "exploration",
+                    operationId: input.operation_id,
+                    question: input.question,
+                    anchorObservationIds: input.anchor_observation_ids,
+                    addressesDimension: input.addresses_dimension ?? null,
+                    suggestedInstanceId: input.suggested_instance_id,
+                    suggestedModel: input.suggested_model,
+                    suggestedModelOptions: input.suggested_model_options,
+                    draftId: input.from_draft_id ?? null,
+                    note: input.note ?? null,
+                    needsApproval: input.needs_approval ?? false,
+                    approvalReason: input.approval_reason ?? null,
+                    workerStages: input.worker_stages ?? [],
+                    workerDefinition: input.worker_definition,
+                    workerSkills: input.worker_skills,
                   });
-                return {
-                  intent_id: added.intentId,
-                  goal_id: added.goalId,
-                  anchored_to: added.anchoredTo,
-                  addresses_dimension_id: added.addressesDimensionId,
-                  top_level: added.topLevel,
-                  replayed: added.replayed,
-                  budget: added.budget,
-                  intents_added: added.intentsAdded,
-                  intents_remaining: Math.max(
-                    0,
-                    added.budget - added.intentsAdded,
-                  ),
-                  status: added.status,
-                };
-              }),
+                },
+              ),
+
+              // A claim to confirm against markers declared now (findings loop F5). Its
+              // rules — a marker of each kind, links to this goal's exploration intents
+              // with an observation each — are the store's, inside the write.
+              create_finding_intent: Effect.fn("create_finding_intent")(
+                function* (input) {
+                  const caller = yield* roundCaller();
+                  return yield* createIntent(caller, {
+                    kind: "finding",
+                    operationId: input.operation_id,
+                    question: input.question,
+                    markers: [
+                      ...input.present_markers.map((text) => ({
+                        kind: "present" as const,
+                        text,
+                      })),
+                      ...input.absent_markers.map((text) => ({
+                        kind: "absent" as const,
+                        text,
+                      })),
+                      ...input.negative_controls.map((text) => ({
+                        kind: "negative_control" as const,
+                        text,
+                      })),
+                    ],
+                    linkedIntentIds: input.linked_intent_ids,
+                    needsApproval: input.needs_approval ?? false,
+                    approvalReason: input.approval_reason ?? null,
+                    workerDefinition: input.worker_definition,
+                    workerSkills: input.worker_skills,
+                  });
+                },
+              ),
+
+              // One statement about the target, checked by a worker (findings loop F5).
+              create_fact_check_intent: Effect.fn("create_fact_check_intent")(
+                function* (input) {
+                  const caller = yield* roundCaller();
+                  return yield* createIntent(caller, {
+                    kind: "fact_check",
+                    operationId: input.operation_id,
+                    question: input.question,
+                    statement: input.statement,
+                    needsApproval: input.needs_approval ?? false,
+                    approvalReason: input.approval_reason ?? null,
+                    workerDefinition: input.worker_definition,
+                    workerSkills: input.worker_skills,
+                  });
+                },
+              ),
 
               close_draft: Effect.fn("close_draft")(function* (input) {
                 const caller = yield* roundCaller();
@@ -2398,7 +2674,9 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
               }),
             }),
             [
-              "add_intent",
+              "create_exploration_intent",
+              "create_finding_intent",
+              "create_fact_check_intent",
               "close_draft",
               "record_round_disposition",
               "resolve_planner_note",

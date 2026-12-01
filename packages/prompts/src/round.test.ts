@@ -123,7 +123,7 @@ describe("the main agent is shown the worker skills it may choose (findings loop
     );
     // It says what the list is for, and what leaving it out means.
     for (const needle of [
-      "add_intent's worker_skills",
+      "create_exploration_intent's worker_skills",
       "exactly those and no others",
       "leave worker_skills\nout when none fits",
     ])
@@ -141,7 +141,7 @@ describe("the main agent is shown the worker skills it may choose (findings loop
   test("a target that offers none says so in one sentence, with no list", () => {
     for (const opening of [stageOpening("main"), stageOpening("main", [])]) {
       expect(opening).toContain(
-        `${WORKER_SKILLS_HEADING}\n\nThis target offers no worker skills: leave add_intent's worker_skills out.\n`,
+        `${WORKER_SKILLS_HEADING}\n\nThis target offers no worker skills: leave create_exploration_intent's worker_skills out.\n`,
       );
       // Nothing between the heading and the next section but that sentence.
       expect(

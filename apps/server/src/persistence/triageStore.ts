@@ -90,6 +90,8 @@ export interface StoredTriage {
   readonly intentId: string;
   readonly goalId: string | null;
   readonly attemptId: string;
+  /** An `observation`'s claim, or a positive `result` checked in `end_attempt` (F5). */
+  readonly subject: "observation" | "result";
   readonly observationId: string | null;
   readonly status: TriageStatus;
   readonly cause: TriageCause | null;
@@ -132,6 +134,7 @@ interface TriageRow {
   readonly intent_id: string;
   readonly goal_id: string | null;
   readonly attempt_id: string;
+  readonly subject: string;
   readonly observation_id: string | null;
   readonly status: string;
   readonly cause: string | null;
@@ -220,6 +223,7 @@ const triageOf = (
     intentId: row.intent_id,
     goalId: row.goal_id,
     attemptId: row.attempt_id,
+    subject: row.subject === "result" ? "result" : "observation",
     observationId: row.observation_id,
     status: row.status as TriageStatus,
     cause: row.cause as TriageCause | null,
@@ -290,6 +294,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     (SELECT intents.goal_id FROM intents
       WHERE intents.id = observation_triage.intent_id) AS goal_id,
     observation_triage.attempt_id AS attempt_id,
+    observation_triage.subject AS subject,
     observation_triage.observation_id AS observation_id,
     observation_triage.status AS status, observation_triage.cause AS cause,
     observation_triage.verdict_reason AS verdict_reason,
@@ -403,6 +408,9 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         }>`SELECT id, observation_id, status, cause, decided_by
             FROM observation_triage
             WHERE target_id = ${targetId} AND observation_id IS NOT NULL
+              -- A result's row (F5) rests on an observation; it is not that
+              -- observation's own triage.
+              AND subject = 'observation'
               AND status IN ('valid', 'pending')`,
       );
       return new Map(
@@ -451,16 +459,35 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         observation_id: string | null;
         input: string;
         status: string;
-      }>`SELECT id, observation_id, input, status FROM observation_triage
-          WHERE id = ${triageId}`,
+        subject: string;
+        tested_claim: string;
+        result_line: string;
+        requests: string;
+      }>`SELECT id, observation_id, input, status, subject, tested_claim, result_line,
+            requests
+          FROM observation_triage WHERE id = ${triageId}`,
     );
     const row = rows[0];
     if (row === undefined) return undefined;
+    let requests: readonly StoredCitedRequest[];
+    try {
+      requests = decodeRequests(row.requests);
+    } catch {
+      requests = [];
+    }
     return {
       triageId: row.id,
       observationId: row.observation_id,
       status: row.status as TriageStatus,
-      /** The stored JSON; `store.ts`'s `TriageInputJson` decodes it. */
+      /**
+       * What the claim is (findings loop F5): an observation as it was sent — `input` is
+       * then the stored JSON `store.ts`'s `TriageInputJson` decodes — or a positive result,
+       * whose claim is these three fields and nothing else.
+       */
+      subject: row.subject === "result" ? ("result" as const) : "observation",
+      testedClaim: row.tested_claim,
+      resultLine: row.result_line,
+      requests,
       input: row.input,
     };
   });
@@ -1013,7 +1040,9 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           tested_claim: string;
           verdict_reason: string | null;
           decided_by: string | null;
-        }>`SELECT tested_claim, verdict_reason, decided_by FROM observation_triage
+          subject: string;
+        }>`SELECT tested_claim, verdict_reason, decided_by, subject
+            FROM observation_triage
             WHERE attempt_id = ${attemptId} AND status = 'dismissed'
               AND observation_id IS NOT NULL
             ORDER BY updated_at, id`,
@@ -1022,6 +1051,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         testedClaim: row.tested_claim,
         reason: row.verdict_reason ?? "",
         decidedBy: (row.decided_by ?? "triager") as TriageDecider,
+        // A result the attempt ended with (findings loop F5), not a positive it recorded.
+        ...(row.subject === "result" ? { subject: "result" as const } : {}),
       }));
     },
   );

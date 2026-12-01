@@ -420,7 +420,7 @@ export class McpCredentials extends Context.Service<
      * - **To the goal's rounds.** A round holds its own credential and the spec's decision
      *   8 says ending a goal interrupts nothing that is running. A round whose credential
      *   vanished could not call `record_round_disposition`, so the one write that explains
-     *   what it concluded would be refused — and `add_intent` is already refused under an
+     *   what it concluded would be refused — and `create_exploration_intent` is already refused under an
      *   ended goal by `RoundIntentRefused`'s `goal_ended`, which is the dispatch-shaped gap
      *   that actually mattered. Revoking would buy nothing and cost the record.
      * - **To the goal agent itself.** `store.checkGoalAuthority` refuses every write under

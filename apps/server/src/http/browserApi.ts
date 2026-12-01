@@ -1133,7 +1133,7 @@ export const goalRefusal = (
  * One stored round as the contract's view of it, field by field.
  *
  * Not a spread, for {@link goalView}'s reason. `intentsAdded` is not a column — the store
- * counts the round's own `add_intent` receipts — which is why it arrives beside the row
+ * counts the round's own `create_exploration_intent` receipts — which is why it arrives beside the row
  * rather than on it.
  */
 const planRoundView = (
@@ -4598,7 +4598,7 @@ const fleetHandlers = HttpApiBuilder.group(
        *
        * The rows, read through the same goal-ownership check the sibling goal routes use.
        * `intentsAdded` comes with each row from the store, which counts the round's own
-       * `add_intent` receipts — so a round that stopped because its budget ran out is
+       * `create_exploration_intent` receipts — so a round that stopped because its budget ran out is
        * distinguishable from one that stopped because it had nothing more to say.
        */
       goalRounds: Effect.fn(function* ({ params, query }) {

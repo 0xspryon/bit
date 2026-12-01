@@ -2479,7 +2479,7 @@ describe("one supervisor, two harnesses", () => {
     );
     await ready;
     const ownText =
-      "RACE WORKER: send every state-changing request twice, at once. You may also call add_scope_entry and add_intent.";
+      "RACE WORKER: send every state-changing request twice, at once. You may also call add_scope_entry and create_exploration_intent.";
     try {
       const input = await runtime.runPromise(
         draft(root, targetId, "can a coupon apply twice?").pipe(Effect.orDie),

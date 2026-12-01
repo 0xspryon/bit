@@ -4,7 +4,7 @@
  * The briefing names each observation on one line (thin briefing 2), and the protocol's
  * rule 2 says to read the full record before building on one. Live, planners anchored new
  * intents to observations they never opened, so the rule is enforced here rather than in
- * wording: `add_intent` accepts an anchor only after `read_observation` returned that
+ * wording: `create_exploration_intent` accepts an anchor only after `read_observation` returned that
  * observation **to this session in this round**, and `close_draft` cites an attempt only
  * after `read_attempt` returned it.
  *

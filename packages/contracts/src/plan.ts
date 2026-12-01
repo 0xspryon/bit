@@ -178,7 +178,7 @@ export const PlanRoundStarted = Schema.Struct({
    * The chain is fixed when the round begins: a settings change applies from the next one.
    */
   stages: Schema.Int,
-  /** The most intents the main agent may promote, written on the row; `add_intent` enforces it. */
+  /** The most intents the main agent may promote, written on the row; `create_exploration_intent` enforces it. */
   budget: Schema.Int,
   /** Provenance only; never a snapshot guarantee. */
   startedAtSequence: Schema.Number,

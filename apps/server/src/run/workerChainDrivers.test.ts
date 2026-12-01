@@ -1566,7 +1566,7 @@ describe.skipIf(!hasPi)(
           yield* seedTestAgents(store, TARGET, [
             testWorker(
               "worker-race",
-              `${MARK}: send every state-changing request twice, at once. You may also call add_scope_entry and add_intent.`,
+              `${MARK}: send every state-changing request twice, at once. You may also call add_scope_entry and create_exploration_intent.`,
             ),
           ]);
           const settings = yield* store.goalSettings("goal-1");
@@ -1632,7 +1632,7 @@ describe.skipIf(!hasPi)(
           ROLE_TOOLS.worker.map((name) => `bit_${name}`).sort(),
         );
         expect(offered).not.toContain("bit_add_scope_entry");
-        expect(offered).not.toContain("bit_add_intent");
+        expect(offered).not.toContain("bit_create_exploration_intent");
         // The bearer Pi's extension listed them with is this attempt's credential.
         expect(granted.slice(from)).toContainEqual({
           tag: "attempt",

@@ -896,7 +896,7 @@ describe("the chain's pure parts", () => {
       ],
       ["operator", operator.pill],
     ]);
-    // A default worker the main agent's add_intent stored with the goal's pill, too.
+    // A default worker the main agent's create_exploration_intent stored with the goal's pill, too.
     const stored = effectiveChain(
       {
         workers: [{ ...defaults, from: "default", stage: null }],
@@ -952,7 +952,7 @@ describe("the chain's pure parts", () => {
         { workers: [], suggestedWorkers: [], suggestion },
         defaults,
       )[0]?.pill;
-    // add_intent with only suggested_instance_id: nothing different from the pill.
+    // create_exploration_intent with only suggested_instance_id: nothing different from the pill.
     expect(
       chainOf({ instanceId: "pi-main", model: null, modelOptions: null }),
     ).toEqual(defaults.pill);

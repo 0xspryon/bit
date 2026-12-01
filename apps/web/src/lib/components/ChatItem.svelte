@@ -30,7 +30,7 @@
    *   must never be quiet: a call that produced neither a record nor a stated failure is
    *   either a record this tab dropped or a write that did not happen, and the row says so
    *   rather than picking one.
-   * - `summary` — the brief's one-line domain summary: `add_intent` → the question it
+   * - `summary` — the brief's one-line domain summary: `create_exploration_intent` → the question it
    *   proposed, `record_round_disposition` → the disposition. Shown **only when the
    *   rendered item has no body of its own**, so a committed record's own sentence is never
    *   doubled by a paraphrase of the request that produced it. Without it a planner's row
@@ -139,7 +139,7 @@
    *
    * Written out rather than left as the tag, because the tag is a state machine's word and
    * these are four genuinely different situations. `refused` says the tool's own output is
-   * where the reason is, which for `add_intent` is the store's instructive refusal.
+   * where the reason is, which for `create_exploration_intent` is the store's instructive refusal.
    */
   const WRITE_NOTES: Record<WriteState, string> = {
     recorded:

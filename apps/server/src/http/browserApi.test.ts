@@ -5599,6 +5599,10 @@ describe("what an intent refusal is allowed to claim", () => {
     chainNext: null,
     completedAt: null,
     workerSkills: [],
+    kind: "exploration",
+    statement: null,
+    markers: [],
+    linkedIntentIds: [],
   });
   const storeHolding = (intent: StoredIntent | undefined) => ({
     intent: () => Effect.succeed(intent),

@@ -12,10 +12,10 @@
  * - `read_drafts` and the graph reads — the same reads the main agent has, `read_observation`
  *   among them (goal port G2).
  *
- * There is **no `add_intent`**, no `close_draft`, no disposition and nothing that stops a
+ * There is **no `create_exploration_intent`**, no `close_draft`, no disposition and nothing that stops a
  * worker: a challenger proposes, and the main agent alone decides what runs. A challenger
  * credential presented at the planner endpoint is refused `401` before any tool list is
- * produced, so it cannot call `add_intent` by naming it.
+ * produced, so it cannot call `create_exploration_intent` by naming it.
  */
 import { Effect, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
@@ -35,6 +35,7 @@ import {
   graphReads,
   readDraftsOf,
 } from "./plannerTools";
+import { ReadIntent } from "./intentRead";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
@@ -125,6 +126,8 @@ export const ChallengerToolkit = roleToolkit("challenger", {
   register_fact: RegisterFact,
   read_drafts: ReadDrafts,
   list_intents: ListIntents,
+  // One intent in full (findings loop F5): what the briefing folds into a line.
+  read_intent: ReadIntent,
   list_observations: ListObservations,
   read_observation: ReadObservation,
   list_open_questions: ListOpenQuestions,

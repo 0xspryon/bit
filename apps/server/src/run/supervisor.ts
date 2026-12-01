@@ -224,7 +224,9 @@ import {
   effectiveChain,
   handoffOutcomeOf,
   lastRequestsOf,
+  isDismissedResult,
   lateDismissalLine,
+  positiveVerdictVoided,
 } from "./workerChain";
 import {
   SETTLEMENT_ASK_TIMEOUT,
@@ -4414,12 +4416,15 @@ const make = Effect.fnUntraced(function* (options?: {
          * complete the intent. The chain goes on as for an attempt with no result, and the
          * next worker's handoff says why.
          */
-        const voided =
-          ended?.verdict === "positive" &&
-          !outcomes.includes("positive") &&
-          (yield* store.triagesForAttempt(attempt.id)).some(
-            (claim) => claim.status === "dismissed",
-          );
+        const claims = yield* store.triagesForAttempt(attempt.id);
+        const voided = positiveVerdictVoided({
+          endVerdict: ended?.verdict ?? null,
+          outcomes,
+          dismissed: claims.some((claim) => claim.status === "dismissed"),
+          // A positive result the triager or the operator took away after the end
+          // (findings loop F5): the verdict rests on it, whatever else stands.
+          resultDismissed: claims.some(isDismissedResult),
+        });
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
         if (

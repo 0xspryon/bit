@@ -305,10 +305,12 @@ export const lateDismissalLine = (
     readonly testedClaim: string;
     readonly reason: string | null;
     readonly decidedBy: "triager" | "operator" | null;
+    /** A result the attempt ended with (findings loop F5), not a positive it recorded. */
+    readonly subject?: "observation" | "result" | undefined;
   },
   of = "this attempt",
 ): string =>
-  `A positive ${of} recorded ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
+  `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
 
 /**
  * Whether an attempt's own Positive verdict still stands (findings loop F4): not when triage
@@ -323,7 +325,23 @@ export const positiveVerdictVoided = (attempt: {
   readonly outcomes: readonly string[];
   /** Whether any positive of its was dismissed, in its call or afterwards. */
   readonly dismissed: boolean;
+  /**
+   * Whether the **result** it ended with was dismissed after its end (findings loop F5): a
+   * fact check "confirmed", a verification "reproduced". The verdict then rests on
+   * nothing, whatever positive observations of the attempt still stand.
+   */
+  readonly resultDismissed?: boolean | undefined;
 }): boolean =>
   attempt.endVerdict === "positive" &&
-  attempt.dismissed &&
-  !attempt.outcomes.includes("positive");
+  (attempt.resultDismissed === true ||
+    (attempt.dismissed && !attempt.outcomes.includes("positive")));
+
+/** Whether a settled claim is an attempt's own result, dismissed after its end. */
+export const isDismissedResult = (claim: {
+  readonly status: string;
+  readonly subject?: "observation" | "result" | undefined;
+  readonly observationId: string | null;
+}): boolean =>
+  claim.subject === "result" &&
+  claim.status === "dismissed" &&
+  claim.observationId !== null;

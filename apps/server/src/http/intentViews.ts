@@ -40,6 +40,7 @@ import {
   attemptPill,
   attemptRunStatus,
   effectiveChain,
+  isDismissedResult,
   positiveVerdictVoided,
   withIntentSuggestion,
 } from "../run/workerChain";
@@ -661,6 +662,7 @@ const intentViewOf = (
         endVerdict: row.end_verdict,
         outcomes,
         dismissed: claims.some((each) => each.status === "dismissed"),
+        resultDismissed: claims.some(isDismissedResult),
       });
       const positiveDismissed =
         voided ||

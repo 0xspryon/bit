@@ -291,7 +291,16 @@ export type TriageRunView = typeof TriageRunView.Type;
  */
 export const TriageView = Schema.Struct({
   triageId: Schema.String,
-  /** The observation it became; null while running and for a claim dismissed in its call. */
+  /**
+   * What was checked (findings loop F5): an `observation` — a positive a worker recorded —
+   * or a `result`, the positive result of a fact-check or verification attempt, checked
+   * inside its `end_attempt`. Absent on a claim read by an older build: an observation.
+   */
+  subject: Schema.optionalKey(Schema.Literals(["observation", "result"])),
+  /**
+   * The observation it became; null while running and for a claim dismissed in its call.
+   * For a `result`, the attempt's positive observation the result rests on.
+   */
   observationId: Schema.NullOr(Schema.String),
   attemptId: Schema.String,
   intentId: Schema.String,

@@ -269,7 +269,7 @@ describe("what is left out of a replay, and said", () => {
     // empty: it is an objective plus a whole briefing.
     const answer = await read({}, () =>
       Effect.succeed([
-        { type: "assistant", text: "calling add_intent", error: undefined },
+        { type: "assistant", text: "calling create_exploration_intent", error: undefined },
         { type: "user", text: "", error: undefined },
         { type: "user", text: "", error: undefined },
       ]),
@@ -278,7 +278,7 @@ describe("what is left out of a replay, and said", () => {
     expect(answer.promptOmitted).toBe(false);
     expect(answer.omittedBlank).toBe(2);
     expect(answer.items.map((item) => item.body)).toEqual([
-      "calling add_intent",
+      "calling create_exploration_intent",
     ]);
   });
 

@@ -33,7 +33,7 @@ import { Schema } from "effect";
  *   and the goal agent's protocols (thin briefing 5; a block since fix 1, L5), so an
  *   operator's saved edit of either opening still carries it.
  * - `worker_skills` — the worker skills the target offers, one `name — description` line
- *   each, in the main agent's protocol (findings loop F3): what `add_intent`'s
+ *   each, in the main agent's protocol (findings loop F3): what `create_exploration_intent`'s
  *   `worker_skills` may name.
  * - `facts` — the target's approved facts, one paragraph each, in the system prompt of every
  *   role but the importer (findings loop F2). A worker's are the set its attempt started

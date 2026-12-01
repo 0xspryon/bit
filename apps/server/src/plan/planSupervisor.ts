@@ -861,7 +861,7 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly scopeBlock: string | undefined;
     /**
      * The worker skills the target offers (findings loop F3), for the main agent's index:
-     * what its `add_intent` may name in `worker_skills`.
+     * what its `create_exploration_intent` may name in `worker_skills`.
      */
     readonly workerSkills: readonly WorkerSkillLine[];
     readonly briefs: {

@@ -488,7 +488,7 @@ export const LiveItem = Schema.Struct({
    *
    * - **`plan.round.started` and `plan.round.settled`** — the round is the event's own
    *   subject, so this is that subject.
-   * - **A record a round wrote** — `intent.added` from `add_intent`, `goal.ended` from a
+   * - **A record a round wrote** — `intent.added` from `create_exploration_intent`, `goal.ended` from a
    *   planner's `objective_met`. The round is read from the event's caller scope, which
    *   slice 4 namespaced as `<targetId>/round/<roundId>` precisely so attribution of this
    *   kind does not have to be guessed from the payload.
@@ -571,7 +571,7 @@ export const LiveItem = Schema.Struct({
    * The tool a `tool.*` or `action.*` item is about, **as the harness named it**.
    *
    * Verbatim, which means namespaced: a tool from an MCP server this application registered
-   * arrives as `mcp__bit-<id>__add_intent` under Claude Code. That is the string to show a reader who is matching it against a harness's own
+   * arrives as `mcp__bit-<id>__create_exploration_intent` under Claude Code. That is the string to show a reader who is matching it against a harness's own
    * log, and it is the wrong string to match on in code — see {@link LiveItem.toolName}.
    */
   tool: Schema.NullOr(Schema.String),
@@ -579,7 +579,7 @@ export const LiveItem = Schema.Struct({
    * The same tool with this application's MCP namespacing removed, for matching on.
    *
    * **Both fields exist because a screen needs one and the code needs the other, and
-   * conflating them shipped a broken merge rule.** The planner chat recognises `add_intent`
+   * conflating them shipped a broken merge rule.** The planner chat recognises `create_exploration_intent`
    * in order to collapse a tool call into the record it produced; keyed on {@link tool} it
    * recognised nothing, because the wire form embeds the round id and differs per driver. So
    * the reduction is done **here, on the server**, where the registration's own name is

@@ -14,7 +14,7 @@
  *
  * A planner round has an authority of its own — `CallerContext` is a tagged union of
  * attempt, round and goal callers, and a round is a row with its own write fence
- * (`persistence/store.ts`, migration `0018`) — and `add_intent` **is** a round-scoped MCP
+ * (`persistence/store.ts`, migration `0018`) — and `create_exploration_intent` **is** a round-scoped MCP
  * tool, with the budget and duplicate rules inside the write transaction (decision 10 of
  * `docs/design/goal-and-planner-flow.md`). That path is `addRoundIntent`, and its refusals
  * are its own: `budget_spent`, `duplicate`, `goal_ended`.
@@ -30,6 +30,13 @@ import { Schema } from "effect";
 
 import { AttemptEndView } from "./attemptEnd";
 import { InconclusiveReason } from "./inconclusiveReason";
+import {
+  IntentKind,
+  IntentMarker,
+  IntentResultView,
+  MarkerKind,
+  MarkerResultValue,
+} from "./intentKind";
 
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
@@ -225,6 +232,26 @@ export const AddIntentInput = Schema.Struct({
    * claim an opinion that is not there. Only a suggestion somebody made is stored.
    */
   suggestedModelOptions: Schema.optional(Schema.Array(ModelOptionSelection)),
+  /**
+   * What the intent is for (findings loop F5, `intentKind.ts`). Absent is an exploration
+   * intent — every intent before kinds existed, and the only kind the operator's own path
+   * makes. Fixed at creation.
+   */
+  kind: Schema.optional(IntentKind),
+  /**
+   * A finding intent's markers, in the planner's order: at least one `present`, one
+   * `absent` and one `negative_control`, declared before any worker runs and never edited.
+   */
+  markers: Schema.optional(
+    Schema.Array(Schema.Struct({ kind: MarkerKind, text: Schema.String })),
+  ),
+  /**
+   * The exploration intents a finding intent builds on, in order: at least one, each of
+   * the same goal and each with at least one observation (closure is not required).
+   */
+  linkedIntentIds: Schema.optional(Schema.Array(Schema.String)),
+  /** What a fact-check intent checks: the statement, in the planner's words. */
+  statement: Schema.optional(Schema.String),
 });
 export type AddIntentInput = typeof AddIntentInput.Type;
 

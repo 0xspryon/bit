@@ -146,7 +146,7 @@ const committed = (): LiveItem => ({
  */
 const proposed = (): LiveItem => {
   const server = bitMcpServerName("rnd_1");
-  const wire = claudeCodeToolName(server, "add_intent");
+  const wire = claudeCodeToolName(server, "create_exploration_intent");
   return {
     ...committed(),
     id: "activity:7",

@@ -693,7 +693,7 @@ describe("the first message on a goal", () => {
 
     // The **goal** endpoint, which is the line that decides the tool list: each endpoint
     // refuses a grant whose tag is not its role, so a goal credential at the planner URL
-    // gets a 401 rather than `add_intent`.
+    // gets a 401 rather than `create_exploration_intent`.
     expect(first.recorder.registrations[0]?.url).toBe(
       "http://127.0.0.1:9/api/v1/goal/mcp",
     );
