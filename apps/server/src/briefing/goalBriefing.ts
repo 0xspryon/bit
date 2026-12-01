@@ -38,8 +38,10 @@
  */
 import {
   intentInconclusiveReason,
+  intentResultPhrase,
   withInconclusiveReason,
   TRIAGE_CAUSE_LABELS,
+  type IntentResultView,
   type AttemptEndForReason,
   type BriefedObservation,
   type CoverageLine,
@@ -59,6 +61,11 @@ import {
   outcomeOf,
   renderOpenQuestions,
 } from "./briefing";
+import {
+  attemptEndFacts,
+  intentResultOf,
+  type AttemptEndFacts,
+} from "./intentResult";
 import { ObservationStore, type StoredIntent } from "../persistence/store";
 import { WorkerActivity } from "../run/workerActivity";
 import { attemptPill, pillText } from "../run/workerChain";
@@ -166,8 +173,17 @@ const briefingIntent = (
   inconclusiveReason?: InconclusiveReason,
   /** Its positives nobody has checked yet (findings loop F4). */
   triagePending: readonly string[] = [],
+  /** Where a non-exploration intent stands (findings loop F5); none for exploration. */
+  result?: IntentResultView,
 ): GoalBriefingIntent => ({
   ...(triagePending.length === 0 ? {} : { triagePending }),
+  // Its kind and what the kind carries, only for one the briefing folds (F5).
+  ...(intent.kind === "exploration" ? {} : { kind: intent.kind }),
+  ...(result === undefined ? {} : { result }),
+  ...(intent.linkedIntentIds.length === 0
+    ? {}
+    : { linkedIntentIds: intent.linkedIntentIds }),
+  ...(intent.statement === null ? {} : { statement: intent.statement }),
   intentId: intent.intentId,
   question: intent.question,
   status: intent.status,
@@ -359,7 +375,13 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   const ended = new Map<string, WorkerEnd[]>();
   // Every attempt's end as the intent's own reason is read from (findings loop F1).
   const attemptEnds = new Map<string, AttemptEndForReason[]>();
+  // Every attempt's end as a non-exploration intent's result is read from (F5).
+  const attemptFacts = new Map<string, AttemptEndFacts[]>();
   for (const row of yield* store.attemptsForGoal(goalId)) {
+    attemptFacts.set(row.intent_id, [
+      ...(attemptFacts.get(row.intent_id) ?? []),
+      attemptEndFacts(row),
+    ]);
     const all = attemptEnds.get(row.intent_id) ?? [];
     all.push({
       chainRun: row.chain_run,
@@ -384,8 +406,11 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   const unchecked = (yield* store.triagesForGoal(goalId)).filter(
     (claim) => claim.status === "pending" || claim.status === "running",
   );
-  const briefedIntents = intents.map((intent) =>
-    briefingIntent(
+  const briefedIntents = intents.map((intent) => {
+    const held = unchecked.filter(
+      (claim) => claim.intentId === intent.intentId,
+    );
+    return briefingIntent(
       intent,
       roundNumbers,
       ended.get(intent.intentId),
@@ -393,11 +418,26 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
         intent.status,
         attemptEnds.get(intent.intentId) ?? [],
       ),
-      unchecked
-        .filter((claim) => claim.intentId === intent.intentId)
-        .map((claim) => claim.observationId ?? claim.triageId),
-    ),
-  );
+      held.map((claim) => claim.observationId ?? claim.triageId),
+      // One derivation, shared with read_intent and the browser (`intentResult.ts`).
+      intentResultOf({
+        kind: intent.kind,
+        status: intent.status,
+        attempts: attemptFacts.get(intent.intentId) ?? [],
+        positives: observations
+          .filter(
+            (observation) =>
+              observation.provenance.intentId === intent.intentId &&
+              observation.outcome === "positive",
+          )
+          .map((observation) => ({
+            observationId: observation.observationId,
+            attemptId: observation.provenance.attemptId,
+          })),
+        triagePending: held.length > 0,
+      }),
+    );
+  });
   const changed = yield* store.whatChangedSince(goalId);
   const index = briefedObservations({
     observations,
@@ -405,6 +445,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     sinceLastRound: new Set(
       changed.observations.map((observation) => observation.observationId),
     ),
+    usedBy: yield* store.findingLinksForGoal(goalId),
   });
 
   const draft: GoalBriefing = {
@@ -508,9 +549,18 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
       },
     }),
   );
-  lines.push(``, ...renderIntents(briefing.intents));
-  lines.push(...renderCompleted(briefing));
-  lines.push(...renderClosed(briefing.intents));
+  /*
+   * The intents, by kind (findings loop F5). An exploration intent is listed as it always
+   * was, with its own completed and closed sections. Every other kind is folded to one
+   * line in its kind's section: what a finding intent or a fact check came to is a result,
+   * not a set of observations to plan from, and read_intent unfolds it.
+   */
+  const exploration = briefing.intents.filter(isExploration);
+  lines.push(``, ...renderIntents(exploration, briefing.intents.length));
+  lines.push(...renderFindingIntents(briefing.intents));
+  lines.push(...renderFactChecks(briefing.intents));
+  lines.push(...renderCompleted({ ...briefing, intents: exploration }));
+  lines.push(...renderClosed(exploration));
   lines.push(...renderRunningNow(briefing));
   lines.push(...renderOperatorQuestions(briefing));
   lines.push(...renderOperatorNotes(briefing));
@@ -567,8 +617,106 @@ export const observationLine = (entry: BriefedObservation): string => {
     parts.push(
       `triage pending${entry.triagePending === null ? "" : ` (${TRIAGE_CAUSE_LABELS[entry.triagePending].toLowerCase()})`}`,
     );
+  // A finding intent built on its intent (findings loop F5): the lead was taken up.
+  if (entry.usedBy !== undefined && entry.usedBy.length > 0)
+    parts.push(`→ ${entry.usedBy.join(", ")}`);
   if (entry.isNew) parts.push("new");
   return `- ${parts.join(" · ")}`;
+};
+
+/** Whether an intent is the kind the briefing's own sections are written for. */
+const isExploration = (intent: GoalBriefingIntent): boolean =>
+  (intent.kind ?? "exploration") === "exploration";
+
+/** A folded intent's line: `- <id> · <where it stands> — <its words>`. */
+const foldedLine = (intent: GoalBriefingIntent, words: string): string =>
+  `- ${intent.intentId} · ${
+    intent.result === undefined || intent.kind === undefined
+      ? intent.status
+      : intentResultPhrase(intent.kind, intent.result)
+  } — ${oneLineClaim(words, 300)}`;
+
+/**
+ * The goal's finding intents, one line each (findings loop F5): the claim, where it stands
+ * in a finding intent's own words — never Negative, which is an exploration's word — and
+ * what backs it. A *not confirmed* says how many workers reached it: one "no" is weaker
+ * than three. Absent when the goal has none.
+ *
+ * A confirmed finding intent names the positive observations it rests on. Its finding, the
+ * finding's verification state and its report arrive with the findings store (F6): until
+ * then there is nothing more to name, and nothing is invented.
+ */
+const renderFindingIntents = (
+  intents: readonly GoalBriefingIntent[],
+): readonly string[] => {
+  const findings = intents.filter((intent) => intent.kind === "finding");
+  if (findings.length === 0) return [];
+  const lines: string[] = [
+    ``,
+    `## Finding intents (${String(findings.length)})`,
+    ``,
+    `Each is a claim checked against markers declared up front; read_intent(intent_id) gives its markers, its workers' results and its observations.`,
+    ``,
+  ];
+  for (const intent of findings) {
+    const backing =
+      intent.result?.state === "confirmed" &&
+      intent.result.observationIds.length > 0
+        ? ` · confirmed by ${intent.result.observationIds.join(", ")}`
+        : "";
+    lines.push(
+      `${foldedLine(intent, intent.question)}${backing}${
+        intent.linkedIntentIds === undefined ||
+        intent.linkedIntentIds.length === 0
+          ? ""
+          : ` · built on ${intent.linkedIntentIds.join(", ")}`
+      }`,
+    );
+    if (intent.rejectionReason !== undefined)
+      lines.push(
+        `  rejected by the operator: ${oneLineClaim(intent.rejectionReason, 300)}`,
+      );
+    if (intent.triagePending !== undefined)
+      lines.push(
+        `  held open: ${intent.triagePending.join(", ")} has not been checked by the triager (triage pending). It reaches no result until the operator settles that; do not plan a retest of it meanwhile.`,
+      );
+  }
+  return lines;
+};
+
+/**
+ * The goal's fact checks, one line each (findings loop F5): the statement, and what came of
+ * checking it. *Checked: not confirmed* is not a refutation: the statement stands where it
+ * stood. Absent when the goal has none.
+ *
+ * A check's result is the statement's, not an observation's. Once the planner is shown
+ * pending facts (F2b) the same result moves there — a confirmed fact into the approved
+ * facts, an unconfirmed one beside the pending fact — and this section goes.
+ */
+const renderFactChecks = (
+  intents: readonly GoalBriefingIntent[],
+): readonly string[] => {
+  const checks = intents.filter((intent) => intent.kind === "fact_check");
+  if (checks.length === 0) return [];
+  const lines: string[] = [
+    ``,
+    `## Fact checks (${String(checks.length)})`,
+    ``,
+    `Each is one statement about the target a worker checked; read_intent(intent_id) gives the check. A confirmed statement is told to no agent until it is saved with register_fact and the operator approves it.`,
+    ``,
+  ];
+  for (const intent of checks) {
+    lines.push(foldedLine(intent, intent.statement ?? intent.question));
+    if (intent.rejectionReason !== undefined)
+      lines.push(
+        `  rejected by the operator: ${oneLineClaim(intent.rejectionReason, 300)}`,
+      );
+    if (intent.triagePending !== undefined)
+      lines.push(
+        `  held open: ${intent.triagePending.join(", ")} has not been checked by the triager (triage pending). It reaches no result until the operator settles that.`,
+      );
+  }
+  return lines;
 };
 
 /** The longest planner closure reason a later round reads before it is cut (D review M1). */
@@ -868,9 +1016,17 @@ const renderClosed = (
  */
 const renderIntents = (
   intents: readonly GoalBriefingIntent[],
+  /** Every intent of the goal, of any kind: "none created yet" is said only of none. */
+  all = intents.length,
 ): readonly string[] => {
   if (intents.length === 0) {
-    return [`## Intents already under this goal`, ``, `- none created yet`];
+    return all === 0
+      ? [`## Intents already under this goal`, ``, `- none created yet`]
+      : [
+          `## Intents already under this goal`,
+          ``,
+          `- no exploration intent yet; the ones below are of other kinds`,
+        ];
   }
   const lines: string[] = [
     `## Intents already under this goal (${String(intents.length)})`,

@@ -95,6 +95,11 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   any other verdict, and with none. An inconclusive observation names its reason the
   same way, in record_observation's inconclusive_reason.
 - reason: one paragraph — why that verdict, naming the observation ids it rests on.
+- the result: on any intent but an exploration one, the result goes beside the verdict
+  in the one field your task names — finding_result, fact_check_result or
+  verification_result — and it is never an observation. An exploration intent takes no
+  result. bit refuses a result that does not fit and says what does; your attempt
+  carries on.
 - handoff_summary: unless the verdict is positive, a note to the worker who continues this
   intent: what you tried, naming the requests and endpoints; what you saw; what you could
   not tell; and what you would try next.

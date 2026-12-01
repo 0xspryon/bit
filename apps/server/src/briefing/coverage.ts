@@ -338,8 +338,29 @@ export const briefedObservations = (input: {
    * the "what changed" block's own read. They are {@link BriefedObservation.isNew}.
    */
   readonly sinceLastRound: ReadonlySet<string>;
+  /**
+   * Which finding intents build on each exploration intent (findings loop F5): what puts
+   * `→ <finding intent>` on that intent's observations. Absent: none does.
+   */
+  readonly usedBy?: ReadonlyMap<string, readonly string[]> | undefined;
 }): readonly BriefedObservation[] => {
-  const superseded = supersededBy(input.observations);
+  /*
+   * Supersession is the exploration lines' alone (findings loop F5). An observation
+   * recorded under a finding, fact-check or verification intent is knowledge about one
+   * claim under one worker's setup: it never supersedes an exploration line, and is never
+   * superseded — a second worker re-running a finding intent's markers must not hide the
+   * first worker's line, or "2 workers" would read as one.
+   */
+  const exploration = new Set(
+    input.intents
+      .filter((intent) => (intent.kind ?? "exploration") === "exploration")
+      .map((intent) => intent.intentId),
+  );
+  const superseded = supersededBy(
+    input.observations.filter((observation) =>
+      exploration.has(observation.provenance.intentId),
+    ),
+  );
   const settledIntents = new Set(
     input.intents
       .filter((intent) => isSettled(intent.status))
@@ -368,6 +389,13 @@ export const briefedObservations = (input: {
         ...(observation.triage?.status === "pending"
           ? { triagePending: observation.triage.cause }
           : {}),
+        // The finding intents that took this lead up (findings loop F5).
+        ...((input.usedBy?.get(observation.provenance.intentId) ?? [])
+          .length === 0
+          ? {}
+          : {
+              usedBy: input.usedBy?.get(observation.provenance.intentId) ?? [],
+            }),
       };
     });
 };

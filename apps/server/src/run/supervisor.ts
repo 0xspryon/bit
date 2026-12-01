@@ -176,6 +176,8 @@ import {
   renderScopeBlock,
   resumeAfterPauseBriefText,
   resumedSessionMessage,
+  FINDING_NEGATIVE_HANDOFF_NOTE,
+  withIntentKind,
   summaryRequestMessage,
   windDownRequestMessage,
   roleSystemPrompt,
@@ -3903,12 +3905,39 @@ const make = Effect.fnUntraced(function* (options?: {
         const briefSkills = intent.workerSkills.filter((name) =>
           offeredSkills.includes(name),
         );
+        /*
+         * The intent's words as its worker reads them (findings loop F5): the question,
+         * and after it what its kind asks — a finding intent's markers verbatim, the
+         * intents to read first, the shape its end takes. Carried inside the question,
+         * which every brief names, so a target's own brief file cannot drop it.
+         */
+        const briefQuestion = withIntentKind(claim.question, {
+          intentId: intent.intentId,
+          kind: intent.kind,
+          markers: intent.markers,
+          linkedIntentIds: intent.linkedIntentIds,
+          statement: intent.statement,
+        });
+        /*
+         * A Negative end on a finding intent is not triaged; the guard is the chain. So
+         * the next worker is told the summary it inherits is a claim to check: it re-runs
+         * the markers itself.
+         */
+        const inheritedSummary = (
+          handoff: NonNullable<typeof start.handoff>,
+        ): string | undefined =>
+          intent.kind === "finding" &&
+          handoff.outcome === "negative" &&
+          handoff.summary !== undefined &&
+          handoff.summary.trim() !== ""
+            ? `${handoff.summary}\n\n${FINDING_NEGATIVE_HANDOFF_NOTE}`
+            : handoff.summary;
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
         const briefing =
           reopen !== undefined
             ? workerBriefText(attemptTemplate, {
-                question: claim.question,
+                question: briefQuestion,
                 scopeBlock,
                 continuationNote: undefined,
                 earlierAttempts: claim.earlierAttempts,
@@ -3921,7 +3950,7 @@ const make = Effect.fnUntraced(function* (options?: {
               })
             : start.handoff === undefined
               ? workerBriefText(template, {
-                  question: claim.question,
+                  question: briefQuestion,
                   scopeBlock,
                   continuationNote: start.continuation?.note,
                   earlierAttempts: claim.earlierAttempts,
@@ -3931,7 +3960,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 })
               : start.afterPause === true
                 ? resumeAfterPauseBriefText(template, {
-                    thesis: claim.question,
+                    thesis: briefQuestion,
                     conditions: drafts
                       .map((draft) => draft.conditions)
                       .filter((text) => text.trim() !== "")
@@ -3939,7 +3968,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     attemptNumber: start.handoff.attemptNumber,
                     attemptId: start.handoff.attemptId,
                     outcome: start.handoff.outcome,
-                    summary: start.handoff.summary,
+                    summary: inheritedSummary(start.handoff),
                     summaryMissing: start.handoff.summaryMissing,
                     dismissed: start.handoff.dismissed,
                     lastRequests: start.handoff.lastRequests,
@@ -3949,7 +3978,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     folders,
                   })
                 : handoffBriefText(template, {
-                    thesis: claim.question,
+                    thesis: briefQuestion,
                     conditions: drafts
                       .map((draft) => draft.conditions)
                       .filter((text) => text.trim() !== "")
@@ -3957,7 +3986,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     attemptNumber: start.handoff.attemptNumber,
                     attemptId: start.handoff.attemptId,
                     outcome: start.handoff.outcome,
-                    summary: start.handoff.summary,
+                    summary: inheritedSummary(start.handoff),
                     summaryMissing: start.handoff.summaryMissing,
                     dismissed: start.handoff.dismissed,
                     lastRequests: start.handoff.lastRequests,
