@@ -589,7 +589,15 @@
                       {#if intentKindChip(intent) !== undefined}<span
                           class="kind-chip"
                           data-kind={intent.kind}>{intentKindChip(intent)}</span
-                        >{" "}{/if}{#if intent.kind === "finding"}built on {(
+                        >{" "}{/if}<!-- A lead a finding intent took up comes first: at tablet
+                           width the line is cut, and this must not be what is lost. -->{#if (intent.usedBy ?? []).length > 0}<span
+                          class="used-by mono"
+                          data-used-by
+                          title={`A finding intent builds on it: ${(intent.usedBy ?? []).join(", ")}`}
+                          >→ {(intent.usedBy ?? []).length === 1
+                            ? "1 finding intent"
+                            : `${String((intent.usedBy ?? []).length)} finding intents`}</span
+                        >{" · "}{/if}{#if intent.kind === "finding"}built on {(
                           intent.linkedIntents ?? []
                         ).length === 1
                           ? "1 intent"
@@ -606,13 +614,6 @@
                           class="dimension"
                           title={intent.addressesDimension}
                           >{dimensionWords(intent.addressesDimension)}</span
-                        >{/if}{#if (intent.usedBy ?? []).length > 0}{" · "}<span
-                          class="used-by mono"
-                          data-used-by
-                          title={`A finding intent builds on it: ${(intent.usedBy ?? []).join(", ")}`}
-                          >→ {(intent.usedBy ?? []).length === 1
-                            ? "1 finding intent"
-                            : `${String((intent.usedBy ?? []).length)} finding intents`}</span
                         >{/if}
                     </span>
                   </span>
