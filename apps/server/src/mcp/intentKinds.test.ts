@@ -35,6 +35,7 @@ import {
   Redacted,
   Scope,
 } from "effect";
+import { Tool } from "effect/ai";
 
 import { HELD_RESULT, buildGoalBriefing } from "../briefing/goalBriefing";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
@@ -53,6 +54,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { Triage, TriageUnavailable } from "../run/triageApi";
 import { McpCredentials } from "./credentials";
+import { CreateFactCheckIntent } from "./plannerTools";
 import { McpCallCounter } from "./server";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-intent-kinds-"));
@@ -582,6 +584,23 @@ describe("one creation tool per kind", () => {
       expect(made.isError).toBe(true);
       expect(made.data["reason"]).toBe("markers");
     }
+  });
+
+  test("create_fact_check_intent tells the planner what a statement is held to: only what a stored request can show (F5 review 2, N7)", () => {
+    // Seen live: a true statement that opened "On the harmless local lab the operator
+    // runs at …" was dismissed — no request shows whose lab it is — and read "checked:
+    // not confirmed". The planner is the one who can keep such words out.
+    expect(CreateFactCheckIntent.description).toContain(
+      [
+        "A statement contains only",
+        "what a stored request can show, because every clause of it is checked against the",
+        "requests the worker cites: whose target it is, why it is tested and anything else no",
+        "response shows belongs in question, or a true statement reads not confirmed.",
+      ].join("\n"),
+    );
+    expect(JSON.stringify(Tool.getJsonSchema(CreateFactCheckIntent))).toContain(
+      "only what a stored request can show, since every clause of it is checked",
+    );
   });
 
   test("create_fact_check_intent stores the statement; a blank one is refused", async () => {
