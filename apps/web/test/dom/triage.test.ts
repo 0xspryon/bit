@@ -729,4 +729,27 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
       `${SENTENCE} On a Claude Code instance it runs only what that instance's settings allow.`,
     );
   });
+
+  test("a Pi check whose instance is no longer configured still says it was not confined: the run recorded its driver (F4 review 2, N2)", async () => {
+    const { fake } = await openSessions(() => ({
+      sessions: [CHECK],
+      checks: 0,
+    }));
+    fake.onTriageSession = (_b, targetId, runId) => {
+      const view = triageSessionView({ targetId, runId });
+      // An instance the page's harness list does not hold, and the driver the run kept.
+      return ok({
+        ...view,
+        run: { ...view.run, instanceId: "pi-removed", driver: "pi" },
+      });
+    };
+    click(document.querySelector(".rows .row-item a.row") as HTMLElement);
+    await settle();
+    await settle();
+    expect(
+      text(
+        document.querySelector('.check [data-warning="triager-unconfined"]'),
+      ),
+    ).toContain("On Pi a check is not confined to reading");
+  });
 });

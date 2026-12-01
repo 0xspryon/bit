@@ -13,6 +13,7 @@ export const triageRunView = (run: StoredTriageRun): TriageRunView => ({
   trigger: run.trigger,
   sessionId: run.harnessSessionId,
   instanceId: run.instanceId,
+  ...(run.driver === null ? {} : { driver: run.driver }),
   model: run.model,
   thinking: run.thinking,
   startedAt: run.startedAt,

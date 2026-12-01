@@ -625,7 +625,12 @@ export const unionAgentSessions = (
     return {
       definition: definitionLabel(run.definitionId ?? TRIAGER_DEFINITION_ID),
       kind: "triager",
-      fullAccess: fullAccess("triager", run.instanceId),
+      // The driver its run recorded first (F4 review 2, N2): a Pi check keeps its mark
+      // after its instance is removed from the instances file.
+      fullAccess:
+        run.driver === null
+          ? fullAccess("triager", run.instanceId)
+          : runsWithFullAccess("triager", run.driver),
       key: `triage:${run.runId}`,
       sessionId: run.harnessSessionId ?? "",
       subject: `Triage · ${check.observationId ?? run.triageId}`,

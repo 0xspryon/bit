@@ -42,9 +42,12 @@
     view === undefined
       ? undefined
       : triagerUnconfinedWarning(
-          app.harnesses.find(
-            (instance) => instance.instanceId === view.run.instanceId,
-          )?.driver,
+          // The driver the run recorded (F4 review 2, N2), so a check on an instance
+          // that has since been removed still says it was not confined.
+          view.run.driver ??
+            app.harnesses.find(
+              (instance) => instance.instanceId === view.run.instanceId,
+            )?.driver,
         ),
   );
 

@@ -303,6 +303,7 @@ export const triageLayer = (options?: {
               definitionId: choice.definitionId,
               harnessSessionId: sessionId,
               instanceId: harness.instance.instanceId,
+              driver: harness.instance.driver,
               providerId: provenance.providerId,
               modelId: provenance.modelId,
               model,

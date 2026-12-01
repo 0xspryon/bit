@@ -1130,6 +1130,7 @@ describe("what a stopped server left", () => {
         definitionId: "triager",
         harnessSessionId: "ses_dead",
         instanceId: STUB_INSTANCE.instanceId,
+        driver: STUB_INSTANCE.driver,
         providerId: "scripted",
         modelId: "model",
         model: "scripted/model",

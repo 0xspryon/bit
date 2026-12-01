@@ -1443,6 +1443,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [33, "facts"],
       [34, "goal_session_facts"],
       [35, "citations_and_triage"],
+      [36, "intent_kinds"],
     ]);
     expect(read.goals).toEqual([
       {

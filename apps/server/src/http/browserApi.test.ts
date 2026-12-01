@@ -9336,6 +9336,7 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
           definitionId: "triager",
           harnessSessionId: "ses_trun_tri_1",
           instanceId: "pi",
+          driver: "pi",
           providerId: "openai",
           modelId: "gpt-flash",
           model: "gpt-flash",

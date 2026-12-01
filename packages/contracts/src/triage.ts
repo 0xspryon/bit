@@ -266,6 +266,12 @@ export const TriageRunView = Schema.Struct({
   /** The harness's id for the triager's session, or null when none opened. */
   sessionId: Schema.NullOr(Schema.String),
   instanceId: Schema.NullOr(Schema.String),
+  /**
+   * The driver of the harness it ran on (`claude-code`, `pi`), as recorded when it started
+   * (F4 review 2, N2): the page's warning for an unconfined check reads this first, so a
+   * Pi check keeps its mark after its instance is removed. Absent for an older run.
+   */
+  driver: Schema.optionalKey(Schema.String),
   model: Schema.NullOr(Schema.String),
   thinking: Schema.NullOr(Schema.String),
   startedAt: Schema.Finite,

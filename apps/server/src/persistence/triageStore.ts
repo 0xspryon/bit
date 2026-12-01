@@ -65,6 +65,12 @@ export interface StoredTriageRun {
   readonly definitionId: string | null;
   readonly harnessSessionId: string | null;
   readonly instanceId: string | null;
+  /**
+   * The driver of the harness it ran on (`claude-code`, `pi`), recorded at its start (F4
+   * review 2, N2; migration 0036): what says whether the check was confined, even after
+   * its instance left the instances file. Null for a run from before the column.
+   */
+  readonly driver: string | null;
   readonly providerId: string | null;
   readonly modelId: string | null;
   /** The model as it was chosen: the catalogue's id. */
@@ -150,6 +156,7 @@ interface RunRow {
   readonly definition_id: string | null;
   readonly harness_session_id: string | null;
   readonly harness_instance_id: string | null;
+  readonly driver: string | null;
   readonly provider_id: string | null;
   readonly model_id: string | null;
   readonly model: string | null;
@@ -174,6 +181,7 @@ const runOf = (row: RunRow): StoredTriageRun => ({
   definitionId: row.definition_id,
   harnessSessionId: row.harness_session_id,
   instanceId: row.harness_instance_id,
+  driver: row.driver,
   providerId: row.provider_id,
   modelId: row.model_id,
   model: row.model,
@@ -299,6 +307,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     triage_runs.trigger AS trigger, triage_runs.definition_id AS definition_id,
     triage_runs.harness_session_id AS harness_session_id,
     triage_runs.harness_instance_id AS harness_instance_id,
+    triage_runs.driver AS driver,
     triage_runs.provider_id AS provider_id, triage_runs.model_id AS model_id,
     triage_runs.model AS model, triage_runs.thinking AS thinking,
     triage_runs.started_at AS started_at, triage_runs.ended_at AS ended_at,
@@ -549,6 +558,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
       readonly definitionId: string | null;
       readonly harnessSessionId: string | null;
       readonly instanceId: string | null;
+      /** The instance's driver, kept with the run (F4 review 2, N2). */
+      readonly driver: string | null;
       readonly providerId: string | null;
       readonly modelId: string | null;
       readonly model: string | null;
@@ -590,13 +601,13 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           const number = Number(row.runs) + 1;
           yield* sql`INSERT INTO triage_runs (
               id, triage_id, target_id, number, trigger, definition_id,
-              harness_session_id, harness_instance_id, provider_id, model_id, model,
-              thinking, started_at
+              harness_session_id, harness_instance_id, driver, provider_id, model_id,
+              model, thinking, started_at
             ) VALUES (
               ${input.runId}, ${input.triageId}, ${row.target_id}, ${number},
               ${input.trigger}, ${input.definitionId}, ${input.harnessSessionId},
-              ${input.instanceId}, ${input.providerId}, ${input.modelId},
-              ${input.model}, ${input.thinking}, ${at}
+              ${input.instanceId}, ${input.driver}, ${input.providerId},
+              ${input.modelId}, ${input.model}, ${input.thinking}, ${at}
             )`;
           yield* sql`UPDATE observation_triage
               SET runs = ${number}, triage_session_id = ${input.harnessSessionId},

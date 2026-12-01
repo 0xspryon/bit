@@ -2653,6 +2653,15 @@ const citationsAndTriage = statements(
 );
 
 /**
+ * Intent kinds, results and the read gate (findings loop F5).
+ *
+ * - `triage_runs.driver` — the driver of the harness a check ran on, recorded with the run
+ *   (F4 review 2, N2): a Pi check keeps its "not confined" mark after its instance leaves
+ *   the instances file. Null for a run from before this column.
+ */
+const intentKinds = statements(`ALTER TABLE triage_runs ADD COLUMN driver TEXT`);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2706,6 +2715,7 @@ export const MIGRATIONS: Record<
   "0033_facts": facts,
   "0034_goal_session_facts": goalSessionFacts,
   "0035_citations_and_triage": citationsAndTriage,
+  "0036_intent_kinds": intentKinds,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

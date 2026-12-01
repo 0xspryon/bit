@@ -197,7 +197,7 @@ CREATE TABLE target_settings ( target_id TEXT PRIMARY KEY, max_concurrent INTEGE
 ## table triage_dismissals (on triage_dismissals)
 CREATE TABLE triage_dismissals ( attempt_id TEXT NOT NULL REFERENCES attempts(id), claim_key TEXT NOT NULL, count INTEGER NOT NULL CHECK (count > 0), PRIMARY KEY (attempt_id, claim_key) )
 ## table triage_runs (on triage_runs)
-CREATE TABLE triage_runs ( id TEXT PRIMARY KEY, triage_id TEXT NOT NULL REFERENCES observation_triage(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('call', 'restart', 'operator')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check')), cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')), reason TEXT, UNIQUE (triage_id, number) )
+CREATE TABLE triage_runs ( id TEXT PRIMARY KEY, triage_id TEXT NOT NULL REFERENCES observation_triage(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('call', 'restart', 'operator')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check')), cause TEXT CHECK (cause IS NULL OR cause IN ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')), reason TEXT, driver TEXT, UNIQUE (triage_id, number) )
 ## trigger events_are_append_only (on events)
 CREATE TRIGGER events_are_append_only BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are append-only: a recorded event is never deleted'); END
 ## trigger events_are_immutable (on events)
@@ -811,6 +811,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
 ## columns triage_runs
   cause TEXT notnull=0 default=- pk=0
   definition_id TEXT notnull=0 default=- pk=0
+  driver TEXT notnull=0 default=- pk=0
   ended_at INTEGER notnull=0 default=- pk=0
   harness_instance_id TEXT notnull=0 default=- pk=0
   harness_session_id TEXT notnull=0 default=- pk=0
