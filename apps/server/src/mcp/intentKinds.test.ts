@@ -1572,6 +1572,103 @@ describe("the chain counts a fact check or a verification Positive only beside t
     });
 });
 
+describe("every read of an attempt is told its intent's kind (F5 review 2, L3)", () => {
+  /*
+   * The rule is pinned where it lives (`positiveVerdictVoided`, `unendedOutcomes`) and was
+   * not pinned where it is called: drop the kind from a read's call and an unended
+   * fact-check attempt that recorded a positive reads "positive" to the next worker, the
+   * planner and the goal agent — a statement nobody confirmed. One test per read, each
+   * beside the same attempt on an exploration intent, where a positive observation is a
+   * result. (`read_graph`, the goal agent's, is in `goalTools.test.ts`.)
+   */
+  const unended = async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute.",
+      question: "Read the limits route.",
+    });
+    expect(made.isError).toBe(false);
+    const fact = await worker(String(made.data["intent_id"]));
+    await observe(fact, "positive", "The route documents 30 a minute.");
+    const explore = await worker(await exploration("What does the route say?"));
+    await observe(explore, "positive", "The route documents 30 a minute.");
+    return { fact, explore };
+  };
+
+  test("list_attempts: an unended fact-check attempt that recorded a positive has no result; on an exploration intent it reads positive", async () => {
+    const { fact, explore } = await unended();
+    const listed = async (by: Worker) => {
+      const answer = await by.call("list_attempts", {});
+      expect(answer.isError).toBe(false);
+      return (answer.data["attempts"] as Record<string, unknown>[]).find(
+        (each) => each["attempt_id"] === by.attemptId,
+      );
+    };
+    const row = await listed(fact);
+    expect(row?.["observation_count"]).toBe(1);
+    expect(row?.["result"]).toBeNull();
+    expect((await listed(explore))?.["result"]).toBe("positive");
+  });
+
+  test("read_attempt: the same attempt has no result there either, and its observation is still listed as the knowledge it is", async () => {
+    const { fact, explore } = await unended();
+    const read = async (by: Worker) => {
+      const answer = await by.call("read_attempt", {
+        attempt_id: by.attemptId,
+      });
+      expect(answer.isError).toBe(false);
+      return answer.data;
+    };
+    const shown = await read(fact);
+    expect((shown["attempt"] as Record<string, unknown>)["result"]).toBeNull();
+    expect(
+      (shown["observations"] as Record<string, unknown>[]).map(
+        (each) => each["outcome"],
+      ),
+    ).toEqual(["positive"]);
+    expect(
+      ((await read(explore))["attempt"] as Record<string, unknown>)["result"],
+    ).toBe("positive");
+  });
+
+  test("a Positive end with no result beside it — a row no tool writes — reads as no result in list_attempts and on the page", async () => {
+    // `end_attempt` refuses a fact check's Positive without `confirmed`, so the row is
+    // written by hand: an upgrade, a repair or a bug would be the only way to one. The
+    // reads hold the rule for it all the same, as the chain's SQL does.
+    const { fact, explore } = await unended();
+    const database = new Database(databaseFile);
+    try {
+      for (const by of [fact, explore])
+        database
+          .query(
+            "UPDATE attempts SET status = 'succeeded', ended_at = ?, end_verdict = 'positive', end_reason = 'It shows it.', end_at = ? WHERE id = ?",
+          )
+          .run(1_800_000_000_000, 1_800_000_000_000, by.attemptId);
+    } finally {
+      database.close();
+    }
+    const listed = async (by: Worker) =>
+      (
+        (await by.call("list_attempts", {})).data["attempts"] as Record<
+          string,
+          unknown
+        >[]
+      ).find((each) => each["attempt_id"] === by.attemptId)?.["result"];
+    const paged = async (by: Worker) => {
+      const stored = await withStore((store) => store.intent(by.intentId));
+      if (stored === undefined) throw new Error("no intent");
+      const [view] = await withStore((store) => intentViewsOf(store, [stored]));
+      return view?.attemptList.find((each) => each.attemptId === by.attemptId)
+        ?.result;
+    };
+    expect(await listed(fact)).toBeNull();
+    expect(await paged(fact)).toBeNull();
+    // An exploration intent has no such rule: its worker's Positive is its result.
+    expect(await listed(explore)).toBe("positive");
+    expect(await paged(explore)).toBe("positive");
+  });
+});
+
 describe("what the triage of a result is held to", () => {
   test("a negative result is not triaged", async () => {
     const made = await planner("create_fact_check_intent", {

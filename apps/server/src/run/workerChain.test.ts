@@ -9719,6 +9719,43 @@ describe("a fact check or a verification is Positive by its end's result alone (
       }
     });
 
+  test("fact_check: a Positive end with no result beside it — a row no tool writes — completes nothing: the chain's step holds the rule its SQL holds (F5 review 2, L3)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "fact_check");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      // `end_attempt` refuses a fact check's Positive without `confirmed`, so the end is
+      // written by hand: a Positive verdict, and no result.
+      const database = new Database(huntPath(world));
+      try {
+        database
+          .query(
+            "UPDATE attempts SET end_verdict = 'positive', end_reason = 'It shows it.', end_at = ? WHERE id = ?",
+          )
+          .run(Date.now(), started.attemptId);
+      } finally {
+        database.close();
+      }
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("open");
+      expect(await chainKinds(world, intentId)).not.toContain(
+        "intent.completed",
+      );
+      expect(
+        await onStore(world, (store) => store.chainRunOutcomes(intentId, 1)),
+      ).toEqual([]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("an exploration and a finding intent are as they were: a positive observation with no end completes the intent", async () => {
     const world = newWorld();
     try {
