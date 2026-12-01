@@ -166,6 +166,19 @@ export const historyLine = (
     }
     case "intent.handoff": {
       const state = field(payload, "state");
+      // A summary taken while a positive of the attempt waited for triage (findings loop
+      // F4): the attempt did not end "without a positive result" — nobody knows yet — and
+      // no next worker continues from it unless the positive is dismissed (found live, F4
+      // fix round 1).
+      if (field(payload, "heldByTriage") === true)
+        return {
+          at,
+          who: "loop",
+          text:
+            state === "stored"
+              ? `${workerName(field(payload, "index"))} wrote a handoff summary while its positive waits for triage; a next worker gets it only if that positive is dismissed.`
+              : `${workerName(field(payload, "index"))} wrote no handoff summary while its positive waits for triage (${text(field(payload, "reason")) ?? "none was written"}).`,
+        };
       return {
         at,
         who: "loop",

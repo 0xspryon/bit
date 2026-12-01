@@ -1379,6 +1379,15 @@ describe("an intent's workers run one after another", () => {
             prompt.text.includes('kind="handoff-summary-request"'),
           ),
       ).toBe(true);
+      // The history says what the summary is for, not that the attempt found nothing (F4
+      // fix round 1, found live).
+      const history = await historyOf(world, intentId);
+      expect(history).toContain(
+        "Worker 1 wrote a handoff summary while its positive waits for triage; a next worker gets it only if that positive is dismissed.",
+      );
+      expect(history.join("\n")).not.toContain(
+        "ended without a positive result",
+      );
       // Looking again while the claim is still unchecked changes nothing.
       await afterTriage(world, intentId);
       await Bun.sleep(100);
