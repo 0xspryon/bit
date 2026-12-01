@@ -9485,7 +9485,9 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     const [after] = await intentsOf(targetId, goalId);
     expect("triagePending" in (after ?? {})).toBe(false);
     expect(
-      (after?.["attemptList"] as Array<Record<string, unknown>>)[0]?.["triage"],
+      ((after?.["attemptList"] ?? []) as Array<Record<string, unknown>>)[0]?.[
+        "triage"
+      ],
     ).toMatchObject([
       {
         triageId,

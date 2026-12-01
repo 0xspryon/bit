@@ -114,8 +114,8 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
                 cause: input.cause ?? null,
               }),
           ).pipe(
-            Effect.catch((failure) =>
-              Effect.fail(
+            Effect.mapError(
+              (failure) =>
                 new SubmitVerdictRefused(
                   failure._tag === "TriageRefused"
                     ? {
@@ -132,7 +132,6 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
                           "this target's database could not be reached, so no verdict was taken",
                       },
                 ),
-              ),
             ),
           );
           if (Option.isSome(triage))

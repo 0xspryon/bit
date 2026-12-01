@@ -528,10 +528,9 @@ describe("record_observation: what the triage came to is the call's answer", () 
     expect(one.isError).toBe(false);
     expect(two.isError).toBe(false);
     expect(one.data["observation_id"]).toBe(two.data["observation_id"]);
-    expect([one.data["replayed"], two.data["replayed"]].sort()).toEqual([
-      false,
-      true,
-    ]);
+    expect(
+      [one.data["replayed"], two.data["replayed"]].map(String).sort(),
+    ).toEqual(["false", "true"]);
     expect(checks).toBe(before + 1);
     const after = await stored();
     expect(
@@ -554,7 +553,7 @@ describe("record_observation: what the triage came to is the call's answer", () 
   });
 });
 
-const credentialScope = Effect.runSync(Scope.make());
+const credentialScope = Scope.makeUnsafe();
 
 describe("what an agent reads of triage afterwards", () => {
   test("read_attempt gives each observation's triage line and cited requests, and the dismissals as records of their own", async () => {

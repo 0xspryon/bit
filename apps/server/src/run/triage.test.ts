@@ -245,7 +245,7 @@ const world = (options?: {
           Effect.gen(function* () {
             const heard = yield* PubSub.subscribe(bus.published);
             yield* Deferred.succeed(listening, undefined);
-            yield* Effect.forever(
+            return yield* Effect.forever(
               Effect.map(PubSub.take(heard), (signal) => {
                 signals.push(signal);
               }),

@@ -185,6 +185,16 @@ const runOf = (row: RunRow): StoredTriageRun => ({
   reason: row.reason,
 });
 
+/** The attempt a triage hold's event names; `undefined` for a payload that does not read. */
+const heldByOf = (payload: string): string | undefined => {
+  try {
+    const parsed = JSON.parse(payload) as { attemptId?: unknown };
+    return typeof parsed.attemptId === "string" ? parsed.attemptId : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const triageOf = (
   row: TriageRow,
   runs: readonly StoredTriageRun[],
@@ -1030,16 +1040,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
               WHERE subject_id = ${intentId} AND kind IN ${sql.in(leaveKinds)}
               ORDER BY sequence DESC LIMIT 1`;
           if (last[0]?.kind !== TRIAGE_HOLD_KIND) return undefined;
-          let attemptId: string | undefined;
-          try {
-            const payload = JSON.parse(last[0].payload) as {
-              attemptId?: unknown;
-            };
-            if (typeof payload.attemptId === "string")
-              attemptId = payload.attemptId;
-          } catch {
-            attemptId = undefined;
-          }
+          const attemptId = heldByOf(last[0].payload);
           if (attemptId === undefined) return undefined;
           const claimed = yield* sql<{ target_id: string }>`UPDATE intents
               SET status = 'claimed', claimed_by_attempt_id = ${attemptId}
