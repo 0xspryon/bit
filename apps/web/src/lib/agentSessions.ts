@@ -210,11 +210,20 @@ export const checkLine = (
       tone: "muted",
       mark: "dismissed",
     };
-  return {
-    text: `Couldn't check${check.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[check.cause].toLowerCase()}`} · the intent waits on you${run}`,
-    tone: "warning",
-    mark: "unchecked",
-  };
+  const couldnt = `Couldn't check${check.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[check.cause].toLowerCase()}`}`;
+  // Only while its claim is still unsettled does this run's row say the operator is
+  // waited on (F4 review 1, N4): a later run, or the operator, may have settled it since.
+  return check.claimPending
+    ? {
+        text: `${couldnt} · the intent waits on you${run}`,
+        tone: "warning",
+        mark: "unchecked",
+      }
+    : {
+        text: `${couldnt} · settled since${run}`,
+        tone: "muted",
+        mark: "unchecked",
+      };
 };
 
 /** "12 check sessions are hidden." — or null when the toggle hides none (A7 E9). */

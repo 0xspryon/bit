@@ -9638,10 +9638,23 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
         cause: "proxy_unreachable",
         run: 1,
         runs: 1,
+        // Its claim still waits for a decision: the row may say so.
+        claimPending: true,
       });
       expect(row?.["state"]).toBe("ended");
       expect(shown.hidden.checks ?? 0).toBe(0);
     }
+    // Settled since — here by the operator: the older run that could not check no longer
+    // carries a claim that waits on anybody (F4 review 1, N4).
+    expect((await act(targetId, triageId, "mark-valid")).status).toBe(200);
+    const after = (await list("&checks=1")).sessions.find(
+      (each) => each["kind"] === "triager",
+    );
+    expect(after?.["check"]).toMatchObject({
+      runId: "trun_tri_1",
+      verdict: "couldnt_check",
+      claimPending: false,
+    });
   });
 
   test("the routes need a session", async () => {

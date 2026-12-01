@@ -22,6 +22,7 @@ import type {
 } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
+import { checkLine } from "../../src/lib/agentSessions";
 import type { AgentSessionsRequest } from "../../src/lib/client";
 import { attentionLine } from "../../src/lib/goalFormat";
 import Target from "../../src/lib/screens/Target.svelte";
@@ -542,6 +543,7 @@ const CHECK: AgentSessionView = agentSessionView({
     dismissal: 2,
     run: 1,
     runs: 1,
+    claimPending: false,
   },
 });
 
@@ -649,6 +651,32 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     await settle();
     expect(document.querySelector(".check")).toBeNull();
     expect(document.querySelectorAll(".rows .row-item").length).toBe(1);
+  });
+
+  test("a run that could not check says the intent waits on you only while its claim is still unsettled (F4 review 1, N4)", () => {
+    const couldnt = (claimPending: boolean, runs = 1) =>
+      checkLine({
+        state: "ended",
+        check: {
+          ...CHECK.check!,
+          verdict: "couldnt_check",
+          cause: "proxy_unreachable",
+          dismissal: null,
+          runs,
+          claimPending,
+        },
+      });
+    expect(couldnt(true)).toEqual({
+      text: "Couldn't check · proxy unreachable · the intent waits on you",
+      tone: "warning",
+      mark: "unchecked",
+    });
+    // A later run settled the claim: run 1's row stops asking, and stops being in colour.
+    expect(couldnt(false, 2)).toEqual({
+      text: "Couldn't check · proxy unreachable · settled since · run 1 of 2",
+      tone: "muted",
+      mark: "unchecked",
+    });
   });
 
   test("the agent filter's heading for checks promises nothing about what a check can do (F4 review 1, M1)", async () => {

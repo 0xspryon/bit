@@ -294,6 +294,13 @@ export const AgentSessionView = Schema.Struct({
       /** Which run of the claim this is, and how many it has had: "run 2 of 3". */
       run: Schema.Int,
       runs: Schema.Int,
+      /**
+       * Whether the claim it checked is still waiting for a decision **now** (F4 review 1,
+       * N4). A run that could not check says "the intent waits on you" only while this is
+       * true: a later run, or the operator, may have settled the claim since, and the
+       * older run's row must not go on asking.
+       */
+      claimPending: Schema.Boolean,
     }),
   ),
 });

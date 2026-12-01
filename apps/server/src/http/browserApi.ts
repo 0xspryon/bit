@@ -3072,6 +3072,7 @@ const fleetHandlers = HttpApiBuilder.group(
                   ?.title ?? null,
               dismissal: check.dismissal,
               runs: read.claims.get(check.run.triageId) ?? check.run.number,
+              pending: check.triageStatus === "pending",
             })),
             checking: triageService.checking,
             activity: (subject) => summaries.get(activityKey(subject)),

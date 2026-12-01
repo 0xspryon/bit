@@ -211,6 +211,8 @@ export interface AgentSessionSources {
         readonly dismissal: number | null;
         /** How many runs its claim has had. */
         readonly runs: number;
+        /** Whether its claim is still pending now, whatever this run came to. */
+        readonly pending: boolean;
       }[]
     | undefined;
   /** Whether a check of this claim runs in this process right now. Absent: none does. */
@@ -665,6 +667,7 @@ export const unionAgentSessions = (
         dismissal: run.verdict === "dismissed" ? check.dismissal : null,
         run: run.number,
         runs: check.runs,
+        claimPending: check.pending,
       },
     };
   });
