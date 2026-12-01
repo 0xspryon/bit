@@ -829,7 +829,11 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
         driverOf: () => undefined,
         checks: [
           run({ runId: "pi-gone", instanceId: "pi-old", driver: "pi" }),
-          run({ runId: "cc-gone", instanceId: "cc-old", driver: "claude-code" }),
+          run({
+            runId: "cc-gone",
+            instanceId: "cc-old",
+            driver: "claude-code",
+          }),
           // A run from before the column: the instance lookup decides, as it did.
           run({ runId: "before", instanceId: "pi-old", driver: null }),
         ],

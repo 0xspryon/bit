@@ -1211,7 +1211,10 @@ describe("projecting live activity", () => {
         {
           _tag: "toolCall",
           callId: "c2",
-          tool: claudeCodeToolName(bitMcpServerName("rnd_other"), "create_exploration_intent"),
+          tool: claudeCodeToolName(
+            bitMcpServerName("rnd_other"),
+            "create_exploration_intent",
+          ),
           input: "{}",
         },
         { subject: { _tag: "round", roundId: "rnd_live" } },

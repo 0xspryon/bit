@@ -29,7 +29,7 @@ import {
   type Observation,
 } from "@bit/contracts";
 import { neutraliseTag } from "@bit/prompts";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
 import { attemptEndFacts, intentResultOf } from "../briefing/intentResult";

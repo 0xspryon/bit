@@ -355,10 +355,14 @@ describe("the one-line domain summary", () => {
       `{"somethingElse":"x"}`,
       `"not an object"`,
     ]) {
-      expect(domainSummary({ toolName: "create_exploration_intent", input })).toBeNull();
+      expect(
+        domainSummary({ toolName: "create_exploration_intent", input }),
+      ).toBeNull();
     }
     expect(domainSummary({ toolName: null, input: "{}" })).toBeNull();
-    expect(domainSummary({ toolName: "create_exploration_intent", input: null })).toBeNull();
+    expect(
+      domainSummary({ toolName: "create_exploration_intent", input: null }),
+    ).toBeNull();
     // A read-only tool has no summary to give.
     expect(
       domainSummary({ toolName: "list_intents", input: `{"goalId":"g"}` }),
@@ -1406,7 +1410,9 @@ describe("U4: consecutive tool calls fold into one line", () => {
     if (quiet?._tag !== "tools") throw new Error("not a run");
     expect(toolRunAttention(quiet.summary)).toEqual([]);
     expect(quiet.summary.pending).toBe(false);
-    const [inFlight] = threadEntries(rowsFor([call("c8", "create_exploration_intent")], true));
+    const [inFlight] = threadEntries(
+      rowsFor([call("c8", "create_exploration_intent")], true),
+    );
     if (inFlight?._tag !== "tools") throw new Error("not a run");
     expect(inFlight.summary.pending).toBe(true);
   });

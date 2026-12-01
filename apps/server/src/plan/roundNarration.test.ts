@@ -269,7 +269,11 @@ describe("what is left out of a replay, and said", () => {
     // empty: it is an objective plus a whole briefing.
     const answer = await read({}, () =>
       Effect.succeed([
-        { type: "assistant", text: "calling create_exploration_intent", error: undefined },
+        {
+          type: "assistant",
+          text: "calling create_exploration_intent",
+          error: undefined,
+        },
         { type: "user", text: "", error: undefined },
         { type: "user", text: "", error: undefined },
       ]),

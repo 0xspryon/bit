@@ -194,7 +194,11 @@ describe("an attempt whose positive was dismissed is never shown Positive (F4 re
         positiveDismissed: true,
       });
       const word = verdict === "inconclusive" ? "Inconclusive" : "Negative";
-      expect(attemptChip(own)).toEqual({ label: word, kind: verdict, lead: "" });
+      expect(attemptChip(own)).toEqual({
+        label: word,
+        kind: verdict,
+        lead: "",
+      });
       expect(attemptStateLabel(own)).toBe(word);
     }
     // No verdict of its own (it recorded the positive and its turn ended): still dismissed.
