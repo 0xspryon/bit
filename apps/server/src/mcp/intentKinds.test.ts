@@ -1703,6 +1703,179 @@ describe("what the triage of a result is held to", () => {
     expect(checks).toBe(ran + 2);
   });
 
+  test("an observation worded exactly as the result's claim does not share the result's three dismissals (F5 review 1, N4)", async () => {
+    const statement = `Refunds are capped at the order total (${op("s")}).`;
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement,
+      question: "Refund more than an order's total.",
+    });
+    const by = await worker(String(made.data["intent_id"]));
+    await observe(by, "positive", "A refund above the total was refused.");
+    // An observation spelled as the result's own claim, dismissed twice.
+    for (const number of [1, 2]) {
+      script.push({ status: "dismissed", reason: "5012 shows no refund." });
+      const dismissed = await by.call(
+        "record_observation",
+        multiCaseWireArgs({
+          operation_id: op("obs"),
+          tested_claim: `Fact check confirmed: ${statement}`,
+          requests: [{ caido_id: "5012", kind: "sent" }],
+        }),
+      );
+      expect(String(dismissed.data["detail"])).toContain(
+        `dismissal ${String(number)} of 3`,
+      );
+    }
+    // The result's own count starts at one.
+    script.push({ status: "dismissed", reason: "5012 shows no cap." });
+    const detail = refused(
+      await by.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      }),
+    );
+    expect(detail).toContain("dismissal 1 of 3");
+  });
+
+  /**
+   * A fact check whose positive observation **and** whose result both could not be checked:
+   * two pending claims on one ended attempt, each the operator's to settle.
+   */
+  const twoPending = async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: `Carts are per account (${op("s")}).`,
+      question: "Read another account's cart.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const by = await worker(intentId);
+    const pending = {
+      status: "pending" as const,
+      cause: "proxy_unreachable" as const,
+      reason: "the proxy's tools failed",
+    };
+    script.push(pending);
+    await by.call(
+      "record_observation",
+      multiCaseWireArgs({
+        operation_id: op("obs"),
+        requests: [{ caido_id: "5012", kind: "sent" }],
+      }),
+    );
+    script.push(pending);
+    const ended = await by.call("end_attempt", {
+      operation_id: op("end"),
+      verdict: "positive",
+      fact_check_result: "confirmed",
+      ...END,
+    });
+    expect(ended.isError).toBe(false);
+    const rows = await claims(by.attemptId);
+    const observation = rows.find((each) => each.subject === "observation");
+    const result = rows.find((each) => each.subject === "result");
+    if (observation === undefined || result === undefined)
+      throw new Error("expected one claim of each subject");
+    expect([observation.status, result.status]).toEqual(["pending", "pending"]);
+    const decide = (
+      triageId: string,
+      status: "valid" | "dismissed",
+    ): Promise<{ readonly _tag: string; readonly reason?: string }> =>
+      runtime.runPromise(
+        Effect.flatMap(ObservationStore, (store) =>
+          store
+            .resolvePendingTriage(
+              triageId,
+              status === "valid"
+                ? { status, decidedBy: "operator", reason: null }
+                : { status, decidedBy: "operator", reason: "Not shown." },
+            )
+            .pipe(
+              Effect.match({
+                onFailure: (failure) => ({
+                  _tag: "refused",
+                  reason: (failure as { reason?: string }).reason ?? "",
+                }),
+                onSuccess: () => ({ _tag: "done" }),
+              }),
+            ),
+        ),
+      );
+    const outcomes = () =>
+      withStore((store) => store.chainRunOutcomes(intentId, 1));
+    return { intentId, by, observation, result, decide, outcomes };
+  };
+
+  test("Mark valid on a result whose positive observation was dismissed is refused: it would confirm nothing (F5 review 1, N9)", async () => {
+    const { observation, result, decide, outcomes } = await twoPending();
+    expect(await decide(observation.triageId, "dismissed")).toEqual({
+      _tag: "done",
+    });
+    expect(await decide(result.triageId, "valid")).toEqual({
+      _tag: "refused",
+      reason: "nothing_under_it",
+    });
+    // Still pending, for the one action that is true of it.
+    expect(
+      (await withStore((store) => store.triage(result.triageId)))?.status,
+    ).toBe("pending");
+    expect(await decide(result.triageId, "dismissed")).toEqual({
+      _tag: "done",
+    });
+    expect(await outcomes()).toEqual([]);
+  });
+
+  test("two pending claims on one attempt, in every order: only both valid is a Positive", async () => {
+    const orders: readonly (readonly [
+      "observation" | "result",
+      "valid" | "dismissed",
+    ])[][] = [
+      [
+        ["observation", "valid"],
+        ["result", "valid"],
+      ],
+      [
+        ["result", "valid"],
+        ["observation", "valid"],
+      ],
+      [
+        ["observation", "valid"],
+        ["result", "dismissed"],
+      ],
+      [
+        ["result", "dismissed"],
+        ["observation", "valid"],
+      ],
+      // The result marked valid first, its observation dismissed after: void.
+      [
+        ["result", "valid"],
+        ["observation", "dismissed"],
+      ],
+      [
+        ["result", "dismissed"],
+        ["observation", "dismissed"],
+      ],
+    ];
+    for (const steps of orders) {
+      const { observation, result, decide, outcomes } = await twoPending();
+      for (const [which, status] of steps)
+        expect(
+          await decide(
+            which === "observation" ? observation.triageId : result.triageId,
+            status,
+          ),
+        ).toEqual({ _tag: "done" });
+      expect({ steps, outcomes: await outcomes() }).toEqual({
+        steps,
+        outcomes: steps.every(([, status]) => status === "valid")
+          ? ["positive"]
+          : [],
+      });
+    }
+  });
+
   test("the third dismissal names the result that can still be given, and a fourth call is not checked", async () => {
     const { by, end } = await checked("fact_check");
     const ran = checks;

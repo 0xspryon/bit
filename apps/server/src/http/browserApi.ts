@@ -1672,7 +1672,9 @@ const fleetHandlers = HttpApiBuilder.group(
                       ? "check_running"
                       : refused.reason === "reason_required"
                         ? "reason_required"
-                        : "not_pending",
+                        : refused.reason === "nothing_under_it"
+                          ? "nothing_under_it"
+                          : "not_pending",
                   detail: refused.detail,
                 }),
               );

@@ -38,6 +38,7 @@ import {
   RecordObservationInput as RecordObservationInputSchema,
   TRIAGE_STRIKES_REFUSAL,
   TRIAGE_VALID_DETAIL,
+  resultClaimKey,
   triageClaimKey,
   triagePendingDetail,
   type StoredCitedRequest,
@@ -5208,7 +5209,8 @@ const makeStore = Effect.fnUntraced(function* () {
                 });
               }
               const testedClaim = resultClaim(checked.facts, checked.result);
-              const claimKey = triageClaimKey(testedClaim);
+              // Its own namespace: an observation worded the same shares no count (N4).
+              const claimKey = resultClaimKey(testedClaim);
               const counted = yield* dismissalCount(worker.attemptId, claimKey);
               if (counted.count >= MAX_RESULT_DISMISSALS) {
                 return yield* new MutationError({

@@ -119,6 +119,7 @@ export class TriageRefused extends Schema.TaggedError<TriageRefused>()(
       "reason_required",
       "run_closed",
       "invalid",
+      "nothing_under_it",
     ]),
     detail: Schema.String,
   },
@@ -831,8 +832,9 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           attempt_id: string;
           observation_id: string | null;
           tested_claim: string;
+          subject: string;
         }>`SELECT status, target_id, intent_id, attempt_id, observation_id,
-              tested_claim
+              tested_claim, subject
             FROM observation_triage WHERE id = ${triageId}`;
         const row = rows[0];
         if (row === undefined)
@@ -845,6 +847,24 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
             reason: "not_pending",
             detail: `this positive is no longer waiting for a check: its triage is ${row.status}`,
           });
+        /*
+         * A result is never made valid over nothing (F5 review 1, N9). A pending result
+         * rests on a positive observation of its attempt; once every one was dismissed,
+         * Mark valid — or a re-check's valid — used to be accepted and change nothing:
+         * the chain already counts the attempt's Positive as void. Refused, saying what
+         * is true and what is left to do; Dismiss still closes the claim.
+         */
+        if (row.subject === "result" && outcome.status === "valid") {
+          const standing = yield* sql<{ n: number }>`SELECT COUNT(*) AS n
+              FROM counted_observations
+              WHERE attempt_id = ${row.attempt_id} AND outcome = 'positive'`;
+          if (Number(standing[0]?.n ?? 0) === 0)
+            return yield* new TriageRefused({
+              reason: "nothing_under_it",
+              detail:
+                "This result has nothing under it: the positive observation it rested on was dismissed, so marking it valid would confirm nothing. Dismiss it, with the reason, to close it.",
+            });
+        }
         const reason = reasonText(outcome.reason);
         if (outcome.status === "dismissed" && reason === null)
           return yield* new TriageRefused({

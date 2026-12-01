@@ -241,6 +241,15 @@ export const triageClaimKey = (testedClaim: string): string =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
+/**
+ * A **result's** identity within an attempt, for counting its dismissals (F5 review 1, N4):
+ * its own namespace, so an observation worded exactly as the result's claim never shares
+ * the result's three — nor the other way round. An observation's key holds letters,
+ * digits and spaces only, so no observation can spell this one.
+ */
+export const resultClaimKey = (resultClaim: string): string =>
+  `result:${triageClaimKey(resultClaim)}`;
+
 /** What a worker is told when its positive was checked and stands. */
 export const TRIAGE_VALID_DETAIL =
   "The triager checked this positive against the requests you cited: valid. It is recorded.";
@@ -419,7 +428,8 @@ export class TriageNotFound extends Schema.TaggedError<TriageNotFound>()(
 /**
  * An action on a positive that was not taken, in a sentence: it is no longer waiting for a
  * check (`not_pending`), a check of it is already running (`check_running`), a Dismiss came
- * without its reason (`reason_required`), or no triager can be run here (`unavailable`).
+ * without its reason (`reason_required`), no triager can be run here (`unavailable`), or a
+ * result was to be marked valid whose positive observation is gone (`nothing_under_it`).
  * Nothing changed.
  */
 export class TriageActionRefused extends Schema.TaggedError<TriageActionRefused>()(
@@ -430,6 +440,7 @@ export class TriageActionRefused extends Schema.TaggedError<TriageActionRefused>
       "check_running",
       "reason_required",
       "unavailable",
+      "nothing_under_it",
     ]),
     detail: Schema.String,
   },
