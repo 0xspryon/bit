@@ -366,7 +366,10 @@ const fixture = (store: Store) =>
         kind: "fact_check",
         statement,
       });
-    yield* fact("int-c-open", "The host answers 429 above 20 requests a second.");
+    yield* fact(
+      "int-c-open",
+      "The host answers 429 above 20 requests a second.",
+    );
     yield* fact("int-c-confirmed", "Invoice totals are stored in cents.");
     const cents = yield* attempt(store, "int-c-confirmed", 0);
     yield* observe(

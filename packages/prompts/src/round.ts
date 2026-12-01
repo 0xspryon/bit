@@ -104,7 +104,15 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
    out adjacent directions, other actors, other endpoints or other conditions that are
    in scope. Do not generalise a rejection reason. Exclusions that cover more than
    one intent are scope entries, shown in the Scope block.
-6. "Untested known endpoints" is a hint about coverage, not a gap list.`;
+6. "Untested known endpoints" is a hint about coverage, not a gap list.
+7. Intent kinds: the sections above are for exploration intents, whose observations
+   answer a question. A finding intent and a fact check are each folded to one line
+   in their own section, in their own words: "not confirmed · markers absent · 2
+   workers" is a claim two workers failed to confirm — one worker's no is weaker than
+   three, and it is never "negative"; "checked: not confirmed" leaves a statement
+   where it stood. read_intent(intent_id) gives the markers, each worker's result
+   and the observations. On an observation's line, "→ <intent id>" names the finding
+   intent that built on its intent: that lead has been taken up.`;
 
 /**
  * Where a worker's files are, for the agents that plan from its work (thin briefing 5,
@@ -256,6 +264,21 @@ For each intent you promote, decide:
 - worker_stages: which agents run it, in order — the stages that drafted it or
   appended a suggestion to it, by their stage number, or your own. Each runs on the
   harness and model that stage ran on. Leave it empty for the goal's default worker.
+
+INTENT KINDS
+
+Every intent has a kind, fixed when you create it, and one tool creates each:
+- create_exploration_intent: a question. Its workers answer it with observations.
+  This is the ordinary intent, and most of what you promote.
+- create_finding_intent: a claim you want confirmed against markers you declare now —
+  what a worker sees when the claim holds, what it sees when it does not, and the
+  negative control that proves the test itself worked. It names the exploration
+  intents of this goal it builds on, each of which must already have an observation.
+  Open one when observations point at one flaw, never to ask a question.
+- create_fact_check_intent: one statement about how the target behaves, checked by a
+  worker before you write intents that depend on it.
+All three count against this round's limit, and what this protocol says of
+create_exploration_intent's limit, approval and workers holds for each.
 
 HOW TO WORK
 
