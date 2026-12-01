@@ -5380,7 +5380,10 @@ const makeStore = Effect.fnUntraced(function* () {
         Effect.mapError(asDatabaseError("transaction")),
       );
       yield* appendEvent({
-        kind: "observation.triage.dismissed",
+        // Its own kind (F5 review 2, N2): it was recorded as `…dismissed` with a
+        // `voided` flag, and every reader of the kind told it as the triager's
+        // dismissal — "1 of 3", "the worker may fix its evidence".
+        kind: "observation.triage.voided",
         targetId: row.target_id,
         intentId: row.intent_id,
         attemptId: row.attempt_id,
@@ -5391,9 +5394,8 @@ const makeStore = Effect.fnUntraced(function* () {
         payload: {
           triageId: row.id,
           subject: "result",
-          // Voided, not a dismissal of the worker's three: no number.
-          voided: true,
           testedClaim: row.tested_claim,
+          // Who dismissed the observation it rested on — not who dismissed the result.
           decidedBy: voidedBy,
           reason,
         },

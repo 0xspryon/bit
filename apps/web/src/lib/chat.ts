@@ -102,6 +102,7 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "triage.started": "Sent to the triager",
   "triage.valid": "Triage valid",
   "triage.dismissed": "Triage dismissed",
+  "triage.voided": "Result check voided",
   "triage.pending": "Triage pending",
   "triage.retriage": "Re-triage",
   "record.other": "Event",

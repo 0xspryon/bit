@@ -1990,7 +1990,9 @@ describe("what the triage of a result is held to", () => {
       release();
       hold = undefined;
     }
-    expect(first.data["reason"]).toBe("triage_dismissed");
+    // Its own reason code: `triage_dismissed` means the triager dismissed the result, and
+    // nobody did (F5 review 2, N2).
+    expect(first.data["reason"]).toBe("result_voided");
     const detail = refused(first);
     expect(detail).toBe(
       "Not checked to its end: the positive observation this result rested on was dismissed by the operator while the result was with the triager (5012 is alice's own export.) That is not the triager's verdict on your result, and it counts as none of its 3 dismissals. Your attempt was NOT ended and is still running, and nothing was recorded. If other requests show it, record them with record_observation as a positive, citing them, then call end_attempt with fact_check_result again under a new operation_id. Without a positive observation that stands, the result is fact_check_result 'not_confirmed' with verdict 'negative', or with verdict 'inconclusive' when you could not decide.",
@@ -2005,8 +2007,18 @@ describe("what the triage of a result is held to", () => {
     expect(voided?.decidedBy).toBe("operator");
     expect(voided?.dismissal).toBeNull();
     expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+    // And its own event: never recorded as the triager's dismissal.
+    const logged = (await withStore((store) => store.eventsAfter(0))).filter(
+      (event) => event.subjectId === voided?.triageId,
+    );
+    expect(logged.map((event) => event.kind)).toEqual([
+      "observation.triage.started",
+      "observation.triage.voided",
+    ]);
     // The same call again is answered the same way, and checks nothing.
-    expect(refused(await end(operationId))).toBe(detail);
+    const replayed = await end(operationId);
+    expect(replayed.data["reason"]).toBe("result_voided");
+    expect(refused(replayed)).toBe(detail);
     expect(checks).toBe(ran + 1);
 
     // A new positive over the very same request, and the result is checked again: the
