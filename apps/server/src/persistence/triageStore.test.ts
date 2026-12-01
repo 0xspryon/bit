@@ -925,7 +925,12 @@ describe("what a stopped server leaves of triage", () => {
         ]);
         // Its one automatic re-triage starts, and the server stops again mid-way.
         for (const [index, triageId] of again.entries())
-          yield* startRun(store, triageId, `trun_auto_${String(index)}`, "restart");
+          yield* startRun(
+            store,
+            triageId,
+            `trun_auto_${String(index)}`,
+            "restart",
+          );
         const second = yield* store.interruptedTriages(T);
         const secondAgain = yield* store.autoRetriageable([
           ...second.running,
@@ -934,7 +939,15 @@ describe("what a stopped server leaves of triage", () => {
         const third = yield* refusalOf(
           startRun(store, inCall, "trun_auto_x", "restart"),
         );
+        // Asked directly about claims that had theirs, the list offers neither again —
+        // whatever the caller thought had been interrupted.
+        const askedAgain = yield* store.autoRetriageable([
+          inCall,
+          recheck,
+          quiet,
+        ]);
         return {
+          askedAgain,
           inCall,
           recheck,
           quiet,
@@ -964,11 +977,13 @@ describe("what a stopped server leaves of triage", () => {
     expect(read.second.running).toEqual([]);
     expect(read.second.retriage).toEqual([]);
     expect(read.secondAgain).toEqual([]);
+    expect(read.askedAgain).toEqual([read.quiet]);
     expect(read.third).toBe("invalid");
     expect(read.runs.every((run) => run.ended)).toBe(true);
-    expect(
-      read.runs.find((run) => run.id === "trun_1"),
-    ).toMatchObject({ cause: "triager_failed", reason: RUN_STOPPED_BY_SERVER });
+    expect(read.runs.find((run) => run.id === "trun_1")).toMatchObject({
+      cause: "triager_failed",
+      reason: RUN_STOPPED_BY_SERVER,
+    });
     expect(read.statuses).toEqual([
       "pending:true",
       "pending:true",
@@ -1046,10 +1061,15 @@ describe("the hold on an intent", () => {
           kind: "intent.chain.paused",
           payload: { why: "stopped by the operator" },
         });
-        return yield* store.reclaimTriageHeld(INTENT, LEAVE_KINDS);
+        return {
+          reclaimed: yield* store.reclaimTriageHeld(INTENT, LEAVE_KINDS),
+          // Nor is it among the intents startup looks at for triage.
+          held: yield* store.triageHeldIntents(T, LEAVE_KINDS),
+        };
       }),
     );
-    expect(read).toBeUndefined();
+    expect(read.reclaimed).toBeUndefined();
+    expect(read.held).toEqual([]);
   });
 });
 

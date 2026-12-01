@@ -259,7 +259,11 @@ const world = (options?: {
           yield* openStartedGoal(
             store,
             { callerScope: operatorScope(TARGET), targetId: TARGET },
-            { operationId: "op_goal", goalId: GOAL, title: "Account isolation." },
+            {
+              operationId: "op_goal",
+              goalId: GOAL,
+              title: "Account isolation.",
+            },
           );
           yield* store.seedAttempt({
             targetId: TARGET,
@@ -340,7 +344,10 @@ const world = (options?: {
   };
 };
 
-const eventually = async (holds: () => boolean | Promise<boolean>, ms = 3_000) => {
+const eventually = async (
+  holds: () => boolean | Promise<boolean>,
+  ms = 3_000,
+) => {
   const until = Date.now() + ms;
   while (Date.now() < until) {
     if (await holds()) return true;
@@ -446,13 +453,13 @@ describe("a positive's triage, in its call", () => {
     await each.ready;
     const triageId = await each.begin("op-1");
     const settled = await each.check(triageId);
-    expect(settled._tag === "Success" ? settled.success : undefined).toMatchObject(
-      {
-        _tag: "dismissed",
-        reason: "5010 is alice reading her own summary.",
-        dismissal: 1,
-      },
-    );
+    expect(
+      settled._tag === "Success" ? settled.success : undefined,
+    ).toMatchObject({
+      _tag: "dismissed",
+      reason: "5010 is alice reading her own summary.",
+      dismissal: 1,
+    });
     expect(
       await each.inStore((store) => store.observationsForIntent(INTENT)),
     ).toEqual([]);
@@ -572,6 +579,12 @@ describe("one triage per operation id", () => {
     );
     expect(again).toEqual({ _tag: "running", triageId });
     const second = each.check(triageId);
+    // Time for a second look to do its damage, were one started: it would find the run
+    // taken and settle the claim pending before the triager answered.
+    await Bun.sleep(150);
+    expect(
+      (await each.inStore((store) => store.triage(triageId)))?.status,
+    ).toBe("running");
     // The triager answers once.
     const session = each.recorder.created[0]?.sessionId ?? "";
     await each.runtime.runPromise(
@@ -597,6 +610,14 @@ describe("one triage per operation id", () => {
     const [one, two] = await Promise.all([first, second]);
     expect(one).toEqual(two);
     expect(one._tag).toBe("Success");
+    // Both got the triager's verdict — not a second look that found the run taken and
+    // settled the claim pending under the first one's feet.
+    if (one._tag !== "Success" || one.success._tag !== "recorded")
+      throw new Error("expected the positive recorded");
+    expect(one.success.result.triage?.status).toBe("valid");
+    expect(
+      (await each.inStore((store) => store.triage(triageId)))?.runs,
+    ).toHaveLength(1);
     expect(each.recorder.created).toHaveLength(1);
     expect(each.recorder.ended).toEqual([session]);
     expect(
@@ -870,9 +891,7 @@ describe("a pending positive checked again", () => {
 describe("what a stopped server left", () => {
   test("a claim it was checking is recorded pending and re-triaged once at start; a second start re-triages nothing", async () => {
     const each = world({
-      script: [
-        { _tag: "verdict", verdict: "valid", reason: "5010 shows it." },
-      ],
+      script: [{ _tag: "verdict", verdict: "valid", reason: "5010 shows it." }],
     });
     await each.ready;
     // As a killed server leaves it: the claim running, its run open, no observation.

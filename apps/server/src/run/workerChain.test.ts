@@ -1486,6 +1486,54 @@ describe("an intent's workers run one after another", () => {
     }
   });
 
+  test("the last worker ending Negative while a positive of the intent is unchecked holds it too: no outcome is derived over an unchecked positive (F4)", async () => {
+    const world = newWorld();
+    try {
+      // One worker: its end is the chain's end, where the outcome is derived.
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const triageId = await pendingPositive(world, started.attemptId);
+      const ended = await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: "Tried the replay; the second redemption was refused.",
+      });
+      expect(ended._tag).toBe("Success");
+      await release(world, started.harnessSessionId);
+      const held = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(held?.status).toBe("open");
+      const kinds = await onStore(world, (store) =>
+        Effect.map(store.eventsAfter(0), (events) =>
+          events
+            .filter((event) => event.kind.startsWith("intent.chain."))
+            .map((event) => event.kind),
+        ),
+      );
+      expect(kinds.at(-1)).toBe("intent.chain.triage_pending");
+      // Dismissed: the step runs again and the outcome is derived without it.
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "5010 is a 409.",
+        }),
+      );
+      await afterTriage(world, intentId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "open" && intent?.status !== "claimed",
+      );
+      // Its worker's own verdict, now that nothing unchecked stands in the way.
+      expect(done?.status).toBe("completed_negative");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("a chain that recorded nothing has no outcome: the intent is open again", async () => {
     const world = newWorld();
     try {
