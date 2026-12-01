@@ -1,0 +1,102 @@
+# Planner briefing
+
+This is one goal's record, arranged by what to plan from. Every observation recorded
+under the goal is named in it on one line; read_observation(observation_id) returns
+its full record. There is no prior conversation to consult.
+
+Target: target-1
+Goal: goal-1
+Objective (the broad aim, NOT settled by any single observation below):
+  Each customer account only ever sees its own records.
+
+## Open questions carried forward (10)
+
+### Uninvestigated (10)
+
+- [obs_000010_att-int-v-1#u0] The per-account limit was never approached.
+  raised by obs_000010_att-int-v-1 · negative · result: The summary returned the token's own totals.
+
+- [obs_000009_att-int-c-confirmed-1#u0] The per-account limit was never approached.
+  raised by obs_000009_att-int-c-confirmed-1 · positive · result: Invoice 8790's total 48200 renders as $482.00 on its PDF.
+
+- [obs_000008_att-int-f-pending-1#u0] The per-account limit was never approached.
+  raised by obs_000008_att-int-f-pending-1 · positive · result: The switch answered 200 for an unlisted account.
+
+- [obs_000007_att-int-f-confirmed-1#u0] The per-account limit was never approached.
+  raised by obs_000007_att-int-f-confirmed-1 · positive · result: The summary returned account B's totals.
+
+- [obs_000006_att-int-f-absent-2#u0] The per-account limit was never approached.
+  raised by obs_000006_att-int-f-absent-2 · negative · result: PATCH on account B's draft answered 403.
+
+- [obs_000005_att-int-f-absent-1#u0] The per-account limit was never approached.
+  raised by obs_000005_att-int-f-absent-1 · negative · result: PATCH on account B's draft answered 403.
+
+- [obs_000004_att-int-paging-1#u0] The per-account limit was never approached.
+  raised by obs_000004_att-int-paging-1 · negative · result: Page 4 was empty.
+
+- [obs_000003_att-int-export-1#u0] The per-account limit was never approached.
+  raised by obs_000003_att-int-export-1 · negative · result: The export held the token's own rows only.
+
+- [obs_000002_att-int-list-1#u0] The per-account limit was never approached.
+  raised by obs_000002_att-int-list-1 · negative · result: The list returned the token's own invoices only.
+
+- [obs_000001_att-int-list-1#u0] The per-account limit was never approached.
+  raised by obs_000001_att-int-list-1 · inconclusive (rate-limited) · result: Three of nine requests got 429.
+
+## Intents already under this goal (3)
+
+- [open] int-list — nothing is working it; the operator may run it
+  Does the invoice list honour ?account=?
+
+- [open] int-export — nothing is working it; the operator may run it
+  Does the export honour ?account=?
+
+- [open] int-paging — nothing is working it; the operator may run it
+  Does paging past page 3 leak rows?
+
+## Finding intents (6)
+
+Each is a claim checked against markers declared up front; read_intent(intent_id) gives its markers, its workers' results and its observations.
+
+- int-f-open · open — GET /invoices/{id} returns any invoice whose id is sent. · built on int-list
+- int-f-absent · not confirmed · markers absent · 2 workers — PATCH /invoices/{id} edits another account's draft. · built on int-list, int-export
+- int-f-inconclusive · inconclusive · rate-limited · 1 worker — DELETE /exports/{id} removes another account's export. · built on int-export
+- int-f-confirmed · confirmed — The X-Account header overrides the token on /reports/summary. · confirmed by obs_000007_att-int-f-confirmed-1 · built on int-list
+- int-f-pending · triage pending — The account switcher accepts an account the token does not list. · built on int-list
+  held open: obs_000008_att-int-f-pending-1 has not been checked by the triager (triage pending). It reaches no result until the operator settles that; do not plan a retest of it meanwhile.
+- int-f-withdrawn · withdrawn — The billing page reads the account from the URL path. · built on int-export
+  rejected by the operator: The billing page is out of scope for this programme.
+
+## Fact checks (3)
+
+Each is one statement about the target a worker checked; read_intent(intent_id) gives the check. A confirmed statement is told to no agent until it is saved with register_fact and the operator approves it.
+
+- int-c-open · open — The host answers 429 above 20 requests a second.
+- int-c-confirmed · confirmed — Invoice totals are stored in cents.
+- int-c-not · checked: not confirmed · 1 worker — The rate limit is counted per bearer token, not per address.
+
+## Observations (10)
+
+- obs_000001_att-int-list-1 · inconclusive (rate-limited) · as alice/end-user+anonymous · result: Three of nine requests got 429. · superseded by obs_000002_att-int-list-1 · → int-f-open, int-f-absent, int-f-confirmed, int-f-pending · new
+- obs_000002_att-int-list-1 · negative · as alice/end-user+anonymous · result: The list returned the token's own invoices only. · → int-f-open, int-f-absent, int-f-confirmed, int-f-pending · new
+- obs_000003_att-int-export-1 · negative · as alice/end-user+anonymous · result: The export held the token's own rows only. · → int-f-absent, int-f-inconclusive, int-f-withdrawn · new
+- obs_000004_att-int-paging-1 · negative · as alice/end-user+anonymous · result: Page 4 was empty. · new
+- obs_000005_att-int-f-absent-1 · negative · as alice/end-user+anonymous · result: PATCH on account B's draft answered 403. · new
+- obs_000006_att-int-f-absent-2 · negative · as alice/end-user+anonymous · result: PATCH on account B's draft answered 403. · new
+- obs_000007_att-int-f-confirmed-1 · positive · as alice/end-user+anonymous · result: The summary returned account B's totals. · new
+- obs_000008_att-int-f-pending-1 · positive · as alice/end-user+anonymous · result: The switch answered 200 for an unlisted account. · triage pending (proxy unreachable) · new
+- obs_000009_att-int-c-confirmed-1 · positive · as alice/end-user+anonymous · result: Invoice 8790's total 48200 renders as $482.00 on its PDF. · new
+- obs_000010_att-int-v-1 · negative · as alice/end-user+anonymous · result: The summary returned the token's own totals. · new
+
+## Coverage by asset
+
+### shop.test:8080
+#### GET /api/v2/invoices/7 [asset_<1>]
+- obs_000001_att-int-list-1 inconclusive (rate-limited) (superseded by obs_000002_att-int-list-1), obs_000002_att-int-list-1 negative, obs_000003_att-int-export-1 negative, obs_000004_att-int-paging-1 negative, obs_000005_att-int-f-absent-1 negative, obs_000006_att-int-f-absent-2 negative, obs_000007_att-int-f-confirmed-1 positive, obs_000008_att-int-f-pending-1 positive, obs_000009_att-int-c-confirmed-1 positive, obs_000010_att-int-v-1 negative
+
+## Preparation status
+Prepared from control-plane state at graph sequence 10.
+This is a provenance marker, not a snapshot: the graph can be read again and may
+have moved on.
+
+Observations named: 10. Full records: read_observation(observation_id).

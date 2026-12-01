@@ -11835,7 +11835,8 @@ const makeStore = Effect.fnUntraced(function* () {
           FROM finding_intent_links
           JOIN intents ON intents.id = finding_intent_links.finding_intent_id
           WHERE intents.goal_id = ${goalId}
-          ORDER BY intents.created_at, intents.id`.pipe(
+          -- Oldest first, and in the order they were created within one millisecond.
+          ORDER BY intents.created_at, intents.rowid`.pipe(
         Effect.mapError(lift("finding_intent_links", goalId)),
       );
       const links = new Map<string, string[]>();
