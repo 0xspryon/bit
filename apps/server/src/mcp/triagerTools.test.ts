@@ -602,6 +602,54 @@ describe("what an agent reads of triage afterwards", () => {
       "dismissed (2 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 2. [cited: 5010 (sent)]",
       "dismissed (3 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 3. [cited: 5010 (sent)]",
     ]);
+    // Nothing was dismissed after it was recorded yet: no attempt names one.
+    const listed = await call(workerUrl, workerToken, "list_attempts", {});
+    const attempts = listed.data["attempts"] as Array<Record<string, unknown>>;
+    expect(attempts.some((each) => "positives_dismissed" in each)).toBe(false);
+  });
+
+  test("a positive dismissed after it was recorded is named, with its reason, by list_attempts and read_attempt alike (F4 review 1, L1)", async () => {
+    // A positive of its own, recorded awaiting a check, then dismissed from the card.
+    script.push({
+      status: "pending",
+      cause: "proxy_unreachable",
+      reason: "The proxy MCP did not answer.",
+    });
+    const claim = "SAVE10 redeems on a refunded order.";
+    const recorded = await record(positive("op-late-dismissed", claim));
+    expect(recorded.isError).toBe(false);
+    const triageId = (await stored()).triages.find(
+      (each) => each.testedClaim === claim,
+    )?.triageId;
+    await onStore((observations) =>
+      observations.resolvePendingTriage(triageId ?? "", {
+        status: "dismissed",
+        decidedBy: "operator",
+        reason: "5010 is the buyer's own refund.",
+      }),
+    );
+    const LINE =
+      'A positive this attempt recorded ("SAVE10 redeems on a refunded order.") was dismissed afterwards by the operator, so it does not count: 5010 is the buyer\'s own refund.';
+    const listed = await call(workerUrl, workerToken, "list_attempts", {});
+    expect(listed.isError).toBe(false);
+    const mine = (
+      listed.data["attempts"] as Array<Record<string, unknown>>
+    ).find((each) => each["attempt_id"] === BINDING.attemptId);
+    // Only what was dismissed afterwards: the in-call dismissals above were this worker's
+    // own failed tool results, and are not repeated here.
+    expect(mine?.["positives_dismissed"]).toEqual([LINE]);
+    const read = await call(workerUrl, workerToken, "read_attempt", {
+      attempt_id: BINDING.attemptId,
+    });
+    expect(
+      (read.data["attempt"] as Record<string, unknown>)["positives_dismissed"],
+    ).toEqual([LINE]);
+    // And it is no observation any more.
+    expect(
+      (read.data["observations"] as Array<Record<string, unknown>>).map(
+        (each) => each["tested_claim"],
+      ),
+    ).not.toContain(claim);
   });
 });
 

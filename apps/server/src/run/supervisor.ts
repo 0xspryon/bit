@@ -224,6 +224,7 @@ import {
   effectiveChain,
   handoffOutcomeOf,
   lastRequestsOf,
+  lateDismissalLine,
 } from "./workerChain";
 import {
   SETTLEMENT_ASK_TIMEOUT,
@@ -2789,12 +2790,7 @@ const make = Effect.fnUntraced(function* (options?: {
     const dismissedNote =
       dismissed.length === 0
         ? undefined
-        : dismissed
-            .map(
-              (each) =>
-                `A positive this attempt recorded ("${oneLine(each.testedClaim, 160)}") was dismissed afterwards by ${each.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(each.reason, 400)}`,
-            )
-            .join("\n");
+        : dismissed.map((each) => lateDismissalLine(each)).join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null
         ? plannerStopNote(attempt.stop_reason, attempt.stop_message)
@@ -3673,6 +3669,37 @@ const make = Effect.fnUntraced(function* (options?: {
                   store.draftConditionsForIntent(claim.intentId),
                   () => [] as readonly { readonly conditions: string }[],
                 ),
+                /*
+                 * What earlier attempts of this intent recorded as positive and triage
+                 * dismissed afterwards (F4 review 1, L1), one line each, by attempt number.
+                 * A handoff carries the attempt before it; a worker started from the first
+                 * worker again has no handoff, and was told nothing — while that attempt's
+                 * own summary still said it completed the intent.
+                 */
+                earlierDismissed: Effect.orElseSucceed(
+                  Effect.gen(function* () {
+                    const claims = (yield* store.triagesForIntent(
+                      claim.intentId,
+                    )).filter(
+                      (each) =>
+                        each.status === "dismissed" &&
+                        each.observationId !== null,
+                    );
+                    if (claims.length === 0) return undefined;
+                    const attempts = yield* store.attemptsForIntent(
+                      claim.intentId,
+                    );
+                    return claims
+                      .map((each) => {
+                        const at = attempts.findIndex(
+                          (attempt) => attempt.id === each.attemptId,
+                        );
+                        return `- ${lateDismissalLine(each, at < 0 ? "an earlier attempt" : `attempt ${String(at + 1)}`)}`;
+                      })
+                      .join("\n");
+                  }),
+                  () => undefined,
+                ),
                 // The worker skills the target offers now (findings loop F3): the brief
                 // names only the intent's skills that are still there to open.
                 offeredSkills: Effect.orElseSucceed(
@@ -3701,6 +3728,7 @@ const make = Effect.fnUntraced(function* (options?: {
           drafts,
           runLimit,
           offeredSkills,
+          earlierDismissed,
         } = read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
@@ -3882,6 +3910,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 scopeBlock,
                 continuationNote: undefined,
                 earlierAttempts: claim.earlierAttempts,
+                earlierDismissed,
                 folders:
                   folders === undefined
                     ? undefined
@@ -3894,6 +3923,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   scopeBlock,
                   continuationNote: start.continuation?.note,
                   earlierAttempts: claim.earlierAttempts,
+                  earlierDismissed,
                   folders,
                   skills: briefSkills,
                 })

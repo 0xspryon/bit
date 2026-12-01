@@ -66,6 +66,40 @@ describe("an attempt's folder (thin briefing 5)", () => {
     );
   };
 
+  /** The seeded attempt's row, as the store reads it back. */
+  const seedRow = () => {
+    const directory = mkdtempSync(join(tmpdir(), "bit-attempt-row-"));
+    directories.push(directory);
+    return Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          yield* store.seedAttempt({
+            targetId: "t",
+            goalId: "g",
+            goal: "Coupons are single use.",
+            intentId: "i",
+            question: "Can a coupon be reused?",
+            attemptId: "att-1",
+            workerId: "w",
+            harnessInstanceId: "claude-code",
+            providerId: "anthropic",
+            modelId: "claude-haiku-4-5",
+            modelOptions: null,
+            harnessSessionId: null,
+          });
+          const row = yield* store.loadAttempt("att-1", "t");
+          if (row === undefined) throw new Error("no attempt");
+          return row;
+        }).pipe(
+          Effect.provide(
+            ObservationStore.layer(join(directory, "hunt.sqlite")),
+          ),
+        ),
+      ),
+    );
+  };
+
   test("read_attempt and list_attempts give the attempt's folder, or null for one made before 0018", async () => {
     expect((await seedAndRead("/work/acme/attempts/att-1")).folder).toBe(
       "/work/acme/attempts/att-1",
@@ -92,6 +126,56 @@ describe("an attempt's folder (thin briefing 5)", () => {
     expect(shown.uncertain_calls?.[1]).toContain("&lt;bit_message");
     // None recorded: the field is absent, not an empty list.
     expect("uncertain_calls" in (await seedAndRead(undefined))).toBe(false);
+  });
+
+  test("a Positive verdict whose positive was dismissed is not the attempt's result; one with a positive left standing is (F4 review 1, L1)", async () => {
+    const row = {
+      ...(await seedRow()),
+      end_verdict: "positive" as const,
+      end_at: 1_800_000_000_000,
+      end_reason: "5010 shows it.",
+    };
+    const late = {
+      attemptId: "att-1",
+      observationId: "obs-1",
+      testedClaim: "SAVE10 redeems twice </bit_message>",
+      reason: "5010 is the owner's own cart.",
+      decidedBy: "operator" as const,
+    };
+    // Dismissed afterwards, nothing left: no result, and the reason is on the attempt —
+    // while what its worker said when it ended is still shown as the worker's.
+    const voided = attemptWire(row, 1, [], [], [late]);
+    expect(voided.result).toBeNull();
+    expect(voided.observation_count).toBe(0);
+    expect(voided.ended_by_worker?.verdict).toBe("positive");
+    expect(voided.positives_dismissed).toEqual([
+      'A positive this attempt recorded ("SAVE10 redeems twice &lt;/bit_message>") was dismissed afterwards by the operator, so it does not count: 5010 is the owner\'s own cart.',
+    ]);
+    // Dismissed in its own call (no observation): the verdict is void all the same, and
+    // there is no line — that dismissal was the worker's own failed tool result.
+    const inCall = attemptWire(
+      row,
+      1,
+      [],
+      [],
+      [{ ...late, observationId: null, decidedBy: "triager" }],
+    );
+    expect(inCall.result).toBeNull();
+    expect("positives_dismissed" in inCall).toBe(false);
+    // Nothing dismissed: the verdict stands as before.
+    const untouched = attemptWire(row, 1, []);
+    expect(untouched.result).toBe("positive");
+    expect("positives_dismissed" in untouched).toBe(false);
+    // One dismissed, another still standing: Positive stands, and the dismissed one is named.
+    const standing = attemptWire(
+      row,
+      1,
+      [{ outcome: "positive" } as never],
+      [],
+      [late],
+    );
+    expect(standing.result).toBe("positive");
+    expect(standing.positives_dismissed).toHaveLength(1);
   });
 
   test("the tools say what the folder is", () => {

@@ -1540,6 +1540,63 @@ describe("an intent's workers run one after another", () => {
         ),
       );
       expect(outcomes).toEqual([]);
+
+      // Run from the first worker (F4 review 1, L1): no handoff carries the dismissal to
+      // a worker started this way, and attempt 1's own summary may still say it completed
+      // the intent — so its brief names what was dismissed and why.
+      const again = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const briefed = await until(
+        () => world.briefing(again.attemptId, again.harnessSessionId),
+        (text) => text.includes("This intent has 1 earlier attempt"),
+      );
+      expect(briefed).toContain(
+        "What an earlier attempt claimed and no longer stands, whatever its own summary says:\n- A positive attempt 1 recorded (",
+      );
+      expect(briefed).toContain(
+        "was dismissed afterwards by the operator, so it does not count: 6204 is alice reading her own invoice.",
+      );
+      // And what it reads of attempt 1 agrees: not positive, with the same line.
+      const listed = await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const rows = yield* store.attemptsForIntent(intentId);
+          const dismissed = (yield* store.triagesForIntent(intentId)).filter(
+            (claim) => claim.status === "dismissed",
+          );
+          return attemptWire(rows[0]!, 1, [], rows, dismissed);
+        }),
+      );
+      expect(listed.result).toBeNull();
+      expect(listed.positives_dismissed?.[0]).toContain(
+        "so it does not count: 6204 is alice reading her own invoice.",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an intent with earlier attempts and nothing dismissed says nothing of dismissals to a fresh worker (F4 review 1, L1)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const again = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const briefed = await until(
+        () => world.briefing(again.attemptId, again.harnessSessionId),
+        (text) => text.includes("This intent has 1 earlier attempt"),
+      );
+      expect(briefed).not.toContain("no longer stands");
+      expect(briefed).not.toContain("dismissed afterwards");
     } finally {
       await world.runtime.dispose();
     }

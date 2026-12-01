@@ -159,14 +159,29 @@ export const senderMessageOf = (framing: string): string | undefined => {
  * (goal-loop slice 5a): only when the intent has earlier attempts (a reopened intent, a
  * worker after a restart), so a fresh first attempt's brief is unchanged.
  */
-export const earlierAttemptsNote = (count: number): string =>
+export const earlierAttemptsNote = (
+  count: number,
+  /**
+   * The positives earlier attempts recorded that were dismissed afterwards (findings loop
+   * F4; F4 review 1, L1), one line each. A worker started from the first worker again has
+   * no handoff to carry them, and an earlier attempt's own summary may still say it
+   * completed the intent — so the brief says what no longer stands.
+   */
+  dismissed?: string,
+): string =>
   count === 0
     ? ""
     : `This intent has ${String(count)} earlier attempt${count === 1 ? "" : "s"}. You can read them with
 list_attempts and read_attempt(attempt_id): each attempt's status, worker, handoff
 summary, observations and transcript as far as bit can read it. Read them before you
 start, so you do not repeat what was already tried.
-`;
+${
+  dismissed === undefined || dismissed.trim() === ""
+    ? ""
+    : `What an earlier attempt claimed and no longer stands, whatever its own summary says:
+${dismissed}
+`
+}`;
 
 /**
  * Where a worker works (goal port W1): its own folder, the target's shared folder, and the
@@ -311,6 +326,11 @@ export interface WorkerBriefInput {
   readonly continuationNote?: string | undefined;
   /** How many attempts the intent had before this one (slice 5a). Absent: none. */
   readonly earlierAttempts?: number | undefined;
+  /**
+   * Their positives that were dismissed after they were recorded, one line each (F4 review
+   * 1, L1). Absent: none was.
+   */
+  readonly earlierDismissed?: string | undefined;
   /** Where it works (goal port W1). Absent: a target without a folder of its own. */
   readonly folders?: WorkerFolders | undefined;
   /** The skills chosen for its intent, by name, in order (findings loop F3). Absent: none. */
@@ -321,7 +341,10 @@ export interface WorkerBriefInput {
 export const workerBriefValues = (input: WorkerBriefInput) => ({
   variables: {
     intent_question: input.question,
-    earlier_attempts: earlierAttemptsNote(input.earlierAttempts ?? 0),
+    earlier_attempts: earlierAttemptsNote(
+      input.earlierAttempts ?? 0,
+      input.earlierDismissed,
+    ),
     intent_skills: intentSkillsNote(input.skills ?? []),
   },
   blocks: {
