@@ -1958,6 +1958,63 @@ describe("what the triage of a result is held to", () => {
     }
   });
 
+  test("the same-evidence guard stops the same requests in the same session — across a reopen too — and nothing wider: one more request, or the chain's next worker, is checked again (F5 review 2, L1)", async () => {
+    const { by, end, intentId } = await checked("fact_check");
+    const confirmed = (as: Worker) =>
+      as.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      });
+    const cited = async (attemptId: string) =>
+      (await claims(attemptId))
+        .filter((each) => each.subject === "result")
+        .map((each) => each.requests.map((request) => request.caidoId));
+    script.push({ status: "dismissed", reason: "5012 shows part of it." });
+    expect(refused(await end(op("end")))).toContain("dismissal 1 of 3");
+    const ran = checks;
+
+    // The session reopened by a later attempt (a pause, a Resume): the same worker, and
+    // the same request cited again. The guard follows the session — no check.
+    await withStore((store) =>
+      store.settleAttempt(by.attemptId, "interrupted"),
+    );
+    const resumed = await worker(intentId, { continues: by });
+    await observe(resumed, "positive", "The same request, said again.", "5012");
+    const again = await confirmed(resumed);
+    expect(again.data["reason"]).toBe("invalid");
+    expect(refused(again)).toContain(
+      "The triager already dismissed this result over the requests cited now",
+    );
+    expect(checks).toBe(ran);
+    expect(await cited(resumed.attemptId)).toEqual([]);
+
+    // One more request id is all a new check takes — bit compares ids, and cannot tell
+    // a replay of the same request from new evidence. It is checked again, over the old
+    // request and the new one together, and the triager's verdict is what decides.
+    await observe(resumed, "positive", "The same request, replayed.", "5013");
+    script.push({ status: "dismissed", reason: "Nor does 5013 show it." });
+    expect(refused(await confirmed(resumed))).toContain("dismissal 2 of 3");
+    expect(checks).toBe(ran + 1);
+    expect(await cited(resumed.attemptId)).toEqual([["5012", "5013"]]);
+
+    // The chain's next worker is a session of its own: the first request, cited again,
+    // gets a fresh check and three fresh dismissals.
+    await withStore((store) =>
+      store.settleAttempt(resumed.attemptId, "interrupted"),
+    );
+    const next = await worker(intentId, { index: 1 });
+    await observe(next, "positive", "The first request, cited again.", "5012");
+    script.push({
+      status: "dismissed",
+      reason: "5012 still shows part of it.",
+    });
+    expect(refused(await confirmed(next))).toContain("dismissal 1 of 3");
+    expect(checks).toBe(ran + 2);
+    expect(await cited(next.attemptId)).toEqual([["5012"]]);
+  });
+
   test("a result's dismissals are counted across a session a later attempt reopened: the third is the third (F5 review 1, L6)", async () => {
     const { by, end, intentId } = await checked("fact_check");
     for (const number of [1, 2]) {

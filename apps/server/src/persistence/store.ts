@@ -5219,14 +5219,24 @@ const makeStore = Effect.fnUntraced(function* () {
                 });
               }
               /*
-               * A dismissed result is checked again only over evidence the triager has
-               * not seen (F5 review 1, F2). Seen live: the same requests sent again with
-               * a reason that set one clause of the statement aside were ruled valid, and
-               * a weak triager's verdict on identical evidence is not stable from run to
-               * run either. So a call whose every cited request was already under a
-               * dismissed check of this result — in this attempt or one whose session it
-               * reopened — starts no triage: the worker is told the statement is fixed
-               * and what it can still do.
+               * The same-evidence guard (F5 review 1, F2): a dismissed result sent again
+               * over **the same requests, in the same harness session** starts no triage.
+               * Seen live: the same requests sent again with a reason that set one clause
+               * of the statement aside were ruled valid, and a weak triager's verdict on
+               * identical evidence is not stable from run to run either. So a call whose
+               * every cited request id was already under a dismissed check of this result
+               * — in this attempt or one whose session it reopened — is refused: the
+               * worker is told the statement is fixed and what it can still do.
+               *
+               * That is all it stops (F5 review 2, L1), and on purpose. It compares
+               * request ids, because bit never reads the proxy and cannot compare what
+               * two requests show. A worker that cites one more request — new evidence,
+               * or the same request replayed under a new id — is checked again, over the
+               * old requests and the new one together; and the chain's next worker, in a
+               * session of its own, gets a fresh check. So the guard is a filter behind
+               * the fixed statement, which is what stops a narrowed claim: it saves a
+               * triager run and a strike on the literal re-send, and it can never refuse
+               * an honest retry.
                */
               const earlier = yield* sql<{
                 requests: string;

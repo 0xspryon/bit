@@ -299,9 +299,10 @@ export const END_ATTEMPT_RESULT_LINES: readonly string[] = [
   "and your attempt carries on. What you check is fixed — a fact check's statement, what a",
   "verification reproduces — and your reason cannot narrow it: shown only in part, it is",
   "'not_confirmed' / 'not_reproduced'. To have it checked again, record new requests that",
-  "show the whole of it and call again under a new operation_id; the same requests are",
-  "not checked twice. If it could not check, your attempt ends and the result waits for",
-  "the operator.",
+  "show the whole of it and call again under a new operation_id: it is then checked over",
+  "every request you cite. Sent again over the same requests alone, it is refused without",
+  "a check. If it could not check, your attempt ends and the result waits for the",
+  "operator.",
 ];
 
 const STILL_RUNNING = "Nothing was recorded and your attempt is still running.";
@@ -563,7 +564,7 @@ export const resultDismissedDetail = (input: {
   const fixed = fixedStatementRule(input.kind);
   return input.dismissal >= MAX_RESULT_DISMISSALS
     ? `${head} That was the last check of this result: the requests you cited do not show it. ${fixed} Carry on if there is something left to test; the result you can still give is ${fallback} and inconclusive_reason 'triage_dismissed', under a new operation_id.`
-    : `${head} ${fixed} If other requests show the whole of it, record them with record_observation as a positive, citing them, then call end_attempt with ${field} again under a new operation_id: the requests already checked are not checked a second time.`;
+    : `${head} ${fixed} If other requests show the whole of it, record them with record_observation as a positive, citing them, then call end_attempt with ${field} again under a new operation_id: it is then checked again, over every request you cite. Sent again over the same requests alone, it is refused without a check.`;
 };
 
 /**
@@ -584,10 +585,15 @@ export const resultVoidedDetail = (input: {
 
 /**
  * What `end_attempt` says to a positive result sent again over **only the requests an
- * earlier check of it already dismissed** (F5 review 1, F2): it is not checked again. A
- * new reason does not change what the requests show — that was the route by which a
- * dismissed result was accepted after rewording — so a second check needs evidence the
- * triager has not seen. Starts no triage and counts as no dismissal.
+ * earlier check of it already dismissed, in the same harness session** (F5 review 1, F2):
+ * it is not checked again. A new reason does not change what the requests show — that was
+ * the route by which a dismissed result was accepted after rewording. Starts no triage
+ * and counts as no dismissal.
+ *
+ * It stops that literal re-send and nothing wider (F5 review 2, L1): what is compared is
+ * request ids. One more cited request — new evidence, or the same request replayed — is
+ * checked again over the whole set, and the chain's next worker is checked afresh. What
+ * holds a narrowed claim out is the fixed statement the triager is given, not this.
  */
 export const resultSameEvidenceRefusal = (kind: IntentKind): string => {
   const field = RESULT_FIELD[kind] ?? "the result";
