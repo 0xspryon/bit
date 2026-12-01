@@ -36,6 +36,7 @@ import {
 } from "effect";
 
 import { ControlPlaneEndpoint } from "../http/controlPlane";
+import { intentViewsOf } from "../http/intentViews";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
   ObservationStore,
@@ -910,6 +911,57 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
     const record = String(read.data["record"]);
     expect(record).toContain("negative · markers_absent");
     expect(record).toContain("N1: observed — request 5010");
+  });
+
+  test("the page's view of a finding intent: its markers with the newest report, what it builds on, and its result", async () => {
+    const { by, intentId, base } = await readyFindingWorker();
+    await by.call("end_attempt", {
+      operation_id: op("end"),
+      verdict: "negative",
+      finding_result: "markers_absent",
+      marker_results: results("not_observed", "observed", "observed"),
+      ...END,
+    });
+    const view = async (id: string) => {
+      const stored = await withStore((store) => store.intent(id));
+      if (stored === undefined) throw new Error(`no intent ${id}`);
+      const [only] = await withStore((store) => intentViewsOf(store, [stored]));
+      if (only === undefined) throw new Error(`no view of ${id}`);
+      return only;
+    };
+    const finding = await view(intentId);
+    expect(finding.kind).toBe("finding");
+    expect(
+      finding.markers?.map((marker) => [
+        marker.id,
+        marker.result,
+        marker.note,
+        marker.attemptNumber,
+      ]),
+    ).toEqual([
+      ["P1", "not_observed", "request 5012", 1],
+      ["A1", "observed", "request 5012", 1],
+      ["N1", "observed", "request 5010", 1],
+    ]);
+    expect(finding.linkedIntents?.map((each) => each.intentId)).toEqual([
+      base.intentId,
+    ]);
+    expect(finding.linkedIntents?.[0]?.observations).toEqual([
+      {
+        observationId: base.observationId,
+        outcome: "negative",
+        line: expect.stringContaining("What was seen for"),
+      },
+    ]);
+    // Its attempt carries the result it gave, for its chip.
+    expect(finding.attemptList[0]?.end?.result).toBe("markers_absent");
+    // The intent is still claimed here (no chain ran): its result reads open until it ends.
+    expect(finding.result?.state).toBe("open");
+    // The exploration intent it builds on names it; an exploration intent has no kind.
+    const lead = await view(base.intentId);
+    expect(lead.kind).toBeUndefined();
+    expect(lead.usedBy).toEqual([intentId]);
+    expect(lead.markers).toBeUndefined();
   });
 
   test("the inconclusive reason the refusal names is accepted, with a control that did not hold", async () => {

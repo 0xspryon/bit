@@ -13,10 +13,19 @@
   let {
     status,
     label = true,
+    words,
+    notConfirmed = false,
   }: {
     status: IntentStatus;
     /** Draw the words too (the table); the filter's menu draws its own. */
     label?: boolean;
+    /**
+     * The status in its intent's kind's own words (findings loop F5, A9b K4): "Completed ·
+     * Not confirmed" where an exploration says "Completed · Negative". Absent: the status's.
+     */
+    words?: string | undefined;
+    /** A finding intent, fact check or verification that did not confirm: ∅, never −. */
+    notConfirmed?: boolean;
   } = $props();
 </script>
 
@@ -32,6 +41,8 @@
       <IconCheck width="11" height="11" />
     {:else if status === "completed_inconclusive"}
       <span class="glyph">?</span>
+    {:else if notConfirmed}
+      <span class="glyph empty" data-not-confirmed>∅</span>
     {:else if status === "completed_negative"}
       <span class="glyph minus">−</span>
     {:else if status === "closed_by_planner"}
@@ -40,7 +51,7 @@
       <IconClose width="10" height="10" />
     {/if}
   </span>
-  {#if label}{intentStatusLabel(status)}{/if}
+  {#if label}{words ?? intentStatusLabel(status)}{/if}
 </span>
 
 <style>

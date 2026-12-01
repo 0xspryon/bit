@@ -17,6 +17,8 @@ import {
   type IntentAttemptView,
   type IntentHistoryEntry,
   type IntentView,
+  type IntentMarkerView,
+  type LinkedIntentView,
   type IntentWorker,
   type Observation,
   type ObservationOutcome,
@@ -26,6 +28,8 @@ import {
   intentInconclusiveReason,
 } from "@bit/contracts";
 import { Effect, Option } from "effect";
+
+import { attemptEndFacts, intentResultOf } from "../briefing/intentResult";
 
 import { observationConditions } from "../mcp/attemptReads";
 import { windDownEndOfRow } from "../persistence/windDownStore";
@@ -42,6 +46,7 @@ import {
   effectiveChain,
   isDismissedResult,
   positiveVerdictVoided,
+  storedMarkerResults,
   withIntentSuggestion,
 } from "../run/workerChain";
 
@@ -579,6 +584,16 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
         roundNumbers.set(round.roundId, index + 1);
       });
     }
+    // Which finding intents build on each exploration intent, per goal (findings loop F5).
+    const usedBy = new Map<string, ReadonlyMap<string, readonly string[]>>();
+    for (const goalId of goalIds)
+      usedBy.set(
+        goalId,
+        yield* Effect.orElseSucceed(
+          store.findingLinksForGoal(goalId),
+          () => new Map<string, readonly string[]>(),
+        ),
+      );
     const views: IntentView[] = [];
     for (const intent of intents) {
       views.push(
@@ -586,6 +601,7 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
           defaultWorker: defaults.get(intent.goalId),
           roundNumber: (roundId) => roundNumbers.get(roundId) ?? null,
           ended: ended.has(intent.goalId),
+          usedBy: usedBy.get(intent.goalId)?.get(intent.intentId) ?? [],
         }),
       );
     }
@@ -601,11 +617,32 @@ const intentViewOf = (
     readonly roundNumber: (roundId: string) => number | null;
     /** The goal has ended: nothing checks its intents again. */
     readonly ended?: boolean | undefined;
+    /** The finding intents that build on this intent (findings loop F5). */
+    readonly usedBy?: readonly string[] | undefined;
   },
 ) =>
   Effect.gen(function* () {
     const attempts = yield* store.attemptsForIntent(intent.intentId);
     const observations = yield* store.observationsForIntent(intent.intentId);
+    // What its kind carries (findings loop F5): the intents a finding intent builds on,
+    // each with the observations it used.
+    const linkedIntents: LinkedIntentView[] = [];
+    for (const linkedId of intent.linkedIntentIds) {
+      const linked = yield* store.intent(linkedId);
+      if (linked === undefined) continue;
+      linkedIntents.push({
+        intentId: linked.intentId,
+        question: linked.question,
+        status: linked.status,
+        observations: [...(yield* store.observationsForIntent(linkedId))]
+          .sort((a, b) => a.sequence - b.sequence)
+          .map((observation) => ({
+            observationId: observation.observationId,
+            outcome: observation.outcome,
+            line: observation.resultLine ?? observation.testedClaim,
+          })),
+      });
+    }
     const steers = yield* store.attemptSteersForIntent(intent.intentId);
     const goalMessages = yield* store.attemptGoalMessagesForIntent(
       intent.intentId,
@@ -927,7 +964,56 @@ const intentViewOf = (
         inconclusiveReason: row.end_inconclusive_reason,
       })),
     );
+    // Where a non-exploration intent stands: the one derivation (`intentResult.ts`).
+    const result = intentResultOf({
+      kind: intent.kind,
+      status: intent.status,
+      attempts: attempts.map(attemptEndFacts),
+      positives: observations
+        .filter((observation) => observation.outcome === "positive")
+        .map((observation) => ({
+          observationId: observation.observationId,
+          attemptId: observation.provenance.attemptId,
+        })),
+      triagePending: unchecked.length > 0,
+    });
+    // Each marker with what the newest attempt that reported marker results saw of it.
+    const reported = [...attempts]
+      .map((row, index) => ({
+        number: index + 1,
+        endAt: row.end_at,
+        results: storedMarkerResults(row.end_marker_results),
+      }))
+      .filter((each) => each.results !== undefined && each.endAt !== null)
+      .sort((a, b) => (a.endAt ?? 0) - (b.endAt ?? 0))
+      .at(-1);
+    const markers: IntentMarkerView[] = intent.markers.map((marker) => {
+      const seen = reported?.results?.find((each) => each.marker === marker.id);
+      return {
+        ...marker,
+        ...(seen === undefined || reported === undefined
+          ? {}
+          : {
+              result: seen.result,
+              ...(seen.note === undefined ||
+              seen.note === null ||
+              seen.note.trim() === ""
+                ? {}
+                : { note: seen.note }),
+              attemptNumber: reported.number,
+            }),
+      };
+    });
     return {
+      // Its kind and what the kind carries (findings loop F5); nothing for exploration.
+      ...(intent.kind === "exploration" ? {} : { kind: intent.kind }),
+      ...(intent.statement === null ? {} : { statement: intent.statement }),
+      ...(markers.length === 0 ? {} : { markers }),
+      ...(linkedIntents.length === 0 ? {} : { linkedIntents }),
+      ...(goal.usedBy === undefined || goal.usedBy.length === 0
+        ? {}
+        : { usedBy: goal.usedBy }),
+      ...(result === undefined ? {} : { result }),
       intentId: intent.intentId,
       goalId: intent.goalId,
       question: intent.question,

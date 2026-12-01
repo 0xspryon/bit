@@ -46,6 +46,10 @@
     startedAutomatically,
     hasUnknownOutcome,
     withReason,
+    intentKindAside,
+    intentKindChip,
+    intentKindStatusLabel,
+    intentNotConfirmed,
     type IntentAction,
   } from "../goalFormat";
   import {
@@ -580,7 +584,19 @@
                       >{intent.question}</span
                     >
                     <span class="anchor">
-                      {#if intent.anchoredTo.length === 0}top-level direction{:else}<span
+                      <!-- Its kind at a glance (findings loop F5, A9b K1): a word chip on
+                           the second line; an exploration intent, the default, has none. -->
+                      {#if intentKindChip(intent) !== undefined}<span
+                          class="kind-chip"
+                          data-kind={intent.kind}>{intentKindChip(intent)}</span
+                        >{" "}{/if}{#if intent.kind === "finding"}built on {(
+                          intent.linkedIntents ?? []
+                        ).length === 1
+                          ? "1 intent"
+                          : `${String((intent.linkedIntents ?? []).length)} intents`}{:else if intent.kind === "fact_check" && intent.statement !== undefined}<span
+                          title={intent.statement}>{intent.statement}</span
+                        >{:else if intent.anchoredTo.length === 0}top-level
+                        direction{:else}<span
                           class="mono"
                           title={intent.anchoredTo.join(", ")}
                           >{[
@@ -590,13 +606,32 @@
                           class="dimension"
                           title={intent.addressesDimension}
                           >{dimensionWords(intent.addressesDimension)}</span
+                        >{/if}{#if (intent.usedBy ?? []).length > 0}{" · "}<span
+                          class="used-by mono"
+                          data-used-by
+                          title={`A finding intent builds on it: ${(intent.usedBy ?? []).join(", ")}`}
+                          >→ {(intent.usedBy ?? []).length === 1
+                            ? "1 finding intent"
+                            : `${String((intent.usedBy ?? []).length)} finding intents`}</span
                         >{/if}
                     </span>
                   </span>
                 </button>
               </td>
               <td class="status-cell">
-                <IntentStatusMark status={intent.status} />
+                <!-- In its kind's own words (findings loop F5, A9b K4): a finding intent
+                     that did not confirm is "Not confirmed" with ∅, never "Negative". -->
+                <IntentStatusMark
+                  status={intent.status}
+                  words={intentKindStatusLabel(intent)}
+                  notConfirmed={intentNotConfirmed(intent)}
+                />
+                {#if intentKindAside(intent) !== undefined}
+                  <!-- How strong the result is: "markers absent · 2 workers". -->
+                  <span class="aside" data-kind-result
+                    >{intentKindAside(intent)}</span
+                  >
+                {/if}
                 {#if hasUnknownOutcome(intent)}
                   <!-- Its newest attempt's outcome is unknown (bug-forge C1 fix 1, M1):
                        an open intent that is not simply open. -->
@@ -1064,6 +1099,21 @@
     font: 400 11px/16px var(--font-sans);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* The kind as a word chip on the second line (A9b K1): quiet, and never colour alone. */
+  .kind-chip {
+    display: inline-block;
+    margin-right: 2px;
+    padding: 0 5px;
+    border: 1px solid var(--border-base);
+    border-radius: 4px;
+    color: var(--text-muted);
+    font: 500 10px/14px var(--font-sans);
+    letter-spacing: 0.02em;
+    vertical-align: 1px;
+  }
+  .used-by {
+    color: var(--text-muted);
   }
   .status-cell {
     padding: 0 12px;

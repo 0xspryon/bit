@@ -642,6 +642,34 @@ export const IntentCapacityWait = Schema.Literals([
 ]);
 export type IntentCapacityWait = typeof IntentCapacityWait.Type;
 
+/** One declared marker with the result its newest reporting attempt gave it. */
+export const IntentMarkerView = Schema.Struct({
+  ...IntentMarker.fields,
+  /** What that attempt saw; absent while no attempt has reported it: "Not checked yet". */
+  result: Schema.optionalKey(MarkerResultValue),
+  /** Its note: what was seen, naming the request. */
+  note: Schema.optionalKey(Schema.String),
+  /** Which attempt of the intent reported it, from 1. */
+  attemptNumber: Schema.optionalKey(Schema.Int),
+});
+export type IntentMarkerView = typeof IntentMarkerView.Type;
+
+/** One exploration intent a finding intent builds on, as its pane lists it. */
+export const LinkedIntentView = Schema.Struct({
+  intentId: Schema.String,
+  question: Schema.String,
+  status: IntentStatus,
+  observations: Schema.Array(
+    Schema.Struct({
+      observationId: Schema.String,
+      outcome: ObservationOutcome,
+      /** The worker's one line, or its tested claim when it recorded none. */
+      line: Schema.String,
+    }),
+  ),
+});
+export type LinkedIntentView = typeof LinkedIntentView.Type;
+
 export const IntentView = Schema.Struct({
   intentId: Schema.String,
   goalId: Schema.String,
@@ -744,6 +772,28 @@ export const IntentView = Schema.Struct({
    * does. Absent otherwise.
    */
   heldByTriage: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * What the intent is for (findings loop F5, `intentKind.ts`). Absent is an exploration
+   * intent — the quiet default, and every intent made before kinds existed.
+   */
+  kind: Schema.optionalKey(IntentKind),
+  /** What a fact-check intent checks, in the planner's words. */
+  statement: Schema.optionalKey(Schema.String),
+  /**
+   * A finding intent's markers, declared before any worker ran and never edited — each
+   * with what the newest attempt that reported marker results saw of it, once one has.
+   */
+  markers: Schema.optionalKey(Schema.Array(IntentMarkerView)),
+  /** The exploration intents a finding intent builds on, with the observations it used. */
+  linkedIntents: Schema.optionalKey(Schema.Array(LinkedIntentView)),
+  /** The finding intents that build on this one, oldest first; absent when none does. */
+  usedBy: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Where a non-exploration intent stands, in its kind's words (`intentResultPhrase`):
+   * confirmed, not confirmed with how many workers reached it, inconclusive with its
+   * reason, open, triage pending or withdrawn. Absent for an exploration intent.
+   */
+  result: Schema.optionalKey(IntentResultView),
 });
 export type IntentView = typeof IntentView.Type;
 

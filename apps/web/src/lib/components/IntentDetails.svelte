@@ -29,6 +29,7 @@
   import AttemptChip from "./AttemptChip.svelte";
   import Button from "./Button.svelte";
   import MenuButton from "./MenuButton.svelte";
+  import IntentKindBlock from "./IntentKindBlock.svelte";
   import TriagePendingCard from "./TriagePendingCard.svelte";
   import TriageRecords from "./TriageRecords.svelte";
   import {
@@ -467,6 +468,13 @@
       <strong>{outcome}</strong>
     </div>
   {/if}
+
+  <!-- What its kind carries (findings loop F5, A9b K2–K4): a finding intent's claim, its
+       markers before and after a worker reported them, and what it builds on. -->
+  <IntentKindBlock
+    {intent}
+    onopen={(intentId) => (app.intentExpanded = intentId)}
+  />
 
   {#if (intent.triagePending ?? []).length > 0}
     <!-- Positives nobody has checked (findings loop F4, A9b K6): each holds the intent open. -->

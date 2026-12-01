@@ -36,6 +36,7 @@ import { attemptEndFacts, intentResultOf } from "../briefing/intentResult";
 import { observationRecord } from "../briefing/goalBriefing";
 import type { ObservationStore, StoredIntent } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { storedMarkerResults } from "../run/workerChain";
 import { evidenceLines } from "./attemptReads";
 import { McpInvocation } from "./invocation";
 
@@ -144,16 +145,6 @@ export const WorkerReadIntent = Tool.make("read_intent", {
   failure: ReadIntentRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
-
-const decodeMarkerResults = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Array(MarkerResult)),
-);
-
-/** An attempt's stored marker results, or none when the column is empty or unreadable. */
-export const storedMarkerResults = (
-  json: string | null,
-): readonly MarkerResult[] | undefined =>
-  json === null ? undefined : Option.getOrUndefined(decodeMarkerResults(json));
 
 const oneLine = (text: string): string =>
   neutraliseTag(text).replace(/\s+/g, " ").trim();

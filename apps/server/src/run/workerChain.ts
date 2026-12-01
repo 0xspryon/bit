@@ -31,7 +31,12 @@ import {
   toolInputLine,
   type MessageEntry,
 } from "../harness/agentHarness";
-import type { AttemptEndView } from "@bit/contracts";
+import {
+  AttemptResult,
+  MarkerResult,
+  type AttemptEndView,
+} from "@bit/contracts";
+import { Option, Schema } from "effect";
 import type { AttemptRow, StoredIntent } from "../persistence/store";
 
 /**
@@ -107,6 +112,8 @@ export const attemptEndOf = (
       | "end_reason"
       | "end_summary"
       | "end_inconclusive_reason"
+      | "end_result"
+      | "end_marker_results"
     >
   >,
 ): AttemptEndView | undefined =>
@@ -122,7 +129,27 @@ export const attemptEndOf = (
         reason: row.end_reason ?? "",
         summary: row.end_summary ?? null,
         at: row.end_at,
+        // The result it gave beside the verdict, and what it saw of each marker (F5).
+        ...(isAttemptResult(row.end_result) ? { result: row.end_result } : {}),
+        ...(storedMarkerResults(row.end_marker_results) === undefined
+          ? {}
+          : {
+              markerResults: storedMarkerResults(row.end_marker_results) ?? [],
+            }),
       };
+
+const isAttemptResult = Schema.is(AttemptResult);
+const decodeMarkerResults = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(MarkerResult)),
+);
+
+/** An attempt's stored marker results, or none when the column is empty or unreadable. */
+export const storedMarkerResults = (
+  json: string | null | undefined,
+): readonly MarkerResult[] | undefined =>
+  json === null || json === undefined
+    ? undefined
+    : Option.getOrUndefined(decodeMarkerResults(json));
 
 export const handoffOutcomeOf = (
   attempt: Pick<AttemptRow, "status" | "stopped_at"> &
