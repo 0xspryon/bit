@@ -37,6 +37,7 @@
  * sections, and a provider's prefix cache reuses only the framing before the briefing.
  */
 import {
+  CONTESTED_MARK,
   intentInconclusiveReason,
   intentResultPhrase,
   withInconclusiveReason,
@@ -630,6 +631,9 @@ export const observationLine = (entry: BriefedObservation): string => {
     parts.push(
       `triage pending${entry.triagePending === null ? "" : ` (${TRIAGE_CAUSE_LABELS[entry.triagePending].toLowerCase()})`}`,
     );
+  // Its own attempt's result check was dismissed over a request it cites (F5 review 1,
+  // L8 / M3): not settled, whatever its own triage said.
+  if (entry.contested === true) parts.push(CONTESTED_MARK);
   // A finding intent built on its intent (findings loop F5): the lead was taken up.
   if (entry.usedBy !== undefined && entry.usedBy.length > 0)
     parts.push(`→ ${entry.usedBy.join(", ")}`);

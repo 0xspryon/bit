@@ -281,6 +281,44 @@ const cardButton = (name: string): HTMLButtonElement => {
 const calls = (fake: FakeServer, method: string) =>
   fake.calls.filter((call) => call.method === method);
 
+describe("an observation its own attempt's result check contests (F5 review 1, L8 / M3)", () => {
+  test("its row carries the mark beside its triage chip, with who dismissed the result and why; an uncontested one has none", async () => {
+    await openGoal("int_1", (fake) => {
+      fake.onGoalObservations = () =>
+        ok({
+          observations: [
+            {
+              ...OBSERVATION,
+              triage: {
+                triageId: "tri_3",
+                status: "valid",
+                cause: null,
+                decidedBy: "triager",
+                contested: {
+                  triageId: "tri_8",
+                  reason: "6204 shows the limit documented, not enforced.",
+                  decidedBy: "triager",
+                },
+              },
+            },
+          ],
+        });
+    });
+    const chips = [...document.querySelectorAll("[data-triage-status]")];
+    expect(chips.map((each) => text(each))).toEqual(["Triage · valid"]);
+    const mark = document.querySelector("[data-contested]");
+    expect(text(mark)).toBe("Contested by its attempt's result check");
+    expect(mark?.getAttribute("title")).toBe(
+      "The triager dismissed the result this attempt ended with over a request this observation cites: 6204 shows the limit documented, not enforced. The observation still stands; bit does not decide between the two checks.",
+    );
+  });
+
+  test("an observation whose triage is uncontested shows no mark", async () => {
+    await openGoal("int_1");
+    expect(document.querySelector("[data-contested]")).toBeNull();
+  });
+});
+
 describe("the triage-pending card on a result (F5 review 1, L1)", () => {
   test("it names the result, never the observation the result rests on", async () => {
     await openGoal("int_3", (fake) => {

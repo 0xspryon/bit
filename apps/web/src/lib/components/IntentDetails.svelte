@@ -1071,6 +1071,16 @@
                       : "Triage · valid"
                     : `Triage pending${observation.triage.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[observation.triage.cause].toLowerCase()}`}`}</span
                 >
+                {#if observation.triage.contested !== undefined}
+                  <!-- Its own attempt's result check was dismissed over a request it
+                       cites (F5 review 1, L8 / M3): it stands, and is not settled. -->
+                  <span
+                    class="triage-chip contested"
+                    data-contested
+                    title={`${observation.triage.contested.decidedBy === "operator" ? "You" : "The triager"} dismissed the result this attempt ended with over a request this observation cites${observation.triage.contested.reason === null ? "" : `: ${observation.triage.contested.reason}`} The observation still stands; bit does not decide between the two checks.`}
+                    >Contested by its attempt's result check</span
+                  >
+                {/if}
               {/if}
             </div>
             <p class="claim">{observation.testedClaim}</p>
@@ -1427,6 +1437,10 @@
   }
   .triage-chip.valid {
     border-style: solid;
+  }
+  .triage-chip.contested {
+    border: 1px solid var(--state-border-warning);
+    color: var(--state-fg-warning);
   }
   .triage-pending {
     display: flex;

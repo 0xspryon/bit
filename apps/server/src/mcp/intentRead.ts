@@ -18,6 +18,7 @@
  * nothing of another goal's intent is named.
  */
 import {
+  CONTESTED_MARK,
   INTENT_KIND_LABELS,
   IntentKind,
   IntentMarker,
@@ -154,6 +155,9 @@ const observationIndexLine = (observation: Observation): string =>
     observation.resultLine === null
       ? `tested claim: ${oneLine(observation.testedClaim)}`
       : `result: ${oneLine(observation.resultLine)}`
+  }${
+    // Not settled once its own attempt's result check disagreed (F5 review 1, L8 / M3).
+    observation.triage?.contested === undefined ? "" : ` · ${CONTESTED_MARK}`
   }`;
 
 /**

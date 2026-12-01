@@ -389,6 +389,10 @@ export const briefedObservations = (input: {
         ...(observation.triage?.status === "pending"
           ? { triagePending: observation.triage.cause }
           : {}),
+        // Its attempt's result check disagreed with it (F5 review 1, L8 / M3).
+        ...(observation.triage?.contested === undefined
+          ? {}
+          : { contested: true as const }),
         // The finding intents that took this lead up (findings loop F5).
         ...((input.usedBy?.get(observation.provenance.intentId) ?? [])
           .length === 0

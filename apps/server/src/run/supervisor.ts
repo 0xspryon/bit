@@ -91,6 +91,7 @@ import {
   deriveIntentOutcome,
   type IntentOutcomeStatus,
   type ModelOptionSelection,
+  type Observation,
   type ObservationOutcome,
   type RunStarted,
   type RunningAttempt,
@@ -227,6 +228,7 @@ import {
   lastRequestsOf,
   isDismissedResult,
   lateDismissalLine,
+  contestedLine,
   positiveVerdictVoided,
   unendedOutcomes,
 } from "./workerChain";
@@ -2791,10 +2793,21 @@ const make = Effect.fnUntraced(function* (options?: {
       store.lateDismissalsOf(attempt.id),
       () => [],
     );
-    const dismissedNote =
-      dismissed.length === 0
-        ? undefined
-        : dismissed.map((each) => lateDismissalLine(each)).join("\n");
+    // Observations of it that its own result check contests (F5 review 1, L8 / M3): the
+    // next worker is told which, and why, beside what was dismissed outright.
+    const contested = (yield* Effect.orElseSucceed(
+      store.observationsForIntent(intent.intentId),
+      () => [] as readonly Observation[],
+    )).filter(
+      (observation) =>
+        observation.provenance.attemptId === attempt.id &&
+        observation.triage?.contested !== undefined,
+    );
+    const notes = [
+      ...dismissed.map((each) => lateDismissalLine(each)),
+      ...contested.map(contestedLine),
+    ];
+    const dismissedNote = notes.length === 0 ? undefined : notes.join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null
         ? plannerStopNote(attempt.stop_reason, attempt.stop_message)

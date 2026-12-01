@@ -8881,6 +8881,62 @@ const makeStore = Effect.fnUntraced(function* () {
           cause: row.cause,
           decidedBy: row.decided_by,
         });
+      /*
+       * Contested by its attempt's result check (F5 review 1, L8 / M3): for each triaged
+       * positive that cites a request, the newest **settled** check of the result its own
+       * attempt ended with, over a request it cites. Dismissed: the two triage points
+       * disagree on the same evidence, and the observation says so. Valid: they agree.
+       */
+      const attempts = [
+        ...new Set(
+          observations
+            .filter(
+              (each) =>
+                slice.includes(each.observationId) &&
+                each.outcome === "positive" &&
+                triages.has(each.observationId),
+            )
+            .map((each) => each.provenance.attemptId),
+        ),
+      ];
+      if (attempts.length > 0) {
+        const checks = yield* sql<{
+          id: string;
+          attempt_id: string;
+          status: "valid" | "dismissed";
+          verdict_reason: string | null;
+          decided_by: "triager" | "operator" | null;
+          requests: string;
+        }>`SELECT id, attempt_id, status, verdict_reason, decided_by, requests
+            FROM observation_triage
+            WHERE attempt_id IN ${sql.in(attempts)}
+              AND subject = 'result' AND status IN ('valid', 'dismissed')
+            ORDER BY updated_at, id`.pipe(
+          Effect.mapError(asDatabaseError("query")),
+        );
+        for (const observation of observations) {
+          const state = triages.get(observation.observationId);
+          const own = requests.get(observation.observationId);
+          if (state === undefined || own === undefined) continue;
+          const mine = new Set(own.map((each) => each.caidoId));
+          const last = checks
+            .filter(
+              (check) =>
+                check.attempt_id === observation.provenance.attemptId &&
+                citedIdsOf(check.requests).some((id) => mine.has(id)),
+            )
+            .at(-1);
+          if (last?.status === "dismissed")
+            triages.set(observation.observationId, {
+              ...state,
+              contested: {
+                triageId: last.id,
+                reason: last.verdict_reason,
+                decidedBy: last.decided_by,
+              },
+            });
+        }
+      }
     }
     return observations.map((observation) => {
       const cited = requests.get(observation.observationId);

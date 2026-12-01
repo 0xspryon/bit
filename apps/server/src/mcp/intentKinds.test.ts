@@ -25,7 +25,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { TriageCause } from "@bit/contracts";
+import { CONTESTED_MARK, type TriageCause } from "@bit/contracts";
 import {
   Deferred,
   Effect,
@@ -1379,6 +1379,132 @@ for (const kind of ["fact_check", "verification"] as const)
       ).toEqual(["positive"]);
     });
   });
+
+describe("an observation its own attempt's result check contests is marked, not dismissed (F5 review 1, L8 / M3)", () => {
+  test("a result dismissed over a request a valid observation cites marks that observation contested wherever it is read; a later check that stands takes the mark away", async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute, and enforces it.",
+      question: "Read the limits route, then send 40 requests in a minute.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const by = await worker(intentId);
+    // The observation goes through its own triage, which calls it valid.
+    script.push({ status: "valid", reason: "185 shows the documented limit." });
+    const recorded = await by.call(
+      "record_observation",
+      multiCaseWireArgs({
+        operation_id: op("obs"),
+        tested_claim: "The limits route documents 30 a minute, per account.",
+        requests: [{ caido_id: "185", kind: "sent" }],
+      }),
+    );
+    expect(recorded.isError).toBe(false);
+    const observationId = String(recorded.data["observation_id"]);
+    const read = async () =>
+      (await withStore((store) => store.observationsForIntent(intentId))).find(
+        (each) => each.observationId === observationId,
+      );
+    expect((await read())?.triage).toEqual({
+      triageId: expect.any(String),
+      status: "valid",
+      cause: null,
+      decidedBy: "triager",
+    });
+
+    // The result over the same request is dismissed: the two checks do not agree.
+    script.push({
+      status: "dismissed",
+      reason:
+        "185 shows the limit documented; no cited request shows it enforced.",
+    });
+    const end = (operationId: string) =>
+      by.call("end_attempt", {
+        operation_id: operationId,
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      });
+    refused(await end(op("end")));
+    const contested = (await read())?.triage?.contested;
+    expect(contested).toEqual({
+      triageId: expect.any(String),
+      reason:
+        "185 shows the limit documented; no cited request shows it enforced.",
+      decidedBy: "triager",
+    });
+    // It is not dismissed: it still counts, with its own triage as it was.
+    expect((await read())?.triage?.status).toBe("valid");
+    expect(
+      await withStore((store) => store.attemptOutcomes(by.attemptId)),
+    ).toEqual(["positive"]);
+
+    // Every reader of the observation has the mark. A worker's list and read:
+    const attempt = await by.call("read_attempt", {
+      attempt_id: by.attemptId,
+    });
+    const line = (
+      attempt.data["observations"] as Record<string, unknown>[]
+    ).find((each) => each["observation_id"] === observationId);
+    expect(String(line?.["triage"])).toBe(
+      `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result its attempt ended with over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
+    );
+    // The planner's read of the intent, one line each, and its brief.
+    const planned = await planner("read_intent", { intent_id: intentId });
+    expect(String(planned.data["record"])).toContain(
+      `- ${observationId} · positive · `,
+    );
+    expect(
+      String(planned.data["record"])
+        .split("\n")
+        .find((each) => each.startsWith(`- ${observationId} `)),
+    ).toEndWith(` · ${CONTESTED_MARK}`);
+    const briefed = async () =>
+      (
+        await withStore((store) =>
+          buildGoalBriefing(GOAL).pipe(
+            Effect.provideService(ObservationStore, store),
+          ),
+        )
+      ).rendered
+        .split("\n")
+        .find((each) => each.startsWith(`- ${observationId} `)) ?? "";
+    expect(await briefed()).toContain(` · ${CONTESTED_MARK}`);
+    // And the page's view of the intent carries it on the observation.
+    const stored = await withStore((store) => store.intent(intentId));
+    if (stored === undefined) throw new Error("no intent");
+    const [view] = await withStore((store) => intentViewsOf(store, [stored]));
+    expect(view?.attemptList[0]?.result).toBeNull();
+
+    // A positive recorded afterwards, over a request no dismissed check held, is not.
+    script.push({
+      status: "valid",
+      reason: "190–230 show 429 after the 30th.",
+    });
+    const more = await by.call(
+      "record_observation",
+      multiCaseWireArgs({
+        operation_id: op("obs"),
+        tested_claim: "The 31st request in a minute answers 429.",
+        requests: [{ caido_id: "230", kind: "sent" }],
+      }),
+    );
+    const laterId = String(more.data["observation_id"]);
+    const all = await withStore((store) =>
+      store.observationsForIntent(intentId),
+    );
+    expect(
+      all.find((each) => each.observationId === laterId)?.triage?.contested,
+    ).toBeUndefined();
+
+    // The result is checked again over the new request too, and stands: the two checks
+    // agree now, so the first observation is no longer contested.
+    script.push({ status: "valid", reason: "185 and 230 show both clauses." });
+    expect((await end(op("end"))).isError).toBe(false);
+    expect((await read())?.triage?.contested).toBeUndefined();
+    expect(await briefed()).not.toContain(CONTESTED_MARK);
+  });
+});
 
 describe("what the triage of a result is held to", () => {
   test("a negative result is not triaged", async () => {

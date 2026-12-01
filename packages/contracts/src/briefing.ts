@@ -345,6 +345,12 @@ export const BriefedObservation = Schema.Struct({
    */
   triagePending: Schema.optionalKey(Schema.NullOr(TriageCause)),
   /**
+   * Contested by its attempt's result check (F5 review 1, L8 / M3): the result its own
+   * attempt ended with was dismissed over a request it cites. Its line says so, so a
+   * planner does not build on it as settled. Absent for every other observation.
+   */
+  contested: Schema.optionalKey(Schema.Literal(true)),
+  /**
    * The finding intents that build on this observation's intent (findings loop F5), oldest
    * first: its line ends `→ <intent id>` once the lead has been taken up. Absent when
    * none does — and always for an observation recorded under a non-exploration intent.

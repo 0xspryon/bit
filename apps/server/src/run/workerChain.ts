@@ -33,6 +33,7 @@ import {
 } from "../harness/agentHarness";
 import {
   AttemptResult,
+  CONTESTED_MARK,
   MarkerResult,
   POSITIVE_RESULT,
   settledByResultOnly,
@@ -341,6 +342,28 @@ export const lateDismissalLine = (
   of = "this attempt",
 ): string =>
   `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
+
+/**
+ * One observation its own attempt's result check contests, as the next worker is told it
+ * (F5 review 1, L8 / M3): which observation, who dismissed the result over a request it
+ * cites, and why. It is not dismissed — bit does not decide which check was right — so
+ * the line asks for it to be checked, not ignored.
+ */
+export const contestedLine = (observation: {
+  readonly observationId: string;
+  readonly testedClaim: string;
+  readonly triage?:
+    | {
+        readonly contested?:
+          | {
+              readonly reason: string | null;
+              readonly decidedBy: "triager" | "operator" | null;
+            }
+          | undefined;
+      }
+    | undefined;
+}): string =>
+  `An observation this attempt recorded (${observation.observationId}: "${oneLine(observation.testedClaim, 160)}") is ${CONTESTED_MARK}: ${observation.triage?.contested?.decidedBy === "operator" ? "the operator" : "the triager"} dismissed the result the attempt ended with over a request it cites — ${oneLine(observation.triage?.contested?.reason ?? "no reason recorded", 400)} It still stands as an observation; check it yourself before you build on it.`;
 
 /**
  * Whether an attempt's own Positive verdict still stands (findings loop F4): not when triage
