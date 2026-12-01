@@ -38,6 +38,8 @@ import {
 } from "@bit/contracts";
 import { BRIEF_MOMENTS, BUILT_IN_AGENTS, briefBodyText } from "@bit/prompts";
 import type {
+  TriageSessionView,
+  TriageView,
   AgentDeletePlan,
   AgentDetailView,
   AgentFolderView,
@@ -971,6 +973,76 @@ export const runStopped = (over: Partial<RunStopped> = {}): RunStopped => ({
  * An attempt's conversation as chat items (bug-forge C1), `none` by default: a test that
  * wants items asks for them.
  */
+/** One triaged claim, pending under "proxy unreachable" unless a test says otherwise. */
+export const triageView = (
+  over: Partial<TriageView> & { readonly triageId: string },
+): TriageView => ({
+  observationId: `obs_000231_att-2`,
+  attemptId: "att-2",
+  intentId: "intent-1",
+  goalId: "goal-1",
+  status: "pending",
+  cause: "proxy_unreachable",
+  reason: null,
+  decidedBy: null,
+  dismissal: null,
+  testedClaim: "Account A can read account B's invoice by its id.",
+  resultLine: "GET /api/v2/invoices/inv_7731 returned B's invoice to alice.",
+  requests: [
+    { caidoId: "6204", kind: "sent", whyNotReplayed: null },
+    {
+      caidoId: "6120",
+      kind: "referenced",
+      whyNotReplayed: "it deletes the invoice",
+    },
+  ],
+  runs: [],
+  createdAt: 1_800_000_000_000,
+  updatedAt: 1_800_000_060_000,
+  ...over,
+});
+
+/** One check session: a triager's run that answered `valid`, with a short conversation. */
+export const triageSessionView = (input: {
+  readonly targetId: string;
+  readonly runId: string;
+  readonly over?: Partial<TriageSessionView>;
+}): TriageSessionView => {
+  const run = {
+    runId: input.runId,
+    number: 1,
+    trigger: "call" as const,
+    sessionId: "ses_triage_1",
+    instanceId: "claude-code",
+    model: "claude-haiku-4-5",
+    thinking: "low",
+    startedAt: 1_800_000_000_000,
+    endedAt: 1_800_000_041_000,
+    verdict: "valid" as const,
+    cause: null,
+    reason: "6204 returns account B's invoice for alice's token.",
+  };
+  return {
+    run,
+    triage: triageView({
+      triageId: "tri_000001_att-2",
+      status: "valid",
+      cause: null,
+      reason: run.reason,
+      decidedBy: "triager",
+      runs: [run],
+    }),
+    attemptNumber: 2,
+    question: "Can account A read account B's invoice?",
+    runs: 1,
+    narration: attemptNarration({
+      targetId: input.targetId,
+      attemptId: input.runId,
+    }),
+    ...input.over,
+  };
+};
+
 export const attemptNarration = (
   over: Partial<AttemptNarration> = {},
 ): AttemptNarration => ({
@@ -1761,6 +1833,24 @@ export class FakeServer implements ServerClient {
   ) => Answer<"retireFact"> = (_baseUrl, targetId) =>
     ok({ ...this.factsPage, targetId });
 
+  /** A pending positive's actions and one check session (findings loop F4). */
+  onRetriage: (
+    ...args: Parameters<ServerClient["retriage"]>
+  ) => Answer<"retriage"> = (_baseUrl, _targetId, triageId) =>
+    ok(triageView({ triageId }));
+  onMarkTriageValid: (
+    ...args: Parameters<ServerClient["markTriageValid"]>
+  ) => Answer<"markTriageValid"> = (_baseUrl, _targetId, triageId) =>
+    ok(triageView({ triageId, status: "valid", cause: null }));
+  onDismissTriage: (
+    ...args: Parameters<ServerClient["dismissTriage"]>
+  ) => Answer<"dismissTriage"> = (_baseUrl, _targetId, triageId, reason) =>
+    ok(triageView({ triageId, status: "dismissed", cause: null, reason }));
+  onTriageSession: (
+    ...args: Parameters<ServerClient["triageSession"]>
+  ) => Answer<"triageSession"> = (_baseUrl, targetId, runId) =>
+    ok(triageSessionView({ targetId, runId }));
+
   onBriefFolder: (
     ...args: Parameters<ServerClient["briefFolder"]>
   ) => Answer<"briefFolder"> = (_baseUrl, targetId) =>
@@ -2340,6 +2430,16 @@ export class FakeServer implements ServerClient {
     this.record("editFact", args, () => this.onEditFact(...args));
   retireFact = (...args: Parameters<ServerClient["retireFact"]>) =>
     this.record("retireFact", args, () => this.onRetireFact(...args));
+  retriage = (...args: Parameters<ServerClient["retriage"]>) =>
+    this.record("retriage", args, () => this.onRetriage(...args));
+  markTriageValid = (...args: Parameters<ServerClient["markTriageValid"]>) =>
+    this.record("markTriageValid", args, () =>
+      this.onMarkTriageValid(...args),
+    );
+  dismissTriage = (...args: Parameters<ServerClient["dismissTriage"]>) =>
+    this.record("dismissTriage", args, () => this.onDismissTriage(...args));
+  triageSession = (...args: Parameters<ServerClient["triageSession"]>) =>
+    this.record("triageSession", args, () => this.onTriageSession(...args));
   briefFolder = (...args: Parameters<ServerClient["briefFolder"]>) =>
     this.record("briefFolder", args, () => this.onBriefFolder(...args));
   refreshBriefs = (...args: Parameters<ServerClient["refreshBriefs"]>) =>

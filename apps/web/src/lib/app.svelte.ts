@@ -111,6 +111,7 @@ import { GoalSettingsState } from "./goalSettings.svelte";
 import { AgentFolderState } from "./agentFolder.svelte";
 import { BriefFolderState } from "./briefFolder.svelte";
 import { FactsState } from "./facts.svelte";
+import { TriageState } from "./triage.svelte";
 import {
   DEFAULT_GOAL_TAB,
   pathOf,
@@ -182,11 +183,18 @@ export interface AgentSessionsQueryState {
   readonly q: string;
   readonly page: number;
   readonly pageSize: (typeof AGENT_SESSION_PAGE_SIZES)[number];
+  /**
+   * Hide checks (findings loop F4, A7 E9): triager sessions are left out of the list. On
+   * by default — they are short and many — and overridden by an agent filter that names a
+   * check kind.
+   */
+  readonly hideChecks: boolean;
 }
 
 export const DEFAULT_AGENT_QUERY: AgentSessionsQueryState = {
   tab: "active",
   needsYou: false,
+  hideChecks: true,
   agent: undefined,
   q: "",
   page: 1,
@@ -778,6 +786,31 @@ export class App {
         app.signOut(reason);
       },
     }))(this),
+  );
+  /**
+   * A pending positive's actions and a check session's read (findings loop F4). A decision
+   * may complete an intent or reopen it, so the open goal's intents are read again after one.
+   */
+  readonly triage = new TriageState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+    () => {
+      if (this.openGoalId === "") return;
+      void this.loadIntents(this.openGoalId);
+      void this.refreshGoal(this.openGoalId);
+    },
   );
   /** On Target settings › Briefs, the brief open read-only (A10 B4); "" for the list. */
   openBriefMoment = $state("");
@@ -3528,7 +3561,14 @@ export class App {
     const counted = ++this.#agentCountsAsked;
 
     const call = await this.client.agentSessions(this.serverUrl, id, {
-      ...query,
+      tab: query.tab,
+      needsYou: query.needsYou,
+      agent: query.agent,
+      q: query.q,
+      page: query.page,
+      pageSize: query.pageSize,
+      // Hide checks (findings loop F4): off shows the triager's sessions among the rest.
+      checks: !query.hideChecks,
       timeZone: browserTimeZone(),
       titles,
     });
@@ -7250,7 +7290,10 @@ export class App {
       frame.kind !== "intent.added" &&
       frame.kind !== "intent.abandoned" &&
       frame.kind !== "intent.rejected" &&
-      frame.kind !== "intent.chain"
+      frame.kind !== "intent.chain" &&
+      // A positive's triage moved (findings loop F4): its attempt's records, its intent's
+      // pending card and what holds the intent open are all read from the intents.
+      !frame.kind.startsWith("triage.")
     ) {
       return;
     }

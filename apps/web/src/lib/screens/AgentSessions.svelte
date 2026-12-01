@@ -58,14 +58,17 @@
     AGENT_SESSION_PAGE_SIZES,
     AGENT_SESSION_SECTION_LABEL,
     AgentSessionKind,
+    isCheckSession,
     type AgentSessionView,
   } from "@bit/contracts";
 
   import FullAccessMark from "../components/FullAccessMark.svelte";
   import {
+    checkLine,
     doingLine,
     groupLabel,
     harnessOf,
+    hiddenChecksLine,
     hiddenLine,
     lastActivityLabel,
     pagerPages,
@@ -79,6 +82,7 @@
   import Button from "../components/Button.svelte";
   import MenuButton from "../components/MenuButton.svelte";
   import PageFrame from "../components/PageFrame.svelte";
+  import TriageSessionPanel from "../components/TriageSessionPanel.svelte";
   import {
     IconAngleDown,
     IconAngleRight,
@@ -89,7 +93,10 @@
     IconList,
     IconRobot,
     IconSearch,
+    IconShield,
+    IconUndo,
     IconUser,
+    IconWarning,
   } from "../icons";
   import { isolated } from "../conversationChat";
   import { modelNameIn } from "../modelNames";
@@ -121,6 +128,8 @@
     importer: IconDownload,
     worker: IconUser,
     planner: IconList,
+    // A check session (findings loop F4, A7 E9).
+    triager: IconShield,
   } as const;
   const SECTION_ICON = {
     goals: IconGoal,
@@ -128,6 +137,11 @@
     workers: IconUser,
   } as const;
   const KINDS = AgentSessionKind.literals;
+  /** The agent filter's two groups (A7 E9): the agents, and the checks under their heading. */
+  const AGENT_KINDS = KINDS.filter((kind) => !isCheckSession(kind));
+  const CHECK_KINDS = KINDS.filter(isCheckSession);
+  /** The check session open on this page, read-only; "" for the list. */
+  let openCheck = $derived(app.triage.sessionRunId);
 
   /**
    * This page's rows by group, in order, each group with its full count. A group is a
@@ -192,6 +206,8 @@
   let hidden = $derived(
     page === undefined ? null : hiddenLine(page.hidden, query.tab),
   );
+  /** How many check sessions Hide checks leaves out of this tab (A7 E9). */
+  let hiddenChecks = $derived(hiddenChecksLine(page?.hidden.checks));
   let filtered = $derived(query.agent !== undefined || query.q.trim() !== "");
 
   /** The text filter as typed; applied once typing pauses, or at once on Enter. */
@@ -255,6 +271,7 @@
 <!-- A row's content. Every row is a link (bug-forge 7: `placeOfSession` always has a place). -->
 {#snippet content(session: AgentSessionView)}
   {@const harness = harnessOf(session, app.harnesses, app.harnessesLoaded)}
+  {@const checked = session.check === undefined ? undefined : checkLine(session)}
   {@const line = doingLine(session)}
   {@const SectionGlyph = SECTION_ICON[session.surface.section]}
   {@const AgentGlyph = AGENT_ICON[session.kind]}
@@ -270,6 +287,16 @@
   >
     {#if live}
       <span class="dot"></span>
+    {:else if checked !== undefined}
+      <!-- A check's mark mirrors its verdict (A7 E9): a tick for valid, a return arrow for
+           dismissed, a warning circle for couldn't check — the only one in colour. -->
+      {#if checked.mark === "valid"}
+        <span class="check">✓</span>
+      {:else if checked.mark === "dismissed"}
+        <span class="returned"><IconUndo width="11" height="11" /></span>
+      {:else}
+        <span class="unchecked"><IconWarning width="11" height="11" /></span>
+      {/if}
     {:else if session.outcome === "failed"}
       <IconClose width="11" height="11" />
     {:else if session.outcome === "stopped"}
@@ -323,11 +350,18 @@
         >
       {/if}
     </span>
-    <span class={["line2", line.tone]} title={stateTitle(session)}
-      >{#each line.parts as part, index (index)}{part.before}{#if part.agent}<span
-            class="said">{part.text}</span
-          >{:else}{part.text}{/if}{/each}</span
-    >
+    {#if checked !== undefined}
+      <!-- The verdict, in the agent's own word (A7 E9). -->
+      <span class={["line2", checked.tone]} data-verdict={checked.mark}
+        >{checked.text}</span
+      >
+    {:else}
+      <span class={["line2", line.tone]} title={stateTitle(session)}
+        >{#each line.parts as part, index (index)}{part.before}{#if part.agent}<span
+              class="said">{part.text}</span
+            >{:else}{part.text}{/if}{/each}</span
+      >
+    {/if}
   </span>
   <!-- The agent definition the session runs as (goal-loop slice 3), by its label; the
        kind's own name (the Agent filter's words) is its title. -->
@@ -409,6 +443,20 @@
             ><IconClose width="9" height="9" /></span
           >{/if}
       </button>
+      <!-- Hide checks (A7 E9): on by default, since check sessions are short and many;
+           choosing a Checks kind in the agent filter shows them regardless. -->
+      <button
+        class={["needs", "checks", query.hideChecks && "on"]}
+        aria-pressed={query.hideChecks}
+        title="Check sessions are the triager's: one per positive a worker records. Choosing Triager in the agent filter shows them whatever this says."
+        onclick={() =>
+          app.setAgentSessionsQuery({ hideChecks: !query.hideChecks })}
+      >
+        Hide checks
+        {#if query.hideChecks}<span class="needs-x" aria-hidden="true"
+            ><IconClose width="9" height="9" /></span
+          >{/if}
+      </button>
       <label class="agent-filter">
         <span class="visually-hidden">Agent</span>
         <select
@@ -421,9 +469,14 @@
           }}
         >
           <option value="">Every agent</option>
-          {#each KINDS as kind (kind)}
+          {#each AGENT_KINDS as kind (kind)}
             <option value={kind}>{AGENT_SESSION_AGENT_LABEL[kind]}</option>
           {/each}
+          <optgroup label="Checks · read-only">
+            {#each CHECK_KINDS as kind (kind)}
+              <option value={kind}>{AGENT_SESSION_AGENT_LABEL[kind]}</option>
+            {/each}
+          </optgroup>
         </select>
         <span class="select-caret" aria-hidden="true"
           ><IconAngleDown width="10" height="10" /></span
@@ -458,7 +511,10 @@
       id="agent-sessions-panel"
       aria-labelledby="agent-sessions-tab-{query.tab}"
     >
-      {#if app.agentSessionsState === "failed" && rows.length === 0}
+      {#if openCheck !== ""}
+        <!-- One check session, read-only, with its way back (A7 E9). -->
+        <TriageSessionPanel {app} />
+      {:else if app.agentSessionsState === "failed" && rows.length === 0}
         <div class="notice">
           <Banner tone="danger">{app.agentSessionsDetail}</Banner>
           <Button onclick={() => void app.loadAgentSessions(app.viewTargetId)}>
@@ -524,7 +580,16 @@
                           session.waiting !== null && "waiting",
                         ]}
                         href={pathOf(place)}
-                        onclick={(event) => follow(place, event)}
+                        onclick={(event) => {
+                          // A check session opens read-only on this page (A7 E9); its
+                          // address is the attempt it checked, for a middle-click.
+                          if (session.check !== undefined && routedInApp(event)) {
+                            event.preventDefault();
+                            void app.triage.openSession(session.check.runId);
+                            return;
+                          }
+                          follow(place, event);
+                        }}
                       >
                         {@render content(session)}
                       </a>
@@ -552,6 +617,17 @@
               {:else}
                 No session on this target has ended yet.
               {/if}
+            </p>
+          {/if}
+          {#if hiddenChecks !== null}
+            <!-- The quiet line naming how many check sessions are hidden (A7 E9). -->
+            <p class="quiet-small checks-hidden" role="status">
+              {hiddenChecks}
+              <button
+                class="link"
+                onclick={() => app.setAgentSessionsQuery({ hideChecks: false })}
+                >Show them</button
+              >
             </p>
           {/if}
           {#if hidden !== null}
@@ -738,6 +814,23 @@
   }
   .needs-x {
     display: inline-flex;
+  }
+  /* Hide checks: Needs you's shape, without its warning colour (A7 E9). */
+  .needs.checks.on {
+    border-color: var(--border-base);
+    background: var(--overlay-hover);
+    color: var(--text-base);
+  }
+  .checks-hidden {
+    margin: 10px 16px 0;
+  }
+  .mark .returned {
+    display: inline-flex;
+    color: var(--icon-muted);
+  }
+  .mark .unchecked {
+    display: inline-flex;
+    color: var(--state-fg-warning);
   }
   .agent-filter {
     position: relative;
