@@ -2796,20 +2796,27 @@ const fleetHandlers = HttpApiBuilder.group(
       /**
        * Re-triage (findings loop F4): the request is logged, then a fresh triager session
        * checks the stored claim in the background. Answers once the check has started.
+       *
+       * The Event-log entry is written by the triage service once it has taken the claim
+       * for one check (F4 review 1, N3): two requests at once log one entry, for the one
+       * run, and a request that is refused — a check already running, no harness — logs
+       * none.
        */
       retriage: Effect.fn(function* ({ params }) {
         return yield* triageAction(
           params.targetId,
           params.triageId,
           (store, claim) =>
-            Effect.andThen(
-              store.recordRetriageRequested(claim.triageId),
-              triageService.retriage(
-                claim.targetId,
-                claim.triageId,
-                "operator",
-              ),
-            ),
+            // A claim that is already settled is refused as that, by the store's own
+            // check, whatever this server can run: the record is never written for it.
+            claim.status !== "pending"
+              ? store.recordRetriageRequested(claim.triageId)
+              : triageService.retriage(
+                  claim.targetId,
+                  claim.triageId,
+                  "operator",
+                  store.recordRetriageRequested(claim.triageId),
+                ),
         );
       }),
 

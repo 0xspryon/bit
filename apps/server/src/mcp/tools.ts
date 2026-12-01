@@ -729,7 +729,12 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         if (begun._tag === "dismissed")
           return yield* dismissed(begun.reason, begun.dismissal);
         const settled = yield* service
-          .check(caller.targetId, begun.triageId)
+          .check(
+            caller.targetId,
+            begun.triageId,
+            // Its own attempt, so a Stop of it cuts this triage from the first instant.
+            caller._tag === "attempt" ? caller.attemptId : undefined,
+          )
           .pipe(
             Effect.mapError(
               (failure) =>

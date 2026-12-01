@@ -9554,7 +9554,7 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     ]);
   });
 
-  test("Re-triage on a server with no harness is refused in a sentence and the positive stays pending; the request is in the Event log", async () => {
+  test("Re-triage on a server with no harness is refused in a sentence and the positive stays pending; a request that started no check is not in the Event log (F4 review 1, N3)", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
     const { triageId } = await seedPending(targetId, goalId);
@@ -9569,10 +9569,10 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     expect(intent?.["triagePending"]).toMatchObject([
       { triageId, status: "pending" },
     ]);
+    // The entry is written for the one check a request starts; this one started none.
     expect(await triageKinds(targetId)).toEqual([
       "observation.triage.started",
       "observation.triage.pending",
-      "observation.triage.retriage_requested",
     ]);
   });
 

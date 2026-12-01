@@ -127,6 +127,17 @@ const ASK_TIMEOUT = Duration.seconds(10);
 /** How long `submit_verdict`'s own answer is given to reach the triager before its session ends. */
 const VERDICT_ANSWER_GRACE = Duration.millis(400);
 
+/**
+ * How long a triager that has given its verdict is given to end its own turn before bit
+ * ends its session (F4 review 1, N2). Its protocol tells it to stop after `submit_verdict`,
+ * and a model says a last sentence first; ending the session under that sentence left a Pi
+ * check's transcript closing on "This turn was stopped before it finished." for a verdict
+ * that was taken. A turn that does not end in this time is ended as before. The worker's
+ * call waits this much longer at most, well inside what the budget leaves under either
+ * harness's limit.
+ */
+export const VERDICT_LAST_WORDS_MS = 5_000;
+
 /** What one run of the triager came to. */
 type RunOutcome =
   | {
@@ -159,6 +170,8 @@ export const triagerCatalogue = (
 /** The triage service, built: see this module's header. */
 export const triageLayer = (options?: {
   readonly budgetMs?: number | undefined;
+  /** {@link VERDICT_LAST_WORDS_MS}, for a test that does not want to wait it out. */
+  readonly lastWordsMs?: number | undefined;
 }): Layer.Layer<
   Triage,
   never,
@@ -177,6 +190,7 @@ export const triageLayer = (options?: {
       const cuts = yield* Effect.serviceOption(TriageCuts);
       const layerScope = yield* Effect.scope;
       const budgetMs = options?.budgetMs ?? TRIAGE_BUDGET_MS;
+      const lastWordsMs = options?.lastWordsMs ?? VERDICT_LAST_WORDS_MS;
 
       /** A first triage in flight: the claim's attempt, its run's fiber and its result. */
       interface Flight {
@@ -190,6 +204,12 @@ export const triageLayer = (options?: {
       const flights = new Map<string, Flight>();
       /** Re-checks in flight, by claim: what Mark valid and Dismiss stop. */
       const rechecks = new Map<string, Fiber.Fiber<void>>();
+      /**
+       * Claims a re-check has been taken for and not yet started on (F4 review 1, N3):
+       * between a request being accepted and its fiber being recorded, a second request
+       * for the same claim is told one is running.
+       */
+      const requested = new Set<string>();
       /** Each open run's verdict signal, by run id. */
       const verdicts = new Map<string, Deferred.Deferred<void>>();
 
@@ -458,8 +478,15 @@ export const triageLayer = (options?: {
           // is given a moment to reach the triager before the session's registration is
           // withdrawn — otherwise the check's transcript ends on a tool call that reads
           // "connection closed", for a verdict that was taken (seen live on Claude Code).
-          if (Option.isSome(waited) && waited.value === "verdict")
+          // Then the triager is let end its own turn, within a bound (F4 review 1, N2):
+          // ended under its last sentence, a Pi check's transcript closed on "This turn
+          // was stopped before it finished."
+          if (Option.isSome(waited) && waited.value === "verdict") {
             yield* Effect.sleep(VERDICT_ANSWER_GRACE);
+            yield* Effect.ignore(harness.waitForIdle(session.id)).pipe(
+              Effect.timeoutOption(Duration.millis(lastWordsMs)),
+            );
+          }
           const answered = yield* store.triageRun(runId);
           if (answered?.verdict != null)
             return {
@@ -529,21 +556,45 @@ export const triageLayer = (options?: {
           const row = yield* withStore(targetId, (store) =>
             store.triage(triageId),
           );
-          flight.attemptId = row?.attemptId;
+          flight.attemptId ??= row?.attemptId;
           const run = yield* Effect.forkChild(
             runTriager(targetId, triageId, "call"),
           );
           flight.run = run;
+          // A cut that landed before there was a run to interrupt is honoured now (F4
+          // review 1, N6): the flight carries it, and the run is stopped at once.
+          if (flight.cut !== undefined) yield* Fiber.interrupt(run);
           const exit = yield* Fiber.await(run);
+          /*
+           * A run that was cut gave no verdict — unless it already had (F4 review 1, N6):
+           * `submit_verdict` writes the verdict on the run's row before this run reads it
+           * back, and a cut inside that moment (the grace after the verdict) left the
+           * claim pending beside a run that says valid or dismissed. The row is the
+           * triager's word, so it stands.
+           */
+          const given = Exit.isSuccess(exit)
+            ? undefined
+            : (yield* withStore(targetId, (store) =>
+                store.triage(triageId),
+              ))?.runs
+                .filter((each) => each.verdict !== null)
+                .at(-1);
           const outcome: RunOutcome = Exit.isSuccess(exit)
             ? exit.value
-            : {
-                _tag: "none",
-                cause: "triager_failed",
-                reason:
-                  flight.cut ??
-                  "the check was stopped before it gave a verdict",
-              };
+            : given !== undefined && given.verdict !== null
+              ? {
+                  _tag: "verdict",
+                  verdict: given.verdict,
+                  cause: given.cause,
+                  reason: given.reason ?? "",
+                }
+              : {
+                  _tag: "none",
+                  cause: "triager_failed",
+                  reason:
+                    flight.cut ??
+                    "the check was stopped before it gave a verdict",
+                };
           const result = yield* withStore(targetId, (store) =>
             store.settleTriage(triageId, settlementOf(outcome)),
           );
@@ -585,13 +636,17 @@ export const triageLayer = (options?: {
           ),
         );
 
-      const check: Triage["Service"]["check"] = (targetId, triageId) =>
+      const check: Triage["Service"]["check"] = (
+        targetId,
+        triageId,
+        attemptId,
+      ) =>
         Effect.suspend(() => {
           const flying = flights.get(triageId);
           if (flying !== undefined) return Deferred.await(flying.done);
           const flight: Flight = {
             targetId,
-            attemptId: undefined,
+            attemptId,
             run: undefined,
             cut: undefined,
             done: Deferred.makeUnsafe<TriageSettled, TriageUnavailable>(),
@@ -603,12 +658,15 @@ export const triageLayer = (options?: {
           );
         });
 
-      /** Cuts every first triage of one attempt short, with why. */
+      /**
+       * Cuts every first triage of one attempt short, with why. A flight whose run has not
+       * been forked yet is marked all the same: `first` stops that run as soon as there is
+       * one (F4 review 1, N6).
+       */
       const cut = (attemptId: string, why: string) =>
         Effect.suspend(() => {
           const running = [...flights.values()].filter(
-            (flight) =>
-              flight.attemptId === attemptId && flight.run !== undefined,
+            (flight) => flight.attemptId === attemptId,
           );
           return Effect.forEach(
             running,
@@ -698,24 +756,48 @@ export const triageLayer = (options?: {
           ),
         );
 
-      const retriage: Triage["Service"]["retriage"] = (
-        targetId,
-        triageId,
-        trigger,
-      ) =>
-        Effect.gen(function* () {
-          if (rechecks.has(triageId) || flights.has(triageId))
-            return yield* new TriageUnavailable({
-              detail: "A check of this positive is already running.",
-              busy: true,
-            });
-          const started = yield* Deferred.make<void>();
-          const fiber = yield* Effect.forkIn(
-            recheck(targetId, triageId, trigger, started),
-            layerScope,
+      const retriage: Triage["Service"]["retriage"] = <E = never>(
+        targetId: string,
+        triageId: string,
+        trigger: Exclude<TriageTrigger, "call">,
+        announced?: Effect.Effect<unknown, E>,
+      ): Effect.Effect<void, TriageUnavailable | E> =>
+        Effect.suspend(() => {
+          // Taken with no yield between the look and the mark, so of two requests for one
+          // claim exactly one goes on (F4 review 1, N3).
+          if (
+            rechecks.has(triageId) ||
+            flights.has(triageId) ||
+            requested.has(triageId)
+          )
+            return Effect.fail<TriageUnavailable | E>(
+              new TriageUnavailable({
+                detail: "A check of this positive is already running.",
+                busy: true,
+              }),
+            );
+          requested.add(triageId);
+          const go: Effect.Effect<void, TriageUnavailable | E> = Effect.gen(
+            function* () {
+              // The caller's record of the request, for the one check that will run.
+              if (announced !== undefined) yield* announced;
+              const started = yield* Deferred.make<void>();
+              const fiber = yield* Effect.forkIn(
+                recheck(targetId, triageId, trigger, started),
+                layerScope,
+              );
+              rechecks.set(triageId, fiber);
+              requested.delete(triageId);
+              yield* Deferred.await(started);
+            },
           );
-          rechecks.set(triageId, fiber);
-          yield* Deferred.await(started);
+          return go.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                requested.delete(triageId);
+              }),
+            ),
+          );
         });
 
       const decided: Triage["Service"]["decided"] = (input) =>
@@ -815,7 +897,10 @@ export const triageLayer = (options?: {
           }),
         retriage,
         decided,
-        checking: (triageId) => flights.has(triageId) || rechecks.has(triageId),
+        checking: (triageId) =>
+          flights.has(triageId) ||
+          rechecks.has(triageId) ||
+          requested.has(triageId),
         begin,
         budgetMs,
       });

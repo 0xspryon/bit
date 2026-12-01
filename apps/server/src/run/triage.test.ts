@@ -9,9 +9,10 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { TRIAGE_BUDGET_MS } from "./triageApi";
+import { TRIAGE_BUDGET_MS, type TriageUnavailable } from "./triageApi";
 import {
   Deferred,
+  Duration,
   Effect,
   Fiber,
   Layer,
@@ -60,6 +61,11 @@ type Script =
       readonly verdict: "valid" | "dismissed" | "couldnt_check";
       readonly reason: string;
       readonly cause?: "proxy_unreachable" | "request_not_found";
+      /**
+       * How long its turn goes on after the verdict — a model's last sentence — before it
+       * ends. `"never"`: it does not end by itself. Absent: it ends at once.
+       */
+      readonly lastWords?: number | "never";
     }
   /** Its turn ends and it never called the tool. */
   | { readonly _tag: "silent" }
@@ -79,11 +85,15 @@ interface Recorder {
   readonly prompts: string[];
   readonly ended: string[];
   readonly interrupted: string[];
+  /** A session's turn ending and its session being ended, in the order they happened. */
+  readonly order: string[];
 }
 
 const world = (options?: {
   readonly script?: Script[];
   readonly budgetMs?: number;
+  /** How long a triager that gave its verdict is given to end its own turn. */
+  readonly lastWordsMs?: number;
 }) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-triage-"));
   scratches.push(scratch);
@@ -97,6 +107,7 @@ const world = (options?: {
     prompts: [],
     ended: [],
     interrupted: [],
+    order: [],
   };
   const signals: LoopSignal[] = [];
   /** Each session's bearer, and whether its turn has ended. */
@@ -139,16 +150,28 @@ const world = (options?: {
         const next = script.shift() ?? { _tag: "silent" as const };
         const done = idle.get(sessionId);
         if (next._tag === "hang") return { delivered: true };
+        const turnEnds =
+          done === undefined
+            ? Effect.void
+            : Effect.andThen(
+                Effect.sync(() => {
+                  recorder.order.push(`idle:${sessionId}`);
+                }),
+                Deferred.succeed(done, undefined),
+              );
         if (next._tag === "verdict" && submit.run !== undefined)
           yield* Effect.forkDetach(
             Effect.andThen(
               submit.run(bearers.get(sessionId) ?? "", next),
-              done === undefined
+              next.lastWords === "never"
                 ? Effect.void
-                : Deferred.succeed(done, undefined),
+                : Effect.andThen(
+                    Effect.sleep(Duration.millis(next.lastWords ?? 0)),
+                    turnEnds,
+                  ),
             ),
           );
-        else if (done !== undefined) yield* Deferred.succeed(done, undefined);
+        else yield* turnEnds;
         return { delivered: true };
       }),
     waitForIdle: (sessionId) => {
@@ -163,6 +186,7 @@ const world = (options?: {
     endSession: (session) =>
       Effect.sync(() => {
         recorder.ended.push(session.id);
+        recorder.order.push(`ended:${session.id}`);
       }),
   });
 
@@ -174,7 +198,12 @@ const world = (options?: {
     TriageCuts.layer,
     McpCredentials.layer,
   );
-  const layer = triageLayer({ budgetMs: options?.budgetMs ?? 5_000 }).pipe(
+  const layer = triageLayer({
+    budgetMs: options?.budgetMs ?? 5_000,
+    // Short unless a test is about it: a scripted triager that never ends its turn would
+    // hold every verdict for the real bound.
+    lastWordsMs: options?.lastWordsMs ?? 200,
+  }).pipe(
     Layer.provideMerge(hubs),
     Layer.provideMerge(stores),
     Layer.provideMerge(fleet),
@@ -323,10 +352,10 @@ const world = (options?: {
     return begun.triageId;
   };
 
-  const check = (triageId: string) =>
+  const check = (triageId: string, attemptId?: string) =>
     runtime.runPromise(
       Effect.flatMap(Triage, (triage) =>
-        Effect.result(triage.check(TARGET, triageId)),
+        Effect.result(triage.check(TARGET, triageId, attemptId)),
       ),
     );
 
@@ -755,6 +784,145 @@ describe("a triage cut short with its worker", () => {
     expect(settled.success.result.triage?.cause).toBe("timed_out");
     await each.runtime.dispose();
   });
+
+  const stopAttempt = (each: ReturnType<typeof world>) =>
+    each.runtime.runPromise(
+      Effect.flatMap(AttemptSettlements, (hub) =>
+        PubSub.publish(hub.published, {
+          targetId: TARGET,
+          attemptId: "att-1",
+          status: "interrupted",
+        }),
+      ),
+    );
+
+  test("a Stop that lands before the triage has a run to interrupt still cuts it: the run is stopped as soon as there is one (F4 review 1, N6)", async () => {
+    const each = world({ script: [{ _tag: "hang" }], budgetMs: 10_000 });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    const started = Date.now();
+    // The worker's own call names its attempt, so the triage is the attempt's from its
+    // first instant; the Stop is published before the claim has been read back.
+    const settled = await each.runtime.runPromise(
+      Effect.gen(function* () {
+        const triage = yield* Triage;
+        const hub = yield* AttemptSettlements;
+        const waiting = yield* Effect.forkChild(
+          Effect.result(triage.check(TARGET, triageId, "att-1")),
+        );
+        yield* Effect.yieldNow;
+        yield* PubSub.publish(hub.published, {
+          targetId: TARGET,
+          attemptId: "att-1",
+          status: "interrupted",
+        });
+        return yield* Fiber.join(waiting);
+      }),
+    );
+    // Not its ten-second budget: cut, and recorded pending with why.
+    expect(Date.now() - started).toBeLessThan(3_000);
+    if (settled._tag !== "Success" || settled.success._tag !== "recorded")
+      throw new Error("not recorded");
+    expect(settled.success.result.triage).toMatchObject({
+      status: "pending",
+      cause: "triager_failed",
+    });
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row?.reason).toBe(
+      "its worker's attempt ended (interrupted) while the triager ran",
+    );
+    await each.runtime.dispose();
+  });
+
+  test("a verdict the triager had already given stands when the cut lands just after it: valid is recorded valid, never pending beside a run that says valid (F4 review 1, N6)", async () => {
+    // Its turn goes on after the verdict, so the run is still open when the Stop lands.
+    const each = world({
+      script: [
+        {
+          _tag: "verdict",
+          verdict: "valid",
+          reason: "5010 shows it.",
+          lastWords: "never",
+        },
+      ],
+      budgetMs: 10_000,
+      lastWordsMs: 5_000,
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    const waiting = each.check(triageId, "att-1");
+    await eventually(async () => {
+      const row = await each.inStore((store) => store.triage(triageId));
+      return row?.runs[0]?.verdict === "valid";
+    });
+    await stopAttempt(each);
+    const settled = await waiting;
+    if (settled._tag !== "Success" || settled.success._tag !== "recorded")
+      throw new Error("not recorded");
+    expect(settled.success.result.triage?.status).toBe("valid");
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row?.status).toBe("valid");
+    expect(row?.runs[0]?.verdict).toBe("valid");
+    expect(row?.runs[0]?.endedAt).not.toBeNull();
+    await each.runtime.dispose();
+  });
+});
+
+describe("a triager that gave its verdict ends its own turn (F4 review 1, N2)", () => {
+  test("its session is ended after its turn has ended, not under its last sentence", async () => {
+    const each = world({
+      script: [
+        {
+          _tag: "verdict",
+          verdict: "valid",
+          reason: "5010 shows it.",
+          lastWords: 700,
+        },
+      ],
+      lastWordsMs: 3_000,
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    const settled = await each.check(triageId);
+    expect(settled._tag).toBe("Success");
+    const session = each.recorder.created[0]?.sessionId ?? "";
+    // The turn ended by itself, and only then was the session ended; nothing interrupted
+    // it, which is what leaves "This turn was stopped" in a Pi transcript.
+    expect(each.recorder.order).toEqual([
+      `idle:${session}`,
+      `ended:${session}`,
+    ]);
+    expect(each.recorder.interrupted).toEqual([]);
+    await each.runtime.dispose();
+  });
+
+  test("a turn that does not end is ended after the bound: the verdict stands and the worker's call is not held for it", async () => {
+    const each = world({
+      script: [
+        {
+          _tag: "verdict",
+          verdict: "dismissed",
+          reason: "5010 is the caller's own data.",
+          lastWords: "never",
+        },
+      ],
+      budgetMs: 10_000,
+      lastWordsMs: 300,
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    const started = Date.now();
+    const settled = await each.check(triageId);
+    const took = Date.now() - started;
+    // The answer's grace plus the bound, and no more: nowhere near the budget.
+    expect(took).toBeGreaterThanOrEqual(600);
+    expect(took).toBeLessThan(3_000);
+    if (settled._tag !== "Success" || settled.success._tag !== "dismissed")
+      throw new Error("not dismissed");
+    const session = each.recorder.created[0]?.sessionId ?? "";
+    expect(each.recorder.order).toEqual([`ended:${session}`]);
+    await each.runtime.dispose();
+  });
 });
 
 describe("a pending positive checked again", () => {
@@ -788,6 +956,64 @@ describe("a pending positive checked again", () => {
         Effect.result(triage.retriage(TARGET, triageId, trigger)),
       ),
     );
+
+  test("two Re-triage requests at once start one check and record one request: the other is told one is running, and what it would have logged is never run (F4 review 1, N3)", async () => {
+    const { each, triageId } = await pending([{ _tag: "hang" }]);
+    let logged = 0;
+    const ask = () =>
+      each.runtime.runPromise(
+        Effect.flatMap(Triage, (triage) =>
+          Effect.result(
+            triage.retriage(
+              TARGET,
+              triageId,
+              "operator",
+              // What the route writes to the Event log, slow enough for both to overlap.
+              Effect.andThen(
+                Effect.sleep(Duration.millis(50)),
+                Effect.sync(() => {
+                  logged += 1;
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+    const answers = await Promise.all([ask(), ask(), ask()]);
+    expect(answers.map((each) => each._tag).sort()).toEqual([
+      "Failure",
+      "Failure",
+      "Success",
+    ]);
+    for (const answer of answers)
+      if (answer._tag === "Failure") {
+        expect(answer.failure._tag).toBe("TriageUnavailable");
+        expect((answer.failure as TriageUnavailable).busy).toBe(true);
+      }
+    expect(logged).toBe(1);
+    // One run on top of the first triage's.
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row?.runs.map((run) => run.trigger)).toEqual(["call", "operator"]);
+    await each.runtime.dispose();
+  });
+
+  test("a request whose own record fails starts no check and leaves the claim free for the next (F4 review 1, N3)", async () => {
+    const { each, triageId } = await pending([
+      { _tag: "verdict", verdict: "valid", reason: "5010 shows it." },
+    ]);
+    const failed = await each.runtime.runPromise(
+      Effect.flatMap(Triage, (triage) =>
+        Effect.result(
+          triage.retriage(TARGET, triageId, "operator", Effect.fail("no log")),
+        ),
+      ),
+    );
+    expect(failed._tag === "Failure" && failed.failure).toBe("no log");
+    expect(each.recorder.created).toHaveLength(1);
+    // Not left taken: the next request runs.
+    expect((await retriage(each, triageId))._tag).toBe("Success");
+    await each.runtime.dispose();
+  });
 
   test("Re-triage uses the stored claim, with no worker: valid stands it and the chain is told", async () => {
     const { each, triageId } = await pending([

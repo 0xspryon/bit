@@ -39,6 +39,12 @@ export class Triage extends Context.Service<
     readonly check: (
       targetId: string,
       triageId: string,
+      /**
+       * The worker attempt whose positive this is, when the caller holds it (the tool
+       * does): a Stop of that attempt then cuts this triage from its first instant, before
+       * its claim has even been read back (F4 review 1, N6).
+       */
+      attemptId?: string,
     ) => Effect.Effect<TriageSettled, TriageUnavailable>;
     /** A triager called `submit_verdict`: its run reads the verdict now, not at turn end. */
     readonly verdictGiven: (runId: string) => Effect.Effect<void>;
@@ -46,12 +52,18 @@ export class Triage extends Context.Service<
      * Checks a pending claim again from its stored evidence, in the background: the
      * operator's Re-triage, or the one automatic re-triage at startup. Answers once the
      * run's row is written — or why it was not started.
+     *
+     * `requested` is what the caller records of the request itself — the operator's
+     * Event-log entry. It runs **after** this service has taken the claim for one check
+     * and before that check starts, so two requests at once write one entry, for the one
+     * run there is, and a request that is refused writes none (F4 review 1, N3).
      */
-    readonly retriage: (
+    readonly retriage: <E = never>(
       targetId: string,
       triageId: string,
       trigger: Exclude<TriageTrigger, "call">,
-    ) => Effect.Effect<void, TriageUnavailable>;
+      requested?: Effect.Effect<unknown, E>,
+    ) => Effect.Effect<void, TriageUnavailable | E>;
     /**
      * The operator settled a pending claim (Mark valid, Dismiss): a re-check of it still
      * running is stopped, and its intent's chain is told.
