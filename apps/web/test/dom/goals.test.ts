@@ -1281,9 +1281,8 @@ describe("a goal's Settings tab (H6)", () => {
     result.app.openGoal("goal_coupon", "settings");
     await settle();
     expect(
-      text(
-        section()?.querySelector('[data-warning="triager-unconfined"]') ?? null,
-      ),
+      section()?.querySelector('[data-warning="triager-unconfined"]')
+        ?.textContent ?? "",
     ).toContain("On Pi a check is not confined to reading");
     expect(text(document)).not.toContain("to fix before saving");
   });
