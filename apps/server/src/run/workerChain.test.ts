@@ -133,6 +133,7 @@ import {
   attemptSteerMessage,
   renderWhatChanged,
   workerAttemptMessage,
+  findingRerunNote,
 } from "@bit/prompts";
 
 const directories: string[] = [];
@@ -9914,5 +9915,179 @@ describe("a fact check or a verification is Positive by its end's result alone (
     expect(unendedOutcomes("verification", ["negative"])).toEqual([]);
     expect(unendedOutcomes("finding", ["positive"])).toEqual(["positive"]);
     expect(unendedOutcomes("exploration", ["positive"])).toEqual(["positive"]);
+  });
+});
+
+/* ── The kind section reaches every brief a worker can be given ────────────── */
+
+/**
+ * F5 review 1, L4 and L6. `intentKindSection` was tested as a function; that the supervisor
+ * puts it in a worker's brief was not — four mutants that dropped it from a fresh, a
+ * handoff and a resumed brief, and one that dropped the re-run note, all survived.
+ */
+describe("a finding intent's worker is told its kind in every brief it can be given (F5 review 1, L4 and L6)", () => {
+  const P1 = "alice's token returns an invoice whose account is B's";
+  const SECTION = "THIS IS A FINDING INTENT (int-finding).";
+  const RERUN = findingRerunNote(1);
+
+  const findingIntent = async (world: World, extra: number) => {
+    const lead = await seed(world, 0);
+    await onStore(world, (store) =>
+      Effect.gen(function* () {
+        yield* store.addIntent(HOST, {
+          operationId: "op-int-finding",
+          goalId: "goal-1",
+          intentId: "int-finding",
+          question: "GET /api/v2/invoices/{id} returns any invoice.",
+          anchorObservationIds: [],
+          addressesDimension: null,
+          kind: "finding",
+          markers: [
+            { kind: "present", text: P1 },
+            { kind: "absent", text: "the response is 403 with no invoice" },
+            { kind: "negative_control", text: "alice reads her own invoice" },
+          ],
+          linkedIntentIds: [lead],
+        });
+        for (let index = 0; index < extra; index += 1)
+          yield* store.suggestWorker(HOST, "int-finding", {
+            definitionId: "worker",
+            pill: { harness: null, model: "model-2", thinking: null },
+            from: "operator",
+            stage: null,
+          });
+      }),
+    );
+    return "int-finding";
+  };
+
+  /** `end_attempt` as a worker that found the markers absent over a control that held. */
+  const endAbsent = (world: World, attemptId: string, summary: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.loadAttempt(attemptId, TARGET);
+        if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+        return yield* store.recordAttemptEnd(
+          {
+            _tag: "attempt",
+            callerScope: callerScopeOf({
+              _tag: "attempt",
+              targetId: TARGET,
+              attemptId,
+            }),
+            targetId: TARGET,
+            intentId: row.intent_id,
+            attemptId,
+            harnessSessionId: row.harness_session_id ?? "",
+            workerId: row.worker_id,
+            attemptFence: row.write_fence,
+          },
+          {
+            operationId: `end-${attemptId}`,
+            verdict: "negative",
+            findingResult: "markers_absent",
+            markerResults: [
+              { marker: "P1", result: "not_observed" },
+              { marker: "A1", result: "observed" },
+              { marker: "N1", result: "observed" },
+            ],
+            reason: "The markers are absent; the control held.",
+            handoffSummary: summary,
+          },
+        );
+      }),
+    );
+
+  test("the first worker's brief: the claim, then its kind's section with the markers verbatim; nothing about an earlier 'no'", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await findingIntent(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const brief = await until(
+        () => world.briefing(started.attemptId, started.harnessSessionId),
+        (text) => text.includes("GET /api/v2/invoices/{id}"),
+      );
+      expect(brief).toContain(
+        `GET /api/v2/invoices/{id} returns any invoice.\n\n${SECTION}`,
+      );
+      expect(brief).toContain(`- P1 (present): ${P1}`);
+      expect(brief).toContain("- N1 (negative control): alice reads her own");
+      expect(brief).toContain("- int-goal-1");
+      expect(brief).not.toContain("reported these markers absent");
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the next worker after markers absent: its handoff carries the section and, inside the claim's own text, the note to re-run the markers; the summary is handed on untouched", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await findingIntent(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await endAbsent(world, started.attemptId, "P1 not seen on 12 ids.");
+      await release(world, started.harnessSessionId);
+      const attempts = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const second = attempts.find((row) => row.id !== started.attemptId);
+      const session = await until(
+        async () => second?.harness_session_id ?? "",
+        (sessionId) => world.fake.created.includes(sessionId),
+      );
+      const brief = await until(
+        () => world.briefing(second?.id ?? "", session),
+        (text) => text.includes("You are the next"),
+      );
+      expect(brief).toContain(SECTION);
+      expect(brief).toContain(`- P1 (present): ${P1}`);
+      // The note sits in the intent's text, between its markers and how it ends.
+      expect(brief).toContain(RERUN);
+      expect(brief.indexOf("The intent:")).toBeLessThan(brief.indexOf(RERUN));
+      expect(brief.indexOf(RERUN)).toBeLessThan(
+        brief.indexOf("Its conditions:"),
+      );
+      // The summary is the worker's own words, nothing appended to it.
+      expect(brief).toContain(
+        "What the last worker tried and saw:\nP1 not seen on 12 ids.\n\nIts last requests:",
+      );
+      // And the stock text no longer says the opposite below it.
+      expect(brief).toContain(
+        "Don't repeat what it tried, except where the\nintent above asks you to re-run something yourself.",
+      );
+      await release(world, session);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a worker resumed into its own session, and one resumed after a pause in a new session, both read the section", async () => {
+    for (const reopenable of [true, false]) {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = reopenable;
+        const intentId = await findingIntent(world, 0);
+        const paused = await pausedAttempt(world, intentId);
+        const resumed = await resumedOk(world, intentId, paused.attemptId);
+        // The reopened session keeps its id; a fresh one does not.
+        expect(resumed.harnessSessionId === paused.harnessSessionId).toBe(
+          reopenable,
+        );
+        const brief = await until(
+          () => taskOf(world, resumed.attemptId),
+          (text) => text.includes("GET /api/v2/invoices/{id}"),
+        );
+        expect(brief).toContain(SECTION);
+        expect(brief).toContain(`- P1 (present): ${P1}`);
+        await release(world, resumed.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    }
   });
 });

@@ -7,9 +7,12 @@ import { describe, expect, test } from "bun:test";
 import { withMarkerIds } from "@bit/contracts";
 
 import {
-  FINDING_NEGATIVE_HANDOFF_NOTE,
+  HANDOFF_BRIEF,
   WORKER_END_PROTOCOL,
+  findingRerunNote,
+  handoffMessage,
   intentKindSection,
+  text,
   withIntentKind,
   workerBriefValues,
 } from "./index";
@@ -91,12 +94,95 @@ describe("the worker's brief by intent kind", () => {
     expect(verification).toContain('Never infer "fixed"');
   });
 
-  test("the next worker after a Negative on a finding intent is told the summary is a claim to check", () => {
-    expect(FINDING_NEGATIVE_HANDOFF_NOTE).toContain(
-      "That is a claim to check, not a result",
+  test("a worker that follows a markers-absent end is told, inside the question, that it is a claim to check and to re-run the markers — where no brief file can drop it (F5 review 1, L4)", () => {
+    const one =
+      "A worker before you reported these markers absent. That is a claim to check, not a result: re-run every marker and the negative control yourself, with your own requests, and report what you see — whether or not it agrees with its summary. This holds even where this brief tells you not to repeat what an earlier worker tried: on a finding intent the markers are re-run by every worker.";
+    expect(findingRerunNote(1)).toBe(one);
+    expect(findingRerunNote(2)).toStartWith(
+      "2 workers before you reported these markers absent.",
     );
-    expect(FINDING_NEGATIVE_HANDOFF_NOTE).toContain(
-      "re-run the markers and the negative control yourself",
+    expect(findingRerunNote(2)).toContain("agrees with their summary");
+    const intent = {
+      intentId: "int_7",
+      kind: "finding" as const,
+      markers: MARKERS,
+      linkedIntentIds: ["int_a"],
+    };
+    // A first worker is told nothing of it.
+    expect(intentKindSection(intent)).not.toContain("reported these markers");
+    expect(intentKindSection({ ...intent, reportedAbsent: 0 })).toBe(
+      intentKindSection(intent),
+    );
+    const section = intentKindSection({ ...intent, reportedAbsent: 1 });
+    expect(section).toContain(one);
+    // After the markers, before how it ends.
+    expect(section.indexOf("Markers:")).toBeLessThan(section.indexOf(one));
+    expect(section.indexOf(one)).toBeLessThan(
+      section.indexOf("How it ends, with end_attempt:"),
+    );
+    // Only a finding intent has markers to re-run.
+    expect(
+      intentKindSection({
+        intentId: "int_c",
+        kind: "fact_check",
+        statement: "S.",
+        reportedAbsent: 3,
+      }),
+    ).not.toContain("reported these markers");
+
+    // A handoff that leaves the summary out — any optional variable an operator's file
+    // may drop — still carries it: it is in the intent's own text.
+    const thesis = withIntentKind("GET /invoices/{id} returns any invoice.", {
+      ...intent,
+      reportedAbsent: 1,
+    });
+    const minimal = handoffMessage(
+      [text("Take over.\n\n{{ V.intent_thesis }}\n")],
+      {
+        thesis,
+        conditions: "",
+        attemptNumber: 1,
+        attemptId: "att-1",
+        outcome: "negative",
+        summary: "Checked P1 and A1; all absent.",
+        lastRequests: "",
+      },
+    );
+    expect(minimal).toContain(one);
+    expect(minimal).not.toContain("Checked P1 and A1");
+    // The stock handoff no longer says the opposite a few lines below.
+    const stock = handoffMessage(HANDOFF_BRIEF, {
+      thesis,
+      conditions: "",
+      attemptNumber: 1,
+      attemptId: "att-1",
+      outcome: "negative",
+      summary: "Checked P1 and A1; all absent.",
+      lastRequests: "",
+    });
+    expect(stock).toContain(
+      "Don't repeat what it tried, except where the\nintent above asks you to re-run something yourself.",
+    );
+    expect(stock).not.toContain("Don't repeat what it tried. ");
+    // And the summary is handed on as the worker wrote it, with nothing appended.
+    expect(stock).toContain(
+      "What the last worker tried and saw:\nChecked P1 and A1; all absent.\n",
+    );
+  });
+
+  test("a fact check's worker is told the statement is fixed, and what shown only in part comes to (F5 review 1, F2)", () => {
+    const fact = intentKindSection({
+      intentId: "int_c",
+      kind: "fact_check",
+      statement: "The limit is 30 a minute, and enforced.",
+    });
+    expect(fact).toContain(
+      "The statement is fixed: you cannot change, narrow or rescope it, in your reason or anywhere else. If your requests show only part of it, it is not confirmed.",
+    );
+    expect(
+      intentKindSection({ intentId: "int_v", kind: "verification" }),
+    ).toContain(
+      "What you were asked to reproduce is fixed: reproduced only in part, it is not reproduced.",
     );
   });
 

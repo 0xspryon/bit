@@ -176,7 +176,6 @@ import {
   renderScopeBlock,
   resumeAfterPauseBriefText,
   resumedSessionMessage,
-  FINDING_NEGATIVE_HANDOFF_NOTE,
   withIntentKind,
   summaryRequestMessage,
   windDownRequestMessage,
@@ -3705,6 +3704,20 @@ const make = Effect.fnUntraced(function* (options?: {
                   }),
                   () => undefined,
                 ),
+                // How many earlier attempts of the intent ended *markers absent* (F5
+                // review 1, L4): what a finding intent's next worker is told to re-run.
+                reportedAbsent: Effect.orElseSucceed(
+                  Effect.map(
+                    store.attemptsForIntent(claim.intentId),
+                    (rows) =>
+                      rows.filter(
+                        (row) =>
+                          row.id !== attemptId &&
+                          row.end_result === "markers_absent",
+                      ).length,
+                  ),
+                  () => 0,
+                ),
                 // The worker skills the target offers now (findings loop F3): the brief
                 // names only the intent's skills that are still there to open.
                 offeredSkills: Effect.orElseSucceed(
@@ -3734,6 +3747,7 @@ const make = Effect.fnUntraced(function* (options?: {
           runLimit,
           offeredSkills,
           earlierDismissed,
+          reportedAbsent,
         } = read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
@@ -3918,21 +3932,15 @@ const make = Effect.fnUntraced(function* (options?: {
           markers: intent.markers,
           linkedIntentIds: intent.linkedIntentIds,
           statement: intent.statement,
+          /*
+           * A Negative end on a finding intent is not triaged; the guard is the chain. So
+           * a worker that follows one is told, inside the question, that the earlier "no"
+           * is a claim to check and it re-runs the markers itself (F5 review 1, L4: the
+           * note used to ride in the handoff's optional summary, and a brief file that
+           * leaves the summary out dropped it).
+           */
+          reportedAbsent,
         });
-        /*
-         * A Negative end on a finding intent is not triaged; the guard is the chain. So
-         * the next worker is told the summary it inherits is a claim to check: it re-runs
-         * the markers itself.
-         */
-        const inheritedSummary = (
-          handoff: NonNullable<typeof start.handoff>,
-        ): string | undefined =>
-          intent.kind === "finding" &&
-          handoff.outcome === "negative" &&
-          handoff.summary !== undefined &&
-          handoff.summary.trim() !== ""
-            ? `${handoff.summary}\n\n${FINDING_NEGATIVE_HANDOFF_NOTE}`
-            : handoff.summary;
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
         const briefing =
@@ -3969,7 +3977,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     attemptNumber: start.handoff.attemptNumber,
                     attemptId: start.handoff.attemptId,
                     outcome: start.handoff.outcome,
-                    summary: inheritedSummary(start.handoff),
+                    summary: start.handoff.summary,
                     summaryMissing: start.handoff.summaryMissing,
                     dismissed: start.handoff.dismissed,
                     lastRequests: start.handoff.lastRequests,
@@ -3987,7 +3995,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     attemptNumber: start.handoff.attemptNumber,
                     attemptId: start.handoff.attemptId,
                     outcome: start.handoff.outcome,
-                    summary: inheritedSummary(start.handoff),
+                    summary: start.handoff.summary,
                     summaryMissing: start.handoff.summaryMissing,
                     dismissed: start.handoff.dismissed,
                     lastRequests: start.handoff.lastRequests,
