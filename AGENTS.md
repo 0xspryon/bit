@@ -21,11 +21,14 @@
   unused-vars, and the Effect Oxlint preset carries neither. `bun run lint:oxlint`
   is the Effect-rule pass, and it currently reports pre-existing findings, so do not
   treat a non-zero exit as a regression without diffing against the baseline. It is the
-  one command that runs under a 2.5 GB cap, not 2 GB:
-  `systemd-run --user --scope -q -p MemoryMax=2560M -p MemorySwapMax=0 timeout 900 bun run lint:oxlint`.
-  Its type-aware side (tsgolint) peaks at 1.8–2.0 GB whatever `--threads` says (measured
-  with 2 and 1), so under 2 GB it is OOM-killed about one run in three. The script keeps
-  `--threads=2`.
+  one command that runs under a 3.5 GB cap, not 2 GB:
+  `systemd-run --user --scope -q -p MemoryMax=3584M -p MemorySwapMax=0 timeout 900 bun run lint:oxlint`.
+  Its type-aware side (tsgolint) peaks anywhere between about 2.1 and 2.9 GB from one run
+  to the next on the same tree (2061–2925 MiB over 14 runs on two commits, read from the
+  cgroup's own `memory.peak`, not from `ps`, which samples and misses the peak), so under
+  2560 M one run in six was OOM-killed. A killed run does not look like one: it prints no
+  finding and reports SIGTERM (exit 143). The script keeps `--threads=2`; an earlier
+  measurement with 2 and 1 showed no difference in the peak.
   `bun run typecheck` stays stock `tsc` at the pinned TypeScript; the Effect
   diagnostics come from `effect-tsgo tsc -p <project>`, which brings its own
   TypeScript 7 and never changes what CI compiles with.
