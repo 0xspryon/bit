@@ -308,14 +308,47 @@ describe("an observation its own attempt's result check contests (F5 review 1, L
     expect(chips.map((each) => text(each))).toEqual(["Triage · valid"]);
     const mark = document.querySelector("[data-contested]");
     expect(text(mark)).toBe("Contested by its attempt's result check");
-    expect(mark?.getAttribute("title")).toBe(
+    // The reason is text in the row, not a hover title: a tablet has no hover (F5 review
+    // 2, N3).
+    expect(mark?.hasAttribute("title")).toBe(false);
+    expect(text(document.querySelector("[data-contested-why]"))).toBe(
       "The triager dismissed the result this attempt ended with over a request this observation cites: 6204 shows the limit documented, not enforced. The observation still stands; bit does not decide between the two checks.",
+    );
+  });
+
+  test("contested by a later attempt of the same worker session — after a pause — it names that attempt (F5 review 2, L5)", async () => {
+    await openGoal("int_1", (fake) => {
+      fake.onGoalObservations = () =>
+        ok({
+          observations: [
+            {
+              ...OBSERVATION,
+              triage: {
+                triageId: "tri_3",
+                status: "valid",
+                cause: null,
+                decidedBy: "triager",
+                contested: {
+                  triageId: "tri_8",
+                  reason: "6204 shows the limit documented, not enforced.",
+                  decidedBy: "triager",
+                  byAttemptId: "att_later",
+                },
+              },
+            },
+          ],
+        });
+    });
+    // The attempt is not one of this intent's listed ones here, so it is not numbered.
+    expect(text(document.querySelector("[data-contested-why]"))).toBe(
+      "The triager dismissed the result another attempt ended with, in the same worker session, over a request this observation cites: 6204 shows the limit documented, not enforced. The observation still stands; bit does not decide between the two checks.",
     );
   });
 
   test("an observation whose triage is uncontested shows no mark", async () => {
     await openGoal("int_1");
     expect(document.querySelector("[data-contested]")).toBeNull();
+    expect(document.querySelector("[data-contested-why]")).toBeNull();
   });
 });
 
@@ -529,6 +562,41 @@ describe("the triage records' summary when the newest check is a dismissal (F5 f
         ),
       ),
     ).toBe("Triage · 2 checks · 1 dismissed");
+  });
+});
+
+describe("the triage records' closing rule under your own dismissal (F5 review 2, N6)", () => {
+  test("when the newest record is your dismissal, the rule about a worker fixing its evidence is not said: yours is final and none of the worker's three", async () => {
+    const YOURS = triageView({
+      triageId: "tri_30",
+      status: "dismissed",
+      cause: null,
+      decidedBy: "operator",
+      reason: "5010 is the owner's own cart.",
+    });
+    await openGoal("int_1", (fake) => {
+      fake.onIntents = () =>
+        ok({
+          intents: [
+            intentView({
+              intentId: "int_1",
+              question: "Can one tenant read another's invoice?",
+              status: "open",
+              attempts: 1,
+              attemptList: [attempt({ triage: [DISMISSED_1, YOURS] })],
+            }),
+            CHECKING,
+          ],
+        });
+    });
+    const rules = [
+      ...document.querySelectorAll(
+        'li[data-attempt="att_1"] [data-triage-records] .rule',
+      ),
+    ].map((each) => text(each));
+    expect(rules).toEqual([
+      "You dismissed it, so it does not count. That is your decision, not one of the triager's 3 dismissals: the worker is not asked to fix its evidence.",
+    ]);
   });
 });
 

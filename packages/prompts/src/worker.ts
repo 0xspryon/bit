@@ -517,6 +517,19 @@ export interface HandoffBriefInput {
    * why there is none — so the next worker reads it whichever it got.
    */
   readonly dismissed?: string | undefined;
+  /**
+   * The observations of its worker's session that the session's own result check contests
+   * (F5 review 1, L8 / M3), one line each: which observation, who dismissed the result
+   * over a request it cites, and why.
+   *
+   * A field of its own, carried **inside the intent's text** ({@link withContested}) — not
+   * in the summary (F5 review 2, L4). The summary is an optional variable: a target's own
+   * handoff file may leave it out, and the note rode in it, so such a file handed the next
+   * worker a contested observation with nothing said. The intent's text is the one
+   * variable no file can drop, which is where the kind section and the re-run note
+   * already travel ({@link intentKindSection}).
+   */
+  readonly contested?: string | undefined;
   /** Its last requests, as bit read them from its transcript; empty when none were read. */
   readonly lastRequests: string;
   readonly scopeBlock?: string | undefined;
@@ -613,10 +626,27 @@ record_observation, as always, and end with end_attempt.
   block("data_rule"),
 ];
 
+/** What stands above a handoff's contested observations, inside the intent's text. */
+export const CONTESTED_HEADING =
+  "CONTESTED OBSERVATIONS. This is bit's note on the worker before you, not part of the intent:";
+
+/**
+ * An intent's text as a handoff carries it: the intent's own words (and its kind's
+ * section), then the contested observations the worker before left, when it left any
+ * (F5 review 2, L4). Nothing is added for a handoff with none.
+ */
+export const withContested = (
+  thesis: string,
+  contested: string | undefined,
+): string =>
+  contested === undefined || contested.trim() === ""
+    ? thesis
+    : `${thesis}\n\n${CONTESTED_HEADING}\n${contested}`;
+
 /** The handoff brief's values for one attempt that ended. */
 export const handoffBriefValues = (input: HandoffBriefInput) => ({
   variables: {
-    intent_thesis: input.thesis,
+    intent_thesis: withContested(input.thesis, input.contested),
     intent_conditions:
       input.conditions.trim() === "" ? "none stated" : input.conditions,
     attempt_number: `${String(input.attemptNumber)} (${input.attemptId})`,

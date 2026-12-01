@@ -5219,14 +5219,24 @@ const makeStore = Effect.fnUntraced(function* () {
                 });
               }
               /*
-               * A dismissed result is checked again only over evidence the triager has
-               * not seen (F5 review 1, F2). Seen live: the same requests sent again with
-               * a reason that set one clause of the statement aside were ruled valid, and
-               * a weak triager's verdict on identical evidence is not stable from run to
-               * run either. So a call whose every cited request was already under a
-               * dismissed check of this result — in this attempt or one whose session it
-               * reopened — starts no triage: the worker is told the statement is fixed
-               * and what it can still do.
+               * The same-evidence guard (F5 review 1, F2): a dismissed result sent again
+               * over **the same requests, in the same harness session** starts no triage.
+               * Seen live: the same requests sent again with a reason that set one clause
+               * of the statement aside were ruled valid, and a weak triager's verdict on
+               * identical evidence is not stable from run to run either. So a call whose
+               * every cited request id was already under a dismissed check of this result
+               * — in this attempt or one whose session it reopened — is refused: the
+               * worker is told the statement is fixed and what it can still do.
+               *
+               * That is all it stops (F5 review 2, L1), and on purpose. It compares
+               * request ids, because bit never reads the proxy and cannot compare what
+               * two requests show. A worker that cites one more request — new evidence,
+               * or the same request replayed under a new id — is checked again, over the
+               * old requests and the new one together; and the chain's next worker, in a
+               * session of its own, gets a fresh check. So the guard is a filter behind
+               * the fixed statement, which is what stops a narrowed claim: it saves a
+               * triager run and a strike on the literal re-send, and it can never refuse
+               * an honest retry.
                */
               const earlier = yield* sql<{
                 requests: string;
@@ -5370,7 +5380,10 @@ const makeStore = Effect.fnUntraced(function* () {
         Effect.mapError(asDatabaseError("transaction")),
       );
       yield* appendEvent({
-        kind: "observation.triage.dismissed",
+        // Its own kind (F5 review 2, N2): it was recorded as `…dismissed` with a
+        // `voided` flag, and every reader of the kind told it as the triager's
+        // dismissal — "1 of 3", "the worker may fix its evidence".
+        kind: "observation.triage.voided",
         targetId: row.target_id,
         intentId: row.intent_id,
         attemptId: row.attempt_id,
@@ -5381,9 +5394,8 @@ const makeStore = Effect.fnUntraced(function* () {
         payload: {
           triageId: row.id,
           subject: "result",
-          // Voided, not a dismissal of the worker's three: no number.
-          voided: true,
           testedClaim: row.tested_claim,
+          // Who dismissed the observation it rested on — not who dismissed the result.
           decidedBy: voidedBy,
           reason,
         },
@@ -8927,6 +8939,45 @@ const makeStore = Effect.fnUntraced(function* () {
   };
 
   /**
+   * The harness session of each given attempt, and of every other attempt of those
+   * sessions: attempt id → the attempt that **opened** its session (F5 review 2, L5). An
+   * attempt that reopened a session (`continues_attempt_id`, a Resume or an unpause)
+   * carries on the same worker's work, and a session is only ever reopened on its own
+   * intent — so the intents' attempts are all that has to be read. What
+   * {@link sessionAttempts} walks one attempt at a time inside a transaction, for a
+   * read of many.
+   */
+  const sessionsOf = Effect.fnUntraced(function* (
+    attemptIds: readonly string[],
+  ) {
+    const rows = yield* sql<{
+      id: string;
+      continues_attempt_id: string | null;
+    }>`SELECT id, continues_attempt_id FROM attempts
+        WHERE intent_id IN (
+          SELECT intent_id FROM attempts WHERE id IN ${sql.in(attemptIds)}
+        )`.pipe(Effect.mapError(asDatabaseError("query")));
+    const before = new Map(
+      rows.map((row) => [row.id, row.continues_attempt_id] as const),
+    );
+    const opener = (attemptId: string): string => {
+      let root = attemptId;
+      for (let hops = 0; hops < 64; hops += 1) {
+        const earlier = before.get(root) ?? null;
+        if (earlier === null) break;
+        root = earlier;
+      }
+      return root;
+    };
+    const wanted = new Set(attemptIds.map(opener));
+    return new Map(
+      rows
+        .map((row) => [row.id, opener(row.id)] as const)
+        .filter(([, root]) => wanted.has(root)),
+    );
+  });
+
+  /**
    * Puts each observation's cited requests and its triage state on it (findings loop F4):
    * `requests` only on one that cites any, `triage` only on a positive that was triaged —
    * so an observation recorded before either existed reads exactly as it did.
@@ -8983,9 +9034,16 @@ const makeStore = Effect.fnUntraced(function* () {
         });
       /*
        * Contested by its attempt's result check (F5 review 1, L8 / M3): for each triaged
-       * positive that cites a request, the newest **settled** check of the result its own
-       * attempt ended with, over a request it cites. Dismissed: the two triage points
+       * positive that cites a request, the newest **settled** check of the result its
+       * worker ended with, over a request it cites. Dismissed: the two triage points
        * disagree on the same evidence, and the observation says so. Valid: they agree.
+       *
+       * "Its worker" is its **harness session** (F5 review 2, L5): the attempt that
+       * recorded it and every attempt that reopened the same session. The guard, the
+       * *markers absent* gate and the dismissal count already follow the session; while
+       * the mark followed the attempt, a pause left the earlier attempt's observation
+       * over the very request a later check dismissed unmarked. Another session — the
+       * chain's next worker — is never this one's: its check contests nothing here.
        */
       const attempts = [
         ...new Set(
@@ -9000,6 +9058,9 @@ const makeStore = Effect.fnUntraced(function* () {
         ),
       ];
       if (attempts.length > 0) {
+        const sessions = yield* sessionsOf(attempts);
+        const sessionOf = (attemptId: string): string =>
+          sessions.get(attemptId) ?? attemptId;
         const checks = yield* sql<{
           id: string;
           attempt_id: string;
@@ -9009,7 +9070,7 @@ const makeStore = Effect.fnUntraced(function* () {
           requests: string;
         }>`SELECT id, attempt_id, status, verdict_reason, decided_by, requests
             FROM observation_triage
-            WHERE attempt_id IN ${sql.in(attempts)}
+            WHERE attempt_id IN ${sql.in([...new Set([...attempts, ...sessions.keys()])])}
               AND subject = 'result' AND status IN ('valid', 'dismissed')
               AND NOT ${sql.literal(VOIDED_RESULT_SQL)}
             ORDER BY updated_at, id`.pipe(
@@ -9020,10 +9081,11 @@ const makeStore = Effect.fnUntraced(function* () {
           const own = requests.get(observation.observationId);
           if (state === undefined || own === undefined) continue;
           const mine = new Set(own.map((each) => each.caidoId));
+          const session = sessionOf(observation.provenance.attemptId);
           const last = checks
             .filter(
               (check) =>
-                check.attempt_id === observation.provenance.attemptId &&
+                sessionOf(check.attempt_id) === session &&
                 citedIdsOf(check.requests).some((id) => mine.has(id)),
             )
             .at(-1);
@@ -9034,6 +9096,10 @@ const makeStore = Effect.fnUntraced(function* () {
                 triageId: last.id,
                 reason: last.verdict_reason,
                 decidedBy: last.decided_by,
+                // Whose result it was, when not the observation's own attempt's.
+                ...(last.attempt_id === observation.provenance.attemptId
+                  ? {}
+                  : { byAttemptId: last.attempt_id }),
               },
             });
         }

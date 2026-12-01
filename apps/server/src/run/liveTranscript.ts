@@ -392,6 +392,18 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     callId: null,
   };
 
+  /**
+   * A result's check that came to nothing: the row's own sentence says who dismissed the
+   * observation it rested on, and the rest says what that is not — the triager's verdict
+   * on the result, or one of the worker's three.
+   */
+  const voidedResult = (): LiveItem => ({
+    ...base,
+    kind: "triage.voided",
+    headline: "Result check voided",
+    body: `${text(event.payload, "reason")} That is not the triager's verdict on the result, and it counts as none of the worker's ${String(MAX_TRIAGE_DISMISSALS)} dismissals. Nothing was recorded; the attempt carries on.`,
+    outcome: null,
+  });
   switch (event.kind) {
     case "attempt.started":
       return {
@@ -942,8 +954,15 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         outcome: "valid",
       };
     }
+    // A result's check that came to nothing (F5 review 1, N3; its own kind since F5
+    // review 2, N2): the observation it rested on was dismissed meanwhile. Not the
+    // triager's dismissal of the result, and none of the worker's three. A row written
+    // before the kind existed is a `…dismissed` with `voided: true`, and reads the same.
+    case "observation.triage.voided":
+      return voidedResult();
     case "observation.triage.dismissed":
     case "observation.triage.operator_dismissed": {
+      if (field(event.payload, "voided") === true) return voidedResult();
       const operator = event.kind === "observation.triage.operator_dismissed";
       const reason = text(event.payload, "reason");
       const dismissal = count(event.payload, "dismissal");

@@ -102,6 +102,7 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "triage.started": "Sent to the triager",
   "triage.valid": "Triage valid",
   "triage.dismissed": "Triage dismissed",
+  "triage.voided": "Result check voided",
   "triage.pending": "Triage pending",
   "triage.retriage": "Re-triage",
   "record.other": "Event",
@@ -1270,7 +1271,7 @@ export const activityOrder = (item: LiveItem): number | undefined => {
  * or `request_worker_stop` call is **sent** with the `operation_id` its record carries. So
  * those calls are keyed from the moment they are made and an entry call from the moment its
  * result arrives. The planner's and the goal agent's other writes have no such id — nothing
- * joins an `create_exploration_intent` call to its intent — and pair by order alone, as they always have.
+ * joins a `create_exploration_intent` call to its intent — and pair by order alone, as they always have.
  *
  * Read from capped JSON, so a field cut off by the server's cap reads as no id, and the
  * call falls back to order where order is allowed — never to another call's record.

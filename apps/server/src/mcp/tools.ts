@@ -493,6 +493,10 @@ export class EndAttemptRefused extends Schema.TaggedError<EndAttemptRefused>()(
       // The triager dismissed the positive result (findings loop F5): `detail` is its
       // reason. The attempt was not ended and carries on.
       "triage_dismissed",
+      // The result's check came to nothing (F5 review 1, N3): the positive observation
+      // it rested on was dismissed while it was checked. Nobody dismissed the result,
+      // so it is not said under the code that means the triager did (F5 review 2, N2).
+      "result_voided",
       // A finding intent's worker has not read each intent it builds on (F5).
       "intents_unread",
     ]),
@@ -1109,13 +1113,19 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                   /** Voided, not dismissed (F5 review 1, N3): whose decision it was. */
                   voidedBy?: "triager" | "operator",
                 ) =>
-                  new EndAttemptRefused({
-                    reason: "triage_dismissed",
-                    detail:
-                      voidedBy === undefined
-                        ? resultDismissedDetail({ kind, reason, dismissal })
-                        : resultVoidedDetail({ kind, reason }),
-                  });
+                  voidedBy === undefined
+                    ? new EndAttemptRefused({
+                        reason: "triage_dismissed",
+                        detail: resultDismissedDetail({
+                          kind,
+                          reason,
+                          dismissal,
+                        }),
+                      })
+                    : new EndAttemptRefused({
+                        reason: "result_voided",
+                        detail: resultVoidedDetail({ kind, reason }),
+                      });
                 const begun = yield* onWorkersStore(stores, store, (target) =>
                   target.beginAttemptEnd(caller, input),
                 );

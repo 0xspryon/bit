@@ -646,6 +646,13 @@ export const CreateFindingIntent = Tool.make("create_finding_intent", {
  * `create_fact_check_intent`, as far as it goes before the planner is shown pending facts
  * (F2b): the planner states what is to be checked itself. F2b adds the pending fact's id,
  * so a confirmed check the triager rules valid approves that fact.
+ *
+ * It says what a statement is **held to** (F5 review 2, N7). The triager checks every
+ * clause of the statement against the stored requests the worker cites, and a planner
+ * would not guess how far that reaches: seen live, the true statement "On the harmless
+ * local lab the operator runs at …, GET /api/limits documents …" was dismissed — no
+ * request shows whose lab it is — and read *checked: not confirmed*; worded plainly, the
+ * same fact was confirmed.
  */
 export const CREATE_FACT_CHECK_INTENT_DESCRIPTION = [
   "Create one FACT-CHECK intent: have a worker check one statement about how the",
@@ -653,10 +660,13 @@ export const CREATE_FACT_CHECK_INTENT_DESCRIPTION = [
   "exist — before intents are written that depend on it.",
   "",
   "statement is what is to be checked, as one measurable sentence a worker can",
-  "confirm or fail to confirm with a handful of requests. question says how: what the",
-  "worker should measure, and what it must see for yes and for no. Write it so the",
-  "check can come out either way; a statement about a flaw belongs in",
-  "create_finding_intent.",
+  "confirm or fail to confirm with a handful of requests. A statement contains only",
+  "what a stored request can show, because every clause of it is checked against the",
+  "requests the worker cites: whose target it is, why it is tested and anything else no",
+  "response shows belongs in question, or a true statement reads not confirmed.",
+  "question says how: what the worker should measure, and what it must see for yes and",
+  "for no. Write it so the check can come out either way; a statement about a flaw",
+  "belongs in create_finding_intent.",
   "",
   "Its worker ends with fact_check_result 'confirmed' or 'not_confirmed'. A confirmed",
   "result is checked by a triager against the requests the worker cites before it",
@@ -674,7 +684,7 @@ export const CreateFactCheckIntentArgs = Schema.Struct({
   ...createdIntentFields,
   statement: Schema.NonEmptyString.annotate({
     description:
-      "What is to be checked, as one measurable sentence about how the target behaves.",
+      "What is to be checked, as one measurable sentence about how the target behaves: only what a stored request can show, since every clause of it is checked.",
   }),
   question: Schema.NonEmptyString.annotate({
     description:
@@ -1907,7 +1917,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
 });
 
 /**
- * Refuses an `create_exploration_intent` whose anchors this session has not read this round (thin
+ * Refuses a `create_exploration_intent` whose anchors this session has not read this round (thin
  * briefing fix 1, M2), naming them.
  *
  * Only an id that is one of this goal's observations is held to the rule: anything else

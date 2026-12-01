@@ -435,6 +435,45 @@ describe("projecting the record", () => {
     expect(item.body).toBe("Probe the account limiter.");
   });
 
+  test("a voided result check is an item of its own, never the triager's dismissal '1 of 3' (F5 review 2, N2)", () => {
+    const reason =
+      "Not checked to its end: the positive observation this result rested on was dismissed by the operator while the result was with the triager (5012 is alice's own export.)";
+    const voided = (kind: string, payload: Record<string, unknown>) =>
+      projectEvent(
+        event({
+          kind,
+          attemptId: "attempt-1",
+          subjectId: "tri_000007_attempt-1",
+          payload: {
+            triageId: "tri_000007_attempt-1",
+            subject: "result",
+            testedClaim: "Fact check confirmed: The export is scoped.",
+            decidedBy: "operator",
+            reason,
+            ...payload,
+          },
+        }),
+      );
+    const item = voided("observation.triage.voided", {});
+    expect(item.kind).toBe("triage.voided");
+    expect(item.headline).toBe("Result check voided");
+    expect(item.body).toBe(
+      `${reason} That is not the triager's verdict on the result, and it counts as none of the worker's 3 dismissals. Nothing was recorded; the attempt carries on.`,
+    );
+    expect(item.outcome).toBeNull();
+    // A row written before the kind existed: a dismissal flagged voided. It read
+    // "Triage dismissed · 1 of 3 … the worker may fix its evidence"; it reads the same
+    // as the new kind now.
+    const older = voided("observation.triage.dismissed", { voided: true });
+    expect(older.kind).toBe("triage.voided");
+    expect(older.headline).toBe(item.headline);
+    expect(older.body).toBe(item.body);
+    // The triager's own dismissal is as it was.
+    const dismissed = voided("observation.triage.dismissed", { dismissal: 1 });
+    expect(dismissed.kind).toBe("triage.dismissed");
+    expect(dismissed.headline).toBe("Triage dismissed · 1 of 3");
+  });
+
   test("a goal's first resume reads as its start; a later one as a resume (bug-forge 5)", () => {
     const resumed = (first: boolean | undefined) =>
       projectEvent(

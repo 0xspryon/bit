@@ -1319,6 +1319,40 @@ describe("the goal agent's worker tools", () => {
     expect(graph.data["size_chars"]).toBeGreaterThan(0);
   });
 
+  test("read_graph is told each intent's kind: an unended fact-check attempt that recorded a positive has no result (F5 review 2, L3)", async () => {
+    // The seeded attempt: one positive observation, no end. On its exploration intent that
+    // is its result. On a fact check an observation is knowledge, and only an end's
+    // `confirmed` is a result — drop the kind from this read's call and the goal agent is
+    // told a statement nobody confirmed is positive.
+    const result = async () =>
+      (
+        (await callGoal("read_graph")).data["attempts"] as Array<
+          Record<string, unknown>
+        >
+      ).find((attempt) => attempt["attempt_id"] === ATTEMPT.attemptId)?.[
+        "result"
+      ];
+    expect(await result()).toBe("positive");
+    const database = new Database(databaseFile);
+    try {
+      // No tool of this suite makes a fact check: the row is given its kind by hand.
+      database
+        .query(
+          "UPDATE intents SET kind = 'fact_check', statement = ? WHERE id = ?",
+        )
+        .run("The limiter allows 30 a minute.", ATTEMPT.intentId);
+      expect(await result()).toBeNull();
+    } finally {
+      database
+        .query(
+          "UPDATE intents SET kind = 'exploration', statement = NULL WHERE id = ?",
+        )
+        .run(ATTEMPT.intentId);
+      database.close();
+    }
+    expect(await result()).toBe("positive");
+  });
+
   test("list_intents and read_graph return the worker skills chosen for an intent, in order (findings loop F3)", async () => {
     const none = await callGoal("list_intents");
     expect(

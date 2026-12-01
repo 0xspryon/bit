@@ -308,6 +308,12 @@ export const LIVE_ITEM_KINDS = [
   "triage.started",
   "triage.valid",
   "triage.dismissed",
+  /**
+   * A result's check that came to nothing (F5 review 1, N3): the positive observation it
+   * rested on was dismissed while the result was with the triager. Nobody dismissed the
+   * result, so it is not a `triage.dismissed` (F5 review 2, N2).
+   */
+  "triage.voided",
   "triage.pending",
   "triage.retriage",
   "record.other",

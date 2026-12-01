@@ -53,6 +53,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { Triage, TriageUnavailable } from "../run/triageApi";
 import { McpCredentials } from "./credentials";
+import { CreateFactCheckIntent } from "./plannerTools";
 import { McpCallCounter } from "./server";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-intent-kinds-"));
@@ -582,6 +583,20 @@ describe("one creation tool per kind", () => {
       expect(made.isError).toBe(true);
       expect(made.data["reason"]).toBe("markers");
     }
+  });
+
+  test("create_fact_check_intent tells the planner what a statement is held to: only what a stored request can show (F5 review 2, N7)", () => {
+    // Seen live: a true statement that opened "On the harmless local lab the operator
+    // runs at …" was dismissed — no request shows whose lab it is — and read "checked:
+    // not confirmed". The planner is the one who can keep such words out.
+    expect(CreateFactCheckIntent.description).toContain(
+      [
+        "A statement contains only",
+        "what a stored request can show, because every clause of it is checked against the",
+        "requests the worker cites: whose target it is, why it is tested and anything else no",
+        "response shows belongs in question, or a true statement reads not confirmed.",
+      ].join("\n"),
+    );
   });
 
   test("create_fact_check_intent stores the statement; a blank one is refused", async () => {
@@ -1482,6 +1497,24 @@ describe("an observation its own attempt's result check contests is marked, not 
     expect(String(line?.["triage"])).toBe(
       `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result its attempt ended with over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
     );
+    // The worker's own read of the intent prints the same words, once: the line used to
+    // open "- triage: triage: valid" (F5 review 2, N6).
+    const own = String(
+      (await by.call("read_intent", { intent_id: intentId })).data["record"],
+    );
+    expect(own).toContain(`\n- triage: valid · ${CONTESTED_MARK}: the triager`);
+    expect(own).not.toContain("triage: triage");
+    // list_attempts says it on the attempt's own row (F5 review 2, L4): fix round 1's
+    // report said it did, and it did not.
+    const listed = (
+      (await by.call("list_attempts", {})).data["attempts"] as Record<
+        string,
+        unknown
+      >[]
+    ).find((each) => each["attempt_id"] === by.attemptId);
+    expect(listed?.["observations_contested"]).toEqual([
+      `An observation this attempt recorded (${observationId}: "The limits route documents 30 a minute, per account.") is ${CONTESTED_MARK}: the triager dismissed the result the attempt ended with over a request it cites — 185 shows the limit documented; no cited request shows it enforced. It still stands as an observation; check it yourself before you build on it.`,
+    ]);
     // The planner's read of the intent, one line each, and its brief.
     const planned = await planner("read_intent", { intent_id: intentId });
     expect(String(planned.data["record"])).toContain(
@@ -1535,7 +1568,207 @@ describe("an observation its own attempt's result check contests is marked, not 
     script.push({ status: "valid", reason: "185 and 230 show both clauses." });
     expect((await end(op("end"))).isError).toBe(false);
     expect((await read())?.triage?.contested).toBeUndefined();
+    expect(
+      "observations_contested" in
+        ((
+          (await by.call("list_attempts", {})).data["attempts"] as Record<
+            string,
+            unknown
+          >[]
+        ).find((each) => each["attempt_id"] === by.attemptId) ?? {}),
+    ).toBe(false);
     expect(await briefed()).not.toContain(CONTESTED_MARK);
+  });
+
+  test("the mark follows the harness session, as the guard, the gate and the dismissal count do: a result dismissed after a reopen marks the earlier attempt's observation over the same request, and no other session's (F5 review 2, L5)", async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute, and enforces it.",
+      question: "Read the limits route, then send 40 requests in a minute.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const positive = async (by: Worker, claim: string) => {
+      script.push({
+        status: "valid",
+        reason: "185 shows the documented limit.",
+      });
+      const recorded = await by.call(
+        "record_observation",
+        multiCaseWireArgs({
+          operation_id: op("obs"),
+          tested_claim: claim,
+          requests: [{ caido_id: "185", kind: "sent" }],
+        }),
+      );
+      expect(recorded.isError).toBe(false);
+      return String(recorded.data["observation_id"]);
+    };
+    const contestedOf = async (observationId: string) =>
+      (await withStore((store) => store.observationsForIntent(intentId))).find(
+        (each) => each.observationId === observationId,
+      )?.triage?.contested;
+    const settle = (by: Worker) =>
+      withStore((store) => store.settleAttempt(by.attemptId, "interrupted"));
+
+    // Another session of the chain that cites the same request, before any of it: its
+    // observation is never this session's to mark.
+    const other = await worker(intentId);
+    const others = await positive(other, "The route documents 30 a minute.");
+    await settle(other);
+
+    // Attempt 1 records a valid positive over request 185 and ends nothing: its goal is
+    // paused. The unpause reopens the same harness session under a new attempt, which
+    // cites the same request again and ends "confirmed".
+    const first = await worker(intentId, { index: 1 });
+    const before = await positive(first, "The route documents 30 a minute.");
+    await settle(first);
+    const resumed = await worker(intentId, { continues: first, index: 1 });
+    const after = await positive(
+      resumed,
+      "The route documents 30 a minute (read again after the pause).",
+    );
+    script.push({
+      status: "dismissed",
+      reason:
+        "185 shows the limit documented; no cited request shows it enforced.",
+    });
+    refused(
+      await resumed.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      }),
+    );
+
+    // The attempt that ended: marked, as before.
+    const own = await contestedOf(after);
+    if (own === undefined)
+      throw new Error("the ending attempt's is not marked");
+    expect(own).toEqual({
+      triageId: expect.any(String),
+      reason:
+        "185 shows the limit documented; no cited request shows it enforced.",
+      decidedBy: "triager",
+    });
+    // The attempt it continued — the same worker, the same session, the same request:
+    // marked too, and told which attempt's result check it was.
+    expect(await contestedOf(before)).toEqual({
+      ...own,
+      byAttemptId: resumed.attemptId,
+    });
+    // A session of its own is not this one's: not marked.
+    expect(await contestedOf(others)).toBeUndefined();
+
+    // What an agent reads says whose result it was.
+    const attempt = await resumed.call("read_attempt", {
+      attempt_id: first.attemptId,
+    });
+    expect(
+      String(
+        (attempt.data["observations"] as Record<string, unknown>[]).find(
+          (each) => each["observation_id"] === before,
+        )?.["triage"],
+      ),
+    ).toBe(
+      `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result attempt ${resumed.attemptId} ended with, in the same worker session, over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
+    );
+    // The planner's read of that one observation says the same.
+    const alone = await planner("read_observation", {
+      observation_id: before,
+    });
+    expect(alone.isError).toBe(false);
+    expect(String(alone.data["triage"])).toContain(
+      `${CONTESTED_MARK}: the triager dismissed the result attempt ${resumed.attemptId} ended with, in the same worker session,`,
+    );
+    // And list_attempts, on the row of each attempt of the session — never on the other
+    // session's, though it cites the same request.
+    const rows = (await resumed.call("list_attempts", {})).data[
+      "attempts"
+    ] as Record<string, unknown>[];
+    const row = (by: Worker) =>
+      rows.find((each) => each["attempt_id"] === by.attemptId);
+    const numberOf = (by: Worker) => String(row(by)?.["number"]);
+    expect(row(first)?.["observations_contested"]).toEqual([
+      `An observation this attempt recorded (${before}: "The route documents 30 a minute.") is ${CONTESTED_MARK}: the triager dismissed the result attempt ${numberOf(resumed)} ended with, in the same worker session, over a request it cites — 185 shows the limit documented; no cited request shows it enforced. It still stands as an observation; check it yourself before you build on it.`,
+    ]);
+    expect(row(resumed)?.["observations_contested"]).toHaveLength(1);
+    expect("observations_contested" in (row(other) ?? {})).toBe(false);
+  });
+});
+
+describe("the contested mark looks up the session's later attempts (F5 review 2, L5)", () => {
+  test("the earlier attempt's observation stays marked when the later attempt's own was dismissed afterwards: the result check is still its session's", async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute, and enforces it.",
+      question: "Read the limits route, then send 40 requests in a minute.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const record = (by: Worker, claim: string) =>
+      by.call(
+        "record_observation",
+        multiCaseWireArgs({
+          operation_id: op("obs"),
+          tested_claim: claim,
+          requests: [{ caido_id: "185", kind: "sent" }],
+        }),
+      );
+    // Attempt 1: a valid positive over request 185, then a pause.
+    const first = await worker(intentId);
+    script.push({ status: "valid", reason: "185 shows the documented limit." });
+    const before = String(
+      (await record(first, "The route documents 30 a minute.")).data[
+        "observation_id"
+      ],
+    );
+    await withStore((store) =>
+      store.settleAttempt(first.attemptId, "interrupted"),
+    );
+    // Attempt 2, the same session: its own positive over 185 could not be checked, and
+    // its "confirmed" over that request is dismissed.
+    const resumed = await worker(intentId, { continues: first });
+    script.push({
+      status: "pending",
+      cause: "proxy_unreachable",
+      reason: "the proxy's tools failed",
+    });
+    expect(
+      (await record(resumed, "The route documents 30 a minute (again)."))
+        .isError,
+    ).toBe(false);
+    script.push({ status: "dismissed", reason: "185 shows it documented." });
+    refused(
+      await resumed.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      }),
+    );
+    // The operator then dismisses attempt 2's pending positive: attempt 2 has no
+    // observation left, and its result check is still on record.
+    const pending = (await claims(resumed.attemptId)).find(
+      (each) => each.subject !== "result",
+    );
+    await withStore((store) =>
+      store.resolvePendingTriage(pending?.triageId ?? "", {
+        status: "dismissed",
+        decidedBy: "operator",
+        reason: "It is the owner's own request.",
+      }),
+    );
+    const left = await withStore((store) =>
+      store.observationsForIntent(intentId),
+    );
+    expect(left.map((each) => each.observationId)).toEqual([before]);
+    // Attempt 1's observation cites the request that check was over: still marked.
+    expect(left[0]?.triage?.contested).toEqual({
+      triageId: expect.any(String),
+      reason: "185 shows it documented.",
+      decidedBy: "triager",
+      byAttemptId: resumed.attemptId,
+    });
   });
 });
 
@@ -1570,6 +1803,103 @@ describe("the chain counts a fact check or a verification Positive only beside t
         raw.close();
       }
     });
+});
+
+describe("every read of an attempt is told its intent's kind (F5 review 2, L3)", () => {
+  /*
+   * The rule is pinned where it lives (`positiveVerdictVoided`, `unendedOutcomes`) and was
+   * not pinned where it is called: drop the kind from a read's call and an unended
+   * fact-check attempt that recorded a positive reads "positive" to the next worker, the
+   * planner and the goal agent — a statement nobody confirmed. One test per read, each
+   * beside the same attempt on an exploration intent, where a positive observation is a
+   * result. (`read_graph`, the goal agent's, is in `goalTools.test.ts`.)
+   */
+  const unended = async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute.",
+      question: "Read the limits route.",
+    });
+    expect(made.isError).toBe(false);
+    const fact = await worker(String(made.data["intent_id"]));
+    await observe(fact, "positive", "The route documents 30 a minute.");
+    const explore = await worker(await exploration("What does the route say?"));
+    await observe(explore, "positive", "The route documents 30 a minute.");
+    return { fact, explore };
+  };
+
+  test("list_attempts: an unended fact-check attempt that recorded a positive has no result; on an exploration intent it reads positive", async () => {
+    const { fact, explore } = await unended();
+    const listed = async (by: Worker) => {
+      const answer = await by.call("list_attempts", {});
+      expect(answer.isError).toBe(false);
+      return (answer.data["attempts"] as Record<string, unknown>[]).find(
+        (each) => each["attempt_id"] === by.attemptId,
+      );
+    };
+    const row = await listed(fact);
+    expect(row?.["observation_count"]).toBe(1);
+    expect(row?.["result"]).toBeNull();
+    expect((await listed(explore))?.["result"]).toBe("positive");
+  });
+
+  test("read_attempt: the same attempt has no result there either, and its observation is still listed as the knowledge it is", async () => {
+    const { fact, explore } = await unended();
+    const read = async (by: Worker) => {
+      const answer = await by.call("read_attempt", {
+        attempt_id: by.attemptId,
+      });
+      expect(answer.isError).toBe(false);
+      return answer.data;
+    };
+    const shown = await read(fact);
+    expect((shown["attempt"] as Record<string, unknown>)["result"]).toBeNull();
+    expect(
+      (shown["observations"] as Record<string, unknown>[]).map(
+        (each) => each["outcome"],
+      ),
+    ).toEqual(["positive"]);
+    expect(
+      ((await read(explore))["attempt"] as Record<string, unknown>)["result"],
+    ).toBe("positive");
+  });
+
+  test("a Positive end with no result beside it — a row no tool writes — reads as no result in list_attempts and on the page", async () => {
+    // `end_attempt` refuses a fact check's Positive without `confirmed`, so the row is
+    // written by hand: an upgrade, a repair or a bug would be the only way to one. The
+    // reads hold the rule for it all the same, as the chain's SQL does.
+    const { fact, explore } = await unended();
+    const database = new Database(databaseFile);
+    try {
+      for (const by of [fact, explore])
+        database
+          .query(
+            "UPDATE attempts SET status = 'succeeded', ended_at = ?, end_verdict = 'positive', end_reason = 'It shows it.', end_at = ? WHERE id = ?",
+          )
+          .run(1_800_000_000_000, 1_800_000_000_000, by.attemptId);
+    } finally {
+      database.close();
+    }
+    const listed = async (by: Worker) =>
+      (
+        (await by.call("list_attempts", {})).data["attempts"] as Record<
+          string,
+          unknown
+        >[]
+      ).find((each) => each["attempt_id"] === by.attemptId)?.["result"];
+    const paged = async (by: Worker) => {
+      const stored = await withStore((store) => store.intent(by.intentId));
+      if (stored === undefined) throw new Error("no intent");
+      const [view] = await withStore((store) => intentViewsOf(store, [stored]));
+      return view?.attemptList.find((each) => each.attemptId === by.attemptId)
+        ?.result;
+    };
+    expect(await listed(fact)).toBeNull();
+    expect(await paged(fact)).toBeNull();
+    // An exploration intent has no such rule: its worker's Positive is its result.
+    expect(await listed(explore)).toBe("positive");
+    expect(await paged(explore)).toBe("positive");
+  });
 });
 
 describe("what the triage of a result is held to", () => {
@@ -1739,7 +2069,9 @@ describe("what the triage of a result is held to", () => {
       release();
       hold = undefined;
     }
-    expect(first.data["reason"]).toBe("triage_dismissed");
+    // Its own reason code: `triage_dismissed` means the triager dismissed the result, and
+    // nobody did (F5 review 2, N2).
+    expect(first.data["reason"]).toBe("result_voided");
     const detail = refused(first);
     expect(detail).toBe(
       "Not checked to its end: the positive observation this result rested on was dismissed by the operator while the result was with the triager (5012 is alice's own export.) That is not the triager's verdict on your result, and it counts as none of its 3 dismissals. Your attempt was NOT ended and is still running, and nothing was recorded. If other requests show it, record them with record_observation as a positive, citing them, then call end_attempt with fact_check_result again under a new operation_id. Without a positive observation that stands, the result is fact_check_result 'not_confirmed' with verdict 'negative', or with verdict 'inconclusive' when you could not decide.",
@@ -1754,8 +2086,18 @@ describe("what the triage of a result is held to", () => {
     expect(voided?.decidedBy).toBe("operator");
     expect(voided?.dismissal).toBeNull();
     expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+    // And its own event: never recorded as the triager's dismissal.
+    const logged = (await withStore((store) => store.eventsAfter(0))).filter(
+      (event) => event.subjectId === voided?.triageId,
+    );
+    expect(logged.map((event) => event.kind)).toEqual([
+      "observation.triage.started",
+      "observation.triage.voided",
+    ]);
     // The same call again is answered the same way, and checks nothing.
-    expect(refused(await end(operationId))).toBe(detail);
+    const replayed = await end(operationId);
+    expect(replayed.data["reason"]).toBe("result_voided");
+    expect(refused(replayed)).toBe(detail);
     expect(checks).toBe(ran + 1);
 
     // A new positive over the very same request, and the result is checked again: the
@@ -1956,6 +2298,63 @@ describe("what the triage of a result is held to", () => {
           : [],
       });
     }
+  });
+
+  test("the same-evidence guard stops the same requests in the same session — across a reopen too — and nothing wider: one more request, or the chain's next worker, is checked again (F5 review 2, L1)", async () => {
+    const { by, end, intentId } = await checked("fact_check");
+    const confirmed = (as: Worker) =>
+      as.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      });
+    const cited = async (attemptId: string) =>
+      (await claims(attemptId))
+        .filter((each) => each.subject === "result")
+        .map((each) => each.requests.map((request) => request.caidoId));
+    script.push({ status: "dismissed", reason: "5012 shows part of it." });
+    expect(refused(await end(op("end")))).toContain("dismissal 1 of 3");
+    const ran = checks;
+
+    // The session reopened by a later attempt (a pause, a Resume): the same worker, and
+    // the same request cited again. The guard follows the session — no check.
+    await withStore((store) =>
+      store.settleAttempt(by.attemptId, "interrupted"),
+    );
+    const resumed = await worker(intentId, { continues: by });
+    await observe(resumed, "positive", "The same request, said again.", "5012");
+    const again = await confirmed(resumed);
+    expect(again.data["reason"]).toBe("invalid");
+    expect(refused(again)).toContain(
+      "The triager already dismissed this result over the requests cited now",
+    );
+    expect(checks).toBe(ran);
+    expect(await cited(resumed.attemptId)).toEqual([]);
+
+    // One more request id is all a new check takes — bit compares ids, and cannot tell
+    // a replay of the same request from new evidence. It is checked again, over the old
+    // request and the new one together, and the triager's verdict is what decides.
+    await observe(resumed, "positive", "The same request, replayed.", "5013");
+    script.push({ status: "dismissed", reason: "Nor does 5013 show it." });
+    expect(refused(await confirmed(resumed))).toContain("dismissal 2 of 3");
+    expect(checks).toBe(ran + 1);
+    expect(await cited(resumed.attemptId)).toEqual([["5012", "5013"]]);
+
+    // The chain's next worker is a session of its own: the first request, cited again,
+    // gets a fresh check and three fresh dismissals.
+    await withStore((store) =>
+      store.settleAttempt(resumed.attemptId, "interrupted"),
+    );
+    const next = await worker(intentId, { index: 1 });
+    await observe(next, "positive", "The first request, cited again.", "5012");
+    script.push({
+      status: "dismissed",
+      reason: "5012 still shows part of it.",
+    });
+    expect(refused(await confirmed(next))).toContain("dismissal 1 of 3");
+    expect(checks).toBe(ran + 2);
+    expect(await cited(next.attemptId)).toEqual([["5012"]]);
   });
 
   test("a result's dismissals are counted across a session a later attempt reopened: the third is the third (F5 review 1, L6)", async () => {
