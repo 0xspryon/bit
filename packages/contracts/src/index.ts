@@ -25,6 +25,7 @@ export * from "./skillFiles";
 export * from "./facts";
 export * from "./intent";
 export * from "./attemptEnd";
+export * from "./intentKind";
 export * from "./inconclusiveReason";
 export * from "./goal";
 export * from "./goalSettings";

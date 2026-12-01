@@ -15,7 +15,10 @@
  *   call is refused;
  * - an Inconclusive verdict names why, from a closed list (findings loop F1,
  *   `inconclusiveReason.ts`); any other end — Positive, Negative, or a wind-down's end
- *   without a verdict — must not.
+ *   without a verdict — must not;
+ * - on any intent but an exploration one, the **result** travels beside the verdict in the
+ *   one field its kind names (findings loop F5, `intentKind.ts`): it is not an
+ *   observation, and a field of another kind is refused naming the right one.
  *
  * Browser-safe.
  */
@@ -24,7 +27,15 @@ import {
   INCONCLUSIVE_REASON_PARAMETER,
   InconclusiveReason,
 } from "./inconclusiveReason";
-import { optionalNoneWord } from "./none";
+import {
+  AttemptResult,
+  FactCheckResult,
+  FindingResult,
+  MarkerResult,
+  RESULT_FIELD_PARAMETERS,
+  VerificationResult,
+} from "./intentKind";
+import { optionalNone, optionalNoneWord } from "./none";
 
 const EpochMillis = Schema.Finite.annotate({
   description: "Milliseconds since the Unix epoch",
@@ -61,6 +72,25 @@ export const EndAttemptInput = Schema.Struct({
   reason: paragraph,
   /** Required unless the verdict is positive. */
   handoffSummary: Schema.optional(Schema.NullOr(paragraph)),
+  /*
+   * The result, beside the verdict (findings loop F5): the one field the intent's kind
+   * names, flat and optional. Which is required and which refused is the store's to say,
+   * in a sentence the worker reads (`endResultProblem`), never the decoder's.
+   */
+  findingResult: optionalNoneWord(FindingResult, {
+    description: RESULT_FIELD_PARAMETERS.finding_result,
+  }),
+  factCheckResult: optionalNoneWord(FactCheckResult, {
+    description: RESULT_FIELD_PARAMETERS.fact_check_result,
+  }),
+  verificationResult: optionalNoneWord(VerificationResult, {
+    description: RESULT_FIELD_PARAMETERS.verification_result,
+  }),
+  /** What the worker saw of each declared marker; with `findingResult` only. */
+  markerResults: optionalNone(Schema.Array(MarkerResult), {
+    description:
+      'Only on a finding intent: one entry per marker your task declares, as { "marker": "P1", "result": "observed" | "not_observed" | "not_checked", "note": "<what you saw, naming the request>" }.',
+  }),
 });
 export type EndAttemptInput = typeof EndAttemptInput.Type;
 
@@ -70,6 +100,10 @@ export const EndAttemptInputWire = EndAttemptInput.pipe(
     operationId: "operation_id",
     inconclusiveReason: "inconclusive_reason",
     handoffSummary: "handoff_summary",
+    findingResult: "finding_result",
+    factCheckResult: "fact_check_result",
+    verificationResult: "verification_result",
+    markerResults: "marker_results",
   }),
 );
 
@@ -102,6 +136,13 @@ export const AttemptEndView = Schema.Struct({
   /** Null for a positive verdict, which completes the intent and hands nothing on. */
   summary: Schema.NullOr(Schema.String),
   at: EpochMillis,
+  /**
+   * The result it gave beside the verdict (findings loop F5); absent on an exploration
+   * intent, on a finding intent's positive end, and on an end made before results existed.
+   */
+  result: Schema.optionalKey(AttemptResult),
+  /** What it saw of each declared marker, for a finding intent's end that reported them. */
+  markerResults: Schema.optionalKey(Schema.Array(MarkerResult)),
 });
 export type AttemptEndView = typeof AttemptEndView.Type;
 
