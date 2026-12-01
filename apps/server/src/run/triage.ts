@@ -446,8 +446,11 @@ export const triageLayer = (options?: {
           );
 
           // 4. The one message: the claim, its conditions and the cited request ids.
-          // A result is a result of a fixed statement (F5 review 1, F2): the intent's
-          // own, read from the intent and sent word for word — never the worker's text.
+          // A fact check's result is a result of a fixed statement (F5 review 1, F2): the
+          // intent's own, read from the intent and sent word for word — never the
+          // worker's text. A verification's has none (F5 review 2, L6): what it
+          // reproduces is its intent's question, free text, which is not handed to a
+          // triager to be shown clause by clause. Its result is checked as a claim.
           const of =
             input !== undefined ? undefined : yield* store.intent(row.intentId);
           const positive = of === undefined ? null : POSITIVE_RESULT[of.kind];
@@ -463,15 +466,12 @@ export const triageLayer = (options?: {
                   requests: stored.requests,
                   ...(of === undefined ||
                   positive === null ||
-                  (of.kind !== "fact_check" && of.kind !== "verification")
+                  of.kind !== "fact_check"
                     ? {}
                     : {
                         result: {
                           kind: of.kind,
-                          statement:
-                            of.kind === "fact_check"
-                              ? (of.statement ?? of.question)
-                              : of.question,
+                          statement: of.statement ?? of.question,
                           value: positive,
                         },
                       }),
