@@ -492,6 +492,19 @@ export const windDownLine = (
  */
 export const POSITIVE_DISMISSED = "Positive dismissed";
 
+/**
+ * Whether an attempt's chip says {@link POSITIVE_DISMISSED} (F4 review 2, N1). Not when its
+ * worker ended it Inconclusive or Negative itself: that verdict never rested on the
+ * dismissed positive, so it stays on the chip, and the dismissal is in the triage records
+ * under the row.
+ */
+const showsPositiveDismissed = (
+  attempt: IntentView["attemptList"][number],
+): boolean =>
+  attempt.positiveDismissed === true &&
+  attempt.end?.verdict !== "inconclusive" &&
+  attempt.end?.verdict !== "negative";
+
 /** An attempt's own state as its chip says it (H4g). */
 export const attemptStateLabel = (
   attempt: IntentView["attemptList"][number],
@@ -521,7 +534,7 @@ export const attemptStateLabel = (
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "interrupted") return "Interrupted";
   // It claimed a positive that triage took away (F4 review 1, L4): never "Positive".
-  if (attempt.positiveDismissed === true) return POSITIVE_DISMISSED;
+  if (showsPositiveDismissed(attempt)) return POSITIVE_DISMISSED;
   if (attempt.result === "positive") return "Positive";
   // The reason an Inconclusive end named is on the attempt's own row, beside its chip
   // (findings loop F1): this one-phrase form sits in the Workers table's narrowest cell.
@@ -978,7 +991,7 @@ const attemptChipOf = (
     return { label: "Failed", kind: "failed", lead: "" };
   if (attempt.status === "interrupted")
     return { label: "Interrupted", kind: "stopped", lead: "" };
-  if (attempt.positiveDismissed === true)
+  if (showsPositiveDismissed(attempt))
     return { label: POSITIVE_DISMISSED, kind: "none", lead: "" };
   if (attempt.result === "positive")
     return { label: "Positive", kind: "positive", lead: "" };
