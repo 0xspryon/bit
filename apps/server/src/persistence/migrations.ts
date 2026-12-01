@@ -2496,6 +2496,163 @@ const goalSessionFacts = statements(
 );
 
 /**
+ * `0035`: **citations and triage** (findings loop F4).
+ *
+ * - **`observation_requests`** — the stored proxy requests an observation cites, in the
+ *   order the worker gave them: the proxy's id for the request, `sent` or `referenced`, and
+ *   why a referenced one was not replayed. Plain data: bit never talks to the proxy.
+ * - **`observation_triage`** — one row per **positive claim** a worker recorded, written in
+ *   a short transaction under the call's operation id before any triager runs. It holds the
+ *   claim as sent (`input`: the claim, its conditions, its citations), where its triage
+ *   stands and why:
+ *     - `running` — a triager is checking it. **No `observations` row exists yet**: an
+ *       observation is written, with its sequence, only once it counts, so nothing that
+ *       reads observations ever sees a positive that may still be dismissed.
+ *     - `valid`, `pending` — the observation was written and `observation_id` names it.
+ *       `pending` always has a typed `cause`.
+ *     - `dismissed` — no observation counts. A claim dismissed in its call never had one,
+ *       and this row is its **triage record** (claim, conditions, cited requests, reason,
+ *       time, and the triager's model on its run). One dismissed later — a re-triage, or the
+ *       operator's Dismiss, of a positive that had been recorded pending — keeps its
+ *       observation row, which the `counted_observations` view
+ *       leaves out of every read.
+ *   `operation_key` is the call's receipt key, unique, so a retry under the same operation
+ *   id finds this row — while its triage runs, and after — and never starts a second one.
+ *   `caller_scope`, `harness_session_id` and `worker_id` are the worker's provenance as its
+ *   credential gave it, kept so the observation can be written once the verdict is in —
+ *   by then the attempt may have settled and its credential gone.
+ *   `dismissal` is which dismissal of the claim in its attempt it was (1–3).
+ *   `auto_retriaged` marks the one automatic re-triage a server start may make.
+ * - **`triage_runs`** — one row per run of the triager on a claim: a harness session of its
+ *   own, listed among agent sessions, with what it answered. Its instance and model are
+ *   the "triager's model" of a triage record.
+ * - **`triage_dismissals`** — how many times a claim was dismissed in one attempt, by
+ *   `claim_key` (the tested claim, folded). `attempt_id` is the attempt that opened the
+ *   harness session — an attempt that reopened it (`continues_attempt_id`) counts onto the
+ *   same row, so the count survives a Resume.
+ * - **`counted_observations`** — every observation but one whose triage was dismissed after
+ *   it was recorded. Every read of observations goes through it; only a write, and the read
+ *   of one row by id for its triage record, names the table. The view is `SELECT *`, which
+ *   SQLite expands when the schema is read, so a column added to `observations` later is in
+ *   it.
+ *
+ * `inconclusive_reason` takes the new value `triage_dismissed` without a change here: `0031`
+ * gave the column no value list. `agent_records.role` does list its values, so that table is
+ * rebuilt to admit the `triager` role; its rows are copied as they are.
+ */
+const citationsAndTriage = statements(
+  `CREATE TABLE observation_requests (
+     observation_id TEXT NOT NULL REFERENCES observations(id),
+     position INTEGER NOT NULL,
+     caido_id TEXT NOT NULL CHECK (length(caido_id) > 0),
+     kind TEXT NOT NULL CHECK (kind IN ('sent', 'referenced')),
+     why_not_replayed TEXT,
+     PRIMARY KEY (observation_id, position)
+   )`,
+  `CREATE TABLE observation_triage (
+     id TEXT PRIMARY KEY,
+     target_id TEXT NOT NULL,
+     intent_id TEXT NOT NULL REFERENCES intents(id),
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     operation_key TEXT NOT NULL UNIQUE,
+     operation_id TEXT NOT NULL,
+     caller_scope TEXT NOT NULL,
+     harness_session_id TEXT NOT NULL,
+     worker_id TEXT NOT NULL,
+     request_hash TEXT NOT NULL,
+     claim_key TEXT NOT NULL,
+     tested_claim TEXT NOT NULL,
+     result_line TEXT NOT NULL,
+     input TEXT NOT NULL,
+     requests TEXT NOT NULL,
+     observation_id TEXT REFERENCES observations(id),
+     status TEXT NOT NULL CHECK (status IN ('running', 'valid', 'dismissed', 'pending')),
+     cause TEXT CHECK (cause IS NULL OR cause IN
+       ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')),
+     verdict_reason TEXT,
+     decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('triager', 'operator')),
+     dismissal INTEGER CHECK (dismissal IS NULL OR dismissal > 0),
+     triage_session_id TEXT,
+     runs INTEGER NOT NULL DEFAULT 0 CHECK (runs >= 0),
+     auto_retriaged INTEGER NOT NULL DEFAULT 0 CHECK (auto_retriaged IN (0, 1)),
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     CHECK ((status = 'pending') = (cause IS NOT NULL)),
+     CHECK (status NOT IN ('valid', 'pending') OR observation_id IS NOT NULL),
+     CHECK (status <> 'running' OR observation_id IS NULL)
+   )`,
+  `CREATE INDEX observation_triage_by_attempt ON observation_triage (attempt_id, created_at)`,
+  `CREATE INDEX observation_triage_by_intent ON observation_triage (intent_id, status)`,
+  `CREATE UNIQUE INDEX observation_triage_by_observation
+     ON observation_triage (observation_id) WHERE observation_id IS NOT NULL`,
+  `CREATE TABLE triage_runs (
+     id TEXT PRIMARY KEY,
+     triage_id TEXT NOT NULL REFERENCES observation_triage(id),
+     target_id TEXT NOT NULL,
+     number INTEGER NOT NULL CHECK (number > 0),
+     trigger TEXT NOT NULL CHECK (trigger IN ('call', 'restart', 'operator')),
+     definition_id TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     provider_id TEXT,
+     model_id TEXT,
+     model TEXT,
+     thinking TEXT,
+     started_at INTEGER NOT NULL,
+     ended_at INTEGER,
+     verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check')),
+     cause TEXT CHECK (cause IS NULL OR cause IN
+       ('proxy_unreachable', 'request_not_found', 'timed_out', 'triager_failed')),
+     reason TEXT,
+     UNIQUE (triage_id, number)
+   )`,
+  `CREATE INDEX triage_runs_by_target ON triage_runs (target_id, started_at)`,
+  `CREATE TABLE triage_dismissals (
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     claim_key TEXT NOT NULL,
+     count INTEGER NOT NULL CHECK (count > 0),
+     PRIMARY KEY (attempt_id, claim_key)
+   )`,
+  `CREATE VIEW counted_observations AS
+     SELECT observations.* FROM observations
+      WHERE NOT EXISTS (
+        SELECT 1 FROM observation_triage
+         WHERE observation_triage.observation_id = observations.id
+           AND observation_triage.status = 'dismissed')`,
+  // The triager is an agent role now: `agent_records.role` has to admit it. Rebuilt as
+  // `0027` rebuilt it, for the same reason — SQLite cannot change a column's CHECK — with
+  // every column it has and nothing else moved: nothing references the table.
+  `ALTER TABLE agent_records RENAME TO agent_records_0034`,
+  `CREATE TABLE agent_records (
+     target_id TEXT NOT NULL,
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     role TEXT NOT NULL CHECK (role IN
+       ('importer', 'goal', 'main', 'challenger', 'worker', 'triager')),
+     description TEXT NOT NULL,
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT,
+     text_hash TEXT NOT NULL DEFAULT '',
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     PRIMARY KEY (target_id, name)
+   )`,
+  `INSERT INTO agent_records (
+     target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+     first_seen_at, mark, state, claimed_by, seeded_revision
+   )
+   SELECT target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+          first_seen_at, mark, state, claimed_by, seeded_revision
+     FROM agent_records_0034`,
+  `DROP TABLE agent_records_0034`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2548,6 +2705,7 @@ export const MIGRATIONS: Record<
   "0032_skill_records": skillRecords,
   "0033_facts": facts,
   "0034_goal_session_facts": goalSessionFacts,
+  "0035_citations_and_triage": citationsAndTriage,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

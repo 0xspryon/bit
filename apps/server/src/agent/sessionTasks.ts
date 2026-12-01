@@ -109,6 +109,9 @@ export const taskKey = (caller: CallerContext): string => {
       return `goal:${caller.goalSessionId}`;
     case "importer":
       return `importer:${caller.callerScope}`;
+    // A triager has no task (findings loop F4): its key names its run and nothing reads it.
+    case "triager":
+      return `triager:${caller.runId}`;
   }
 };
 

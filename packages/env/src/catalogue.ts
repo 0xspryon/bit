@@ -431,6 +431,23 @@ const GOAL_WIND_DOWN_MS = entry<number, true>({
   bitOnly: true,
 });
 
+/**
+ * How long one run of the triager may take (findings loop F4): a worker's positive is
+ * checked while its `record_observation` call waits, and a check that gives no verdict in
+ * this long leaves the positive recorded as awaiting one. Four minutes: under the limits
+ * either harness holds a silent tool call to (measured, `apps/server/src/run/triage.ts`),
+ * and under a goal's wind-down window. A shorter budget is for tests and live checks.
+ */
+const TRIAGE_BUDGET_MS = entry<number, true>({
+  name: "TRIAGE_BUDGET_MS",
+  type: positiveInteger,
+  default: 240_000,
+  description:
+    "How long a triager may take to check one positive before it is recorded as awaiting a check, in milliseconds (four minutes).",
+  secret: false,
+  bitOnly: true,
+});
+
 /*
  * The upload caps (A6 F9). Enforced on the server and **nowhere else** — the browser is
  * not told these figures, so there is no second copy to drift — and a file over one is
@@ -513,6 +530,7 @@ export const CATALOGUE = {
   goalBriefingMaxChars: GOAL_BRIEFING_MAX_CHARS,
   roundHeartbeatMs: BIT_ROUND_HEARTBEAT_MS,
   windDownMs: GOAL_WIND_DOWN_MS,
+  triageBudgetMs: TRIAGE_BUDGET_MS,
   uploadMaxBytes: UPLOAD_MAX_BYTES,
   uploadMaxFiles: UPLOAD_MAX_FILES,
   uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,

@@ -14,7 +14,10 @@
  *    refused rather than built);
  * 2. writes the retired editor's edits out once, if migration `0016` left any;
  * 3. **seeds `agents/`** with bit's default definitions when it holds no `.md` file — on any
- *    scan, not only the first — and records which revision of each default it wrote;
+ *    scan, not only the first — and records which revision of each default it wrote. A
+ *    folder that already holds definitions is given only a default this build added later
+ *    (the triager, findings loop F4), once, where no file of that name is there and the
+ *    target has no record of it;
  * 4. reads every `.md` file in `agents/` (top-level files of the old layout are ignored);
  * 5. copies each definition into its record in one transaction (`writeAgentScan`):
  *    `new` and `changed` marks against the scan before, `claimed_twice` for one two files now
@@ -76,7 +79,9 @@ import {
   agentFileText,
   defaultAgentFolder,
   readAgentFolder,
+  LATER_DEFAULT_NAMES,
   seedAgentFolder,
+  seedLaterDefaults,
   topLevelMarkdown,
   writeNewAgentFiles,
   type FolderRead,
@@ -556,11 +561,29 @@ const scanAgentsFolder = (
             override: override !== undefined,
           };
         });
-        const seeded = seedAgentFolder(agentsFolder, seedFiles);
+        const firstSeed = seedAgentFolder(agentsFolder, seedFiles);
+        // A folder that already held definitions gets a default this build added later
+        // (findings loop F4: the triager), once: only while the target has no record of
+        // that name, and never over a file.
+        const later =
+          firstSeed.length > 0
+            ? []
+            : seedLaterDefaults(
+                agentsFolder,
+                seedFiles.filter(
+                  (file) =>
+                    LATER_DEFAULT_NAMES.includes(file.name) &&
+                    !file.override &&
+                    !(previous?.agents ?? []).some(
+                      (agent) => agent.name === file.name,
+                    ),
+                ),
+              );
+        const seeded = [...firstSeed, ...later];
         const extra = [
           ...customs,
           // An edited built-in that could not be seeded (the folder held files already).
-          ...(seeded.length === 0
+          ...(firstSeed.length === 0
             ? seedFiles.filter((file) => file.override)
             : []),
           ...(rest.length === 0

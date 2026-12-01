@@ -158,6 +158,38 @@ export class AttemptEnds extends Context.Service<
   );
 }
 
+/* ── Triage (findings loop F4) ────────────────────────────────────────────── */
+
+/** A running triage to cut short: the worker whose positive it checks is being stopped. */
+export interface TriageCut {
+  readonly targetId: string;
+  readonly attemptId: string;
+  /** Why, as the claim's row says it: "its goal was paused". */
+  readonly why: string;
+}
+
+/**
+ * Where the run supervisor says a worker is being wound down or stopped while a triager
+ * may be checking a positive of its (findings loop F4): the triage service ends that
+ * triager's session and records the positive as awaiting a check, so the worker's call
+ * returns and the worker can wrap up. Its own service, for {@link WorkerSteering}'s reason:
+ * the triage service drives the chain through the loop's signals, so the supervisor cannot
+ * depend on it. Taken optionally by both sides.
+ */
+export class TriageCuts extends Context.Service<
+  TriageCuts,
+  {
+    readonly published: PubSub.PubSub<TriageCut>;
+  }
+>()("bit/run/TriageCuts") {
+  static readonly layer: Layer.Layer<TriageCuts> = Layer.effect(
+    TriageCuts,
+    Effect.map(PubSub.unbounded<TriageCut>(), (published) =>
+      TriageCuts.of({ published }),
+    ),
+  );
+}
+
 /* ── The planner's stop (goal-loop slice 6c) ──────────────────────────────── */
 
 /** A stop from a planner round's main agent on a running attempt of its own goal. */
@@ -242,6 +274,8 @@ export class WorkerStopping extends Context.Service<
  *   wind-down if one is in progress (slice 6d).
  * - `goalStarted` — the operator's first Start of a goal that had never run (bug-forge B):
  *   its first planner round opens at once, not at the heartbeat.
+ * - `triageSettled` — a positive of the intent was checked, or decided by the operator
+ *   (findings loop F4): an intent that claim held open has its chain step run again.
  */
 export type LoopSignal =
   | {
@@ -258,7 +292,8 @@ export type LoopSignal =
       readonly outcome: string;
     }
   | {
-      readonly _tag: "runEnded" | "placeFreed" | "intentOpened";
+      readonly _tag:
+        "runEnded" | "placeFreed" | "intentOpened" | "triageSettled";
       readonly targetId: string;
       readonly goalId: string;
       readonly intentId: string;

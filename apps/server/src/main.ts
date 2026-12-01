@@ -173,8 +173,11 @@ import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
 import { WorkerActivity } from "./run/workerActivity";
 import { BitSkills, makeBitSkills } from "./skills/skillStore";
+import { triageLayer } from "./run/triage";
+import { Triage } from "./run/triageApi";
 import {
   AttemptEnds,
+  TriageCuts,
   AttemptSettlements,
   LoopSignals,
   WorkerSteering,
@@ -790,6 +793,8 @@ const withoutHarness = Layer.mergeAll(
   LoopSignals.layer,
   // No worker runs, so no end is committed; present so the endpoint's shape is the same.
   AttemptEnds.layer,
+  // No triager can run (findings loop F4); present so the endpoint's shape is the same.
+  Triage.unavailable,
 );
 
 /**
@@ -879,6 +884,11 @@ const agent =
         // credential, and is driven from the browser API — so there has to be exactly one,
         // built here, handed to the listener as a value.
         ScopeImporter.layer,
+        // Triage (findings loop F4), in this graph for the importer's reason: it holds each
+        // triager session's scope and credential, the worker endpoint waits on it and the
+        // triager endpoint tells it a verdict is in — so there is exactly one, handed to
+        // the listener as a value.
+        triageLayer({ budgetMs: SETTINGS.triageBudgetMs }),
       ).pipe(
         // One resolver for the process, provided to all three: a second would be a second
         // set of built harnesses, each reading its catalogue again.
@@ -904,6 +914,9 @@ const agent =
         // Every committed end_attempt (bug-forge C3 fix 2, M1): the worker endpoint publishes,
         // the run supervisor ends that worker's session. One hub, handed to the listener below.
         Layer.provideMerge(AttemptEnds.layer),
+        // Where a wind-down says a triage must be cut short (findings loop F4): the run
+        // supervisor publishes, triage ends that triager's session. One hub.
+        Layer.provideMerge(TriageCuts.layer),
         // The goal loop's signals (slice 6c): both supervisors, the planner's tools and the
         // browser API publish into this one hub, and the goal loop reads it.
         Layer.provideMerge(LoopSignals.layer),
@@ -1021,6 +1034,9 @@ const endpoint = Layer.unwrap(
       // The committed-end hub (bug-forge C3 fix 2, M1): the worker endpoint's end_attempt
       // publishes into the one the run supervisor reads.
       | AttemptEnds
+      // Triage (findings loop F4): the worker endpoint waits on it, the triager endpoint
+      // tells it a verdict is in, and the browser API's Re-triage starts a check through it.
+      | Triage
       // What running workers have done (goal-loop slice 5a): the browser's briefing panel
       // shows "Running now" from the one registry the run supervisor writes.
       | WorkerActivity
@@ -1101,6 +1117,9 @@ const endpoint = Layer.unwrap(
           // `end_attempt` announces its committed end on the hub the supervisor reads (M1).
           Layer.succeed(AttemptEnds, Context.get(shared, AttemptEnds)),
           Layer.succeed(HarnessResolver, Context.get(shared, HarnessResolver)),
+          // Triage (findings loop F4): `record_observation` waits on it and
+          // `submit_verdict` tells it. The one instance, for `planning`'s reason.
+          Layer.succeed(Triage, Context.get(shared, Triage)),
         ),
         /**
          * The registry the importer's tool calls land in, as the one instance.
@@ -1544,6 +1563,7 @@ const program = Effect.gen(function* () {
     mcp: control.mcpUrl,
     plannerMcp: control.plannerMcpUrl,
     challengerMcp: control.challengerMcpUrl,
+    triagerMcp: control.triagerMcpUrl,
     goalMcp: control.goalMcpUrl,
     importerMcp: control.importerMcpUrl,
   });
@@ -1562,6 +1582,10 @@ const program = Effect.gen(function* () {
   // Every wind-down a stopped server left (slice 6d): the sweep settled what ran and the
   // chains are driven on, so each finds nothing of its goal running and finishes.
   yield* (yield* GoalWindDowns).begin;
+  // What a stopped server left of triage (findings loop F4): a positive it was checking is
+  // recorded as awaiting a check and gets its one automatic re-triage, and every intent a
+  // triage holds is looked at. Its signals wait in the loop's queue until the loop begins.
+  yield* (yield* Triage).begin;
   // Then the goal loop (slice 6c): heartbeats armed from startup and one dispatch check per
   // goal, only now the sweep is done and the chains are driven on — nothing it starts can
   // race them, and nothing starts twice.

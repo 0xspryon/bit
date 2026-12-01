@@ -5120,7 +5120,10 @@ export const claudeCodeHarness = (
             // Blocks session startup until the server is connected, so the turn-1 prompt
             // is built with our tools present rather than without them.
             alwaysLoad: true,
-          };
+            // How long the CLI lets one of bit's tools run (findings loop F4): see
+            // `BIT_MCP_TOOL_TIMEOUT_MS`.
+            timeout: BIT_MCP_TOOL_TIMEOUT_MS,
+          } as McpServerConfig;
         });
 
       /**
@@ -6387,6 +6390,29 @@ interface HeldQuestion {
    */
   readonly retract: () => void;
 }
+
+/**
+ * How long the Claude Code CLI lets one call of **bit's own** MCP tools run, in
+ * milliseconds: the per-server `timeout` of each registration bit makes (findings loop F4).
+ *
+ * Without it the CLI holds an `http` MCP tool call to two limits, both measured on the CLI
+ * of SDK 0.3.310 with haiku against bit's own MCP stack (`spike/toolCallLimitProbe.ts`,
+ * 2026-12-01):
+ *
+ * - a call that takes longer than **60 s** fails with "The operation timed out."
+ *   (`MCP_TOOL_TIMEOUT` raises it for every server of the session);
+ * - with that raised, a call that sends no response or progress for **300 s** is aborted:
+ *   "sent no response or progress for 300s; aborting. … set a per-server "timeout" (ms) to
+ *   allow longer silent runs for just this server; otherwise set
+ *   CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT".
+ *
+ * The per-server `timeout` lifts both for that server alone (a 330 s silent call completed
+ * with it and with neither variable set), which is why it is set here and the environment
+ * is left alone: the operator's own MCP servers keep the CLI's defaults. A positive's
+ * `record_observation` waits on its triage, up to `TRIAGE_BUDGET_MS` (four minutes); ten
+ * minutes leaves room for the store's work either side of it.
+ */
+export const BIT_MCP_TOOL_TIMEOUT_MS = 600_000;
 
 /**
  * How long the CLI waits on {@link answerHook} for the operator, in seconds: a day.

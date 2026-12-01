@@ -49,6 +49,8 @@ import {
   EndAttemptResultWire,
   InconclusiveReason,
   inconclusiveReasonLines,
+  NO_CITED_REQUEST_REFUSAL,
+  triageDismissedDetail,
   RecordAssetInputWire,
   RecordAssetResultWire,
   RecordObservationInputWire,
@@ -60,6 +62,7 @@ import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
 import { HarnessResolver } from "../harness/resolver";
+import { Triage } from "../run/triageApi";
 
 import { McpInvocation } from "./invocation";
 import {
@@ -133,6 +136,21 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "created (recorded by this call) and scope_state. When no endpoint applies \u2014 a claim",
   "about a host or service as a whole \u2014 link the host: its url, no method.",
   "",
+  "List in requests the stored proxy requests this observation rests on, by the id the",
+  "proxy's MCP tools returned: { caido_id, kind: 'sent' } for a request you sent in this",
+  "attempt, { caido_id, kind: 'referenced', why_not_replayed } for one that already",
+  "existed and that you did not replay because it changes state or is one-time. A",
+  "positive outcome must cite at least one, or nothing is recorded; other outcomes may.",
+  "",
+  "A positive is checked by a triager against the requests it cites before this call",
+  "returns, which can take a few minutes: wait for it. The result's triage says what it",
+  "came to. 'valid': recorded. 'pending': recorded and awaiting a check the triager could",
+  "not make now; carry on, and do not record it again. A dismissal is a refusal of",
+  "'triage_dismissed' carrying the triager's reason: nothing was recorded. Fix the",
+  "evidence and record the claim again under a new operation_id; after the third",
+  "dismissal of one claim, record it as inconclusive with inconclusive_reason",
+  "triage_dismissed instead.",
+  "",
   "Provenance (target, intent, attempt, session) is derived from your authenticated",
   "session and cannot be set here. operation_id is yours: reuse the same value to",
   "retry a call safely, and a new value for a genuinely new observation.",
@@ -173,6 +191,9 @@ export class RecordObservationRefused extends Schema.TaggedError<RecordObservati
       "unavailable",
       // Its session has not read its task's current revision (goal port slice F).
       "task_unread",
+      // The triager dismissed the positive (findings loop F4): `detail` is its reason,
+      // which dismissal of the claim this was, and what to do next.
+      "triage_dismissed",
     ]),
     detail: Schema.String,
   },
@@ -671,6 +692,58 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
     // Where a committed end_attempt is announced (bug-forge C3 fix 2, M1), when this process
     // runs a supervisor to hear it.
     const ends = yield* Effect.serviceOption(AttemptEnds);
+    // The triage service (findings loop F4), when this process runs one: a positive is
+    // checked before its call returns. Without it — a suite with no harness — a positive is
+    // recorded as it was before triage existed.
+    const triage = yield* Effect.serviceOption(Triage);
+    /**
+     * A positive's `record_observation`: the claim is persisted as triage running, its
+     * triage runs (or the one already in flight for this operation id is joined), and the
+     * call answers what it came to — the recorded observation, or the dismissal as a
+     * refusal the worker reads.
+     */
+    const triaged = (
+      service: Triage["Service"],
+      caller: Parameters<ObservationStore["Service"]["beginTriage"]>[0] & {
+        readonly targetId: string;
+      },
+      input: Parameters<ObservationStore["Service"]["beginTriage"]>[1],
+    ) =>
+      Effect.gen(function* () {
+        const dismissed = (reason: string, dismissal: number) =>
+          new RecordObservationRefused({
+            reason: "triage_dismissed",
+            detail: triageDismissedDetail(reason, dismissal),
+          });
+        const begun = yield* onWorkersStore(
+          stores,
+          {
+            targetId: caller.targetId,
+            tool: "record_observation",
+            consequence: "this observation was NOT recorded",
+            refuse: (refusal) => new RecordObservationRefused(refusal),
+          },
+          (store) => store.beginTriage(caller, input),
+        );
+        if (begun._tag === "replayed") return begun.result;
+        if (begun._tag === "dismissed")
+          return yield* dismissed(begun.reason, begun.dismissal);
+        const settled = yield* service.check(caller.targetId, begun.triageId).pipe(
+          Effect.mapError(
+            (failure) =>
+              new RecordObservationRefused({
+                reason: "unavailable",
+                detail: `${failure.detail}. Send the same observation again under the same operation_id: it is answered with what the triage came to, and nothing is triaged twice`,
+              }),
+          ),
+        );
+        if (settled._tag === "dismissed")
+          return yield* dismissed(settled.reason, settled.dismissal);
+        // A call that joined a triage already in flight wrote nothing itself.
+        return begun._tag === "running"
+          ? { ...settled.result, replayed: true }
+          : settled.result;
+      });
     return WorkerToolkit.of(
       // Held to the role list at run time too: a handler not listed, or a listed tool
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
@@ -687,7 +760,19 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                     detail: NO_ASSET_LINK_REFUSAL,
                   }),
                 )
-              : onWorkersStore(
+              : // A positive rests on stored requests (findings loop F4): one that cites
+                // none is refused here, before a triager is spent on it.
+                input.outcome === "positive" &&
+                  (input.requests ?? []).length === 0
+                ? Effect.fail(
+                    new RecordObservationRefused({
+                      reason: "invalid",
+                      detail: NO_CITED_REQUEST_REFUSAL,
+                    }),
+                  )
+                : input.outcome === "positive" && Option.isSome(triage)
+                  ? triaged(triage.value, caller, input)
+                  : onWorkersStore(
                   stores,
                   {
                     targetId: caller.targetId,

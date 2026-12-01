@@ -323,7 +323,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
           LEFT JOIN goals AS g ON g.id = f.goal_id
           LEFT JOIN intents AS i ON i.id = f.intent_id
           LEFT JOIN attempts AS a ON a.id = f.attempt_id
-          LEFT JOIN observations AS o ON o.id = f.source_observation_id
+          LEFT JOIN counted_observations AS o ON o.id = f.source_observation_id
           LEFT JOIN intents AS oi ON oi.id = o.intent_id
          WHERE f.target_id = ${targetId} AND f.status IN ('approved', 'pending')
          ORDER BY COALESCE(f.decided_at, f.created_at) DESC, f.id DESC`,
@@ -494,7 +494,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
           const source = yield* inTx(
             sql<{
               id: string;
-            }>`SELECT id FROM observations
+            }>`SELECT id FROM counted_observations AS observations
                 WHERE id = ${input.sourceObservationId}
                   AND target_id = ${writer.targetId}`,
           );

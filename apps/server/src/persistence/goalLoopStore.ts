@@ -37,6 +37,7 @@ import {
 } from "@bit/contracts";
 
 import { DatabaseError, asDatabaseError } from "./sql";
+import { TRIAGE_HOLD_KIND } from "./triageStore";
 
 type AppendEvent = (input: {
   readonly kind: string;
@@ -63,12 +64,15 @@ export const CHAIN_LEFT_OPEN_KINDS = [
  * (the loop may start it), left open for the operator by its chain, or held by its goal's
  * pause (`intent.chain.wound_down`, slice 6d: the loop resumes it).
  */
-const LEAVE_KINDS = [
+export const LEAVE_KINDS = [
   "intent.added",
   "intent.approved",
   "intent.reopened",
   ...CHAIN_LEFT_OPEN_KINDS,
   "intent.chain.wound_down",
+  // Held open by a positive nobody has checked yet (findings loop F4): neither the
+  // operator's Resume nor the loop moves it; its triage does (`triageStore.ts`).
+  TRIAGE_HOLD_KIND,
 ] as const;
 
 /** Where an intent the pause held resumes from (slice 6d). */
@@ -281,7 +285,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             WHERE intents.goal_id = ${goalId} AND intents.status = 'open')
           WHERE COALESCE(last_kind, 'intent.added')
               NOT IN ('intent.chain.paused', 'intent.chain.none_ran',
-                'intent.chain.no_result')
+                'intent.chain.no_result', ${TRIAGE_HOLD_KIND})
           ORDER BY created_at, id`,
       );
       return rows.map((row) => ({
@@ -655,7 +659,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             observations.outcome AS outcome,
             observations.tested_claim AS tested_claim,
             observations.sequence AS sequence
-          FROM observations JOIN intents ON intents.id = observations.intent_id
+          FROM counted_observations AS observations JOIN intents ON intents.id = observations.intent_id
           WHERE intents.goal_id = ${goalId}
             AND observations.sequence > ${fromSequence}
           ORDER BY observations.sequence`,

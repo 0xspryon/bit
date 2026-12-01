@@ -155,6 +155,8 @@ export const newRoundId = (): string => prefixed("rnd");
 export const newDimensionId = (): string => prefixed("dim");
 export const newAssetId = (): string => prefixed("asset");
 export const newScopeEntryId = (): string => prefixed("scope");
+/** One run of the triager on one claim (findings loop F4): a session of its own. */
+export const newTriageRunId = (): string => prefixed("trun");
 /**
  * One run of the scope importer (D13).
  *

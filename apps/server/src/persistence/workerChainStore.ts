@@ -470,7 +470,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     function* (intentId: string, run: number) {
       const rows = yield* query(
         sql<{ outcome: string }>`SELECT observations.outcome AS outcome
-          FROM observations
+          FROM counted_observations AS observations
           JOIN attempts ON attempts.id = observations.attempt_id
           WHERE observations.intent_id = ${intentId}
             AND attempts.chain_run = ${run}
@@ -488,7 +488,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   const attemptOutcomes = Effect.fn("ObservationStore.attemptOutcomes")(
     function* (attemptId: string) {
       const rows = yield* query(
-        sql<{ outcome: string }>`SELECT outcome FROM observations
+        sql<{ outcome: string }>`SELECT outcome FROM counted_observations AS observations
           WHERE attempt_id = ${attemptId}`,
       );
       return rows.map((row) => row.outcome);

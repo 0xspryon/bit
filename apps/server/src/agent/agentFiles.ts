@@ -96,7 +96,7 @@ export const parseAgentFile = (
     return {
       problem:
         typeof role === "string"
-          ? `role '${role}': a role is importer, goal, main, challenger or worker`
+          ? `role '${role}': a role is importer, goal, main, challenger, worker or triager`
           : "no role: front matter needs name, role and description",
     };
   if (typeof description !== "string" || description.trim() === "")
@@ -228,6 +228,38 @@ export const seedAgentFolder = (
 ): readonly string[] => {
   mkdirSync(folder, { recursive: true });
   if (readdirSync(folder).some((name) => name.endsWith(".md"))) return [];
+  const written: string[] = [];
+  for (const { file, text } of files) {
+    try {
+      writeFileSync(join(folder, file), text, { flag: "wx" });
+      written.push(file);
+    } catch (cause) {
+      if ((cause as { code?: string }).code !== "EEXIST") throw cause;
+    }
+  }
+  return written;
+};
+
+/**
+ * bit's default definitions that were added after folders already existed (findings loop
+ * F4: the triager). {@link seedAgentFolder} writes nothing into a folder that holds any
+ * `.md` file, so a target that predates one of these would never get it — and a goal's
+ * settings name it by default.
+ */
+export const LATER_DEFAULT_NAMES: readonly string[] = ["triager"];
+
+/**
+ * Writes each of `files` into `folder` **only where no file of that name is there**, each
+ * exclusively, and never over anything: the one write bit makes into a folder that already
+ * holds definitions, for a default that did not exist when the folder was seeded. The
+ * caller passes only defaults the target has no record of, so a definition the operator
+ * removed on purpose stays removed for as long as its record is kept. Answers the files
+ * written. Throws on a filesystem failure; the caller says what it was.
+ */
+export const seedLaterDefaults = (
+  folder: string,
+  files: readonly { readonly file: string; readonly text: string }[],
+): readonly string[] => {
   const written: string[] = [];
   for (const { file, text } of files) {
     try {

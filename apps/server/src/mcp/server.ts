@@ -110,6 +110,7 @@ import {
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
 import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
+import { TriagerToolkit, TriagerToolkitLayer } from "./triagerTools";
 import { ScopeImportProgress } from "../import/progress";
 import type { CallerContext } from "../persistence/store";
 
@@ -158,6 +159,13 @@ export const CHALLENGER_MCP_PATH = apiPath("challenger/mcp");
  * and `import` names the act.
  */
 export const IMPORTER_MCP_PATH = apiPath("importer/mcp");
+/**
+ * Where a **triager**'s MCP client connects (findings loop F4): `submit_verdict`, and
+ * nothing else. A sixth sibling, and exclusive for {@link IMPORTER_MCP_PATH}'s reason turned
+ * round: this is the tool that accepts a worker's positive, so the endpoint refuses every
+ * credential but a triage run's, and a triage run's credential opens no other endpoint.
+ */
+export const TRIAGER_MCP_PATH = apiPath("triager/mcp");
 
 /**
  * Authenticated MCP requests served, in total and per caller scope.
@@ -232,6 +240,7 @@ const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
   challenger: "a challenger stage of a planner round",
   goal: "a goal agent",
   importer: "the scope importer",
+  triager: "a triager's run",
 };
 
 /**
@@ -341,6 +350,13 @@ const goalRegistered = goalRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof goalRegistration>, McpInvocation>
+>;
+
+const triagerRegistration = McpServer.toolkit(TriagerToolkit);
+const triagerRegistered = triagerRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof triagerRegistration>, McpInvocation>
 >;
 
 const importerRegistration = McpServer.toolkit(ImporterToolkit);
@@ -550,6 +566,20 @@ export const mcpApplicationLayer = (options?: {
       registration: importerRegistered.pipe(
         Layer.provide(ImporterToolkitLayer),
         Layer.provide(options?.scopeImports ?? ScopeImportProgress.none),
+      ),
+    }),
+    /**
+     * The triager's endpoint (findings loop F4): `submit_verdict` alone. The sixth
+     * `Layer.fresh` pair; `triagerTools.test.ts` reads `tools/list` off this path and
+     * drives this credential at the others. Its handler reads the triage service from
+     * `workers`, as the worker's `record_observation` does.
+     */
+    roleEndpoint({
+      path: TRIAGER_MCP_PATH,
+      serves: "triager",
+      registration: triagerRegistered.pipe(
+        Layer.provide(TriagerToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
       ),
     }),
   );

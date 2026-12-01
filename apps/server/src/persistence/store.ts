@@ -34,6 +34,14 @@
  *   data-integrity signal, not a bad request.
  */
 import {
+  MAX_TRIAGE_DISMISSALS,
+  RecordObservationInput as RecordObservationInputSchema,
+  TRIAGE_STRIKES_REFUSAL,
+  TRIAGE_VALID_DETAIL,
+  triageClaimKey,
+  triagePendingDetail,
+  type StoredCitedRequest,
+  type TriageCause,
   OBSERVATION_WRITE_FORMAT,
   OUTBOX_RECOVERY_POLICIES,
   Observation,
@@ -130,6 +138,10 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
+import {
+  makeTriageOperations,
+  type TriageOperations,
+} from "./triageStore";
 import {
   ChainWriteRefused,
   decodeRoundChain,
@@ -319,7 +331,12 @@ export class RoundIntentRefused extends Schema.TaggedError<RoundIntentRefused>()
  * scope string it is attributed under.
  */
 export type CallerContext =
-  AttemptCaller | RoundCaller | ChallengerCaller | GoalCaller | ImporterCaller;
+  | AttemptCaller
+  | RoundCaller
+  | ChallengerCaller
+  | GoalCaller
+  | ImporterCaller
+  | TriagerCaller;
 
 /**
  * A worker attempt: one execution of one intent.
@@ -435,6 +452,27 @@ export interface ImporterCaller {
   readonly importId: string;
 }
 
+/**
+ * One run of the triager on one positive claim (findings loop F4).
+ *
+ * A caller kind of its own, for {@link ImporterCaller}'s reason: the endpoint that serves
+ * `submit_verdict` refuses every other kind before protocol dispatch, and a triager's
+ * credential opens no other endpoint — so the session that judges a worker's evidence can
+ * write nothing but its one verdict, and no worker can reach the tool that would accept its
+ * own claim.
+ *
+ * No fence: the credential lives in this process's memory and is revoked when the run's
+ * scope closes, and a verdict is taken only while its run is the claim's open one
+ * (`triage_runs.ended_at IS NULL`), which is the durable half.
+ */
+export interface TriagerCaller {
+  readonly _tag: "triager";
+  readonly callerScope: string;
+  readonly targetId: string;
+  readonly triageId: string;
+  readonly runId: string;
+}
+
 /** An {@link AttemptCaller} before its scope is derived. What a credential is minted from. */
 export type AttemptBinding = Omit<AttemptCaller, "callerScope">;
 /** A {@link RoundCaller} before its scope is derived. */
@@ -444,6 +482,8 @@ export type ChallengerBinding = Omit<ChallengerCaller, "callerScope">;
 export type GoalBinding = Omit<GoalCaller, "callerScope">;
 /** An {@link ImporterCaller} before its scope is derived. */
 export type ImporterBinding = Omit<ImporterCaller, "callerScope">;
+/** A {@link TriagerCaller} before its scope is derived. */
+export type TriagerBinding = Omit<TriagerCaller, "callerScope">;
 
 /**
  * What a credential may be minted against: one binding per caller tag.
@@ -458,7 +498,8 @@ export type CallerBinding =
   | RoundBinding
   | ChallengerBinding
   | GoalBinding
-  | ImporterBinding;
+  | ImporterBinding
+  | TriagerBinding;
 
 /** Just enough of a caller to name its scope. See {@link callerScopeOf}. */
 export type CallerIdentity =
@@ -488,6 +529,11 @@ export type CallerIdentity =
       readonly _tag: "importer";
       readonly targetId: string;
       readonly importId: string;
+    }
+  | {
+      readonly _tag: "triager";
+      readonly targetId: string;
+      readonly runId: string;
     };
 
 /**
@@ -584,6 +630,9 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
       return `${binding.targetId}/goal/${binding.goalId}/${binding.goalSessionId}`;
     case "importer":
       return `${binding.targetId}/import/${binding.importId}`;
+    case "triager":
+      // One run of the triager on one claim (findings loop F4): its own reserved segment.
+      return `${binding.targetId}/triage/${binding.runId}`;
   }
 };
 
@@ -703,6 +752,8 @@ export const describeCaller = (caller: CallerContext): string => {
       return `the goal agent for goal ${caller.goalId}`;
     case "importer":
       return `the scope importer for import ${caller.importId}`;
+    case "triager":
+      return `the triager's run ${caller.runId} on claim ${caller.triageId}`;
   }
 };
 
@@ -1498,6 +1549,74 @@ export interface RecoveryOutcome {
 const SEQUENCE_NAME = "observations";
 
 /**
+ * The counter triaged claims are numbered from (findings loop F4): its own, so a claim the
+ * triager dismisses leaves no gap in the observations' sequence — it never was one.
+ */
+const TRIAGE_SEQUENCE_NAME = "triage";
+
+/** A claim as it was sent, stored whole on its triage row until its verdict is in. */
+export const TriageInputJson = Schema.fromJsonString(RecordObservationInputSchema);
+const encodeTriageInput = Schema.encodeSync(TriageInputJson);
+
+/** The requests an input cites, as they are stored and shown. */
+export const storedRequests = (
+  input: Pick<RecordObservationInput, "requests">,
+): readonly StoredCitedRequest[] =>
+  (input.requests ?? []).map((request) => ({
+    caidoId: request.caidoId,
+    kind: request.kind,
+    whyNotReplayed: request.whyNotReplayed ?? null,
+  }));
+
+/** What settling a claim reads of its row. */
+interface TriageSettleRow {
+  readonly id: string;
+  readonly target_id: string;
+  readonly intent_id: string;
+  readonly attempt_id: string;
+  readonly operation_key: string;
+  readonly operation_id: string;
+  readonly caller_scope: string;
+  readonly harness_session_id: string;
+  readonly worker_id: string;
+  readonly request_hash: string;
+  readonly claim_key: string;
+  readonly tested_claim: string;
+  readonly input: string;
+  readonly status: string;
+  readonly verdict_reason: string | null;
+  readonly dismissal: number | null;
+  readonly observation_id: string | null;
+}
+
+/** What {@link ObservationStore.beginTriage} answers. */
+export type TriageBegun =
+  | { readonly _tag: "replayed"; readonly result: RecordObservationResult }
+  | { readonly _tag: "running"; readonly triageId: string }
+  | {
+      readonly _tag: "dismissed";
+      readonly triageId: string;
+      readonly reason: string;
+      readonly dismissal: number;
+    }
+  | { readonly _tag: "started"; readonly triageId: string };
+
+/** What a claim came to, as {@link ObservationStore.settleTriage} answers. */
+export type TriageSettled = {
+  readonly triageId: string;
+  readonly targetId: string;
+  readonly intentId: string;
+  readonly attemptId: string;
+} & (
+  | { readonly _tag: "recorded"; readonly result: RecordObservationResult }
+  | {
+      readonly _tag: "dismissed";
+      readonly reason: string;
+      readonly dismissal: number;
+    }
+);
+
+/**
  * The event log's counter, and the outbox's.
  *
  * Two counters rather than one shared with each other or with observations. Sharing would
@@ -1780,7 +1899,7 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id) AS intent_count,
     (SELECT COUNT(*) FROM attempts INNER JOIN intents ON intents.id = attempts.intent_id
        WHERE intents.goal_id = goals.id) AS attempt_count,
-    (SELECT COUNT(*) FROM observations INNER JOIN intents
+    (SELECT COUNT(*) FROM counted_observations AS observations INNER JOIN intents
          ON intents.id = observations.intent_id
        WHERE intents.goal_id = goals.id) AS observation_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
@@ -2699,13 +2818,13 @@ const makeStore = Effect.fnUntraced(function* () {
     const released = yield* sql<{ id: string }>`UPDATE intents
       SET status = CASE
             WHEN ${settledStatus} = 'succeeded' AND EXISTS (
-              SELECT 1 FROM observations WHERE observations.intent_id = intents.id)
+              SELECT 1 FROM counted_observations AS observations WHERE observations.intent_id = intents.id)
             THEN CASE
-              WHEN EXISTS (SELECT 1 FROM observations
+              WHEN EXISTS (SELECT 1 FROM counted_observations AS observations
                             WHERE observations.intent_id = intents.id
                               AND observations.outcome = 'positive')
                 THEN 'completed_positive'
-              WHEN EXISTS (SELECT 1 FROM observations
+              WHEN EXISTS (SELECT 1 FROM counted_observations AS observations
                             WHERE observations.intent_id = intents.id
                               AND observations.outcome = 'inconclusive')
                 THEN 'completed_inconclusive'
@@ -2713,7 +2832,7 @@ const makeStore = Effect.fnUntraced(function* () {
             ELSE 'open' END,
           completed_at = CASE
             WHEN ${settledStatus} = 'succeeded' AND EXISTS (
-              SELECT 1 FROM observations WHERE observations.intent_id = intents.id)
+              SELECT 1 FROM counted_observations AS observations WHERE observations.intent_id = intents.id)
             THEN ${now} ELSE NULL END,
           claimed_by_attempt_id = NULL, chain_next = NULL
       WHERE id = ${intentId} AND status = 'claimed'
@@ -3008,6 +3127,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const skillSetOperations = yield* makeSkillSetOperations();
   /** This target's facts (`factStore.ts`, findings loop F2). */
   const factOperations = yield* makeFactOperations({ appendEvent });
+  /** Triage reads, runs and the operator's actions (`triageStore.ts`, findings loop F4). */
+  const triageOperations = yield* makeTriageOperations({ appendEvent });
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
   const chainOperations = yield* makeChainOperations({ appendEvent });
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
@@ -3168,7 +3289,7 @@ const makeStore = Effect.fnUntraced(function* () {
             source.intent_id AS source_intent_id,
             source_intent.goal_id AS source_goal_id
           FROM observation_dimensions AS dimensions
-          INNER JOIN observations AS source
+          INNER JOIN counted_observations AS source
             ON source.id = dimensions.observation_id
           INNER JOIN intents AS source_intent
             ON source_intent.id = source.intent_id
@@ -3189,7 +3310,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Request: Schema.String,
     Result: Schema.Struct({ id: Schema.String }),
     execute: (observationId) =>
-      sql`SELECT id FROM observations WHERE id = ${observationId}`,
+      sql`SELECT id FROM counted_observations AS observations WHERE id = ${observationId}`,
   });
 
   /** The goal an intent sits under, and the dimension it declared it addresses. */
@@ -3208,7 +3329,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Request: Schema.String,
     Result: CountRow,
     execute: (attemptId) =>
-      sql`SELECT COUNT(*) AS value FROM observations WHERE attempt_id = ${attemptId}`,
+      sql`SELECT COUNT(*) AS value FROM counted_observations AS observations WHERE attempt_id = ${attemptId}`,
   });
 
   /**
@@ -3668,6 +3789,11 @@ const makeStore = Effect.fnUntraced(function* () {
             reason: "unauthorized",
             detail: `${describeCaller(caller)} holds no stored authority to check: an import is not a row, and the importer's writes are the operator's own (addScopeEntry, importAsset) rather than a credential's`,
           });
+        case "triager":
+          return yield* new MutationError({
+            reason: "unauthorized",
+            detail: `${describeCaller(caller)} holds one run's authority, which the triage store checks when it takes the verdict; there is no attempt, round or goal to report`,
+          });
       }
     },
   );
@@ -3697,6 +3823,244 @@ const makeStore = Effect.fnUntraced(function* () {
    *
    * `recordedAt` comes from the `Clock`, not `Date.now()`, so a test can fix it.
    */
+  /**
+   * What a new observation is held to before anything of it is written, after its receipt
+   * and its attempt's authority: the pairing rule, its addresses and its asset links.
+   * Transaction-local. A refusal fails the transaction, so nothing is written.
+   */
+  const checkedObservation = Effect.fnUntraced(function* (
+    worker: AttemptCaller,
+    input: RecordObservationInput,
+  ) {
+    // The pairing rule (findings loop F1): an inconclusive outcome names its
+    // reason, and no other outcome carries one. After the receipt, so a retry of
+    // an accepted call is answered as it was; before anything is written, and
+    // before the column's CHECK could refuse the misplaced half without a sentence.
+    const reasonProblem = inconclusiveReasonProblem(
+      input.outcome,
+      input.inconclusiveReason,
+    );
+    if (reasonProblem !== undefined) {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail: observationReasonRefusal(reasonProblem, input.outcome),
+      });
+    }
+
+    // Duplicates are refused rather than collapsed: the primary key would
+    // swallow the second silently, and a worker that sent the same address
+    // twice has made a mistake worth telling it about.
+    const seen = new Set<string>();
+    for (const address of input.addressesDimensions) {
+      if (seen.has(address)) {
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: `address '${address}' is listed twice in addresses_dimensions`,
+        });
+      }
+      seen.add(address);
+    }
+    const addressed = yield* Effect.forEach(
+      input.addressesDimensions,
+      (address) => resolveAddress(worker, address),
+    );
+    // The assets it names, reduced to identities before anything is written (goal
+    // port G1): one that cannot be read refuses the whole call.
+    const assetLinks = yield* resolveObservationAssets(input.assets ?? []);
+    return { addressed, assetLinks };
+  });
+
+  /**
+   * Writes one observation and everything of it — its dimensions, its links, its cited
+   * requests, its event and the request the event implies — and answers the worker's
+   * result. Transaction-local: the caller's transaction also writes the receipt, and, for a
+   * triaged positive, the triage row's new state.
+   *
+   * `triage` is what the result says of a positive's check (findings loop F4); absent for
+   * an observation that was not triaged.
+   */
+  const insertObservation = Effect.fnUntraced(function* (
+    worker: Omit<AttemptCaller, "attemptFence" | "_tag">,
+    input: RecordObservationInput,
+    recordedAt: number,
+    triage?: RecordObservationResult["triage"],
+  ) {
+    const { addressed, assetLinks } = yield* checkedObservation(
+      { ...worker, _tag: "attempt", attemptFence: 0 },
+      input,
+    );
+
+    // Allocated inside the transaction, so a sequence gap cannot outlive a rollback.
+    const cursor = yield* bumpSequence(SEQUENCE_NAME).pipe(
+      Effect.mapError(lift("sequence_cursor", SEQUENCE_NAME)),
+    );
+    const sequence = cursor.value;
+
+    const observationId = `obs_${sequence.toString().padStart(6, "0")}_${worker.attemptId}`;
+    const provenance: ObservationProvenance = {
+      targetId: worker.targetId,
+      intentId: worker.intentId,
+      attemptId: worker.attemptId,
+      harnessSessionId: worker.harnessSessionId,
+      workerId: worker.workerId,
+      recordedAt,
+    };
+
+    // `facts_revision`: the facts its attempt was told (findings loop F2),
+    // copied from the attempt's stamp so a reader knows its premises.
+    yield* sql`INSERT INTO observations (
+      id, sequence, record_format, target_id, intent_id, attempt_id,
+      harness_session_id, worker_id, tested_claim, outcome, inconclusive_reason,
+      result_line,
+      interpretation, limitations, untested_dimensions, recorded_at, setup, cases,
+      summary_conditions, summary_observed_behavior, summary_evidence_refs,
+      facts_revision
+    ) VALUES (
+      ${observationId}, ${sequence}, ${STORED_FORMAT[OBSERVATION_WRITE_FORMAT]},
+      ${worker.targetId}, ${worker.intentId}, ${worker.attemptId},
+      ${worker.harnessSessionId}, ${worker.workerId},
+      ${input.testedClaim}, ${input.outcome},
+      ${input.inconclusiveReason ?? null}, ${input.resultLine},
+      ${input.interpretation},
+      ${JSON.stringify(input.limitations)},
+      ${JSON.stringify(input.untestedDimensions)},
+      ${recordedAt}, ${input.setup}, ${JSON.stringify(input.cases)},
+      NULL, NULL, NULL,
+      (SELECT facts_revision FROM attempts WHERE id = ${worker.attemptId})
+    )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+
+    // This observation's own untested dimensions, as rows with their own
+    // identities (migration `0008`). Written here, in the same transaction as
+    // the observation and from the same list, which is what makes the JSON
+    // column and these rows two views of one write rather than two records that
+    // can drift. Position is the index in the submitted list, so the wire alias
+    // the briefing prints resolves back to the row this loop created.
+    for (const [position, text] of input.untestedDimensions.entries()) {
+      yield* sql`INSERT INTO observation_dimensions (
+        id, observation_id, position, text, created_at
+      ) VALUES (
+        ${newDimensionId()}, ${observationId}, ${position}, ${text},
+        ${recordedAt}
+      )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+    }
+
+    // After the observation row, because both link columns are real foreign
+    // keys and SQLite checks them immediately.
+    for (const link of addressed) {
+      yield* sql`INSERT INTO observation_dimension_links (
+        observation_id, dimension_id, address, created_at
+      ) VALUES (
+        ${observationId}, ${link.dimensionId}, ${link.address},
+        ${recordedAt}
+      )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+    }
+
+    // Its asset links (goal port G1), after the observation row for the foreign
+    // key: an asset not yet recorded is recorded here, with its discovery.
+    const linked = yield* linkObservationAssets(
+      { ...worker, _tag: "attempt", attemptFence: 0 },
+      {
+        observationId,
+        operationId: input.operationId,
+        links: assetLinks,
+        recordedAt,
+      },
+    );
+
+    // The stored proxy requests it cites (findings loop F4), in the order given: plain
+    // data, kept as sent.
+    for (const [position, request] of (input.requests ?? []).entries()) {
+      yield* sql`INSERT INTO observation_requests (
+        observation_id, position, caido_id, kind, why_not_replayed
+      ) VALUES (
+        ${observationId}, ${position}, ${request.caidoId}, ${request.kind},
+        ${request.whyNotReplayed ?? null}
+      )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+    }
+
+    const result: RecordObservationResult = {
+      observationId,
+      sequence,
+      replayed: false,
+      provenance,
+      ...(input.assets === undefined ? {} : { assets: linked }),
+      ...(triage === undefined ? {} : { triage }),
+    };
+
+    // The event and the obligation it implies, in this same transaction. A
+    // refusal above rolled back before reaching here, which is why a conflicting
+    // retry writes no event and no outbox row either — not because the code
+    // checks for one, but because there is no path to this point that is not
+    // committing everything.
+    const event = yield* appendEvent({
+      kind: "observation.recorded",
+      targetId: worker.targetId,
+      callerScope: worker.callerScope,
+      intentId: worker.intentId,
+      attemptId: worker.attemptId,
+      operation: "record_observation",
+      operationId: input.operationId,
+      subjectId: observationId,
+      payload: {
+        observationId,
+        sequence,
+        outcome: input.outcome,
+        ...(input.inconclusiveReason === undefined
+          ? {}
+          : { inconclusiveReason: input.inconclusiveReason }),
+        testedClaim: input.testedClaim,
+        addressedDimensionIds: addressed.map((link) => link.dimensionId),
+        untestedDimensionCount: input.untestedDimensions.length,
+        assets: linked.map((link) => ({
+          assetId: link.assetId,
+          identity: link.identity,
+          relation: link.relation,
+        })),
+        ...((input.requests ?? []).length === 0
+          ? {}
+          : { citedRequests: (input.requests ?? []).length }),
+        ...(triage === undefined ? {} : { triage: triage.status }),
+      },
+      recordedAt,
+    });
+    yield* enqueueRequest({
+      requestType: "notification.deliver",
+      targetId: worker.targetId,
+      payload: {
+        subject: "observation.recorded",
+        observationId,
+        intentId: worker.intentId,
+        outcome: input.outcome,
+        testedClaim: input.testedClaim,
+      },
+      causedByEventId: event.eventId,
+      enqueuedAt: recordedAt,
+    });
+
+    return result;
+  });
+
+  /** One call's receipt, in the transaction that made its result. */
+  const insertObservationReceipt = (input: {
+    readonly key: string;
+    readonly callerScope: string;
+    readonly operationId: string;
+    readonly requestHash: string;
+    readonly result: RecordObservationResult;
+    readonly recordedAt: number;
+  }) =>
+    sql`INSERT INTO command_receipts (
+      key, caller_scope, operation, operation_id, request_hash, result, created_at
+    ) VALUES (
+      ${input.key}, ${input.callerScope}, 'record_observation',
+      ${input.operationId}, ${input.requestHash}, ${JSON.stringify(input.result)},
+      ${input.recordedAt}
+    )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+
+  /** The receipt key of one `record_observation` call, and its triage row's (F4). */
+  const observationKey = (worker: AttemptCaller, operationId: string) =>
+    `${worker.callerScope}:record_observation:${operationId}`;
+
   const recordObservation = Effect.fn("ObservationStore.recordObservation")(
     function* (caller: CallerContext, input: RecordObservationInput) {
       // The kind check first, so a planner round or a goal agent presenting a credential
@@ -3707,7 +4071,7 @@ const makeStore = Effect.fnUntraced(function* () {
         "record an observation",
       );
       const recordedAt = yield* Clock.currentTimeMillis;
-      const key = `${worker.callerScope}:record_observation:${input.operationId}`;
+      const key = observationKey(worker, input.operationId);
       const requestHash = hashRequest(worker, input);
 
       return yield* sql
@@ -3735,182 +4099,15 @@ const makeStore = Effect.fnUntraced(function* () {
 
             yield* checkAttemptAuthority(worker);
 
-            // The pairing rule (findings loop F1): an inconclusive outcome names its
-            // reason, and no other outcome carries one. After the receipt, so a retry of
-            // an accepted call is answered as it was; before anything is written, and
-            // before the column's CHECK could refuse the misplaced half without a sentence.
-            const reasonProblem = inconclusiveReasonProblem(
-              input.outcome,
-              input.inconclusiveReason,
-            );
-            if (reasonProblem !== undefined) {
-              return yield* new MutationError({
-                reason: "invalid",
-                detail: observationReasonRefusal(reasonProblem, input.outcome),
-              });
-            }
-
-            // Duplicates are refused rather than collapsed: the primary key would
-            // swallow the second silently, and a worker that sent the same address
-            // twice has made a mistake worth telling it about.
-            const seen = new Set<string>();
-            for (const address of input.addressesDimensions) {
-              if (seen.has(address)) {
-                return yield* new MutationError({
-                  reason: "invalid",
-                  detail: `address '${address}' is listed twice in addresses_dimensions`,
-                });
-              }
-              seen.add(address);
-            }
-            const addressed = yield* Effect.forEach(
-              input.addressesDimensions,
-              (address) => resolveAddress(worker, address),
-            );
-            // The assets it names, reduced to identities before anything is written (goal
-            // port G1): one that cannot be read refuses the whole call.
-            const assetLinks = yield* resolveObservationAssets(
-              input.assets ?? [],
-            );
-
-            // Allocated inside the transaction, so a sequence gap cannot outlive a rollback.
-            const cursor = yield* bumpSequence(SEQUENCE_NAME).pipe(
-              Effect.mapError(lift("sequence_cursor", SEQUENCE_NAME)),
-            );
-            const sequence = cursor.value;
-
-            const observationId = `obs_${sequence.toString().padStart(6, "0")}_${worker.attemptId}`;
-            const provenance: ObservationProvenance = {
-              targetId: worker.targetId,
-              intentId: worker.intentId,
-              attemptId: worker.attemptId,
-              harnessSessionId: worker.harnessSessionId,
-              workerId: worker.workerId,
-              recordedAt,
-            };
-
-            // `facts_revision`: the facts its attempt was told (findings loop F2),
-            // copied from the attempt's stamp so a reader knows its premises.
-            yield* sql`INSERT INTO observations (
-              id, sequence, record_format, target_id, intent_id, attempt_id,
-              harness_session_id, worker_id, tested_claim, outcome, inconclusive_reason,
-              result_line,
-              interpretation, limitations, untested_dimensions, recorded_at, setup, cases,
-              summary_conditions, summary_observed_behavior, summary_evidence_refs,
-              facts_revision
-            ) VALUES (
-              ${observationId}, ${sequence}, ${STORED_FORMAT[OBSERVATION_WRITE_FORMAT]},
-              ${worker.targetId}, ${worker.intentId}, ${worker.attemptId},
-              ${worker.harnessSessionId}, ${worker.workerId},
-              ${input.testedClaim}, ${input.outcome},
-              ${input.inconclusiveReason ?? null}, ${input.resultLine},
-              ${input.interpretation},
-              ${JSON.stringify(input.limitations)},
-              ${JSON.stringify(input.untestedDimensions)},
-              ${recordedAt}, ${input.setup}, ${JSON.stringify(input.cases)},
-              NULL, NULL, NULL,
-              (SELECT facts_revision FROM attempts WHERE id = ${worker.attemptId})
-            )`.pipe(Effect.mapError(asDatabaseError("transaction")));
-
-            // This observation's own untested dimensions, as rows with their own
-            // identities (migration `0008`). Written here, in the same transaction as
-            // the observation and from the same list, which is what makes the JSON
-            // column and these rows two views of one write rather than two records that
-            // can drift. Position is the index in the submitted list, so the wire alias
-            // the briefing prints resolves back to the row this loop created.
-            for (const [position, text] of input.untestedDimensions.entries()) {
-              yield* sql`INSERT INTO observation_dimensions (
-                id, observation_id, position, text, created_at
-              ) VALUES (
-                ${newDimensionId()}, ${observationId}, ${position}, ${text},
-                ${recordedAt}
-              )`.pipe(Effect.mapError(asDatabaseError("transaction")));
-            }
-
-            // After the observation row, because both link columns are real foreign
-            // keys and SQLite checks them immediately.
-            for (const link of addressed) {
-              yield* sql`INSERT INTO observation_dimension_links (
-                observation_id, dimension_id, address, created_at
-              ) VALUES (
-                ${observationId}, ${link.dimensionId}, ${link.address},
-                ${recordedAt}
-              )`.pipe(Effect.mapError(asDatabaseError("transaction")));
-            }
-
-            // Its asset links (goal port G1), after the observation row for the foreign
-            // key: an asset not yet recorded is recorded here, with its discovery.
-            const linked = yield* linkObservationAssets(worker, {
-              observationId,
-              operationId: input.operationId,
-              links: assetLinks,
-              recordedAt,
-            });
-
-            const result: RecordObservationResult = {
-              observationId,
-              sequence,
-              replayed: false,
-              provenance,
-              ...(input.assets === undefined ? {} : { assets: linked }),
-            };
-
-            yield* sql`INSERT INTO command_receipts (
-              key, caller_scope, operation, operation_id, request_hash, result, created_at
-            ) VALUES (
-              ${key}, ${worker.callerScope}, 'record_observation',
-              ${input.operationId}, ${requestHash}, ${JSON.stringify(result)},
-              ${recordedAt}
-            )`.pipe(Effect.mapError(asDatabaseError("transaction")));
-
-            // The event and the obligation it implies, in this same transaction. A
-            // refusal above rolled back before reaching here, which is why a conflicting
-            // retry writes no event and no outbox row either — not because the code
-            // checks for one, but because there is no path to this point that is not
-            // committing everything.
-            const event = yield* appendEvent({
-              kind: "observation.recorded",
-              targetId: worker.targetId,
+            const result = yield* insertObservation(worker, input, recordedAt);
+            yield* insertObservationReceipt({
+              key,
               callerScope: worker.callerScope,
-              intentId: worker.intentId,
-              attemptId: worker.attemptId,
-              operation: "record_observation",
               operationId: input.operationId,
-              subjectId: observationId,
-              payload: {
-                observationId,
-                sequence,
-                outcome: input.outcome,
-                ...(input.inconclusiveReason === undefined
-                  ? {}
-                  : { inconclusiveReason: input.inconclusiveReason }),
-                testedClaim: input.testedClaim,
-                addressedDimensionIds: addressed.map(
-                  (link) => link.dimensionId,
-                ),
-                untestedDimensionCount: input.untestedDimensions.length,
-                assets: linked.map((link) => ({
-                  assetId: link.assetId,
-                  identity: link.identity,
-                  relation: link.relation,
-                })),
-              },
+              requestHash,
+              result,
               recordedAt,
             });
-            yield* enqueueRequest({
-              requestType: "notification.deliver",
-              targetId: worker.targetId,
-              payload: {
-                subject: "observation.recorded",
-                observationId,
-                intentId: worker.intentId,
-                outcome: input.outcome,
-                testedClaim: input.testedClaim,
-              },
-              causedByEventId: event.eventId,
-              enqueuedAt: recordedAt,
-            });
-
             return result;
           }),
         )
@@ -3923,6 +4120,373 @@ const makeStore = Effect.fnUntraced(function* () {
         );
     },
   );
+
+  /**
+   * The first half of a positive's `record_observation` (findings loop F4): the claim is
+   * persisted as **triage running** under the call's operation id, in one short
+   * transaction, and nothing else is written — no observation, no sequence, no event a
+   * reader would take for one. The caller then runs the triager outside any transaction and
+   * calls {@link settleTriage} with what it came to.
+   *
+   * What it answers:
+   * - `replayed` — the call has a receipt: the positive was recorded (valid or pending)
+   *   earlier, or before triage existed. The same result again; nothing is triaged.
+   * - `running` — a triage of this very call is in flight: the caller waits for that one.
+   * - `dismissed` — this call was dismissed: the same reason again, and no second triage.
+   * - `started` — a new claim: its row is written and its triage is the caller's to run.
+   *
+   * The same operation id with other input is a `conflict`, as for any receipt. For a new
+   * claim the attempt's authority is checked, then everything a recorded observation is
+   * held to ({@link checkedObservation}) — so a worker is told about a bad address or an
+   * unreadable URL before a triager is spent on the claim — then the strikes rule: a claim
+   * dismissed {@link MAX_TRIAGE_DISMISSALS} times in this attempt is refused outright.
+   */
+  const beginTriage = Effect.fn("ObservationStore.beginTriage")(function* (
+    caller: CallerContext,
+    input: RecordObservationInput,
+  ) {
+    const worker = yield* attemptCallerOrFail(caller, "record an observation");
+    const at = yield* Clock.currentTimeMillis;
+    const key = observationKey(worker, input.operationId);
+    const requestHash = hashRequest(worker, input);
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const conflict = new MutationError({
+            reason: "conflict",
+            detail: `operation ${input.operationId} was already used with different input`,
+          });
+          const existing = yield* findReceipt(key).pipe(
+            Effect.mapError(lift("command_receipts", key)),
+          );
+          if (Option.isSome(existing)) {
+            if (existing.value.request_hash !== requestHash)
+              return yield* conflict;
+            const original = yield* replayResult(
+              key,
+              RecordObservationResult,
+              existing.value.result,
+            );
+            return {
+              _tag: "replayed" as const,
+              result: { ...original, replayed: true },
+            };
+          }
+          const rows = yield* sql<{
+            id: string;
+            request_hash: string;
+            status: string;
+            verdict_reason: string | null;
+            dismissal: number | null;
+          }>`SELECT id, request_hash, status, verdict_reason, dismissal
+              FROM observation_triage WHERE operation_key = ${key}`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          const row = rows[0];
+          if (row !== undefined) {
+            if (row.request_hash !== requestHash) return yield* conflict;
+            if (row.status === "dismissed")
+              return {
+                _tag: "dismissed" as const,
+                triageId: row.id,
+                reason: row.verdict_reason ?? "",
+                dismissal: Number(row.dismissal ?? 1),
+              };
+            // `running`: its triage is in flight. (`valid` and `pending` have a receipt.)
+            return { _tag: "running" as const, triageId: row.id };
+          }
+
+          yield* checkAttemptAuthority(worker);
+          yield* checkedObservation(worker, input);
+
+          const claimKey = triageClaimKey(input.testedClaim);
+          const counted = yield* dismissalCount(worker.attemptId, claimKey);
+          if (counted.count >= MAX_TRIAGE_DISMISSALS) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: TRIAGE_STRIKES_REFUSAL,
+            });
+          }
+
+          const cursor = yield* bumpSequence(TRIAGE_SEQUENCE_NAME).pipe(
+            Effect.mapError(lift("sequence_cursor", TRIAGE_SEQUENCE_NAME)),
+          );
+          const triageId = `tri_${cursor.value.toString().padStart(6, "0")}_${worker.attemptId}`;
+          const requests = storedRequests(input);
+          yield* sql`INSERT INTO observation_triage (
+              id, target_id, intent_id, attempt_id, operation_key, operation_id,
+              caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+              tested_claim, result_line, input, requests, status, created_at, updated_at
+            ) VALUES (
+              ${triageId}, ${worker.targetId}, ${worker.intentId}, ${worker.attemptId},
+              ${key}, ${input.operationId}, ${worker.callerScope},
+              ${worker.harnessSessionId}, ${worker.workerId}, ${requestHash},
+              ${claimKey}, ${input.testedClaim}, ${input.resultLine},
+              ${encodeTriageInput(input)}, ${JSON.stringify(requests)}, 'running',
+              ${at}, ${at}
+            )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+          yield* appendEvent({
+            kind: "observation.triage.started",
+            targetId: worker.targetId,
+            callerScope: worker.callerScope,
+            intentId: worker.intentId,
+            attemptId: worker.attemptId,
+            operation: "record_observation",
+            operationId: input.operationId,
+            subjectId: triageId,
+            payload: {
+              triageId,
+              testedClaim: input.testedClaim,
+              citedRequests: requests.length,
+            },
+            recordedAt: at,
+          });
+          return { _tag: "started" as const, triageId };
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
+
+  /**
+   * The attempt a dismissal counts under, and its count for one claim: the attempt that
+   * opened the harness session — an attempt that reopened it (`continues_attempt_id`)
+   * counts onto the same row, so the count survives a Resume. Transaction-local.
+   */
+  const dismissalCount = Effect.fnUntraced(function* (
+    attemptId: string,
+    claimKey: string,
+  ) {
+    let root = attemptId;
+    for (let hops = 0; hops < 64; hops += 1) {
+      const rows = yield* sql<{
+        continues_attempt_id: string | null;
+      }>`SELECT continues_attempt_id FROM attempts WHERE id = ${root}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      const before = rows[0]?.continues_attempt_id ?? null;
+      if (before === null) break;
+      root = before;
+    }
+    const counts = yield* sql<{ count: number }>`SELECT count FROM triage_dismissals
+        WHERE attempt_id = ${root} AND claim_key = ${claimKey}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    return { root, count: Number(counts[0]?.count ?? 0) };
+  });
+
+  /**
+   * The second half of a positive's `record_observation` (findings loop F4): what its
+   * triage came to, written once. Only a `running` claim is settled — a second settlement
+   * (a verdict racing a stop, a restart's sweep) reads what the first one wrote and changes
+   * nothing — and the answer is the claim's state either way.
+   *
+   * - `valid` — the observation is written now, with a sequence of now, so every reader
+   *   sees it as new; the call's receipt is written with it.
+   * - `pending` (`cause`) — the same, marked awaiting a check: recorded, and not lost.
+   * - `dismissed` — no observation. The row stays as the triage record, and the claim's
+   *   dismissal count in its attempt goes up by one.
+   *
+   * The attempt's authority is **not** checked again: the claim was accepted under it, and a
+   * triage a Stop cut short must still be recorded after the attempt has settled.
+   */
+  const settleTriage = Effect.fn("ObservationStore.settleTriage")(function* (
+    triageId: string,
+    outcome:
+      | { readonly status: "valid"; readonly reason: string | null }
+      | {
+          readonly status: "pending";
+          readonly cause: TriageCause;
+          readonly reason: string | null;
+        }
+      | { readonly status: "dismissed"; readonly reason: string },
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const row = yield* triageRowOrFail(triageId);
+          if (row.status !== "running") return yield* settledTriageOf(row);
+          const input = yield* decodeTriageInput(row);
+          const base = {
+            targetId: row.target_id,
+            intentId: row.intent_id,
+            attemptId: row.attempt_id,
+          };
+          if (outcome.status === "dismissed") {
+            const claim = yield* dismissalCount(row.attempt_id, row.claim_key);
+            const dismissal = claim.count + 1;
+            yield* sql`INSERT INTO triage_dismissals (attempt_id, claim_key, count)
+                VALUES (${claim.root}, ${row.claim_key}, 1)
+                ON CONFLICT(attempt_id, claim_key) DO UPDATE SET count = count + 1`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            yield* sql`UPDATE observation_triage
+                SET status = 'dismissed', verdict_reason = ${outcome.reason},
+                    decided_by = 'triager', dismissal = ${dismissal}, updated_at = ${at}
+                WHERE id = ${triageId}`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            yield* appendEvent({
+              kind: "observation.triage.dismissed",
+              ...base,
+              callerScope: row.caller_scope,
+              operation: "triage",
+              operationId: row.operation_id,
+              subjectId: triageId,
+              payload: {
+                triageId,
+                dismissal,
+                testedClaim: row.tested_claim,
+                decidedBy: "triager",
+              },
+              recordedAt: at,
+            });
+            return {
+              _tag: "dismissed" as const,
+              triageId,
+              reason: outcome.reason,
+              dismissal,
+              ...base,
+            };
+          }
+          const triage: NonNullable<RecordObservationResult["triage"]> =
+            outcome.status === "valid"
+              ? { status: "valid", detail: TRIAGE_VALID_DETAIL }
+              : {
+                  status: "pending",
+                  cause: outcome.cause,
+                  detail: triagePendingDetail(outcome.cause),
+                };
+          const result = yield* insertObservation(
+            {
+              callerScope: row.caller_scope,
+              targetId: row.target_id,
+              intentId: row.intent_id,
+              attemptId: row.attempt_id,
+              harnessSessionId: row.harness_session_id,
+              workerId: row.worker_id,
+            },
+            input,
+            at,
+            triage,
+          );
+          yield* insertObservationReceipt({
+            key: row.operation_key,
+            callerScope: row.caller_scope,
+            operationId: row.operation_id,
+            requestHash: row.request_hash,
+            result,
+            recordedAt: at,
+          });
+          yield* sql`UPDATE observation_triage
+              SET status = ${outcome.status},
+                  cause = ${outcome.status === "pending" ? outcome.cause : null},
+                  verdict_reason = ${outcome.reason},
+                  decided_by = ${outcome.status === "valid" ? "triager" : null},
+                  observation_id = ${result.observationId}, updated_at = ${at}
+              WHERE id = ${triageId}`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+          yield* appendEvent({
+            kind:
+              outcome.status === "valid"
+                ? "observation.triage.valid"
+                : "observation.triage.pending",
+            ...base,
+            callerScope: row.caller_scope,
+            operation: "triage",
+            operationId: row.operation_id,
+            subjectId: triageId,
+            payload: {
+              triageId,
+              observationId: result.observationId,
+              ...(outcome.status === "pending" ? { cause: outcome.cause } : {}),
+              decidedBy: outcome.status === "valid" ? "triager" : null,
+            },
+            recordedAt: at,
+          });
+          return { _tag: "recorded" as const, triageId, result, ...base };
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "SqlError"
+            ? asDatabaseError("transaction")(error)
+            : error,
+        ),
+      );
+  });
+
+  /** One triage row with what a settlement needs of it, or a refusal naming it. */
+  const triageRowOrFail = Effect.fnUntraced(function* (triageId: string) {
+    const rows = yield* sql<TriageSettleRow>`SELECT id, target_id, intent_id, attempt_id,
+          operation_key, operation_id, caller_scope, harness_session_id, worker_id,
+          request_hash, claim_key, tested_claim, input, status, verdict_reason,
+          dismissal, observation_id
+        FROM observation_triage WHERE id = ${triageId}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    const row = rows[0];
+    if (row === undefined)
+      return yield* new MutationError({
+        reason: "invalid",
+        detail: `no triage ${triageId} is recorded`,
+      });
+    return row;
+  });
+
+  /** A claim's input, as it was sent and stored. */
+  const decodeTriageInput = (row: TriageSettleRow) =>
+    Schema.decodeUnknownEffect(TriageInputJson)(row.input).pipe(
+      Effect.mapError(
+        (issue) =>
+          new StoredRowError({
+            table: "observation_triage",
+            rowId: row.id,
+            detail: `the stored claim no longer matches the contract: ${String(issue)}`,
+            cause: issue,
+          }),
+      ),
+    );
+
+  /** What a claim that is no longer running came to, as {@link settleTriage} answers it. */
+  const settledTriageOf = Effect.fnUntraced(function* (row: TriageSettleRow) {
+    const base = {
+      triageId: row.id,
+      targetId: row.target_id,
+      intentId: row.intent_id,
+      attemptId: row.attempt_id,
+    };
+    if (row.status === "dismissed" && row.observation_id === null)
+      return {
+        _tag: "dismissed" as const,
+        reason: row.verdict_reason ?? "",
+        dismissal: Number(row.dismissal ?? 1),
+        ...base,
+      };
+    const receipt = yield* findReceipt(row.operation_key).pipe(
+      Effect.mapError(lift("command_receipts", row.operation_key)),
+    );
+    if (Option.isNone(receipt))
+      return yield* new StoredRowError({
+        table: "observation_triage",
+        rowId: row.id,
+        detail: "the claim was recorded, and its call's receipt is missing",
+        cause: undefined,
+      });
+    const result = yield* replayResult(
+      row.operation_key,
+      RecordObservationResult,
+      receipt.value.result,
+    );
+    return { _tag: "recorded" as const, result, ...base };
+  });
 
   /**
    * A worker ends its own attempt (bug-forge C3, `end_attempt`): its verdict, its reason and
@@ -4032,7 +4596,7 @@ const makeStore = Effect.fnUntraced(function* () {
             if (verdict === "positive") {
               const positives = yield* sql<{
                 n: number;
-              }>`SELECT COUNT(*) AS n FROM observations
+              }>`SELECT COUNT(*) AS n FROM counted_observations AS observations
                   WHERE attempt_id = ${worker.attemptId} AND outcome = 'positive'`.pipe(
                 Effect.mapError(asDatabaseError("transaction")),
               );
@@ -4179,7 +4743,7 @@ const makeStore = Effect.fnUntraced(function* () {
     }),
     execute: ({ observationId, assetId }) =>
       sql`SELECT o.target_id AS observation_target, a.target_id AS asset_target
-          FROM observations o, assets a
+          FROM counted_observations o, assets a
           WHERE o.id = ${observationId} AND a.id = ${assetId}`,
   });
 
@@ -5019,7 +5583,7 @@ const makeStore = Effect.fnUntraced(function* () {
     }),
     execute: (nodeId) =>
       sql`SELECT
-            (SELECT intents.goal_id FROM observations
+            (SELECT intents.goal_id FROM counted_observations AS observations
                INNER JOIN intents ON intents.id = observations.intent_id
              WHERE observations.id = ${nodeId}) AS as_observation_goal,
             (SELECT id FROM intents WHERE id = ${nodeId}) AS as_intent,
@@ -7314,7 +7878,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Result: StoredObservationRow,
     execute: (intentId) =>
       sql.unsafe(
-        `SELECT ${observationColumns} FROM observations WHERE intent_id = ? ORDER BY sequence`,
+        `SELECT ${observationColumns} FROM counted_observations AS observations WHERE intent_id = ? ORDER BY sequence`,
         [intentId],
       ),
   });
@@ -7342,7 +7906,7 @@ const makeStore = Effect.fnUntraced(function* () {
             a.kind AS kind, a.identity AS identity, oa.relation AS relation
           FROM observation_assets oa
           JOIN assets a ON a.id = oa.asset_id
-          JOIN observations o ON o.id = oa.observation_id
+          JOIN counted_observations o ON o.id = oa.observation_id
           WHERE o.intent_id = ${intentId}
           ORDER BY oa.observation_id, oa.position IS NULL, oa.position,
                    oa.relation, a.identity`,
@@ -7356,7 +7920,7 @@ const makeStore = Effect.fnUntraced(function* () {
             a.kind AS kind, a.identity AS identity, oa.relation AS relation
           FROM observation_assets oa
           JOIN assets a ON a.id = oa.asset_id
-          JOIN observations o ON o.id = oa.observation_id
+          JOIN counted_observations o ON o.id = oa.observation_id
           WHERE o.intent_id IN (SELECT id FROM intents WHERE goal_id = ${goalId})
           ORDER BY oa.observation_id, oa.position IS NULL, oa.position,
                    oa.relation, a.identity`,
@@ -7388,6 +7952,74 @@ const makeStore = Effect.fnUntraced(function* () {
     });
   };
 
+  /**
+   * Puts each observation's cited requests and its triage state on it (findings loop F4):
+   * `requests` only on one that cites any, `triage` only on a positive that was triaged —
+   * so an observation recorded before either existed reads exactly as it did.
+   */
+  const withEvidence = Effect.fnUntraced(function* (
+    observations: readonly Observation[],
+  ) {
+    if (observations.length === 0) return [...observations];
+    const requests = new Map<string, StoredCitedRequest[]>();
+    const triages = new Map<string, NonNullable<Observation["triage"]>>();
+    const ids = observations.map((each) => each.observationId);
+    // In slices: SQLite bounds how many values one statement binds.
+    for (let from = 0; from < ids.length; from += 400) {
+      const slice = ids.slice(from, from + 400);
+      const cited = yield* sql<{
+        observation_id: string;
+        caido_id: string;
+        kind: "sent" | "referenced";
+        why_not_replayed: string | null;
+      }>`SELECT observation_id, caido_id, kind, why_not_replayed
+          FROM observation_requests
+          WHERE observation_id IN ${sql.in(slice)}
+          ORDER BY observation_id, position`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      for (const row of cited) {
+        const list = requests.get(row.observation_id) ?? [];
+        list.push({
+          caidoId: row.caido_id,
+          kind: row.kind,
+          whyNotReplayed: row.why_not_replayed,
+        });
+        requests.set(row.observation_id, list);
+      }
+      const states = yield* sql<{
+        id: string;
+        observation_id: string;
+        status: "valid" | "pending";
+        cause: TriageCause | null;
+        decided_by: "triager" | "operator" | null;
+      }>`SELECT id, observation_id, status, cause, decided_by
+          FROM observation_triage
+          WHERE observation_id IN ${sql.in(slice)}
+            AND status IN ('valid', 'pending')`.pipe(
+        Effect.mapError(asDatabaseError("query")),
+      );
+      for (const row of states)
+        triages.set(row.observation_id, {
+          triageId: row.id,
+          status: row.status,
+          cause: row.cause,
+          decidedBy: row.decided_by,
+        });
+    }
+    return observations.map((observation) => {
+      const cited = requests.get(observation.observationId);
+      const triage = triages.get(observation.observationId);
+      return cited === undefined && triage === undefined
+        ? observation
+        : {
+            ...observation,
+            ...(cited === undefined ? {} : { requests: cited }),
+            ...(triage === undefined ? {} : { triage }),
+          };
+    });
+  });
+
   /** Observations for one intent, in store order, each in the format it was recorded in. */
   const observationsForIntent = Effect.fn(
     "ObservationStore.observationsForIntent",
@@ -7399,7 +8031,7 @@ const makeStore = Effect.fnUntraced(function* () {
     const links = yield* selectAssetLinksForIntent(intentId).pipe(
       Effect.mapError(lift("observation_assets", `intent:${intentId}`)),
     );
-    return withAssetLinks(observations, links);
+    return yield* withEvidence(withAssetLinks(observations, links));
   });
 
   /**
@@ -7428,9 +8060,9 @@ const makeStore = Effect.fnUntraced(function* () {
           FROM observation_dimension_links AS links
           INNER JOIN observation_dimensions AS dimensions
             ON dimensions.id = links.dimension_id
-          INNER JOIN observations AS raising
+          INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
-          INNER JOIN observations AS addressing
+          INNER JOIN counted_observations AS addressing
             ON addressing.id = links.observation_id
           WHERE raising.intent_id = ${intentId}
           ORDER BY raising.sequence, dimensions.position, addressing.sequence`,
@@ -7461,7 +8093,7 @@ const makeStore = Effect.fnUntraced(function* () {
       sql`SELECT dimensions.id, dimensions.observation_id, dimensions.position,
             dimensions.text, dimensions.created_at
           FROM observation_dimensions AS dimensions
-          INNER JOIN observations AS raising
+          INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
           WHERE raising.intent_id = ${intentId}
           ORDER BY raising.sequence, dimensions.position`,
@@ -7522,7 +8154,7 @@ const makeStore = Effect.fnUntraced(function* () {
           FROM intents AS declaring
           INNER JOIN observation_dimensions AS dimensions
             ON dimensions.id = declaring.addresses_dimension
-          INNER JOIN observations AS raising
+          INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
           LEFT JOIN attempts ON attempts.intent_id = declaring.id
           WHERE raising.intent_id = ${intentId}
@@ -7580,7 +8212,7 @@ const makeStore = Effect.fnUntraced(function* () {
       sql.unsafe(
         // A subquery rather than a join: `observationColumns` is bare column names, and
         // joining `intents` would make `id`, `target_id` and `created_at` ambiguous.
-        `SELECT ${observationColumns} FROM observations
+        `SELECT ${observationColumns} FROM counted_observations AS observations
           WHERE intent_id IN (SELECT id FROM intents WHERE goal_id = ?)
           ORDER BY sequence`,
         [goalId],
@@ -7603,7 +8235,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const links = yield* selectAssetLinksForGoal(goalId).pipe(
         Effect.mapError(lift("observation_assets", `goal:${goalId}`)),
       );
-      return withAssetLinks(observations, links);
+      return yield* withEvidence(withAssetLinks(observations, links));
     },
   );
 
@@ -7619,11 +8251,11 @@ const makeStore = Effect.fnUntraced(function* () {
           FROM observation_dimension_links AS links
           INNER JOIN observation_dimensions AS dimensions
             ON dimensions.id = links.dimension_id
-          INNER JOIN observations AS raising
+          INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
           INNER JOIN intents AS raisingIntent
             ON raisingIntent.id = raising.intent_id
-          INNER JOIN observations AS addressing
+          INNER JOIN counted_observations AS addressing
             ON addressing.id = links.observation_id
           WHERE raisingIntent.goal_id = ${goalId}
           ORDER BY raising.sequence, dimensions.position, addressing.sequence`,
@@ -7660,7 +8292,7 @@ const makeStore = Effect.fnUntraced(function* () {
       sql`SELECT dimensions.id, dimensions.observation_id, dimensions.position,
             dimensions.text, dimensions.created_at
           FROM observation_dimensions AS dimensions
-          INNER JOIN observations AS raising
+          INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
           INNER JOIN intents AS raisingIntent
             ON raisingIntent.id = raising.intent_id
@@ -7712,7 +8344,7 @@ const makeStore = Effect.fnUntraced(function* () {
           FROM intents AS declaring
           INNER JOIN observation_dimensions AS dimensions
             ON dimensions.id = declaring.addresses_dimension
-          INNER JOIN observations AS raising
+          INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
           INNER JOIN intents AS raisingIntent
             ON raisingIntent.id = raising.intent_id
@@ -8327,7 +8959,7 @@ const makeStore = Effect.fnUntraced(function* () {
         prior === undefined || prior.nothing_new !== 1
           ? 0
           : ((yield* sql<{ count: number }>`SELECT COUNT(*) AS count
-            FROM observations
+            FROM counted_observations AS observations
             INNER JOIN intents ON intents.id = observations.intent_id
            WHERE intents.goal_id = ${before.goal_id}
              AND observations.sequence > ${prior.ended_at_sequence ?? 0}`.pipe(
@@ -11056,7 +11688,7 @@ const makeStore = Effect.fnUntraced(function* () {
                    COUNT(*) OVER (PARTITION BY oa.asset_id, oa.relation) AS total
             FROM observation_assets oa
             JOIN assets a ON a.id = oa.asset_id
-            JOIN observations o ON o.id = oa.observation_id
+            JOIN counted_observations o ON o.id = oa.observation_id
             JOIN intents i ON i.id = o.intent_id
             WHERE a.target_id = ${targetId}
           )
@@ -11116,7 +11748,7 @@ const makeStore = Effect.fnUntraced(function* () {
     execute: (goalId) =>
       sql`SELECT DISTINCT oa.asset_id AS asset_id
           FROM observation_assets oa
-          JOIN observations o ON o.id = oa.observation_id
+          JOIN counted_observations o ON o.id = oa.observation_id
           JOIN intents i ON i.id = o.intent_id
           WHERE i.goal_id = ${goalId} AND oa.relation = 'tested'`,
   });
@@ -11760,7 +12392,7 @@ const makeStore = Effect.fnUntraced(function* () {
             (SELECT COUNT(*) FROM attempts) AS attempts,
             (SELECT COUNT(*) FROM attempts
               WHERE status IN ('running', 'uncertain')) AS unsettled_attempts,
-            (SELECT COUNT(*) FROM observations) AS observations,
+            (SELECT COUNT(*) FROM counted_observations AS observations) AS observations,
             (SELECT COUNT(*) FROM assets) AS assets,
             (SELECT COUNT(*) FROM events) AS events`,
   });
@@ -11881,6 +12513,9 @@ const makeStore = Effect.fnUntraced(function* () {
     settleAttempt,
     bindSessionToAttempt,
     recordObservation,
+    beginTriage,
+    settleTriage,
+    ...triageOperations,
     recordAttemptEnd,
     recordRecovery,
     openReplacementAttempt,
@@ -12036,6 +12671,7 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
+    TriageOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &
@@ -12432,6 +13068,29 @@ export class ObservationStore extends Context.Service<
         input: RecordObservationInput,
       ) => Effect.Effect<
         RecordObservationResult,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** A positive's claim persisted as triage running (findings loop F4). */
+      readonly beginTriage: (
+        caller: CallerContext,
+        input: RecordObservationInput,
+      ) => Effect.Effect<
+        TriageBegun,
+        MutationError | DatabaseError | StoredRowError
+      >;
+      /** What a running claim's triage came to, written once (findings loop F4). */
+      readonly settleTriage: (
+        triageId: string,
+        outcome:
+          | { readonly status: "valid"; readonly reason: string | null }
+          | {
+              readonly status: "pending";
+              readonly cause: TriageCause;
+              readonly reason: string | null;
+            }
+          | { readonly status: "dismissed"; readonly reason: string },
+      ) => Effect.Effect<
+        TriageSettled,
         MutationError | DatabaseError | StoredRowError
       >;
       readonly recordAttemptEnd: (

@@ -279,7 +279,12 @@ const expectSchemaMatches = async (
  * The built-in goal settings on the day `0005` was written: today's, with "Plan
  * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
  */
-const BUILT_IN_AT_0005 = { ...builtInGoalSettings(), planAutomatically: false };
+const BUILT_IN_AT_0005 = (() => {
+  // Without the triager (findings loop F4): a record stored before it existed reads the
+  // built-in one through the schema's decoding default, not from these bytes.
+  const { triager: _triager, ...then } = builtInGoalSettings();
+  return { ...then, planAutomatically: false };
+})();
 
 describe("the schema a fresh replay produces", () => {
   test("the hunt chain matches the committed expectation exactly", async () => {
@@ -359,6 +364,8 @@ describe("a fresh database", () => {
       "observation_assets",
       "observation_dimension_links",
       "observation_dimensions",
+      "observation_requests",
+      "observation_triage",
       "observations",
       "outbox",
       "planner_lineages",
@@ -376,6 +383,8 @@ describe("a fresh database", () => {
       "skill_records",
       "skill_scans",
       "target_settings",
+      "triage_dismissals",
+      "triage_runs",
     ]);
   });
 
@@ -1431,6 +1440,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [32, "skill_records"],
       [33, "facts"],
       [34, "goal_session_facts"],
+      [35, "citations_and_triage"],
     ]);
     expect(read.goals).toEqual([
       {
