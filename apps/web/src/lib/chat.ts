@@ -98,6 +98,12 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "fact.declined": "Fact declined",
   "fact.edited": "Fact edited",
   "fact.retired": "Fact retired",
+  /** A positive's triage (findings loop F4): the body says what the triager made of it. */
+  "triage.started": "Sent to the triager",
+  "triage.valid": "Triage valid",
+  "triage.dismissed": "Triage dismissed",
+  "triage.pending": "Triage pending",
+  "triage.retriage": "Re-triage",
   "record.other": "Event",
   "turn.reply": "Reply",
   /**

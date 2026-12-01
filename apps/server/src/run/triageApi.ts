@@ -16,7 +16,11 @@ export const TRIAGE_BUDGET_MS = 240_000;
 /** A triage this process could not run or read at all. */
 export class TriageUnavailable extends Schema.TaggedError<TriageUnavailable>()(
   "TriageUnavailable",
-  { detail: Schema.String },
+  {
+    detail: Schema.String,
+    /** A check of this claim is already running: nothing is wrong, and nothing was started. */
+    busy: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return this.detail;

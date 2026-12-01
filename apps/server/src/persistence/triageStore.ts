@@ -495,6 +495,17 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /** How many runs each claim of a target has had, by claim id. */
+  const triageRunCountsByClaim = Effect.fn(
+    "ObservationStore.triageRunCountsByClaim",
+  )(function* (targetId: string) {
+    const rows = yield* query(
+      sql<{ id: string; runs: number }>`SELECT id, runs FROM observation_triage
+          WHERE target_id = ${targetId}`,
+    );
+    return new Map(rows.map((row) => [row.id, Number(row.runs)]));
+  });
+
   /** One run with its claim's ids, or `undefined`. */
   const triageRun = Effect.fn("ObservationStore.triageRun")(function* (
     runId: string,
@@ -816,9 +827,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
             ...(outcome.status === "pending"
               ? { cause: outcome.cause }
               : { decidedBy: outcome.decidedBy, late: true }),
-            ...(reason === null || outcome.status === "pending"
-              ? {}
-              : { reason }),
+            ...(reason === null ? {} : { reason }),
           },
           recordedAt: at,
         });
@@ -1065,6 +1074,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     triageClaim,
     triageRuns,
     triageRunCount,
+    triageRunCountsByClaim,
     triageRun,
     startTriageRun,
     bindTriageRunSession,

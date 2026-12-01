@@ -4344,6 +4344,7 @@ const makeStore = Effect.fnUntraced(function* () {
                 dismissal,
                 testedClaim: row.tested_claim,
                 decidedBy: "triager",
+                reason: outcome.reason,
               },
               recordedAt: at,
             });
@@ -4406,7 +4407,9 @@ const makeStore = Effect.fnUntraced(function* () {
             payload: {
               triageId,
               observationId: result.observationId,
+              testedClaim: row.tested_claim,
               ...(outcome.status === "pending" ? { cause: outcome.cause } : {}),
+              ...(outcome.reason === null ? {} : { reason: outcome.reason }),
               decidedBy: outcome.status === "valid" ? "triager" : null,
             },
             recordedAt: at,

@@ -30,6 +30,12 @@
  * with a deliberately chosen posture will answer to a cross-origin caller. A browser pointed at a different origin therefore fails as
  * unreachable, which is visible and honest, rather than being quietly permitted.
  */
+import { Triage, type TriageUnavailable } from "../run/triageApi";
+import type {
+  StoredTriage,
+  TriageRefused,
+} from "../persistence/triageStore";
+import { triageRunView, triageView } from "./triageViews";
 import {
   SettingsConflict,
   SettingsGoalMissing,
@@ -99,6 +105,10 @@ import {
   FactMoveRefused,
   FactNotFound,
   FactReasonRequired,
+  TriageActionRefused,
+  TriageNotFound,
+  TriageRunNotFound,
+  type TriageSessionView,
   type FactsView,
   type TargetSummary,
   goalGlance,
@@ -136,6 +146,7 @@ import {
   pageAgentSessions,
   unionAgentSessions,
   STAGE_SESSIONS_LISTED,
+  CHECK_SESSIONS_LISTED,
   WORKER_SESSIONS_LISTED,
 } from "./agentSessions";
 import {
@@ -1610,6 +1621,69 @@ const fleetHandlers = HttpApiBuilder.group(
     const critical = yield* GoalCriticalActions;
     // The goals' wind-down (slice 6d): what a goal's view says while its agents wrap up.
     const windDowns = yield* GoalWindDowns;
+    // Triage (findings loop F4): Re-triage starts a check through the one service whose
+    // triager sessions and credentials this process holds.
+    const triageService = yield* Triage;
+    /**
+     * One of the operator's actions on a pending positive, answered with the claim as it
+     * now stands. A claim that is not this target's is `TriageNotFound`; one the action no
+     * longer fits is refused in a sentence, and nothing changed.
+     */
+    const triageAction = <E extends { readonly _tag: string }>(
+      targetId: string,
+      triageId: string,
+      act: (
+        store: ObservationStore["Service"],
+        claim: StoredTriage,
+      ) => Effect.Effect<unknown, E>,
+    ) =>
+      Effect.gen(function* () {
+        const row = yield* openableTarget(fleet, targetId);
+        const missing = new TriageNotFound({
+          triageId,
+          detail: `No positive with triage ${triageId} is recorded on this target.`,
+        });
+        const refusal = (failure: {
+          readonly _tag: string;
+        }): Effect.Effect<never, TriageNotFound | TriageActionRefused> => {
+          const refused = failure as unknown as TriageRefused;
+          if (failure._tag === "TriageUnavailable") {
+            const unavailable = failure as unknown as TriageUnavailable;
+            return Effect.fail(
+              new TriageActionRefused({
+                reason: unavailable.busy === true ? "check_running" : "unavailable",
+                detail: unavailable.detail,
+              }),
+            );
+          }
+          if (failure._tag !== "TriageRefused") return Effect.die(failure);
+          return refused.reason === "not_found"
+            ? Effect.fail(missing)
+            : Effect.fail(
+                new TriageActionRefused({
+                  reason:
+                    refused.reason === "check_running"
+                      ? "check_running"
+                      : refused.reason === "reason_required"
+                        ? "reason_required"
+                        : "not_pending",
+                  detail: refused.detail,
+                }),
+              );
+        };
+        const claim = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.triage(triageId),
+        ).pipe(Effect.orDie);
+        if (claim === undefined || claim.targetId !== row.targetId)
+          return yield* missing;
+        yield* withTargetStore(stores, row.targetId, (store) =>
+          act(store, claim),
+        ).pipe(Effect.catch(refusal));
+        const after = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.triage(triageId),
+        ).pipe(Effect.orDie);
+        return triageView(after ?? claim);
+      });
     /**
      * A goal as a browser reads it, with its wind-down: the clock from the goal's row, what
      * still runs and its deadline from the driver — or, before the driver has looked, the
@@ -2714,6 +2788,125 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
+       * Re-triage (findings loop F4): the request is logged, then a fresh triager session
+       * checks the stored claim in the background. Answers once the check has started.
+       */
+      retriage: Effect.fn(function* ({ params }) {
+        return yield* triageAction(
+          params.targetId,
+          params.triageId,
+          (store, claim) =>
+            Effect.andThen(
+              store.recordRetriageRequested(claim.triageId),
+              triageService.retriage(
+                claim.targetId,
+                claim.triageId,
+                "operator",
+              ),
+            ),
+        );
+      }),
+
+      /** Mark valid: the operator's own confirmation, logged; the intent's chain is told. */
+      markTriageValid: Effect.fn(function* ({ params }) {
+        return yield* triageAction(
+          params.targetId,
+          params.triageId,
+          (store, claim) =>
+            Effect.andThen(
+              store.resolvePendingTriage(claim.triageId, {
+                status: "valid",
+                decidedBy: "operator",
+                reason: null,
+              }),
+              triageService.decided({
+                targetId: claim.targetId,
+                triageId: claim.triageId,
+                intentId: claim.intentId,
+              }),
+            ),
+        );
+      }),
+
+      /** Dismiss, with its reason: logged; the intent reopens for the next worker. */
+      dismissTriage: Effect.fn(function* ({ params, payload }) {
+        return yield* triageAction(
+          params.targetId,
+          params.triageId,
+          (store, claim) =>
+            Effect.andThen(
+              store.resolvePendingTriage(claim.triageId, {
+                status: "dismissed",
+                decidedBy: "operator",
+                reason: payload.reason ?? "",
+              }),
+              triageService.decided({
+                targetId: claim.targetId,
+                triageId: claim.triageId,
+                intentId: claim.intentId,
+              }),
+            ),
+        );
+      }),
+
+      /**
+       * One triager session, read-only (A7 E9): its run, the claim it checked and its
+       * conversation as the harness still holds it. Nothing here can message it.
+       */
+      triageSession: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const run = yield* store.triageRun(params.runId);
+            if (run === undefined || run.targetId !== row.targetId)
+              return undefined;
+            const claim = yield* store.triage(run.triageId);
+            if (claim === undefined) return undefined;
+            const intent = yield* store.intent(claim.intentId);
+            const attempts = yield* store.attemptsForIntent(claim.intentId);
+            return { run, claim, intent, attempts };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined)
+          return yield* new TriageRunNotFound({
+            runId: params.runId,
+            detail: `No triager session ${params.runId} is recorded on this target.`,
+          });
+        const { run, claim } = found;
+        const read = yield* attemptNarration({
+          resolver: harnesses,
+          attemptId: run.runId,
+          harnessSessionId: run.harnessSessionId,
+          harnessInstanceId: run.instanceId,
+          running: run.endedAt === null,
+          startedAt: run.startedAt,
+          endedAt: run.endedAt,
+          siblings: [],
+          untaken: () => Effect.succeed([]),
+        });
+        const at = found.attempts.findIndex(
+          (attempt) => attempt.id === claim.attemptId,
+        );
+        return {
+          run: triageRunView(run),
+          triage: triageView(claim),
+          attemptNumber: at < 0 ? null : at + 1,
+          question: found.intent?.question ?? null,
+          runs: claim.runs.length,
+          narration: {
+            attemptId: run.runId,
+            targetId: row.targetId,
+            goalId: claim.goalId ?? "",
+            intentId: claim.intentId,
+            harnessSessionId: run.harnessSessionId,
+            ...read,
+            records: [],
+            recordsOmitted: 0,
+          },
+        } satisfies TriageSessionView;
+      }),
+
+      /**
        * The operator's message to a running worker (bug-forge C3, A12 W2): handed to the
        * supervisor, which delivers it into the attempt's session and stores nothing of it.
        * An attempt this target does not hold is `AttemptNotFound`; one that runs nowhere
@@ -2774,6 +2967,10 @@ const fleetHandlers = HttpApiBuilder.group(
               row.targetId,
               STAGE_SESSIONS_LISTED,
             ),
+            // The triager's runs (findings loop F4): each a check session of its own.
+            checks: store.triageRuns(row.targetId, CHECK_SESSIONS_LISTED),
+            claims: store.triageRunCountsByClaim(row.targetId),
+            goalNames: store.goals(),
           }),
         ).pipe(Effect.orDie);
         // "Held", not "a run is in flight": a session is open between turns (S2), and the
@@ -2858,6 +3055,19 @@ const fleetHandlers = HttpApiBuilder.group(
             workers: read.workers,
             planners: read.planners,
             stages: read.stages,
+            checks: read.checks.map((check) => ({
+              run: check.run,
+              observationId: check.observationId,
+              attemptId: check.attemptId,
+              intentId: check.intentId,
+              goalId: check.goalId,
+              goalName:
+                read.goalNames.find((goal) => goal.goalId === check.goalId)
+                  ?.title ?? null,
+              dismissal: check.dismissal,
+              runs: read.claims.get(check.run.triageId) ?? check.run.number,
+            })),
+            checking: triageService.checking,
             activity: (subject) => summaries.get(activityKey(subject)),
             waiting: (subject) => waiting.get(activityKey(subject)),
           }),
@@ -2869,6 +3079,7 @@ const fleetHandlers = HttpApiBuilder.group(
             page: query.page ?? 1,
             pageSize: Number(query.pageSize ?? "25"),
             timeZone: query.tz ?? "UTC",
+            showChecks: query.checks === "1",
           },
         );
         const titles =

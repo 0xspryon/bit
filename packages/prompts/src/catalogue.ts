@@ -40,6 +40,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
   type PromptBriefId,
   type PromptMoment,
@@ -310,6 +311,17 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
         ...WORKER_OPENING_SPEC,
       },
     ],
+  },
+  {
+    id: TRIAGER_DEFINITION_ID,
+    role: "triager",
+    description:
+      "Checks a worker's positive against the proxy requests it cites, and answers valid, dismissed or couldn't check.",
+    // Its rules are bit's own (`triager.ts`), in its system prompt after its file's body;
+    // the one message it is sent is the claim itself. Nothing of it is a template.
+    moments: [],
+    noMomentsNote:
+      "bit sends a triager one message: the claim, the cases it was tested under and the proxy requests it cites. Its rules are bit's own.",
   },
 ];
 

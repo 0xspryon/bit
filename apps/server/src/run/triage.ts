@@ -701,6 +701,7 @@ export const triageLayer = (options?: {
             if (rechecks.has(triageId) || flights.has(triageId))
               return yield* new TriageUnavailable({
                 detail: "A check of this positive is already running.",
+                busy: true,
               });
             const started = yield* Deferred.make<void>();
             const fiber = yield* Effect.forkIn(

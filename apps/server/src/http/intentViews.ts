@@ -8,6 +8,9 @@
  * `intent.*` events. Nothing here is stored a second time: the history is the event log read
  * back into sentences, and an attempt's result is derived from its own observations.
  */
+import { LEAVE_KINDS } from "../persistence/goalLoopStore";
+import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
+import { holdsIntent, triageView } from "./triageViews";
 import {
   type IntentCapacityWait,
   deriveIntentOutcome,
@@ -251,6 +254,14 @@ export const historyLine = (
         who: "loop",
         text: "Its last worker ended and nothing was recorded, so there is no outcome to derive; it is open again.",
       };
+    // A positive of it has not been checked (findings loop F4): the chain reached its end
+    // and no outcome is recorded until that positive's triage is settled.
+    case TRIAGE_HOLD_KIND:
+      return {
+        at,
+        who: "loop",
+        text: "Its worker finished, and a positive it recorded has not been checked by the triager, so the intent stays open: no outcome is recorded until that check is made. Re-triage it, or decide yourself.",
+      };
     case "intent.dispatch.refused":
       // Plan automatically could not start it (goal port B1): bit's sentence names the
       // instance; the loop tries again on its next check, and records it again only if the
@@ -414,6 +425,7 @@ const STATUS_EVENTS: ReadonlySet<string> = new Set([
   "intent.chain.no_result",
   "intent.chain.none_ran",
   "intent.chain.start_refused",
+  TRIAGE_HOLD_KIND,
 ]);
 
 /**
@@ -577,6 +589,9 @@ const intentViewOf = (
       intent.intentId,
     );
     const events = yield* store.intentEvents(intent.intentId);
+    // Its positives and what triage made of them (findings loop F4).
+    const triages = yield* store.triagesForIntent(intent.intentId);
+    const unchecked = triages.filter(holdsIntent);
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
     const held =
       intent.status === "open"
@@ -610,7 +625,12 @@ const intentViewOf = (
       const own = observations.filter(
         (observation) => observation.provenance.attemptId === row.id,
       );
+      const claims = triages.filter((each) => each.attemptId === row.id);
       return {
+        ...(claims.length === 0 ? {} : { triage: claims.map(triageView) }),
+        ...(claims.some((each) => each.status === "running")
+          ? { triageRunning: true as const }
+          : {}),
         attemptId: row.id,
         number: index + 1,
         status: attemptRunStatus(row.status),
@@ -883,6 +903,16 @@ const intentViewOf = (
       attemptList,
       history,
       completedAt: intent.completedAt,
+      // The positives nobody has checked yet (findings loop F4), and whether they are what
+      // holds it open: its chain's last word was the triage hold.
+      ...(unchecked.length === 0
+        ? {}
+        : { triagePending: unchecked.map(triageView) }),
+      ...(intent.status === "open" &&
+      events.filter((event) => LEAVE_KINDS.includes(event.kind as never)).at(-1)
+        ?.kind === TRIAGE_HOLD_KIND
+        ? { heldByTriage: true as const }
+        : {}),
       // Why it is inconclusive (findings loop F1): its worker's own reason, when it gave one.
       ...(inconclusiveReason === undefined ? {} : { inconclusiveReason }),
       statusChangedAt: statusChangedAt(intent, events, attempts),

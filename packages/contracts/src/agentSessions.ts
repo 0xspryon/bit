@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 
 import { ImporterSessionTally } from "./scopeImport";
+import { TriageCause, TriageVerdict } from "./triage";
 
 /**
  * Which agent a long-running session is, and so which surface it belongs to.
@@ -14,8 +15,24 @@ export const AgentSessionKind = Schema.Literals([
   "importer",
   "worker",
   "planner",
+  // A triager's run on one positive (findings loop F4): a check session, read-only.
+  "triager",
 ]);
 export type AgentSessionKind = typeof AgentSessionKind.Type;
+
+/**
+ * The kinds that are **checks** (findings loop F4, A7 E9): short read-only sessions bit
+ * starts itself — one per positive a worker records. They are listed under their own
+ * heading in the agent filter, and the default view leaves them out behind the Hide checks
+ * toggle, since they are many; choosing one of these kinds in the filter shows them.
+ */
+export const AGENT_SESSION_CHECK_KINDS: readonly AgentSessionKind[] = [
+  "triager",
+];
+
+/** Whether a kind is a check session. */
+export const isCheckSession = (kind: AgentSessionKind): boolean =>
+  AGENT_SESSION_CHECK_KINDS.includes(kind);
 
 /**
  * Three states, because there are three different things an operator can be told, and the
@@ -67,6 +84,7 @@ export const AGENT_SESSION_AGENT_LABEL: Record<AgentSessionKind, string> = {
   importer: "Auto-load",
   worker: "Worker",
   planner: "Planner",
+  triager: "Triager",
 };
 
 export const AgentSessionSurface = Schema.Struct({
@@ -252,6 +270,31 @@ export const AgentSessionView = Schema.Struct({
    * do anything.
    */
   fullAccess: Schema.Boolean,
+  /**
+   * For a check session (findings loop F4, A7 E9): what it checked and what it answered.
+   * Its row's second line is the verdict in the agent's own word, its mark mirrors it, and
+   * the row opens the session read-only with a way back to the attempt it checked. Absent
+   * on every other kind.
+   */
+  check: Schema.optionalKey(
+    Schema.Struct({
+      runId: Schema.String,
+      triageId: Schema.String,
+      /** The worker attempt whose positive it checked: where the row's crumb ends. */
+      attemptId: Schema.String,
+      /** The observation the claim became; null for one dismissed in its call. */
+      observationId: Schema.NullOr(Schema.String),
+      /** What it answered; null while it runs and for a run that gave no verdict. */
+      verdict: Schema.NullOr(TriageVerdict),
+      /** Why the claim was left unchecked, for a run without a `valid` or `dismissed`. */
+      cause: Schema.NullOr(TriageCause),
+      /** Which dismissal of the claim this was (1–3), for one dismissed in its call. */
+      dismissal: Schema.NullOr(Schema.Int),
+      /** Which run of the claim this is, and how many it has had: "run 2 of 3". */
+      run: Schema.Int,
+      runs: Schema.Int,
+    }),
+  ),
 });
 export type AgentSessionView = typeof AgentSessionView.Type;
 
@@ -281,6 +324,11 @@ export const AgentSessionsQuery = {
   tz: Schema.optional(Schema.String),
   /** `1` asks the harnesses for the titles of the importer rows on this page. */
   titles: Schema.optional(Schema.Literal("1")),
+  /**
+   * `1` shows check sessions among the rest: the Hide checks toggle turned off. Absent,
+   * they are left out — unless `agent` names a check kind, which shows them regardless.
+   */
+  checks: Schema.optional(Schema.Literal("1")),
 };
 
 /** One group on a page, with its count over the whole filtered list, not just this page. */
@@ -318,6 +366,12 @@ export const AgentSessionsView = Schema.Struct({
     running: Schema.Int,
     idle: Schema.Int,
     ended: Schema.Int,
+    /**
+     * How many check sessions the Hide checks toggle leaves out of this tab, after the
+     * agent and text filters: zero when it is off, or when the agent filter names a check
+     * kind. Feeds the quiet line "12 check sessions are hidden".
+     */
+    checks: Schema.optionalKey(Schema.Int),
   }),
   /**
    * How many worker sessions the target has beyond those read. Worker attempts accumulate

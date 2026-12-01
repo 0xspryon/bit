@@ -27,7 +27,9 @@
 import {
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
+  isCheckSession,
 } from "@bit/contracts";
 import { IMPORTER_DEFINITION_ID } from "@bit/prompts";
 
@@ -53,6 +55,7 @@ import type {
   SessionProvenance,
   StoredStageSession,
 } from "../persistence/store";
+import type { StoredTriageRun } from "../persistence/triageStore";
 
 /**
  * How many planner stage sessions are read (goal port D1): every round adds one per stage,
@@ -60,6 +63,9 @@ import type {
  * workers' attempts.
  */
 export const STAGE_SESSIONS_LISTED = 1_000;
+
+/** How many check sessions are read (findings loop F4): one per positive, so bounded. */
+export const CHECK_SESSIONS_LISTED = 1_000;
 
 /**
  * How many worker sessions are read. Goal, importer and planner sessions grow by an
@@ -190,6 +196,25 @@ export interface AgentSessionSources {
    * workers' (`STAGE_SESSIONS_LISTED`).
    */
   readonly stages?: readonly StoredStageSession[] | undefined;
+  /**
+   * Every run of the triager on the target's positives (findings loop F4, A7 E9), newest
+   * first and bounded ({@link CHECK_SESSIONS_LISTED}): each a check session of its own.
+   */
+  readonly checks?:
+    | readonly {
+        readonly run: StoredTriageRun;
+        readonly observationId: string | null;
+        readonly attemptId: string;
+        readonly intentId: string;
+        readonly goalId: string | null;
+        readonly goalName?: string | null | undefined;
+        readonly dismissal: number | null;
+        /** How many runs its claim has had. */
+        readonly runs: number;
+      }[]
+    | undefined;
+  /** Whether a check of this claim runs in this process right now. Absent: none does. */
+  readonly checking?: ((triageId: string) => boolean) | undefined;
   /**
    * What a subject has been doing, from the narration bus's summaries
    * (`run/sessionActivity.ts`); never a harness call. Absent: no summaries.
@@ -585,8 +610,66 @@ export const unionAgentSessions = (
     };
   });
 
+  /*
+   * Each run of the triager (findings loop F4, A7 E9): a session of its own, named for what
+   * it checked. Live only while this process runs it; its outcome is its verdict — a run
+   * that gave none failed, or was stopped with its worker. It never waits on the operator:
+   * the intent it left pending does.
+   */
+  const checks = (sources.checks ?? []).map((check): AgentSessionRow => {
+    const { run } = check;
+    const live =
+      run.endedAt === null && (sources.checking?.(run.triageId) ?? false);
+    return {
+      definition: definitionLabel(run.definitionId ?? TRIAGER_DEFINITION_ID),
+      kind: "triager",
+      fullAccess: fullAccess("triager", run.instanceId),
+      key: `triage:${run.runId}`,
+      sessionId: run.harnessSessionId ?? "",
+      subject: `Triage · ${check.observationId ?? run.triageId}`,
+      subjectId: run.runId,
+      ...(check.goalId === null ? {} : { goalId: check.goalId }),
+      intentId: check.intentId,
+      harnessInstanceId: run.instanceId,
+      model: run.model,
+      startedAt: run.startedAt,
+      state: live ? "live" : "ended",
+      detail: live
+        ? null
+        : (run.verdict ?? (run.cause === "timed_out" ? "timed out" : "no verdict")),
+      tally: null,
+      surface: {
+        section: "goals",
+        place: check.goalName ?? "a goal that is gone",
+        gone: check.goalName === null || check.goalName === undefined,
+      },
+      lastActivityAt: run.endedAt ?? run.startedAt,
+      activity: null,
+      waiting: null,
+      outcome: live
+        ? null
+        : run.verdict !== null
+          ? "completed"
+          : run.cause === "timed_out"
+            ? "stopped"
+            : "failed",
+      resumable: false,
+      check: {
+        runId: run.runId,
+        triageId: run.triageId,
+        attemptId: check.attemptId,
+        observationId: check.observationId,
+        verdict: run.verdict,
+        cause: run.cause,
+        dismissal: run.verdict === "dismissed" ? check.dismissal : null,
+        run: run.number,
+        runs: check.runs,
+      },
+    };
+  });
+
   return {
-    rows: [...goals, ...importers, ...workers, ...planners, ...stages],
+    rows: [...goals, ...importers, ...workers, ...planners, ...stages, ...checks],
     workersOmitted: Math.max(
       0,
       sources.workers.total - sources.workers.sessions.length,
@@ -618,6 +701,8 @@ export interface AgentSessionsPageQuery {
   readonly page: number;
   readonly pageSize: number;
   readonly timeZone: string;
+  /** The Hide checks toggle turned off: check sessions are listed among the rest. */
+  readonly showChecks?: boolean | undefined;
 }
 
 /** The order Active's groups are drawn in (A7 E1): what each needs from the operator. */
@@ -718,11 +803,20 @@ export const pageAgentSessions = (
         ? !isActive(row)
         : true,
   );
-  const narrowed = inTab.filter(
+  const filtered = inTab.filter(
     (row) =>
       (query.agent === undefined || row.kind === query.agent) &&
       matchesText(row, query.q.trim()),
   );
+  // Hide checks (findings loop F4, A7 E9): on unless turned off, and never against an
+  // agent filter that names a check kind — choosing Triager shows them regardless.
+  const hideChecks =
+    query.showChecks !== true &&
+    (query.agent === undefined || !isCheckSession(query.agent));
+  const narrowed = hideChecks
+    ? filtered.filter((row) => !isCheckSession(row.kind))
+    : filtered;
+  const hiddenChecks = filtered.length - narrowed.length;
   const day = dayFormatter(query.timeZone);
   const grouped = narrowed.map((row) => ({
     ...row,
@@ -738,6 +832,7 @@ export const pageAgentSessions = (
     running: hiddenRows.filter((row) => row.group === "running").length,
     idle: hiddenRows.filter((row) => row.group === "idle").length,
     ended: hiddenRows.filter((row) => row.group.startsWith("day:")).length,
+    ...(hiddenChecks === 0 ? {} : { checks: hiddenChecks }),
   };
   const rank = (group: string): number => {
     const at = ACTIVE_GROUPS.indexOf(group as (typeof ACTIVE_GROUPS)[number]);

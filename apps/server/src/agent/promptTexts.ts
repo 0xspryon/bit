@@ -192,7 +192,7 @@ export const agentDefinitionsFor = (
   Effect.Error<ReturnType<Store["agentSet"]>>
 > =>
   Effect.map(loadedAgents(store, targetId), (agents) =>
-    (["challenger", "main", "worker", "goal"] as const).flatMap((role) =>
+    (["challenger", "main", "worker", "goal", "triager"] as const).flatMap((role) =>
       agents
         .filter((agent) => agent.role === role)
         .map((agent) => ({

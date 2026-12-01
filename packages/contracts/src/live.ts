@@ -298,6 +298,18 @@ export const LIVE_ITEM_KINDS = [
   "fact.declined",
   "fact.edited",
   "fact.retired",
+  /**
+   * A positive's triage (findings loop F4): a claim sent to the triager, and what came of
+   * it — valid, dismissed with the triager's reason and which dismissal it was, or pending
+   * with its cause — and the operator's Re-triage. One item per Event-log entry, under the
+   * attempt that made the claim, so the worker's transcript shows them in place and a
+   * goal's page re-reads its intents when one arrives.
+   */
+  "triage.started",
+  "triage.valid",
+  "triage.dismissed",
+  "triage.pending",
+  "triage.retriage",
   "record.other",
   /* Live activity. */
   "turn.reply",

@@ -87,6 +87,7 @@ import {
   ReadAttemptArgs,
   ReadAttemptOutcome,
   attemptReads,
+  evidenceLines,
 } from "./attemptReads";
 import { makeRoundReads, type RoundReads } from "./roundReads";
 import { derivedMessageId } from "../harness/messageId";
@@ -738,6 +739,14 @@ export const ReadObservationOutcome = Schema.Struct({
   record: Schema.String,
   /** The untested dimensions it raised, as `list_open_questions` gives them. */
   untested_dimensions: Schema.Array(PlannerQuestionWire),
+  /**
+   * Where a positive's triage stands, in one line (findings loop F4): valid, or pending
+   * with why it could not be checked — a pending one holds its intent open. Absent for an
+   * observation that was not triaged.
+   */
+  triage: Schema.optionalKey(Schema.String),
+  /** The stored proxy requests it cites, in one line; absent when it cites none. */
+  cited_requests: Schema.optionalKey(Schema.String),
 });
 
 /**
@@ -837,6 +846,7 @@ export const readGoalObservation = (
       untested_dimensions: questions
         .filter((question) => question.raisedBy.observationId === observationId)
         .map(questionWire),
+      ...evidenceLines(found),
     };
   });
 

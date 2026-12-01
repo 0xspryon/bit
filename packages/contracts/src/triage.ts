@@ -330,3 +330,55 @@ export const observationTriageWords = (triage: {
 /** What the operator's three actions on a pending positive are called. */
 export const TriageAction = Schema.Literals(["retriage", "mark_valid", "dismiss"]);
 export type TriageAction = typeof TriageAction.Type;
+
+/** No claim of this id on this target. */
+export class TriageNotFound extends Schema.TaggedError<TriageNotFound>()(
+  "TriageNotFound",
+  { triageId: Schema.String, detail: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/**
+ * An action on a positive that was not taken, in a sentence: it is no longer waiting for a
+ * check (`not_pending`), a check of it is already running (`check_running`), a Dismiss came
+ * without its reason (`reason_required`), or no triager can be run here (`unavailable`).
+ * Nothing changed.
+ */
+export class TriageActionRefused extends Schema.TaggedError<TriageActionRefused>()(
+  "TriageActionRefused",
+  {
+    reason: Schema.Literals([
+      "not_pending",
+      "check_running",
+      "reason_required",
+      "unavailable",
+    ]),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** The operator's Dismiss of a pending positive: the reason is required. */
+export const TriageDismissal = Schema.Struct({
+  reason: Schema.optional(Schema.String),
+});
+export type TriageDismissal = typeof TriageDismissal.Type;
+
+/** No run of this id on this target. */
+export class TriageRunNotFound extends Schema.TaggedError<TriageRunNotFound>()(
+  "TriageRunNotFound",
+  { runId: Schema.String, detail: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}

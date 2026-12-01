@@ -206,6 +206,10 @@ const KEPT_READS: Readonly<Record<string, string>> = {
     "harness/claudeTranscriptFile.ts only: where the stock Claude Code instance's CLI and the SDK's in-process readers keep transcripts, read by the SDK's own rule (the server's own value, else ~/.claude)",
   BIT_QUESTION_KEY:
     "harness/piBitTools.extension.ts only: runs inside Pi, and reads the question dialog key piClient.ts handed that Pi",
+  PROBE_ENV:
+    "spike/toolCallLimitProbe.ts only: extra variables a hand-run probe gives the Claude Code CLI it starts (findings loop F4), never read by the server bun run dev starts",
+  PROBE_SERVER_TIMEOUT:
+    "spike/toolCallLimitProbe.ts only: the per-server MCP timeout a hand-run probe registers its slow server with (findings loop F4), never read by the server bun run dev starts",
 };
 
 const turboConfig = JSON.parse(

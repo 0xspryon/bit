@@ -34,6 +34,7 @@ import { InconclusiveReason } from "./inconclusiveReason";
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationAssetLink, ObservationOutcome } from "./observation";
+import { TriageView } from "./triage";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -566,6 +567,14 @@ export const IntentAttemptView = Schema.Struct({
   goalMessages: Schema.Array(AttemptGoalMessageView),
   /** Stop requests and undelivered critical messages about it (slice 6a), oldest first. */
   criticalRequests: Schema.Array(AttemptCriticalRequestView),
+  /**
+   * Every positive this attempt recorded and what its triage made of it (findings loop F4),
+   * in the order recorded: valid, pending, still being checked, or dismissed — a dismissed
+   * one is listed here and nowhere else. Absent for an attempt that recorded no positive.
+   */
+  triage: Schema.optionalKey(Schema.Array(TriageView)),
+  /** A triager is checking a positive of this attempt right now: its worker waits on it. */
+  triageRunning: Schema.optionalKey(Schema.Literal(true)),
 });
 export type IntentAttemptView = typeof IntentAttemptView.Type;
 
@@ -686,6 +695,18 @@ export const IntentView = Schema.Struct({
       pickInstanceId: Schema.NullOr(Schema.String),
     }),
   ),
+  /**
+   * The positives of this intent nobody has checked yet (findings loop F4): triage pending,
+   * or still with the triager. While there is one the intent cannot reach an outcome; a
+   * pending one waits for the operator's Re-triage, Mark valid or Dismiss. Absent when none.
+   */
+  triagePending: Schema.optionalKey(Schema.Array(TriageView)),
+  /**
+   * An Open intent whose chain reached its end while a positive of it was unchecked: held
+   * open by triage, which neither the loop nor Resume moves — only that positive's triage
+   * does. Absent otherwise.
+   */
+  heldByTriage: Schema.optionalKey(Schema.Literal(true)),
 });
 export type IntentView = typeof IntentView.Type;
 

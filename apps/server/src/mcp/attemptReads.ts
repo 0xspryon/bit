@@ -21,11 +21,18 @@
  * it settles would let `read_attempt` answer after the harness has dropped it (a Pi
  * session file deleted, a Claude Code project folder cleaned up).
  */
-import { InconclusiveReason, type Observation } from "@bit/contracts";
+import {
+  InconclusiveReason,
+  MAX_TRIAGE_DISMISSALS,
+  citedRequestWords,
+  observationTriageWords,
+  type Observation,
+} from "@bit/contracts";
 import { neutraliseTag } from "@bit/prompts";
 import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
+import { oneLine } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
 import {
   definitionOfWorker,
@@ -40,6 +47,26 @@ import {
   sliceAttemptOf,
 } from "../run/sessionSlices";
 import { McpInvocation } from "./invocation";
+
+/**
+ * An observation's triage state and its citations, one line each, as `read_observation` and
+ * `read_attempt` give them (findings loop F4). Nothing for an observation that has neither.
+ * Request ids and a "why not replayed" are the worker's text: bit's tag is made inert.
+ */
+export const evidenceLines = (
+  observation: Pick<Observation, "triage" | "requests">,
+): { readonly triage?: string; readonly cited_requests?: string } => ({
+  ...(observation.triage === undefined
+    ? {}
+    : { triage: observationTriageWords(observation.triage) }),
+  ...(observation.requests === undefined || observation.requests.length === 0
+    ? {}
+    : {
+        cited_requests: neutraliseTag(
+          observation.requests.map(citedRequestWords).join("; "),
+        ),
+      }),
+});
 
 /** A read of attempts this server declined. */
 export class AttemptReadRefused extends Schema.TaggedError<AttemptReadRefused>()(
@@ -170,12 +197,23 @@ export const AttemptObservationWire = Schema.Struct({
       relation: Schema.Literals(["tested", "used"]),
     }),
   ),
+  /** Where a positive's triage stands, in one line (findings loop F4); absent if untriaged. */
+  triage: Schema.optionalKey(Schema.String),
+  /** The stored proxy requests it cites, in one line; absent when it cites none. */
+  cited_requests: Schema.optionalKey(Schema.String),
 });
 
 export const ReadAttemptOutcome = Schema.Struct({
   attempt: AttemptWire,
   question: Schema.String,
   observations: Schema.Array(AttemptObservationWire),
+  /**
+   * The positives of this attempt the triager dismissed (findings loop F4), oldest first,
+   * one line each: the claim, the reason and the requests it cited. They are not
+   * observations — nothing of them counts — and they are listed nowhere else. Empty when
+   * none was dismissed.
+   */
+  triage_dismissals: Schema.Array(Schema.String),
   /**
    * The steers it received: when, and — for the main agent whose steers they were — what
    * they said. A worker reads no steer's words (goal port P5).
@@ -554,6 +592,10 @@ export const attemptReads = (
           const goalMessages = (yield* store.attemptGoalMessagesForIntent(
             row.intent_id,
           )).filter((message) => message.attemptId === row.id);
+          // What the triager dismissed of it (findings loop F4): records, not observations.
+          const dismissed = (yield* store.triagesForAttempt(row.id)).filter(
+            (claim) => claim.status === "dismissed",
+          );
           return {
             row,
             all,
@@ -562,6 +604,7 @@ export const attemptReads = (
             observations,
             steers,
             goalMessages,
+            dismissed,
           };
         }),
       ).pipe(
@@ -611,7 +654,13 @@ export const attemptReads = (
             identity: link.identity,
             relation: link.relation,
           })),
+          ...evidenceLines(observation),
         })),
+        triage_dismissals: found.dismissed.map((claim) =>
+          neutraliseTag(
+            `dismissed${claim.dismissal === null ? " after it was recorded" : ` (${String(claim.dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)})`} by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}: “${oneLine(claim.testedClaim, 300)}” — ${oneLine(claim.reason ?? "no reason recorded", 600)} [cited: ${claim.requests.map(citedRequestWords).join("; ")}]`,
+          ),
+        ),
         steers: found.steers.map((steer) => steerWire(steer, scope)),
         // A goal agent's message to that worker reads as a steer does (slice 6a on main's
         // rule, goal port P7): a worker learns one came, never what it said.
