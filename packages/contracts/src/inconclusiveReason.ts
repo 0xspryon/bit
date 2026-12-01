@@ -24,7 +24,8 @@ import { Schema } from "effect";
  * The reasons, in the order every list of them is printed.
  *
  * A closed set: the difference between them is what a planner acts on (wait and retry,
- * provide an account, set the state up another way, fix the tooling, give it more time).
+ * provide an account, set the state up another way, fix the tooling, give it more time,
+ * get better evidence for a claim the triager would not accept).
  */
 export const InconclusiveReason = Schema.Literals([
   "rate_limited",
@@ -32,6 +33,8 @@ export const InconclusiveReason = Schema.Literals([
   "precondition_unreachable",
   "tooling_failure",
   "out_of_time",
+  // The triager dismissed the claim as a positive three times (findings loop F4).
+  "triage_dismissed",
   "other",
 ]);
 export type InconclusiveReason = typeof InconclusiveReason.Type;
@@ -53,6 +56,8 @@ export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
   tooling_failure:
     "a tool, proxy or the environment failed; nothing was learned about the target",
   out_of_time: "the attempt ended before the test could finish",
+  triage_dismissed:
+    "the triager dismissed this claim as a positive three times: the stored requests do not show it",
   other: "none of the above; the free text must say what",
 };
 
@@ -65,6 +70,7 @@ export const INCONCLUSIVE_REASON_LABELS: Readonly<
   precondition_unreachable: "Precondition unreachable",
   tooling_failure: "Tooling failure",
   out_of_time: "Out of time",
+  triage_dismissed: "Triage dismissed",
   other: "Other",
 };
 

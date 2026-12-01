@@ -66,6 +66,8 @@ export const BIT_MESSAGE_KINDS = [
   "operator-message",
   "worker-session-resume",
   "facts-changed",
+  // The one claim a triager checks (findings loop F4): its session's only message.
+  "triage-claim",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -130,6 +132,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "end-attempt-reminder",
   "worker-session-resume",
   "facts-changed",
+  "triage-claim",
 ]);
 
 /**

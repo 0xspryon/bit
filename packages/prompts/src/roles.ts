@@ -38,8 +38,15 @@
  *   create an intent or stop a worker. Endpoint `challenger/mcp`, credential `challenger`,
  *   one per stage, revoked when the stage ends.
  *
- * Every role but the importer may also save a fact about the target for the operator's
- * review (`register_fact`, findings loop F2): saved pending, told to no agent until approved.
+ * - `triager` — checks one positive observation against the stored proxy requests it cites
+ *   (findings loop F4), in a fresh session that sees only that claim, and answers with
+ *   `submit_verdict`: valid, dismissed or couldn't check. It reads the proxy through the
+ *   harness's own MCP tooling; from bit it has that one tool, no task and no facts. Endpoint
+ *   `triager/mcp`, credential `triager`, one per triage run, revoked when the run ends.
+ *
+ * Every role but the importer and the triager may also save a fact about the target for the
+ * operator's review (`register_fact`, findings loop F2): saved pending, told to no agent
+ * until approved.
  *
  * Browser-safe: no imports beyond the contracts.
  */
@@ -105,6 +112,7 @@ export const ROLE_TOOLS = {
     "read_observation",
     "list_open_questions",
   ],
+  triager: ["submit_verdict"],
 } as const satisfies Record<PromptRole, readonly string[]>;
 
 /** One role's tool names, as a type. */
@@ -121,6 +129,7 @@ export const ROLE_CALLER = {
   main: "round",
   worker: "attempt",
   challenger: "challenger",
+  triager: "triager",
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /**
@@ -147,7 +156,9 @@ export type PermissionDriver = "claude-code" | "pi";
  *   workers (built-in and custom), the goal agent and the planner's main agent run
  *   `bypassPermissions` — they have to send requests to a target, write files and run long
  *   commands, and under `dontAsk` with the operator's settings they could only read.
- *   Challengers and the importer keep `dontAsk` with their pre-approved set. What `full`
+ *   Challengers, the importer and the triager keep `dontAsk` with their pre-approved set:
+ *   a triager runs only what the operator's own settings allow — where the proxy MCP's read
+ *   tools belong — plus `submit_verdict`, so it cannot send a request. What `full`
  *   does not loosen, measured on the CLI of SDK 0.3.310 (`apps/server/src/spike/
  *   bypassProbe.ts`): the instance's settings deny rules and `PreToolUse` hooks still refuse
  *   a call; the session still reaches only its own role's bit tools, over a credential
@@ -163,6 +174,9 @@ export const ROLE_PERMISSIONS = {
     main: "full",
     worker: "full",
     challenger: "preapproved",
+    // Read-only by construction (findings loop F4): only what the operator's settings
+    // pre-approve — the proxy MCP's read tools — and its one bit tool.
+    triager: "preapproved",
   },
   pi: {
     importer: "full",
@@ -170,6 +184,7 @@ export const ROLE_PERMISSIONS = {
     main: "full",
     worker: "full",
     challenger: "full",
+    triager: "full",
   },
 } as const satisfies Record<
   PermissionDriver,
@@ -257,6 +272,13 @@ export const ROLES: readonly RoleSpec[] = [
     label: "Worker",
     writes: "Observations, and the assets it finds",
     tools: ROLE_TOOLS.worker,
+  },
+  {
+    id: "triager",
+    label: "Triager",
+    writes:
+      "A verdict on one positive observation, checked against the proxy requests it cites: valid, dismissed or couldn't check",
+    tools: ROLE_TOOLS.triager,
   },
 ];
 

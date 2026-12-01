@@ -10,13 +10,15 @@ import {
 } from "./index";
 
 describe("each role's permissions, per harness", () => {
-  test("on Claude Code, workers, the goal agent and the planner's main agent run with full permissions; challengers and the importer keep what they had", () => {
+  test("on Claude Code, workers, the goal agent and the planner's main agent run with full permissions; challengers and the importer keep what they had, and the triager runs only what is pre-approved", () => {
     expect(ROLE_PERMISSIONS["claude-code"]).toEqual({
       importer: "preapproved",
       goal: "full",
       main: "full",
       worker: "full",
       challenger: "preapproved",
+      // Read-only (findings loop F4): it must never be able to send a request.
+      triager: "preapproved",
     });
   });
 
@@ -27,6 +29,7 @@ describe("each role's permissions, per harness", () => {
       main: "full",
       worker: "full",
       challenger: "full",
+      triager: "full",
     });
   });
 

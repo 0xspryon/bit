@@ -34,6 +34,14 @@ import {
   InconclusiveReason,
 } from "./inconclusiveReason";
 import { nullableWord, optionalNone, optionalNoneWord } from "./none";
+import {
+  CitedRequest,
+  CitedRequestWire,
+  MAX_CITED_REQUESTS,
+  ObservationTriage,
+  StoredCitedRequest,
+  TriageCause,
+} from "./triage";
 
 /**
  * Outcome relative to the recorded `testedClaim` only.
@@ -498,9 +506,24 @@ const recordObservationInputFields = {
   }),
 };
 
-export const RecordObservationInput = Schema.Struct(
-  recordObservationInputFields,
-).check(uniqueCaseIds);
+/** What `requests` says of itself, on the tool. */
+const REQUESTS_DESCRIPTION =
+  "The stored proxy requests this observation rests on, by the id the proxy's MCP tools returned. A positive outcome must cite at least one, and a triager checks the claim against them before this call returns; other outcomes may cite. kind 'sent' for a request you sent in this attempt; 'referenced' for one that already existed, with why_not_replayed.";
+
+/**
+ * The requests an observation cites (findings loop F4), in the order given. Absent, null and
+ * empty all mean none. A relationship, like `assets`: stored as `observation_requests` rows.
+ */
+const citedRequests = <S extends Schema.Top>(request: S) =>
+  optionalNone(
+    Schema.Array(request).check(Schema.isMaxLength(MAX_CITED_REQUESTS)),
+    { description: REQUESTS_DESCRIPTION },
+  );
+
+export const RecordObservationInput = Schema.Struct({
+  ...recordObservationInputFields,
+  requests: citedRequests(CitedRequest),
+}).check(uniqueCaseIds);
 export type RecordObservationInput = typeof RecordObservationInput.Type;
 
 /**
@@ -513,6 +536,7 @@ export type RecordObservationInput = typeof RecordObservationInput.Type;
 export const RecordObservationInputWire = Schema.Struct({
   ...recordObservationInputFields,
   cases: Schema.NonEmptyArray(ObservationTestCaseWire),
+  requests: citedRequests(CitedRequestWire),
 })
   .check(uniqueCaseIds)
   .pipe(
@@ -568,6 +592,17 @@ const observationCommonFields = {
    * observation, so as immutable.
    */
   assets: Schema.optionalKey(Schema.Array(ObservationAssetLink)),
+  /**
+   * The stored proxy requests it cites (findings loop F4), in the order given. Absent when
+   * it cites none — every observation recorded before citations existed among them.
+   */
+  requests: Schema.optionalKey(Schema.Array(StoredCitedRequest)),
+  /**
+   * Where a positive's triage stands (findings loop F4): `valid`, or `pending` with why it
+   * could not be checked. Absent for an observation that was never triaged — a negative or
+   * inconclusive one, and a positive recorded before triage existed.
+   */
+  triage: Schema.optionalKey(ObservationTriage),
 };
 
 /**
@@ -698,6 +733,19 @@ export const RecordObservationResult = Schema.Struct({
    * on a call that sent none, and on a receipt written before links existed.
    */
   assets: Schema.optionalKey(Schema.Array(LinkedAssetResult)),
+  /**
+   * What the triager made of a positive (findings loop F4): `valid`, or `pending` with the
+   * cause when it could not be checked. Absent for any other outcome. A dismissal is never
+   * here: it fails the call.
+   */
+  triage: Schema.optionalKey(
+    Schema.Struct({
+      status: Schema.Literals(["valid", "pending"]),
+      cause: Schema.optionalKey(TriageCause),
+      /** What it means for the worker, in a sentence. */
+      detail: Schema.String,
+    }),
+  ),
 });
 export type RecordObservationResult = typeof RecordObservationResult.Type;
 

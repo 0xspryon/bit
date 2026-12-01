@@ -51,6 +51,25 @@ seen yet, so you need not call record_asset for it first. A URL bit cannot read 
 whole observation and nothing is recorded: fix that entry and send it again.`;
 
 /**
+ * How a worker cites the stored proxy requests an observation rests on (findings loop F4).
+ * In its system prompt beside the asset links: a positive without a citation is refused, and
+ * a triager checks every positive against its citations before the call returns.
+ */
+export const WORKER_CITATIONS_PROTOCOL = `CITING YOUR REQUESTS
+
+A positive observation must cite the stored proxy requests it rests on, in requests — at
+least one, or bit refuses it. Send your test requests with the proxy's MCP send tools, which
+store them and return their ids, and cite each as { caido_id, kind: "sent" }. Cite a request
+that already existed as { caido_id, kind: "referenced", why_not_replayed } — replay it and
+cite the replay as sent instead, unless it changes state or is one-time or expiring.
+Before record_observation returns for a positive, a triager checks the claim against those
+requests, which can take a few minutes: wait for it. Valid: it is recorded. Dismissed: the
+call fails with the triager's reason and nothing is recorded — fix the evidence and record
+again under a new operation_id; after the third dismissal of one claim, record it as
+inconclusive with inconclusive_reason triage_dismissed. Not checkable right now: it is
+recorded as awaiting a check, and you carry on. Other outcomes may cite requests too.`;
+
+/**
  * How a worker ends its attempt (bug-forge C3, A12 W4): with `end_attempt`, its own verdict,
  * a reason and — unless the verdict is Positive — a handoff summary for the next worker. In
  * the worker's system prompt beside the task protocol, like the asset links: bit's rules, in
@@ -66,7 +85,7 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   refuses it.
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
-  tooling_failure, out_of_time or other (end_attempt describes each). Leave it out with
+  tooling_failure, out_of_time, triage_dismissed or other (end_attempt describes each). Leave it out with
   any other verdict, and with none. An inconclusive observation names its reason the
   same way, in record_observation's inconclusive_reason.
 - reason: one paragraph — why that verdict, naming the observation ids it rests on.

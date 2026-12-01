@@ -17,7 +17,12 @@ import { factsBlock } from "./facts";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
 import { TASK_PROTOCOL } from "./task";
-import { WORKER_ASSET_LINKS_PROTOCOL, WORKER_END_PROTOCOL } from "./worker";
+import { TRIAGER_PROTOCOL } from "./triager";
+import {
+  WORKER_ASSET_LINKS_PROTOCOL,
+  WORKER_CITATIONS_PROTOCOL,
+  WORKER_END_PROTOCOL,
+} from "./worker";
 
 /** What a role's protocol is rendered from. */
 export type RoleProtocolInput =
@@ -43,7 +48,9 @@ export type RoleProtocolInput =
       readonly opening: PromptTemplate;
       readonly goal: GoalOpeningInput;
     }
-  | { readonly role: "importer" };
+  | { readonly role: "importer" }
+  /** The triager (findings loop F4): bit's fixed protocol, no task, no facts. */
+  | { readonly role: "triager" };
 
 /** Parts joined as `systemPromptText` joins its own: empty ones dropped, a blank line between. */
 const joined = (parts: readonly string[]): string =>
@@ -62,6 +69,7 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
       return joined([
         TASK_PROTOCOL,
         WORKER_ASSET_LINKS_PROTOCOL,
+        WORKER_CITATIONS_PROTOCOL,
         WORKER_END_PROTOCOL,
         input.facts === null ? "" : factsBlock(input.facts),
       ]);
@@ -75,12 +83,17 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
       ]);
     case "importer":
       return "";
+    case "triager":
+      return TRIAGER_PROTOCOL;
   }
 };
 
-/** Whether a role reads its task with `bit_read_task`: every role but the importer. */
+/**
+ * Whether a role reads its task with `bit_read_task`: every role but the importer, whose
+ * pages come in its opening message, and the triager, whose one claim does.
+ */
 export const roleReadsTask = (role: RoleProtocolInput["role"]): boolean =>
-  role !== "importer";
+  role !== "importer" && role !== "triager";
 
 /** A session's whole system prompt: `persona` (the file's body), the role's protocol, the pointer. */
 export const roleSystemPrompt = (
