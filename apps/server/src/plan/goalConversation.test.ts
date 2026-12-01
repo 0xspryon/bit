@@ -1583,6 +1583,17 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await sending(second.runtime, "and now?");
     expect(lastPrompt(second)).toBe("and now?");
     await second.runtime.dispose();
+    // bit's line for it says this is the first telling: nothing had changed for a session
+    // that was never told any facts (F2 review 2, N1).
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit gave the goal agent the target's approved facts as they stand now: this session was opened before bit told agents any.",
+      "turn.operator|You|hello again",
+    ]);
+    await reloaded.runtime.dispose();
   });
 
   test("a session resumed from before agent files has no prompt recorded: the one built for it holds no facts block, since it was told none", async () => {

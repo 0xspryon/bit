@@ -63,6 +63,7 @@ import {
   answerBriefLine,
   bitMessagePieces,
   isBitOnlyKind,
+  isFirstFactsTelling,
   operatorWordsOf,
   type BitMessagePiece,
   CRITICAL_OPERATOR_WORDS_PREFIX,
@@ -511,7 +512,9 @@ const bitAndOperatorEntries = (
           : piece.messageKind === "task-revision"
             ? taskRevisionLine(piece.framing)
             : piece.messageKind === "facts-changed"
-              ? FACTS_CHANGED_LINE
+              ? isFirstFactsTelling(piece.framing)
+                ? FACTS_FIRST_TOLD_LINE
+                : FACTS_CHANGED_LINE
               : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
@@ -529,6 +532,13 @@ const bitAndOperatorEntries = (
  */
 export const FACTS_CHANGED_LINE =
   "bit gave the goal agent the target's approved facts as they stand now: they had changed since it was last told them.";
+
+/**
+ * The same line for a session that was never told any facts (F2 review 2, N1) — one opened
+ * before bit gave agents facts: nothing had "changed" for it.
+ */
+export const FACTS_FIRST_TOLD_LINE =
+  "bit gave the goal agent the target's approved facts as they stand now: this session was opened before bit told agents any.";
 
 /**
  * What a goal chat shows for the task notice bit sent ahead of a message (slice F fix 1): the
