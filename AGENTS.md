@@ -75,7 +75,10 @@
   them one package at a time under a 2 GB limit instead:
   `systemd-run --user --scope -q -p MemoryMax=2G -p MemorySwapMax=0 timeout 900 bun run typecheck --concurrency=1`,
   and the same for `bun run build --concurrency=1` and `bun install --frozen-lockfile`.
-  `NODE_OPTIONS` does not help: turbo's strict env mode drops it. The server's own
+  Setting `NODE_OPTIONS` in the environment does not help, though **not** because turbo
+  drops it: measured on turbo 2.11.9, it reaches the task even in strict env mode (only
+  `TMPDIR` is dropped there). Whatever makes an outer `NODE_OPTIONS` ineffective, it is not
+  that, and it has not been diagnosed. The server's own
   `typecheck` script therefore sets `NODE_OPTIONS=--max-old-space-size=1536` inside the
   script: Node sizes its heap from the cgroup limit (~1.2 GB under 2 GB), and the server's
   `tsc` no longer fits in that. The known cause of a
@@ -84,14 +87,27 @@
   When a test mutates a file to prove it can fail, copy the file first and restore from
   the copy; a killed run never reaches a cleanup step after it.
 - Run the suites with their temp folders off `/tmp`:
-  `TMPDIR=/run/media/hbt/work/<throwaway> … bun run test --env-mode=loose`. The suites
-  leave their `bit-*` folders behind, and `/tmp` is a 16 GB tmpfs with a user quota — once
-  it is spent, Claude Code loses the captured output of *every* command (`EDQUOT`) and
-  SQLite opens start failing ("Failed to configure database"), which reads as thousands of
-  regressions that are not real. Check for `EDQUOT` and `df -h /tmp` before believing a mass
-  failure. `--env-mode=loose` is required because turbo's strict mode drops `TMPDIR`, as it
-  drops `NODE_OPTIONS`. `bit-trash` moves a `/tmp` path to `/tmp/.bit-trash-<uid>` on the
-  same tmpfs, so it frees nothing until the hourly timer empties it six hours later.
+  `TMPDIR=/run/media/hbt/work/<throwaway> … bun run test --env-mode=loose`. The suites leave
+  their `bit-*` folders behind, and the real ceiling on `/tmp` is not its 16 GB size but a
+  **user quota of 12.24 GiB**, hard and soft. `df` cannot see that quota — it reported
+  3.06 GiB available while the quota was at 0 — so `df -h /tmp` is no check at all. Add up
+  what is there instead (`du -sh /tmp/* | sort -rh`) against the 12.24 GiB ceiling, and know
+  that most of it is usually not bit's (`node-compile-cache` ~3.7 GiB, `claude-1000`
+  ~2.5 GiB).
+  Once the quota is spent, Claude Code loses the captured output of _every_ command and
+  SQLite opens start failing, which reads as thousands of regressions that are not real.
+  The word in the log is mostly **"disk I/O error"**, not `EDQUOT` — in one spent-quota run,
+  912 lines of the former against 5 of the latter. Never read a mass failure as a regression
+  without checking the quota first.
+  `--env-mode=loose` is required because turbo's strict mode drops `TMPDIR`.
+  To actually reclaim space, two steps: `bit-trash` moves a `/tmp` path to
+  `/tmp/.bit-trash-<uid>` on the same tmpfs and so frees nothing by itself, then
+  `BIT_TRASH_KEEP_MINUTES=10 bit-trash-empty` deletes what is older than ten minutes (the
+  hourly timer would otherwise wait six hours). Moving a `/tmp` path to the work volume and
+  trashing it there is fine too — it is the `rm -rf` that is forbidden, not the relocation.
+  Caveat while the ext4 upload-undo bug is open: with `TMPDIR` on the work volume one
+  uploads test fails (it passes only on tmpfs), and turbo then skips the packages it had not
+  started, so that run reports less than it looks.
 - Clean up throwaway paths (test data dirs, browser profiles, logs, scratch scripts, a
   test session's `~/.claude/projects/*` folder) with `bit-trash <path>...`, never
   `rm -rf`/`rm -r`/`rm -f`: on the operator's machine a recursive delete stops an agent for
