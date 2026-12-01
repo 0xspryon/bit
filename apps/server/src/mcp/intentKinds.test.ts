@@ -20,6 +20,7 @@
  *
  * The pure rules are `intentKind.test.ts`; the brief's lines are `goalBriefingKinds.test.ts`.
  */
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1536,6 +1537,39 @@ describe("an observation its own attempt's result check contests is marked, not 
     expect((await read())?.triage?.contested).toBeUndefined();
     expect(await briefed()).not.toContain(CONTESTED_MARK);
   });
+});
+
+describe("the chain counts a fact check or a verification Positive only beside the kind's own result (F5 review 1, F1)", () => {
+  for (const kind of ["fact_check", "verification"] as const)
+    test(`${kind}: a Positive end whose result is not the kind's positive one counts as nothing — a row no tool writes, held all the same`, async () => {
+      const { intentId, by, end, value } = await checked(kind);
+      script.push({ status: "valid", reason: "5012 shows it." });
+      expect((await end(op("end"))).isError).toBe(false);
+      const outcomes = () =>
+        withStore((store) => store.chainRunOutcomes(intentId, 1));
+      expect(await outcomes()).toEqual(["positive"]);
+      // The tools never write these: a second connection does, as a bad row would be.
+      const raw = new Database(databaseFile);
+      try {
+        const set = (result: string | null) =>
+          raw
+            .query("UPDATE attempts SET end_result = ? WHERE id = ?")
+            .run(result, by.attemptId);
+        // No result beside the Positive verdict.
+        set(null);
+        expect(await outcomes()).toEqual([]);
+        // The other kind's positive result.
+        set(kind === "fact_check" ? "reproduced" : "confirmed");
+        expect(await outcomes()).toEqual([]);
+        // A negative result beside a Positive verdict.
+        set(kind === "fact_check" ? "not_confirmed" : "not_reproduced");
+        expect(await outcomes()).toEqual([]);
+        set(value);
+        expect(await outcomes()).toEqual(["positive"]);
+      } finally {
+        raw.close();
+      }
+    });
 });
 
 describe("what the triage of a result is held to", () => {
