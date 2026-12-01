@@ -4368,6 +4368,12 @@ const make = Effect.fnUntraced(function* (options?: {
          *    the call.
          */
         const unchecked = yield* store.uncheckedPositives(intentId);
+        // Whether what holds it is the result an attempt ended with (F5 review 1, L1).
+        const resultHeld = (yield* store.triagesForIntent(intentId)).some(
+          (claim) =>
+            claim.subject === "result" &&
+            (claim.status === "running" || claim.status === "pending"),
+        );
         const holdForTriage = Effect.gen(function* () {
           /*
            * Its summary is asked for now, while its session is still open: a positive that
@@ -4425,6 +4431,8 @@ const make = Effect.fnUntraced(function* (options?: {
                 observations: unchecked.flatMap((each) =>
                   each.observationId === null ? [] : [each.observationId],
                 ),
+                // Said in the intent's history as the result, not as a positive (L1).
+                ...(resultHeld ? { result: true } : {}),
               },
             })
             .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));

@@ -508,9 +508,11 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           readonly goal_id: string | null;
           readonly question: string | null;
           readonly dismissal: number | null;
+          readonly subject: string;
         }
       >`SELECT ${sql.literal(RUN_COLUMNS)},
             observation_triage.status AS triage_status,
+            observation_triage.subject AS subject,
             observation_triage.cause AS triage_cause,
             observation_triage.observation_id AS observation_id,
             observation_triage.attempt_id AS attempt_id,
@@ -528,6 +530,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     return rows.map((row) => ({
       run: runOf(row),
       triageStatus: row.triage_status as TriageStatus,
+      subject: row.subject === "result" ? ("result" as const) : "observation",
       observationId: row.observation_id,
       attemptId: row.attempt_id,
       intentId: row.intent_id,

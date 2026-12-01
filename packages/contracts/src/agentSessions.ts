@@ -285,6 +285,12 @@ export const AgentSessionView = Schema.Struct({
       attemptId: Schema.String,
       /** The observation the claim became; null for one dismissed in its call. */
       observationId: Schema.NullOr(Schema.String),
+      /**
+       * `result` when it checked the result an attempt ended with (findings loop F5), not a
+       * positive observation: the row then names the result, never the observation the
+       * result rests on (F5 review 1, L1). Absent: an observation.
+       */
+      subject: Schema.optionalKey(Schema.Literals(["observation", "result"])),
       /** What it answered; null while it runs and for a run that gave no verdict. */
       verdict: Schema.NullOr(TriageVerdict),
       /** Why the claim was left unchecked, for a run without a `valid` or `dismissed`. */

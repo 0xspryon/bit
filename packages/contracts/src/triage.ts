@@ -175,6 +175,22 @@ export const TRIAGE_CAUSE_SENTENCES: Readonly<Record<TriageCause, string>> = {
 };
 
 /**
+ * How one claim is named where a line names it (F5 review 1, L1): a positive observation by
+ * its id — or by the claim's own id while it is being checked — and an attempt's **result**
+ * as the result. A result's row carries the observation it rests on (`observationId`), and
+ * naming the result by it said of a checked, valid observation that it "could not be
+ * checked".
+ */
+export const triageClaimName = (claim: {
+  readonly subject?: "observation" | "result" | undefined;
+  readonly observationId: string | null;
+  readonly triageId: string;
+}): string =>
+  claim.subject === "result"
+    ? `result ${claim.triageId}`
+    : (claim.observationId ?? claim.triageId);
+
+/**
  * What a triage-pending card says first (A9b K6): the cause, that nothing waits on the
  * worker, and the two ways forward.
  */

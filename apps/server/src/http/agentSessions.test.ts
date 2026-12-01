@@ -845,6 +845,35 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
       ["before", false],
     ]);
   });
+
+  test("its row says result, never the id of the observation the result rests on; an observation's check is named by its observation", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf: () => "claude-code",
+        checks: [
+          {
+            ...run({ runId: "on-result", instanceId: "cc", driver: null }),
+            subject: "result",
+            observationId: "obs_000021_att_1",
+          },
+          {
+            ...run({ runId: "on-positive", instanceId: "cc", driver: null }),
+            subject: "observation",
+            observationId: "obs_000021_att_1",
+          },
+        ],
+      }),
+    ).rows.filter((row) => row.kind === "triager");
+    const result = rows.find((row) => row.subjectId === "on-result");
+    expect(result?.subject).toBe(
+      `Triage · result ${result?.check?.triageId ?? ""}`,
+    );
+    expect(result?.subject).not.toContain("obs_");
+    expect(result?.check?.subject).toBe("result");
+    const positive = rows.find((row) => row.subjectId === "on-positive");
+    expect(positive?.subject).toBe("Triage · obs_000021_att_1");
+    expect(positive?.check?.subject).toBeUndefined();
+  });
 });
 
 describe("a worker's surface and every row's model spelling (bug-forge 7)", () => {

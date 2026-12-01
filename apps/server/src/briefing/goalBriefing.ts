@@ -164,6 +164,13 @@ export interface PreparedGoalBriefing {
   readonly challengerRendered?: string;
 }
 
+/** How the brief names a result that holds its intent open: never by an observation id. */
+export const HELD_RESULT = "the result its worker ended with";
+
+/** "X has not been checked", for one held claim or several. */
+const notChecked = (held: readonly string[]): string =>
+  `${held.join(", ")} ${held.length === 1 ? "has" : "have"} not been checked by the triager (triage pending)`;
+
 const briefingIntent = (
   intent: StoredIntent,
   roundNumbers: ReadonlyMap<string, number>,
@@ -418,7 +425,13 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
         intent.status,
         attemptEnds.get(intent.intentId) ?? [],
       ),
-      held.map((claim) => claim.observationId ?? claim.triageId),
+      // A result is named as the result: the observation its row rests on was checked
+      // and is valid, and the brief must not say otherwise (F5 review 1, L1).
+      held.map((claim) =>
+        claim.subject === "result"
+          ? HELD_RESULT
+          : (claim.observationId ?? claim.triageId),
+      ),
       // One derivation, shared with read_intent and the browser (`intentResult.ts`).
       intentResultOf({
         kind: intent.kind,
@@ -678,7 +691,7 @@ const renderFindingIntents = (
       );
     if (intent.triagePending !== undefined)
       lines.push(
-        `  held open: ${intent.triagePending.join(", ")} has not been checked by the triager (triage pending). It reaches no result until the operator settles that; do not plan a retest of it meanwhile.`,
+        `  held open: ${notChecked(intent.triagePending)}. It reaches no result until the operator settles that; do not plan a retest of it meanwhile.`,
       );
   }
   return lines;
@@ -713,7 +726,7 @@ const renderFactChecks = (
       );
     if (intent.triagePending !== undefined)
       lines.push(
-        `  held open: ${intent.triagePending.join(", ")} has not been checked by the triager (triage pending). It reaches no result until the operator settles that.`,
+        `  held open: ${notChecked(intent.triagePending)}. It reaches no result until the operator settles that.`,
       );
   }
   return lines;

@@ -19,6 +19,7 @@
     MAX_TRIAGE_DISMISSALS,
     TRIAGE_CAUSE_LABELS,
     type TriageSessionView,
+    triageClaimName,
   } from "@bit/contracts";
 
   import { triagerUnconfinedWarning } from "@bit/prompts";
@@ -171,7 +172,7 @@
     </button>
     {#if view !== undefined}
       <h2 class="check-title">
-        Triage · {view.triage.observationId ?? view.triage.triageId}
+        Triage · {triageClaimName(view.triage)}
       </h2>
       <span class="chip kind">Triager</span>
       <span class={["chip", "verdict", tone]} data-verdict={tone}

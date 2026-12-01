@@ -291,7 +291,9 @@ export const historyLine = (
       return {
         at,
         who: "loop",
-        text: "Its worker finished, and a positive it recorded has not been checked by the triager, so the intent stays open: no outcome is recorded until that check is made. Re-triage it, or decide yourself.",
+        // What is unchecked is said as what it is (F5 review 1, L1): the result the
+        // attempt ended with, when that is what holds the intent.
+        text: `Its worker finished, and ${field(payload, "result") === true ? "the result it ended with" : "a positive it recorded"} has not been checked by the triager, so the intent stays open: no outcome is recorded until that check is made. Re-triage it, or decide yourself.`,
       };
     case "intent.dispatch.refused":
       // Plan automatically could not start it (goal port B1): bit's sentence names the

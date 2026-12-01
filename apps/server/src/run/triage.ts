@@ -68,6 +68,7 @@
 import {
   POSITIVE_RESULT,
   bitMcpServerName,
+  triageClaimName,
   triagerPillFor,
   type SettingsCatalogue,
   type TriageCause,
@@ -363,7 +364,7 @@ export const triageLayer = (options?: {
 
           const created = yield* Effect.result(
             harness.createSession({
-              title: `Triage · ${row.observationId ?? triageId}`,
+              title: `Triage · ${triageClaimName(row)}`,
               model,
               directory: directory.success,
               sessionId,

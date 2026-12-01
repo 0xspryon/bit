@@ -198,7 +198,12 @@ export const checkLine = (
       : "";
   if (session.state === "live")
     return {
-      text: `Checking ${check.observationId ?? "a positive"} against the requests it cites${run}`,
+      // A result's check is said as one (F5 review 1, L1): never by the observation it
+      // rests on, which was checked on its own.
+      text:
+        check.subject === "result"
+          ? `Checking the result an attempt ended with against the requests its positives cite${run}`
+          : `Checking ${check.observationId ?? "a positive"} against the requests it cites${run}`,
       tone: "muted",
       mark: "running",
     };

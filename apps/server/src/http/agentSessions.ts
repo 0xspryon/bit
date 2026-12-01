@@ -47,7 +47,7 @@ import {
   type ImporterSessionEndReason,
 } from "@bit/contracts";
 
-import type { PromptRole } from "@bit/contracts";
+import { triageClaimName, type PromptRole } from "@bit/contracts";
 
 import { runsWithFullAccess } from "@bit/prompts";
 import type { NarrationSubject } from "../run/narration";
@@ -203,6 +203,8 @@ export interface AgentSessionSources {
   readonly checks?:
     | readonly {
         readonly run: StoredTriageRun;
+        /** What its claim is: a positive observation, or an attempt's result (F5). */
+        readonly subject?: "observation" | "result" | undefined;
         readonly observationId: string | null;
         readonly attemptId: string;
         readonly intentId: string;
@@ -633,7 +635,8 @@ export const unionAgentSessions = (
           : runsWithFullAccess("triager", run.driver),
       key: `triage:${run.runId}`,
       sessionId: run.harnessSessionId ?? "",
-      subject: `Triage · ${check.observationId ?? run.triageId}`,
+      // A result is named as the result, never by the observation it rests on (L1).
+      subject: `Triage · ${triageClaimName({ ...check, triageId: run.triageId })}`,
       subjectId: run.runId,
       ...(check.goalId === null ? {} : { goalId: check.goalId }),
       intentId: check.intentId,
@@ -667,6 +670,7 @@ export const unionAgentSessions = (
         triageId: run.triageId,
         attemptId: check.attemptId,
         observationId: check.observationId,
+        ...(check.subject === "result" ? { subject: "result" as const } : {}),
         verdict: run.verdict,
         cause: run.cause,
         dismissal: run.verdict === "dismissed" ? check.dismissal : null,

@@ -687,7 +687,12 @@
               {:else if (attempt.triage ?? []).some((claim) => claim.status === "pending")}
                 <span
                   class="triage-chip pending"
-                  title="A positive of this attempt could not be checked: it holds the intent open"
+                  title={(attempt.triage ?? []).some(
+                    (claim) =>
+                      claim.status === "pending" && claim.subject === "result",
+                  )
+                    ? "The result this attempt ended with could not be checked: it holds the intent open"
+                    : "A positive of this attempt could not be checked: it holds the intent open"}
                   >Triage pending</span
                 >
               {/if}

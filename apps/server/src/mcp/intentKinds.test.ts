@@ -35,6 +35,7 @@ import {
   Scope,
 } from "effect";
 
+import { HELD_RESULT, buildGoalBriefing } from "../briefing/goalBriefing";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { intentViewsOf } from "../http/intentViews";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
@@ -1199,6 +1200,25 @@ for (const kind of ["fact_check", "verification"] as const)
       expect(held.map((each) => each.triageId)).toEqual([
         claim?.triageId ?? "",
       ]);
+
+      // The planner's brief names what holds it as the result (F5 review 1, L1): the
+      // observation the result rests on was recorded valid, and is not what is unchecked.
+      const briefing = await withStore((store) =>
+        buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(ObservationStore, store),
+        ),
+      );
+      const lines = briefing.rendered.split("\n");
+      const at = lines.findIndex((line) => line.startsWith(`- ${intentId} `));
+      if (kind === "fact_check") {
+        expect(lines[at]).toContain("· triage pending —");
+        expect(lines[at + 1]).toBe(
+          `  held open: ${HELD_RESULT} has not been checked by the triager (triage pending). It reaches no result until the operator settles that.`,
+        );
+        expect(lines[at + 1]).not.toContain("obs_");
+      }
+      // And so does the page's history line of the hold, once the chain has held it.
+      expect(HELD_RESULT).toBe("the result its worker ended with");
 
       // The operator dismisses it later: the worker's Positive no longer counts, though
       // its positive observation still stands.

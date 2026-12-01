@@ -184,6 +184,30 @@ const CHECKING = intentView({
   ],
 });
 
+/**
+ * A fact check whose worker ended `confirmed` and whose result the triager could not check
+ * (F5 review 1, L1). The row rests on a positive observation that was itself checked and is
+ * valid, so the card must name the result, not that observation.
+ */
+const RESULT_PENDING = triageView({
+  triageId: "tri_7",
+  subject: "result",
+  observationId: "obs_000300_att_3",
+  attemptId: "att_3",
+  intentId: "int_3",
+  testedClaim: "Fact check confirmed: The limit is 30 requests a minute.",
+  resultLine: "Request 185 shows the documented limit.",
+});
+const RESULT_HELD = intentView({
+  intentId: "int_3",
+  question: "Read the limits route.",
+  status: "open",
+  attempts: 1,
+  attemptList: [attempt({ attemptId: "att_3", triage: [RESULT_PENDING] })],
+  triagePending: [RESULT_PENDING],
+  heldByTriage: true,
+});
+
 const OBSERVATION: GoalObservationView = {
   observationId: "obs_000231_att_1",
   intentId: "int_1",
@@ -256,6 +280,24 @@ const cardButton = (name: string): HTMLButtonElement => {
 
 const calls = (fake: FakeServer, method: string) =>
   fake.calls.filter((call) => call.method === method);
+
+describe("the triage-pending card on a result (F5 review 1, L1)", () => {
+  test("it names the result, never the observation the result rests on", async () => {
+    await openGoal("int_3", (fake) => {
+      fake.onIntents = () => ok({ intents: [HELD, CHECKING, RESULT_HELD] });
+    });
+    const head = text(
+      document.querySelector('[data-triage="tri_7"].triage-card .head'),
+    );
+    expect(head).toBe(
+      "Triage pending · the result this attempt ended with could not be checked · holds this intent open Proxy unreachable",
+    );
+    expect(head).not.toContain("obs_000300");
+    expect(
+      text(document.querySelector('[data-triage="tri_7"].triage-card .claim')),
+    ).toBe("Fact check confirmed: The limit is 30 requests a minute.");
+  });
+});
 
 describe("the triage-pending card on an intent (A9b K6)", () => {
   test("it leads with the cause and that nothing waits on the worker, shows the positive and its cited requests, and offers the three ways forward", async () => {
@@ -677,6 +719,24 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
       tone: "muted",
       mark: "unchecked",
     });
+  });
+
+  test("a running check of a result says so, never naming the observation the result rests on (F5 review 1, L1)", () => {
+    const live = (subject?: "result") =>
+      checkLine({
+        state: "live",
+        check: {
+          ...CHECK.check!,
+          observationId: "obs_000300_att_3",
+          ...(subject === undefined ? {} : { subject }),
+        },
+      }).text;
+    expect(live("result")).toBe(
+      "Checking the result an attempt ended with against the requests its positives cite",
+    );
+    expect(live()).toBe(
+      "Checking obs_000300_att_3 against the requests it cites",
+    );
   });
 
   test("the agent filter's heading for checks promises nothing about what a check can do (F4 review 1, M1)", async () => {

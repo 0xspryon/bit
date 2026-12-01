@@ -3070,6 +3070,7 @@ const fleetHandlers = HttpApiBuilder.group(
             stages: read.stages,
             checks: read.checks.map((check) => ({
               run: check.run,
+              subject: check.subject,
               observationId: check.observationId,
               attemptId: check.attemptId,
               intentId: check.intentId,
