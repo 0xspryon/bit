@@ -1677,6 +1677,14 @@ describe("an observation its own attempt's result check contests is marked, not 
     ).toBe(
       `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result attempt ${resumed.attemptId} ended with, in the same worker session, over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
     );
+    // The planner's read of that one observation says the same.
+    const alone = await planner("read_observation", {
+      observation_id: before,
+    });
+    expect(alone.isError).toBe(false);
+    expect(String(alone.data["triage"])).toContain(
+      `${CONTESTED_MARK}: the triager dismissed the result attempt ${resumed.attemptId} ended with, in the same worker session,`,
+    );
     // And list_attempts, on the row of each attempt of the session — never on the other
     // session's, though it cites the same request.
     const rows = (await resumed.call("list_attempts", {})).data[
@@ -1690,6 +1698,81 @@ describe("an observation its own attempt's result check contests is marked, not 
     ]);
     expect(row(resumed)?.["observations_contested"]).toHaveLength(1);
     expect("observations_contested" in (row(other) ?? {})).toBe(false);
+  });
+});
+
+describe("the contested mark looks up the session's later attempts (F5 review 2, L5)", () => {
+  test("the earlier attempt's observation stays marked when the later attempt's own was dismissed afterwards: the result check is still its session's", async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute, and enforces it.",
+      question: "Read the limits route, then send 40 requests in a minute.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const record = (by: Worker, claim: string) =>
+      by.call(
+        "record_observation",
+        multiCaseWireArgs({
+          operation_id: op("obs"),
+          tested_claim: claim,
+          requests: [{ caido_id: "185", kind: "sent" }],
+        }),
+      );
+    // Attempt 1: a valid positive over request 185, then a pause.
+    const first = await worker(intentId);
+    script.push({ status: "valid", reason: "185 shows the documented limit." });
+    const before = String(
+      (await record(first, "The route documents 30 a minute.")).data[
+        "observation_id"
+      ],
+    );
+    await withStore((store) =>
+      store.settleAttempt(first.attemptId, "interrupted"),
+    );
+    // Attempt 2, the same session: its own positive over 185 could not be checked, and
+    // its "confirmed" over that request is dismissed.
+    const resumed = await worker(intentId, { continues: first });
+    script.push({
+      status: "pending",
+      cause: "proxy_unreachable",
+      reason: "the proxy's tools failed",
+    });
+    expect(
+      (await record(resumed, "The route documents 30 a minute (again)."))
+        .isError,
+    ).toBe(false);
+    script.push({ status: "dismissed", reason: "185 shows it documented." });
+    refused(
+      await resumed.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      }),
+    );
+    // The operator then dismisses attempt 2's pending positive: attempt 2 has no
+    // observation left, and its result check is still on record.
+    const pending = (await claims(resumed.attemptId)).find(
+      (each) => each.subject !== "result",
+    );
+    await withStore((store) =>
+      store.resolvePendingTriage(pending?.triageId ?? "", {
+        status: "dismissed",
+        decidedBy: "operator",
+        reason: "It is the owner's own request.",
+      }),
+    );
+    const left = await withStore((store) =>
+      store.observationsForIntent(intentId),
+    );
+    expect(left.map((each) => each.observationId)).toEqual([before]);
+    // Attempt 1's observation cites the request that check was over: still marked.
+    expect(left[0]?.triage?.contested).toEqual({
+      triageId: expect.any(String),
+      reason: "185 shows it documented.",
+      decidedBy: "triager",
+      byAttemptId: resumed.attemptId,
+    });
   });
 });
 

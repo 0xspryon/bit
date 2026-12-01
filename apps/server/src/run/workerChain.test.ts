@@ -10463,4 +10463,155 @@ describe("the next worker is told which observations the attempt's own result ch
       await world.runtime.dispose();
     }
   });
+
+  test("an attempt that reopened a session hands on the whole session's contested observations: the paused attempt's too, naming whose result it was (F5 review 2, L4 and L5)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      await seed(world, 0);
+      const intentId = "int-fact-session";
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          yield* store.addIntent(HOST, {
+            operationId: `op-${intentId}`,
+            goalId: "goal-1",
+            intentId,
+            question: "Read the limits route, then send 40 requests.",
+            anchorObservationIds: [],
+            addressesDimension: null,
+            kind: "fact_check",
+            statement: "The route documents 30 a minute, and enforces it.",
+          });
+          yield* store.suggestWorker(HOST, intentId, {
+            definitionId: "worker",
+            pill: { harness: null, model: "model-2", thinking: null },
+            from: "operator",
+            stage: null,
+          });
+        }),
+      );
+      const REASON =
+        "185 shows the limit documented; no cited request shows it enforced.";
+      const callerOf = (attemptId: string) =>
+        onStore(world, (store) =>
+          Effect.gen(function* () {
+            const row = yield* store.loadAttempt(attemptId, TARGET);
+            if (row === undefined) throw new Error("no attempt");
+            return {
+              _tag: "attempt" as const,
+              callerScope: callerScopeOf({
+                _tag: "attempt",
+                targetId: TARGET,
+                attemptId,
+              }),
+              targetId: TARGET,
+              intentId,
+              attemptId,
+              harnessSessionId: row.harness_session_id ?? "",
+              workerId: row.worker_id,
+              attemptFence: row.write_fence,
+            };
+          }),
+        );
+      /** A positive over request 185 that its own triage calls valid. */
+      const validPositive = async (attemptId: string, claim: string) => {
+        const caller = await callerOf(attemptId);
+        return onStore(world, (store) =>
+          Effect.gen(function* () {
+            const begun = yield* store.beginTriage(
+              caller,
+              multiCaseInput({
+                operationId: `obs-${attemptId}`,
+                outcome: "positive",
+                testedClaim: claim,
+                requests: [{ caidoId: "185", kind: "sent" }],
+              }),
+            );
+            if (begun._tag !== "started") throw new Error(begun._tag);
+            const recorded = yield* store.settleTriage(begun.triageId, {
+              status: "valid",
+              reason: "185 shows it.",
+            });
+            if (recorded._tag !== "recorded") throw new Error(recorded._tag);
+            return recorded.result.observationId;
+          }),
+        );
+      };
+
+      // Attempt 1 records a valid positive over request 185, and its goal is paused.
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const before = await validPositive(
+        started.attemptId,
+        "The limits route documents 30 a minute.",
+      );
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+
+      // Attempt 2 reopens its session, cites the same request again and ends "confirmed",
+      // which the triager dismisses; so it ends not confirmed and the chain hands on.
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).toBe(started.harnessSessionId);
+      const after = await validPositive(
+        resumed.attemptId,
+        "The limits route documents 30 a minute (read again).",
+      );
+      const caller = await callerOf(resumed.attemptId);
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const end = yield* store.beginAttemptEnd(caller, {
+            operationId: "end-confirmed",
+            verdict: "positive",
+            factCheckResult: "confirmed",
+            reason: "185 shows it.",
+          });
+          if (end._tag !== "started") throw new Error(end._tag);
+          yield* store.settleTriage(end.triageId, {
+            status: "dismissed",
+            reason: REASON,
+          });
+          yield* store.recordAttemptEnd(caller, {
+            operationId: "end-not-confirmed",
+            verdict: "negative",
+            factCheckResult: "not_confirmed",
+            reason: "Enforcement was not shown.",
+            handoffSummary: "Read the route; did not send the 40 requests.",
+          });
+        }),
+      );
+      await release(world, resumed.harnessSessionId);
+      const attempts = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 3,
+      );
+      const third = attempts[2];
+      const session = await until(
+        async () => third?.harness_session_id ?? "",
+        (sessionId) => world.fake.created.includes(sessionId),
+      );
+      const brief = await until(
+        () => world.briefing(third?.id ?? "", session),
+        (text) => text.includes("You are the next"),
+      );
+      expect(brief).toContain(
+        [
+          CONTESTED_HEADING,
+          `- An observation attempt 1 recorded (${before}: "The limits route documents 30 a minute.") is contested by its attempt's result check: the triager dismissed the result attempt 2 ended with, in the same worker session, over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`,
+          `- An observation attempt 2 recorded (${after}: "The limits route documents 30 a minute (read again).") is contested by its attempt's result check: the triager dismissed the result attempt 2 ended with over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`,
+          "",
+          "Its conditions:",
+        ].join("\n"),
+      );
+      await release(world, session);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
 });
