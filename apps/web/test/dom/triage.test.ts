@@ -491,6 +491,47 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
   });
 });
 
+describe("the triage records' summary when the newest check is a dismissal (F5 fix round 1, found live)", () => {
+  test("a valid observation followed by a dismissed result reads '1 dismissed', never '1 dismissed, then dismissed'", async () => {
+    const VALID = triageView({
+      triageId: "tri_20",
+      status: "valid",
+      cause: null,
+      decidedBy: "triager",
+    });
+    const RESULT_DISMISSED = triageView({
+      triageId: "tri_21",
+      subject: "result",
+      status: "dismissed",
+      cause: null,
+      decidedBy: "triager",
+      testedClaim: "Fact check confirmed: The limit is enforced.",
+    });
+    await openGoal("int_1", (fake) => {
+      fake.onIntents = () =>
+        ok({
+          intents: [
+            intentView({
+              intentId: "int_1",
+              question: "Can one tenant read another's invoice?",
+              status: "open",
+              attempts: 1,
+              attemptList: [attempt({ triage: [VALID, RESULT_DISMISSED] })],
+            }),
+            CHECKING,
+          ],
+        });
+    });
+    expect(
+      text(
+        document.querySelector(
+          'li[data-attempt="att_1"] [data-triage-records] summary',
+        ),
+      ),
+    ).toBe("Triage · 2 checks · 1 dismissed");
+  });
+});
+
 describe("an attempt's triage records (A9b K7)", () => {
   test("every positive is listed in order, numbered, with its verdict, n of 3 and the triager's reason; the rule is stated", async () => {
     await openGoal("int_1");

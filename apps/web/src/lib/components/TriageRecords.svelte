@@ -43,12 +43,16 @@
     claims.filter((claim) => claim.status === "dismissed").length,
   );
   let last = $derived(claims.at(-1));
-  /** "Triage · 3 checks · 2 dismissed, then valid". */
+  /**
+   * "Triage · 3 checks · 2 dismissed, then valid". When the newest check is itself a
+   * dismissal there is no "then": a valid observation followed by a dismissed result read
+   * "1 dismissed, then dismissed" (F5 fix round 1, found live).
+   */
   let summary = $derived(
     `Triage · ${String(claims.length)} ${claims.length === 1 ? "check" : "checks"}${
       dismissed === 0 ? "" : ` · ${String(dismissed)} dismissed`
     }${
-      last === undefined || (dismissed === claims.length && dismissed > 0)
+      last === undefined || last.status === "dismissed"
         ? ""
         : `${dismissed === 0 ? " · " : ", then "}${word(last)}`
     }`,
