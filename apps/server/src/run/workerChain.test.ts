@@ -1486,6 +1486,128 @@ describe("an intent's workers run one after another", () => {
     }
   });
 
+  test("a worker that ended Positive with end_attempt, its positive dismissed later: the verdict rests on nothing, so the intent is open again and never Completed · Positive (F4, seen live)", async () => {
+    const world = newWorld();
+    try {
+      // One worker, as an operator's own intent has: its end is the chain's end.
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const triageId = await pendingPositive(world, started.attemptId);
+      const ended = await endIt(world, started.attemptId, {
+        verdict: "positive",
+        handoffSummary: null,
+      });
+      expect(ended._tag).toBe("Success");
+      await release(world, started.harnessSessionId);
+      const held = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(held?.status).toBe("open");
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "6204 is alice reading her own invoice.",
+        }),
+      );
+      await afterTriage(world, intentId);
+      const kinds = await until(
+        () =>
+          onStore(world, (store) =>
+            Effect.map(store.eventsAfter(0), (events) =>
+              events
+                .filter(
+                  (event) =>
+                    event.kind.startsWith("intent.chain.") ||
+                    event.kind === "intent.completed",
+                )
+                .map((event) => event.kind),
+            ),
+          ),
+        (found) => found.at(-1) !== "intent.chain.triage_pending",
+      );
+      // The chain ended with nothing to derive an outcome from.
+      expect(kinds.at(-1)).toBe("intent.chain.no_result");
+      expect(kinds).not.toContain("intent.completed");
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      // The outcomes the chain's end reads hold no Positive for that attempt any more.
+      const outcomes = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          store.chainRunOutcomes(intentId, intent?.chainRun ?? 1),
+        ),
+      );
+      expect(outcomes).toEqual([]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a Positive verdict with a standing positive still counts when another of its positives was dismissed (F4)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const triageId = await pendingPositive(world, started.attemptId);
+      // A second positive of the same attempt, recorded as it was before triage existed.
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(started.attemptId, TARGET);
+          if (row === undefined) throw new Error("no attempt");
+          return yield* store.recordObservation(
+            {
+              _tag: "attempt",
+              callerScope: callerScopeOf({
+                _tag: "attempt",
+                targetId: TARGET,
+                attemptId: started.attemptId,
+              }),
+              targetId: TARGET,
+              intentId: row.intent_id,
+              attemptId: started.attemptId,
+              harnessSessionId: row.harness_session_id ?? "",
+              workerId: row.worker_id,
+              attemptFence: row.write_fence,
+            },
+            multiCaseInput({
+              operationId: "obs-second",
+              outcome: "positive",
+              testedClaim: "A second claim, which stands.",
+            }),
+          );
+        }),
+      );
+      await endIt(world, started.attemptId, {
+        verdict: "positive",
+        handoffSummary: null,
+      });
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "Not shown.",
+        }),
+      );
+      await afterTriage(world, intentId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "open" && intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_positive");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("the last worker ending Negative while a positive of the intent is unchecked holds it too: no outcome is derived over an unchecked positive (F4)", async () => {
     const world = newWorld();
     try {

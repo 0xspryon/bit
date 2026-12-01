@@ -465,6 +465,11 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * What a chain run's attempts came to: what the intent's outcome is derived from when its
    * chain ends. An attempt its worker ended with a verdict (bug-forge C3, `end_attempt`)
    * counts as that verdict alone; any other, as the observations it recorded.
+   *
+   * A Positive verdict whose positives triage took away counts as nothing (findings loop
+   * F4): the attempt has a dismissed claim and no positive observation left standing, so
+   * its verdict rests on nothing. Seen live: an operator's Dismiss of a held positive
+   * completed its intent Positive on the worker's own word.
    */
   const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
     function* (intentId: string, run: number) {
@@ -478,7 +483,16 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
           UNION ALL
           SELECT end_verdict AS outcome FROM attempts
           WHERE intent_id = ${intentId} AND chain_run = ${run}
-            AND end_verdict IS NOT NULL`,
+            AND end_verdict IS NOT NULL
+            AND NOT (
+              end_verdict = 'positive'
+              AND EXISTS (SELECT 1 FROM observation_triage
+                           WHERE observation_triage.attempt_id = attempts.id
+                             AND observation_triage.status = 'dismissed')
+              AND NOT EXISTS (SELECT 1 FROM counted_observations
+                               WHERE counted_observations.attempt_id = attempts.id
+                                 AND counted_observations.outcome = 'positive')
+            )`,
       );
       return rows.map((row) => row.outcome);
     },
@@ -488,7 +502,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   const attemptOutcomes = Effect.fn("ObservationStore.attemptOutcomes")(
     function* (attemptId: string) {
       const rows = yield* query(
-        sql<{ outcome: string }>`SELECT outcome FROM counted_observations AS observations
+        sql<{
+          outcome: string;
+        }>`SELECT outcome FROM counted_observations AS observations
           WHERE attempt_id = ${attemptId}`,
       );
       return rows.map((row) => row.outcome);

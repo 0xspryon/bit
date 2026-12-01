@@ -110,6 +110,7 @@
         </p>
         <div class="actions">
           <Button
+            size="sm"
             variant="primary"
             disabled={reason.trim() === "" || busy}
             onclick={async () => {
@@ -118,6 +119,7 @@
             }}>Dismiss</Button
           >
           <Button
+            size="sm"
             disabled={busy}
             onclick={() => {
               dismissing = false;
@@ -130,6 +132,7 @@
         <p class="follows">You are confirming this without the triager.</p>
         <div class="actions">
           <Button
+            size="sm"
             variant="primary"
             disabled={busy}
             onclick={async () => {
@@ -138,6 +141,7 @@
             }}>Mark valid</Button
           >
           <Button
+            size="sm"
             disabled={busy}
             onclick={() => {
               confirming = false;
@@ -148,17 +152,20 @@
     {:else}
       <div class="actions">
         <Button
+          size="sm"
           disabled={busy || checking}
           onclick={() => void app.triage.retriage(triage.triageId)}
           >{checking ? "Checking…" : "Re-triage"}</Button
         >
         <Button
+          size="sm"
           disabled={busy}
           onclick={() => {
             confirming = true;
           }}>Mark valid</Button
         >
         <Button
+          size="sm"
           disabled={busy}
           onclick={() => {
             dismissing = true;

@@ -4385,7 +4385,11 @@ const make = Effect.fnUntraced(function* (options?: {
          * next worker's handoff says why.
          */
         const voided =
-          ended?.verdict === "positive" && !outcomes.includes("positive");
+          ended?.verdict === "positive" &&
+          !outcomes.includes("positive") &&
+          (yield* store.triagesForAttempt(attempt.id)).some(
+            (claim) => claim.status === "dismissed",
+          );
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
         if (
