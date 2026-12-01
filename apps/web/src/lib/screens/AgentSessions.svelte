@@ -271,7 +271,8 @@
 <!-- A row's content. Every row is a link (bug-forge 7: `placeOfSession` always has a place). -->
 {#snippet content(session: AgentSessionView)}
   {@const harness = harnessOf(session, app.harnesses, app.harnessesLoaded)}
-  {@const checked = session.check === undefined ? undefined : checkLine(session)}
+  {@const checked =
+    session.check === undefined ? undefined : checkLine(session)}
   {@const line = doingLine(session)}
   {@const SectionGlyph = SECTION_ICON[session.surface.section]}
   {@const AgentGlyph = AGENT_ICON[session.kind]}
@@ -523,7 +524,7 @@
         </div>
       {:else if page === undefined}
         <p class="quiet" role="status">Reading this target's agent sessions…</p>
-      {:else if page.counts.all === 0}
+      {:else if page.counts.all === 0 && hiddenChecks === null}
         <div class="empty">
           <IconRobot width="28" height="28" />
           <p class="empty-lead">No agent sessions on this target yet.</p>
@@ -583,7 +584,10 @@
                         onclick={(event) => {
                           // A check session opens read-only on this page (A7 E9); its
                           // address is the attempt it checked, for a middle-click.
-                          if (session.check !== undefined && routedInApp(event)) {
+                          if (
+                            session.check !== undefined &&
+                            routedInApp(event)
+                          ) {
                             event.preventDefault();
                             void app.triage.openSession(session.check.runId);
                             return;

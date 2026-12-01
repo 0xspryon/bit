@@ -1184,6 +1184,46 @@ describe("a goal's Settings tab (H6)", () => {
     );
   });
 
+  test("the Triage section names the triager and its pill; a save sends it; the same model as the default worker is a warning, never a problem", async () => {
+    const { fake } = await open([COUPON], {
+      goal: "goal_coupon",
+      tab: "settings",
+    });
+    const section = document
+      .querySelector("#settings-triage")
+      ?.closest("section");
+    expect(text(section?.querySelector(".about") ?? document)).toBe(
+      "Triager Checks each positive a worker records against the proxy requests it cites, while the worker waits. A change applies to the next positive: one being checked keeps the triager it started with.",
+    );
+    // The built-in definition is offered and loaded: no problem is marked on the row.
+    const picker = section?.querySelector(".worker-definition");
+    expect(picker?.getAttribute("aria-label")).toBe(
+      "Triager definition: triager",
+    );
+    expect(picker?.classList.contains("missing")).toBe(false);
+    expect(text(section ?? document)).not.toContain(
+      "not in this target's loaded agent definitions",
+    );
+    // Both pills are the server default here, so the check is by the claimant's model.
+    expect(text(section?.querySelector(".field-warning") ?? document)).toBe(
+      "Same model as the default worker — a check by the model that made the claim adds little.",
+    );
+    document
+      .querySelector<HTMLInputElement>("#settings-plan-automatically")
+      ?.click();
+    await settle();
+    // A warning does not hold Save.
+    expect((button("Save") as HTMLButtonElement).disabled).toBe(false);
+    click(button("Save"));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "saveGoalSettings");
+    const draft = sent?.args[3] as { settings: GoalSettings };
+    expect(draft.settings.triager).toEqual({
+      definitionId: "triager",
+      pill: { harness: null, model: null, thinking: null },
+    });
+  });
+
   test("two agents on one model are both warned, in the warning colour's class", async () => {
     const result = await open([COUPON]);
     result.fake.onGoalSettings = (_b, _t, goalId) =>

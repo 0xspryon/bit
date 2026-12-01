@@ -33,8 +33,13 @@ export class TriageState {
   busy = $state("");
   /** Why the last action on a claim was not taken, by claim id. */
   refusals = $state<Record<string, string>>({});
-  /** A check the operator just started, by claim id: "Checking…" until the page re-reads. */
-  started = $state<Record<string, true>>({});
+  /**
+   * A check the operator just started, by claim id, as the number of runs the claim then had
+   * — the new one counted. "Checking…" holds until the page has re-read the claim with that
+   * run ended (or decided): a re-read that still shows the claim as it was before the click
+   * does not end it.
+   */
+  started = $state<Record<string, number>>({});
 
   /** One check session as it was last read, and why a read failed. */
   session = $state<TriageSessionView | undefined>(undefined);
@@ -48,20 +53,20 @@ export class TriageState {
       targetId: string,
     ) => Promise<Call<TriageView, object & { readonly _tag: string }>>,
     fallback: string,
-  ): Promise<boolean> {
+  ): Promise<TriageView | undefined> {
     const targetId = this.#host.viewTargetId;
-    if (targetId === "" || this.busy !== "") return false;
+    if (targetId === "" || this.busy !== "") return undefined;
     this.busy = triageId;
     try {
       const call = await run(this.#host.serverUrl, targetId);
       if (call._tag === "Unreachable") {
         this.refusals = { ...this.refusals, [triageId]: UNREACHABLE };
-        return false;
+        return undefined;
       }
       if (call._tag === "Refused") {
         if (call.error._tag === "Unauthenticated") {
           this.#host.signOut("expired");
-          return false;
+          return undefined;
         }
         this.refusals = {
           ...this.refusals,
@@ -69,42 +74,54 @@ export class TriageState {
         };
         // The claim moved under the operator (decided in another tab): show what is there.
         this.#changed();
-        return false;
+        return undefined;
       }
       const { [triageId]: _cleared, ...rest } = this.refusals;
       this.refusals = rest;
       this.#changed();
-      return true;
+      return call.value;
     } finally {
       this.busy = "";
     }
   }
 
   async retriage(triageId: string): Promise<boolean> {
-    const done = await this.#act(
+    const now = await this.#act(
       triageId,
       (url, targetId) => this.#host.client.retriage(url, targetId, triageId),
       "The re-triage could not be started.",
     );
-    if (done) this.started = { ...this.started, [triageId]: true };
-    return done;
+    if (now === undefined) return false;
+    // The answer names the new run when the server had opened it already; otherwise it is
+    // the one after those listed.
+    this.started = {
+      ...this.started,
+      [triageId]: now.runs.some((run) => run.endedAt === null)
+        ? now.runs.length
+        : now.runs.length + 1,
+    };
+    return true;
   }
 
-  markValid(triageId: string): Promise<boolean> {
-    return this.#act(
-      triageId,
-      (url, targetId) =>
-        this.#host.client.markTriageValid(url, targetId, triageId),
-      "The positive could not be marked valid.",
+  async markValid(triageId: string): Promise<boolean> {
+    return (
+      (await this.#act(
+        triageId,
+        (url, targetId) =>
+          this.#host.client.markTriageValid(url, targetId, triageId),
+        "The positive could not be marked valid.",
+      )) !== undefined
     );
   }
 
-  dismiss(triageId: string, reason: string): Promise<boolean> {
-    return this.#act(
-      triageId,
-      (url, targetId) =>
-        this.#host.client.dismissTriage(url, targetId, triageId, reason),
-      "The positive could not be dismissed.",
+  async dismiss(triageId: string, reason: string): Promise<boolean> {
+    return (
+      (await this.#act(
+        triageId,
+        (url, targetId) =>
+          this.#host.client.dismissTriage(url, targetId, triageId, reason),
+        "The positive could not be dismissed.",
+      )) !== undefined
     );
   }
 

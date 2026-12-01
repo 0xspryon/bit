@@ -35,18 +35,20 @@
   let reason = $state("");
   let busy = $derived(app.triage.busy === triage.triageId);
   let refusal = $derived(app.triage.refusals[triage.triageId] ?? "");
+  /** The run the operator's Re-triage started, as a count of the claim's runs. */
+  let asked = $derived(app.triage.started[triage.triageId]);
   /** A check of it is running: the triager still has it, or the operator just asked again. */
   let checking = $derived(
     triage.status === "running" ||
       triage.runs.some((run) => run.endedAt === null) ||
-      app.triage.started[triage.triageId] === true,
+      asked !== undefined,
   );
   let label = $derived(triage.observationId ?? triage.triageId);
   $effect(() => {
-    // The page re-read it with its check finished: "Checking…" goes.
+    // The page re-read it with the run that click started finished: "Checking…" goes.
     if (
-      app.triage.started[triage.triageId] === true &&
-      triage.runs.length > 0 &&
+      asked !== undefined &&
+      triage.runs.length >= asked &&
       triage.runs.every((run) => run.endedAt !== null)
     )
       app.triage.settled(triage.triageId);
