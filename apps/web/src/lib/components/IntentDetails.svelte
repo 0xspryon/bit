@@ -1230,9 +1230,16 @@
    */
   .worker {
     display: grid;
+    /*
+     * The last cell keeps a width of its own (F5 review 1, N7). With `minmax(0, 1fr)` the
+     * three cells before it took everything at tablet width with the rail open, the last
+     * was 0 px wide, and its words — "the goal's default worker · not confirmed" —
+     * stuck out of the row: the whole intent table scrolled sideways inside its box, by
+     * 33 px for an exploration intent and 42 px for one whose state is longer.
+     */
     grid-template-columns:
       20px minmax(0, 124px) minmax(0, 184px) minmax(0, 140px)
-      minmax(0, 1fr);
+      minmax(96px, 1fr);
     align-items: center;
     gap: 12px;
     min-height: 30px;
@@ -1277,8 +1284,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* It wraps inside its cell rather than being cut: the state is the part that matters. */
   .from-cell {
     min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--text-faint);
   }
   .worker.next .state {
