@@ -29,6 +29,7 @@
   import AttemptChip from "./AttemptChip.svelte";
   import Button from "./Button.svelte";
   import MenuButton from "./MenuButton.svelte";
+  import IntentKindBlock from "./IntentKindBlock.svelte";
   import TriagePendingCard from "./TriagePendingCard.svelte";
   import TriageRecords from "./TriageRecords.svelte";
   import {
@@ -468,6 +469,13 @@
     </div>
   {/if}
 
+  <!-- What its kind carries (findings loop F5, A9b K2–K4): a finding intent's claim, its
+       markers before and after a worker reported them, and what it builds on. -->
+  <IntentKindBlock
+    {intent}
+    onopen={(intentId) => (app.intentExpanded = intentId)}
+  />
+
   {#if (intent.triagePending ?? []).length > 0}
     <!-- Positives nobody has checked (findings loop F4, A9b K6): each holds the intent open. -->
     <section class="block triage-pending">
@@ -679,7 +687,12 @@
               {:else if (attempt.triage ?? []).some((claim) => claim.status === "pending")}
                 <span
                   class="triage-chip pending"
-                  title="A positive of this attempt could not be checked: it holds the intent open"
+                  title={(attempt.triage ?? []).some(
+                    (claim) =>
+                      claim.status === "pending" && claim.subject === "result",
+                  )
+                    ? "The result this attempt ended with could not be checked: it holds the intent open"
+                    : "A positive of this attempt could not be checked: it holds the intent open"}
                   >Triage pending</span
                 >
               {/if}
@@ -1058,6 +1071,16 @@
                       : "Triage · valid"
                     : `Triage pending${observation.triage.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[observation.triage.cause].toLowerCase()}`}`}</span
                 >
+                {#if observation.triage.contested !== undefined}
+                  <!-- Its own attempt's result check was dismissed over a request it
+                       cites (F5 review 1, L8 / M3): it stands, and is not settled. -->
+                  <span
+                    class="triage-chip contested"
+                    data-contested
+                    title={`${observation.triage.contested.decidedBy === "operator" ? "You" : "The triager"} dismissed the result this attempt ended with over a request this observation cites${observation.triage.contested.reason === null ? "" : `: ${observation.triage.contested.reason}`} The observation still stands; bit does not decide between the two checks.`}
+                    >Contested by its attempt's result check</span
+                  >
+                {/if}
               {/if}
             </div>
             <p class="claim">{observation.testedClaim}</p>
@@ -1207,9 +1230,16 @@
    */
   .worker {
     display: grid;
+    /*
+     * The last cell keeps a width of its own (F5 review 1, N7). With `minmax(0, 1fr)` the
+     * three cells before it took everything at tablet width with the rail open, the last
+     * was 0 px wide, and its words — "the goal's default worker · not confirmed" —
+     * stuck out of the row: the whole intent table scrolled sideways inside its box, by
+     * 33 px for an exploration intent and 42 px for one whose state is longer.
+     */
     grid-template-columns:
       20px minmax(0, 124px) minmax(0, 184px) minmax(0, 140px)
-      minmax(0, 1fr);
+      minmax(96px, 1fr);
     align-items: center;
     gap: 12px;
     min-height: 30px;
@@ -1254,8 +1284,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* It wraps inside its cell rather than being cut: the state is the part that matters. */
   .from-cell {
     min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--text-faint);
   }
   .worker.next .state {
@@ -1414,6 +1446,10 @@
   }
   .triage-chip.valid {
     border-style: solid;
+  }
+  .triage-chip.contested {
+    border: 1px solid var(--state-border-warning);
+    color: var(--state-fg-warning);
   }
   .triage-pending {
     display: flex;

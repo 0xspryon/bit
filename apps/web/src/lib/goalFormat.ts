@@ -18,7 +18,13 @@ import type {
   TargetView,
 } from "@bit/contracts";
 
-import { inconclusiveReasonLabel } from "@bit/contracts";
+import {
+  INTENT_KIND_LABELS,
+  inconclusiveReasonLabel,
+  intentResultPhrase,
+  isIntentCompleted,
+} from "@bit/contracts";
+import type { AttemptResult, IntentKind } from "@bit/contracts";
 import type { InconclusiveReason } from "@bit/contracts";
 import { pillText, resolvePill } from "./modelPill";
 
@@ -157,6 +163,125 @@ export const intentStatusLabel = (status: IntentStatus): string => {
       return "Rejected";
   }
 };
+
+/* ── Intent kinds (findings loop F5, A9b) ───────────────────────────────────── */
+
+/** An intent's kind; exploration when its view says none. */
+export const intentKindOf = (intent: Pick<IntentView, "kind">): IntentKind =>
+  intent.kind ?? "exploration";
+
+/**
+ * The kind as the row's chip says it: one or two words, and nothing for an exploration
+ * intent — the quiet default, which is most of every list.
+ */
+export const intentKindChip = (
+  intent: Pick<IntentView, "kind">,
+): string | undefined => {
+  const kind = intentKindOf(intent);
+  return kind === "exploration" ? undefined : INTENT_KIND_LABELS[kind];
+};
+
+/**
+ * A completed intent's status in its kind's own words (A9b K4, K8, K9). A finding intent
+ * that failed to confirm its claim is *Not confirmed* — never *Negative*, which is an
+ * exploration answering its question. Any other status, and every exploration intent, keeps
+ * {@link intentStatusLabel}.
+ */
+export const intentKindStatusLabel = (
+  intent: Pick<IntentView, "status" | "kind" | "result">,
+): string => {
+  const kind = intentKindOf(intent);
+  if (
+    kind === "exploration" ||
+    intent.result === undefined ||
+    !isIntentCompleted(intent.status)
+  )
+    return intentStatusLabel(intent.status);
+  switch (intent.result.state) {
+    case "confirmed":
+      return kind === "verification"
+        ? "Completed · Reproduced"
+        : "Completed · Confirmed";
+    case "not_confirmed":
+      return kind === "verification"
+        ? "Completed · Not reproduced"
+        : "Completed · Not confirmed";
+    case "inconclusive":
+      return "Completed · Inconclusive";
+    default:
+      return intentStatusLabel(intent.status);
+  }
+};
+
+/** Whether a completed intent's mark is the kinds' own ∅ (not confirmed) rather than −. */
+export const intentNotConfirmed = (
+  intent: Pick<IntentView, "status" | "kind" | "result">,
+): boolean =>
+  intentKindOf(intent) !== "exploration" &&
+  isIntentCompleted(intent.status) &&
+  intent.result?.state === "not_confirmed";
+
+const workersWord = (count: number): string =>
+  `${String(count)} ${count === 1 ? "worker" : "workers"}`;
+
+/**
+ * What a completed non-exploration intent says under its status (A9b K1, K4): how strong
+ * the result is. `markers absent · 2 workers` for a finding intent that was not confirmed —
+ * one worker's no is weaker than three — the typed reason for an inconclusive one, and the
+ * worker count for a fact check or a verification. Nothing for any other intent.
+ */
+export const intentKindAside = (
+  intent: Pick<IntentView, "status" | "kind" | "result">,
+): string | undefined => {
+  const kind = intentKindOf(intent);
+  const result = intent.result;
+  if (
+    kind === "exploration" ||
+    result === undefined ||
+    !isIntentCompleted(intent.status)
+  )
+    return undefined;
+  if (result.state === "not_confirmed")
+    return kind === "finding"
+      ? `markers absent · ${workersWord(result.workers)}`
+      : workersWord(result.workers);
+  if (result.state === "inconclusive") {
+    const reason = reasonLabel(result.inconclusiveReason)?.toLowerCase();
+    return reason === undefined
+      ? result.workers > 0
+        ? workersWord(result.workers)
+        : undefined
+      : `${reason}${result.workers > 0 ? ` · ${workersWord(result.workers)}` : ""}`;
+  }
+  return undefined;
+};
+
+/** The whole result as one phrase, as the planner's brief says it: for a tooltip. */
+export const intentResultTitle = (
+  intent: Pick<IntentView, "kind" | "result">,
+): string | undefined =>
+  intent.kind === undefined || intent.result === undefined
+    ? undefined
+    : intentResultPhrase(intent.kind, intent.result);
+
+/**
+ * An attempt's own result as its chip says it (A9b K4: "Attempt 1 · ∅ Not confirmed"): the
+ * result its worker gave beside the verdict, in the kind's words. `undefined` for an attempt
+ * that gave none — every attempt on an exploration intent.
+ */
+export const attemptResultLabel = (
+  result: AttemptResult | undefined,
+): string | undefined =>
+  result === undefined
+    ? undefined
+    : {
+        markers_absent: "Not confirmed",
+        not_confirmed: "Not confirmed",
+        not_reproduced: "Not reproduced",
+        confirmed: "Confirmed",
+        reproduced: "Reproduced",
+        inconclusive: "Inconclusive",
+      }[result];
 
 /** The outcome glyph a completed status carries in the table (H4): + ? −. */
 export const intentOutcomeGlyph = (status: IntentStatus): string =>
@@ -492,6 +617,19 @@ export const windDownLine = (
  */
 export const POSITIVE_DISMISSED = "Positive dismissed";
 
+/**
+ * Whether an attempt's chip says {@link POSITIVE_DISMISSED} (F4 review 2, N1). Not when its
+ * worker ended it Inconclusive or Negative itself: that verdict never rested on the
+ * dismissed positive, so it stays on the chip, and the dismissal is in the triage records
+ * under the row.
+ */
+const showsPositiveDismissed = (
+  attempt: IntentView["attemptList"][number],
+): boolean =>
+  attempt.positiveDismissed === true &&
+  attempt.end?.verdict !== "inconclusive" &&
+  attempt.end?.verdict !== "negative";
+
 /** An attempt's own state as its chip says it (H4g). */
 export const attemptStateLabel = (
   attempt: IntentView["attemptList"][number],
@@ -521,7 +659,10 @@ export const attemptStateLabel = (
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "interrupted") return "Interrupted";
   // It claimed a positive that triage took away (F4 review 1, L4): never "Positive".
-  if (attempt.positiveDismissed === true) return POSITIVE_DISMISSED;
+  if (showsPositiveDismissed(attempt)) return POSITIVE_DISMISSED;
+  // The result it gave beside its verdict, in its intent's kind's words (F5).
+  const result = attemptResultLabel(attempt.end?.result);
+  if (result !== undefined) return result;
   if (attempt.result === "positive") return "Positive";
   // The reason an Inconclusive end named is on the attempt's own row, beside its chip
   // (findings loop F1): this one-phrase form sits in the Workers table's narrowest cell.
@@ -540,10 +681,51 @@ export const durationText = (from: number, to: number): string => {
 };
 
 /**
+ * What a completed non-exploration intent's status box says (A9b K4, K8): its result in its
+ * kind's words, how strong it is, and what it does not mean. `undefined` for an exploration
+ * intent and for one that is not completed.
+ */
+const kindOutcomeSentence = (intent: IntentView): string | undefined => {
+  const kind = intentKindOf(intent);
+  const result = intent.result;
+  if (
+    kind === "exploration" ||
+    result === undefined ||
+    !isIntentCompleted(intent.status)
+  )
+    return undefined;
+  const head = intentKindStatusLabel(intent);
+  const aside = intentKindAside(intent);
+  const lead = aside === undefined ? head : `${head} · ${aside}`;
+  if (kind === "finding") {
+    if (result.state === "confirmed")
+      return `${lead} — a worker saw a present marker and ended Positive${result.observationIds.length === 0 ? "" : ` (${result.observationIds.join(", ")})`}. This is the claim confirmed, not yet a finding with a report.`;
+    if (result.state === "not_confirmed")
+      return `${lead} — ${result.workers === 1 ? "one worker" : `${String(result.workers)} workers`} checked the markers over a negative control that held and did not see the claim. ${result.workers === 1 ? "One worker's no is a weak no." : ""} That is not "safe": other conditions are untested.`.replace(
+        "  ",
+        " ",
+      );
+    return `${lead} — its workers could not decide the claim.`;
+  }
+  if (kind === "fact_check") {
+    if (result.state === "confirmed")
+      return `${lead} — a worker confirmed the statement and the triager checked it. It is told to no agent until it is saved as a fact and you approve it.`;
+    return `${lead} — the statement was not confirmed. That does not refute it: it stands where it stood.`;
+  }
+  if (result.state === "confirmed")
+    return `${lead} — a worker re-ran the claim and it reproduced.`;
+  if (result.state === "not_confirmed")
+    return `${lead} — a worker re-ran the claim and it did not reproduce. That is not "fixed": the session, the account or the route may have changed.`;
+  return `${lead} — its worker could not tell whether the claim reproduces.`;
+};
+
+/**
  * What a completed intent's status box says (H4d): the outcome, then the conditions its
  * observations were tested under. Negative is never "not vulnerable".
  */
 export const outcomeSentence = (intent: IntentView): string | null => {
+  const kinded = kindOutcomeSentence(intent);
+  if (kinded !== undefined) return kinded;
   const conditions = [
     ...new Set(
       intent.attemptList
@@ -978,8 +1160,14 @@ const attemptChipOf = (
     return { label: "Failed", kind: "failed", lead: "" };
   if (attempt.status === "interrupted")
     return { label: "Interrupted", kind: "stopped", lead: "" };
-  if (attempt.positiveDismissed === true)
+  if (showsPositiveDismissed(attempt))
     return { label: POSITIVE_DISMISSED, kind: "none", lead: "" };
+  // The result it gave beside its verdict, in its intent's kind's words (findings loop
+  // F5): a finding intent's worker that found the markers absent is "Not confirmed", in
+  // the colour its verdict has.
+  const result = attemptResultLabel(attempt.end?.result);
+  if (result !== undefined && attempt.end?.verdict != null)
+    return { label: result, kind: attempt.end.verdict, lead: "" };
   if (attempt.result === "positive")
     return { label: "Positive", kind: "positive", lead: "" };
   if (attempt.result === "inconclusive")

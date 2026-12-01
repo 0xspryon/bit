@@ -34,6 +34,9 @@ export class RegisterFactRefused extends Schema.TaggedError<RegisterFactRefused>
       "invalid",
       "unauthorized",
       "unavailable",
+      // A finding intent's worker that has not read what its intent builds on (F5 review
+      // 1, L3): a fact is a write like any other, and is held by the same gate.
+      "intents_unread",
     ]),
     detail: Schema.String,
   },

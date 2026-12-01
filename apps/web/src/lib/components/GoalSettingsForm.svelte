@@ -515,22 +515,27 @@
             edit({ triager: { ...draft.triager, pill: next } })}
         />
         {@render fieldProblems("triager")}
-        {#if triagerUnconfined !== undefined}
-          <p
-            class="field-warning"
-            role="status"
-            data-warning="triager-unconfined"
-          >
-            {triagerUnconfined}
-          </p>
-        {/if}
-        {#if triagerSameModel}
-          <p class="field-warning" role="status">
-            Same model as the default worker — a check by the model that made
-            the claim adds little.
-          </p>
-        {/if}
       </div>
+      <!--
+        Under the whole row, not inside the control column (F4 review 2, L1): in goal
+        defaults at tablet width that column is a 63 px strip, and this warning is the only
+        thing bit says about a triager that is not confined to reading.
+      -->
+      {#if triagerUnconfined !== undefined}
+        <p
+          class="field-warning row-warning"
+          role="status"
+          data-warning="triager-unconfined"
+        >
+          {triagerUnconfined}
+        </p>
+      {/if}
+      {#if triagerSameModel}
+        <p class="field-warning row-warning" role="status">
+          Same model as the default worker — a check by the model that made the
+          claim adds little.
+        </p>
+      {/if}
     </div>
   </section>
 
@@ -766,6 +771,11 @@
     margin: 4px 0 0;
     color: var(--state-fg-warning);
     font: 400 12px/16px var(--font-sans);
+  }
+  /* A warning about the whole field: across both columns of its row, at any width. */
+  .row-warning {
+    grid-column: 1 / -1;
+    margin: 0;
   }
   .field-problem {
     flex-basis: 100%;

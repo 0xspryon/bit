@@ -186,6 +186,27 @@ describe("an attempt whose positive was dismissed is never shown Positive (F4 re
     expect(attemptStateLabel(dismissed)).toBe("Positive dismissed");
   });
 
+  test("a worker's own Inconclusive or Negative end keeps its chip when its pending positive is dismissed later (F4 review 2, N1)", () => {
+    for (const verdict of ["inconclusive", "negative"] as const) {
+      const own = attempt({
+        result: verdict,
+        end: { ...ended, verdict },
+        positiveDismissed: true,
+      });
+      const word = verdict === "inconclusive" ? "Inconclusive" : "Negative";
+      expect(attemptChip(own)).toEqual({
+        label: word,
+        kind: verdict,
+        lead: "",
+      });
+      expect(attemptStateLabel(own)).toBe(word);
+    }
+    // No verdict of its own (it recorded the positive and its turn ended): still dismissed.
+    expect(
+      attemptStateLabel(attempt({ end: null, positiveDismissed: true })),
+    ).toBe("Positive dismissed");
+  });
+
   test("a verdict given while the goal wound down is not shown Positive either, and keeps why it ended", () => {
     const wound = attempt({
       end: ended,

@@ -91,6 +91,7 @@ import {
   deriveIntentOutcome,
   type IntentOutcomeStatus,
   type ModelOptionSelection,
+  type Observation,
   type ObservationOutcome,
   type RunStarted,
   type RunningAttempt,
@@ -176,6 +177,7 @@ import {
   renderScopeBlock,
   resumeAfterPauseBriefText,
   resumedSessionMessage,
+  withIntentKind,
   summaryRequestMessage,
   windDownRequestMessage,
   roleSystemPrompt,
@@ -224,7 +226,11 @@ import {
   effectiveChain,
   handoffOutcomeOf,
   lastRequestsOf,
+  isDismissedResult,
   lateDismissalLine,
+  contestedLine,
+  positiveVerdictVoided,
+  unendedOutcomes,
 } from "./workerChain";
 import {
   SETTLEMENT_ASK_TIMEOUT,
@@ -2787,10 +2793,21 @@ const make = Effect.fnUntraced(function* (options?: {
       store.lateDismissalsOf(attempt.id),
       () => [],
     );
-    const dismissedNote =
-      dismissed.length === 0
-        ? undefined
-        : dismissed.map((each) => lateDismissalLine(each)).join("\n");
+    // Observations of it that its own result check contests (F5 review 1, L8 / M3): the
+    // next worker is told which, and why, beside what was dismissed outright.
+    const contested = (yield* Effect.orElseSucceed(
+      store.observationsForIntent(intent.intentId),
+      () => [] as readonly Observation[],
+    )).filter(
+      (observation) =>
+        observation.provenance.attemptId === attempt.id &&
+        observation.triage?.contested !== undefined,
+    );
+    const notes = [
+      ...dismissed.map((each) => lateDismissalLine(each)),
+      ...contested.map(contestedLine),
+    ];
+    const dismissedNote = notes.length === 0 ? undefined : notes.join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null
         ? plannerStopNote(attempt.stop_reason, attempt.stop_message)
@@ -3700,6 +3717,20 @@ const make = Effect.fnUntraced(function* (options?: {
                   }),
                   () => undefined,
                 ),
+                // How many earlier attempts of the intent ended *markers absent* (F5
+                // review 1, L4): what a finding intent's next worker is told to re-run.
+                reportedAbsent: Effect.orElseSucceed(
+                  Effect.map(
+                    store.attemptsForIntent(claim.intentId),
+                    (rows) =>
+                      rows.filter(
+                        (row) =>
+                          row.id !== attemptId &&
+                          row.end_result === "markers_absent",
+                      ).length,
+                  ),
+                  () => 0,
+                ),
                 // The worker skills the target offers now (findings loop F3): the brief
                 // names only the intent's skills that are still there to open.
                 offeredSkills: Effect.orElseSucceed(
@@ -3729,6 +3760,7 @@ const make = Effect.fnUntraced(function* (options?: {
           runLimit,
           offeredSkills,
           earlierDismissed,
+          reportedAbsent,
         } = read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
@@ -3901,12 +3933,33 @@ const make = Effect.fnUntraced(function* (options?: {
         const briefSkills = intent.workerSkills.filter((name) =>
           offeredSkills.includes(name),
         );
+        /*
+         * The intent's words as its worker reads them (findings loop F5): the question,
+         * and after it what its kind asks — a finding intent's markers verbatim, the
+         * intents to read first, the shape its end takes. Carried inside the question,
+         * which every brief names, so a target's own brief file cannot drop it.
+         */
+        const briefQuestion = withIntentKind(claim.question, {
+          intentId: intent.intentId,
+          kind: intent.kind,
+          markers: intent.markers,
+          linkedIntentIds: intent.linkedIntentIds,
+          statement: intent.statement,
+          /*
+           * A Negative end on a finding intent is not triaged; the guard is the chain. So
+           * a worker that follows one is told, inside the question, that the earlier "no"
+           * is a claim to check and it re-runs the markers itself (F5 review 1, L4: the
+           * note used to ride in the handoff's optional summary, and a brief file that
+           * leaves the summary out dropped it).
+           */
+          reportedAbsent,
+        });
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
         const briefing =
           reopen !== undefined
             ? workerBriefText(attemptTemplate, {
-                question: claim.question,
+                question: briefQuestion,
                 scopeBlock,
                 continuationNote: undefined,
                 earlierAttempts: claim.earlierAttempts,
@@ -3919,7 +3972,7 @@ const make = Effect.fnUntraced(function* (options?: {
               })
             : start.handoff === undefined
               ? workerBriefText(template, {
-                  question: claim.question,
+                  question: briefQuestion,
                   scopeBlock,
                   continuationNote: start.continuation?.note,
                   earlierAttempts: claim.earlierAttempts,
@@ -3929,7 +3982,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 })
               : start.afterPause === true
                 ? resumeAfterPauseBriefText(template, {
-                    thesis: claim.question,
+                    thesis: briefQuestion,
                     conditions: drafts
                       .map((draft) => draft.conditions)
                       .filter((text) => text.trim() !== "")
@@ -3947,7 +4000,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     folders,
                   })
                 : handoffBriefText(template, {
-                    thesis: claim.question,
+                    thesis: briefQuestion,
                     conditions: drafts
                       .map((draft) => draft.conditions)
                       .filter((text) => text.trim() !== "")
@@ -4336,6 +4389,12 @@ const make = Effect.fnUntraced(function* (options?: {
          *    the call.
          */
         const unchecked = yield* store.uncheckedPositives(intentId);
+        // Whether what holds it is the result an attempt ended with (F5 review 1, L1).
+        const resultHeld = (yield* store.triagesForIntent(intentId)).some(
+          (claim) =>
+            claim.subject === "result" &&
+            (claim.status === "running" || claim.status === "pending"),
+        );
         const holdForTriage = Effect.gen(function* () {
           /*
            * Its summary is asked for now, while its session is still open: a positive that
@@ -4393,6 +4452,8 @@ const make = Effect.fnUntraced(function* (options?: {
                 observations: unchecked.flatMap((each) =>
                   each.observationId === null ? [] : [each.observationId],
                 ),
+                // Said in the intent's history as the result, not as a positive (L1).
+                ...(resultHeld ? { result: true } : {}),
               },
             })
             .pipe(Effect.catchTag("ChainStepRefused", () => Effect.void));
@@ -4414,12 +4475,33 @@ const make = Effect.fnUntraced(function* (options?: {
          * complete the intent. The chain goes on as for an attempt with no result, and the
          * next worker's handoff says why.
          */
-        const voided =
-          ended?.verdict === "positive" &&
-          !outcomes.includes("positive") &&
-          (yield* store.triagesForAttempt(attempt.id)).some(
-            (claim) => claim.status === "dismissed",
-          );
+        const claims = yield* store.triagesForAttempt(attempt.id);
+        const voided = positiveVerdictVoided({
+          endVerdict: ended?.verdict ?? null,
+          outcomes,
+          dismissed: claims.some((claim) => claim.status === "dismissed"),
+          // A positive result the triager or the operator took away after the end
+          // (findings loop F5): the verdict rests on it, whatever else stands.
+          resultDismissed: claims.some(isDismissedResult),
+          // A fact check or a verification is Positive by its end's result alone (F1).
+          kind: intent.kind,
+          endResult: attempt.end_result,
+        });
+        /*
+         * Its own result is still with the triager, or could not be checked (F5 review 1,
+         * F1): the intent is held for that check whatever else is true of the attempt — a
+         * Stop that cut the check short, a server that stopped under it. The end the worker
+         * gave is on the row (`settleResultTriage` writes it when the check is recorded
+         * pending), and what the check comes to decides whether it counts.
+         */
+        if (
+          claims.some(
+            (claim) =>
+              claim.subject === "result" &&
+              (claim.status === "running" || claim.status === "pending"),
+          )
+        )
+          return yield* holdForTriage;
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
         if (
@@ -4441,7 +4523,10 @@ const make = Effect.fnUntraced(function* (options?: {
         if (
           !voided &&
           (ended?.verdict === "positive" ||
-            (ended === undefined && outcomes.includes("positive")))
+            // Never for a fact check or a verification (F5 review 1, F1): there a positive
+            // observation is knowledge, and only an end's result confirms anything.
+            (ended === undefined &&
+              unendedOutcomes(intent.kind, outcomes).includes("positive")))
         ) {
           if (unchecked.length > 0) return yield* holdForTriage;
           // A summary taken while its positive waited for triage is kept (findings loop F4).

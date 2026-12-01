@@ -263,8 +263,9 @@ rationale. **A round that decided nothing says so** — it is not silent.
 `[ ] pass  [ ] fail` ______________________________________________
 
 **E.5** Run rounds until one exhausts `PLANNER_ROUND_BUDGET` (5). Watch the planner view.
-→ The 6th `add_intent` is refused **instructively** — it tells the planner the budget is
-spent and to record its disposition.
+→ The 6th creation call (`create_exploration_intent`, `create_finding_intent` or
+`create_fact_check_intent` — one budget for all three) is refused **instructively** — it
+tells the planner the budget is spent and to record its disposition.
 `[ ] pass  [ ] fail` ______________________________________________
 
 **E.6** Confirm that round still records a disposition after the refusal.
@@ -288,9 +289,10 @@ disposition, there is a warning naming the tool-exposure caveat.
 → Turns, tool calls and results. **No composer** — you cannot type at a round.
 `[ ] pass  [ ] fail` ______________________________________________
 
-**F.2** Find an `add_intent` call in the feed.
+**F.2** Find a `create_exploration_intent` call in the feed (`add_intent` in a round stored
+before findings loop F5: the page recognises both names).
 → It renders **once**, not twice. _(This was dead code for two review rounds: the rule
-matched `add_intent` while the wire carries `mcp__bit-<roundId>__add_intent`, and both test
+matched the short name while the wire carries `mcp__bit-<roundId>__<tool>`, and both test
 suites had invented the short name. It is the single most-regressed behaviour here.)_
 `[ ] pass  [ ] fail` ______________________________________________
 
@@ -534,15 +536,16 @@ run nor abandoned — the startup sweep now releases them.)_
 These are the checks worth doing deliberately rather than trusting.
 
 **K.1** During a **worker** run, look at the tools that session was given.
-→ `record_observation`. **No `add_intent`.**
+→ `record_observation`. **No `create_…_intent` tool.**
 `[ ] pass  [ ] fail` ______________________________________________
 
 **K.2** During a **planner round**, same.
-→ `add_intent`, disposition, graph reads, `list_harnesses`. **No `record_observation`.**
+→ `create_exploration_intent`, `create_finding_intent`, `create_fact_check_intent`,
+disposition, graph reads, `list_harnesses`. **No `record_observation`.**
 `[ ] pass  [ ] fail` ______________________________________________
 
 **K.3** In the **goal conversation**, same.
-→ Steer, wake, reads, end goal. **No `add_intent`, no `record_observation`.**
+→ Steer, wake, reads, end goal. **No `create_…_intent` tool, no `record_observation`.**
 `[ ] pass  [ ] fail` ______________________________________________
 
 **K.4** Check `list_harnesses` output.

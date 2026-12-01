@@ -123,7 +123,7 @@ describe("the main agent is shown the worker skills it may choose (findings loop
     );
     // It says what the list is for, and what leaving it out means.
     for (const needle of [
-      "add_intent's worker_skills",
+      "create_exploration_intent's worker_skills",
       "exactly those and no others",
       "leave worker_skills\nout when none fits",
     ])
@@ -141,7 +141,7 @@ describe("the main agent is shown the worker skills it may choose (findings loop
   test("a target that offers none says so in one sentence, with no list", () => {
     for (const opening of [stageOpening("main"), stageOpening("main", [])]) {
       expect(opening).toContain(
-        `${WORKER_SKILLS_HEADING}\n\nThis target offers no worker skills: leave add_intent's worker_skills out.\n`,
+        `${WORKER_SKILLS_HEADING}\n\nThis target offers no worker skills: leave create_exploration_intent's worker_skills out.\n`,
       );
       // Nothing between the heading and the next section but that sentence.
       expect(
@@ -328,6 +328,37 @@ describe("what changed counts new observations and leaves naming them to the bri
       "Observations recorded (2)\n- 2 new observations, marked `· new` under `## Observations` in the briefing",
     );
     expect(rendered).not.toContain("obs_000001");
+  });
+
+  test("an intent of another kind is worded in that kind's words, an exploration intent as ever (F5 review 1, L5)", () => {
+    const rendered = renderWhatChanged({
+      sinceRound: 2,
+      intentsCompleted: [
+        { intentId: "int_1", outcome: "Negative", question: "Coupon reuse?" },
+        {
+          intentId: "int_2",
+          kind: "Finding",
+          outcome: "not confirmed · markers absent · 2 workers",
+          question: "GET /invoices/{id} returns any invoice.",
+        },
+        {
+          intentId: "int_3",
+          kind: "Fact check",
+          outcome: "checked: not confirmed · 1 worker",
+          question: "The limit is 30 a minute.",
+        },
+      ],
+      attemptsEnded: [],
+      observations: [],
+    });
+    expect(rendered).toContain(
+      [
+        "Intents that reached an outcome (3)",
+        "- int_1 · Completed · Negative — Coupon reuse?",
+        "- int_2 · Finding · not confirmed · markers absent · 2 workers — GET /invoices/{id} returns any invoice.",
+        "- int_3 · Fact check · checked: not confirmed · 1 worker — The limit is 30 a minute.",
+      ].join("\n"),
+    );
   });
 
   test("one is singular, and none says none", () => {

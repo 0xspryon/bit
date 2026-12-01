@@ -78,7 +78,7 @@ describe("a handler set that is not the list is refused", () => {
     expect(
       handlerMismatch("worker", ["record_observation", "record_asset"]),
     ).toBe(
-      "the worker endpoint's handlers are not its role's tool list: listed with no handler: read_task, register_fact, list_assets, list_attempts, read_attempt, end_attempt",
+      "the worker endpoint's handlers are not its role's tool list: listed with no handler: read_task, register_fact, list_assets, read_intent, list_attempts, read_attempt, end_attempt",
     );
   });
 
@@ -88,10 +88,10 @@ describe("a handler set that is not the list is refused", () => {
         "add_scope_entry",
         "record_imported_asset",
         "read_scope",
-        "add_intent",
+        "create_exploration_intent",
       ]),
     ).toBe(
-      "the importer endpoint's handlers are not its role's tool list: handled but not listed: add_intent",
+      "the importer endpoint's handlers are not its role's tool list: handled but not listed: create_exploration_intent",
     );
   });
 

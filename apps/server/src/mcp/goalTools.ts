@@ -23,10 +23,10 @@
  * | `read_observation` | no — one observation of the goal in full (goal port G2) |
  * | `list_open_questions` | no |
  *
- * **There is no `add_intent` here and there is no `record_observation`.** That is this
+ * **There is no `create_exploration_intent` here and there is no `record_observation`.** That is this
  * slice's first ruling and it is a containment property rather than a preference. Every
  * rule that makes an intent worth having — the round's budget, the anchoring rule, the
- * write-time duplicate join — lives inside `add_intent` on the planner endpoint
+ * write-time duplicate join — lives inside `create_exploration_intent` on the planner endpoint
  * (`docs/design/goal-and-planner-flow.md` decision 10), and a goal agent that could write
  * one would make all three bypassable by asking politely. It steers; the planner commits.
  * `goalTools.test.ts` asserts that against the **toolkit this file exports**, not against
@@ -71,6 +71,7 @@ import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
+import { ReadIntent, goalReadIntent } from "./intentRead";
 import {
   PlannerObservationWire,
   PlannerQuestionWire,
@@ -1018,7 +1019,7 @@ export const ReadGraph = Tool.make("read_graph", {
 /**
  * The goal agent's whole tool surface.
  *
- * **`add_intent` and `record_observation` are not here and are not reachable.** They are on
+ * **`create_exploration_intent` and `record_observation` are not here and are not reachable.** They are on
  * the round and worker endpoints, each of which refuses a goal credential at the door
  * (`mcp/server.ts`), and the store's own authority paths refuse the write regardless of how
  * a call arrived. This list is the half an operator can see in the model's own tool list,
@@ -1037,6 +1038,8 @@ export const GoalToolkit = roleToolkit("goal", {
   get_goal_briefing: GetGoalBriefing,
   read_graph: ReadGraph,
   list_intents: ListIntents,
+  // One intent in full (findings loop F5): what the briefing folds into a line.
+  read_intent: ReadIntent,
   list_attempts: ListAttempts,
   read_attempt: ReadAttempt,
   list_observations: ListObservations,
@@ -1741,9 +1744,12 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 attempts: intent.attemptCount,
                 created_at: intent.createdAt,
                 worker_skills: intent.workerSkills,
+                kind: intent.kind,
               })),
             };
           }),
+
+          read_intent: goalReadIntent(stores),
 
           list_attempts: Effect.fn("list_attempts")(function* () {
             const caller = yield* goalCaller();
@@ -1912,6 +1918,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   (other) => other.intent_id === row.intent_id,
                 ),
                 read.dismissed.filter((claim) => claim.attemptId === row.id),
+                read.intents.find((intent) => intent.intentId === row.intent_id)
+                  ?.kind,
               );
             });
             const answer = {

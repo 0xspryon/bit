@@ -31,7 +31,16 @@ import {
   toolInputLine,
   type MessageEntry,
 } from "../harness/agentHarness";
-import type { AttemptEndView } from "@bit/contracts";
+import {
+  AttemptResult,
+  CONTESTED_MARK,
+  MarkerResult,
+  POSITIVE_RESULT,
+  settledByResultOnly,
+  type AttemptEndView,
+  type IntentKind,
+} from "@bit/contracts";
+import { Option, Schema } from "effect";
 import type { AttemptRow, StoredIntent } from "../persistence/store";
 
 /**
@@ -107,6 +116,8 @@ export const attemptEndOf = (
       | "end_reason"
       | "end_summary"
       | "end_inconclusive_reason"
+      | "end_result"
+      | "end_marker_results"
     >
   >,
 ): AttemptEndView | undefined =>
@@ -122,7 +133,27 @@ export const attemptEndOf = (
         reason: row.end_reason ?? "",
         summary: row.end_summary ?? null,
         at: row.end_at,
+        // The result it gave beside the verdict, and what it saw of each marker (F5).
+        ...(isAttemptResult(row.end_result) ? { result: row.end_result } : {}),
+        ...(storedMarkerResults(row.end_marker_results) === undefined
+          ? {}
+          : {
+              markerResults: storedMarkerResults(row.end_marker_results) ?? [],
+            }),
       };
+
+const isAttemptResult = Schema.is(AttemptResult);
+const decodeMarkerResults = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(MarkerResult)),
+);
+
+/** An attempt's stored marker results, or none when the column is empty or unreadable. */
+export const storedMarkerResults = (
+  json: string | null | undefined,
+): readonly MarkerResult[] | undefined =>
+  json === null || json === undefined
+    ? undefined
+    : Option.getOrUndefined(decodeMarkerResults(json));
 
 export const handoffOutcomeOf = (
   attempt: Pick<AttemptRow, "status" | "stopped_at"> &
@@ -305,10 +336,34 @@ export const lateDismissalLine = (
     readonly testedClaim: string;
     readonly reason: string | null;
     readonly decidedBy: "triager" | "operator" | null;
+    /** A result the attempt ended with (findings loop F5), not a positive it recorded. */
+    readonly subject?: "observation" | "result" | undefined;
   },
   of = "this attempt",
 ): string =>
-  `A positive ${of} recorded ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
+  `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
+
+/**
+ * One observation its own attempt's result check contests, as the next worker is told it
+ * (F5 review 1, L8 / M3): which observation, who dismissed the result over a request it
+ * cites, and why. It is not dismissed — bit does not decide which check was right — so
+ * the line asks for it to be checked, not ignored.
+ */
+export const contestedLine = (observation: {
+  readonly observationId: string;
+  readonly testedClaim: string;
+  readonly triage?:
+    | {
+        readonly contested?:
+          | {
+              readonly reason: string | null;
+              readonly decidedBy: "triager" | "operator" | null;
+            }
+          | undefined;
+      }
+    | undefined;
+}): string =>
+  `An observation this attempt recorded (${observation.observationId}: "${oneLine(observation.testedClaim, 160)}") is ${CONTESTED_MARK}: ${observation.triage?.contested?.decidedBy === "operator" ? "the operator" : "the triager"} dismissed the result the attempt ended with over a request it cites — ${oneLine(observation.triage?.contested?.reason ?? "no reason recorded", 400)} It still stands as an observation; check it yourself before you build on it.`;
 
 /**
  * Whether an attempt's own Positive verdict still stands (findings loop F4): not when triage
@@ -323,7 +378,46 @@ export const positiveVerdictVoided = (attempt: {
   readonly outcomes: readonly string[];
   /** Whether any positive of its was dismissed, in its call or afterwards. */
   readonly dismissed: boolean;
+  /**
+   * Whether the **result** it ended with was dismissed after its end (findings loop F5): a
+   * fact check "confirmed", a verification "reproduced". The verdict then rests on
+   * nothing, whatever positive observations of the attempt still stand.
+   */
+  readonly resultDismissed?: boolean | undefined;
+  /**
+   * Its intent's kind and the result it ended with (F5 review 1, F1). On a fact check or a
+   * verification a Positive verdict stands only beside the kind's own positive result
+   * (`POSITIVE_RESULT`). Absent: an exploration intent, which has no such rule.
+   */
+  readonly kind?: IntentKind | undefined;
+  readonly endResult?: string | null | undefined;
 }): boolean =>
   attempt.endVerdict === "positive" &&
-  attempt.dismissed &&
-  !attempt.outcomes.includes("positive");
+  (attempt.resultDismissed === true ||
+    (attempt.dismissed && !attempt.outcomes.includes("positive")) ||
+    (attempt.kind !== undefined &&
+      settledByResultOnly(attempt.kind) &&
+      attempt.endResult !== POSITIVE_RESULT[attempt.kind]));
+
+/**
+ * What an attempt that gave **no verdict** counts as, from the observations it recorded
+ * (F5 review 1, F1): those observations for an exploration or a finding intent, and
+ * **nothing** for a fact check or a verification — there only an end's result settles the
+ * intent, so a worker that recorded a positive and never ended, or was stopped before its
+ * end was written, has confirmed nothing. The rule `chainRunOutcomes` holds in SQL.
+ */
+export const unendedOutcomes = (
+  kind: IntentKind | undefined,
+  outcomes: readonly string[],
+): readonly string[] =>
+  kind !== undefined && settledByResultOnly(kind) ? [] : outcomes;
+
+/** Whether a settled claim is an attempt's own result, dismissed after its end. */
+export const isDismissedResult = (claim: {
+  readonly status: string;
+  readonly subject?: "observation" | "result" | undefined;
+  readonly observationId: string | null;
+}): boolean =>
+  claim.subject === "result" &&
+  claim.status === "dismissed" &&
+  claim.observationId !== null;

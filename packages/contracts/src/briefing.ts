@@ -11,6 +11,7 @@ import { TriageCause } from "./triage";
 import { Schema } from "effect";
 
 import { InconclusiveReason } from "./inconclusiveReason";
+import { IntentKind, IntentResultView } from "./intentKind";
 import { IntentStatus } from "./intent";
 import { Observation, ObservationOutcome } from "./observation";
 
@@ -236,6 +237,19 @@ export const GoalBriefingIntent = Schema.Struct({
    * intent reaches no outcome, whatever its workers concluded. Absent when there is none.
    */
   triagePending: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * What the intent is for (findings loop F5). Absent is an exploration intent — the kind
+   * every section of the briefing was written for. Any other kind is **folded**: one line
+   * in its own section, with {@link result} saying where it stands, and `read_intent`
+   * giving the rest.
+   */
+  kind: Schema.optionalKey(IntentKind),
+  /** Where a non-exploration intent stands, in its kind's words. */
+  result: Schema.optionalKey(IntentResultView),
+  /** The exploration intents a finding intent builds on, in order. */
+  linkedIntentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What a fact-check intent checks. */
+  statement: Schema.optionalKey(Schema.String),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 
@@ -330,6 +344,18 @@ export const BriefedObservation = Schema.Struct({
    * Absent for every other observation — a valid positive's line says nothing more.
    */
   triagePending: Schema.optionalKey(Schema.NullOr(TriageCause)),
+  /**
+   * Contested by its attempt's result check (F5 review 1, L8 / M3): the result its own
+   * attempt ended with was dismissed over a request it cites. Its line says so, so a
+   * planner does not build on it as settled. Absent for every other observation.
+   */
+  contested: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * The finding intents that build on this observation's intent (findings loop F5), oldest
+   * first: its line ends `→ <intent id>` once the lead has been taken up. Absent when
+   * none does — and always for an observation recorded under a non-exploration intent.
+   */
+  usedBy: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type BriefedObservation = typeof BriefedObservation.Type;
 

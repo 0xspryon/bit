@@ -10,7 +10,7 @@
  * answers which bearer, not on a refusal — a store refusal would pass whether or not the
  * tool was advertised, which is exactly how the gap survived slice 5.
  *
- * **The three rules that live inside `add_intent`.** The budget, the duplicate join and
+ * **The three rules that live inside `create_exploration_intent`.** The budget, the duplicate join and
  * the ended-goal check are enforced at write time inside one transaction (the spec's
  * decision 10), and each refusal has to be instructive rather than bare. They are driven
  * through the real MCP endpoint rather than against the store, because the sentence a
@@ -626,15 +626,19 @@ describe("the tool surface matches the authority", () => {
   test("a planner round is offered the planner tools and not record_observation", async () => {
     const names = await toolNames(plannerUrl, roundToken);
     expect(names).toEqual([
-      "add_intent",
       "ask_operator",
       "close_draft",
+      // One creation tool per intent kind (findings loop F5).
+      "create_exploration_intent",
+      "create_fact_check_intent",
+      "create_finding_intent",
       "list_harnesses",
       "list_intents",
       "list_observations",
       "list_open_questions",
       "read_attempt",
       "read_drafts",
+      "read_intent",
       "read_observation",
       "read_task",
       "record_round_disposition",
@@ -662,19 +666,20 @@ describe("the tool surface matches the authority", () => {
     expect(names).not.toContain("list_assets");
   });
 
-  test("a worker attempt is offered the asset tools and not add_intent", async () => {
+  test("a worker attempt is offered the asset tools and not create_exploration_intent", async () => {
     const names = await toolNames(workerUrl, workerToken);
     expect(names).toEqual([
       "end_attempt",
       "list_assets",
       "list_attempts",
       "read_attempt",
+      "read_intent",
       "read_task",
       "record_asset",
       "record_observation",
       "register_fact",
     ]);
-    expect(names).not.toContain("add_intent");
+    expect(names).not.toContain("create_exploration_intent");
     expect(names).not.toContain("record_round_disposition");
   });
 
@@ -722,7 +727,7 @@ describe("the tool surface matches the authority", () => {
     const called = await rpc(
       plannerUrl,
       "tools/call",
-      { name: "add_intent", arguments: {} },
+      { name: "create_exploration_intent", arguments: {} },
       workerToken,
     );
     expect(called.status).toBe(401);
@@ -894,9 +899,9 @@ describe("the graph reads", () => {
   });
 });
 
-/* ── add_intent ──────────────────────────────────────────────────────────────── */
+/* ── create_exploration_intent ──────────────────────────────────────────────────────────────── */
 
-describe("add_intent", () => {
+describe("create_exploration_intent", () => {
   test("a round commits an anchored intent that appears under the goal", async () => {
     const anchor = observationId;
     // Read first: an anchor this round has not read is refused (thin briefing fix 1, M2).
@@ -904,7 +909,7 @@ describe("add_intent", () => {
       (await callPlanner("read_observation", { observation_id: anchor }))
         .isError,
     ).toBe(false);
-    const outcome = await callPlanner("add_intent", {
+    const outcome = await callPlanner("create_exploration_intent", {
       operation_id: "op-anchored",
       question:
         "Does the limiter reset on a new window for a rotated client id?",
@@ -942,7 +947,7 @@ describe("add_intent", () => {
     // would refuse the retry as a conflict — turning the one mechanism that makes a lost
     // response safe into a refusal.
     const anchor = observationId;
-    const again = await callPlanner("add_intent", {
+    const again = await callPlanner("create_exploration_intent", {
       operation_id: "op-anchored",
       question:
         "Does the limiter reset on a new window for a rotated client id?",
@@ -957,7 +962,7 @@ describe("add_intent", () => {
   });
 
   test("a duplicate is refused naming what it duplicates", async () => {
-    const outcome = await callPlanner("add_intent", {
+    const outcome = await callPlanner("create_exploration_intent", {
       operation_id: "op-duplicate",
       question:
         "A differently worded question about the same untested dimension.",
@@ -974,7 +979,7 @@ describe("add_intent", () => {
   });
 
   test("an anchor that is not recorded evidence is refused with the store's instruction", async () => {
-    const outcome = await callPlanner("add_intent", {
+    const outcome = await callPlanner("create_exploration_intent", {
       operation_id: "op-bad-anchor",
       question: "Anchored to an intent, which is not evidence.",
       anchor_observation_ids: [ATTEMPT.intentId],
@@ -991,7 +996,7 @@ describe("add_intent", () => {
   test("the budget is spent at N, and the (N+1)th is refused instructively", async () => {
     // One intent is already committed. Two more fill the budget of three.
     for (const index of [2, 3]) {
-      const filled = await callPlanner("add_intent", {
+      const filled = await callPlanner("create_exploration_intent", {
         operation_id: `op-fill-${String(index)}`,
         question: `A top-level direction, number ${String(index)}.`,
         anchor_observation_ids: [],
@@ -1001,7 +1006,7 @@ describe("add_intent", () => {
       expect(filled.data["intents_added"]).toBe(index);
     }
 
-    const refused = await callPlanner("add_intent", {
+    const refused = await callPlanner("create_exploration_intent", {
       operation_id: "op-over-budget",
       question: "One more than this round may add.",
       anchor_observation_ids: [],
@@ -1032,7 +1037,7 @@ describe("add_intent", () => {
 describe("record_round_disposition", () => {
   test("a disposition can still be recorded after the budget is spent", async () => {
     // The requirement the budget refusal's own sentence promises. It holds because the
-    // budget lives on the `add_intent` path alone and this write consults it nowhere —
+    // budget lives on the `create_exploration_intent` path alone and this write consults it nowhere —
     // asserted rather than assumed, because a requirement satisfied by an absence is one a
     // later change can break silently.
     const outcome = await callPlanner("record_round_disposition", {
@@ -1113,17 +1118,17 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     expect(goal?.endReason).toContain("establish the objective");
   });
 
-  test("add_intent under the ended goal is refused, naming the status", async () => {
+  test("create_exploration_intent under the ended goal is refused, naming the status", async () => {
     // Ruling 2: ending a goal interrupts nothing, so this round's credential still works —
     // `checkRoundAuthority` has four checks and no goal-status check, deliberately. What
-    // ending a goal stops is dispatch, and `add_intent` is the last dispatch-shaped gap.
+    // ending a goal stops is dispatch, and `create_exploration_intent` is the last dispatch-shaped gap.
     const outcome = outcomeOf(
       (
         await rpc(
           plannerUrl,
           "tools/call",
           {
-            name: "add_intent",
+            name: "create_exploration_intent",
             arguments: {
               operation_id: "op-after-met",
               question: "Work under a goal that is over.",
@@ -1201,7 +1206,7 @@ const callChallenger = async (
   );
 
 describe("a challenger stage's grant is its tool list", () => {
-  test("it is offered exactly the challenger tools: no add_intent, nothing that stops a worker", async () => {
+  test("it is offered exactly the challenger tools: no create_exploration_intent, nothing that stops a worker", async () => {
     const names = await toolNames(challengerUrl, challengerToken);
     expect(names).toEqual([
       "append_suggestion",
@@ -1209,13 +1214,14 @@ describe("a challenger stage's grant is its tool list", () => {
       "list_observations",
       "list_open_questions",
       "read_drafts",
+      "read_intent",
       "read_observation",
       "read_task",
       "register_fact",
       "save_draft",
     ]);
     for (const forbidden of [
-      "add_intent",
+      "create_exploration_intent",
       "close_draft",
       "record_round_disposition",
       "record_observation",
@@ -1235,7 +1241,7 @@ describe("a challenger stage's grant is its tool list", () => {
     expect(asChallenger.status).toBe(401);
   });
 
-  test("naming add_intent on its own endpoint reaches no such tool and creates nothing", async () => {
+  test("naming create_exploration_intent on its own endpoint reaches no such tool and creates nothing", async () => {
     const before = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) =>
         store.intentsForGoal(GOAL_CHAIN),
@@ -1245,7 +1251,7 @@ describe("a challenger stage's grant is its tool list", () => {
       challengerUrl,
       "tools/call",
       {
-        name: "add_intent",
+        name: "create_exploration_intent",
         arguments: {
           operation_id: "op-sneak",
           question: "Can a challenger create an intent?",
@@ -1315,7 +1321,7 @@ describe("a challenger stage's grant is its tool list", () => {
     const drafts = read.data["drafts"] as Array<{ draft_id: string }>;
     expect(drafts).toHaveLength(2);
     const promoted = await callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: "op-promote-1",
         question: "Does a second cart reuse the coupon?",
@@ -1332,7 +1338,7 @@ describe("a challenger stage's grant is its tool list", () => {
     expect(promoted.isError).toBe(false);
     expect(promoted.data["status"]).toBe("proposed");
     const wrongWorker = await callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: "op-promote-bad",
         question: "Another?",
@@ -1561,7 +1567,7 @@ describe.skipIf(!hasPi)("a challenger stage on Pi (goal port P3)", () => {
       expect(offered).toEqual(
         ROLE_TOOLS.challenger.map((name) => `bit_${name}`).sort(),
       );
-      expect(offered).not.toContain("bit_add_intent");
+      expect(offered).not.toContain("bit_create_exploration_intent");
       const drafts = await runtime.runPromise(
         Effect.flatMap(ObservationStore, (store) =>
           store.roundDrafts(ROUND_PI),
@@ -2626,7 +2632,7 @@ describe.skipIf(!hasPi)("a worker on Pi (goal port P5)", () => {
 /* ── Custom workers (goal-loop slice 5b) ─────────────────────────────────────── */
 
 describe("the main agent names a worker definition", () => {
-  test("list_harnesses lists the target's loaded workers by name; add_intent takes one, and refuses one not loaded or of another role by name (goal port slice F)", async () => {
+  test("list_harnesses lists the target's loaded workers by name; create_exploration_intent takes one, and refuses one not loaded or of another role by name (goal port slice F)", async () => {
     await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) =>
         Effect.gen(function* () {
@@ -2658,7 +2664,7 @@ describe("the main agent names a worker definition", () => {
       ["challenger", "is a challenger agent, not a worker"],
     ] as const) {
       const refused = await callPlanner(
-        "add_intent",
+        "create_exploration_intent",
         {
           operation_id: `op-definition-${name}`,
           question: `Run as ${name}?`,
@@ -2677,7 +2683,7 @@ describe("the main agent names a worker definition", () => {
     }
 
     const added = await callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: "op-definition-race",
         question: "Does a coupon apply twice when both requests race?",
@@ -2708,12 +2714,12 @@ describe("the main agent names a worker definition", () => {
 /* ── Read before build (thin briefing fix 1, M2) ────────────────────────────── */
 
 /**
- * `add_intent` accepts an anchor, and `close_draft` a cited attempt, only after the read
+ * `create_exploration_intent` accepts an anchor, and `close_draft` a cited attempt, only after the read
  * returned it to **this session in this round**. A goal of its own, so no other test's reads
  * count: one observation and one attempt, a chain round whose challenger reads the
  * observation and saves two drafts, then a second round on the same goal.
  */
-describe("read before build: add_intent and close_draft (thin briefing fix 1, M2)", () => {
+describe("read before build: create_exploration_intent and close_draft (thin briefing fix 1, M2)", () => {
   const GOAL_GATE = "goal-gate";
   const ROUND_GATE = "rnd-gate";
   const ROUND_GATE_NEXT = "rnd-gate-next";
@@ -2853,7 +2859,7 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
       );
     };
     const main = await described(plannerUrl, mainToken);
-    expect(main.get("add_intent")).toContain(
+    expect(main.get("create_exploration_intent")).toContain(
       "read_observation returned to you in this round",
     );
     expect(main.get("close_draft")).toContain(
@@ -2863,13 +2869,15 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
       "Open the closing-a-draft skill before your first close_draft",
     );
     expect(main.get("read_observation")).toContain(
-      "add_intent accepts an anchor only after this tool returned it to you in this round",
+      "create_exploration_intent accepts an anchor only after this tool returned it to you in this round",
     );
     expect(main.get("read_attempt")).toContain(
       "close_draft cites an attempt only after this tool returned it to you in this round",
     );
     const challenger = await described(challengerUrl, stageToken);
-    expect(challenger.get("read_observation")).not.toContain("add_intent");
+    expect(challenger.get("read_observation")).not.toContain(
+      "create_exploration_intent",
+    );
   });
 
   test("an unread anchor is refused naming it, even after a challenger of the same round read it, and nothing is added", async () => {
@@ -2902,7 +2910,7 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
 
     const before = await intentCount();
     const refusedAnchor = await callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: "op-gate-unread",
         question: "Does the coupon apply in a third cart?",
@@ -2925,7 +2933,7 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
     ] as Array<{ draft_id: string; intent_id: string | null }>;
     expect(drafts).toHaveLength(2);
     const promoted = await callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: "op-gate-promote-unread",
         question: "Does the coupon apply in two carts at once?",
@@ -2983,7 +2991,7 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
       ).isError,
     ).toBe(false);
     const promoted = await callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: "op-gate-promote-read",
         question: "Does the coupon apply in two carts at once?",
@@ -3053,7 +3061,11 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
       anchor_observation_ids: [gateObservation],
       addresses_dimension: null,
     };
-    const refusedNext = await callPlanner("add_intent", anchored, nextToken);
+    const refusedNext = await callPlanner(
+      "create_exploration_intent",
+      anchored,
+      nextToken,
+    );
     expect(refusedNext.isError).toBe(true);
     expect(refusedNext.data["reason"]).toBe("unread");
     await callPlanner(
@@ -3061,7 +3073,11 @@ describe("read before build: add_intent and close_draft (thin briefing fix 1, M2
       { observation_id: gateObservation },
       nextToken,
     );
-    const accepted = await callPlanner("add_intent", anchored, nextToken);
+    const accepted = await callPlanner(
+      "create_exploration_intent",
+      anchored,
+      nextToken,
+    );
     expect(accepted.isError).toBe(false);
   });
 });
@@ -3121,7 +3137,7 @@ describe('none values: absent, null and, for an address, the word "null" (option
 
   const topLevel = (operationId: string, extra: Record<string, unknown>) =>
     callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: operationId,
         question: `A new top-level direction, sent as ${operationId}.`,
@@ -3137,7 +3153,7 @@ describe('none values: absent, null and, for an address, the word "null" (option
     ['"null" (z.ai\'s spelling of null)', { addresses_dimension: "null" }],
     ['" NULL "', { addresses_dimension: " NULL " }],
   ] as const)(
-    "add_intent takes a top-level direction with addresses_dimension %s",
+    "create_exploration_intent takes a top-level direction with addresses_dimension %s",
     async (label, extra) => {
       const outcome = await topLevel(`op-none-address-${label.length}`, extra);
       // The refusal's own words on failure, rather than a bare boolean.
@@ -3149,7 +3165,7 @@ describe('none values: absent, null and, for an address, the word "null" (option
     },
   );
 
-  test("every optional add_intent parameter takes null as none", async () => {
+  test("every optional create_exploration_intent parameter takes null as none", async () => {
     const outcome = await topLevel("op-none-all-null", {
       addresses_dimension: null,
       suggested_instance_id: null,
@@ -3225,7 +3241,7 @@ describe('none values: absent, null and, for an address, the word "null" (option
     expect(outcome.data["goal_id"]).toBe(GOAL_NONE);
   });
 
-  test("what add_intent and list_intents advertise is what they accept: optional, null named once", async () => {
+  test("what create_exploration_intent and list_intents advertise is what they accept: optional, null named once", async () => {
     const response = await rpc(plannerUrl, "tools/list", {}, noneToken);
     const tools =
       (
@@ -3247,7 +3263,7 @@ describe('none values: absent, null and, for an address, the word "null" (option
       (schemaOf(name)?.properties[field]?.anyOf ?? []).filter(
         (branch) => JSON.stringify(branch) === '{"type":"null"}',
       ).length;
-    const addIntent = schemaOf("add_intent");
+    const addIntent = schemaOf("create_exploration_intent");
     expect(addIntent?.required ?? []).toEqual([
       "operation_id",
       "question",
@@ -3266,7 +3282,10 @@ describe('none values: absent, null and, for an address, the word "null" (option
       "worker_definition",
       "worker_skills",
     ])
-      expect([field, nulls("add_intent", field)]).toEqual([field, 1]);
+      expect([field, nulls("create_exploration_intent", field)]).toEqual([
+        field,
+        1,
+      ]);
     expect(nulls("list_intents", "include_finished")).toBe(1);
     expect(schemaOf("list_intents")?.required ?? []).toEqual([]);
   });
@@ -3275,11 +3294,11 @@ describe('none values: absent, null and, for an address, the word "null" (option
 /* ── Worker skills chosen for an intent (findings loop F3) ───────────────────── */
 
 /**
- * `add_intent`'s `worker_skills`: names of worker skills the target offers **now**, checked
+ * `create_exploration_intent`'s `worker_skills`: names of worker skills the target offers **now**, checked
  * in the add's own transaction against the skill records, stored in order, and returned by
  * the planner's intent read. A goal of its own, so its budget is its own.
  */
-describe("add_intent chooses the worker skills an intent's workers get (findings loop F3)", () => {
+describe("create_exploration_intent chooses the worker skills an intent's workers get (findings loop F3)", () => {
   const GOAL_SKILLS = "goal-skills";
   const ROUND_SKILLS = "rnd-skills";
   let grantScope: Scope.Closeable;
@@ -3322,7 +3341,7 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
 
   const add = (operationId: string, extra: Record<string, unknown>) =>
     callPlanner(
-      "add_intent",
+      "create_exploration_intent",
       {
         operation_id: operationId,
         question: `A direction sent as ${operationId}.`,
@@ -3567,7 +3586,7 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
     await scanned(OFFERED);
   });
 
-  test("add_intent's description and parameter say where the names come from", async () => {
+  test("create_exploration_intent's description and parameter say where the names come from", async () => {
     const response = await rpc(plannerUrl, "tools/list", {}, token);
     const tools =
       (
@@ -3583,7 +3602,9 @@ describe("add_intent chooses the worker skills an intent's workers get (findings
             }
           | undefined
       )?.tools ?? [];
-    const addIntent = tools.find((each) => each.name === "add_intent");
+    const addIntent = tools.find(
+      (each) => each.name === "create_exploration_intent",
+    );
     expect(addIntent?.description).toContain(
       "worker_skills names the WORKER SKILLS its workers are handed",
     );

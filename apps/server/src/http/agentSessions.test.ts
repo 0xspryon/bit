@@ -787,6 +787,95 @@ describe("the full-access mark (slice 6b, goal port P8)", () => {
   });
 });
 
+describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
+  const run = (over: {
+    readonly runId: string;
+    readonly instanceId: string | null;
+    readonly driver: string | null;
+  }) => ({
+    run: {
+      runId: over.runId,
+      triageId: `tri_${over.runId}`,
+      targetId: "target-1",
+      number: 1,
+      trigger: "call" as const,
+      definitionId: "triager",
+      harnessSessionId: `ses_${over.runId}`,
+      instanceId: over.instanceId,
+      driver: over.driver,
+      providerId: null,
+      modelId: null,
+      model: "m",
+      thinking: null,
+      startedAt: 1,
+      endedAt: 2,
+      verdict: "valid" as const,
+      cause: null,
+      reason: "ok",
+    },
+    observationId: "obs_1",
+    attemptId: "att_1",
+    intentId: "int_1",
+    goalId: null,
+    dismissal: null,
+    runs: 1,
+    pending: false,
+  });
+
+  test("a Pi check whose instance left the instances file is still marked full access; a Claude Code one is not", () => {
+    const rows = unionAgentSessions(
+      sources({
+        // Neither instance is configured any more: the lookup knows no driver.
+        driverOf: () => undefined,
+        checks: [
+          run({ runId: "pi-gone", instanceId: "pi-old", driver: "pi" }),
+          run({
+            runId: "cc-gone",
+            instanceId: "cc-old",
+            driver: "claude-code",
+          }),
+          // A run from before the column: the instance lookup decides, as it did.
+          run({ runId: "before", instanceId: "pi-old", driver: null }),
+        ],
+      }),
+    ).rows.filter((row) => row.kind === "triager");
+    expect(rows.map((row) => [row.subjectId, row.fullAccess])).toEqual([
+      ["pi-gone", true],
+      ["cc-gone", false],
+      ["before", false],
+    ]);
+  });
+
+  test("its row says result, never the id of the observation the result rests on; an observation's check is named by its observation", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf: () => "claude-code",
+        checks: [
+          {
+            ...run({ runId: "on-result", instanceId: "cc", driver: null }),
+            subject: "result",
+            observationId: "obs_000021_att_1",
+          },
+          {
+            ...run({ runId: "on-positive", instanceId: "cc", driver: null }),
+            subject: "observation",
+            observationId: "obs_000021_att_1",
+          },
+        ],
+      }),
+    ).rows.filter((row) => row.kind === "triager");
+    const result = rows.find((row) => row.subjectId === "on-result");
+    expect(result?.subject).toBe(
+      `Triage · result ${result?.check?.triageId ?? ""}`,
+    );
+    expect(result?.subject).not.toContain("obs_");
+    expect(result?.check?.subject).toBe("result");
+    const positive = rows.find((row) => row.subjectId === "on-positive");
+    expect(positive?.subject).toBe("Triage · obs_000021_att_1");
+    expect(positive?.check?.subject).toBeUndefined();
+  });
+});
+
 describe("a worker's surface and every row's model spelling (bug-forge 7)", () => {
   const DRIVERS: Record<string, string> = {
     "claude-code": "claude-code",

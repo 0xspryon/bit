@@ -5,7 +5,7 @@
  *
  * A steer is a second message into a session that is already running, and unlike a
  * session's opening prompt it is a thing that can legitimately be **retried**: the goal
- * agent's `steer_planner` tool takes an `operation_id` exactly as `add_intent` does, so an
+ * agent's `steer_planner` tool takes an `operation_id` exactly as `create_exploration_intent` does, so an
  * MCP call whose answer was lost can be repeated safely. Repeated delivery of a directive
  * is not safe — "ignore the previous instruction and look at the login flow instead" is a
  * different conversation when it arrives twice — so the retry has to be recognisable.

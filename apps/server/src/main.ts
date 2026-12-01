@@ -275,7 +275,7 @@ const PORT = SETTINGS.port;
 /**
  * The ceiling on how many intents one planner round may add, from `PLANNER_ROUND_BUDGET`:
  * a round's own limit is its goal's "Intents per round", capped at this. The limit a round
- * was opened under is written onto its row, so it is a fact about that round; `add_intent`
+ * was opened under is written onto its row, so it is a fact about that round; `create_exploration_intent`
  * enforces it. The default and the reasons are on the catalogue entry.
  */
 const PLANNER_ROUND_BUDGET = SETTINGS.plannerRoundBudget;
@@ -1109,7 +1109,7 @@ const endpoint = Layer.unwrap(
             steer: Context.get(shared, RunSupervisor).steer,
           }),
           // `stop_attempt` (slice 6c) through the same supervisor, and the loop's signals
-          // `add_intent` announces an intent promoted open on.
+          // `create_exploration_intent` announces an intent promoted open on.
           Layer.succeed(WorkerStopping, {
             stop: Context.get(shared, RunSupervisor).plannerStop,
           }),

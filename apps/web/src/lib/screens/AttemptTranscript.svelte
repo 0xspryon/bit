@@ -708,7 +708,11 @@
         <span
           class="triage-wait pending"
           data-triage-wait="pending"
-          title="A positive of this attempt could not be checked: it holds its intent open until you decide on the Intents tab"
+          title={(attempt?.triage ?? []).some(
+            (claim) => claim.status === "pending" && claim.subject === "result",
+          )
+            ? "The result this attempt ended with could not be checked: it holds its intent open until you decide on the Intents tab"
+            : "A positive of this attempt could not be checked: it holds its intent open until you decide on the Intents tab"}
           >Triage pending</span
         >
       {/if}

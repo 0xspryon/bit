@@ -413,7 +413,7 @@ describe("stage sessions on a long-running goal (goal port G1, D1 review M2)", (
 });
 
 describe("the Planner tab's rounds on a long-running goal (goal port G2, G1 review L4)", () => {
-  test("a page of the newest 50 of 4,000 rounds, with their add_intent counts, the total and every per-round read batched, reads in well under a second", async () => {
+  test("a page of the newest 50 of 4,000 rounds, with their create_exploration_intent counts, the total and every per-round read batched, reads in well under a second", async () => {
     const read = await withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
         yield* openGoal(store, "g");
@@ -430,7 +430,8 @@ describe("the Planner tab's rounds on a long-running goal (goal port G2, G1 revi
             thesis, conditions, requests, why_new, created_at)
           SELECT 'd_' || id, id, 'g', ${TARGET}, 1, 't', 'c', 'r', 'w', started_at
           FROM planner_rounds`;
-        // The newest round promoted two intents: two add_intent receipts in its scope.
+        // The newest round promoted two intents: two receipts in its scope, under the
+        // operation name every creation tool writes (`add_intent`, the tool's name before F5).
         for (const n of [1, 2])
           yield* sql`INSERT INTO command_receipts (key, caller_scope, operation,
               operation_id, request_hash, result, created_at)

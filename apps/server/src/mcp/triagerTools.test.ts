@@ -680,6 +680,7 @@ describe("the triager's endpoint", () => {
           definitionId: "triager",
           harnessSessionId: `ses_${runId}`,
           instanceId: "claude-code",
+          driver: "claude-code",
           providerId: "anthropic",
           modelId: "claude-haiku-4-5",
           model: "claude-haiku-4-5",

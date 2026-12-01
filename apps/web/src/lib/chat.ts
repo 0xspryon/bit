@@ -28,7 +28,7 @@
  *    deleted it, which is a state and not an error.
  *
  * The merge rule is the spec's: **a write arrives twice and must be shown once.** The
- * planner calls `add_intent`, which reaches this feed immediately as a `tool.call` on the
+ * planner calls `create_exploration_intent`, which reaches this feed immediately as a `tool.call` on the
  * activity channel — unconfirmed, because the store may still refuse it — and
  * then again as the `intent.added` record it produced. Rendering both would show one intent
  * as two; rendering only the call would report a write that may have been refused. So the
@@ -286,7 +286,7 @@ export const outcomeTint = (
  *
  * **Keyed on {@link LiveItem.toolName}, the reduced name, and that is the whole of a bug
  * this slice shipped with.** A planner's tools arrive over MCP, so `LiveItem.tool` carries
- * the driver's namespaced form — `mcp__bit-<roundId>__add_intent` under Claude Code — and a
+ * the driver's namespaced form — `mcp__bit-<roundId>__create_exploration_intent` under Claude Code — and a
  * table keyed on *that* matched nothing
  * against a real round: every write rendered twice, no write state was ever computed, and
  * `unresolved` was unreachable. The reduction is the server's, done where the registration's
@@ -298,7 +298,7 @@ export const outcomeTint = (
  * The planner's two tools were here and the goal agent's were not, so a steer and a goal
  * ending rendered **twice** in the goal conversation — once as the `tool.call` and once as
  * the record — while the planner's controls collapsed correctly. A whole-branch review
- * measured it: 2 rows where `add_intent` gives 1. `live.ts` already declared the pairing
+ * measured it: 2 rows where `create_exploration_intent` gives 1. `live.ts` already declared the pairing
  * this table did not implement, on `plan.round.steered`: "it is the record half of the
  * `steer_planner` tool call the agent made". Nothing caught it because no web test named a
  * goal-agent tool at all — which is why `chat.test.ts` and `chatComponent.test.ts` now
@@ -310,7 +310,15 @@ export const outcomeTint = (
  * `plan/goalConversation.ts` publishes the harness's session events under the goal subject.
  */
 const WRITE_TOOLS: Record<string, string | undefined> = {
-  /** One proposed intent, one `intent.added`. The planner's. */
+  /**
+   * One proposed intent, one `intent.added`. The planner's — one creation tool per intent
+   * kind (findings loop F5), each writing the same record. `add_intent` is what
+   * `create_exploration_intent` was called before kinds: a round stored then replays its
+   * calls under that name, so it still pairs.
+   */
+  create_exploration_intent: "intent.added",
+  create_finding_intent: "intent.added",
+  create_fact_check_intent: "intent.added",
   add_intent: "intent.added",
   /**
    * The round's conclusion, which reaches the record as part of `plan.round.settled`.
@@ -406,7 +414,7 @@ const WRITE_TOOLS: Record<string, string | undefined> = {
  * - `recorded` — the record arrived. It is what the row shows, it carries the real id, and
  *   the call that proposed it is folded into it.
  * - `refused` — the harness reported the call failed. The write did not happen, and this is
- *   a resolved answer rather than an open question: `add_intent`'s refusals are instructive
+ *   a resolved answer rather than an open question: `create_exploration_intent`'s refusals are instructive
  *   and the tool's own output is where they are.
  * - `pending` — the round is still running and neither a record nor a failure has arrived.
  *   The ordinary state of a write for the second it is in flight.
@@ -420,7 +428,7 @@ export type WriteState = "recorded" | "refused" | "pending" | "unresolved";
 /**
  * The one-line domain summary of a write the planner asked for, or `null`.
  *
- * The brief: a tool call shows "a one-line domain summary (`add_intent` → the question it
+ * The brief: a tool call shows "a one-line domain summary (`create_exploration_intent` → the question it
  * proposed; `record_round_disposition` → the disposition)". Without it the row is the raw
  * MCP tool name over two empty disclosure labels, and the question the planner proposed
  * reaches the screen only once the `intent.added` record arrives — which is exactly what a
@@ -438,7 +446,7 @@ export type WriteState = "recorded" | "refused" | "pending" | "unresolved";
  * ## It never guesses
  *
  * The arguments are capped at `NARRATION_FIELD_MAX` with a marker appended, so a large
- * `add_intent` arrives as invalid JSON. That returns `null` and the row simply carries no
+ * `create_exploration_intent` arrives as invalid JSON. That returns `null` and the row simply carries no
  * summary — the arguments are still there to open. Inventing a sentence from a half-parsed
  * payload would be the one failure a summary must not have.
  */
@@ -470,6 +478,10 @@ export const domainSummary = (
 /** Which argument carries the summary, per write tool. */
 const WRITE_SUMMARY_FIELDS: Record<string, string | undefined> = {
   /** The question the round proposed. `plannerTools.ts` takes it as `question`. */
+  create_exploration_intent: "question",
+  create_finding_intent: "question",
+  create_fact_check_intent: "question",
+  // The tool's name before intent kinds (F5), as an older round's transcript holds it.
   add_intent: "question",
   /** One of the four answers. `plannerTools.ts` takes it as `disposition`. */
   record_round_disposition: "disposition",
@@ -1258,7 +1270,7 @@ export const activityOrder = (item: LiveItem): number | undefined => {
  * or `request_worker_stop` call is **sent** with the `operation_id` its record carries. So
  * those calls are keyed from the moment they are made and an entry call from the moment its
  * result arrives. The planner's and the goal agent's other writes have no such id — nothing
- * joins an `add_intent` call to its intent — and pair by order alone, as they always have.
+ * joins an `create_exploration_intent` call to its intent — and pair by order alone, as they always have.
  *
  * Read from capped JSON, so a field cut off by the server's cap reads as no id, and the
  * call falls back to order where order is allowed — never to another call's record.
@@ -1355,7 +1367,7 @@ const stringField = (json: string | null, key: string): string | undefined => {
  * and leave its own to drop into an earlier group.
  *
  * **By order for the rest**, as this function always paired: a round's writes are committed
- * in the order it made them, so the i-th unpaired `add_intent` call belongs with the i-th
+ * in the order it made them, so the i-th unpaired `create_exploration_intent` call belongs with the i-th
  * unclaimed `intent.added`. A keyed call that found no match may still take a record that
  * carries no id at all (a frame from a build without `writeId`); it never takes one carrying
  * a different id. An unkeyed call — an entry write whose result has not arrived yet — may

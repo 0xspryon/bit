@@ -2653,6 +2653,82 @@ const citationsAndTriage = statements(
 );
 
 /**
+ * Intent kinds, results and the read gate (findings loop F5).
+ *
+ * - `triage_runs.driver` — the driver of the harness a check ran on, recorded with the run
+ *   (F4 review 2, N2): a Pi check keeps its "not confined" mark after its instance leaves
+ *   the instances file. Null for a run from before this column.
+ * - `intents.kind` — what an intent is for: `exploration` (every intent before this
+ *   migration, and the default), `finding`, `fact_check` or `verification`. Fixed at
+ *   creation. `intents.statement` is what a fact-check intent checks, in the planner's
+ *   words; null for every other kind.
+ * - `finding_intent_markers` — what a finding intent declares before any worker runs:
+ *   `present`, `absent` and `negative_control` markers, in the planner's order. Never
+ *   edited: no path writes a row after the intent's own insert.
+ * - `finding_intent_links` — the exploration intents a finding intent builds on, in order.
+ *   Both ends are intents of one goal until goals read each other (F8).
+ * - `attempt_reads` — which intents an attempt's worker has read with `read_intent`: the
+ *   read gate of a finding intent (each linked intent before its first write). Stored
+ *   under the attempt that opened the harness session, so it survives a Resume that
+ *   reopens the session and a server restart; a new session reads again.
+ * - `attempts.end_result` / `end_marker_results` — the result a worker gave beside its
+ *   verdict, and what it saw of each marker (JSON). The result is the attempt's, never an
+ *   observation's. No value list in a CHECK, as `0031` chose: F6 adds a finding's
+ *   confirmation without a table rebuild.
+ * - `observation_triage.subject` — what a triaged claim is: an `observation` (every row
+ *   before this migration) or a `result`, the positive result of a fact-check or
+ *   verification attempt checked inside `end_attempt`. A result row's `observation_id` is
+ *   the attempt's positive observation it rests on — the table's CHECKs need one for a
+ *   settled row — so the one-row-per-observation index and the view that hides a dismissed
+ *   observation are rebuilt to read observation rows only: a dismissed *result* hides no
+ *   observation.
+ */
+const intentKinds = statements(
+  `ALTER TABLE triage_runs ADD COLUMN driver TEXT`,
+  `ALTER TABLE intents ADD COLUMN kind TEXT NOT NULL DEFAULT 'exploration'
+     CHECK (kind IN ('exploration', 'finding', 'fact_check', 'verification'))`,
+  `ALTER TABLE intents ADD COLUMN statement TEXT`,
+  `CREATE TABLE finding_intent_markers (
+     intent_id TEXT NOT NULL REFERENCES intents(id),
+     position INTEGER NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('present', 'absent', 'negative_control')),
+     text TEXT NOT NULL CHECK (length(text) > 0),
+     PRIMARY KEY (intent_id, position)
+   )`,
+  `CREATE TABLE finding_intent_links (
+     finding_intent_id TEXT NOT NULL REFERENCES intents(id),
+     exploration_intent_id TEXT NOT NULL REFERENCES intents(id),
+     position INTEGER NOT NULL,
+     PRIMARY KEY (finding_intent_id, position),
+     UNIQUE (finding_intent_id, exploration_intent_id)
+   )`,
+  `CREATE INDEX finding_intent_links_by_exploration
+     ON finding_intent_links (exploration_intent_id)`,
+  `CREATE TABLE attempt_reads (
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     intent_id TEXT NOT NULL REFERENCES intents(id),
+     read_at INTEGER NOT NULL,
+     PRIMARY KEY (attempt_id, intent_id)
+   )`,
+  `ALTER TABLE attempts ADD COLUMN end_result TEXT`,
+  `ALTER TABLE attempts ADD COLUMN end_marker_results TEXT`,
+  `ALTER TABLE observation_triage ADD COLUMN subject TEXT NOT NULL DEFAULT 'observation'
+     CHECK (subject IN ('observation', 'result'))`,
+  `DROP INDEX observation_triage_by_observation`,
+  `CREATE UNIQUE INDEX observation_triage_by_observation
+     ON observation_triage (observation_id)
+     WHERE observation_id IS NOT NULL AND subject = 'observation'`,
+  `DROP VIEW counted_observations`,
+  `CREATE VIEW counted_observations AS
+     SELECT observations.* FROM observations
+      WHERE NOT EXISTS (
+        SELECT 1 FROM observation_triage
+         WHERE observation_triage.observation_id = observations.id
+           AND observation_triage.subject = 'observation'
+           AND observation_triage.status = 'dismissed')`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2706,6 +2782,7 @@ export const MIGRATIONS: Record<
   "0033_facts": facts,
   "0034_goal_session_facts": goalSessionFacts,
   "0035_citations_and_triage": citationsAndTriage,
+  "0036_intent_kinds": intentKinds,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

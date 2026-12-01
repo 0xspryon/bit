@@ -5,7 +5,7 @@
  * the ruling it exists for is the same ruling one role along.
  *
  * **The toolkit this role is actually given.** The slice's first ruling is that the goal
- * agent never gets `add_intent`, and the brief is explicit that the assertion has to be on
+ * agent never gets `create_exploration_intent`, and the brief is explicit that the assertion has to be on
  * the toolkit **served** rather than on the store's refusal: a store refusal would pass
  * whether or not the tool was advertised, and a tool a model can see is one it will tell
  * the operator is available. So the first `describe` reads `tools/list` off the live goal
@@ -614,7 +614,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its sixteen tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2) and neither write the other roles have", async () => {
+  test("it is offered exactly its seventeen tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2, read_intent since F5) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -626,6 +626,8 @@ describe("the goal agent's tool surface", () => {
       "message_worker",
       "read_attempt",
       "read_graph",
+      // One intent in full (findings loop F5): what the briefing folds.
+      "read_intent",
       "read_observation",
       "read_task",
       "register_fact",
@@ -650,7 +652,7 @@ describe("the goal agent's tool surface", () => {
      * planner's own equivalent gap survived a whole slice — and a tool the model can see is
      * one it will describe to the operator as available before trying it.
      */
-    expect(names).not.toContain("add_intent");
+    expect(names).not.toContain("create_exploration_intent");
     expect(names).not.toContain("record_observation");
     expect(names).not.toContain("record_round_disposition");
     /*
@@ -669,14 +671,14 @@ describe("the goal agent's tool surface", () => {
 
   test("a goal credential at the planner endpoint is refused before any tool list", async () => {
     // The grant half of the boundary: knowing the planner URL buys nothing. If this ever
-    // answered `200`, the goal agent would be offered `add_intent` — which is the exact
+    // answered `200`, the goal agent would be offered `create_exploration_intent` — which is the exact
     // failure the three endpoints exist to prevent.
     const listed = await rpc(plannerUrl, "tools/list", {}, goalToken);
     expect(listed.status).toBe(401);
     const called = await rpc(
       plannerUrl,
       "tools/call",
-      { name: "add_intent", arguments: {} },
+      { name: "create_exploration_intent", arguments: {} },
       goalToken,
     );
     expect(called.status).toBe(401);

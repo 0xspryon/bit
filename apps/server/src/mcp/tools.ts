@@ -41,10 +41,18 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
-import { RegisterFact, registerFactHandler } from "./factTool";
+import {
+  RegisterFact,
+  RegisterFactRefused,
+  registerFactHandler,
+  type RegisterFactArgs,
+} from "./factTool";
 import {
   AssetKind,
   describeScopeState,
+  END_ATTEMPT_RESULT_LINES,
+  resultDismissedDetail,
+  resultVoidedDetail,
   EndAttemptInputWire,
   EndAttemptResultWire,
   InconclusiveReason,
@@ -61,6 +69,7 @@ import { AttemptEnds } from "../run/steering";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
+import { ReadIntentRefused, WorkerReadIntent, readIntent } from "./intentRead";
 import { HarnessResolver } from "../harness/resolver";
 import { Triage } from "../run/triageApi";
 
@@ -73,6 +82,10 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
 
 export const RECORD_OBSERVATION_DESCRIPTION = [
   "Record one bounded observation as durable evidence.",
+  "",
+  "An observation is knowledge, whatever kind of intent you work: record as many as",
+  "you learn things, on any intent. It is never the result of a finding, fact-check or",
+  "verification intent — that goes in end_attempt, beside your verdict.",
   "",
   "An observation speaks to exactly one narrow tested_claim. Outcome is relative to",
   "that claim alone: 'positive' supports it under the cases you recorded, 'negative'",
@@ -194,6 +207,9 @@ export class RecordObservationRefused extends Schema.TaggedError<RecordObservati
       // The triager dismissed the positive (findings loop F4): `detail` is its reason,
       // which dismissal of the claim this was, and what to do next.
       "triage_dismissed",
+      // A finding intent's worker has not read each intent it builds on (findings loop
+      // F5): `detail` names the ones still unread.
+      "intents_unread",
     ]),
     detail: Schema.String,
   },
@@ -270,6 +286,8 @@ export class RecordAssetRefused extends Schema.TaggedError<RecordAssetRefused>()
       "unavailable",
       // Its session has not read its task's current revision (goal port slice F).
       "task_unread",
+      // A finding intent's worker has not read each intent it builds on (F5).
+      "intents_unread",
     ]),
     detail: Schema.String,
   },
@@ -444,6 +462,8 @@ export const END_ATTEMPT_DESCRIPTION = [
   "",
   "reason is one paragraph: why this verdict, naming the observation ids it rests on.",
   "",
+  ...END_ATTEMPT_RESULT_LINES,
+  "",
   "handoff_summary is required unless the verdict is positive: the note the next worker",
   "on this intent starts from — what you tried, naming the requests and endpoints; what",
   "you saw; what you could not tell; and what you would try next. A positive verdict",
@@ -470,6 +490,11 @@ export class EndAttemptRefused extends Schema.TaggedError<EndAttemptRefused>()(
       "stored",
       "unavailable",
       "task_unread",
+      // The triager dismissed the positive result (findings loop F5): `detail` is its
+      // reason. The attempt was not ended and carries on.
+      "triage_dismissed",
+      // A finding intent's worker has not read each intent it builds on (F5).
+      "intents_unread",
     ]),
     detail: Schema.String,
   },
@@ -510,6 +535,9 @@ export const WorkerToolkit = roleToolkit("worker", {
   // A fact about the target, saved pending for the operator's review (findings loop F2).
   register_fact: RegisterFact,
   list_assets: ListAssets,
+  // Its own intent, and the exploration intents a finding intent builds on (findings
+  // loop F5): the read the read gate waits for.
+  read_intent: WorkerReadIntent,
   // Read-only, and scoped in code to the worker's own intent (goal-loop slice 5a).
   list_attempts: ListAttempts,
   read_attempt: ReadAttempt,
@@ -746,69 +774,201 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           );
         if (settled._tag === "dismissed")
           return yield* dismissed(settled.reason, settled.dismissal);
+        // Never an observation's: a result's triage answers `end_attempt` (F5).
+        if (settled._tag !== "recorded")
+          return yield* new RecordObservationRefused({
+            reason: "unavailable",
+            detail:
+              "this observation's triage could not be read back; send the same observation again under the same operation_id",
+          });
         // A call that joined a triage already in flight wrote nothing itself.
         return begun._tag === "running"
           ? { ...settled.result, replayed: true }
           : settled.result;
       });
+    /**
+     * The read gate of a finding intent (findings loop F5): its worker must have read each
+     * exploration intent it builds on before its first write. Checked against the file on
+     * every write (`store.unreadLinkedIntents`), so it holds across a Resume, a reopened
+     * session and a server restart; an intent of any other kind links nothing and passes.
+     * The refusal names what is still unread and how to read it.
+     */
+    const readGated = <A, E, R, F>(
+      caller: McpInvocation["Service"],
+      write: Effect.Effect<A, E, R>,
+      refuse: (detail: string) => F,
+      /** How the refused call is sent again, once the reads are made. */
+      again: string,
+    ): Effect.Effect<A, E | F, R> =>
+      caller._tag !== "attempt"
+        ? write
+        : Effect.flatMap(
+            withTargetStore(stores, caller.targetId, (store) =>
+              store.unreadLinkedIntents(caller.attemptId),
+            ).pipe(
+              /*
+               * A read that fails does not open the gate: the write is refused with why.
+               * Except a target this server cannot open at all — the write then fails the
+               * same way, with its own sentence about what was not recorded.
+               */
+              Effect.catch((failure) =>
+                Effect.succeed<readonly string[] | { readonly failed: string }>(
+                  failure._tag === "FleetError"
+                    ? []
+                    : { failed: failure.message },
+                ),
+              ),
+            ),
+            (unread): Effect.Effect<A, E | F, R> =>
+              "failed" in unread
+                ? Effect.fail(
+                    refuse(
+                      `bit could not check which linked intents you have read (${unread.failed}), so nothing was recorded. ${again}`,
+                    ),
+                  )
+                : unread.length === 0
+                  ? write
+                  : Effect.fail(
+                      refuse(
+                        `This is a finding intent: read each exploration intent it builds on before you record anything. Still unread: ${unread.join(", ")}. Call read_intent(intent_id) for ${unread.length === 1 ? "it" : "each"}; nothing was recorded, and your attempt carries on. ${again}`,
+                      ),
+                    ),
+          );
     return WorkerToolkit.of(
       // Held to the role list at run time too: a handler not listed, or a listed tool
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
       roleHandlers("worker", {
         read_task,
-        register_fact,
+        // A fact is a write (F5 review 1, L3): a finding intent's worker saves none
+        // before it has read what its intent builds on.
+        register_fact: (input: typeof RegisterFactArgs.Type) =>
+          Effect.flatMap(McpInvocation, (caller) =>
+            readGated(
+              caller,
+              register_fact(input),
+              (detail) =>
+                new RegisterFactRefused({ reason: "intents_unread", detail }),
+              "Then send this fact again under the same operation_id.",
+            ),
+          ),
+        /**
+         * One intent in full (findings loop F5): the worker's own, or one its finding
+         * intent builds on — whose read is recorded for the read gate. Any other id is
+         * refused the same way whether or not it exists.
+         */
+        read_intent: Effect.fn("read_intent")(function* (input) {
+          const caller = yield* McpInvocation;
+          if (caller._tag !== "attempt")
+            return yield* new ReadIntentRefused({
+              reason: "unauthorized",
+              detail:
+                "this read is a worker attempt's and this credential is not one; nothing was read",
+            });
+          return yield* withTargetStore(stores, caller.targetId, (store) =>
+            Effect.gen(function* () {
+              const own = yield* store.intent(caller.intentId);
+              const linked = own?.linkedIntentIds ?? [];
+              if (
+                input.intent_id !== caller.intentId &&
+                !linked.includes(input.intent_id)
+              )
+                return yield* new ReadIntentRefused({
+                  reason: "not_yours",
+                  detail: `'${input.intent_id}' is not your intent or one it builds on, so nothing was read. You can read ${[caller.intentId, ...linked].join(", ")}.`,
+                });
+              const found = yield* readIntent(store, input.intent_id, {
+                full: true,
+              });
+              if (found === undefined)
+                return yield* new ReadIntentRefused({
+                  reason: "unknown_intent",
+                  detail: `'${input.intent_id}' is not recorded; nothing was read.`,
+                });
+              // Remembered in the file, under the attempt that opened this session.
+              if (linked.includes(input.intent_id))
+                yield* store.markIntentRead(caller.attemptId, input.intent_id);
+              return found;
+            }),
+          ).pipe(
+            Effect.catch((failure) =>
+              failure._tag === "ReadIntentRefused"
+                ? Effect.fail(failure)
+                : Effect.fail(
+                    new ReadIntentRefused({
+                      reason: "unavailable",
+                      detail: `this target's database could not be read, so nothing was read: ${failure.message}`,
+                    }),
+                  ),
+            ),
+          );
+        }),
         record_observation: Effect.fn("record_observation")(function* (input) {
           const caller = yield* McpInvocation;
-          return yield* gated(
-            (input.assets ?? []).length === 0
-              ? Effect.fail(
-                  new RecordObservationRefused({
-                    reason: "invalid",
-                    detail: NO_ASSET_LINK_REFUSAL,
-                  }),
-                )
-              : // A positive rests on stored requests (findings loop F4): one that cites
-                // none is refused here, before a triager is spent on it.
-                input.outcome === "positive" &&
-                  (input.requests ?? []).length === 0
+          return yield* readGated(
+            caller,
+            gated(
+              (input.assets ?? []).length === 0
                 ? Effect.fail(
                     new RecordObservationRefused({
                       reason: "invalid",
-                      detail: NO_CITED_REQUEST_REFUSAL,
+                      detail: NO_ASSET_LINK_REFUSAL,
                     }),
                   )
-                : input.outcome === "positive" && Option.isSome(triage)
-                  ? triaged(triage.value, caller, input)
-                  : onWorkersStore(
-                      stores,
-                      {
-                        targetId: caller.targetId,
-                        tool: "record_observation",
-                        consequence: "this observation was NOT recorded",
-                        refuse: (refusal) =>
-                          new RecordObservationRefused(refusal),
-                      },
-                      (store) => store.recordObservation(caller, input),
-                    ),
+                : // A positive rests on stored requests (findings loop F4): one that cites
+                  // none is refused here, before a triager is spent on it.
+                  input.outcome === "positive" &&
+                    (input.requests ?? []).length === 0
+                  ? Effect.fail(
+                      new RecordObservationRefused({
+                        reason: "invalid",
+                        detail: NO_CITED_REQUEST_REFUSAL,
+                      }),
+                    )
+                  : input.outcome === "positive" && Option.isSome(triage)
+                    ? triaged(triage.value, caller, input)
+                    : onWorkersStore(
+                        stores,
+                        {
+                          targetId: caller.targetId,
+                          tool: "record_observation",
+                          consequence: "this observation was NOT recorded",
+                          refuse: (refusal) =>
+                            new RecordObservationRefused(refusal),
+                        },
+                        (store) => store.recordObservation(caller, input),
+                      ),
+              (detail) =>
+                new RecordObservationRefused({ reason: "task_unread", detail }),
+            ),
             (detail) =>
-              new RecordObservationRefused({ reason: "task_unread", detail }),
+              new RecordObservationRefused({
+                reason: "intents_unread",
+                detail,
+              }),
+            "Then send this observation again under the same operation_id.",
           );
         }),
         record_asset: Effect.fn("record_asset")(function* (input) {
           const caller = yield* McpInvocation;
-          return yield* gated(
-            onWorkersStore(
-              stores,
-              {
-                targetId: caller.targetId,
-                tool: "record_asset",
-                consequence: "this asset was NOT recorded",
-                refuse: (refusal) => new RecordAssetRefused(refusal),
-              },
-              (store) => store.recordAsset(caller, input),
+          return yield* readGated(
+            caller,
+            gated(
+              onWorkersStore(
+                stores,
+                {
+                  targetId: caller.targetId,
+                  tool: "record_asset",
+                  consequence: "this asset was NOT recorded",
+                  refuse: (refusal) => new RecordAssetRefused(refusal),
+                },
+                (store) => store.recordAsset(caller, input),
+              ),
+              (detail) =>
+                new RecordAssetRefused({ reason: "task_unread", detail }),
             ),
             (detail) =>
-              new RecordAssetRefused({ reason: "task_unread", detail }),
+              new RecordAssetRefused({ reason: "intents_unread", detail }),
+            "Then send this asset again under the same operation_id.",
           );
         }),
         /**
@@ -919,20 +1079,104 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         ...attemptReads(stores, Option.getOrUndefined(resolver)),
         end_attempt: Effect.fn("end_attempt")(function* (input) {
           const caller = yield* McpInvocation;
-          const result = yield* gated(
-            onWorkersStore(
-              stores,
-              {
-                targetId: caller.targetId,
-                tool: "end_attempt",
-                consequence: "your attempt was NOT ended",
-                refuse: (refusal) => new EndAttemptRefused(refusal),
-              },
-              (store) => store.recordAttemptEnd(caller, input),
-            ),
+          const refuse = (refusal: {
+            readonly reason: WorkerRefusalReason;
+            readonly detail: string;
+          }) => new EndAttemptRefused(refusal);
+          const store = {
+            targetId: caller.targetId,
+            tool: "end_attempt",
+            consequence: "your attempt was NOT ended",
+            refuse,
+          };
+          /**
+           * The end itself. Where a triager runs, a positive fact-check or verification
+           * result is checked before the attempt ends (findings loop F5): the claim is
+           * opened under this call's operation id, its triage is run — or the one already
+           * in flight for it is joined — and the end is written when it is valid or could
+           * not be checked. A dismissal is a refusal the worker reads, and the attempt
+           * carries on.
+           */
+          const ending = Option.isNone(triage)
+            ? onWorkersStore(stores, store, (target) =>
+                target.recordAttemptEnd(caller, input),
+              )
+            : Effect.gen(function* () {
+                const dismissed = (
+                  kind: Parameters<typeof resultDismissedDetail>[0]["kind"],
+                  reason: string,
+                  dismissal: number,
+                  /** Voided, not dismissed (F5 review 1, N3): whose decision it was. */
+                  voidedBy?: "triager" | "operator",
+                ) =>
+                  new EndAttemptRefused({
+                    reason: "triage_dismissed",
+                    detail:
+                      voidedBy === undefined
+                        ? resultDismissedDetail({ kind, reason, dismissal })
+                        : resultVoidedDetail({ kind, reason }),
+                  });
+                const begun = yield* onWorkersStore(stores, store, (target) =>
+                  target.beginAttemptEnd(caller, input),
+                );
+                if (begun._tag === "ended") return begun.result;
+                if (begun._tag === "dismissed")
+                  return yield* dismissed(
+                    begun.resultKind,
+                    begun.reason,
+                    begun.dismissal,
+                    begun.voidedBy,
+                  );
+                const settled = yield* triage.value
+                  .check(
+                    caller.targetId,
+                    begun.triageId,
+                    // Its own attempt, so a Stop of it cuts this triage at once.
+                    caller._tag === "attempt" ? caller.attemptId : undefined,
+                  )
+                  .pipe(
+                    Effect.mapError(
+                      (failure) =>
+                        new EndAttemptRefused({
+                          reason: "unavailable",
+                          detail: `${failure.detail}. Your attempt was NOT ended. Send the same end_attempt call again under the same operation_id: it is answered with what the check came to, and nothing is checked twice`,
+                        }),
+                    ),
+                  );
+                if (settled._tag === "dismissed")
+                  return yield* dismissed(
+                    settled.resultKind ?? "fact_check",
+                    settled.reason,
+                    settled.dismissal,
+                    settled.voidedBy,
+                  );
+                if (settled._tag !== "ended")
+                  return yield* new EndAttemptRefused({
+                    reason: "unavailable",
+                    detail:
+                      "the check of this result could not be read back, and your attempt was NOT ended; send the same end_attempt call again under the same operation_id",
+                  });
+                // A call that joined a check already in flight wrote nothing itself.
+                return begun._tag === "running"
+                  ? { ...settled.result, replayed: true }
+                  : settled.result;
+              });
+          const gatedEnd = gated(
+            ending,
             (detail) =>
               new EndAttemptRefused({ reason: "task_unread", detail }),
           );
+          const result = yield* input.verdict === undefined ||
+          input.verdict === null
+            ? // A wind-down's end without a verdict is never held back by the read gate.
+              gatedEnd
+            : readGated(
+                caller,
+                gatedEnd,
+                (detail) =>
+                  new EndAttemptRefused({ reason: "intents_unread", detail }),
+                "When you have finished testing, send end_attempt again.",
+              );
           // The end is committed: tell the supervisor, which ends the session after its
           // grace (bug-forge C3 fix 2, M1). From here, not from the worker's narration, so an
           // end a Claude Code sub-agent made — whose frames the narration never carries — is

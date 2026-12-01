@@ -184,6 +184,30 @@ const CHECKING = intentView({
   ],
 });
 
+/**
+ * A fact check whose worker ended `confirmed` and whose result the triager could not check
+ * (F5 review 1, L1). The row rests on a positive observation that was itself checked and is
+ * valid, so the card must name the result, not that observation.
+ */
+const RESULT_PENDING = triageView({
+  triageId: "tri_7",
+  subject: "result",
+  observationId: "obs_000300_att_3",
+  attemptId: "att_3",
+  intentId: "int_3",
+  testedClaim: "Fact check confirmed: The limit is 30 requests a minute.",
+  resultLine: "Request 185 shows the documented limit.",
+});
+const RESULT_HELD = intentView({
+  intentId: "int_3",
+  question: "Read the limits route.",
+  status: "open",
+  attempts: 1,
+  attemptList: [attempt({ attemptId: "att_3", triage: [RESULT_PENDING] })],
+  triagePending: [RESULT_PENDING],
+  heldByTriage: true,
+});
+
 const OBSERVATION: GoalObservationView = {
   observationId: "obs_000231_att_1",
   intentId: "int_1",
@@ -256,6 +280,62 @@ const cardButton = (name: string): HTMLButtonElement => {
 
 const calls = (fake: FakeServer, method: string) =>
   fake.calls.filter((call) => call.method === method);
+
+describe("an observation its own attempt's result check contests (F5 review 1, L8 / M3)", () => {
+  test("its row carries the mark beside its triage chip, with who dismissed the result and why; an uncontested one has none", async () => {
+    await openGoal("int_1", (fake) => {
+      fake.onGoalObservations = () =>
+        ok({
+          observations: [
+            {
+              ...OBSERVATION,
+              triage: {
+                triageId: "tri_3",
+                status: "valid",
+                cause: null,
+                decidedBy: "triager",
+                contested: {
+                  triageId: "tri_8",
+                  reason: "6204 shows the limit documented, not enforced.",
+                  decidedBy: "triager",
+                },
+              },
+            },
+          ],
+        });
+    });
+    const chips = [...document.querySelectorAll("[data-triage-status]")];
+    expect(chips.map((each) => text(each))).toEqual(["Triage · valid"]);
+    const mark = document.querySelector("[data-contested]");
+    expect(text(mark)).toBe("Contested by its attempt's result check");
+    expect(mark?.getAttribute("title")).toBe(
+      "The triager dismissed the result this attempt ended with over a request this observation cites: 6204 shows the limit documented, not enforced. The observation still stands; bit does not decide between the two checks.",
+    );
+  });
+
+  test("an observation whose triage is uncontested shows no mark", async () => {
+    await openGoal("int_1");
+    expect(document.querySelector("[data-contested]")).toBeNull();
+  });
+});
+
+describe("the triage-pending card on a result (F5 review 1, L1)", () => {
+  test("it names the result, never the observation the result rests on", async () => {
+    await openGoal("int_3", (fake) => {
+      fake.onIntents = () => ok({ intents: [HELD, CHECKING, RESULT_HELD] });
+    });
+    const head = text(
+      document.querySelector('[data-triage="tri_7"].triage-card .head'),
+    );
+    expect(head).toBe(
+      "Triage pending · the result this attempt ended with could not be checked · holds this intent open Proxy unreachable",
+    );
+    expect(head).not.toContain("obs_000300");
+    expect(
+      text(document.querySelector('[data-triage="tri_7"].triage-card .claim')),
+    ).toBe("Fact check confirmed: The limit is 30 requests a minute.");
+  });
+});
 
 describe("the triage-pending card on an intent (A9b K6)", () => {
   test("it leads with the cause and that nothing waits on the worker, shows the positive and its cited requests, and offers the three ways forward", async () => {
@@ -408,6 +488,47 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
       "The triager is checking this positive now. The intent stays open until it answers.",
     );
     expect(checking?.querySelectorAll("button.btn").length).toBe(0);
+  });
+});
+
+describe("the triage records' summary when the newest check is a dismissal (F5 fix round 1, found live)", () => {
+  test("a valid observation followed by a dismissed result reads '1 dismissed', never '1 dismissed, then dismissed'", async () => {
+    const VALID = triageView({
+      triageId: "tri_20",
+      status: "valid",
+      cause: null,
+      decidedBy: "triager",
+    });
+    const RESULT_DISMISSED = triageView({
+      triageId: "tri_21",
+      subject: "result",
+      status: "dismissed",
+      cause: null,
+      decidedBy: "triager",
+      testedClaim: "Fact check confirmed: The limit is enforced.",
+    });
+    await openGoal("int_1", (fake) => {
+      fake.onIntents = () =>
+        ok({
+          intents: [
+            intentView({
+              intentId: "int_1",
+              question: "Can one tenant read another's invoice?",
+              status: "open",
+              attempts: 1,
+              attemptList: [attempt({ triage: [VALID, RESULT_DISMISSED] })],
+            }),
+            CHECKING,
+          ],
+        });
+    });
+    expect(
+      text(
+        document.querySelector(
+          'li[data-attempt="att_1"] [data-triage-records] summary',
+        ),
+      ),
+    ).toBe("Triage · 2 checks · 1 dismissed");
   });
 });
 
@@ -679,6 +800,24 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     });
   });
 
+  test("a running check of a result says so, never naming the observation the result rests on (F5 review 1, L1)", () => {
+    const live = (subject?: "result") =>
+      checkLine({
+        state: "live",
+        check: {
+          ...CHECK.check!,
+          observationId: "obs_000300_att_3",
+          ...(subject === undefined ? {} : { subject }),
+        },
+      }).text;
+    expect(live("result")).toBe(
+      "Checking the result an attempt ended with against the requests its positives cite",
+    );
+    expect(live()).toBe(
+      "Checking obs_000300_att_3 against the requests it cites",
+    );
+  });
+
   test("the agent filter's heading for checks promises nothing about what a check can do (F4 review 1, M1)", async () => {
     await openSessions(answer);
     const group = document.querySelector(".agent-filter optgroup");
@@ -728,5 +867,28 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     ).toBe(
       `${SENTENCE} On a Claude Code instance it runs only what that instance's settings allow.`,
     );
+  });
+
+  test("a Pi check whose instance is no longer configured still says it was not confined: the run recorded its driver (F4 review 2, N2)", async () => {
+    const { fake } = await openSessions(() => ({
+      sessions: [CHECK],
+      checks: 0,
+    }));
+    fake.onTriageSession = (_b, targetId, runId) => {
+      const view = triageSessionView({ targetId, runId });
+      // An instance the page's harness list does not hold, and the driver the run kept.
+      return ok({
+        ...view,
+        run: { ...view.run, instanceId: "pi-removed", driver: "pi" },
+      });
+    };
+    click(document.querySelector(".rows .row-item a.row") as HTMLElement);
+    await settle();
+    await settle();
+    expect(
+      text(
+        document.querySelector('.check [data-warning="triager-unconfined"]'),
+      ),
+    ).toContain("On Pi a check is not confined to reading");
   });
 });

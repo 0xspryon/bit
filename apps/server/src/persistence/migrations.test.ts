@@ -342,6 +342,7 @@ describe("a fresh database", () => {
       "asset_scope_labels",
       "assets",
       "attempt_goal_messages",
+      "attempt_reads",
       "attempt_recoveries",
       "attempt_steers",
       "attempts",
@@ -354,6 +355,8 @@ describe("a fresh database", () => {
       "fact_history",
       "fact_revisions",
       "facts",
+      "finding_intent_links",
+      "finding_intent_markers",
       "goal_critical_actions",
       "goal_defaults",
       "goal_sessions",
@@ -1443,6 +1446,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [33, "facts"],
       [34, "goal_session_facts"],
       [35, "citations_and_triage"],
+      [36, "intent_kinds"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2897,10 +2901,14 @@ describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
         return {
           columns: columns
             .map((column) => column.name)
-            // 0031's `end_inconclusive_reason` has its own tests below.
+            // 0031's `end_inconclusive_reason` and 0036's result columns have their own
+            // tests below.
             .filter(
               (name) =>
-                name.startsWith("end_") && name !== "end_inconclusive_reason",
+                name.startsWith("end_") &&
+                name !== "end_inconclusive_reason" &&
+                name !== "end_result" &&
+                name !== "end_marker_results",
             ),
           kept,
           fresh,
@@ -3431,7 +3439,14 @@ describe("0032: the operator's skills, and the skills an intent's workers get (f
         };
       }),
     );
-    expect(after.intents).toEqual(intentsBefore);
+    // As they were; 0036 makes every older intent an exploration one, with no statement.
+    expect(after.intents).toEqual(
+      intentsBefore.map((row) => ({
+        ...row,
+        kind: "exploration",
+        statement: null,
+      })),
+    );
     expect(after.counts).toEqual([
       { table: "skill_records", rows: 0 },
       { table: "skill_scans", rows: 0 },
@@ -3542,7 +3557,13 @@ describe("0033: a target's facts (findings loop F2)", () => {
     );
     // The old attempt is as it was, with no revision invented for it.
     expect(after.attempts).toEqual(
-      rowsBefore.map((row) => ({ ...row, facts_revision: null })),
+      rowsBefore.map((row) => ({
+        ...row,
+        facts_revision: null,
+        // 0036's result columns: an older attempt gave none.
+        end_result: null,
+        end_marker_results: null,
+      })),
     );
     expect(after.counts).toEqual([
       { table: "facts", rows: 0 },
@@ -3681,5 +3702,136 @@ describe("0034: the facts a goal-agent session was last told (findings loop F2, 
       factsRevision: null,
       systemPrompt: "PERSONA AND RULES, NO FACTS",
     });
+  });
+});
+
+describe("0036: intent kinds, results and the read gate (findings loop F5)", () => {
+  test("upgrading a 0035 database makes every intent an exploration one, keeps its triage rows as observation claims, and leaves the hidden-dismissal view working", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 36,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("attempt_reads");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+              provider_id, model_id, status, started_at)
+            VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 3)`;
+        // Two positives of the attempt: one the triager found valid, one dismissed
+        // after it was recorded — which the view must go on hiding.
+        for (const [id, sequence] of [
+          ["o-valid", 1],
+          ["o-dismissed", 2],
+        ] as const)
+          yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+                intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+                outcome, interpretation, limitations, untested_dimensions, recorded_at,
+                setup, cases)
+              VALUES (${id}, ${sequence}, 'case_based', 't', 'i-1', 'a-1', 's', 'w',
+                'A claim', 'positive', 'i', '[]', '[]', 4, 'setup', '[]')`;
+        for (const [id, observation, status] of [
+          ["tri-1", "o-valid", "valid"],
+          ["tri-2", "o-dismissed", "dismissed"],
+        ] as const)
+          yield* sql`INSERT INTO observation_triage (id, target_id, intent_id, attempt_id,
+                operation_key, operation_id, caller_scope, harness_session_id, worker_id,
+                request_hash, claim_key, tested_claim, result_line, input, requests,
+                observation_id, status, created_at, updated_at)
+              VALUES (${id}, 't', 'i-1', 'a-1', ${`k-${id}`}, ${`op-${id}`}, 't/a-1', 's',
+                'w', 'h', 'c', 'A claim', 'r', '{}', '[]', ${observation}, ${status}, 5, 5)`;
+        yield* sql`INSERT INTO triage_runs (id, triage_id, target_id, number, trigger,
+              harness_instance_id, started_at)
+            VALUES ('run-1', 'tri-1', 't', 1, 'call', 'pi-main', 6)`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        // A result's claim may rest on an observation that already has its own triage
+        // row: the one-row-per-observation index holds observation claims only.
+        yield* sql`INSERT INTO observation_triage (id, target_id, intent_id, attempt_id,
+              operation_key, operation_id, caller_scope, harness_session_id, worker_id,
+              request_hash, claim_key, tested_claim, result_line, input, requests,
+              observation_id, status, subject, created_at, updated_at)
+            VALUES ('tri-result', 't', 'i-1', 'a-1', 'k-result', 'op-result', 't/a-1', 's',
+              'w', 'h', 'c2', 'Fact check confirmed', 'r', '{}', '[]', 'o-valid',
+              'dismissed', 'result', 7, 7)`;
+        const second = yield* Effect.result(
+          sql`INSERT INTO observation_triage (id, target_id, intent_id, attempt_id,
+                operation_key, operation_id, caller_scope, harness_session_id, worker_id,
+                request_hash, claim_key, tested_claim, result_line, input, requests,
+                observation_id, status, created_at, updated_at)
+              VALUES ('tri-twice', 't', 'i-1', 'a-1', 'k-twice', 'op-twice', 't/a-1', 's',
+                'w', 'h', 'c3', 'A claim', 'r', '{}', '[]', 'o-valid', 'valid', 8, 8)`,
+        );
+        const badKind = yield* Effect.result(
+          sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status, kind)
+              VALUES ('i-bad', 'g-1', 't', 'q', 9, 'open', 'hunch')`,
+        );
+        return {
+          intents: yield* sql<{
+            id: string;
+            kind: string;
+            statement: string | null;
+          }>`SELECT id, kind, statement FROM intents ORDER BY id`,
+          triage: yield* sql<{
+            id: string;
+            subject: string;
+          }>`SELECT id, subject FROM observation_triage ORDER BY id`,
+          counted: yield* sql<{
+            id: string;
+          }>`SELECT id FROM counted_observations ORDER BY id`,
+          run: yield* sql<{
+            driver: string | null;
+          }>`SELECT driver FROM triage_runs WHERE id = 'run-1'`,
+          attempt: yield* sql<{
+            end_result: string | null;
+            end_marker_results: string | null;
+          }>`SELECT end_result, end_marker_results FROM attempts WHERE id = 'a-1'`,
+          empty: yield* sql<{ rows: number }>`
+            SELECT (SELECT COUNT(*) FROM finding_intent_markers)
+                 + (SELECT COUNT(*) FROM finding_intent_links)
+                 + (SELECT COUNT(*) FROM attempt_reads) AS rows`,
+          second: second._tag,
+          badKind: badKind._tag,
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    expect(after.intents).toEqual([
+      { id: "i-1", kind: "exploration", statement: null },
+    ]);
+    // Every claim that was there is an observation's; the one written since is a result's.
+    expect(after.triage).toEqual([
+      { id: "tri-1", subject: "observation" },
+      { id: "tri-2", subject: "observation" },
+      { id: "tri-result", subject: "result" },
+    ]);
+    // The dismissed observation stays hidden. The valid one stays counted although a
+    // dismissed *result* rests on it: a result's dismissal hides no observation.
+    expect(after.counted).toEqual([{ id: "o-valid" }]);
+    // A second observation claim on one observation is still refused.
+    expect(after.second).toBe("Failure");
+    expect(after.badKind).toBe("Failure");
+    // A run from before the column recorded no driver; an attempt, no result.
+    expect(after.run).toEqual([{ driver: null }]);
+    expect(after.attempt).toEqual([
+      { end_result: null, end_marker_results: null },
+    ]);
+    expect(after.empty).toEqual([{ rows: 0 }]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
   });
 });

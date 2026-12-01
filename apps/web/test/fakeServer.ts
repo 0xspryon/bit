@@ -755,7 +755,7 @@ export const roundNarration = (
     replayItem(0, "turn.reply", "Two dimensions have no work out.", {
       roundId: "rnd_1",
     }),
-    replayItem(1, "turn.other", "add_intent", {
+    replayItem(1, "turn.other", "create_exploration_intent", {
       roundId: "rnd_1",
       headline: "tool",
     }),
@@ -1126,8 +1126,8 @@ export const liveActivity = (over: Partial<LiveItem> = {}): LiveItem =>
  * One call to a tool **this application registered**, named the way a driver names it.
  *
  * **The reason this helper exists is a shipped bug.** The planner chat's merge rule is keyed
- * on `add_intent`, and against a real round it matched nothing: a planner's tools arrive over
- * MCP, so the name on the wire is `mcp__bit-<roundId>__add_intent` under Claude Code. Two
+ * on `create_exploration_intent`, and against a real round it matched nothing: a planner's tools arrive over
+ * MCP, so the name on the wire is `mcp__bit-<roundId>__create_exploration_intent` under Claude Code. Two
  * test suites fabricated the bare name in both
  * fields and therefore asserted the implementation against a tool-name space the server never
  * produces — so neither could have caught it.

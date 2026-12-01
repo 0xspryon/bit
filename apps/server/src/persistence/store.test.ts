@@ -2833,7 +2833,11 @@ describe("one transaction per mutation", () => {
       ["seed_attempt", null],
       ["record_asset", "a-1"],
       ["record_observation", "o-1"],
-      ["add_intent", "i-1"],
+      [
+        // The stored operation keeps the name the tool had before intent kinds (F5).
+        "add_intent",
+        "i-1",
+      ],
     ]);
 
     // Caller authority is separate again, and a host-created intent carries no attempt

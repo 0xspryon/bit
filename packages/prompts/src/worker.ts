@@ -14,6 +14,12 @@
  * Every block owns the blank line after it, so an absent one — nothing in scope, nothing
  * interrupted — leaves no gap.
  */
+import {
+  markerLines,
+  type IntentKind,
+  type IntentMarker,
+} from "@bit/contracts";
+
 import { block, text, type TemplateSpec } from "./template";
 
 /**
@@ -89,6 +95,11 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   any other verdict, and with none. An inconclusive observation names its reason the
   same way, in record_observation's inconclusive_reason.
 - reason: one paragraph — why that verdict, naming the observation ids it rests on.
+- the result: on any intent but an exploration one, the result goes beside the verdict
+  in the one field your task names — finding_result, fact_check_result or
+  verification_result — and it is never an observation. An exploration intent takes no
+  result. bit refuses a result that does not fit and says what does; your attempt
+  carries on.
 - handoff_summary: unless the verdict is positive, a note to the worker who continues this
   intent: what you tried, naming the requests and endpoints; what you saw; what you could
   not tell; and what you would try next.
@@ -228,6 +239,118 @@ export const intentSkillsNote = (skills: readonly string[]): string =>
     ? ""
     : `Skills for this intent: ${skills.join(", ")}. Open one when you are about to do what it describes.
 `;
+
+/* ── The intent's kind, as its worker reads it (findings loop F5) ──────────── */
+
+/** What {@link intentKindSection} is built from: the intent as stored. */
+export interface IntentKindBrief {
+  readonly intentId: string;
+  readonly kind: IntentKind;
+  /** A finding intent's declared markers, with their ids. */
+  readonly markers?: readonly IntentMarker[] | undefined;
+  /** The exploration intents a finding intent builds on. */
+  readonly linkedIntentIds?: readonly string[] | undefined;
+  /** What a fact-check intent checks. */
+  readonly statement?: string | null | undefined;
+  /**
+   * How many earlier attempts of a finding intent ended *markers absent* (F5 review 1, L4).
+   * Above zero, the section tells this worker to re-run the markers itself.
+   */
+  readonly reportedAbsent?: number | undefined;
+}
+
+/**
+ * What a worker is told about its intent's kind, after the intent's own words: what the
+ * kind asks of it, a finding intent's markers verbatim and the intents to read first, and
+ * the exact shape its `end_attempt` takes. Nothing for an exploration intent, whose brief
+ * is what it always was.
+ *
+ * It travels **inside the intent's question** ({@link withIntentKind}), not as a variable or
+ * block of its own. A target's own brief file can leave out any optional variable, but not
+ * the question — a file without it is not offered, and bit sends its stored text instead —
+ * so this reaches a worker whatever file the operator wrote. The alternative, a locked
+ * block of its own, would have put every brief file already on disk out of use until its
+ * owner edited it (F5 review 1, M5).
+ *
+ * So does the **re-run note** after a worker reported the markers absent
+ * ({@link findingRerunNote}, F5 review 1, L4): it used to ride in the handoff's optional
+ * summary, where a file that leaves the summary out dropped it.
+ */
+export const intentKindSection = (intent: IntentKindBrief): string => {
+  const recording =
+    "Record what you learn on the way with record_observation, as always: an observation is knowledge, and the result goes in end_attempt.";
+  if (intent.kind === "finding") {
+    const linked = intent.linkedIntentIds ?? [];
+    return [
+      `THIS IS A FINDING INTENT (${intent.intentId}). The text above is a claim, not a question: you confirm it, or fail to confirm it, against markers the planner declared before you started. They are fixed. Check each one.`,
+      "",
+      "Markers:",
+      ...markerLines(intent.markers ?? []).map((line) => `- ${line}`),
+      "A present marker is what you see when the claim holds. An absent marker is what you see when it is false — not merely that the present marker is missing. The negative control proves your setup worked: run it in this attempt, whatever the answer.",
+      ...((intent.reportedAbsent ?? 0) > 0
+        ? ["", findingRerunNote(intent.reportedAbsent ?? 0)]
+        : []),
+      ...(linked.length === 0
+        ? []
+        : [
+            "",
+            "It builds on these exploration intents. Read each one first with read_intent(intent_id) — its question, its attempts and every observation in full. bit refuses what you record until you have read them all:",
+            ...linked.map((id) => `- ${id}`),
+          ]),
+      "",
+      "How it ends, with end_attempt:",
+      '- You saw a present marker: record it with record_observation as a positive, citing the request, then verdict "positive" with no finding_result — and marker_results, one entry per marker, saying what you saw of each.',
+      '- The markers are absent: verdict "negative", finding_result "markers_absent", and marker_results with one entry per marker ("observed", "not_observed" or "not_checked", and a note naming the request). bit accepts it only when every negative control is "observed": an absent result from a setup that did not work says nothing, and is refused. It also needs an observation of this attempt that cites a stored request: record what you saw of the markers and the control with record_observation first, outcome "negative", listing the requests.',
+      '- You could not decide: verdict "inconclusive", finding_result "inconclusive", inconclusive_reason, and marker_results for what you did check.',
+      recording,
+    ].join("\n");
+  }
+  if (intent.kind === "fact_check")
+    return [
+      `THIS IS A FACT-CHECK INTENT (${intent.intentId}). Check one statement about the target, and nothing else:`,
+      `  ${(intent.statement ?? "").trim()}`,
+      "The check must be able to come out either way: do not assume the statement is true. The statement is fixed: you cannot change, narrow or rescope it, in your reason or anywhere else. If your requests show only part of it, it is not confirmed.",
+      "",
+      "How it ends, with end_attempt:",
+      '- The requests show it: record that with record_observation as a positive, citing them, then verdict "positive" with fact_check_result "confirmed". A triager checks the result against the requests you cited before your attempt ends; if it dismisses the result you are told why and your attempt carries on.',
+      '- The requests show otherwise: verdict "negative" with fact_check_result "not_confirmed".',
+      '- You could not tell: verdict "inconclusive" with fact_check_result "not_confirmed" and inconclusive_reason.',
+      recording,
+    ].join("\n");
+  if (intent.kind === "verification")
+    return [
+      `THIS IS A VERIFICATION INTENT (${intent.intentId}). Re-run what the text above describes and report whether it reproduces. Never infer "fixed" from a failed reproduction: a request that no longer works may mean the session, the account or the route changed. Record anything new you notice as an observation; do not chase it.`,
+      "",
+      "How it ends, with end_attempt:",
+      '- It reproduces: record that with record_observation as a positive, citing the requests, then verdict "positive" with verification_result "reproduced". A triager checks the result against the requests you cited before your attempt ends. What you were asked to reproduce is fixed: reproduced only in part, it is not reproduced.',
+      '- It does not: verdict "negative" with verification_result "not_reproduced".',
+      '- You could not tell: verdict "inconclusive" with verification_result "inconclusive" and inconclusive_reason.',
+      recording,
+    ].join("\n");
+  return "";
+};
+
+/** An intent's question as its worker's brief carries it: with its kind's section after it. */
+export const withIntentKind = (
+  question: string,
+  intent: IntentKindBrief,
+): string => {
+  const section = intentKindSection(intent);
+  return section === "" ? question : `${question}\n\n${section}`;
+};
+
+/**
+ * What a worker on a **finding** intent is told when an earlier worker of it ended *markers
+ * absent* (findings loop F5): negatives are not triaged, so the guard is the chain — the
+ * next worker checks, it does not take the "no" on trust.
+ *
+ * It names the one thing a handoff's own text may say otherwise: the stock handoff tells a
+ * worker not to repeat what the one before it tried, and an operator's file may say the
+ * same in its own words. For the markers of a finding intent that does not hold, and the
+ * note says so in the place no file can drop ({@link intentKindSection}).
+ */
+export const findingRerunNote = (reportedAbsent: number): string =>
+  `${reportedAbsent === 1 ? "A worker before you" : `${String(reportedAbsent)} workers before you`} reported these markers absent. That is a claim to check, not a result: re-run every marker and the negative control yourself, with your own requests, and report what you see — whether or not it agrees with ${reportedAbsent === 1 ? "its" : "their"} summary. This holds even where this brief tells you not to repeat what an earlier worker tried: on a finding intent the markers are re-run by every worker.`;
 
 export const WORKER_BRIEF_SPEC: TemplateSpec = {
   variables: [
@@ -481,9 +604,10 @@ Its last requests:
 
 You can read every earlier attempt of this intent yourself: list_attempts lists them, and
 read_attempt(attempt_id) gives one attempt's status, worker, handoff summary, observations
-and transcript as far as bit can read it. Don't repeat what it tried. Start from what it
-ruled out, and say in your first note which of its requests you are building on. Record
-what you observe with record_observation, as always, and end with end_attempt.
+and transcript as far as bit can read it. Don't repeat what it tried, except where the
+intent above asks you to re-run something yourself. Start from what it ruled out, and say
+in your first note which of its requests you are building on. Record what you observe with
+record_observation, as always, and end with end_attempt.
 `),
   block("folders"),
   block("data_rule"),

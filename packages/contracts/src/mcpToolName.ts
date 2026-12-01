@@ -3,14 +3,14 @@
  *
  * ## Why this is a module and not two template literals
  *
- * A planner round's tools reach it over MCP, and Claude Code renames them on the way in. The round's own view has to recognise `add_intent` to apply the
+ * A planner round's tools reach it over MCP, and Claude Code renames them on the way in. The round's own view has to recognise `create_exploration_intent` to apply the
  * pending-until-recorded merge rule — the rule the planner chat exists for — and against a
  * real round it never did, because the name on the wire is not the name in the toolkit:
  *
  * | Driver | Observed form | Evidence |
  * | --- | --- | --- |
- * | Claude Code | `mcp__bit-rnd_…__add_intent` | read out of a live round's DOM |
- * | Pi | `bit_add_intent` | bit's own extension registers each tool so (`piBitTools.extension.ts`) |
+ * | Claude Code | `mcp__bit-rnd_…__create_exploration_intent` | read out of a live round's DOM |
+ * | Pi | `bit_create_exploration_intent` | bit's own extension registers each tool so (`piBitTools.extension.ts`) |
  *
  * Pi's prefix is bit's too: the extension names every tool it relays {@link piToolName}, so
  * that a Pi built-in can never shadow one. Until goal port D1 only the Claude Code form was
@@ -31,7 +31,7 @@
  * because two test suites fabricated the bare name: they asserted the implementation
  * against a tool-name space the system never produces, so nothing could have caught it. A
  * fixture that builds its name from the same module the reducer is written against cannot
- * drift from the reducer; one that types `"add_intent"` by hand already had.
+ * drift from the reducer; one that types `"create_exploration_intent"` by hand already had.
  *
  * Browser-safe: no imports at all. It is in contracts rather than in the server because
  * the web's own tests have to reach the constructors, and because the reduced name is a

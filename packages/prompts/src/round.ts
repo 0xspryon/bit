@@ -34,7 +34,7 @@
  * - `worker_files` (main agent only) — where a worker's files are ({@link WORKER_FILES_RULE}),
  *   locked so an operator's saved edit of the opening still carries it (thin briefing fix 1).
  * - `worker_skills` (main agent only) — the worker skills the target offers, one line each
- *   ({@link workerSkillsBlock}): what `add_intent`'s `worker_skills` may name (findings F3).
+ *   ({@link workerSkillsBlock}): what `create_exploration_intent`'s `worker_skills` may name (findings F3).
  * - `facts` — the target's approved facts, word for word, as they stand when the stage's
  *   prompt is built (`facts.ts`, findings loop F2).
  * - `scope` — the authorized testing scope, above any directive so a steer cannot read as
@@ -95,7 +95,7 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
    Plan from claims, flows and open questions.
 4. Open questions: uninvestigated open questions are the first candidates for new
    directions: each is a gap a worker named and nobody has tested. To take one on, put
-   its exact address (obs_…#uN) in addresses_dimensions — add_intent's
+   its exact address (obs_…#uN) in addresses_dimensions — create_exploration_intent's
    addresses_dimension, for an intent. Nothing is inferred from wording, and nothing
    closes a question: its grouping says only what has been recorded against it.
 5. Intents: a completed outcome speaks to its thesis under the conditions tested,
@@ -104,7 +104,15 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
    out adjacent directions, other actors, other endpoints or other conditions that are
    in scope. Do not generalise a rejection reason. Exclusions that cover more than
    one intent are scope entries, shown in the Scope block.
-6. "Untested known endpoints" is a hint about coverage, not a gap list.`;
+6. "Untested known endpoints" is a hint about coverage, not a gap list.
+7. Intent kinds: the sections above are for exploration intents, whose observations
+   answer a question. A finding intent and a fact check are each folded to one line
+   in their own section, in their own words: "not confirmed · markers absent · 2
+   workers" is a claim two workers failed to confirm — one worker's no is weaker than
+   three, and it is never "negative"; "checked: not confirmed" leaves a statement
+   where it stood. read_intent(intent_id) gives the markers, each worker's result
+   and the observations. On an observation's line, "→ <intent id>" names the finding
+   intent that built on its intent: that lead has been taken up.`;
 
 /**
  * Where a worker's files are, for the agents that plan from its work (thin briefing 5,
@@ -158,12 +166,12 @@ export const workerSkillsBlock = (
   skills.length === 0
     ? `${WORKER_SKILLS_HEADING}
 
-This target offers no worker skills: leave add_intent's worker_skills out.`
+This target offers no worker skills: leave create_exploration_intent's worker_skills out.`
     : `${WORKER_SKILLS_HEADING}
 
 A worker skill is a written procedure a worker opens when it is about to do what the
 skill describes. For each intent you promote, pass the skills its test calls for in
-add_intent's worker_skills, by name, the most important first: its workers are handed
+create_exploration_intent's worker_skills, by name, the most important first: its workers are handed
 exactly those and no others. Choose from the descriptions below; leave worker_skills
 out when none fits.
 
@@ -173,7 +181,7 @@ ${skills.map((skill) => `- ${skill.name} — ${skill.description}`).join("\n")}`
 export const WORKER_SKILLS_BLOCK = {
   id: "worker_skills",
   label: "Worker skills",
-  why: "Inserted by the app: the worker skills this target offers, one line each, which add_intent's worker_skills may name.",
+  why: "Inserted by the app: the worker skills this target offers, one line each, which create_exploration_intent's worker_skills may name.",
 } as const;
 
 const SCOPE_BLOCK = {
@@ -190,7 +198,7 @@ export const MAIN_OPENING_SPEC: TemplateSpec = {
       name: "round_intents_limit",
       required: true,
       description:
-        "Intents per round: the most this round may promote. add_intent refuses past it",
+        "Intents per round: the most this round may promote. create_exploration_intent refuses past it",
       mock: "5",
     },
     {
@@ -237,11 +245,11 @@ not a task list and not a plan of work.
 
 You may promote at most {{ V.round_intents_limit }} intent(s) in this round. Fewer is
 a legitimate answer and zero is a legitimate answer. The limit is a property of this
-round and cannot be raised; add_intent tells you how many remain, and refuses once
+round and cannot be raised; create_exploration_intent tells you how many remain, and refuses once
 they are spent.
 
 For each draft, decide one of three things:
-- PROMOTE it with add_intent, passing its from_draft_id. You may rewrite its question,
+- PROMOTE it with create_exploration_intent, passing its from_draft_id. You may rewrite its question,
   taking the suggestions later stages appended to it into account.
 - CLOSE it with close_draft when attempts already in the graph answer it: cite those
   attempts and the conditions they tested under. A closed draft is not run and is not
@@ -257,6 +265,21 @@ For each intent you promote, decide:
   appended a suggestion to it, by their stage number, or your own. Each runs on the
   harness and model that stage ran on. Leave it empty for the goal's default worker.
 
+INTENT KINDS
+
+Every intent has a kind, fixed when you create it, and one tool creates each:
+- create_exploration_intent: a question. Its workers answer it with observations.
+  This is the ordinary intent, and most of what you promote.
+- create_finding_intent: a claim you want confirmed against markers you declare now —
+  what a worker sees when the claim holds, what it sees when it does not, and the
+  negative control that proves the test itself worked. It names the exploration
+  intents of this goal it builds on, each of which must already have an observation.
+  Open one when observations point at one flaw, never to ask a question.
+- create_fact_check_intent: one statement about how the target behaves, checked by a
+  worker before you write intents that depend on it.
+All three count against this round's limit, and what this protocol says of
+create_exploration_intent's limit, approval and workers holds for each.
+
 HOW TO WORK
 
 1. Read your task with bit_read_task. Its briefing names every intent and every
@@ -265,8 +288,8 @@ HOW TO WORK
    asset. After it come every earlier stage's drafts and suggestions.
 2. Call list_open_questions. It reads the graph LIVE: a worker may have recorded
    something since the briefing was built, and it gives you the exact dimension
-   addresses add_intent takes. read_drafts reads this round's drafts live.
-3. Promote with add_intent and close with close_draft, anchoring each intent to the
+   addresses create_exploration_intent takes. read_drafts reads this round's drafts live.
+3. Promote with create_exploration_intent and close with close_draft, anchoring each intent to the
    observation it came out of, or to nothing at all if it is a new top-level
    direction.`),
   block("output_format"),
@@ -316,14 +339,14 @@ worker on course needs nothing from you. For one that is not:
   text(`WHAT TO AVOID
 
 Do not re-ask a question an intent already covers: list_open_questions shows which
-dimensions already have work out, and add_intent refuses a second live intent on
+dimensions already have work out, and create_exploration_intent refuses a second live intent on
 one dimension naming what it collided with. Do not anchor an intent to another
 intent — only a recorded observation may anchor one. Do not read 'negative' as
 'safe': an outcome speaks to its own tested claim under the cases that were run.
 
 IF YOUR TOOLS ARE NOT THERE
 
-Your tools are registered with this session over MCP. If add_intent and
+Your tools are registered with this session over MCP. If create_exploration_intent and
 record_round_disposition are not in your tool list on this turn, the registration
 has not reached you yet — it is a known timing fault in the harness, not something
 you can fix and not something to work around. Say plainly that the planner tools
@@ -553,9 +576,17 @@ export interface WhatChanged {
   readonly sinceRound: number | null;
   readonly intentsCompleted: readonly {
     readonly intentId: string;
-    /** "Positive", "Inconclusive", "Negative". */
+    /**
+     * "Positive", "Inconclusive", "Negative" for an exploration intent. For an intent of
+     * another kind ({@link kind}), where it stands in that kind's own words — "not
+     * confirmed · markers absent · 2 workers", "checked: not confirmed · 1 worker",
+     * "reproduced" — the same phrase its line in the briefing carries (F5 review 1, L5).
+     */
     readonly outcome: string;
+    /** A fact check's statement; any other intent's question. */
     readonly question: string;
+    /** "Finding", "Fact check", "Verification"; absent for an exploration intent. */
+    readonly kind?: string | undefined;
   }[];
   readonly attemptsEnded: readonly {
     readonly attemptId: string;
@@ -589,9 +620,12 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
   };
   section(
     "Intents that reached an outcome",
-    changed.intentsCompleted.map(
-      (intent) =>
-        `${intent.intentId} · Completed · ${intent.outcome} — ${intent.question}`,
+    changed.intentsCompleted.map((intent) =>
+      // One vocabulary (F5 review 1, L5): a finding intent is never "Negative" here and
+      // "not confirmed · markers absent · 2 workers" in its own section below.
+      intent.kind === undefined
+        ? `${intent.intentId} · Completed · ${intent.outcome} — ${intent.question}`
+        : `${intent.intentId} · ${intent.kind} · ${intent.outcome} — ${intent.question}`,
     ),
     "none",
   );
@@ -804,7 +838,7 @@ export interface StageDrafts {
 
 /**
  * Every earlier stage's drafts and suggestions, as one block of text: stage by stage, each
- * draft with its id (what `read_drafts`, `append_suggestion`, `add_intent`'s from_draft_id and
+ * draft with its id (what `read_drafts`, `append_suggestion`, `create_exploration_intent`'s from_draft_id and
  * `close_draft` take) and the suggestions later stages appended to it.
  */
 export const renderDrafts = (stages: readonly StageDrafts[]): string => {

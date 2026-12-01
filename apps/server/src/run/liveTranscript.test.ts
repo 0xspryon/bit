@@ -1161,7 +1161,7 @@ describe("projecting live activity", () => {
   test("a tool of ours is reduced to its bare name, in Claude Code's form and in Pi's", () => {
     /*
      * The bug this is the regression test for: the planner chat's merge rule is keyed on
-     * `add_intent`, and against a real round it matched nothing — a planner's tools arrive
+     * `create_exploration_intent`, and against a real round it matched nothing — a planner's tools arrive
      * over MCP, so the harness reports the name the server registered plus its own
      * separator. Every write rendered twice, no write state was computed and `unresolved`
      * was unreachable.
@@ -1174,8 +1174,8 @@ describe("projecting live activity", () => {
     const server = bitMcpServerName(roundId);
     // And Pi's form (goal port D1): bit's extension relays each tool as `bit_<tool>`.
     for (const wire of [
-      claudeCodeToolName(server, "add_intent"),
-      piToolName("add_intent"),
+      claudeCodeToolName(server, "create_exploration_intent"),
+      piToolName("create_exploration_intent"),
     ]) {
       const item = projectedItem(
         narration(
@@ -1191,7 +1191,7 @@ describe("projecting live activity", () => {
       // Raw for a reader matching it against the harness's own log…
       expect(item?.tool).toBe(wire);
       // …and reduced for anything matching it in code.
-      expect(item?.toolName).toBe("add_intent");
+      expect(item?.toolName).toBe("create_exploration_intent");
     }
   });
 
@@ -1211,7 +1211,10 @@ describe("projecting live activity", () => {
         {
           _tag: "toolCall",
           callId: "c2",
-          tool: claudeCodeToolName(bitMcpServerName("rnd_other"), "add_intent"),
+          tool: claudeCodeToolName(
+            bitMcpServerName("rnd_other"),
+            "create_exploration_intent",
+          ),
           input: "{}",
         },
         { subject: { _tag: "round", roundId: "rnd_live" } },

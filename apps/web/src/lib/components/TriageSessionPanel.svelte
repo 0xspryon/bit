@@ -19,6 +19,7 @@
     MAX_TRIAGE_DISMISSALS,
     TRIAGE_CAUSE_LABELS,
     type TriageSessionView,
+    triageClaimName,
   } from "@bit/contracts";
 
   import { triagerUnconfinedWarning } from "@bit/prompts";
@@ -42,9 +43,12 @@
     view === undefined
       ? undefined
       : triagerUnconfinedWarning(
-          app.harnesses.find(
-            (instance) => instance.instanceId === view.run.instanceId,
-          )?.driver,
+          // The driver the run recorded (F4 review 2, N2), so a check on an instance
+          // that has since been removed still says it was not confined.
+          view.run.driver ??
+            app.harnesses.find(
+              (instance) => instance.instanceId === view.run.instanceId,
+            )?.driver,
         ),
   );
 
@@ -168,7 +172,7 @@
     </button>
     {#if view !== undefined}
       <h2 class="check-title">
-        Triage · {view.triage.observationId ?? view.triage.triageId}
+        Triage · {triageClaimName(view.triage)}
       </h2>
       <span class="chip kind">Triager</span>
       <span class={["chip", "verdict", tone]} data-verdict={tone}

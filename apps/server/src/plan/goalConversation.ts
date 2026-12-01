@@ -807,7 +807,7 @@ const make = Effect.fnUntraced(function* () {
     { endpoints },
     {
       // The **goal** endpoint. A goal credential at the planner URL is a `401` before any
-      // tool list is produced — which is what makes "no `add_intent`" a property of the
+      // tool list is produced — which is what makes "no `create_exploration_intent`" a property of the
       // registration rather than of a filter.
       endpoint: (urls) => urls.goalMcp,
       // Full permissions (slice 6b): the role list's one map decides.

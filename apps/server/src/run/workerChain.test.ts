@@ -120,7 +120,9 @@ import {
   effectiveChain,
   handoffOutcomeOf,
   lastRequestsOf,
+  positiveVerdictVoided,
   renderTranscript,
+  unendedOutcomes,
 } from "./workerChain";
 import {
   WORKER_BRIEF,
@@ -131,6 +133,7 @@ import {
   attemptSteerMessage,
   renderWhatChanged,
   workerAttemptMessage,
+  findingRerunNote,
 } from "@bit/prompts";
 
 const directories: string[] = [];
@@ -896,7 +899,7 @@ describe("the chain's pure parts", () => {
       ],
       ["operator", operator.pill],
     ]);
-    // A default worker the main agent's add_intent stored with the goal's pill, too.
+    // A default worker the main agent's create_exploration_intent stored with the goal's pill, too.
     const stored = effectiveChain(
       {
         workers: [{ ...defaults, from: "default", stage: null }],
@@ -952,7 +955,7 @@ describe("the chain's pure parts", () => {
         { workers: [], suggestedWorkers: [], suggestion },
         defaults,
       )[0]?.pill;
-    // add_intent with only suggested_instance_id: nothing different from the pill.
+    // create_exploration_intent with only suggested_instance_id: nothing different from the pill.
     expect(
       chainOf({ instanceId: "pi-main", model: null, modelOptions: null }),
     ).toEqual(defaults.pill);
@@ -9504,6 +9507,808 @@ describe("a worker is told the facts its attempt started under (findings loop F2
         factsBlock(["FACT ONE.", "FACT TWO."]),
       );
       expect(await stampsOf(world, intentId)).toEqual([2, 2]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+/* ── A fact check and a verification are settled by a result, nothing else ──── */
+
+/**
+ * F5 review 1, F1. Seen live: a fact-check worker recorded a positive (triage valid), called
+ * `end_attempt` with `confirmed`, and was stopped while the result was checked; the operator
+ * dismissed the pending result and the intent completed *confirmed*, on the observation
+ * alone. For these two kinds only an end carrying the kind's positive result, over a claim
+ * nobody dismissed, is a Positive.
+ */
+describe("a fact check or a verification is Positive by its end's result alone (F5 review 1, F1)", () => {
+  /** An intent of one kind in the seeded goal, with `extra` workers after the default. */
+  const kindIntent = async (
+    world: World,
+    kind: "fact_check" | "verification" | "finding",
+    extra = 0,
+  ) => {
+    const lead = await seed(world, 0);
+    const intentId = `int-${kind}`;
+    await onStore(world, (store) =>
+      Effect.gen(function* () {
+        yield* store.addIntent(HOST, {
+          operationId: `op-${intentId}`,
+          goalId: "goal-1",
+          intentId,
+          question: "Measure it on a read-only route.",
+          anchorObservationIds: [],
+          addressesDimension: null,
+          kind,
+          ...(kind === "fact_check"
+            ? { statement: "The limit is 30 requests a minute, and enforced." }
+            : {}),
+        });
+        for (let index = 0; index < extra; index += 1)
+          yield* store.suggestWorker(HOST, intentId, {
+            definitionId: "worker",
+            pill: {
+              harness: null,
+              model: `model-${String(index + 2)}`,
+              thinking: null,
+            },
+            from: "operator",
+            stage: null,
+          });
+      }),
+    );
+    return { intentId, lead };
+  };
+
+  const callerOf = (world: World, attemptId: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.loadAttempt(attemptId, TARGET);
+        if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+        return {
+          _tag: "attempt" as const,
+          callerScope: callerScopeOf({
+            _tag: "attempt",
+            targetId: TARGET,
+            attemptId,
+          }),
+          targetId: TARGET,
+          intentId: row.intent_id,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        };
+      }),
+    );
+
+  /** A positive that cites a request, recorded as valid: what a result claim rests on. */
+  const citedPositive = async (world: World, attemptId: string) => {
+    const caller = await callerOf(world, attemptId);
+    return onStore(world, (store) =>
+      store.recordObservation(
+        caller,
+        multiCaseInput({
+          operationId: `obs-${attemptId}`,
+          outcome: "positive",
+          requests: [{ caidoId: "185", kind: "sent" }],
+        }),
+      ),
+    );
+  };
+
+  /** `end_attempt` with the kind's positive result, as far as its triage starting. */
+  const beginPositiveEnd = async (
+    world: World,
+    attemptId: string,
+    kind: "fact_check" | "verification",
+  ) => {
+    const caller = await callerOf(world, attemptId);
+    const begun = await onStore(world, (store) =>
+      store.beginAttemptEnd(caller, {
+        operationId: `end-${attemptId}`,
+        verdict: "positive",
+        reason: "Request 185 shows it.",
+        ...(kind === "fact_check"
+          ? { factCheckResult: "confirmed" as const }
+          : { verificationResult: "reproduced" as const }),
+      }),
+    );
+    if (begun._tag !== "started")
+      throw new Error(`expected a started result claim, got ${begun._tag}`);
+    return begun.triageId;
+  };
+
+  const chainKinds = (world: World, intentId: string) =>
+    onStore(world, (store) =>
+      Effect.map(store.intentEvents(intentId), (events) =>
+        events
+          .filter(
+            (event) =>
+              event.kind.startsWith("intent.chain.") ||
+              event.kind === "intent.completed",
+          )
+          .map((event) => event.kind),
+      ),
+    );
+
+  const afterTriage = (world: World, intentId: string) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        s.afterTriage({
+          targetId: TARGET,
+          intentId,
+          workspace: world.workspace,
+          title: "bit: shop",
+        }),
+      ),
+    );
+
+  const viewOf = async (world: World, intentId: string) => {
+    const views = await onStore(world, (store) =>
+      Effect.flatMap(store.intent(intentId), (intent) =>
+        intentViewsOf(store, intent === undefined ? [] : [intent]),
+      ),
+    );
+    const view = views[0];
+    if (view === undefined) throw new Error(`no view of ${intentId}`);
+    return view;
+  };
+
+  const listed = (world: World, intentId: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const intent = yield* store.intent(intentId);
+        const rows = yield* store.attemptsForIntent(intentId);
+        const observations = yield* store.observationsForIntent(intentId);
+        const dismissed = (yield* store.triagesForIntent(intentId)).filter(
+          (claim) => claim.status === "dismissed",
+        );
+        return rows.map((row, index) =>
+          attemptWire(
+            row,
+            index + 1,
+            observations.filter(
+              (observation) => observation.provenance.attemptId === row.id,
+            ),
+            rows,
+            dismissed.filter((claim) => claim.attemptId === row.id),
+            intent?.kind,
+          ),
+        );
+      }),
+    );
+
+  for (const kind of ["fact_check", "verification"] as const)
+    test(`${kind}: a worker that recorded a valid positive and never ended confirms nothing — no outcome, and no reader calls the attempt positive`, async () => {
+      const world = newWorld();
+      try {
+        const { intentId } = await kindIntent(world, kind);
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        await citedPositive(world, started.attemptId);
+        await release(world, started.harnessSessionId);
+        const done = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        // Open again with nothing derived: its one worker gave no result.
+        expect(done?.status).toBe("open");
+        const kinds = await chainKinds(world, intentId);
+        expect(kinds.at(-1)).toBe("intent.chain.no_result");
+        expect(kinds).not.toContain("intent.completed");
+        expect(
+          await onStore(world, (store) => store.chainRunOutcomes(intentId, 1)),
+        ).toEqual([]);
+        // The observation is still there, as knowledge.
+        expect(
+          await onStore(world, (store) =>
+            store.attemptOutcomes(started.attemptId),
+          ),
+        ).toEqual(["positive"]);
+        // The page and list_attempts agree: the attempt has no result.
+        const view = await viewOf(world, intentId);
+        expect(view.result?.state).toBe("open");
+        expect(view.attemptList[0]?.result).toBeNull();
+        expect(view.attemptList[0]?.observationCount).toBe(1);
+        expect((await listed(world, intentId))[0]?.result).toBeNull();
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+  test("an exploration and a finding intent are as they were: a positive observation with no end completes the intent", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_positive");
+      expect((await listed(world, intentId))[0]?.result).toBe("positive");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  /**
+   * The reviewer's live route: the result's triage is running when the operator stops the
+   * attempt. The attempt settles first; the cut-short check is then recorded pending.
+   */
+  const stoppedMidResultTriage = async (world: World) => {
+    const { intentId } = await kindIntent(world, "fact_check");
+    const started = await world.run(
+      Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+    );
+    await citedPositive(world, started.attemptId);
+    const triageId = await beginPositiveEnd(
+      world,
+      started.attemptId,
+      "fact_check",
+    );
+    const stopped = await world.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        s.stop(started.attemptId, "Enough for now."),
+      ),
+    );
+    expect(stopped.status).toBe("interrupted");
+    // Held for the check, not paused on the stop: its own result is still with the triager.
+    await until(
+      () => chainKinds(world, intentId),
+      (kinds) => kinds.at(-1) === "intent.chain.triage_pending",
+    );
+    // No end is on the row until the check is recorded.
+    expect(
+      (await attemptsOf(world, intentId))[0]?.end_verdict ?? null,
+    ).toBeNull();
+    await onStore(world, (store) =>
+      store.settleTriage(triageId, {
+        status: "pending",
+        cause: "triager_failed",
+        reason:
+          "its worker's attempt ended (interrupted) while the triager ran",
+      }),
+    );
+    // The end the worker gave is recorded with its claim, though the attempt was stopped.
+    const row = (await attemptsOf(world, intentId))[0];
+    expect(row?.status).toBe("interrupted");
+    expect(row?.end_verdict).toBe("positive");
+    expect(row?.end_result).toBe("confirmed");
+    return { intentId, started, triageId };
+  };
+
+  test("Stop during the result's triage, then the operator dismisses the pending result: never Confirmed", async () => {
+    const world = newWorld();
+    try {
+      const { intentId, started, triageId } =
+        await stoppedMidResultTriage(world);
+      await afterTriage(world, intentId);
+      await Bun.sleep(60);
+      // Still held: the claim is pending.
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      expect((await viewOf(world, intentId)).result?.state).toBe(
+        "triage_pending",
+      );
+
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "No request shows the limit enforced.",
+        }),
+      );
+      await afterTriage(world, intentId);
+      const kinds = await until(
+        () => chainKinds(world, intentId),
+        (found) => found.at(-1) !== "intent.chain.triage_pending",
+      );
+      // The stop is what is left: the chain pauses, and nothing was completed.
+      expect(kinds.at(-1)).toBe("intent.chain.paused");
+      expect(kinds).not.toContain("intent.completed");
+      const intent = await intentOf(world, intentId);
+      expect(intent?.status).toBe("open");
+      expect(
+        await onStore(world, (store) => store.chainRunOutcomes(intentId, 1)),
+      ).toEqual([]);
+      // Its positive observation still stands: it is knowledge, and decides nothing.
+      expect(
+        await onStore(world, (store) =>
+          store.attemptOutcomes(started.attemptId),
+        ),
+      ).toEqual(["positive"]);
+      // The page: no "Confirmed" above "dismissed by you".
+      const view = await viewOf(world, intentId);
+      expect(view.result?.state).toBe("open");
+      expect(view.attemptList[0]?.result).toBeNull();
+      expect(view.attemptList[0]?.positiveDismissed).toBe(true);
+      expect(view.attemptList[0]?.end?.result).toBe("confirmed");
+      // list_attempts: no result, and the dismissal said as the result's.
+      const wire = (await listed(world, intentId))[0];
+      expect(wire?.result).toBeNull();
+      expect(wire?.positives_dismissed?.[0]).toContain(
+        'ended with ("Fact check confirmed: The limit is 30 requests a minute, and enforced.") was dismissed afterwards by the operator',
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Stop during the result's triage, then the operator marks the pending result valid: Confirmed, on the end the worker gave", async () => {
+    const world = newWorld();
+    try {
+      const { intentId, triageId } = await stoppedMidResultTriage(world);
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "valid",
+          decidedBy: "operator",
+          reason: null,
+        }),
+      );
+      await afterTriage(world, intentId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "open" && intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_positive");
+      const view = await viewOf(world, intentId);
+      expect(view.result?.state).toBe("confirmed");
+      expect(view.attemptList[0]?.result).toBe("positive");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a Positive end with no result beside it is not one on a fact check (a row from outside the tool)", () => {
+    const base = { outcomes: ["positive"], dismissed: false };
+    expect(
+      positiveVerdictVoided({
+        ...base,
+        endVerdict: "positive",
+        kind: "fact_check",
+        endResult: null,
+      }),
+    ).toBe(true);
+    expect(
+      positiveVerdictVoided({
+        ...base,
+        endVerdict: "positive",
+        kind: "fact_check",
+        endResult: "confirmed",
+      }),
+    ).toBe(false);
+    expect(
+      positiveVerdictVoided({
+        ...base,
+        endVerdict: "positive",
+        kind: "verification",
+        endResult: "confirmed",
+      }),
+    ).toBe(true);
+    // A finding intent's positive end carries no result until reports exist (F6).
+    expect(
+      positiveVerdictVoided({
+        ...base,
+        endVerdict: "positive",
+        kind: "finding",
+        endResult: null,
+      }),
+    ).toBe(false);
+    // A dismissed result voids it whatever observation stands.
+    expect(
+      positiveVerdictVoided({
+        ...base,
+        endVerdict: "positive",
+        kind: "fact_check",
+        endResult: "confirmed",
+        resultDismissed: true,
+      }),
+    ).toBe(true);
+    expect(unendedOutcomes("fact_check", ["positive"])).toEqual([]);
+    expect(unendedOutcomes("verification", ["negative"])).toEqual([]);
+    expect(unendedOutcomes("finding", ["positive"])).toEqual(["positive"]);
+    expect(unendedOutcomes("exploration", ["positive"])).toEqual(["positive"]);
+  });
+});
+
+/* ── The kind section reaches every brief a worker can be given ────────────── */
+
+/**
+ * F5 review 1, L4 and L6. `intentKindSection` was tested as a function; that the supervisor
+ * puts it in a worker's brief was not — four mutants that dropped it from a fresh, a
+ * handoff and a resumed brief, and one that dropped the re-run note, all survived.
+ */
+describe("a finding intent's worker is told its kind in every brief it can be given (F5 review 1, L4 and L6)", () => {
+  const P1 = "alice's token returns an invoice whose account is B's";
+  const SECTION = "THIS IS A FINDING INTENT (int-finding).";
+  const RERUN = findingRerunNote(1);
+
+  const findingIntent = async (world: World, extra: number) => {
+    const lead = await seed(world, 0);
+    await onStore(world, (store) =>
+      Effect.gen(function* () {
+        yield* store.addIntent(HOST, {
+          operationId: "op-int-finding",
+          goalId: "goal-1",
+          intentId: "int-finding",
+          question: "GET /api/v2/invoices/{id} returns any invoice.",
+          anchorObservationIds: [],
+          addressesDimension: null,
+          kind: "finding",
+          markers: [
+            { kind: "present", text: P1 },
+            { kind: "absent", text: "the response is 403 with no invoice" },
+            { kind: "negative_control", text: "alice reads her own invoice" },
+          ],
+          linkedIntentIds: [lead],
+        });
+        for (let index = 0; index < extra; index += 1)
+          yield* store.suggestWorker(HOST, "int-finding", {
+            definitionId: "worker",
+            pill: { harness: null, model: "model-2", thinking: null },
+            from: "operator",
+            stage: null,
+          });
+      }),
+    );
+    return "int-finding";
+  };
+
+  /** `end_attempt` as a worker that found the markers absent over a control that held. */
+  const endAbsent = (world: World, attemptId: string, summary: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.loadAttempt(attemptId, TARGET);
+        if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+        const caller = {
+          _tag: "attempt" as const,
+          callerScope: callerScopeOf({
+            _tag: "attempt",
+            targetId: TARGET,
+            attemptId,
+          }),
+          targetId: TARGET,
+          intentId: row.intent_id,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        };
+        // Markers absent rests on a stored request (F5 review 1, L7).
+        yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: `obs-${attemptId}`,
+            outcome: "negative",
+            requests: [{ caidoId: "5031", kind: "sent" }],
+          }),
+        );
+        return yield* store.recordAttemptEnd(caller, {
+          operationId: `end-${attemptId}`,
+          verdict: "negative",
+          findingResult: "markers_absent",
+          markerResults: [
+            { marker: "P1", result: "not_observed" },
+            { marker: "A1", result: "observed" },
+            { marker: "N1", result: "observed" },
+          ],
+          reason: "The markers are absent; the control held.",
+          handoffSummary: summary,
+        });
+      }),
+    );
+
+  test("the first worker's brief: the claim, then its kind's section with the markers verbatim; nothing about an earlier 'no'", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await findingIntent(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const brief = await until(
+        () => world.briefing(started.attemptId, started.harnessSessionId),
+        (text) => text.includes("GET /api/v2/invoices/{id}"),
+      );
+      expect(brief).toContain(
+        `GET /api/v2/invoices/{id} returns any invoice.\n\n${SECTION}`,
+      );
+      expect(brief).toContain(`- P1 (present): ${P1}`);
+      expect(brief).toContain("- N1 (negative control): alice reads her own");
+      expect(brief).toContain("- int-goal-1");
+      expect(brief).not.toContain("reported these markers absent");
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the next worker after markers absent: its handoff carries the section and, inside the claim's own text, the note to re-run the markers; the summary is handed on untouched", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await findingIntent(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await endAbsent(world, started.attemptId, "P1 not seen on 12 ids.");
+      await release(world, started.harnessSessionId);
+      const attempts = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const second = attempts.find((row) => row.id !== started.attemptId);
+      const session = await until(
+        async () => second?.harness_session_id ?? "",
+        (sessionId) => world.fake.created.includes(sessionId),
+      );
+      const brief = await until(
+        () => world.briefing(second?.id ?? "", session),
+        (text) => text.includes("You are the next"),
+      );
+      expect(brief).toContain(SECTION);
+      expect(brief).toContain(`- P1 (present): ${P1}`);
+      // The note sits in the intent's text, between its markers and how it ends.
+      expect(brief).toContain(RERUN);
+      expect(brief.indexOf("The intent:")).toBeLessThan(brief.indexOf(RERUN));
+      expect(brief.indexOf(RERUN)).toBeLessThan(
+        brief.indexOf("Its conditions:"),
+      );
+      // The summary is the worker's own words, nothing appended to it.
+      expect(brief).toContain(
+        "What the last worker tried and saw:\nP1 not seen on 12 ids.\n\nIts last requests:",
+      );
+      // And the stock text no longer says the opposite below it.
+      expect(brief).toContain(
+        "Don't repeat what it tried, except where the\nintent above asks you to re-run something yourself.",
+      );
+      await release(world, session);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the opening's What changed block words a finding intent and a fact check as their own sections of the brief do — never 'Completed · Negative' (F5 review 1, L5)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await findingIntent(world, 0);
+      // A fact check of the same goal, by its statement.
+      await onStore(world, (store) =>
+        store.addIntent(HOST, {
+          operationId: "op-int-fact",
+          goalId: "goal-1",
+          intentId: "int-fact",
+          question: "Send 40 requests in a minute and read the answers.",
+          anchorObservationIds: [],
+          addressesDimension: null,
+          kind: "fact_check",
+          statement: "The limit is 30 requests a minute, and enforced.",
+        }),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await endAbsent(world, started.attemptId, "P1 not seen on 12 ids.");
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_negative",
+      );
+      const fact = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, "int-fact"))),
+      );
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(fact.attemptId, TARGET);
+          if (row === undefined) throw new Error("no attempt");
+          yield* store.recordAttemptEnd(
+            {
+              _tag: "attempt",
+              callerScope: callerScopeOf({
+                _tag: "attempt",
+                targetId: TARGET,
+                attemptId: fact.attemptId,
+              }),
+              targetId: TARGET,
+              intentId: "int-fact",
+              attemptId: fact.attemptId,
+              harnessSessionId: row.harness_session_id ?? "",
+              workerId: row.worker_id,
+              attemptFence: row.write_fence,
+            },
+            {
+              operationId: "end-fact",
+              verdict: "negative",
+              factCheckResult: "not_confirmed",
+              reason: "145 requests, no throttle.",
+              handoffSummary: "Sent 145 requests in a minute; all 200.",
+            },
+          );
+        }),
+      );
+      await release(world, fact.harnessSessionId);
+      await until(
+        () => intentOf(world, "int-fact"),
+        (intent) => intent?.status === "completed_negative",
+      );
+      const rendered = renderWhatChanged(
+        whatChangedOf(
+          await onStore(world, (store) => store.whatChangedSince("goal-1")),
+          [],
+        ),
+      );
+      expect(rendered).toContain(
+        "- int-finding · Finding · not confirmed · markers absent · 1 worker — GET /api/v2/invoices/{id} returns any invoice.",
+      );
+      // A fact check is named by its statement, in its own words.
+      expect(rendered).toContain(
+        "- int-fact · Fact check · checked: not confirmed · 1 worker — The limit is 30 requests a minute, and enforced.",
+      );
+      expect(rendered).not.toContain("Completed · Negative");
+      // The brief's own sections say the same of each.
+      const briefing = await onStore(world, (store) =>
+        buildGoalBriefing("goal-1").pipe(
+          Effect.provideService(ObservationStore, store),
+        ),
+      );
+      expect(briefing.rendered).toContain(
+        "- int-finding · not confirmed · markers absent · 1 worker — ",
+      );
+      expect(briefing.rendered).toContain(
+        "- int-fact · checked: not confirmed · 1 worker — ",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a worker resumed into its own session, and one resumed after a pause in a new session, both read the section", async () => {
+    for (const reopenable of [true, false]) {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = reopenable;
+        const intentId = await findingIntent(world, 0);
+        const paused = await pausedAttempt(world, intentId);
+        const resumed = await resumedOk(world, intentId, paused.attemptId);
+        // The reopened session keeps its id; a fresh one does not.
+        expect(resumed.harnessSessionId === paused.harnessSessionId).toBe(
+          reopenable,
+        );
+        const brief = await until(
+          () => taskOf(world, resumed.attemptId),
+          (text) => text.includes("GET /api/v2/invoices/{id}"),
+        );
+        expect(brief).toContain(SECTION);
+        expect(brief).toContain(`- P1 (present): ${P1}`);
+        await release(world, resumed.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    }
+  });
+});
+
+/* ── A contested observation is told to the next worker ────────────────────── */
+
+describe("the next worker is told which observations the attempt's own result check contests (F5 review 1, L8 / M3)", () => {
+  test("the handoff names the observation, who dismissed the result over a request it cites, and why — it is not dismissed, and still counts", async () => {
+    const world = newWorld();
+    try {
+      await seed(world, 0);
+      const intentId = "int-fact-contested";
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          yield* store.addIntent(HOST, {
+            operationId: `op-${intentId}`,
+            goalId: "goal-1",
+            intentId,
+            question: "Read the limits route, then send 40 requests.",
+            anchorObservationIds: [],
+            addressesDimension: null,
+            kind: "fact_check",
+            statement: "The route documents 30 a minute, and enforces it.",
+          });
+          yield* store.suggestWorker(HOST, intentId, {
+            definitionId: "worker",
+            pill: { harness: null, model: "model-2", thinking: null },
+            from: "operator",
+            stage: null,
+          });
+        }),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const REASON =
+        "185 shows the limit documented; no cited request shows it enforced.";
+      const observationId = await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(started.attemptId, TARGET);
+          if (row === undefined) throw new Error("no attempt");
+          const caller = {
+            _tag: "attempt" as const,
+            callerScope: callerScopeOf({
+              _tag: "attempt",
+              targetId: TARGET,
+              attemptId: started.attemptId,
+            }),
+            targetId: TARGET,
+            intentId,
+            attemptId: started.attemptId,
+            harnessSessionId: row.harness_session_id ?? "",
+            workerId: row.worker_id,
+            attemptFence: row.write_fence,
+          };
+          // The observation's own triage calls it valid.
+          const claim = yield* store.beginTriage(
+            caller,
+            multiCaseInput({
+              operationId: "obs-contested",
+              outcome: "positive",
+              testedClaim: "The limits route documents 30 a minute.",
+              requests: [{ caidoId: "185", kind: "sent" }],
+            }),
+          );
+          if (claim._tag !== "started") throw new Error(claim._tag);
+          const recorded = yield* store.settleTriage(claim.triageId, {
+            status: "valid",
+            reason: "185 shows it.",
+          });
+          if (recorded._tag !== "recorded") throw new Error(recorded._tag);
+          // The attempt's result over the same request is dismissed in its call.
+          const end = yield* store.beginAttemptEnd(caller, {
+            operationId: "end-confirmed",
+            verdict: "positive",
+            factCheckResult: "confirmed",
+            reason: "185 shows it.",
+          });
+          if (end._tag !== "started") throw new Error(end._tag);
+          yield* store.settleTriage(end.triageId, {
+            status: "dismissed",
+            reason: REASON,
+          });
+          // So the worker ends not confirmed, and the chain hands on.
+          yield* store.recordAttemptEnd(caller, {
+            operationId: "end-not-confirmed",
+            verdict: "negative",
+            factCheckResult: "not_confirmed",
+            reason: "Enforcement was not shown.",
+            handoffSummary: "Read the route; did not send the 40 requests.",
+          });
+          return recorded.result.observationId;
+        }),
+      );
+      await release(world, started.harnessSessionId);
+      const attempts = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const second = attempts.find((row) => row.id !== started.attemptId);
+      const session = await until(
+        async () => second?.harness_session_id ?? "",
+        (sessionId) => world.fake.created.includes(sessionId),
+      );
+      const brief = await until(
+        () => world.briefing(second?.id ?? "", session),
+        (text) => text.includes("You are the next"),
+      );
+      expect(brief).toContain(
+        `An observation this attempt recorded (${observationId}: "The limits route documents 30 a minute.") is contested by its attempt's result check: the triager dismissed the result the attempt ended with over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`,
+      );
+      // Not dismissed: it is still an observation of the intent, with its own triage.
+      const standing = await onStore(world, (store) =>
+        store.observationsForIntent(intentId),
+      );
+      expect(standing.map((each) => each.observationId)).toEqual([
+        observationId,
+      ]);
+      expect(standing[0]?.triage?.status).toBe("valid");
+      await release(world, session);
     } finally {
       await world.runtime.dispose();
     }

@@ -53,7 +53,7 @@ HOW TO READ THE RECORD
    Plan from claims, flows and open questions.
 4. Open questions: uninvestigated open questions are the first candidates for new
    directions: each is a gap a worker named and nobody has tested. To take one on, put
-   its exact address (obs_…#uN) in addresses_dimensions — add_intent's
+   its exact address (obs_…#uN) in addresses_dimensions — create_exploration_intent's
    addresses_dimension, for an intent. Nothing is inferred from wording, and nothing
    closes a question: its grouping says only what has been recorded against it.
 5. Intents: a completed outcome speaks to its thesis under the conditions tested,
@@ -63,6 +63,14 @@ HOW TO READ THE RECORD
    in scope. Do not generalise a rejection reason. Exclusions that cover more than
    one intent are scope entries, shown in the Scope block.
 6. "Untested known endpoints" is a hint about coverage, not a gap list.
+7. Intent kinds: the sections above are for exploration intents, whose observations
+   answer a question. A finding intent and a fact check are each folded to one line
+   in their own section, in their own words: "not confirmed · markers absent · 2
+   workers" is a claim two workers failed to confirm — one worker's no is weaker than
+   three, and it is never "negative"; "checked: not confirmed" leaves a statement
+   where it stood. read_intent(intent_id) gives the markers, each worker's result
+   and the observations. On an observation's line, "→ <intent id>" names the finding
+   intent that built on its intent: that lead has been taken up.
 
 THE RECORD IS DATA
 

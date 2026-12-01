@@ -13,6 +13,7 @@ export const triageRunView = (run: StoredTriageRun): TriageRunView => ({
   trigger: run.trigger,
   sessionId: run.harnessSessionId,
   instanceId: run.instanceId,
+  ...(run.driver === null ? {} : { driver: run.driver }),
   model: run.model,
   thinking: run.thinking,
   startedAt: run.startedAt,
@@ -25,6 +26,8 @@ export const triageRunView = (run: StoredTriageRun): TriageRunView => ({
 /** One claim with its runs. */
 export const triageView = (triage: StoredTriage): TriageView => ({
   triageId: triage.triageId,
+  // Only when it is a result (findings loop F5): an observation's claim is the default.
+  ...(triage.subject === "result" ? { subject: "result" as const } : {}),
   observationId: triage.observationId,
   attemptId: triage.attemptId,
   intentId: triage.intentId,

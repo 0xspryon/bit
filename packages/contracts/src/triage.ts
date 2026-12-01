@@ -175,6 +175,22 @@ export const TRIAGE_CAUSE_SENTENCES: Readonly<Record<TriageCause, string>> = {
 };
 
 /**
+ * How one claim is named where a line names it (F5 review 1, L1): a positive observation by
+ * its id — or by the claim's own id while it is being checked — and an attempt's **result**
+ * as the result. A result's row carries the observation it rests on (`observationId`), and
+ * naming the result by it said of a checked, valid observation that it "could not be
+ * checked".
+ */
+export const triageClaimName = (claim: {
+  readonly subject?: "observation" | "result" | undefined;
+  readonly observationId: string | null;
+  readonly triageId: string;
+}): string =>
+  claim.subject === "result"
+    ? `result ${claim.triageId}`
+    : (claim.observationId ?? claim.triageId);
+
+/**
  * What a triage-pending card says first (A9b K6): the cause, that nothing waits on the
  * worker, and the two ways forward.
  */
@@ -225,6 +241,15 @@ export const triageClaimKey = (testedClaim: string): string =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
+/**
+ * A **result's** identity within an attempt, for counting its dismissals (F5 review 1, N4):
+ * its own namespace, so an observation worded exactly as the result's claim never shares
+ * the result's three — nor the other way round. An observation's key holds letters,
+ * digits and spaces only, so no observation can spell this one.
+ */
+export const resultClaimKey = (resultClaim: string): string =>
+  `result:${triageClaimKey(resultClaim)}`;
+
 /** What a worker is told when its positive was checked and stands. */
 export const TRIAGE_VALID_DETAIL =
   "The triager checked this positive against the requests you cited: valid. It is recorded.";
@@ -266,6 +291,12 @@ export const TriageRunView = Schema.Struct({
   /** The harness's id for the triager's session, or null when none opened. */
   sessionId: Schema.NullOr(Schema.String),
   instanceId: Schema.NullOr(Schema.String),
+  /**
+   * The driver of the harness it ran on (`claude-code`, `pi`), as recorded when it started
+   * (F4 review 2, N2): the page's warning for an unconfined check reads this first, so a
+   * Pi check keeps its mark after its instance is removed. Absent for an older run.
+   */
+  driver: Schema.optionalKey(Schema.String),
   model: Schema.NullOr(Schema.String),
   thinking: Schema.NullOr(Schema.String),
   startedAt: Schema.Finite,
@@ -285,7 +316,16 @@ export type TriageRunView = typeof TriageRunView.Type;
  */
 export const TriageView = Schema.Struct({
   triageId: Schema.String,
-  /** The observation it became; null while running and for a claim dismissed in its call. */
+  /**
+   * What was checked (findings loop F5): an `observation` — a positive a worker recorded —
+   * or a `result`, the positive result of a fact-check or verification attempt, checked
+   * inside its `end_attempt`. Absent on a claim read by an older build: an observation.
+   */
+  subject: Schema.optionalKey(Schema.Literals(["observation", "result"])),
+  /**
+   * The observation it became; null while running and for a claim dismissed in its call.
+   * For a `result`, the attempt's positive observation the result rests on.
+   */
   observationId: Schema.NullOr(Schema.String),
   attemptId: Schema.String,
   intentId: Schema.String,
@@ -312,26 +352,59 @@ export const ObservationTriage = Schema.Struct({
   status: Schema.Literals(["valid", "pending"]),
   cause: Schema.NullOr(TriageCause),
   decidedBy: Schema.NullOr(TriageDecider),
+  /**
+   * **Contested by its attempt's result check** (F5 review 1, L8 / M3). Present when the
+   * newest settled check of the result its own attempt ended with — over a request this
+   * observation cites — came to *dismissed*.
+   *
+   * The two triage points can disagree on identical evidence: seen live, a weak triager
+   * called an observation valid and then dismissed the attempt's result over the same
+   * request. bit does not decide which check was right, and it does not dismiss the
+   * observation — the same triager may be the one that is wrong. It stops presenting the
+   * observation as settled: the mark travels with the observation's triage state, so
+   * every reader of one has the other. It goes when a later check of that attempt's
+   * result over one of the same requests stands as valid.
+   */
+  contested: Schema.optionalKey(
+    Schema.Struct({
+      /** The result claim whose dismissal contests it. */
+      triageId: Schema.String,
+      /** The triager's reason, or the operator's. Untrusted text. */
+      reason: Schema.NullOr(Schema.String),
+      decidedBy: Schema.NullOr(TriageDecider),
+    }),
+  ),
 });
 export type ObservationTriage = typeof ObservationTriage.Type;
+
+/** The mark's words, wherever an observation is named in a line. */
+export const CONTESTED_MARK = "contested by its attempt's result check";
 
 /** An observation's triage in a line an agent reads: `triage valid`, `triage pending (…)`. */
 export const observationTriageWords = (triage: {
   readonly status: string;
   readonly cause: TriageCause | null;
   readonly decidedBy?: TriageDecider | null;
+  readonly contested?: { readonly decidedBy: TriageDecider | null } | undefined;
 }): string =>
-  triage.status === "valid"
-    ? triage.decidedBy === "operator"
-      ? "triage: marked valid by the operator"
-      : "triage: valid"
-    : triage.status === "pending"
-      ? `triage pending (${
-          triage.cause === null
-            ? "not checked"
-            : TRIAGE_CAUSE_LABELS[triage.cause].toLowerCase()
-        }) — its intent stays open until it is checked`
-      : `triage: ${triage.status}`;
+  `${
+    triage.status === "valid"
+      ? triage.decidedBy === "operator"
+        ? "triage: marked valid by the operator"
+        : "triage: valid"
+      : triage.status === "pending"
+        ? `triage pending (${
+            triage.cause === null
+              ? "not checked"
+              : TRIAGE_CAUSE_LABELS[triage.cause].toLowerCase()
+          }) — its intent stays open until it is checked`
+        : `triage: ${triage.status}`
+  }${
+    // Never said as settled once its own attempt's result check disagreed (L8 / M3).
+    triage.contested === undefined
+      ? ""
+      : ` · ${CONTESTED_MARK}: ${triage.contested.decidedBy === "operator" ? "the operator" : "the triager"} dismissed the result its attempt ended with over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`
+  }`;
 
 /** What the operator's three actions on a pending positive are called. */
 export const TriageAction = Schema.Literals([
@@ -355,7 +428,8 @@ export class TriageNotFound extends Schema.TaggedError<TriageNotFound>()(
 /**
  * An action on a positive that was not taken, in a sentence: it is no longer waiting for a
  * check (`not_pending`), a check of it is already running (`check_running`), a Dismiss came
- * without its reason (`reason_required`), or no triager can be run here (`unavailable`).
+ * without its reason (`reason_required`), no triager can be run here (`unavailable`), or a
+ * result was to be marked valid whose positive observation is gone (`nothing_under_it`).
  * Nothing changed.
  */
 export class TriageActionRefused extends Schema.TaggedError<TriageActionRefused>()(
@@ -366,6 +440,7 @@ export class TriageActionRefused extends Schema.TaggedError<TriageActionRefused>
       "check_running",
       "reason_required",
       "unavailable",
+      "nothing_under_it",
     ]),
     detail: Schema.String,
   },

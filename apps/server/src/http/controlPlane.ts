@@ -171,7 +171,7 @@ export interface ControlPlaneHandle {
    * Where a **goal agent**'s MCP client connects.
    *
    * A third URL, for the second one's reason. `steer_planner`, `wake_planner`
-   * and the goal reads are here, and `add_intent` is not — on any path this agent's
+   * and the goal reads are here, and `create_exploration_intent` is not — on any path this agent's
    * credential is accepted at.
    */
   readonly goalMcpUrl: string;

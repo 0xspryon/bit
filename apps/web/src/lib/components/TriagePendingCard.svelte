@@ -43,7 +43,13 @@
       triage.runs.some((run) => run.endedAt === null) ||
       asked !== undefined,
   );
-  let label = $derived(triage.observationId ?? triage.triageId);
+  /** A result is named as the result: the observation it rests on was checked (L1). */
+  let isResult = $derived(triage.subject === "result");
+  let label = $derived(
+    isResult
+      ? "the result this attempt ended with"
+      : (triage.observationId ?? triage.triageId),
+  );
   $effect(() => {
     // The page re-read it with the run that click started finished: "Checking…" goes.
     if (
@@ -71,8 +77,8 @@
   </p>
   <p class="why">
     {#if triage.status === "running"}
-      The triager is checking this positive now. The intent stays open until it
-      answers.
+      The triager is checking this {isResult ? "result" : "positive"} now. The intent
+      stays open until it answers.
     {:else}
       {triagePendingSentence(triage.cause, workerRunning)}
     {/if}
