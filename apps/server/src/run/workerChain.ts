@@ -34,7 +34,10 @@ import {
 import {
   AttemptResult,
   MarkerResult,
+  POSITIVE_RESULT,
+  settledByResultOnly,
   type AttemptEndView,
+  type IntentKind,
 } from "@bit/contracts";
 import { Option, Schema } from "effect";
 import type { AttemptRow, StoredIntent } from "../persistence/store";
@@ -358,10 +361,33 @@ export const positiveVerdictVoided = (attempt: {
    * nothing, whatever positive observations of the attempt still stand.
    */
   readonly resultDismissed?: boolean | undefined;
+  /**
+   * Its intent's kind and the result it ended with (F5 review 1, F1). On a fact check or a
+   * verification a Positive verdict stands only beside the kind's own positive result
+   * (`POSITIVE_RESULT`). Absent: an exploration intent, which has no such rule.
+   */
+  readonly kind?: IntentKind | undefined;
+  readonly endResult?: string | null | undefined;
 }): boolean =>
   attempt.endVerdict === "positive" &&
   (attempt.resultDismissed === true ||
-    (attempt.dismissed && !attempt.outcomes.includes("positive")));
+    (attempt.dismissed && !attempt.outcomes.includes("positive")) ||
+    (attempt.kind !== undefined &&
+      settledByResultOnly(attempt.kind) &&
+      attempt.endResult !== POSITIVE_RESULT[attempt.kind]));
+
+/**
+ * What an attempt that gave **no verdict** counts as, from the observations it recorded
+ * (F5 review 1, F1): those observations for an exploration or a finding intent, and
+ * **nothing** for a fact check or a verification — there only an end's result settles the
+ * intent, so a worker that recorded a positive and never ended, or was stopped before its
+ * end was written, has confirmed nothing. The rule `chainRunOutcomes` holds in SQL.
+ */
+export const unendedOutcomes = (
+  kind: IntentKind | undefined,
+  outcomes: readonly string[],
+): readonly string[] =>
+  kind !== undefined && settledByResultOnly(kind) ? [] : outcomes;
 
 /** Whether a settled claim is an attempt's own result, dismissed after its end. */
 export const isDismissedResult = (claim: {

@@ -4863,8 +4863,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
   /**
    * Writes an accepted end: the attempt's end columns, the call's receipt and the intent's
-   * history event, in the caller's transaction. `ifRunning` is for an end written when its
-   * result's triage settles: an attempt a Stop settled meanwhile keeps the end it got.
+   * history event, in the caller's transaction. Never over an end already on the row.
    */
   const writeAttemptEnd = Effect.fnUntraced(function* (
     worker: {
@@ -5145,7 +5144,8 @@ const makeStore = Effect.fnUntraced(function* () {
    * fact-check or verification result came to.
    *
    * - `valid` / `pending` — the attempt's end is written now, as `end_attempt` would have
-   *   written it, if the attempt is still running and has not ended; the row is settled
+   *   written it, unless the attempt already has one — also when a Stop or a server stop
+   *   settled the attempt while the check ran (F5 review 1, F1); the row is settled
    *   resting on the attempt's newest standing positive observation. A pending one holds
    *   its intent open like any unchecked positive, and waits for the operator.
    * - `dismissed` — nothing is written to the attempt: it stays alive, the row keeps the
@@ -5221,10 +5221,17 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     const attempt = yield* attemptOrFail(row.attempt_id);
     const verdict = input.verdict ?? null;
+    /*
+     * The end is written whether or not the attempt is still running (F5 review 1, F1). A
+     * Stop, or a server that stopped, settles the attempt before the cut-short check is
+     * recorded pending; the worker's end was accepted by every rule and only its check is
+     * outstanding, so it is recorded with the claim — as a positive observation whose
+     * triage a Stop cut short is recorded (F4). Without it the claim would wait on the
+     * operator's card over an attempt that gave no result, and nothing they chose there
+     * could count.
+     */
     const result: EndAttemptResult =
-      attempt !== undefined &&
-      attempt.end_at === null &&
-      attempt.status === "running"
+      attempt !== undefined && attempt.end_at === null
         ? yield* writeAttemptEnd(
             {
               callerScope: row.caller_scope,

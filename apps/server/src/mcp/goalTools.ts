@@ -1918,6 +1918,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   (other) => other.intent_id === row.intent_id,
                 ),
                 read.dismissed.filter((claim) => claim.attemptId === row.id),
+                read.intents.find((intent) => intent.intentId === row.intent_id)
+                  ?.kind,
               );
             });
             const answer = {

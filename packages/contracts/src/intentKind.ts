@@ -212,6 +212,31 @@ export const RESULT_FIELD: Readonly<Record<IntentKind, ResultField | null>> = {
   verification: "verification_result",
 };
 
+/**
+ * The result that makes an intent of each kind Positive, for the two kinds whose Positive
+ * **is** a result: a fact check `confirmed`, a verification `reproduced`. Null for the two
+ * that are answered another way — an exploration intent by its observations, a finding
+ * intent by a positive observation until reports exist (F6).
+ *
+ * For a kind named here, **nothing but an end carrying this result counts as Positive**
+ * (F5 review 1, F1): not a positive observation its worker recorded on the way, and not an
+ * attempt that never gave a verdict. An observation is knowledge; "confirmed" is a claim
+ * about the whole statement, and only the worker's end makes it — over a result claim
+ * nobody dismissed.
+ */
+export const POSITIVE_RESULT: Readonly<
+  Record<IntentKind, AttemptResult | null>
+> = {
+  exploration: null,
+  finding: null,
+  fact_check: "confirmed",
+  verification: "reproduced",
+};
+
+/** Whether an intent of this kind is settled only by the result its worker ends with. */
+export const settledByResultOnly = (kind: IntentKind): boolean =>
+  POSITIVE_RESULT[kind] !== null;
+
 /** Which verdict each result value goes with. */
 const RESULT_VERDICTS: Readonly<
   Record<ResultField, Readonly<Record<string, readonly AttemptVerdict[]>>>

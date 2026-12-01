@@ -472,6 +472,22 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * completed its intent Positive on the worker's own word. So does one whose **result**
    * was dismissed (findings loop F5) — a fact check "confirmed" that the triager or the
    * operator took away — whatever observations of the attempt still stand.
+   *
+   * **A fact check and a verification are settled by a result and nothing else** (F5
+   * review 1, F1). Seen live: a worker's `confirmed` was cut off by a Stop before its end
+   * was written, the operator dismissed the pending result, and the intent completed
+   * *confirmed* on the positive observation the attempt had recorded on the way. For those
+   * two kinds (`POSITIVE_RESULT` in the contract):
+   *
+   * - an attempt with **no verdict** counts as nothing — its observations are knowledge,
+   *   never the answer to "is the statement true";
+   * - a Positive verdict counts only beside the kind's own positive result
+   *   (`confirmed`, `reproduced`).
+   *
+   * Exploration and finding intents are as they were: an exploration's observations are
+   * its answer, and a finding intent's positive end carries no result until reports exist
+   * (F6). `positiveVerdictVoided` and `unendedOutcomes` are this rule in TypeScript, for
+   * the chain's step, the page and `list_attempts`.
    */
   const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
     function* (intentId: string, run: number) {
@@ -479,27 +495,38 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
         sql<{ outcome: string }>`SELECT observations.outcome AS outcome
           FROM counted_observations AS observations
           JOIN attempts ON attempts.id = observations.attempt_id
+          JOIN intents ON intents.id = observations.intent_id
           WHERE observations.intent_id = ${intentId}
             AND attempts.chain_run = ${run}
             AND attempts.end_verdict IS NULL
+            AND intents.kind NOT IN ('fact_check', 'verification')
           UNION ALL
-          SELECT end_verdict AS outcome FROM attempts
-          WHERE intent_id = ${intentId} AND chain_run = ${run}
-            AND end_verdict IS NOT NULL
+          SELECT attempts.end_verdict AS outcome FROM attempts
+          JOIN intents ON intents.id = attempts.intent_id
+          WHERE attempts.intent_id = ${intentId} AND attempts.chain_run = ${run}
+            AND attempts.end_verdict IS NOT NULL
             AND NOT (
-              end_verdict = 'positive'
-              AND EXISTS (SELECT 1 FROM observation_triage
+              attempts.end_verdict = 'positive'
+              AND (
+                (intents.kind = 'fact_check'
+                  AND attempts.end_result IS NOT 'confirmed')
+                OR (intents.kind = 'verification'
+                  AND attempts.end_result IS NOT 'reproduced')
+                OR (
+                  EXISTS (SELECT 1 FROM observation_triage
                            WHERE observation_triage.attempt_id = attempts.id
                              AND observation_triage.status = 'dismissed')
-              AND (
-                NOT EXISTS (SELECT 1 FROM counted_observations
-                             WHERE counted_observations.attempt_id = attempts.id
-                               AND counted_observations.outcome = 'positive')
-                OR EXISTS (SELECT 1 FROM observation_triage
-                            WHERE observation_triage.attempt_id = attempts.id
-                              AND observation_triage.subject = 'result'
-                              AND observation_triage.status = 'dismissed'
-                              AND observation_triage.observation_id IS NOT NULL)
+                  AND (
+                    NOT EXISTS (SELECT 1 FROM counted_observations
+                                 WHERE counted_observations.attempt_id = attempts.id
+                                   AND counted_observations.outcome = 'positive')
+                    OR EXISTS (SELECT 1 FROM observation_triage
+                                WHERE observation_triage.attempt_id = attempts.id
+                                  AND observation_triage.subject = 'result'
+                                  AND observation_triage.status = 'dismissed'
+                                  AND observation_triage.observation_id IS NOT NULL)
+                  )
+                )
               )
             )`,
       );

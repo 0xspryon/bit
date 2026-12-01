@@ -26,6 +26,7 @@ import {
   MAX_TRIAGE_DISMISSALS,
   citedRequestWords,
   observationTriageWords,
+  type IntentKind,
   type Observation,
 } from "@bit/contracts";
 import { neutraliseTag } from "@bit/prompts";
@@ -46,6 +47,7 @@ import {
   pillText,
   positiveVerdictVoided,
   renderTranscript,
+  unendedOutcomes,
 } from "../run/workerChain";
 import {
   attemptPart,
@@ -357,6 +359,12 @@ export const attemptWire = (
    * no positive left under it.
    */
   dismissed: readonly DismissedClaim[] = [],
+  /**
+   * Its intent's kind (F5 review 1, F1). On a fact check or a verification the attempt's
+   * result is its end's alone: the observations it recorded are knowledge, and say nothing
+   * of whether the statement was confirmed.
+   */
+  kind: IntentKind = "exploration",
 ): AttemptWire => ({
   attempt_id: row.id,
   number,
@@ -371,17 +379,26 @@ export const attemptWire = (
   // Positive verdict whose positive triage took away is not one (F4 review 1, L1): the
   // chain does not count it (`chainRunOutcomes`), so a worker listing attempts is not told
   // it either.
-  result: positiveVerdictVoided({
-    endVerdict: row.end_verdict,
-    outcomes: observations.map((observation) => observation.outcome),
-    dismissed: dismissed.length > 0,
-    resultDismissed: dismissed.some(
-      (each) => each.subject === "result" && each.observationId !== null,
+  result: ((recorded: string | null) =>
+    positiveVerdictVoided({
+      endVerdict: row.end_verdict,
+      outcomes: observations.map((observation) => observation.outcome),
+      dismissed: dismissed.length > 0,
+      resultDismissed: dismissed.some(
+        (each) => each.subject === "result" && each.observationId !== null,
+      ),
+      kind,
+      endResult: row.end_result,
+    })
+      ? recorded
+      : (row.end_verdict ?? recorded))(
+    resultOf(
+      unendedOutcomes(
+        kind,
+        observations.map((observation) => observation.outcome),
+      ),
     ),
-  })
-    ? resultOf(observations.map((observation) => observation.outcome))
-    : (row.end_verdict ??
-      resultOf(observations.map((observation) => observation.outcome))),
+  ),
   observation_count: observations.length,
   ...(dismissed.some((claim) => claim.observationId !== null)
     ? {
@@ -621,6 +638,7 @@ export const attemptReads = (
                 ),
                 rows,
                 dismissed.filter((claim) => claim.attemptId === row.id),
+                intent?.kind,
               ),
             ),
           };
@@ -665,6 +683,7 @@ export const attemptReads = (
             all,
             number: all.findIndex((candidate) => candidate.id === row.id) + 1,
             question: intent?.question ?? "",
+            kind: intent?.kind,
             observations,
             steers,
             goalMessages,
@@ -699,6 +718,7 @@ export const attemptReads = (
           found.observations,
           found.all,
           found.dismissed,
+          found.kind,
         ),
         question: found.question,
         observations: found.observations.map((observation) => ({

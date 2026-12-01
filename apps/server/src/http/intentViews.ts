@@ -26,6 +26,7 @@ import {
 import {
   inconclusiveReasonWords,
   intentInconclusiveReason,
+  settledByResultOnly,
 } from "@bit/contracts";
 import { Effect, Option } from "effect";
 
@@ -700,6 +701,9 @@ const intentViewOf = (
         outcomes,
         dismissed: claims.some((each) => each.status === "dismissed"),
         resultDismissed: claims.some(isDismissedResult),
+        // A fact check or a verification is Positive by its end's result alone (F1).
+        kind: intent.kind,
+        endResult: row.end_result,
       });
       const positiveDismissed =
         voided ||
@@ -725,9 +729,12 @@ const intentViewOf = (
         endedAt: row.ended_at,
         // Its worker's own verdict (bug-forge C3), when it gave one; else its observations'.
         // A Positive verdict with nothing left under it is not its result (F4 review 1, L4).
+        // On a fact check or a verification only the end's result is one (F5 review 1, F1):
+        // what the attempt recorded on the way is knowledge, shown as observations.
         result: voided
-          ? resultOf(own)
-          : (attemptEndOf(row)?.verdict ?? resultOf(own)),
+          ? resultOf(settledByResultOnly(intent.kind) ? [] : own)
+          : (attemptEndOf(row)?.verdict ??
+            resultOf(settledByResultOnly(intent.kind) ? [] : own)),
         observationCount: own.length,
         conditions: [...new Set(own.map(observationConditions))].join(" · "),
         handoff:

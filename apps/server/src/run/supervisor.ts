@@ -229,6 +229,7 @@ import {
   isDismissedResult,
   lateDismissalLine,
   positiveVerdictVoided,
+  unendedOutcomes,
 } from "./workerChain";
 import {
   SETTLEMENT_ASK_TIMEOUT,
@@ -4453,7 +4454,25 @@ const make = Effect.fnUntraced(function* (options?: {
           // A positive result the triager or the operator took away after the end
           // (findings loop F5): the verdict rests on it, whatever else stands.
           resultDismissed: claims.some(isDismissedResult),
+          // A fact check or a verification is Positive by its end's result alone (F1).
+          kind: intent.kind,
+          endResult: attempt.end_result,
         });
+        /*
+         * Its own result is still with the triager, or could not be checked (F5 review 1,
+         * F1): the intent is held for that check whatever else is true of the attempt — a
+         * Stop that cut the check short, a server that stopped under it. The end the worker
+         * gave is on the row (`settleResultTriage` writes it when the check is recorded
+         * pending), and what the check comes to decides whether it counts.
+         */
+        if (
+          claims.some(
+            (claim) =>
+              claim.subject === "result" &&
+              (claim.status === "running" || claim.status === "pending"),
+          )
+        )
+          return yield* holdForTriage;
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
         if (
@@ -4475,7 +4494,10 @@ const make = Effect.fnUntraced(function* (options?: {
         if (
           !voided &&
           (ended?.verdict === "positive" ||
-            (ended === undefined && outcomes.includes("positive")))
+            // Never for a fact check or a verification (F5 review 1, F1): there a positive
+            // observation is knowledge, and only an end's result confirms anything.
+            (ended === undefined &&
+              unendedOutcomes(intent.kind, outcomes).includes("positive")))
         ) {
           if (unchecked.length > 0) return yield* holdForTriage;
           // A summary taken while its positive waited for triage is kept (findings loop F4).
