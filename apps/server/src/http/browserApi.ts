@@ -778,6 +778,8 @@ const goalViewOf = (
   openPlannerQuestions: goal.openPlannerQuestions,
   pendingCriticalActions: goal.pendingCriticalActions,
   unknownOutcomes: goal.unknownOutcomes,
+  // Positives only the operator moves (findings loop F4): the Intents tab's waiting count.
+  ...(goal.triagePending > 0 ? { triagePending: goal.triagePending } : {}),
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,

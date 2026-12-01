@@ -9230,3 +9230,426 @@ describe("a target's facts (findings loop F2)", () => {
     ]);
   });
 });
+
+/**
+ * A positive's triage, for the operator (findings loop F4): where it shows on the routes a
+ * goal's page reads, and the three actions on a pending one — each with its Event-log entry.
+ *
+ * A worker records, so a store over the target's own file stands in for it, as elsewhere in
+ * this file. This server runs no harness, which is itself one of the cases: Re-triage is
+ * refused in a sentence, and the claim stays pending.
+ */
+describe("a positive's triage, for the operator (findings loop F4)", () => {
+  let counter = 0;
+
+  const freshTarget = async () => {
+    counter += 1;
+    const name = `triage-${String(counter)}`;
+    mkdirSync(join(workspaceRoot, name), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, name), name, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    return name;
+  };
+
+  const newGoal = async (targetId: string) => {
+    const created = await read(
+      await signedIn(`/targets/${targetId}/goals`, {
+        method: "POST",
+        body: { title: "Can one tenant read another's invoice?" },
+      }),
+    );
+    return String(created.body["goalId"]);
+  };
+
+  const withHunt = <A, E>(
+    targetId: string,
+    use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, use).pipe(
+          Effect.provide(
+            ObservationStore.layer(
+              join(fleetRoot, "targets", targetId, HUNT_FILE),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  const CLAIM = "Alice can read Bob's invoice by its id.";
+
+  /** One attempt whose positive was recorded triage pending, after one triager run. */
+  const seedPending = async (targetId: string, goalId: string) =>
+    withHunt(targetId, (store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId,
+          goalId,
+          goal: "g",
+          intentId: "int_tri",
+          question: "Can one tenant read another's invoice?",
+          attemptId: "att_tri",
+          workerId: "wk_tri",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt",
+          modelOptions: null,
+          harnessSessionId: "ses_tri",
+        });
+        const begun = yield* store.beginTriage(
+          {
+            _tag: "attempt",
+            callerScope: `${targetId}/att_tri`,
+            targetId,
+            intentId: "int_tri",
+            attemptId: "att_tri",
+            harnessSessionId: "ses_tri",
+            workerId: "wk_tri",
+            attemptFence: 0,
+          },
+          multiCaseInput({
+            operationId: "obs-tri",
+            outcome: "positive",
+            testedClaim: CLAIM,
+            requests: [
+              { caidoId: "6204", kind: "sent" },
+              {
+                caidoId: "6120",
+                kind: "referenced",
+                whyNotReplayed: "it deletes the invoice",
+              },
+            ],
+          }),
+        );
+        if (begun._tag !== "started")
+          throw new Error(`expected a started claim, got ${begun._tag}`);
+        yield* store.startTriageRun({
+          runId: "trun_tri_1",
+          triageId: begun.triageId,
+          trigger: "call",
+          definitionId: "triager",
+          harnessSessionId: "ses_trun_tri_1",
+          instanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-flash",
+          model: "gpt-flash",
+          thinking: "low",
+        });
+        yield* store.recordTriageVerdict(
+          {
+            _tag: "triager",
+            callerScope: `${targetId}/triage/trun_tri_1`,
+            targetId,
+            triageId: begun.triageId,
+            runId: "trun_tri_1",
+          },
+          {
+            observationId: begun.triageId,
+            verdict: "couldnt_check",
+            reason: "The proxy MCP did not answer.",
+            cause: "proxy_unreachable",
+          },
+        );
+        yield* store.finishTriageRun("trun_tri_1", undefined);
+        const settled = yield* store.settleTriage(begun.triageId, {
+          status: "pending",
+          cause: "proxy_unreachable",
+          reason: "The proxy MCP did not answer.",
+        });
+        if (settled._tag !== "recorded")
+          throw new Error("expected the positive recorded pending");
+        return {
+          triageId: begun.triageId,
+          observationId: settled.result.observationId,
+        };
+      }),
+    );
+
+  const triageKinds = (targetId: string) =>
+    withHunt(targetId, (store) =>
+      Effect.map(store.eventsAfter(0), (events) =>
+        events
+          .filter((event) => event.kind.startsWith("observation.triage."))
+          .map((event) => event.kind),
+      ),
+    );
+
+  const intentsOf = async (targetId: string, goalId: string) =>
+    (await read(await signedIn(`/targets/${targetId}/goals/${goalId}/intents`)))
+      .body["intents"] as Array<Record<string, unknown>>;
+
+  const observationsOf = async (targetId: string, goalId: string) =>
+    (
+      await read(
+        await signedIn(`/targets/${targetId}/goals/${goalId}/observations`),
+      )
+    ).body["observations"] as Array<Record<string, unknown>>;
+
+  const act = (
+    targetId: string,
+    triageId: string,
+    action: "retriage" | "mark-valid" | "dismiss",
+    body: unknown = {},
+  ) =>
+    signedIn(`/targets/${targetId}/triage/${triageId}/${action}`, {
+      method: "POST",
+      body,
+    }).then(read);
+
+  test("a pending positive shows on the intent, its attempt, the goal and the observations; a dismissed one leaves the observations and stays under its attempt", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const { triageId, observationId } = await seedPending(targetId, goalId);
+
+    const [intent] = await intentsOf(targetId, goalId);
+    expect(intent?.["triagePending"]).toMatchObject([
+      {
+        triageId,
+        observationId,
+        status: "pending",
+        cause: "proxy_unreachable",
+        testedClaim: CLAIM,
+        requests: [
+          { caidoId: "6204", kind: "sent", whyNotReplayed: null },
+          {
+            caidoId: "6120",
+            kind: "referenced",
+            whyNotReplayed: "it deletes the invoice",
+          },
+        ],
+        runs: [
+          {
+            runId: "trun_tri_1",
+            number: 1,
+            trigger: "call",
+            verdict: "couldnt_check",
+            cause: "proxy_unreachable",
+            model: "gpt-flash",
+          },
+        ],
+      },
+    ]);
+    const attempts = intent?.["attemptList"] as Array<Record<string, unknown>>;
+    expect(attempts[0]?.["triage"]).toMatchObject([
+      { triageId, status: "pending" },
+    ]);
+    // Nobody is checking it: the worker is not waiting on a triager.
+    expect("triageRunning" in (attempts[0] ?? {})).toBe(false);
+
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(goal.body["triagePending"]).toBe(1);
+    expect((goal.body["attention"] as { reasons: string[] }).reasons).toContain(
+      "triage_pending",
+    );
+
+    expect(await observationsOf(targetId, goalId)).toMatchObject([
+      {
+        observationId,
+        outcome: "positive",
+        triage: { triageId, status: "pending", cause: "proxy_unreachable" },
+        requests: [{ caidoId: "6204" }, { caidoId: "6120" }],
+      },
+    ]);
+
+    // Dismiss needs a reason: without one nothing changes.
+    for (const body of [{}, { reason: "   " }]) {
+      const refused = await act(targetId, triageId, "dismiss", body);
+      expect([refused.status, refused.body["_tag"]]).toEqual([
+        409,
+        "TriageActionRefused",
+      ]);
+      expect(refused.body["reason"]).toBe("reason_required");
+    }
+    expect(await observationsOf(targetId, goalId)).toHaveLength(1);
+
+    const dismissed = await act(targetId, triageId, "dismiss", {
+      reason: "6204 is alice reading her own invoice.",
+    });
+    expect(dismissed.status).toBe(200);
+    expect(dismissed.body).toMatchObject({
+      triageId,
+      status: "dismissed",
+      decidedBy: "operator",
+      reason: "6204 is alice reading her own invoice.",
+    });
+    // It counts nowhere now, and is still the attempt's record.
+    expect(await observationsOf(targetId, goalId)).toEqual([]);
+    const [after] = await intentsOf(targetId, goalId);
+    expect("triagePending" in (after ?? {})).toBe(false);
+    expect(
+      (after?.["attemptList"] as Array<Record<string, unknown>>)[0]?.["triage"],
+    ).toMatchObject([
+      {
+        triageId,
+        status: "dismissed",
+        decidedBy: "operator",
+        reason: "6204 is alice reading her own invoice.",
+      },
+    ]);
+    const settledGoal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(settledGoal.body["triagePending"] ?? 0).toBe(0);
+    expect(
+      (settledGoal.body["attention"] as { reasons: string[] }).reasons,
+    ).not.toContain("triage_pending");
+
+    // Decided once: a second decision is refused, whatever it is.
+    for (const action of ["mark-valid", "retriage"] as const) {
+      const again = await act(targetId, triageId, action);
+      expect([again.status, again.body["reason"]]).toEqual([
+        409,
+        "not_pending",
+      ]);
+    }
+    expect(await triageKinds(targetId)).toEqual([
+      "observation.triage.started",
+      "observation.triage.pending",
+      "observation.triage.operator_dismissed",
+    ]);
+  });
+
+  test("Mark valid stands the positive by the operator, with its own Event-log entry", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const { triageId, observationId } = await seedPending(targetId, goalId);
+    const marked = await act(targetId, triageId, "mark-valid");
+    expect(marked.status).toBe(200);
+    expect(marked.body).toMatchObject({
+      triageId,
+      observationId,
+      status: "valid",
+      decidedBy: "operator",
+      cause: null,
+    });
+    expect(await observationsOf(targetId, goalId)).toMatchObject([
+      {
+        observationId,
+        triage: { status: "valid", decidedBy: "operator" },
+      },
+    ]);
+    const [intent] = await intentsOf(targetId, goalId);
+    expect("triagePending" in (intent ?? {})).toBe(false);
+    expect(await triageKinds(targetId)).toEqual([
+      "observation.triage.started",
+      "observation.triage.pending",
+      "observation.triage.marked_valid",
+    ]);
+    const dismissed = await act(targetId, triageId, "dismiss", {
+      reason: "too late",
+    });
+    expect([dismissed.status, dismissed.body["reason"]]).toEqual([
+      409,
+      "not_pending",
+    ]);
+  });
+
+  test("Re-triage on a server with no harness is refused in a sentence and the positive stays pending; the request is in the Event log", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const { triageId } = await seedPending(targetId, goalId);
+    const refused = await act(targetId, triageId, "retriage");
+    expect([refused.status, refused.body["_tag"]]).toEqual([
+      409,
+      "TriageActionRefused",
+    ]);
+    expect(refused.body["reason"]).toBe("unavailable");
+    expect(String(refused.body["detail"])).toContain("no agent harness");
+    const [intent] = await intentsOf(targetId, goalId);
+    expect(intent?.["triagePending"]).toMatchObject([
+      { triageId, status: "pending" },
+    ]);
+    expect(await triageKinds(targetId)).toEqual([
+      "observation.triage.started",
+      "observation.triage.pending",
+      "observation.triage.retriage_requested",
+    ]);
+  });
+
+  test("a triager's session reads back with its run, the claim and which attempt it checked; an unknown run or claim is a 404", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const { triageId } = await seedPending(targetId, goalId);
+    const session = await read(
+      await signedIn(`/targets/${targetId}/triage-runs/trun_tri_1`),
+    );
+    expect(session.status).toBe(200);
+    expect(session.body).toMatchObject({
+      run: {
+        runId: "trun_tri_1",
+        number: 1,
+        verdict: "couldnt_check",
+        cause: "proxy_unreachable",
+        reason: "The proxy MCP did not answer.",
+      },
+      triage: { triageId, status: "pending", testedClaim: CLAIM },
+      attemptNumber: 1,
+      question: "Can one tenant read another's invoice?",
+      runs: 1,
+    });
+    const noRun = await read(
+      await signedIn(`/targets/${targetId}/triage-runs/trun_nobody`),
+    );
+    expect([noRun.status, noRun.body["_tag"]]).toEqual([
+      404,
+      "TriageRunNotFound",
+    ]);
+    const noClaim = await act(targetId, "tri_nobody", "mark-valid");
+    expect([noClaim.status, noClaim.body["_tag"]]).toEqual([
+      404,
+      "TriageNotFound",
+    ]);
+  });
+
+  test("check sessions on Agent sessions: left out and counted while Hide checks is on, listed with their verdict when asked for or when the filter names them", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const { triageId } = await seedPending(targetId, goalId);
+    const list = async (query: string) =>
+      (
+        await read(
+          await signedIn(`/targets/${targetId}/agent-sessions?tab=all${query}`),
+        )
+      ).body as {
+        sessions: Array<Record<string, unknown>>;
+        hidden: { checks?: number };
+      };
+    const hidden = await list("");
+    expect(hidden.sessions.map((row) => row["kind"])).not.toContain("triager");
+    expect(hidden.hidden.checks).toBe(1);
+    for (const query of ["&checks=1", "&agent=triager"]) {
+      const shown = await list(query);
+      const row = shown.sessions.find((each) => each["kind"] === "triager");
+      expect(row?.["check"]).toMatchObject({
+        runId: "trun_tri_1",
+        triageId,
+        attemptId: "att_tri",
+        verdict: "couldnt_check",
+        cause: "proxy_unreachable",
+        run: 1,
+        runs: 1,
+      });
+      expect(row?.["state"]).toBe("ended");
+      expect(shown.hidden.checks ?? 0).toBe(0);
+    }
+  });
+
+  test("the routes need a session", async () => {
+    const refused = await call("/targets/triage-1/triage/tri_x/mark-valid", {
+      method: "POST",
+      body: {},
+    });
+    expect(refused.status).toBe(401);
+    expect((await call("/targets/triage-1/triage-runs/trun_x")).status).toBe(
+      401,
+    );
+  });
+});

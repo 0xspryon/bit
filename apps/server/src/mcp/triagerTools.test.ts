@@ -556,6 +556,56 @@ describe("record_observation: what the triage came to is the call's answer", () 
 
 const credentialScope = Effect.runSync(Scope.make());
 
+describe("what an agent reads of triage afterwards", () => {
+  test("read_attempt gives each observation's triage line and cited requests, and the dismissals as records of their own", async () => {
+    const read = await call(workerUrl, workerToken, "read_attempt", {
+      attempt_id: BINDING.attemptId,
+    });
+    expect(read.isError).toBe(false);
+    const observations = read.data["observations"] as Array<
+      Record<string, unknown>
+    >;
+    const valid = observations.find(
+      (each) => each["tested_claim"] === "SAVE10 redeems twice on one order.",
+    );
+    expect(valid?.["triage"]).toBe("triage: valid");
+    expect(valid?.["cited_requests"]).toBe("5010 (sent)");
+    const pending = observations.find(
+      (each) => each["tested_claim"] === "SAVE10 survives a cancelled order.",
+    );
+    expect(pending?.["triage"]).toBe(
+      "triage pending (proxy unreachable) — its intent stays open until it is checked",
+    );
+    // A negative was never triaged: no line, and no citation it did not give.
+    const negative = observations.find(
+      (each) => each["outcome"] === "negative",
+    );
+    expect("triage" in (negative ?? {})).toBe(false);
+    expect("cited_requests" in (negative ?? {})).toBe(false);
+    // No dismissed positive is among the observations: that claim is there only as the
+    // inconclusive the worker recorded after its third dismissal.
+    expect(
+      observations
+        .filter((each) => each["tested_claim"] === "SAVE10 stacks with itself.")
+        .map(
+          (each) =>
+            `${String(each["outcome"])}:${String(each["inconclusive_reason"])}`,
+        ),
+    ).toEqual(["inconclusive:triage_dismissed"]);
+    expect(observations.map((each) => each["tested_claim"])).not.toContain(
+      "SAVE10 applies to another account's cart.",
+    );
+    const dismissals = read.data["triage_dismissals"] as string[];
+    expect(
+      dismissals.filter((line) => line.includes("SAVE10 stacks with itself.")),
+    ).toEqual([
+      "dismissed (1 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 1. [cited: 5010 (sent)]",
+      "dismissed (2 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 2. [cited: 5010 (sent)]",
+      "dismissed (3 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 3. [cited: 5010 (sent)]",
+    ]);
+  });
+});
+
 describe("the triager's endpoint", () => {
   const openRun = (claim: string, operationId: string, runId: string) =>
     runtime.runPromise(
