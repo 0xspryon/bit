@@ -30,7 +30,11 @@
  * with a deliberately chosen posture will answer to a cross-origin caller. A browser pointed at a different origin therefore fails as
  * unreachable, which is visible and honest, rather than being quietly permitted.
  */
-import { Triage, type TriageUnavailable } from "../run/triageApi";
+import {
+  Triage,
+  noTriage,
+  type TriageUnavailable,
+} from "../run/triageApi";
 import type {
   StoredTriage,
   TriageRefused,
@@ -115,15 +119,7 @@ import {
   SPECIFIC_REASON_REFUSAL,
   isSpecificReason,
 } from "@bit/contracts";
-import {
-  Context,
-  Effect,
-  Layer,
-  Redacted,
-  Schema,
-  Stream,
-  type Duration,
-} from "effect";
+import { Context, Effect, Layer, Redacted, Schema, Stream, type Duration, Option } from "effect";
 import {
   HttpEffect,
   HttpServer,
@@ -1623,7 +1619,12 @@ const fleetHandlers = HttpApiBuilder.group(
     const windDowns = yield* GoalWindDowns;
     // Triage (findings loop F4): Re-triage starts a check through the one service whose
     // triager sessions and credentials this process holds.
-    const triageService = yield* Triage;
+    // Taken optionally: a process that runs no triager (a suite without one) refuses a
+    // Re-triage in a sentence, and Mark valid and Dismiss still work.
+    const triageService = Option.getOrElse(
+      yield* Effect.serviceOption(Triage),
+      () => noTriage,
+    );
     /**
      * One of the operator's actions on a pending positive, answered with the claim as it
      * now stands. A claim that is not this target's is `TriageNotFound`; one the action no

@@ -1042,6 +1042,8 @@ export interface StoredGoal {
   readonly openPlannerQuestions: number;
   /** Critical actions waiting on the operator in its goal-agent sessions (slice 6a). */
   readonly pendingCriticalActions: number;
+  /** Positives of the goal whose triage is pending (findings loop F4). */
+  readonly triagePending: number;
   /**
    * Open intents whose newest attempt ended `uncertain` (bug-forge C1 fix 1, M1): nothing
    * has superseded an outcome bit could not learn, so they wait on the operator's look.
@@ -1093,6 +1095,8 @@ export const goalAttention = (
   counts: IntentStatusCounts,
   openPlannerQuestions = 0,
   pendingCriticalActions = 0,
+  /** Positives whose triage is pending (findings loop F4): the operator's to settle. */
+  triagePending = 0,
 ): GoalAttention => {
   if (status !== "running" && status !== "paused")
     return { needed: false, reasons: [] };
@@ -1103,6 +1107,9 @@ export const goalAttention = (
   if (openPlannerQuestions > 0) reasons.push("planner_questions");
   // A critical action a goal-agent session asked for (slice 6a), until it is answered.
   if (pendingCriticalActions > 0) reasons.push("critical_actions");
+  // A positive the triager could not check (findings loop F4): bit does not retry on its
+  // own, so this is the only thing that surfaces it, running or paused.
+  if (triagePending > 0) reasons.push("triage_pending");
   return { needed: reasons.length > 0, reasons };
 };
 
@@ -1862,6 +1869,7 @@ const GoalRow = Schema.Struct({
   closed_count: Schema.Int,
   open_questions_count: Schema.Int,
   pending_critical_count: Schema.Int,
+  triage_pending_count: Schema.Int,
   unknown_outcome_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
@@ -1922,6 +1930,10 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        AND planner_questions.state = 'open') AS open_questions_count,
     (SELECT COUNT(*) FROM goal_critical_actions WHERE goal_critical_actions.goal_id = goals.id
        AND goal_critical_actions.state = 'pending') AS pending_critical_count,
+    (SELECT COUNT(*) FROM observation_triage
+       INNER JOIN intents AS held ON held.id = observation_triage.intent_id
+      WHERE held.goal_id = goals.id
+        AND observation_triage.status = 'pending') AS triage_pending_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status IN ('open', 'claimed')
        AND (SELECT latest.status FROM attempts AS latest
@@ -1996,9 +2008,11 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
       intentStatus,
       row.open_questions_count,
       row.pending_critical_count,
+      row.triage_pending_count,
     ),
     openPlannerQuestions: row.open_questions_count,
     pendingCriticalActions: row.pending_critical_count,
+    triagePending: row.triage_pending_count,
     unknownOutcomes: row.unknown_outcome_count,
     updatedAt: row.updated_at,
   };

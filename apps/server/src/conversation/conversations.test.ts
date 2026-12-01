@@ -71,6 +71,7 @@ const URLS = {
   mcp: "http://127.0.0.1:9/mcp",
   plannerMcp: "http://127.0.0.1:9/planner",
   challengerMcp: "http://127.0.0.1:9/challenger",
+  triagerMcp: "http://127.0.0.1:9/triager",
   goalMcp: "http://127.0.0.1:9/goal",
   importerMcp: "http://127.0.0.1:9/importer",
 };

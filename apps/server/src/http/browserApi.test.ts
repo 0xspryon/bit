@@ -346,6 +346,7 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
       ),
     untakenMessages: () => Effect.succeed([]),
     resumeChains: () => Effect.succeed(0),
+    afterTriage: () => Effect.void,
     plannerStop: (input) =>
       Effect.fail(
         new AttemptStopRefused({
@@ -4609,6 +4610,7 @@ describe("what a goal refusal is allowed to claim", () => {
     observationCount: 0,
     openPlannerQuestions: 0,
     pendingCriticalActions: 0,
+    triagePending: 0,
     unknownOutcomes: 0,
     intentStatus: {
       proposed: 0,

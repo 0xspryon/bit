@@ -78,28 +78,30 @@ export class Triage extends Context.Service<
    * flight, and startup finds nothing of its to pick up. No worker runs there either, so no
    * positive reaches it.
    */
-  static readonly unavailable: Layer.Layer<Triage> = Layer.succeed(
-    Triage,
-    Triage.of({
-      check: () =>
-        Effect.fail(
-          new TriageUnavailable({
-            detail:
-              "this server has no agent harness, so there is no triager to check a positive with",
-          }),
-        ),
-      verdictGiven: () => Effect.void,
-      retriage: () =>
-        Effect.fail(
-          new TriageUnavailable({
-            detail:
-              "This server has no agent harness, so there is no triager to check this positive with.",
-          }),
-        ),
-      decided: () => Effect.void,
-      checking: () => false,
-      begin: Effect.void,
-      budgetMs: TRIAGE_BUDGET_MS,
-    }),
+  static readonly unavailable: Layer.Layer<Triage> = Layer.sync(Triage, () =>
+    Triage.of(noTriage),
   );
 }
+
+/** {@link Triage.unavailable}'s service, for a caller that takes the service optionally. */
+export const noTriage: Triage["Service"] = {
+  check: () =>
+    Effect.fail(
+      new TriageUnavailable({
+        detail:
+          "this server has no agent harness, so there is no triager to check a positive with",
+      }),
+    ),
+  verdictGiven: () => Effect.void,
+  retriage: () =>
+    Effect.fail(
+      new TriageUnavailable({
+        detail:
+          "This server has no agent harness, so there is no triager to check this positive with.",
+      }),
+    ),
+  decided: () => Effect.void,
+  checking: () => false,
+  begin: Effect.void,
+  budgetMs: TRIAGE_BUDGET_MS,
+};
