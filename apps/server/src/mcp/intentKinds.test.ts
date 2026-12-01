@@ -21,7 +21,7 @@
  * The pure rules are `intentKind.test.ts`; the brief's lines are `goalBriefingKinds.test.ts`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -193,6 +193,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await runtime.dispose();
+  rmSync(directory, { recursive: true, force: true });
 });
 
 /* ── MCP over HTTP ────────────────────────────────────────────────────────── */
