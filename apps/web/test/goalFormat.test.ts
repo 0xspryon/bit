@@ -153,6 +153,74 @@ describe("a goal's wind-down in words (slice 6d)", () => {
   });
 });
 
+describe("an attempt whose positive was dismissed is never shown Positive (F4 review 1, L4)", () => {
+  const attempt = (
+    over: Partial<IntentView["attemptList"][number]>,
+  ): IntentView["attemptList"][number] =>
+    ({
+      status: "succeeded",
+      startRefusal: null,
+      stop: null,
+      result: null,
+      windDown: null,
+      ...over,
+    }) as IntentView["attemptList"][number];
+  const ended = {
+    verdict: "positive" as const,
+    reason: "5010 shows it.",
+    summary: null,
+    at: 2,
+  };
+
+  test("its chip says Positive dismissed, in the neutral kind, where it would have been green", () => {
+    // Before the dismissal: the worker's own Positive.
+    expect(attemptChip(attempt({ result: "positive", end: ended })).kind).toBe(
+      "positive",
+    );
+    const dismissed = attempt({ end: ended, positiveDismissed: true });
+    expect(attemptChip(dismissed)).toEqual({
+      label: "Positive dismissed",
+      kind: "none",
+      lead: "",
+    });
+    expect(attemptStateLabel(dismissed)).toBe("Positive dismissed");
+  });
+
+  test("a verdict given while the goal wound down is not shown Positive either, and keeps why it ended", () => {
+    const wound = attempt({
+      end: ended,
+      positiveDismissed: true,
+      windDown: {
+        why: "paused",
+        at: 1,
+        message: "wrap up",
+        forceStoppedAt: null,
+        uncertainCall: null,
+      },
+    });
+    expect(attemptChip(wound)).toEqual({
+      label: "Positive dismissed",
+      kind: "none",
+      lead: "Ended when you paused the goal",
+    });
+    // Without the dismissal the same attempt is its worker's Positive.
+    expect(
+      attemptChip({ ...wound, positiveDismissed: undefined } as never).label,
+    ).toBe("Positive");
+  });
+
+  test("what stopped or broke it still comes first; a positive left standing is still Positive", () => {
+    expect(
+      attemptStateLabel(
+        attempt({ status: "failed", positiveDismissed: true, end: ended }),
+      ),
+    ).toBe("Failed");
+    expect(attemptChip(attempt({ result: "positive", end: ended })).label).toBe(
+      "Positive",
+    );
+  });
+});
+
 describe("where a resume starts after a wind-down (slice 6d)", () => {
   const intent = { chain: [{}, {}] } as unknown as IntentView;
   test("a wound-down attempt keeps its place: its own worker carries on; a finished one hands on", () => {

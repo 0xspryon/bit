@@ -1571,6 +1571,18 @@ describe("an intent's workers run one after another", () => {
       expect(listed.positives_dismissed?.[0]).toContain(
         "so it does not count: 6204 is alice reading her own invoice.",
       );
+      // The operator's page agrees (F4 review 1, L4): attempt 1 is not shown Positive —
+      // its worker's verdict is still on record as the worker's, with nothing under it.
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      const first = views[0]?.attemptList[0];
+      expect(first?.result).toBeNull();
+      expect(first?.positiveDismissed).toBe(true);
+      expect(first?.end?.verdict).toBe("positive");
+      expect(views[0]?.attemptList[1]?.positiveDismissed).toBeUndefined();
     } finally {
       await world.runtime.dispose();
     }
@@ -1660,6 +1672,14 @@ describe("an intent's workers run one after another", () => {
         (intent) => intent?.status !== "open" && intent?.status !== "claimed",
       );
       expect(done?.status).toBe("completed_positive");
+      // Shown as it counts (F4 review 1, L4): still Positive, one positive standing.
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      expect(views[0]?.attemptList[0]?.result).toBe("positive");
+      expect(views[0]?.attemptList[0]?.positiveDismissed).toBeUndefined();
     } finally {
       await world.runtime.dispose();
     }

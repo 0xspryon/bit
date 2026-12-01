@@ -442,10 +442,20 @@ export const IntentAttemptView = Schema.Struct({
   startedAt: EpochMillis,
   endedAt: Schema.NullOr(EpochMillis),
   /**
-   * Its own result, from the observations it recorded ({@link deriveIntentOutcome}'s rule,
-   * over this attempt's alone), or null when it recorded none.
+   * Its own result: its worker's verdict when it gave one, else from the observations it
+   * recorded ({@link deriveIntentOutcome}'s rule, over this attempt's alone), or null when
+   * it recorded none. Never a Positive that triage took away: see {@link positiveDismissed}.
    */
   result: Schema.NullOr(ObservationOutcome),
+  /**
+   * It claimed a positive that no longer stands (findings loop F4; F4 review 1, L4): its
+   * worker ended it Positive, or it recorded a positive that was dismissed afterwards, and
+   * no positive of it is left. `result` is then what is left (usually null) and its chip
+   * says "Positive dismissed" — never a green Positive, which is what the chain does not
+   * count either. The dismissal and its reason are among its {@link triage} records.
+   * Absent otherwise.
+   */
+  positiveDismissed: Schema.optionalKey(Schema.Literal(true)),
   observationCount: Schema.Int,
   /** The conditions its observations were tested under, joined; empty when it recorded none. */
   conditions: Schema.String,

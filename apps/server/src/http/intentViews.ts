@@ -40,6 +40,7 @@ import {
   attemptPill,
   attemptRunStatus,
   effectiveChain,
+  positiveVerdictVoided,
   withIntentSuggestion,
 } from "../run/workerChain";
 
@@ -626,7 +627,27 @@ const intentViewOf = (
         (observation) => observation.provenance.attemptId === row.id,
       );
       const claims = triages.filter((each) => each.attemptId === row.id);
+      /*
+       * A positive it claimed that no longer stands (F4 review 1, L4). Its worker's own
+       * Positive verdict rests on nothing once triage took its positive away and none is
+       * left — the rule the chain's end holds (`chainRunOutcomes`) — so the attempt is not
+       * shown Positive; nor is one whose recorded positive was dismissed afterwards.
+       */
+      const outcomes = own.map((observation) => observation.outcome);
+      const voided = positiveVerdictVoided({
+        endVerdict: row.end_verdict,
+        outcomes,
+        dismissed: claims.some((each) => each.status === "dismissed"),
+      });
+      const positiveDismissed =
+        voided ||
+        (!outcomes.includes("positive") &&
+          claims.some(
+            (each) =>
+              each.status === "dismissed" && each.observationId !== null,
+          ));
       return {
+        ...(positiveDismissed ? { positiveDismissed: true as const } : {}),
         ...(claims.length === 0 ? {} : { triage: claims.map(triageView) }),
         ...(claims.some((each) => each.status === "running")
           ? { triageRunning: true as const }
@@ -641,7 +662,10 @@ const intentViewOf = (
         startedAt: row.started_at,
         endedAt: row.ended_at,
         // Its worker's own verdict (bug-forge C3), when it gave one; else its observations'.
-        result: attemptEndOf(row)?.verdict ?? resultOf(own),
+        // A Positive verdict with nothing left under it is not its result (F4 review 1, L4).
+        result: voided
+          ? resultOf(own)
+          : (attemptEndOf(row)?.verdict ?? resultOf(own)),
         observationCount: own.length,
         conditions: [...new Set(own.map(observationConditions))].join(" · "),
         handoff:
