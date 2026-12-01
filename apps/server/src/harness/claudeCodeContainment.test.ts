@@ -263,9 +263,15 @@ const recordsIn = (directory: string): string[] => {
   }
 };
 
-/** A stand-in server: a process of its own whose death the scope's watcher waits for. */
+/**
+ * A stand-in server: a process of its own whose death the scope's watcher waits for.
+ *
+ * `sleep` itself, never `sh -c "sleep 600"` (F2 review 2, N4): a shell that forks the sleep
+ * is what the SIGKILL reaches, and the sleep it left behind kept the test run's own scope
+ * unit alive for ten minutes after the run had exited.
+ */
 const standInServer = (): number => {
-  const server = spawn("sh", ["-c", "sleep 600"], {
+  const server = spawn("sleep", ["600"], {
     stdio: "ignore",
     detached: true,
   });
