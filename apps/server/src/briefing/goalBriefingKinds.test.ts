@@ -97,6 +97,8 @@ const observe = (
   outcome: "positive" | "negative" | "inconclusive",
   claim: string,
   result: string,
+  /** A stored request a non-positive observation cites: what markers absent rests on. */
+  cite?: string,
 ) =>
   Effect.map(
     store.recordObservation(
@@ -110,8 +112,8 @@ const observe = (
         ...(outcome === "inconclusive"
           ? { inconclusiveReason: "rate_limited" as const }
           : {}),
-        ...(outcome === "positive"
-          ? { requests: [{ caidoId: "5012", kind: "sent" as const }] }
+        ...(outcome === "positive" || cite !== undefined
+          ? { requests: [{ caidoId: cite ?? "5012", kind: "sent" as const }] }
           : {}),
       }),
     ),
@@ -279,6 +281,8 @@ const fixture = (store: Store) =>
           "negative",
           "PATCH on another account's draft is refused.",
           "PATCH on account B's draft answered 403.",
+          // Markers absent rests on a stored request (F5 review 1, L7).
+          "5031",
         ),
       );
       yield* store.recordAttemptEnd(worker, {

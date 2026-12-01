@@ -62,6 +62,10 @@ describe("the worker's brief by intent kind", () => {
       'bit accepts it only when every negative control is "observed"',
     );
     expect(section).toContain('finding_result "inconclusive"');
+    // Markers absent rests on stored requests (F5 review 1, L7): said before the refusal.
+    expect(section).toContain(
+      'It also needs an observation of this attempt that cites a stored request: record what you saw of the markers and the control with record_observation first, outcome "negative", listing the requests.',
+    );
     // The claim comes first, then the section, in the brief's question.
     const values = workerBriefValues({
       question: withIntentKind("GET /invoices/{id} returns any invoice.", {

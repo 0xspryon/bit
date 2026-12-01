@@ -289,7 +289,9 @@ export const END_ATTEMPT_RESULT_LINES: readonly string[] = [
   "for a negative control, that the control held. 'markers_absent' is accepted only when",
   "every negative control is observed (your setup worked), every absent marker is",
   "observed, and no present marker is: an absent result from a setup that did not work",
-  "says nothing, and is refused with the inconclusive reason to use instead.",
+  "says nothing, and is refused with the inconclusive reason to use instead. It also",
+  "needs an observation of this attempt that cites a stored request in requests: record",
+  "what you saw of the markers and the control as a negative observation first.",
   "",
   "A 'confirmed' fact check and a 'reproduced' verification are checked by a triager",
   "against the requests your positive observations of this attempt cite, before this call",
@@ -494,6 +496,21 @@ const markerIdProblem = (input: EndResultInput): string | undefined => {
   }
   return undefined;
 };
+
+/**
+ * What `end_attempt` says to *markers absent* from an attempt that has recorded **no
+ * observation citing a stored request** (F5 review 1, L7).
+ *
+ * The negative-control rule reads what the worker reports, and a worker's word alone was
+ * enough: `markers_absent` was accepted with no note, no cited request and no observation
+ * recorded by any attempt. *Markers absent* over a control that held is a claim about what
+ * the target answered, and a positive already has to cite the stored requests it rests on
+ * (F4). So a negative result of a finding intent needs at least one observation of the
+ * attempt that cites at least one — and without one the honest end is inconclusive, which
+ * the sentence names. Which marker each request shows is the report's to say (F6), not
+ * this rule's.
+ */
+export const MARKERS_ABSENT_UNCITED_REFUSAL = `finding_result 'markers_absent' is a claim about what the target answered, so it rests on stored proxy requests, and this attempt has recorded no observation that cites one. ${STILL_RUNNING} Record what you saw of the markers and the negative control with record_observation — outcome 'negative', listing in requests the stored requests that show it — then call end_attempt with finding_result 'markers_absent' again under a new operation_id. If there is no stored request to cite, the test did not decide the claim: that is verdict 'inconclusive' with finding_result 'inconclusive' and the inconclusive_reason that names what stopped you ('tooling_failure' when the proxy stored nothing).`;
 
 /* ── A result the triager checks ─────────────────────────────────────────────── */
 

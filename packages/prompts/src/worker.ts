@@ -300,7 +300,7 @@ export const intentKindSection = (intent: IntentKindBrief): string => {
       "",
       "How it ends, with end_attempt:",
       '- You saw a present marker: record it with record_observation as a positive, citing the request, then verdict "positive" with no finding_result — and marker_results, one entry per marker, saying what you saw of each.',
-      '- The markers are absent: verdict "negative", finding_result "markers_absent", and marker_results with one entry per marker ("observed", "not_observed" or "not_checked", and a note naming the request). bit accepts it only when every negative control is "observed": an absent result from a setup that did not work says nothing, and is refused.',
+      '- The markers are absent: verdict "negative", finding_result "markers_absent", and marker_results with one entry per marker ("observed", "not_observed" or "not_checked", and a note naming the request). bit accepts it only when every negative control is "observed": an absent result from a setup that did not work says nothing, and is refused. It also needs an observation of this attempt that cites a stored request: record what you saw of the markers and the control with record_observation first, outcome "negative", listing the requests.',
       '- You could not decide: verdict "inconclusive", finding_result "inconclusive", inconclusive_reason, and marker_results for what you did check.',
       recording,
     ].join("\n");

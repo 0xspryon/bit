@@ -54,6 +54,7 @@ import {
   IntentKind,
   MARKER_KIND_LABELS,
   MARKER_TEXT_MAX_CHARS,
+  MARKERS_ABSENT_UNCITED_REFUSAL,
   MAX_RESULT_DISMISSALS,
   MarkerKind,
   endResultOf,
@@ -4364,6 +4365,28 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * Every attempt of one worker's harness session, the given one first and the one that
+   * opened the session last: an attempt that reopened a session (`continues_attempt_id`)
+   * carries on the same worker's work, so what that worker was told and what it recorded
+   * are read across all of them. Transaction-local.
+   */
+  const sessionAttempts = Effect.fnUntraced(function* (attemptId: string) {
+    const chain = [attemptId];
+    for (let hops = 0; hops < 64; hops += 1) {
+      const rows = yield* sql<{
+        continues_attempt_id: string | null;
+      }>`SELECT continues_attempt_id FROM attempts
+          WHERE id = ${chain.at(-1) ?? attemptId}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      const before = rows[0]?.continues_attempt_id ?? null;
+      if (before === null) break;
+      chain.push(before);
+    }
+    return chain;
+  });
+
+  /**
    * The attempt a dismissal counts under, and its count for one claim: the attempt that
    * opened the harness session — an attempt that reopened it (`continues_attempt_id`)
    * counts onto the same row, so the count survives a Resume. Transaction-local.
@@ -4372,20 +4395,8 @@ const makeStore = Effect.fnUntraced(function* () {
     attemptId: string,
     claimKey: string,
   ) {
-    let root = attemptId;
-    // Every attempt of the session, this one first: what one worker's claims are under.
-    const chain = [attemptId];
-    for (let hops = 0; hops < 64; hops += 1) {
-      const rows = yield* sql<{
-        continues_attempt_id: string | null;
-      }>`SELECT continues_attempt_id FROM attempts WHERE id = ${root}`.pipe(
-        Effect.mapError(asDatabaseError("transaction")),
-      );
-      const before = rows[0]?.continues_attempt_id ?? null;
-      if (before === null) break;
-      root = before;
-      chain.push(before);
-    }
+    const chain = yield* sessionAttempts(attemptId);
+    const root = chain.at(-1) ?? attemptId;
     const counts = yield* sql<{
       count: number;
     }>`SELECT count FROM triage_dismissals
@@ -4855,6 +4866,29 @@ const makeStore = Effect.fnUntraced(function* () {
         });
       }
     }
+    const result = endResultOf(resultInput);
+    /*
+     * *Markers absent* rests on stored requests (F5 review 1, L7): at least one
+     * observation of this attempt — or of one whose session it reopened — cites at least
+     * one. Checked last, so a worker is told about a failed control or a missing marker
+     * first; the refusal names the inconclusive end that is honest without one.
+     */
+    if (facts.kind === "finding" && result === "markers_absent") {
+      const cited = yield* sql<{
+        n: number;
+      }>`SELECT COUNT(*) AS n FROM observation_requests
+          JOIN counted_observations AS observations
+            ON observations.id = observation_requests.observation_id
+          WHERE observations.attempt_id IN ${sql.in(
+            yield* sessionAttempts(worker.attemptId),
+          )}`.pipe(Effect.mapError(asDatabaseError("transaction")));
+      if ((cited[0]?.n ?? 0) === 0) {
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: MARKERS_ABSENT_UNCITED_REFUSAL,
+        });
+      }
+    }
     return {
       facts,
       verdict,
@@ -4862,7 +4896,7 @@ const makeStore = Effect.fnUntraced(function* () {
       summary,
       windingDown,
       chainIndex: attempt.chain_index,
-      result: endResultOf(resultInput),
+      result,
     };
   });
 

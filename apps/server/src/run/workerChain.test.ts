@@ -9967,34 +9967,41 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
       Effect.gen(function* () {
         const row = yield* store.loadAttempt(attemptId, TARGET);
         if (row === undefined) throw new Error(`no attempt ${attemptId}`);
-        return yield* store.recordAttemptEnd(
-          {
+        const caller = {
+          _tag: "attempt" as const,
+          callerScope: callerScopeOf({
             _tag: "attempt",
-            callerScope: callerScopeOf({
-              _tag: "attempt",
-              targetId: TARGET,
-              attemptId,
-            }),
             targetId: TARGET,
-            intentId: row.intent_id,
             attemptId,
-            harnessSessionId: row.harness_session_id ?? "",
-            workerId: row.worker_id,
-            attemptFence: row.write_fence,
-          },
-          {
-            operationId: `end-${attemptId}`,
-            verdict: "negative",
-            findingResult: "markers_absent",
-            markerResults: [
-              { marker: "P1", result: "not_observed" },
-              { marker: "A1", result: "observed" },
-              { marker: "N1", result: "observed" },
-            ],
-            reason: "The markers are absent; the control held.",
-            handoffSummary: summary,
-          },
+          }),
+          targetId: TARGET,
+          intentId: row.intent_id,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        };
+        // Markers absent rests on a stored request (F5 review 1, L7).
+        yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: `obs-${attemptId}`,
+            outcome: "negative",
+            requests: [{ caidoId: "5031", kind: "sent" }],
+          }),
         );
+        return yield* store.recordAttemptEnd(caller, {
+          operationId: `end-${attemptId}`,
+          verdict: "negative",
+          findingResult: "markers_absent",
+          markerResults: [
+            { marker: "P1", result: "not_observed" },
+            { marker: "A1", result: "observed" },
+            { marker: "N1", result: "observed" },
+          ],
+          reason: "The markers are absent; the control held.",
+          handoffSummary: summary,
+        });
       }),
     );
 

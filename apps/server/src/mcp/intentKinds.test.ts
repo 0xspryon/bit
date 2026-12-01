@@ -389,8 +389,8 @@ const observe = (
   by: Worker,
   outcome: "positive" | "negative" | "inconclusive",
   claim: string,
-  /** The stored request a positive cites. */
-  caidoId = "5012",
+  /** The stored request it cites: a positive always cites one, any other only when given. */
+  caidoId?: string,
 ): Promise<string> =>
   withStore((store) =>
     Effect.map(
@@ -404,8 +404,12 @@ const observe = (
           ...(outcome === "inconclusive"
             ? { inconclusiveReason: "other" as const }
             : {}),
-          ...(outcome === "positive"
-            ? { requests: [{ caidoId, kind: "sent" as const }] }
+          ...(outcome === "positive" || caidoId !== undefined
+            ? {
+                requests: [
+                  { caidoId: caidoId ?? "5012", kind: "sent" as const },
+                ],
+              }
             : {}),
         }),
       ),
@@ -1008,7 +1012,35 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
     expect(before?.end_at).toBeNull();
     expect(before?.end_result).toBeNull();
 
-    // The control held: accepted.
+    // The control held, but the attempt has recorded nothing that cites a request: the
+    // worker's word alone is not enough (F5 review 1, L7).
+    const uncited = await absent(
+      results("not_observed", "observed", "observed"),
+    );
+    expect(uncited.data["reason"]).toBe("invalid");
+    expect(refused(uncited)).toBe(
+      "finding_result 'markers_absent' is a claim about what the target answered, so it rests on stored proxy requests, and this attempt has recorded no observation that cites one. Nothing was recorded and your attempt is still running. Record what you saw of the markers and the negative control with record_observation — outcome 'negative', listing in requests the stored requests that show it — then call end_attempt with finding_result 'markers_absent' again under a new operation_id. If there is no stored request to cite, the test did not decide the claim: that is verdict 'inconclusive' with finding_result 'inconclusive' and the inconclusive_reason that names what stopped you ('tooling_failure' when the proxy stored nothing).",
+    );
+    // An observation with no request under it does not count either.
+    await observe(by, "negative", "The id of another account answered 403.");
+    expect(
+      refused(await absent(results("not_observed", "observed", "observed"))),
+    ).toContain("has recorded no observation that cites one");
+    expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+    // The rules about the control are told first: a failed control is still the refusal.
+    expect(
+      refused(
+        await absent(results("not_observed", "observed", "not_observed")),
+      ),
+    ).toContain("N1 did not hold");
+
+    // One that cites a stored request: accepted.
+    await observe(
+      by,
+      "negative",
+      "The id of another account answered 403; her own answered 200.",
+      "5010",
+    );
     const accepted = await absent(
       results("not_observed", "observed", "observed"),
     );
@@ -1028,6 +1060,7 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
 
   test("the page's view of a finding intent: its markers with the newest report, what it builds on, and its result", async () => {
     const { by, intentId, base } = await readyFindingWorker();
+    await observe(by, "negative", "Another account's id answered 403.", "5010");
     await by.call("end_attempt", {
       operation_id: op("end"),
       verdict: "negative",
