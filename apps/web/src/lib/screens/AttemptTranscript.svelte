@@ -695,6 +695,23 @@
           >
         {/if}
       {/if}
+      {#if attempt?.triageRunning === true}
+        <!-- Its worker is inside record_observation, waiting on the triager's verdict
+             (findings loop F4, A12): it is not stuck, and nothing else waits on it. -->
+        <span
+          class="triage-wait"
+          data-triage-wait
+          title="A triager session is checking the positive this worker just recorded. The worker's call returns when it answers."
+          >Waiting for the triager</span
+        >
+      {:else if (attempt?.triage ?? []).some((claim) => claim.status === "pending")}
+        <span
+          class="triage-wait pending"
+          data-triage-wait="pending"
+          title="A positive of this attempt could not be checked: it holds its intent open until you decide on the Intents tab"
+          >Triage pending</span
+        >
+      {/if}
       {#if attempt !== undefined}
         <span class="elapsed mono" title={whenText(attempt.startedAt)}
           >{running ? "" : "ran "}{durationText(
@@ -834,6 +851,20 @@
     display: inline-flex;
     flex: 0 9999 auto;
     min-width: 0;
+  }
+  /* A positive with the triager, or waiting for the operator (findings loop F4). */
+  .triage-wait {
+    flex: none;
+    padding: 0 8px;
+    border: 1px dashed var(--border-base);
+    border-radius: 10px;
+    color: var(--text-muted);
+    font: 400 11px/18px var(--font-sans);
+    white-space: nowrap;
+  }
+  .triage-wait.pending {
+    border: 1px solid var(--state-border-warning);
+    color: var(--state-fg-warning);
   }
   .elapsed {
     flex: none;

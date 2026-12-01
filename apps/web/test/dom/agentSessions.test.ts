@@ -599,7 +599,12 @@ describe("tabs and filters (A7 E1, E2)", () => {
       "Auto-load",
       "Worker",
       "Planner",
+      // Under its own heading, "Checks · read-only" (findings loop F4, A7 E9).
+      "Triager",
     ]);
+    expect(
+      [...agent.querySelectorAll("optgroup")].map((group) => group.label),
+    ).toEqual(["Checks · read-only"]);
     choose(agent, "planner");
     await settle();
     expect(pageReads(fake).at(-1)).toMatchObject({ agent: "planner" });

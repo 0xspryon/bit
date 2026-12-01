@@ -604,6 +604,15 @@
                 {:else if reconciled(intent)}
                   <span class="aside">reconciled after a restart</span>
                 {/if}
+                {#if (intent.triagePending ?? []).some((claim) => claim.status === "pending")}
+                  <!-- A positive of it could not be checked (findings loop F4, A9b K1b):
+                       it waits for you, and nothing else moves it. -->
+                  <span class="aside warn" data-triage-pending
+                    >triage pending · waiting for you</span
+                  >
+                {:else if (intent.triagePending ?? []).length > 0}
+                  <span class="aside">waiting for the triager</span>
+                {/if}
                 {#if intent.status === "claimed" && startedAutomatically(intent)}
                   <span class="aside">started automatically</span>
                 {/if}

@@ -1,0 +1,194 @@
+<script lang="ts">
+  /**
+   * An attempt's triage records (findings loop F4, A9b K7): every positive it recorded and
+   * what the triager made of it, in order, numbered — each with its time, the verdict and the
+   * triager's reason in full. A dismissed positive is listed here and nowhere else: it never
+   * counted, so it is not among the observations. The operator can watch a worker being
+   * corrected without opening the transcript.
+   */
+  import {
+    MAX_TRIAGE_DISMISSALS,
+    TRIAGE_CAUSE_LABELS,
+    type TriageView,
+  } from "@bit/contracts";
+
+  import { IconAngleRight } from "../icons";
+  import When from "./When.svelte";
+
+  let {
+    claims,
+    now,
+    worker,
+  }: {
+    claims: readonly TriageView[];
+    now: number;
+    /** "Worker 2", for the standing line and the "fixed its evidence" words. */
+    worker: string;
+  } = $props();
+
+  const word = (claim: TriageView): string =>
+    claim.status === "valid"
+      ? claim.decidedBy === "operator"
+        ? "marked valid by you"
+        : "valid"
+      : claim.status === "dismissed"
+        ? claim.decidedBy === "operator"
+          ? "dismissed by you"
+          : "dismissed"
+        : claim.status === "running"
+          ? "being checked"
+          : `pending${claim.cause === null ? "" : ` · ${TRIAGE_CAUSE_LABELS[claim.cause].toLowerCase()}`}`;
+
+  let dismissed = $derived(
+    claims.filter((claim) => claim.status === "dismissed").length,
+  );
+  let last = $derived(claims.at(-1));
+  /** "Triage · 3 checks · 2 dismissed, then valid". */
+  let summary = $derived(
+    `Triage · ${String(claims.length)} ${claims.length === 1 ? "check" : "checks"}${
+      dismissed === 0 ? "" : ` · ${String(dismissed)} dismissed`
+    }${
+      last === undefined || (dismissed === claims.length && dismissed > 0)
+        ? ""
+        : `${dismissed === 0 ? " · " : ", then "}${word(last)}`
+    }`,
+  );
+  /** The model the triager ran on, from the claim's newest run. */
+  const ranOn = (claim: TriageView): string => {
+    const run = claim.runs.at(-1);
+    return run?.model === null || run?.model === undefined
+      ? ""
+      : ` · ${run.model}`;
+  };
+</script>
+
+<details
+  class="triage"
+  data-triage-records
+  open={dismissed > 0 || last?.status === "pending"}
+>
+  <summary><IconAngleRight width="10" height="10" /> {summary}</summary>
+  <ol class="records">
+    {#each claims as claim, index (claim.triageId)}
+      <li
+        class={["record", claim.status]}
+        data-status={claim.status}
+        data-triage={claim.triageId}
+      >
+        <p class="line">
+          <span class="n">{index + 1}</span>
+          <span class="verdict">Triage · {word(claim)}</span>
+          {#if claim.dismissal !== null}
+            <span class="of">{claim.dismissal} of {MAX_TRIAGE_DISMISSALS}</span>
+          {/if}
+          <span class="at"
+            ><When at={claim.updatedAt} {now} />{ranOn(claim)}</span
+          >
+        </p>
+        <p class="claim">{claim.testedClaim}</p>
+        {#if claim.reason !== null}
+          <p class="reason">
+            {claim.decidedBy === "operator" ? "You" : "Triager"}: {claim.reason}
+          </p>
+        {/if}
+        <p class="cited">
+          Cited:
+          {#each claim.requests as request, at (request.caidoId + request.kind)}{at ===
+            0
+              ? ""
+              : ", "}<span class="mono">{request.caidoId}</span>
+            ({request.kind}){/each}
+        </p>
+        {#if claim.status === "dismissed" && claim.dismissal !== null && claim.dismissal < MAX_TRIAGE_DISMISSALS && index < claims.length - 1}
+          <p class="next">{worker} fixed its evidence and resubmitted.</p>
+        {/if}
+      </li>
+    {/each}
+  </ol>
+  <p class="rule">
+    A worker may fix its evidence up to {MAX_TRIAGE_DISMISSALS} times. After a third
+    dismissal the worker records it as Inconclusive · triage dismissed and carries
+    on.
+  </p>
+</details>
+
+<style>
+  .triage {
+    max-width: none;
+    padding: 10px 12px;
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: var(--bg-base);
+  }
+  summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-base);
+    font: 500 12px/16px var(--font-sans);
+    cursor: pointer;
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary :global(svg) {
+    color: var(--icon-muted);
+    transition: transform 120ms ease;
+  }
+  .triage[open] summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .records {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin: 0;
+    font: 400 12.5px/18px var(--font-sans);
+  }
+  .n {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+  .verdict {
+    color: var(--text-base);
+    font-weight: 500;
+  }
+  .record.pending .verdict {
+    color: var(--state-fg-warning);
+  }
+  .of,
+  .at {
+    color: var(--text-muted);
+    font: 400 11.5px/16px var(--font-mono);
+  }
+  .claim,
+  .reason,
+  .cited,
+  .next,
+  .rule {
+    margin: 2px 0 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .reason {
+    color: var(--text-base);
+    white-space: pre-wrap;
+  }
+  .mono {
+    font-family: var(--font-mono);
+  }
+  .rule {
+    margin-top: 8px;
+  }
+</style>

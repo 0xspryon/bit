@@ -27,6 +27,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
   type AgentDefinitionView,
   bareToolName,
@@ -486,7 +487,7 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   ...over,
 });
 
-/** The agent definitions the server lists: its four built-ins. */
+/** The agent definitions the server lists: its five built-ins. */
 export const chainDefinitions = (): AgentDefinitionView[] => [
   {
     id: CHALLENGER_DEFINITION_ID,
@@ -508,6 +509,11 @@ export const chainDefinitions = (): AgentDefinitionView[] => [
     id: GOAL_AGENT_DEFINITION_ID,
     role: "goal",
     description: "Talks with you about the goal.",
+  },
+  {
+    id: TRIAGER_DEFINITION_ID,
+    role: "triager",
+    description: "Checks a positive against the requests it cites.",
   },
 ];
 
@@ -2433,9 +2439,7 @@ export class FakeServer implements ServerClient {
   retriage = (...args: Parameters<ServerClient["retriage"]>) =>
     this.record("retriage", args, () => this.onRetriage(...args));
   markTriageValid = (...args: Parameters<ServerClient["markTriageValid"]>) =>
-    this.record("markTriageValid", args, () =>
-      this.onMarkTriageValid(...args),
-    );
+    this.record("markTriageValid", args, () => this.onMarkTriageValid(...args));
   dismissTriage = (...args: Parameters<ServerClient["dismissTriage"]>) =>
     this.record("dismissTriage", args, () => this.onDismissTriage(...args));
   triageSession = (...args: Parameters<ServerClient["triageSession"]>) =>

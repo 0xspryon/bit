@@ -772,7 +772,7 @@ export const sessionName = (
 
 export const attentionLine = (
   goal: Pick<GoalView, "openPlannerQuestions"> &
-    Partial<Pick<GoalView, "pendingCriticalActions">>,
+    Partial<Pick<GoalView, "pendingCriticalActions" | "triagePending">>,
 ): string => {
   const parts = [
     ...(goal.openPlannerQuestions > 0
@@ -784,6 +784,12 @@ export const attentionLine = (
     ...((goal.pendingCriticalActions ?? 0) > 0
       ? [
           `${String(goal.pendingCriticalActions)} critical ${goal.pendingCriticalActions === 1 ? "action" : "actions"}`,
+        ]
+      : []),
+    // A positive the triager could not check (findings loop F4): only you move it.
+    ...((goal.triagePending ?? 0) > 0
+      ? [
+          `${String(goal.triagePending)} ${goal.triagePending === 1 ? "positive" : "positives"} waiting for triage`,
         ]
       : []),
   ];

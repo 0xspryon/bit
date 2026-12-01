@@ -34,7 +34,7 @@ import { InconclusiveReason } from "./inconclusiveReason";
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationAssetLink, ObservationOutcome } from "./observation";
-import { TriageView } from "./triage";
+import { ObservationTriage, StoredCitedRequest, TriageView } from "./triage";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
 const EpochMillis = Schema.Finite.annotate({
@@ -909,5 +909,9 @@ export const GoalObservationView = Schema.Struct({
   attemptId: Schema.String,
   /** The assets it linked (goal port G1), tested first; empty for none. */
   assets: Schema.Array(ObservationAssetLink),
+  /** The stored proxy requests it cites (findings loop F4); absent when it cites none. */
+  requests: Schema.optionalKey(Schema.Array(StoredCitedRequest)),
+  /** Where a positive's triage stands (F4): valid, or pending with why. Absent when untriaged. */
+  triage: Schema.optionalKey(ObservationTriage),
 });
 export type GoalObservationView = typeof GoalObservationView.Type;

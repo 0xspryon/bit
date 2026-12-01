@@ -30,15 +30,8 @@
  * with a deliberately chosen posture will answer to a cross-origin caller. A browser pointed at a different origin therefore fails as
  * unreachable, which is visible and honest, rather than being quietly permitted.
  */
-import {
-  Triage,
-  noTriage,
-  type TriageUnavailable,
-} from "../run/triageApi";
-import type {
-  StoredTriage,
-  TriageRefused,
-} from "../persistence/triageStore";
+import { Triage, noTriage, type TriageUnavailable } from "../run/triageApi";
+import type { StoredTriage, TriageRefused } from "../persistence/triageStore";
 import { triageRunView, triageView } from "./triageViews";
 import {
   SettingsConflict,
@@ -119,7 +112,16 @@ import {
   SPECIFIC_REASON_REFUSAL,
   isSpecificReason,
 } from "@bit/contracts";
-import { Context, Effect, Layer, Redacted, Schema, Stream, type Duration, Option } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Redacted,
+  Schema,
+  Stream,
+  type Duration,
+  Option,
+} from "effect";
 import {
   HttpEffect,
   HttpServer,
@@ -1652,7 +1654,8 @@ const fleetHandlers = HttpApiBuilder.group(
             const unavailable = failure as unknown as TriageUnavailable;
             return Effect.fail(
               new TriageActionRefused({
-                reason: unavailable.busy === true ? "check_running" : "unavailable",
+                reason:
+                  unavailable.busy === true ? "check_running" : "unavailable",
                 detail: unavailable.detail,
               }),
             );
@@ -4141,6 +4144,12 @@ const fleetHandlers = HttpApiBuilder.group(
             })),
             attemptId: observation.provenance.attemptId,
             assets: observation.assets ?? [],
+            ...((observation.requests ?? []).length === 0
+              ? {}
+              : { requests: observation.requests ?? [] }),
+            ...(observation.triage === undefined
+              ? {}
+              : { triage: observation.triage }),
           })),
         };
       }),

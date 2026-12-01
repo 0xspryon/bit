@@ -1894,6 +1894,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "goal-agent.md",
       "importer.md",
       "main-agent.md",
+      "triager.md",
       "worker.md",
     ]);
     const view = await read(
@@ -1905,7 +1906,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(view.body["defaultFolder"]).toBe(seeded());
     expect(view.body["error"]).toBeNull();
     expect(view.body["problems"]).toEqual([]);
-    expect(view.body["seeded"]).toMatchObject({ count: 5 });
+    expect(view.body["seeded"]).toMatchObject({ count: 6 });
     expect(
       (
         view.body["agents"] as {
@@ -1922,6 +1923,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "goal:goal-agent:default:new",
       "importer:importer:default:new",
       "main:main-agent:default:new",
+      "triager:triager:default:new",
       "worker:worker:default:new",
     ]);
   });
@@ -1966,6 +1968,8 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "importer:file_missing",
       "main-agent:loaded",
       "racer:loaded",
+      // Not seeded into the operator's own folder: the target already has a record of it.
+      "triager:file_missing",
       "worker:loaded",
     ]);
     const problems = loaded.body["problems"] as {
@@ -2224,7 +2228,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
   });
 
-  test("a workspace whose agents/ already holds a .md file is not seeded", async () => {
+  test("a workspace whose agents/ already holds a .md file gets only the triager's file, which no older set has", async () => {
     const id = "agents-existing";
     const folder = join(workspaceRoot, id, "agent_definitions", "agents");
     mkdirSync(folder, { recursive: true });
@@ -2243,11 +2247,13 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       }),
     );
     expect(created.status).toBe(200);
-    expect(readdirSync(folder)).toEqual(["mine.md"]);
+    // Findings loop F4: a folder made before the triager existed has no file for it, so the
+    // one default every set needs is added once — and none of the others.
+    expect(readdirSync(folder).sort()).toEqual(["mine.md", "triager.md"]);
     const view = await read(await signedIn(`/targets/${id}/agent-definitions`));
     expect(
       (view.body["agents"] as { name: string }[]).map((agent) => agent.name),
-    ).toEqual(["mine"]);
+    ).toEqual(["mine", "triager"]);
   });
 
   test("the folder routes need a session like everything else", async () => {

@@ -45,7 +45,16 @@
   };
 
   let running = $derived(goal?.status === "running");
-  let attention = $derived(goal?.attention.needed === true);
+  /**
+   * The Chat tab's dot: what the goal chat is where to answer — approvals, a planner's
+   * question, a critical action. A positive waiting for triage is the Intents tab's
+   * (findings loop F4): its count is there, in warning.
+   */
+  let attention = $derived(
+    goal?.attention.reasons.some((reason) => reason !== "triage_pending") ===
+      true,
+  );
+  let triageWaiting = $derived(goal?.triagePending ?? 0);
   let planning = $derived(running && app.openGoalRunningRound !== undefined);
   let intentCount = $derived(goal?.counts.intents ?? 0);
 
@@ -120,6 +129,20 @@
               <span class="count" aria-label="{intentCount} intents"
                 >{intentCount}</span
               >
+              {#if triageWaiting > 0}
+                <!-- Waiting for you (A9b K1b): positives only the operator can move. -->
+                <span
+                  class="count waiting"
+                  title="{triageWaiting} {triageWaiting === 1
+                    ? 'positive is'
+                    : 'positives are'} waiting for triage: nothing else moves {triageWaiting ===
+                  1
+                    ? 'it'
+                    : 'them'}"
+                  aria-label="{triageWaiting} waiting for you"
+                  >{triageWaiting}</span
+                >
+              {/if}
             {/if}
           </a>
         {/each}
@@ -165,6 +188,11 @@
 </div>
 
 <style>
+  /* The waiting count beside the Intents tab's total, in warning (A9b K1b). */
+  .count.waiting {
+    margin-left: 4px;
+    color: var(--state-fg-warning);
+  }
   .goal-page {
     --edge: 32px;
     display: flex;
