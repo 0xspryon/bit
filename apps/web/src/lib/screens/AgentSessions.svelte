@@ -730,8 +730,11 @@
   .toolbar {
     display: flex;
     flex: 1;
+    /* Wraps (findings loop F4): with Hide checks beside Needs you the row no longer fits a
+       tablet width beside the rail, and a row that cannot wrap pushes the page sideways. */
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 8px 10px;
     min-width: 0;
   }
   .tabs {
@@ -790,6 +793,7 @@
     align-items: center;
     gap: 7px;
     padding: 0 11px;
+    white-space: nowrap;
     cursor: pointer;
     transition: background var(--dur-hover) ease-out;
   }

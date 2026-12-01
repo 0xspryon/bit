@@ -4,10 +4,7 @@
  */
 import type { TriageRunView, TriageView } from "@bit/contracts";
 
-import type {
-  StoredTriage,
-  StoredTriageRun,
-} from "../persistence/triageStore";
+import type { StoredTriage, StoredTriageRun } from "../persistence/triageStore";
 
 /** One run of the triager, as its claim's view lists it. */
 export const triageRunView = (run: StoredTriageRun): TriageRunView => ({

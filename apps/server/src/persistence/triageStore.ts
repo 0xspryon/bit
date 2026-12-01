@@ -189,7 +189,7 @@ const triageOf = (
   row: TriageRow,
   runs: readonly StoredTriageRun[],
 ): StoredTriage => {
-  let requests: readonly StoredCitedRequest[] = [];
+  let requests: readonly StoredCitedRequest[];
   try {
     requests = decodeRequests(row.requests);
   } catch {
@@ -298,7 +298,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
   /** Rows with their runs, in the rows' own order. */
   const withRuns = Effect.fnUntraced(function* (rows: readonly TriageRow[]) {
     if (rows.length === 0) return [] as StoredTriage[];
-    const runs = yield* sql<RunRow>`SELECT ${sql.literal(RUN_COLUMNS)} FROM triage_runs
+    const runs =
+      yield* sql<RunRow>`SELECT ${sql.literal(RUN_COLUMNS)} FROM triage_runs
         WHERE triage_runs.triage_id IN ${sql.in(rows.map((row) => row.id))}
         ORDER BY triage_runs.triage_id, triage_runs.number`;
     const read = runs.map(runOf);
@@ -323,7 +324,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     function* (attemptId: string) {
       return yield* query(
         Effect.gen(function* () {
-          const rows = yield* sql<TriageRow>`SELECT ${sql.literal(TRIAGE_COLUMNS)}
+          const rows =
+            yield* sql<TriageRow>`SELECT ${sql.literal(TRIAGE_COLUMNS)}
               FROM observation_triage
               WHERE observation_triage.attempt_id = ${attemptId}
               ORDER BY observation_triage.created_at, observation_triage.id`;
@@ -338,7 +340,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     function* (goalId: string) {
       return yield* query(
         Effect.gen(function* () {
-          const rows = yield* sql<TriageRow>`SELECT ${sql.literal(TRIAGE_COLUMNS)}
+          const rows =
+            yield* sql<TriageRow>`SELECT ${sql.literal(TRIAGE_COLUMNS)}
               FROM observation_triage
               INNER JOIN intents ON intents.id = observation_triage.intent_id
               WHERE intents.goal_id = ${goalId}
@@ -354,7 +357,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     function* (intentId: string) {
       return yield* query(
         Effect.gen(function* () {
-          const rows = yield* sql<TriageRow>`SELECT ${sql.literal(TRIAGE_COLUMNS)}
+          const rows =
+            yield* sql<TriageRow>`SELECT ${sql.literal(TRIAGE_COLUMNS)}
               FROM observation_triage
               WHERE observation_triage.intent_id = ${intentId}
               ORDER BY observation_triage.created_at, observation_triage.id`;
@@ -403,7 +407,10 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
   const uncheckedPositives = Effect.fn("ObservationStore.uncheckedPositives")(
     function* (intentId: string) {
       const rows = yield* query(
-        sql<{ id: string; observation_id: string | null }>`SELECT id, observation_id
+        sql<{
+          id: string;
+          observation_id: string | null;
+        }>`SELECT id, observation_id
             FROM observation_triage
             WHERE intent_id = ${intentId} AND status IN ('running', 'pending')
             ORDER BY created_at, id`,
@@ -645,7 +652,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           if (row === undefined)
             return yield* new TriageRefused({
               reason: "not_found",
-              detail: "this session's check is not recorded, so no verdict was taken",
+              detail:
+                "this session's check is not recorded, so no verdict was taken",
             });
           if (
             input.observationId !== caller.triageId &&
@@ -787,7 +795,8 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         if (outcome.status === "dismissed" && reason === null)
           return yield* new TriageRefused({
             reason: "reason_required",
-            detail: "A dismissal needs a reason: it is what the next worker is told.",
+            detail:
+              "A dismissal needs a reason: it is what the next worker is told.",
           });
         const operator =
           outcome.status !== "pending" && outcome.decidedBy === "operator";
@@ -1050,7 +1059,10 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
   const triageHeldIntents = Effect.fn("ObservationStore.triageHeldIntents")(
     function* (targetId: string, leaveKinds: readonly string[]) {
       const rows = yield* query(
-        sql<{ id: string; last_kind: string | null }>`SELECT id, last_kind FROM (
+        sql<{
+          id: string;
+          last_kind: string | null;
+        }>`SELECT id, last_kind FROM (
             SELECT intents.id AS id,
               (SELECT events.kind FROM events
                 WHERE events.subject_id = intents.id

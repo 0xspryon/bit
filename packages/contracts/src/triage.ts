@@ -32,7 +32,10 @@ import { Schema, SchemaTransformation } from "effect";
 import { optionalNone } from "./none";
 
 /** Whether the attempt sent the cited request, or cites one that already existed. */
-export const CitedRequestKind = Schema.Literals(["sent", "referenced"]).annotate({
+export const CitedRequestKind = Schema.Literals([
+  "sent",
+  "referenced",
+]).annotate({
   description:
     "sent: this attempt sent the request with the proxy's send tools. referenced: the request already existed and was not replayed.",
 });
@@ -228,9 +231,12 @@ export const TRIAGE_VALID_DETAIL =
 
 /** What a worker is told when its positive could not be checked. */
 export const triagePendingDetail = (cause: TriageCause): string =>
-  `This positive is recorded and awaits a check: ${
-    TRIAGE_CAUSE_SENTENCES[cause].replace(/^Could not be checked: /u, "")
-  } Nothing waits on you: carry on, and do not record it again. Its intent stays open until the check is made.`;
+  `This positive is recorded and awaits a check: ${TRIAGE_CAUSE_SENTENCES[
+    cause
+  ].replace(
+    /^Could not be checked: /u,
+    "",
+  )} Nothing waits on you: carry on, and do not record it again. Its intent stays open until the check is made.`;
 
 /**
  * What a worker is told when the triager dismissed its positive: the reason, which
@@ -328,7 +334,11 @@ export const observationTriageWords = (triage: {
       : `triage: ${triage.status}`;
 
 /** What the operator's three actions on a pending positive are called. */
-export const TriageAction = Schema.Literals(["retriage", "mark_valid", "dismiss"]);
+export const TriageAction = Schema.Literals([
+  "retriage",
+  "mark_valid",
+  "dismiss",
+]);
 export type TriageAction = typeof TriageAction.Type;
 
 /** No claim of this id on this target. */

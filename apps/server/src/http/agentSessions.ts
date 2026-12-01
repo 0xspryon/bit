@@ -636,7 +636,8 @@ export const unionAgentSessions = (
       state: live ? "live" : "ended",
       detail: live
         ? null
-        : (run.verdict ?? (run.cause === "timed_out" ? "timed out" : "no verdict")),
+        : (run.verdict ??
+          (run.cause === "timed_out" ? "timed out" : "no verdict")),
       tally: null,
       surface: {
         section: "goals",
@@ -669,7 +670,14 @@ export const unionAgentSessions = (
   });
 
   return {
-    rows: [...goals, ...importers, ...workers, ...planners, ...stages, ...checks],
+    rows: [
+      ...goals,
+      ...importers,
+      ...workers,
+      ...planners,
+      ...stages,
+      ...checks,
+    ],
     workersOmitted: Math.max(
       0,
       sources.workers.total - sources.workers.sessions.length,

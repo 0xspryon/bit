@@ -193,7 +193,9 @@ export const checkLine = (
   if (check === undefined)
     return { text: "", tone: "muted", mark: "unchecked" };
   const run =
-    check.runs > 1 ? ` · run ${String(check.run)} of ${String(check.runs)}` : "";
+    check.runs > 1
+      ? ` · run ${String(check.run)} of ${String(check.runs)}`
+      : "";
   if (session.state === "live")
     return {
       text: `Checking ${check.observationId ?? "a positive"} against the requests it cites${run}`,

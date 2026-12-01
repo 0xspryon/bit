@@ -1077,13 +1077,15 @@ export const BriefingCeilingView = Schema.Struct({
 });
 export type BriefingCeilingView = typeof BriefingCeilingView.Type;
 
-
 /**
  * A model's version as numbers, read after `family` in its id: `claude-haiku-4-5` and
  * `anthropic/claude-haiku-4.5` are both `[4, 5]`, `glm-5.3-flash` is `[5, 3]`. An id that
  * names the family with no number — an alias such as `haiku` — is `[]`, the lowest.
  */
-const versionAfter = (id: string, family: RegExp): readonly number[] | undefined => {
+const versionAfter = (
+  id: string,
+  family: RegExp,
+): readonly number[] | undefined => {
   const match = family.exec(id.toLowerCase());
   if (match === null) return undefined;
   const numbers = /^[-_. ]?(\d+(?:[-_.]\d+)*)/.exec(
@@ -1120,7 +1122,11 @@ export const defaultTriagerPill = (
   );
   const best = (family: RegExp) => {
     let found:
-      | { readonly harness: string; readonly model: string; readonly version: readonly number[] }
+      | {
+          readonly harness: string;
+          readonly model: string;
+          readonly version: readonly number[];
+        }
       | undefined;
     for (const instance of usable)
       for (const model of instance.models) {
@@ -1134,7 +1140,11 @@ export const defaultTriagerPill = (
   // GLM Flash: `glm-5.3-flash`, `opencode/glm-5.3-flash-free` — the version sits between.
   const flash = (() => {
     let found:
-      | { readonly harness: string; readonly model: string; readonly version: readonly number[] }
+      | {
+          readonly harness: string;
+          readonly model: string;
+          readonly version: readonly number[];
+        }
       | undefined;
     for (const instance of usable)
       for (const model of instance.models) {
@@ -1176,5 +1186,7 @@ export const triagerPillFor = (
   if (pill.harness !== null || pill.model !== null) return pill;
   const chosen = defaultTriagerPill(instances);
   if (chosen === undefined) return pill;
-  return pill.thinking === null ? chosen : { ...chosen, thinking: pill.thinking };
+  return pill.thinking === null
+    ? chosen
+    : { ...chosen, thinking: pill.thinking };
 };

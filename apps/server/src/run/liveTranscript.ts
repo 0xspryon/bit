@@ -757,8 +757,7 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "intent.chain.no_result":
     case "intent.chain.start_refused":
     case "intent.chain.none_ran":
-    // Held open by a positive nobody has checked (findings loop F4).
-    case "intent.chain.triage_pending":
+    case "intent.chain.triage_pending": // held open by an unchecked positive (F4)
     case "intent.closed_by_planner":
     case "intent.reopened":
     case "intent.approved":

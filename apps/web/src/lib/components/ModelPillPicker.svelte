@@ -87,23 +87,25 @@
     triagerDefault
       ? `bit's default for a check: the highest Haiku model this server has, else the highest GLM Flash, else the first model of the first harness — now ${resolved.harness} › ${resolved.model === "" ? "no model" : resolved.modelName}${resolved.thinkingLabel === undefined ? "" : ` › ${resolved.thinkingLabel}`}`
       : [
-      value.harness === null
-        ? `Harness: the server's default, its first configured instance (${resolved.instance?.displayName ?? "none configured"})`
-        : resolved.instance === undefined
-          ? `Harness: '${value.harness}', which this server does not configure`
-          : `Harness: ${resolved.instance.displayName}`,
-      value.model === null
-        ? `Model: the harness's default${resolved.model === "" ? "" : ` (${resolved.modelName})`}`
-        : `Model: ${resolved.modelName}`,
-      resolved.thinkingLabel === undefined
-        ? "Thinking: this model offers no level"
-        : value.thinking === null
-          ? `Thinking: the model's default (${resolved.thinkingLabel})`
-          : `Thinking: ${resolved.thinkingLabel}`,
-      ...(resolved.fullAccess
-        ? [`Full access: ${fullAccessExplanation(resolved.instance?.driver)}`]
-        : []),
-    ].join(" · "),
+          value.harness === null
+            ? `Harness: the server's default, its first configured instance (${resolved.instance?.displayName ?? "none configured"})`
+            : resolved.instance === undefined
+              ? `Harness: '${value.harness}', which this server does not configure`
+              : `Harness: ${resolved.instance.displayName}`,
+          value.model === null
+            ? `Model: the harness's default${resolved.model === "" ? "" : ` (${resolved.modelName})`}`
+            : `Model: ${resolved.modelName}`,
+          resolved.thinkingLabel === undefined
+            ? "Thinking: this model offers no level"
+            : value.thinking === null
+              ? `Thinking: the model's default (${resolved.thinkingLabel})`
+              : `Thinking: ${resolved.thinkingLabel}`,
+          ...(resolved.fullAccess
+            ? [
+                `Full access: ${fullAccessExplanation(resolved.instance?.driver)}`,
+              ]
+            : []),
+        ].join(" · "),
   );
 </script>
 

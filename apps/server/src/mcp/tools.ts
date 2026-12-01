@@ -728,15 +728,17 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         if (begun._tag === "replayed") return begun.result;
         if (begun._tag === "dismissed")
           return yield* dismissed(begun.reason, begun.dismissal);
-        const settled = yield* service.check(caller.targetId, begun.triageId).pipe(
-          Effect.mapError(
-            (failure) =>
-              new RecordObservationRefused({
-                reason: "unavailable",
-                detail: `${failure.detail}. Send the same observation again under the same operation_id: it is answered with what the triage came to, and nothing is triaged twice`,
-              }),
-          ),
-        );
+        const settled = yield* service
+          .check(caller.targetId, begun.triageId)
+          .pipe(
+            Effect.mapError(
+              (failure) =>
+                new RecordObservationRefused({
+                  reason: "unavailable",
+                  detail: `${failure.detail}. Send the same observation again under the same operation_id: it is answered with what the triage came to, and nothing is triaged twice`,
+                }),
+            ),
+          );
         if (settled._tag === "dismissed")
           return yield* dismissed(settled.reason, settled.dismissal);
         // A call that joined a triage already in flight wrote nothing itself.
@@ -773,15 +775,16 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 : input.outcome === "positive" && Option.isSome(triage)
                   ? triaged(triage.value, caller, input)
                   : onWorkersStore(
-                  stores,
-                  {
-                    targetId: caller.targetId,
-                    tool: "record_observation",
-                    consequence: "this observation was NOT recorded",
-                    refuse: (refusal) => new RecordObservationRefused(refusal),
-                  },
-                  (store) => store.recordObservation(caller, input),
-                ),
+                      stores,
+                      {
+                        targetId: caller.targetId,
+                        tool: "record_observation",
+                        consequence: "this observation was NOT recorded",
+                        refuse: (refusal) =>
+                          new RecordObservationRefused(refusal),
+                      },
+                      (store) => store.recordObservation(caller, input),
+                    ),
             (detail) =>
               new RecordObservationRefused({ reason: "task_unread", detail }),
           );

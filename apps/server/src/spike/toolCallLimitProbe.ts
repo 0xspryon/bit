@@ -113,7 +113,10 @@ const viaFetch = async (url: string, seconds: number) => {
           arguments: { seconds },
           _meta: {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL,
-            "io.modelcontextprotocol/clientInfo": { name: "probe", version: "1" },
+            "io.modelcontextprotocol/clientInfo": {
+              name: "probe",
+              version: "1",
+            },
             "io.modelcontextprotocol/clientCapabilities": {},
           },
         },
@@ -211,6 +214,8 @@ else if (mode === "fetch") await viaFetch(rest[0] ?? "", Number(rest[1]));
 else if (mode === "cc")
   await viaClaudeCode(rest[0] ?? "", Number(rest[1]), rest[2] ?? "haiku");
 else {
-  console.error("usage: serve <port> <idleSeconds> [untimed] | cc <url> <seconds> [model] | fetch <url> <seconds>");
+  console.error(
+    "usage: serve <port> <idleSeconds> [untimed] | cc <url> <seconds> [model] | fetch <url> <seconds>",
+  );
   process.exit(2);
 }

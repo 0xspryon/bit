@@ -178,9 +178,14 @@ describe("the triager in a settings record", () => {
   });
 
   test("a record stored before the triager existed decodes with the built-in one", () => {
-    const { triager: _dropped, ...older } = Schema.encodeSync(GoalSettings)(
-      builtInGoalSettings(),
-    ) as Record<string, unknown>;
+    const older = Object.fromEntries(
+      Object.entries(
+        Schema.encodeSync(GoalSettings)(builtInGoalSettings()) as Record<
+          string,
+          unknown
+        >,
+      ).filter(([key]) => key !== "triager"),
+    );
     expect("triager" in older).toBe(false);
     expect(Schema.decodeUnknownSync(GoalSettings)(older).triager).toEqual(
       builtInTriager(),

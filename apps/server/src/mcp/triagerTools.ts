@@ -39,7 +39,9 @@ export const SubmitVerdictArgs = Schema.Struct({
     description:
       "valid: the cited requests exist and show the claim. dismissed: they clearly do not. couldnt_check: you could not read the evidence.",
   }),
-  reason: Schema.String.check(Schema.isMaxLength(MAX_TRIAGE_REASON_CHARS)).annotate({
+  reason: Schema.String.check(
+    Schema.isMaxLength(MAX_TRIAGE_REASON_CHARS),
+  ).annotate({
     description:
       "One or two sentences: what the cited requests show. For dismissed, name the request and what it shows instead; the worker is sent these words.",
   }),
@@ -60,7 +62,12 @@ export const SubmitVerdictResult = Schema.Struct({
 export class SubmitVerdictRefused extends Schema.TaggedError<SubmitVerdictRefused>()(
   "SubmitVerdictRefused",
   {
-    reason: Schema.Literals(["unauthorized", "invalid", "closed", "unavailable"]),
+    reason: Schema.Literals([
+      "unauthorized",
+      "invalid",
+      "closed",
+      "unavailable",
+    ]),
     detail: Schema.String,
   },
 ) {}
@@ -96,13 +103,16 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
               detail:
                 "submit_verdict is a triager's tool, and this credential is not a triager's; no verdict was taken",
             });
-          const taken = yield* withTargetStore(stores, caller.targetId, (store) =>
-            store.recordTriageVerdict(caller, {
-              observationId: input.observation_id,
-              verdict: input.verdict,
-              reason: input.reason,
-              cause: input.cause ?? null,
-            }),
+          const taken = yield* withTargetStore(
+            stores,
+            caller.targetId,
+            (store) =>
+              store.recordTriageVerdict(caller, {
+                observationId: input.observation_id,
+                verdict: input.verdict,
+                reason: input.reason,
+                cause: input.cause ?? null,
+              }),
           ).pipe(
             Effect.catch((failure) =>
               Effect.fail(

@@ -76,7 +76,8 @@ export class TriageState {
         this.#changed();
         return undefined;
       }
-      const { [triageId]: _cleared, ...rest } = this.refusals;
+      const rest = { ...this.refusals };
+      delete rest[triageId];
       this.refusals = rest;
       this.#changed();
       return call.value;
@@ -128,7 +129,8 @@ export class TriageState {
   /** A check the page has re-read as finished: its "Checking…" goes. */
   settled(triageId: string): void {
     if (this.started[triageId] === undefined) return;
-    const { [triageId]: _done, ...rest } = this.started;
+    const rest = { ...this.started };
+    delete rest[triageId];
     this.started = rest;
   }
 

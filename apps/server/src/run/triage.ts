@@ -81,7 +81,6 @@ import {
 } from "@bit/prompts";
 import {
   Cause,
-  Context,
   Deferred,
   Duration,
   Effect,

@@ -184,9 +184,7 @@ describe("seeding", () => {
         "main-agent",
         "triager",
         "worker",
-      ].map(
-        (name) => `${name}:${defaultAgentRevision(name) ?? "?"}`,
-      ),
+      ].map((name) => `${name}:${defaultAgentRevision(name) ?? "?"}`),
     );
     // The next scan writes nothing, and the marks and the seeded line clear.
     const again = await w.refresh();
@@ -241,9 +239,9 @@ describe("seeding", () => {
     const after = await w.refresh();
     expect(readdirSync(agents)).toEqual(["solo.md"]);
     expect(after.seeded).toBeNull();
-    expect(
-      after.agents.find((agent) => agent.name === "triager")?.state,
-    ).toBe("file_missing");
+    expect(after.agents.find((agent) => agent.name === "triager")?.state).toBe(
+      "file_missing",
+    );
     await w.runtime.dispose();
   });
 

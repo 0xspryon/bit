@@ -154,7 +154,8 @@
         Triage · {view.triage.observationId ?? view.triage.triageId}
       </h2>
       <span class="chip kind">Triager</span>
-      <span class={["chip", "verdict", tone]} data-verdict={tone}>{verdict}</span
+      <span class={["chip", "verdict", tone]} data-verdict={tone}
+        >{verdict}</span
       >
       {#if view.runs > 1}
         <span class="chip run">run {view.run.number} of {view.runs}</span>

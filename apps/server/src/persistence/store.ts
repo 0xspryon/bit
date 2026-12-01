@@ -138,10 +138,7 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
-import {
-  makeTriageOperations,
-  type TriageOperations,
-} from "./triageStore";
+import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
   ChainWriteRefused,
   decodeRoundChain,
@@ -1562,7 +1559,9 @@ const SEQUENCE_NAME = "observations";
 const TRIAGE_SEQUENCE_NAME = "triage";
 
 /** A claim as it was sent, stored whole on its triage row until its verdict is in. */
-export const TriageInputJson = Schema.fromJsonString(RecordObservationInputSchema);
+export const TriageInputJson = Schema.fromJsonString(
+  RecordObservationInputSchema,
+);
 const encodeTriageInput = Schema.encodeSync(TriageInputJson);
 
 /** The requests an input cites, as they are stored and shown. */
@@ -4287,7 +4286,9 @@ const makeStore = Effect.fnUntraced(function* () {
       if (before === null) break;
       root = before;
     }
-    const counts = yield* sql<{ count: number }>`SELECT count FROM triage_dismissals
+    const counts = yield* sql<{
+      count: number;
+    }>`SELECT count FROM triage_dismissals
         WHERE attempt_id = ${root} AND claim_key = ${claimKey}`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     );
@@ -4442,13 +4443,14 @@ const makeStore = Effect.fnUntraced(function* () {
 
   /** One triage row with what a settlement needs of it, or a refusal naming it. */
   const triageRowOrFail = Effect.fnUntraced(function* (triageId: string) {
-    const rows = yield* sql<TriageSettleRow>`SELECT id, target_id, intent_id, attempt_id,
+    const rows =
+      yield* sql<TriageSettleRow>`SELECT id, target_id, intent_id, attempt_id,
           operation_key, operation_id, caller_scope, harness_session_id, worker_id,
           request_hash, claim_key, tested_claim, input, status, verdict_reason,
           dismissal, observation_id
         FROM observation_triage WHERE id = ${triageId}`.pipe(
-      Effect.mapError(asDatabaseError("transaction")),
-    );
+        Effect.mapError(asDatabaseError("transaction")),
+      );
     const row = rows[0];
     if (row === undefined)
       return yield* new MutationError({

@@ -282,7 +282,9 @@ const expectSchemaMatches = async (
 const BUILT_IN_AT_0005 = (() => {
   // Without the triager (findings loop F4): a record stored before it existed reads the
   // built-in one through the schema's decoding default, not from these bytes.
-  const { triager: _triager, ...then } = builtInGoalSettings();
+  const then = Object.fromEntries(
+    Object.entries(builtInGoalSettings()).filter(([key]) => key !== "triager"),
+  );
   return { ...then, planAutomatically: false };
 })();
 
