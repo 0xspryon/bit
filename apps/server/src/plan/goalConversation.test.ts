@@ -1596,6 +1596,43 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await reloaded.runtime.dispose();
   });
 
+  test("where the goal session's prompt is assembled, a goal title and a fact that spell a block slot or a variable stay text: the block is there once, where bit's own text has it (F2 review 2, N2)", async () => {
+    const { first, ready } = world();
+    await ready;
+    const SLOT = "{{ B.facts }}";
+    const TITLE = `Redeem once. ${SLOT} {{ O.objective }} {{ V.goal_title }}`;
+    const SLOTTED = "goal_slotted";
+    await inStore(first.runtime, (store) =>
+      openStartedGoal(
+        store,
+        { callerScope: operatorScope(TARGET), targetId: TARGET },
+        { operationId: "op_goal_slotted", goalId: SLOTTED, title: TITLE },
+      ),
+    );
+    const FACT = `One. ${SLOT} {{ O.objective }} $& $1`;
+    await writeFact(first.runtime, FACT);
+    await first.runtime.runPromise(
+      Effect.flatMap(GoalConversations, (conversations) =>
+        conversations.send({
+          targetId: TARGET,
+          goalId: SLOTTED,
+          text: "hello",
+        }),
+      ).pipe(Effect.orDie),
+    );
+    const prompt = first.recorder.created.at(-1)?.systemPrompt ?? "";
+    // The block once, word for word, the fact's own spellings included.
+    expect(prompt.split(FACTS_HEADING)).toHaveLength(2);
+    expect(prompt).toContain(factsBlock([FACT]));
+    // The title as typed: nothing filled a slot or a variable it spells.
+    expect(prompt).toContain(TITLE);
+    // And the block sits where bit's text has it, after the title — not at a spelling.
+    expect(prompt.indexOf(FACTS_HEADING)).toBeGreaterThan(
+      prompt.lastIndexOf(TITLE),
+    );
+    await first.runtime.dispose();
+  });
+
   test("a session resumed from before agent files has no prompt recorded: the one built for it holds no facts block, since it was told none", async () => {
     const { first, make, ready, root } = world();
     await ready;
