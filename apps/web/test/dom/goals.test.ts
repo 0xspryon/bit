@@ -1284,6 +1284,14 @@ describe("a goal's Settings tab (H6)", () => {
       section()?.querySelector('[data-warning="triager-unconfined"]')
         ?.textContent ?? "",
     ).toContain("On Pi a check is not confined to reading");
+    // Under the whole row, never inside the control column (F4 review 2, L1): at tablet
+    // width in goal defaults that column is too narrow to read a sentence in.
+    const warning = section()?.querySelector(
+      '[data-warning="triager-unconfined"]',
+    );
+    expect(warning?.closest(".control")).toBeNull();
+    expect(warning?.parentElement?.className).toContain("field");
+    expect(warning?.className).toContain("row-warning");
     expect(text(document)).not.toContain("to fix before saving");
   });
 
