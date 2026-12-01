@@ -576,9 +576,17 @@ export interface WhatChanged {
   readonly sinceRound: number | null;
   readonly intentsCompleted: readonly {
     readonly intentId: string;
-    /** "Positive", "Inconclusive", "Negative". */
+    /**
+     * "Positive", "Inconclusive", "Negative" for an exploration intent. For an intent of
+     * another kind ({@link kind}), where it stands in that kind's own words — "not
+     * confirmed · markers absent · 2 workers", "checked: not confirmed · 1 worker",
+     * "reproduced" — the same phrase its line in the briefing carries (F5 review 1, L5).
+     */
     readonly outcome: string;
+    /** A fact check's statement; any other intent's question. */
     readonly question: string;
+    /** "Finding", "Fact check", "Verification"; absent for an exploration intent. */
+    readonly kind?: string | undefined;
   }[];
   readonly attemptsEnded: readonly {
     readonly attemptId: string;
@@ -612,9 +620,12 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
   };
   section(
     "Intents that reached an outcome",
-    changed.intentsCompleted.map(
-      (intent) =>
-        `${intent.intentId} · Completed · ${intent.outcome} — ${intent.question}`,
+    changed.intentsCompleted.map((intent) =>
+      // One vocabulary (F5 review 1, L5): a finding intent is never "Negative" here and
+      // "not confirmed · markers absent · 2 workers" in its own section below.
+      intent.kind === undefined
+        ? `${intent.intentId} · Completed · ${intent.outcome} — ${intent.question}`
+        : `${intent.intentId} · ${intent.kind} · ${intent.outcome} — ${intent.question}`,
     ),
     "none",
   );

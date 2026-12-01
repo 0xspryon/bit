@@ -45,6 +45,7 @@ import {
   RegisterFact,
   RegisterFactRefused,
   registerFactHandler,
+  type RegisterFactArgs,
 } from "./factTool";
 import {
   AssetKind,
@@ -839,7 +840,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         read_task,
         // A fact is a write (F5 review 1, L3): a finding intent's worker saves none
         // before it has read what its intent builds on.
-        register_fact: (input) =>
+        register_fact: (input: typeof RegisterFactArgs.Type) =>
           Effect.flatMap(McpInvocation, (caller) =>
             readGated(
               caller,

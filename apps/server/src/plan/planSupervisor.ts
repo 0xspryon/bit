@@ -70,6 +70,8 @@
  */
 import {
   CHALLENGER_DEFINITION_ID,
+  INTENT_KIND_LABELS,
+  IntentStatus,
   MAIN_AGENT_DEFINITION_ID,
   PlanRefused,
   STAGE_FORCE_STOPPED,
@@ -83,6 +85,7 @@ import {
   type RoundTrigger,
   type RunningRound,
   defaultPillInstance,
+  intentResultPhrase,
 } from "@bit/contracts";
 import { withInconclusiveReason } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
@@ -98,6 +101,7 @@ import {
   Layer,
   Option,
   Redacted,
+  Schema,
   Semaphore,
   Stream,
   type Duration,
@@ -129,6 +133,7 @@ import {
   type WorkerSkillLine,
 } from "@bit/prompts";
 import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
+import { intentResultOf } from "../briefing/intentResult";
 import type { WindDownWhy } from "../persistence/windDownStore";
 import { SessionTasks } from "../agent/sessionTasks";
 import { plannerTask } from "../agent/taskContent";
@@ -2482,6 +2487,8 @@ const OUTCOME_WORDS: Readonly<Record<string, string>> = {
   completed_negative: "Negative",
 };
 
+const isIntentStatus = Schema.is(IntentStatus);
+
 /** How an attempt ended, in the "what changed" block's words. */
 const endedWords = (attempt: StoredWhatChanged["attemptsEnded"][number]) =>
   attempt.startRefusal !== null
@@ -2506,15 +2513,44 @@ export const whatChangedOf = (
       : oldestFirst.findIndex((round) => round.roundId === since.roundId);
   return {
     sinceRound: index === -1 ? null : index + 1,
-    intentsCompleted: changed.intentsCompleted.map((intent) => ({
-      intentId: intent.intentId,
-      // "Inconclusive (rate-limited)" when its worker's end named why (findings loop F1).
-      outcome: withInconclusiveReason(
-        OUTCOME_WORDS[intent.status] ?? intent.status,
-        intent.inconclusiveReason,
-      ),
-      question: intent.question,
-    })),
+    intentsCompleted: changed.intentsCompleted.map((intent) => {
+      /*
+       * An intent of another kind is worded as its own section of the briefing words it
+       * (F5 review 1, L5), from the one derivation both read (`intentResultOf`): a
+       * finding intent "not confirmed · markers absent · 2 workers", never "Negative";
+       * a fact check by its statement, "checked: not confirmed"; a verification
+       * "reproduced".
+       */
+      const kind = intent.kind ?? "exploration";
+      const result = isIntentStatus(intent.status)
+        ? intentResultOf({
+            kind,
+            status: intent.status,
+            attempts: intent.ends ?? [],
+            positives: [],
+            triagePending: false,
+          })
+        : undefined;
+      return result === undefined
+        ? {
+            intentId: intent.intentId,
+            // "Inconclusive (rate-limited)" when its worker's end named why (F1).
+            outcome: withInconclusiveReason(
+              OUTCOME_WORDS[intent.status] ?? intent.status,
+              intent.inconclusiveReason,
+            ),
+            question: intent.question,
+          }
+        : {
+            intentId: intent.intentId,
+            kind: INTENT_KIND_LABELS[kind],
+            outcome: intentResultPhrase(kind, result),
+            question:
+              kind === "fact_check"
+                ? (intent.statement ?? intent.question)
+                : intent.question,
+          };
+    }),
     attemptsEnded: changed.attemptsEnded.map((attempt) => ({
       attemptId: attempt.attemptId,
       intentId: attempt.intentId,

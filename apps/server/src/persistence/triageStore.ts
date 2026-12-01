@@ -530,7 +530,10 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     return rows.map((row) => ({
       run: runOf(row),
       triageStatus: row.triage_status as TriageStatus,
-      subject: row.subject === "result" ? ("result" as const) : "observation",
+      subject:
+        row.subject === "result"
+          ? ("result" as const)
+          : ("observation" as const),
       observationId: row.observation_id,
       attemptId: row.attempt_id,
       intentId: row.intent_id,

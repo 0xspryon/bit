@@ -330,6 +330,37 @@ describe("what changed counts new observations and leaves naming them to the bri
     expect(rendered).not.toContain("obs_000001");
   });
 
+  test("an intent of another kind is worded in that kind's words, an exploration intent as ever (F5 review 1, L5)", () => {
+    const rendered = renderWhatChanged({
+      sinceRound: 2,
+      intentsCompleted: [
+        { intentId: "int_1", outcome: "Negative", question: "Coupon reuse?" },
+        {
+          intentId: "int_2",
+          kind: "Finding",
+          outcome: "not confirmed · markers absent · 2 workers",
+          question: "GET /invoices/{id} returns any invoice.",
+        },
+        {
+          intentId: "int_3",
+          kind: "Fact check",
+          outcome: "checked: not confirmed · 1 worker",
+          question: "The limit is 30 a minute.",
+        },
+      ],
+      attemptsEnded: [],
+      observations: [],
+    });
+    expect(rendered).toContain(
+      [
+        "Intents that reached an outcome (3)",
+        "- int_1 · Completed · Negative — Coupon reuse?",
+        "- int_2 · Finding · not confirmed · markers absent · 2 workers — GET /invoices/{id} returns any invoice.",
+        "- int_3 · Fact check · checked: not confirmed · 1 worker — The limit is 30 a minute.",
+      ].join("\n"),
+    );
+  });
+
   test("one is singular, and none says none", () => {
     const base = { sinceRound: null, intentsCompleted: [], attemptsEnded: [] };
     expect(

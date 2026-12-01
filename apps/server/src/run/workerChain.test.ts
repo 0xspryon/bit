@@ -10066,6 +10066,100 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
     }
   });
 
+  test("the opening's What changed block words a finding intent and a fact check as their own sections of the brief do — never 'Completed · Negative' (F5 review 1, L5)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await findingIntent(world, 0);
+      // A fact check of the same goal, by its statement.
+      await onStore(world, (store) =>
+        store.addIntent(HOST, {
+          operationId: "op-int-fact",
+          goalId: "goal-1",
+          intentId: "int-fact",
+          question: "Send 40 requests in a minute and read the answers.",
+          anchorObservationIds: [],
+          addressesDimension: null,
+          kind: "fact_check",
+          statement: "The limit is 30 requests a minute, and enforced.",
+        }),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await endAbsent(world, started.attemptId, "P1 not seen on 12 ids.");
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_negative",
+      );
+      const fact = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, "int-fact"))),
+      );
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(fact.attemptId, TARGET);
+          if (row === undefined) throw new Error("no attempt");
+          yield* store.recordAttemptEnd(
+            {
+              _tag: "attempt",
+              callerScope: callerScopeOf({
+                _tag: "attempt",
+                targetId: TARGET,
+                attemptId: fact.attemptId,
+              }),
+              targetId: TARGET,
+              intentId: "int-fact",
+              attemptId: fact.attemptId,
+              harnessSessionId: row.harness_session_id ?? "",
+              workerId: row.worker_id,
+              attemptFence: row.write_fence,
+            },
+            {
+              operationId: "end-fact",
+              verdict: "negative",
+              factCheckResult: "not_confirmed",
+              reason: "145 requests, no throttle.",
+              handoffSummary: "Sent 145 requests in a minute; all 200.",
+            },
+          );
+        }),
+      );
+      await release(world, fact.harnessSessionId);
+      await until(
+        () => intentOf(world, "int-fact"),
+        (intent) => intent?.status === "completed_negative",
+      );
+      const rendered = renderWhatChanged(
+        whatChangedOf(
+          await onStore(world, (store) => store.whatChangedSince("goal-1")),
+          [],
+        ),
+      );
+      expect(rendered).toContain(
+        "- int-finding · Finding · not confirmed · markers absent · 1 worker — GET /api/v2/invoices/{id} returns any invoice.",
+      );
+      // A fact check is named by its statement, in its own words.
+      expect(rendered).toContain(
+        "- int-fact · Fact check · checked: not confirmed · 1 worker — The limit is 30 requests a minute, and enforced.",
+      );
+      expect(rendered).not.toContain("Completed · Negative");
+      // The brief's own sections say the same of each.
+      const briefing = await onStore(world, (store) =>
+        buildGoalBriefing("goal-1").pipe(
+          Effect.provideService(ObservationStore, store),
+        ),
+      );
+      expect(briefing.rendered).toContain(
+        "- int-finding · not confirmed · markers absent · 1 worker — ",
+      );
+      expect(briefing.rendered).toContain(
+        "- int-fact · checked: not confirmed · 1 worker — ",
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("a worker resumed into its own session, and one resumed after a pause in a new session, both read the section", async () => {
     for (const reopenable of [true, false]) {
       const world = newWorld();

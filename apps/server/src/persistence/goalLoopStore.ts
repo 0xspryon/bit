@@ -32,6 +32,7 @@ import { SqlClient } from "effect/sql";
 import {
   DEFAULT_TARGET_CONCURRENT,
   InconclusiveReason,
+  IntentKind,
   ModelOptionSelection,
   intentInconclusiveReason,
 } from "@bit/contracts";
@@ -215,6 +216,21 @@ export interface StoredWhatChanged {
     /** Why a completed-inconclusive intent is inconclusive (findings loop F1), if named. */
     readonly inconclusiveReason?: InconclusiveReason;
     readonly question: string;
+    /**
+     * Its kind, a fact check's statement and its attempts' ends (F5 review 1, L5): what
+     * the block needs to word an intent of another kind as its own section of the brief
+     * does. Absent on a value built by hand: an exploration intent.
+     */
+    readonly kind?: IntentKind;
+    readonly statement?: string | null;
+    readonly ends?: readonly {
+      readonly attemptId: string;
+      readonly chainRun: number | null;
+      readonly endAt: number | null;
+      readonly verdict: string | null;
+      readonly result: string | null;
+      readonly inconclusiveReason: InconclusiveReason | null;
+    }[];
     readonly completedAt: number;
   }[];
   readonly attemptsEnded: readonly {
@@ -596,36 +612,48 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           id: string;
           status: string;
           question: string;
+          kind: string;
+          statement: string | null;
           completed_at: number;
-        }>`SELECT id, status, question, completed_at FROM intents
+        }>`SELECT id, status, question, kind, statement, completed_at FROM intents
           WHERE goal_id = ${goalId} AND status LIKE 'completed_%'
             AND completed_at IS NOT NULL AND completed_at >= ${fromTime}
           ORDER BY completed_at, id`,
       );
-      // Every attempt of the intents that came out inconclusive, for the reason their
-      // workers' ends named (findings loop F1): `intentInconclusiveReason` reads the run.
+      // Every attempt of the intents that reached an outcome: for the reason an
+      // inconclusive one's workers named (findings loop F1, `intentInconclusiveReason`
+      // reads the run), and for how an intent of another kind is worded — "not confirmed ·
+      // markers absent · 2 workers" counts the ends of its last run (F5 review 1, L5).
       const endRows = yield* query(
         sql<{
+          id: string;
           intent_id: string;
           chain_run: number | null;
           end_at: number | null;
           end_verdict: string | null;
+          end_result: string | null;
           end_inconclusive_reason: string | null;
-        }>`SELECT attempts.intent_id AS intent_id, attempts.chain_run AS chain_run,
+        }>`SELECT attempts.id AS id, attempts.intent_id AS intent_id,
+            attempts.chain_run AS chain_run,
             attempts.end_at AS end_at, attempts.end_verdict AS end_verdict,
+            attempts.end_result AS end_result,
             attempts.end_inconclusive_reason AS end_inconclusive_reason
           FROM attempts JOIN intents ON intents.id = attempts.intent_id
           WHERE intents.goal_id = ${goalId}
-            AND intents.status = 'completed_inconclusive'
+            AND intents.status LIKE 'completed_%'
             AND intents.completed_at IS NOT NULL
-            AND intents.completed_at >= ${fromTime}`,
+            AND intents.completed_at >= ${fromTime}
+          ORDER BY attempts.started_at, attempts.id`,
       );
       const isReason = Schema.is(InconclusiveReason);
+      const isKind = Schema.is(IntentKind);
       const ends = endRows.map((row) => ({
         intent_id: row.intent_id,
+        attemptId: row.id,
         chainRun: row.chain_run === null ? null : Number(row.chain_run),
         endAt: row.end_at === null ? null : Number(row.end_at),
         verdict: row.end_verdict,
+        result: row.end_result,
         inconclusiveReason: isReason(row.end_inconclusive_reason)
           ? row.end_inconclusive_reason
           : null,
@@ -683,6 +711,11 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             status: row.status,
             ...(reason === undefined ? {} : { inconclusiveReason: reason }),
             question: row.question,
+            kind: isKind(row.kind) ? row.kind : ("exploration" as const),
+            statement: row.statement,
+            ends: ends
+              .filter((end) => end.intent_id === row.id)
+              .map(({ intent_id: _intent, ...end }) => end),
             completedAt: Number(row.completed_at),
           };
         }),
