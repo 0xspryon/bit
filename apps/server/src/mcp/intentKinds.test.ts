@@ -1482,6 +1482,17 @@ describe("an observation its own attempt's result check contests is marked, not 
     expect(String(line?.["triage"])).toBe(
       `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result its attempt ended with over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
     );
+    // list_attempts says it on the attempt's own row (F5 review 2, L4): fix round 1's
+    // report said it did, and it did not.
+    const listed = (
+      (await by.call("list_attempts", {})).data["attempts"] as Record<
+        string,
+        unknown
+      >[]
+    ).find((each) => each["attempt_id"] === by.attemptId);
+    expect(listed?.["observations_contested"]).toEqual([
+      `An observation this attempt recorded (${observationId}: "The limits route documents 30 a minute, per account.") is ${CONTESTED_MARK}: the triager dismissed the result the attempt ended with over a request it cites — 185 shows the limit documented; no cited request shows it enforced. It still stands as an observation; check it yourself before you build on it.`,
+    ]);
     // The planner's read of the intent, one line each, and its brief.
     const planned = await planner("read_intent", { intent_id: intentId });
     expect(String(planned.data["record"])).toContain(
@@ -1535,6 +1546,15 @@ describe("an observation its own attempt's result check contests is marked, not 
     script.push({ status: "valid", reason: "185 and 230 show both clauses." });
     expect((await end(op("end"))).isError).toBe(false);
     expect((await read())?.triage?.contested).toBeUndefined();
+    expect(
+      "observations_contested" in
+        ((
+          (await by.call("list_attempts", {})).data["attempts"] as Record<
+            string,
+            unknown
+          >[]
+        ).find((each) => each["attempt_id"] === by.attemptId) ?? {}),
+    ).toBe(false);
     expect(await briefed()).not.toContain(CONTESTED_MARK);
   });
 
@@ -1631,6 +1651,19 @@ describe("an observation its own attempt's result check contests is marked, not 
     ).toBe(
       `triage: valid · ${CONTESTED_MARK}: the triager dismissed the result attempt ${resumed.attemptId} ended with, in the same worker session, over a request this observation cites. Read why before you build on it (read_attempt lists the dismissal and its reason), and check it yourself`,
     );
+    // And list_attempts, on the row of each attempt of the session — never on the other
+    // session's, though it cites the same request.
+    const rows = (await resumed.call("list_attempts", {})).data[
+      "attempts"
+    ] as Record<string, unknown>[];
+    const row = (by: Worker) =>
+      rows.find((each) => each["attempt_id"] === by.attemptId);
+    const numberOf = (by: Worker) => String(row(by)?.["number"]);
+    expect(row(first)?.["observations_contested"]).toEqual([
+      `An observation this attempt recorded (${before}: "The route documents 30 a minute.") is ${CONTESTED_MARK}: the triager dismissed the result attempt ${numberOf(resumed)} ended with, in the same worker session, over a request it cites — 185 shows the limit documented; no cited request shows it enforced. It still stands as an observation; check it yourself before you build on it.`,
+    ]);
+    expect(row(resumed)?.["observations_contested"]).toHaveLength(1);
+    expect("observations_contested" in (row(other) ?? {})).toBe(false);
   });
 });
 

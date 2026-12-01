@@ -7,12 +7,14 @@ import { describe, expect, test } from "bun:test";
 import { withMarkerIds } from "@bit/contracts";
 
 import {
+  CONTESTED_HEADING,
   HANDOFF_BRIEF,
   WORKER_END_PROTOCOL,
   findingRerunNote,
   handoffMessage,
   intentKindSection,
   text,
+  withContested,
   withIntentKind,
   workerBriefValues,
 } from "./index";
@@ -172,6 +174,50 @@ describe("the worker's brief by intent kind", () => {
     expect(stock).toContain(
       "What the last worker tried and saw:\nChecked P1 and A1; all absent.\n",
     );
+  });
+
+  test("a handoff's contested observations travel inside the intent's text: a file that leaves the summary out still carries them (F5 review 2, L4)", () => {
+    const thesis = withIntentKind("Read the limits route.", {
+      intentId: "int_c",
+      kind: "fact_check",
+      statement: "The route documents 30 a minute, and enforces it.",
+    });
+    const contested =
+      '- An observation attempt 1 recorded (obs_1: "The route documents 30 a minute.") is contested by its attempt\'s result check: the triager dismissed the result attempt 1 ended with over a request it cites — 185 shows it documented, not enforced. It still stands as an observation; check it yourself before you build on it.';
+    const input = {
+      thesis,
+      conditions: "",
+      attemptNumber: 1,
+      attemptId: "att-1",
+      outcome: "negative" as const,
+      summary: "Read the route; enforcement not shown.",
+      contested,
+      lastRequests: "",
+    };
+    // An operator's file with no summary, no last requests, nothing optional.
+    const minimal = handoffMessage(
+      [text("Take over.\n\n{{ V.intent_thesis }}\n")],
+      input,
+    );
+    expect(minimal).not.toContain("Read the route; enforcement not shown.");
+    expect(minimal).toContain(
+      `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_HEADING}\n${contested}\n`,
+    );
+    // The stock handoff: after the intent, and the summary is the worker's own words with
+    // nothing appended.
+    const stock = handoffMessage(HANDOFF_BRIEF, input);
+    expect(stock).toContain(
+      `${CONTESTED_HEADING}\n${contested}\n\nIts conditions:`,
+    );
+    expect(stock).toContain(
+      "What the last worker tried and saw:\nRead the route; enforcement not shown.\n\nIts last requests:",
+    );
+    // A handoff with nothing contested says nothing of it.
+    expect(
+      handoffMessage(HANDOFF_BRIEF, { ...input, contested: undefined }),
+    ).not.toContain("CONTESTED OBSERVATIONS");
+    expect(withContested(thesis, undefined)).toBe(thesis);
+    expect(withContested(thesis, "  ")).toBe(thesis);
   });
 
   test("a fact check's worker is told the statement is fixed, and what shown only in part comes to (F5 review 1, F2)", () => {

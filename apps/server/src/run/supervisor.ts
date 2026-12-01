@@ -228,7 +228,7 @@ import {
   lastRequestsOf,
   isDismissedResult,
   lateDismissalLine,
-  contestedLine,
+  contestedLines,
   positiveVerdictVoided,
   unendedOutcomes,
 } from "./workerChain";
@@ -2793,20 +2793,25 @@ const make = Effect.fnUntraced(function* (options?: {
       store.lateDismissalsOf(attempt.id),
       () => [],
     );
-    // Observations of it that its own result check contests (F5 review 1, L8 / M3): the
-    // next worker is told which, and why, beside what was dismissed outright.
-    const contested = (yield* Effect.orElseSucceed(
-      store.observationsForIntent(intent.intentId),
-      () => [] as readonly Observation[],
-    )).filter(
-      (observation) =>
-        observation.provenance.attemptId === attempt.id &&
-        observation.triage?.contested !== undefined,
-    );
-    const notes = [
-      ...dismissed.map((each) => lateDismissalLine(each)),
-      ...contested.map(contestedLine),
-    ];
+    /*
+     * Observations its worker's own result check contests (F5 review 1, L8 / M3): the
+     * next worker is told which, and why. Its **session's**, since the mark follows the
+     * session (F5 review 2, L5): an attempt that reopened a session after a pause hands
+     * on the same worker's work, the earlier attempt's observations with it. A field of
+     * its own (L4): it used to be appended to the summary's note, and a handoff file that
+     * leaves the summary out dropped it.
+     */
+    const contested = contestedLines({
+      attemptId: attempt.id,
+      intentAttempts: attempts,
+      observations: yield* Effect.orElseSucceed(
+        store.observationsForIntent(intent.intentId),
+        () => [] as readonly Observation[],
+      ),
+      scope: "session",
+      self: `attempt ${String(number === 0 ? attempts.length : number)}`,
+    });
+    const notes = dismissed.map((each) => lateDismissalLine(each));
     const dismissedNote = notes.length === 0 ? undefined : notes.join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null
@@ -2823,6 +2828,11 @@ const make = Effect.fnUntraced(function* (options?: {
       summary: ownSummary,
       // Said after the summary, or after why there is none (findings loop F4).
       dismissed: dismissedNote,
+      // Said inside the intent's text, which no handoff file can leave out (L4).
+      contested:
+        contested.length === 0
+          ? undefined
+          : contested.map((line) => `- ${line}`).join("\n"),
       summaryMissing:
         attempt.stopped_by === "planner" && attempt.stop_message !== null
           ? undefined
@@ -3993,6 +4003,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     summary: start.handoff.summary,
                     summaryMissing: start.handoff.summaryMissing,
                     dismissed: start.handoff.dismissed,
+                    contested: start.handoff.contested,
                     lastRequests: start.handoff.lastRequests,
                     woundDown: start.handoff.woundDown,
                     cutOff: start.handoff.cutOff,
@@ -4011,6 +4022,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     summary: start.handoff.summary,
                     summaryMissing: start.handoff.summaryMissing,
                     dismissed: start.handoff.dismissed,
+                    contested: start.handoff.contested,
                     lastRequests: start.handoff.lastRequests,
                     scopeBlock,
                     folders,
@@ -6444,6 +6456,11 @@ interface HandoffSource {
   readonly summaryMissing: string | undefined;
   /** Its positives dismissed after they were recorded (findings loop F4), one line each. */
   readonly dismissed: string | undefined;
+  /**
+   * The observations of its session that the session's own result check contests (F5
+   * review 1, L8), one bullet each. Its own field (F5 review 2, L4): never in the summary.
+   */
+  readonly contested: string | undefined;
   readonly lastRequests: string;
   /** It was asked to wind down by its goal's pause (slice 6d). */
   readonly woundDown: boolean;

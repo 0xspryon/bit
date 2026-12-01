@@ -39,6 +39,7 @@ import {
   settledByResultOnly,
   type AttemptEndView,
   type IntentKind,
+  type Observation,
 } from "@bit/contracts";
 import { Option, Schema } from "effect";
 import type { AttemptRow, StoredIntent } from "../persistence/store";
@@ -344,26 +345,121 @@ export const lateDismissalLine = (
   `${claim.subject === "result" ? `The result ${of} ended with` : `A positive ${of} recorded`} ("${oneLine(claim.testedClaim, 160)}") was dismissed afterwards by ${claim.decidedBy === "operator" ? "the operator" : "the triager"}, so it does not count: ${oneLine(claim.reason ?? "no reason recorded", 400)}`;
 
 /**
- * One observation its own attempt's result check contests, as the next worker is told it
+ * One observation its worker's own result check contests, as another agent is told it
  * (F5 review 1, L8 / M3): which observation, who dismissed the result over a request it
  * cites, and why. It is not dismissed — bit does not decide which check was right — so
- * the line asks for it to be checked, not ignored.
+ * the line asks for it to be checked, not ignored. One wording for the two places that
+ * say it (F5 review 2, L4): the next worker's handoff and `list_attempts`.
+ *
+ * `of` names whose observation it is: "this attempt" on an attempt's own row, "attempt 2"
+ * in a handoff, which sits inside the intent's text. `by` names the attempt whose result
+ * it was when that is another attempt of the same harness session (L5); absent, it was
+ * the observation's own.
  */
-export const contestedLine = (observation: {
-  readonly observationId: string;
-  readonly testedClaim: string;
-  readonly triage?:
-    | {
-        readonly contested?:
-          | {
-              readonly reason: string | null;
-              readonly decidedBy: "triager" | "operator" | null;
-            }
-          | undefined;
-      }
-    | undefined;
-}): string =>
-  `An observation this attempt recorded (${observation.observationId}: "${oneLine(observation.testedClaim, 160)}") is ${CONTESTED_MARK}: ${observation.triage?.contested?.decidedBy === "operator" ? "the operator" : "the triager"} dismissed the result the attempt ended with over a request it cites — ${oneLine(observation.triage?.contested?.reason ?? "no reason recorded", 400)} It still stands as an observation; check it yourself before you build on it.`;
+export const contestedLine = (
+  observation: {
+    readonly observationId: string;
+    readonly testedClaim: string;
+    readonly triage?:
+      | {
+          readonly contested?:
+            | {
+                readonly reason: string | null;
+                readonly decidedBy: "triager" | "operator" | null;
+              }
+            | undefined;
+        }
+      | undefined;
+  },
+  of = "this attempt",
+  by?: string,
+): string =>
+  `An observation ${of} recorded (${observation.observationId}: "${oneLine(observation.testedClaim, 160)}") is ${CONTESTED_MARK}: ${observation.triage?.contested?.decidedBy === "operator" ? "the operator" : "the triager"} dismissed the result ${
+    by !== undefined
+      ? `${by} ended with, in the same worker session,`
+      : of === "this attempt"
+        ? "the attempt ended with"
+        : `${of} ended with`
+  } over a request it cites — ${oneLine(observation.triage?.contested?.reason ?? "no reason recorded", 400)} It still stands as an observation; check it yourself before you build on it.`;
+
+/**
+ * Every attempt of `attemptId`'s harness session, from an intent's attempts: itself, the
+ * attempts whose session it reopened and those that reopened its own (F5 review 2, L5). A
+ * session is only ever reopened on its own intent.
+ */
+export const sessionAttemptIds = (
+  attemptId: string,
+  intentAttempts: readonly {
+    readonly id: string;
+    readonly continues_attempt_id?: string | null | undefined;
+  }[],
+): ReadonlySet<string> => {
+  const before = new Map(
+    intentAttempts.map(
+      (row) => [row.id, row.continues_attempt_id ?? null] as const,
+    ),
+  );
+  const opener = (id: string): string => {
+    let root = id;
+    for (let hops = 0; hops < 64; hops += 1) {
+      const earlier = before.get(root) ?? null;
+      if (earlier === null) break;
+      root = earlier;
+    }
+    return root;
+  };
+  const root = opener(attemptId);
+  return new Set([
+    attemptId,
+    ...intentAttempts
+      .filter((row) => opener(row.id) === root)
+      .map((row) => row.id),
+  ]);
+};
+
+/**
+ * The contested observations of one attempt's harness session, one line each, as its
+ * handoff and its `list_attempts` row say them. `own` limits them to the attempt's own
+ * observations (a row of `list_attempts`, where every attempt has its row); a handoff
+ * tells the whole session's, since the next worker is handed one attempt and the
+ * session's earlier attempts were the same worker.
+ */
+export const contestedLines = (input: {
+  readonly attemptId: string;
+  readonly intentAttempts: readonly {
+    readonly id: string;
+    readonly continues_attempt_id?: string | null | undefined;
+  }[];
+  readonly observations: readonly Observation[];
+  readonly scope: "attempt" | "session";
+  /** How the lines name the attempt itself: "this attempt", or its number. */
+  readonly self: string;
+}): readonly string[] => {
+  const session =
+    input.scope === "session"
+      ? sessionAttemptIds(input.attemptId, input.intentAttempts)
+      : new Set([input.attemptId]);
+  const named = (attemptId: string): string => {
+    if (attemptId === input.attemptId) return input.self;
+    const at = input.intentAttempts.findIndex((row) => row.id === attemptId);
+    return at < 0 ? `attempt ${attemptId}` : `attempt ${String(at + 1)}`;
+  };
+  return input.observations
+    .filter(
+      (observation) =>
+        observation.triage?.contested !== undefined &&
+        session.has(observation.provenance.attemptId),
+    )
+    .map((observation) =>
+      contestedLine(
+        observation,
+        named(observation.provenance.attemptId),
+        observation.triage?.contested?.byAttemptId === undefined
+          ? undefined
+          : named(observation.triage.contested.byAttemptId),
+      ),
+    );
+};
 
 /**
  * Whether an attempt's own Positive verdict still stands (findings loop F4): not when triage

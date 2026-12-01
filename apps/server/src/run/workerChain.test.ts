@@ -117,11 +117,13 @@ import {
   type RunInput,
 } from "./supervisor";
 import {
+  contestedLines,
   effectiveChain,
   handoffOutcomeOf,
   lastRequestsOf,
   positiveVerdictVoided,
   renderTranscript,
+  sessionAttemptIds,
   unendedOutcomes,
 } from "./workerChain";
 import {
@@ -134,6 +136,7 @@ import {
   renderWhatChanged,
   workerAttemptMessage,
   findingRerunNote,
+  CONTESTED_HEADING,
 } from "@bit/prompts";
 
 const directories: string[] = [];
@@ -10232,6 +10235,109 @@ describe("a finding intent's worker is told its kind in every brief it can be gi
 
 /* ── A contested observation is told to the next worker ────────────────────── */
 
+describe("the contested lines of an attempt and of its session (F5 review 2, L4 and L5)", () => {
+  // Attempt 1 was paused; attempt 2 reopened its session; attempt 3 is the chain's next
+  // worker, a session of its own.
+  const attempts = [
+    { id: "att-1", continues_attempt_id: null },
+    { id: "att-2", continues_attempt_id: "att-1" },
+    { id: "att-3", continues_attempt_id: null },
+  ];
+  const observation = (
+    id: string,
+    attemptId: string,
+    contested?: { readonly byAttemptId?: string },
+  ) =>
+    ({
+      observationId: id,
+      testedClaim: `What ${id} claims.`,
+      provenance: { attemptId },
+      ...(contested === undefined
+        ? { triage: { status: "valid" } }
+        : {
+            triage: {
+              status: "valid",
+              contested: {
+                triageId: "tri-9",
+                reason: "185 shows part of it.",
+                decidedBy: "triager",
+                ...contested,
+              },
+            },
+          }),
+    }) as never;
+  const observations = [
+    observation("obs-1", "att-1", { byAttemptId: "att-2" }),
+    observation("obs-2", "att-2", {}),
+    observation("obs-3", "att-2"),
+    observation("obs-4", "att-3", {}),
+  ];
+
+  test("a session is the attempt, those it continued and those that continued it — never the chain's next worker", () => {
+    expect([...sessionAttemptIds("att-2", attempts)].sort()).toEqual([
+      "att-1",
+      "att-2",
+    ]);
+    expect([...sessionAttemptIds("att-1", attempts)].sort()).toEqual([
+      "att-1",
+      "att-2",
+    ]);
+    expect([...sessionAttemptIds("att-3", attempts)]).toEqual(["att-3"]);
+  });
+
+  test("a handoff tells its attempt's whole session: the earlier attempt's observation too, naming whose result it was", () => {
+    expect(
+      contestedLines({
+        attemptId: "att-2",
+        intentAttempts: attempts,
+        observations,
+        scope: "session",
+        self: "attempt 2",
+      }),
+    ).toEqual([
+      'An observation attempt 1 recorded (obs-1: "What obs-1 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 2 ended with, in the same worker session, over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+      'An observation attempt 2 recorded (obs-2: "What obs-2 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 2 ended with over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+    // Another session's contested observation is not this handoff's to tell.
+    expect(
+      contestedLines({
+        attemptId: "att-3",
+        intentAttempts: attempts,
+        observations,
+        scope: "session",
+        self: "attempt 3",
+      }),
+    ).toEqual([
+      'An observation attempt 3 recorded (obs-4: "What obs-4 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 3 ended with over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+  });
+
+  test("an attempt's own row in list_attempts tells its own observations only", () => {
+    expect(
+      contestedLines({
+        attemptId: "att-1",
+        intentAttempts: attempts,
+        observations,
+        scope: "attempt",
+        self: "this attempt",
+      }),
+    ).toEqual([
+      'An observation this attempt recorded (obs-1: "What obs-1 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 2 ended with, in the same worker session, over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+    expect(
+      contestedLines({
+        attemptId: "att-2",
+        intentAttempts: attempts,
+        observations,
+        scope: "attempt",
+        self: "this attempt",
+      }),
+    ).toEqual([
+      'An observation this attempt recorded (obs-2: "What obs-2 claims.") is contested by its attempt\'s result check: the triager dismissed the result the attempt ended with over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+  });
+});
+
 describe("the next worker is told which observations the attempt's own result check contests (F5 review 1, L8 / M3)", () => {
   test("the handoff names the observation, who dismissed the result over a request it cites, and why — it is not dismissed, and still counts", async () => {
     const world = newWorld();
@@ -10334,8 +10440,15 @@ describe("the next worker is told which observations the attempt's own result ch
         () => world.briefing(second?.id ?? "", session),
         (text) => text.includes("You are the next"),
       );
+      const line = `- An observation attempt 1 recorded (${observationId}: "The limits route documents 30 a minute.") is contested by its attempt's result check: the triager dismissed the result attempt 1 ended with over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`;
+      // Inside the intent's text, after its kind's section — the one part of a handoff no
+      // brief file can leave out — and not in the summary, which a file can (F5 review 2,
+      // L4).
       expect(brief).toContain(
-        `An observation this attempt recorded (${observationId}: "The limits route documents 30 a minute.") is contested by its attempt's result check: the triager dismissed the result the attempt ended with over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`,
+        `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_HEADING}\n${line}\n\nIts conditions:`,
+      );
+      expect(brief).toContain(
+        "What the last worker tried and saw:\nRead the route; did not send the 40 requests.\n\nIts last requests:",
       );
       // Not dismissed: it is still an observation of the intent, with its own triage.
       const standing = await onStore(world, (store) =>

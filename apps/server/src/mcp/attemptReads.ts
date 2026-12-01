@@ -43,6 +43,7 @@ import {
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import {
   attemptPill,
+  contestedLines,
   lateDismissalLine,
   pillText,
   positiveVerdictVoided,
@@ -125,6 +126,14 @@ export const AttemptWire = Schema.Struct({
    * `read_attempt` lists those too, under `triage_dismissals`.)
    */
   positives_dismissed: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * The observations it recorded that its worker's own result check **contests** (F5
+   * review 1, L8 / M3; here since F5 review 2, L4), one line each: which observation, who
+   * dismissed the result over a request it cites, and why. They are not dismissed — each
+   * still stands and still counts — and are to be checked before they are built on.
+   * Absent when none is.
+   */
+  observations_contested: Schema.optional(Schema.Array(Schema.String)),
   handoff_summary: Schema.NullOr(Schema.String),
   /** Why there is no handoff summary, when there is none. */
   handoff_note: Schema.NullOr(Schema.String),
@@ -270,6 +279,9 @@ export const LIST_ATTEMPTS_DESCRIPTION = [
   "A positive that was dismissed after it was recorded is named in positives_dismissed, with",
   "the reason: it does not count, and the attempt's result is then not positive whatever",
   "its own summary says.",
+  "An observation that the result check of its own worker contests is named in",
+  "observations_contested, with the reason: it still stands, and is to be checked before",
+  "you build on it.",
   "Read-only. Only your own intent's attempts are listed.",
 ].join("\n");
 
@@ -407,6 +419,20 @@ export const attemptWire = (
           .map((claim) => neutraliseTag(lateDismissalLine(claim))),
       }
     : {}),
+  // Its observations its worker's result check contests (L4): the mark `read_attempt`
+  // and `read_intent` carry on each observation's line, on the attempt's own row.
+  ...((lines) =>
+    lines.length === 0
+      ? {}
+      : { observations_contested: lines.map((line) => neutraliseTag(line)) })(
+    contestedLines({
+      attemptId: row.id,
+      intentAttempts,
+      observations,
+      scope: "attempt",
+      self: "this attempt",
+    }),
+  ),
   // Other agents' words, with bit's tag made inert (fix 1, M1).
   handoff_summary:
     row.handoff_summary === null ? null : neutraliseTag(row.handoff_summary),
