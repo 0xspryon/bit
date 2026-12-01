@@ -4635,12 +4635,23 @@ const makeStore = Effect.fnUntraced(function* () {
               WHERE id = ${worker.attemptId} AND end_at IS NULL`.pipe(
               Effect.mapError(asDatabaseError("transaction")),
             );
+            // Positives of the intent nobody has checked yet (findings loop F4): while
+            // there is one the intent is held open, and the answer says so rather than
+            // "which completes the intent" (F4 review 1, N1).
+            const unchecked = yield* sql<{
+              n: number;
+            }>`SELECT COUNT(*) AS n FROM observation_triage
+                WHERE intent_id = ${worker.intentId}
+                  AND status IN ('running', 'pending')`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            const awaitingTriage = unchecked[0]?.n ?? 0;
             const result: EndAttemptResult = {
               attemptId: worker.attemptId,
               verdict,
               endedAt,
               replayed: false,
-              next: attemptEndNext(verdict),
+              next: attemptEndNext(verdict, awaitingTriage),
             };
             yield* sql`INSERT INTO command_receipts (
               key, caller_scope, operation, operation_id, request_hash, result, created_at
@@ -4667,6 +4678,9 @@ const makeStore = Effect.fnUntraced(function* () {
                   ? {}
                   : { inconclusiveReason: input.inconclusiveReason }),
                 windingDown,
+                // Only when the intent is held (F4 review 1, N1): its history line then
+                // does not say a Positive end completes it.
+                ...(awaitingTriage > 0 ? { awaitingTriage } : {}),
               },
               recordedAt: endedAt,
             });

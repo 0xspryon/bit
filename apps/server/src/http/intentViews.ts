@@ -181,13 +181,23 @@ export const historyLine = (
       const worker = workerName(field(payload, "index"));
       // Why an Inconclusive end is inconclusive (findings loop F1), when it named a reason.
       const why = inconclusiveReasonWords(field(payload, "inconclusiveReason"));
+      // Positives of the intent that were unchecked when it ended (findings loop F4): the
+      // intent was held open, so a Positive end did not complete it (F4 review 1, N1).
+      const awaiting = field(payload, "awaitingTriage");
+      const held = typeof awaiting === "number" && awaiting > 0;
       return {
         at,
         who: "loop",
         text:
           verdict === null
             ? `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
-            : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` (${why})`}${verdict === "positive" ? ", which completes the intent." : "."}`,
+            : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` (${why})`}${
+                held
+                  ? "; a positive of the intent was still awaiting triage, so the intent stays open until it is checked."
+                  : verdict === "positive"
+                    ? ", which completes the intent."
+                    : "."
+              }`,
       };
     }
     case "intent.worker_failed":

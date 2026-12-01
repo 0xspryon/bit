@@ -1500,12 +1500,25 @@ describe("an intent's workers run one after another", () => {
         handoffSummary: null,
       });
       expect(ended._tag).toBe("Success");
+      // The worker is told what is true (F4 review 1, N1): its positive has not been
+      // checked, so its Positive end does not complete the intent.
+      const next = ended._tag === "Success" ? ended.success.next : "";
+      expect(next).toStartWith(
+        "Your attempt has ended Positive. A positive of this intent is still awaiting triage, so the intent stays open until it is checked: it completes then, if a positive of yours stands.",
+      );
+      expect(next).not.toContain("which completes the intent");
       await release(world, started.harnessSessionId);
       const held = await until(
         () => intentOf(world, intentId),
         (intent) => intent?.status !== "claimed",
       );
       expect(held?.status).toBe("open");
+      // And so is the operator, in the intent's history.
+      const history = await historyOf(world, intentId);
+      expect(history).toContain(
+        "Worker 1 ended its attempt: Positive; a positive of the intent was still awaiting triage, so the intent stays open until it is checked.",
+      );
+      expect(history.join("\n")).not.toContain("which completes the intent");
       await onStore(world, (store) =>
         store.resolvePendingTriage(triageId, {
           status: "dismissed",
@@ -1699,6 +1712,10 @@ describe("an intent's workers run one after another", () => {
         handoffSummary: "Tried the replay; the second redemption was refused.",
       });
       expect(ended._tag).toBe("Success");
+      // A Negative end over an unchecked positive says the intent is held too (N1).
+      expect(ended._tag === "Success" ? ended.success.next : "").toStartWith(
+        "Your attempt has ended Negative. A positive of this intent is still awaiting triage, so the intent stays open until it is checked; after that the next worker on it, if there is one, continues from your summary.",
+      );
       await release(world, started.harnessSessionId);
       const held = await until(
         () => intentOf(world, intentId),
