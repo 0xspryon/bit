@@ -1090,15 +1090,19 @@
                 {#if observation.triage.contested !== undefined}
                   <!-- Its own attempt's result check was dismissed over a request it
                        cites (F5 review 1, L8 / M3): it stands, and is not settled. -->
-                  <span
-                    class="triage-chip contested"
-                    data-contested
-                    title={contestedWhy(observation.triage.contested)}
+                  <span class="triage-chip contested" data-contested
                     >Contested by its attempt's result check</span
                   >
                 {/if}
               {/if}
             </div>
+            {#if observation.triage?.contested !== undefined}
+              <!-- Why, in the row itself (F5 review 2, N3): it was the chip's hover title
+                   only, and a tablet has no hover. -->
+              <p class="contested-why" data-contested-why>
+                {contestedWhy(observation.triage.contested)}
+              </p>
+            {/if}
             <p class="claim">{observation.testedClaim}</p>
             {#if observation.resultLine !== null}
               <p class="result">
@@ -1466,6 +1470,13 @@
   .triage-chip.contested {
     border: 1px solid var(--state-border-warning);
     color: var(--state-fg-warning);
+  }
+  .contested-why {
+    margin-top: 4px;
+    color: var(--state-fg-warning);
+    font: 400 12px/18px var(--font-sans);
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
   }
   .triage-pending {
     display: flex;

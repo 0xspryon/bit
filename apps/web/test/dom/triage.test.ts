@@ -308,7 +308,10 @@ describe("an observation its own attempt's result check contests (F5 review 1, L
     expect(chips.map((each) => text(each))).toEqual(["Triage · valid"]);
     const mark = document.querySelector("[data-contested]");
     expect(text(mark)).toBe("Contested by its attempt's result check");
-    expect(mark?.getAttribute("title")).toBe(
+    // The reason is text in the row, not a hover title: a tablet has no hover (F5 review
+    // 2, N3).
+    expect(mark?.hasAttribute("title")).toBe(false);
+    expect(text(document.querySelector("[data-contested-why]"))).toBe(
       "The triager dismissed the result this attempt ended with over a request this observation cites: 6204 shows the limit documented, not enforced. The observation still stands; bit does not decide between the two checks.",
     );
   });
@@ -337,9 +340,7 @@ describe("an observation its own attempt's result check contests (F5 review 1, L
         });
     });
     // The attempt is not one of this intent's listed ones here, so it is not numbered.
-    expect(
-      document.querySelector("[data-contested]")?.getAttribute("title"),
-    ).toBe(
+    expect(text(document.querySelector("[data-contested-why]"))).toBe(
       "The triager dismissed the result another attempt ended with, in the same worker session, over a request this observation cites: 6204 shows the limit documented, not enforced. The observation still stands; bit does not decide between the two checks.",
     );
   });
@@ -347,6 +348,7 @@ describe("an observation its own attempt's result check contests (F5 review 1, L
   test("an observation whose triage is uncontested shows no mark", async () => {
     await openGoal("int_1");
     expect(document.querySelector("[data-contested]")).toBeNull();
+    expect(document.querySelector("[data-contested-why]")).toBeNull();
   });
 });
 
