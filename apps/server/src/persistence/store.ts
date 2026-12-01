@@ -59,6 +59,7 @@ import {
   endResultOf,
   endResultProblem,
   resultIsTriaged,
+  resultSameEvidenceRefusal,
   resultStrikesRefusal,
   withMarkerIds,
   type AttemptResult,
@@ -4371,6 +4372,8 @@ const makeStore = Effect.fnUntraced(function* () {
     claimKey: string,
   ) {
     let root = attemptId;
+    // Every attempt of the session, this one first: what one worker's claims are under.
+    const chain = [attemptId];
     for (let hops = 0; hops < 64; hops += 1) {
       const rows = yield* sql<{
         continues_attempt_id: string | null;
@@ -4380,6 +4383,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const before = rows[0]?.continues_attempt_id ?? null;
       if (before === null) break;
       root = before;
+      chain.push(before);
     }
     const counts = yield* sql<{
       count: number;
@@ -4387,7 +4391,7 @@ const makeStore = Effect.fnUntraced(function* () {
         WHERE attempt_id = ${root} AND claim_key = ${claimKey}`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     );
-    return { root, count: Number(counts[0]?.count ?? 0) };
+    return { root, chain, count: Number(counts[0]?.count ?? 0) };
   });
 
   /**
@@ -4956,6 +4960,24 @@ const makeStore = Effect.fnUntraced(function* () {
     return result;
   });
 
+  /** The request ids one stored citation list names; none when it does not read. */
+  const citedIdsOf = (requests: string): string[] => {
+    try {
+      const parsed: unknown = JSON.parse(requests);
+      return Array.isArray(parsed)
+        ? parsed.flatMap((each: unknown) =>
+            typeof each === "object" &&
+            each !== null &&
+            typeof (each as { caidoId?: unknown }).caidoId === "string"
+              ? [(each as { caidoId: string }).caidoId]
+              : [],
+          )
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
   /** What a positive result claims, as its triager reads it. */
   const resultClaim = (
     facts: {
@@ -5083,6 +5105,36 @@ const makeStore = Effect.fnUntraced(function* () {
                 return yield* new MutationError({
                   reason: "invalid",
                   detail: resultStrikesRefusal(checked.facts.kind),
+                });
+              }
+              /*
+               * A dismissed result is checked again only over evidence the triager has
+               * not seen (F5 review 1, F2). Seen live: the same requests sent again with
+               * a reason that set one clause of the statement aside were ruled valid, and
+               * a weak triager's verdict on identical evidence is not stable from run to
+               * run either. So a call whose every cited request was already under a
+               * dismissed check of this result — in this attempt or one whose session it
+               * reopened — starts no triage: the worker is told the statement is fixed
+               * and what it can still do.
+               */
+              const earlier = yield* sql<{
+                requests: string;
+              }>`SELECT requests FROM observation_triage
+                  WHERE attempt_id IN ${sql.in(counted.chain)}
+                    AND subject = 'result' AND status = 'dismissed'
+                    AND claim_key = ${claimKey}`.pipe(
+                Effect.mapError(asDatabaseError("transaction")),
+              );
+              const dismissedOver = new Set(
+                earlier.flatMap((row) => citedIdsOf(row.requests)),
+              );
+              if (
+                earlier.length > 0 &&
+                requests.every((each) => dismissedOver.has(each.caidoId))
+              ) {
+                return yield* new MutationError({
+                  reason: "invalid",
+                  detail: resultSameEvidenceRefusal(checked.facts.kind),
                 });
               }
               const cursor = yield* bumpSequence(TRIAGE_SEQUENCE_NAME).pipe(

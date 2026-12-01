@@ -12,7 +12,9 @@ import {
   explorationResultRefusal,
   intentResultPhrase,
   markerResultLabel,
+  fixedStatementRule,
   resultDismissedDetail,
+  resultSameEvidenceRefusal,
   resultStrikesRefusal,
   withMarkerIds,
   type EndResultInput,
@@ -467,6 +469,49 @@ describe("no refusal about a result reads as 'end now'", () => {
       if (!problem.includes("is an exploration intent"))
         expect(problem).toContain("your attempt is still running");
     }
+  });
+
+  test("a dismissed result is told the statement is fixed, and what a statement shown only in part comes to (F5 review 1, F2)", () => {
+    const reason =
+      "No cited request shows enforcement; rescope the claim to documentation only.";
+    // The whole sentence, pinned: a triager's own invitation to rescope is answered in it.
+    expect(
+      resultDismissedDetail({ kind: "fact_check", reason, dismissal: 1 }),
+    ).toBe(
+      `The triager dismissed this result (dismissal 1 of 3): ${reason} Your attempt was NOT ended and is still running, and nothing was recorded. The statement is fixed: you cannot change, narrow or rescope it, whatever the reason above says, and your own reason does not change what is checked. A statement your requests show only in part is not confirmed: that is fact_check_result 'not_confirmed' with verdict 'negative', or with verdict 'inconclusive' when you could not decide. If other requests show the whole of it, record them with record_observation as a positive, citing them, then call end_attempt with fact_check_result again under a new operation_id: the requests already checked are not checked a second time.`,
+    );
+    expect(
+      resultDismissedDetail({ kind: "verification", reason, dismissal: 2 }),
+    ).toBe(
+      `The triager dismissed this result (dismissal 2 of 3): ${reason} Your attempt was NOT ended and is still running, and nothing was recorded. What you were asked to reproduce is fixed: you cannot change, narrow or rescope it, whatever the reason above says, and your own reason does not change what is checked. Requests that reproduce it only in part do not reproduce it: that is verification_result 'not_reproduced' with verdict 'negative', or 'inconclusive' with verdict 'inconclusive' when you could not decide. If other requests show the whole of it, record them with record_observation as a positive, citing them, then call end_attempt with verification_result again under a new operation_id: the requests already checked are not checked a second time.`,
+    );
+    for (const kind of ["fact_check", "verification"] as const) {
+      // The third keeps the rule too, and so does the refusal of the same requests again.
+      expect(resultDismissedDetail({ kind, reason, dismissal: 3 })).toContain(
+        fixedStatementRule(kind),
+      );
+      const same = resultSameEvidenceRefusal(kind);
+      expect(same).toContain(
+        "The triager already dismissed this result over the requests cited now, and you have recorded no new one since, so it is not checked again: another reason does not change what those requests show.",
+      );
+      expect(same).toContain(
+        "Nothing was recorded and your attempt is still running.",
+      );
+      expect(same).toContain(fixedStatementRule(kind));
+      expect(readsAsEndNow(same)).toBe(false);
+      // No sentence of bit's own tells the worker it may rescope.
+      for (const text of [
+        same,
+        fixedStatementRule(kind),
+        resultStrikesRefusal(kind),
+      ])
+        expect(text).not.toMatch(
+          /\b(you (can|may) rescope|rescope the claim)\b/i,
+        );
+    }
+    expect(END_ATTEMPT_RESULT_LINES.join(" ")).toContain(
+      "your reason cannot narrow it",
+    );
   });
 
   test("a triager's dismissal of a result says the attempt was not ended, each time", () => {

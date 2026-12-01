@@ -9,6 +9,8 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { RESULT_TRIAGE_RULES } from "@bit/prompts";
+
 import { TRIAGE_BUDGET_MS, type TriageUnavailable } from "./triageApi";
 import {
   Deferred,
@@ -591,6 +593,114 @@ describe("a positive's triage, in its call", () => {
     expect(each.recorder.created).toEqual([]);
     const row = await each.inStore((store) => store.triage(triageId));
     expect(row?.reason).toContain("triager");
+    await each.runtime.dispose();
+  });
+});
+
+describe("a result's triage (findings loop F5)", () => {
+  test("the triager is sent the intent's own statement, word for word, with the rule that it is fixed — whatever the worker's reason says (F5 review 1, F2)", async () => {
+    const STATEMENT =
+      "GET /api/limits documents a limit of 30 requests per minute, counted per account, and the lab enforces that limit.";
+    const NARROWED =
+      "Confirmed, rescoped to the claim the requests actually show. The enforcement clause is NOT claimed.";
+    const each = world({
+      script: [
+        {
+          _tag: "verdict",
+          verdict: "dismissed",
+          reason:
+            "185 shows the documented limit; no cited request shows it enforced.",
+        },
+      ],
+    });
+    await each.ready;
+    const by: AttemptCaller = {
+      ...each.caller,
+      callerScope: callerScopeOf({
+        _tag: "attempt",
+        targetId: TARGET,
+        attemptId: "att-fact",
+      }),
+      intentId: "int-fact",
+      attemptId: "att-fact",
+      harnessSessionId: "ses_att-fact",
+    };
+    const triageId = await each.inStore((store) =>
+      Effect.gen(function* () {
+        yield* store.addIntent(
+          { callerScope: operatorScope(TARGET), targetId: TARGET },
+          {
+            operationId: "op-int-fact",
+            goalId: GOAL,
+            intentId: "int-fact",
+            question:
+              "Read the limits route, then send 40 requests in a minute.",
+            anchorObservationIds: [],
+            addressesDimension: null,
+            kind: "fact_check",
+            statement: STATEMENT,
+          },
+        );
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: GOAL,
+          goal: "Account isolation.",
+          intentId: "int-fact",
+          question: "(the intent's own)",
+          attemptId: "att-fact",
+          workerId: "worker-1",
+          harnessInstanceId: STUB_INSTANCE.instanceId,
+          providerId: "scripted",
+          modelId: "model",
+          modelOptions: null,
+          harnessSessionId: "ses_att-fact",
+          chain: { run: 1, index: 0, worker: "{}", resumedFrom: null },
+        });
+        yield* store.recordObservation(
+          by,
+          multiCaseInput({
+            operationId: "op-obs-fact",
+            outcome: "positive",
+            testedClaim: "The route documents 30 per minute, per account.",
+            requests: [{ caidoId: "185", kind: "sent" }],
+          }),
+        );
+        const begun = yield* store.beginAttemptEnd(by, {
+          operationId: "op-end-fact",
+          verdict: "positive",
+          factCheckResult: "confirmed",
+          reason: NARROWED,
+        });
+        if (begun._tag !== "started")
+          throw new Error(`not started: ${begun._tag}`);
+        return begun.triageId;
+      }),
+    );
+    const settled = await each.check(triageId, "att-fact");
+    expect(settled._tag).toBe("Success");
+    if (settled._tag !== "Success") throw new Error("unreachable");
+    expect(settled.success._tag).toBe("dismissed");
+
+    expect(each.recorder.prompts).toHaveLength(1);
+    const message = each.recorder.prompts[0] ?? "";
+    // bit's rules first, then the data: the statement as the intent holds it.
+    expect(message).toContain(RESULT_TRIAGE_RULES);
+    expect(message).toContain(`The statement, word for word: ${STATEMENT}`);
+    expect(message).toContain("The result the worker gave for it: confirmed");
+    expect(message).toContain(
+      `The worker's reason (its argument, not the claim): ${NARROWED}`,
+    );
+    expect(message.indexOf(RESULT_TRIAGE_RULES)).toBeLessThan(
+      message.indexOf("----- DATA:"),
+    );
+    expect(message).toContain("- 185 — sent by the worker in its attempt");
+    expect(message).toContain(
+      "decide whether they show the whole statement as it is written",
+    );
+    // The system prompt carries the role's rule too.
+    expect(each.recorder.created[0]?.systemPrompt).toContain(
+      "Never propose another claim",
+    );
     await each.runtime.dispose();
   });
 });

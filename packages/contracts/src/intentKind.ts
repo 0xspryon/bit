@@ -294,8 +294,12 @@ export const END_ATTEMPT_RESULT_LINES: readonly string[] = [
   "A 'confirmed' fact check and a 'reproduced' verification are checked by a triager",
   "against the requests your positive observations of this attempt cite, before this call",
   "returns: wait for it. If it dismisses the result, the call is refused with its reason",
-  "and your attempt carries on: fix the evidence and call again under a new operation_id.",
-  "If it could not check, your attempt ends and the result waits for the operator.",
+  "and your attempt carries on. What you check is fixed — a fact check's statement, what a",
+  "verification reproduces — and your reason cannot narrow it: shown only in part, it is",
+  "'not_confirmed' / 'not_reproduced'. To have it checked again, record new requests that",
+  "show the whole of it and call again under a new operation_id; the same requests are",
+  "not checked twice. If it could not check, your attempt ends and the result waits for",
+  "the operator.",
 ];
 
 const STILL_RUNNING = "Nothing was recorded and your attempt is still running.";
@@ -490,10 +494,33 @@ export const resultIsTriaged = (result: AttemptResult | null): boolean =>
 /** How many dismissals of one result a worker gets before it is told to give it up. */
 export const MAX_RESULT_DISMISSALS = 3;
 
+/** The result fields a worker falls back to when its positive result does not stand. */
+const notShownResult = (kind: IntentKind): string =>
+  kind === "verification"
+    ? "verification_result 'not_reproduced' with verdict 'negative', or 'inconclusive' with verdict 'inconclusive' when you could not decide"
+    : "fact_check_result 'not_confirmed' with verdict 'negative', or with verdict 'inconclusive' when you could not decide";
+
+/**
+ * That the thing a result is a result **of** cannot be changed (F5 review 1, F2).
+ *
+ * Seen live: a triager dismissed a fact check's `confirmed` because no cited request
+ * showed one clause of the statement; the worker sent the same requests again with a
+ * reason saying that clause "is not claimed", the triager ruled that valid, and bit
+ * recorded the whole statement as confirmed. A fact check's statement is fixed when the
+ * intent is made — and so is what a verification reproduces — so every sentence a worker
+ * reads about a dismissed result says so, and says what a statement shown only in part
+ * comes to: not confirmed.
+ */
+export const fixedStatementRule = (kind: IntentKind): string =>
+  kind === "verification"
+    ? `What you were asked to reproduce is fixed: you cannot change, narrow or rescope it, whatever the reason above says, and your own reason does not change what is checked. Requests that reproduce it only in part do not reproduce it: that is ${notShownResult(kind)}.`
+    : `The statement is fixed: you cannot change, narrow or rescope it, whatever the reason above says, and your own reason does not change what is checked. A statement your requests show only in part is not confirmed: that is ${notShownResult(kind)}.`;
+
 /**
  * What `end_attempt` says when the triager dismissed a positive result: the reason word for
- * word, which dismissal this was, that the attempt is **not** ended, and what to do. After
- * the third it names the result the worker can still end with.
+ * word, which dismissal this was, that the attempt is **not** ended, that the statement is
+ * fixed ({@link fixedStatementRule}), and what to do. After the third it names the result
+ * the worker can still end with.
  */
 export const resultDismissedDetail = (input: {
   readonly kind: IntentKind;
@@ -506,9 +533,22 @@ export const resultDismissedDetail = (input: {
       ? "verification_result 'inconclusive' with verdict 'inconclusive'"
       : "fact_check_result 'not_confirmed' with verdict 'inconclusive'";
   const head = `The triager dismissed this result (dismissal ${String(input.dismissal)} of ${String(MAX_RESULT_DISMISSALS)}): ${input.reason.trim()} Your attempt was NOT ended and is still running, and nothing was recorded.`;
+  const fixed = fixedStatementRule(input.kind);
   return input.dismissal >= MAX_RESULT_DISMISSALS
-    ? `${head} That was the last check of this result: the requests you cited do not show it. Carry on if there is something left to test; the result you can still give is ${fallback} and inconclusive_reason 'triage_dismissed', under a new operation_id.`
-    : `${head} Fix the evidence — record what is missing with record_observation, citing the requests that show it — then call end_attempt with ${field} again under a new operation_id.`;
+    ? `${head} That was the last check of this result: the requests you cited do not show it. ${fixed} Carry on if there is something left to test; the result you can still give is ${fallback} and inconclusive_reason 'triage_dismissed', under a new operation_id.`
+    : `${head} ${fixed} If other requests show the whole of it, record them with record_observation as a positive, citing them, then call end_attempt with ${field} again under a new operation_id: the requests already checked are not checked a second time.`;
+};
+
+/**
+ * What `end_attempt` says to a positive result sent again over **only the requests an
+ * earlier check of it already dismissed** (F5 review 1, F2): it is not checked again. A
+ * new reason does not change what the requests show — that was the route by which a
+ * dismissed result was accepted after rewording — so a second check needs evidence the
+ * triager has not seen. Starts no triage and counts as no dismissal.
+ */
+export const resultSameEvidenceRefusal = (kind: IntentKind): string => {
+  const field = RESULT_FIELD[kind] ?? "the result";
+  return `The triager already dismissed this result over the requests cited now, and you have recorded no new one since, so it is not checked again: another reason does not change what those requests show. ${STILL_RUNNING} ${fixedStatementRule(kind)} If other requests show the whole of it, record them with record_observation as a positive, citing them, then call end_attempt with ${field} again under a new operation_id.`;
 };
 
 /** What `end_attempt` says to a result already dismissed three times in this attempt. */

@@ -66,6 +66,7 @@
  * triage can never be blocked by it.
  */
 import {
+  POSITIVE_RESULT,
   bitMcpServerName,
   triagerPillFor,
   type SettingsCatalogue,
@@ -444,6 +445,11 @@ export const triageLayer = (options?: {
           );
 
           // 4. The one message: the claim, its conditions and the cited request ids.
+          // A result is a result of a fixed statement (F5 review 1, F2): the intent's
+          // own, read from the intent and sent word for word — never the worker's text.
+          const of =
+            input !== undefined ? undefined : yield* store.intent(row.intentId);
+          const positive = of === undefined ? null : POSITIVE_RESULT[of.kind];
           const claim: TriageClaim =
             input === undefined
               ? {
@@ -454,6 +460,20 @@ export const triageLayer = (options?: {
                   setup: "",
                   cases: [],
                   requests: stored.requests,
+                  ...(of === undefined ||
+                  positive === null ||
+                  (of.kind !== "fact_check" && of.kind !== "verification")
+                    ? {}
+                    : {
+                        result: {
+                          kind: of.kind,
+                          statement:
+                            of.kind === "fact_check"
+                              ? (of.statement ?? of.question)
+                              : of.question,
+                          value: positive,
+                        },
+                      }),
                 }
               : {
                   observationId: triageId,

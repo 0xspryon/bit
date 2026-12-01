@@ -378,6 +378,8 @@ const observe = (
   by: Worker,
   outcome: "positive" | "negative" | "inconclusive",
   claim: string,
+  /** The stored request a positive cites. */
+  caidoId = "5012",
 ): Promise<string> =>
   withStore((store) =>
     Effect.map(
@@ -392,7 +394,7 @@ const observe = (
             ? { inconclusiveReason: "other" as const }
             : {}),
           ...(outcome === "positive"
-            ? { requests: [{ caidoId: "5012", kind: "sent" as const }] }
+            ? { requests: [{ caidoId, kind: "sent" as const }] }
             : {}),
         }),
       ),
@@ -1086,8 +1088,8 @@ for (const kind of ["fact_check", "verification"] as const)
       ).toEqual([]);
     });
 
-    test("dismissed: the call is refused with the triager's reason and the attempt stays alive; a retry is not checked twice, a new call is", async () => {
-      const { by, end } = await checked(kind);
+    test("dismissed: the call is refused with the triager's reason and the attempt stays alive; a retry is not checked twice, nor is a new call over the same requests — only one over a new request is (F5 review 1, F2)", async () => {
+      const { by, end, intentId } = await checked(kind);
       script.push({
         status: "dismissed",
         reason: "Request 5012 was sent by bob, not alice.",
@@ -1112,12 +1114,64 @@ for (const kind of ["fact_check", "verification"] as const)
       expect(retried.data["reason"]).toBe("triage_dismissed");
       expect(checks).toBe(ran + 1);
 
-      // A new operation id is a new check: this time it stands.
-      script.push({ status: "valid", reason: null });
+      // The statement is fixed, and the worker is told so with the dismissal.
+      expect(detail).toContain(
+        kind === "fact_check"
+          ? "The statement is fixed: you cannot change, narrow or rescope it"
+          : "What you were asked to reproduce is fixed: you cannot change, narrow or rescope it",
+      );
+
+      // A new operation id over the same requests, with the claim narrowed in the reason
+      // — the reviewer's live route. It is not checked: a valid scripted for it would
+      // stand, so none may be taken.
+      script.push({
+        status: "valid",
+        reason: "matching the rescoped claim; the other clause is not claimed",
+      });
+      const reworded = await by.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        [kind === "fact_check" ? "fact_check_result" : "verification_result"]:
+          kind === "fact_check" ? "confirmed" : "reproduced",
+        ...END,
+        reason:
+          "Confirmed, rescoped to the part the requests show. The other clause is NOT claimed.",
+      });
+      expect(reworded.data["reason"]).toBe("invalid");
+      const same = refused(reworded);
+      expect(same).toContain(
+        "The triager already dismissed this result over the requests cited now",
+      );
+      expect(same).toContain("you cannot change, narrow or rescope it");
+      expect(checks).toBe(ran + 1);
+      expect(script).toHaveLength(1);
+      // Refused, not counted: still one dismissal, no end, nothing confirmed.
+      const still = await attemptRow(by.attemptId);
+      expect(still?.end_at).toBeNull();
+      expect(
+        (await claims(by.attemptId)).filter(
+          (each) => each.subject === "result",
+        ),
+      ).toHaveLength(1);
+      expect(
+        (await withStore((store) => store.intent(intentId)))?.status,
+      ).not.toBe("completed_positive");
+
+      // New evidence — a positive citing a request the triager has not seen — is a new
+      // check, and the scripted valid is taken by it.
+      await observe(by, "positive", "The rest of it, shown.", "5020");
       const second = await end(op("end"));
       expect(second.isError).toBe(false);
       expect(checks).toBe(ran + 2);
       expect((await attemptRow(by.attemptId))?.end_verdict).toBe("positive");
+      const final = (await claims(by.attemptId)).filter(
+        (each) => each.subject === "result",
+      );
+      expect(final.map((each) => each.status)).toEqual(["dismissed", "valid"]);
+      expect(final[1]?.requests.map((each) => each.caidoId)).toEqual([
+        "5012",
+        "5020",
+      ]);
     });
 
     test("couldn't check: the attempt ends, the result is pending, and the intent is held open", async () => {
@@ -1203,6 +1257,15 @@ describe("what the triage of a result is held to", () => {
     const { by, end } = await checked("fact_check");
     const ran = checks;
     for (const number of [1, 2, 3]) {
+      // Each check is over a request the triager has not seen: the same ones are not
+      // checked twice (F5 review 1, F2).
+      if (number > 1)
+        await observe(
+          by,
+          "positive",
+          `Another look (${String(number)}).`,
+          `50${String(number)}0`,
+        );
       script.push({ status: "dismissed", reason: "It does not show it." });
       const detail = refused(await end(op("end")));
       expect(detail).toContain(`dismissal ${String(number)} of 3`);
