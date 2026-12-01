@@ -70,6 +70,7 @@ import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import { roundChainOf } from "../persistence/chainStore";
+import { LEAVE_KINDS } from "../persistence/goalLoopStore";
 import {
   type AttemptRow,
   callerScopeOf,
@@ -1277,6 +1278,209 @@ describe("an intent's workers run one after another", () => {
       expect(prompts).toHaveLength(2);
       expect(prompts[1]?.text).toContain('kind="end-attempt-reminder"');
       expect(world.fake.ended).toContain(started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  /**
+   * Findings loop F4: a positive nobody has checked holds its intent open. The claim is
+   * written as the worker's `record_observation` would — begun, then settled pending — and
+   * decided later as the operator's card or a re-triage does.
+   */
+  const pendingPositive = (world: World, attemptId: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.loadAttempt(attemptId, TARGET);
+        if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+        const begun = yield* store.beginTriage(
+          {
+            _tag: "attempt",
+            callerScope: callerScopeOf({
+              _tag: "attempt",
+              targetId: TARGET,
+              attemptId,
+            }),
+            targetId: TARGET,
+            intentId: row.intent_id,
+            attemptId,
+            harnessSessionId: row.harness_session_id ?? "",
+            workerId: row.worker_id,
+            attemptFence: row.write_fence,
+          },
+          multiCaseInput({
+            operationId: `obs-${attemptId}`,
+            outcome: "positive",
+            requests: [{ caidoId: "5010", kind: "sent" }],
+          }),
+        );
+        if (begun._tag !== "started")
+          throw new Error(`expected a started claim, got ${begun._tag}`);
+        yield* store.settleTriage(begun.triageId, {
+          status: "pending",
+          cause: "proxy_unreachable",
+          reason: "The proxy MCP did not answer.",
+        });
+        return begun.triageId;
+      }),
+    );
+
+  const afterTriage = (world: World, intentId: string) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        s.afterTriage({
+          targetId: TARGET,
+          intentId,
+          workspace: world.workspace,
+          title: "bit: shop",
+        }),
+      ),
+    );
+
+  test("a positive whose triage is pending holds the intent open: no outcome, no next worker, and neither the loop nor a second look moves it (F4)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await pendingPositive(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      const held = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      // Not completed positive on an unchecked claim, and not handed to worker 2 either.
+      expect(held?.status).toBe("open");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      expect(world.fake.created).toEqual([started.harnessSessionId]);
+      expect(world.fake.ended).toContain(started.harnessSessionId);
+      const state = await onStore(world, (store) =>
+        Effect.all({
+          heldIntents: store.triageHeldIntents(TARGET, LEAVE_KINDS),
+          dispatchable: store.dispatchableIntents("goal-1"),
+          kinds: Effect.map(store.eventsAfter(0), (events) =>
+            events
+              .filter((event) => event.kind.startsWith("intent.chain."))
+              .map((event) => event.kind),
+          ),
+        }),
+      );
+      expect(state.heldIntents).toEqual([intentId]);
+      // The goal loop does not start it: an intent held by triage is not dispatchable.
+      expect(state.dispatchable.map((each) => each.intentId)).toEqual([]);
+      expect(state.kinds.at(-1)).toBe("intent.chain.triage_pending");
+      // Its summary was asked for before its session was ended: a later dismissal hands
+      // the intent on, and by then nobody could ask.
+      expect(
+        world.fake
+          .session(started.harnessSessionId)
+          .prompts.some((prompt) =>
+            prompt.text.includes('kind="handoff-summary-request"'),
+          ),
+      ).toBe(true);
+      // Looking again while the claim is still unchecked changes nothing.
+      await afterTriage(world, intentId);
+      await Bun.sleep(100);
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a held positive decided valid later completes the intent as it would have in the call, and worker 2 never starts (F4)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const triageId = await pendingPositive(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "valid",
+          decidedBy: "operator",
+          reason: null,
+        }),
+      );
+      await afterTriage(world, intentId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "open" && intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_positive");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      expect(world.fake.created).toEqual([started.harnessSessionId]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a held positive dismissed later reopens the intent for the next worker, whose handoff names the dismissal and its reason (F4)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const triageId = await pendingPositive(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "5010 is the owner's own cart, not another account's.",
+        }),
+      );
+      await afterTriage(world, intentId);
+      const attempts = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const second = attempts.find((row) => row.id !== started.attemptId);
+      expect(second?.chain_index).toBe(1);
+      const next = await until(
+        async () => second?.harness_session_id ?? "",
+        (sessionId) => world.fake.created.includes(sessionId),
+      );
+      const briefed = await until(
+        () => world.briefing(second?.id ?? "", next),
+        (text) => text.includes("was dismissed afterwards"),
+      );
+      expect(briefed).toContain(
+        "was dismissed afterwards by the operator, so it does not count: 5010 is the owner's own cart, not another account's.",
+      );
+      // Worker 1's own summary was taken when the hold began, while its session was open:
+      // worker 2 gets it, with the dismissal after it.
+      expect(briefed).toContain(
+        `Summary from ${started.harnessSessionId}: tried GET /a, saw 200.`,
+      );
+      expect(briefed).not.toContain("No summary:");
+      expect(briefed.indexOf("tried GET /a, saw 200.")).toBeLessThan(
+        briefed.indexOf("was dismissed afterwards"),
+      );
+      // The dismissed claim counts nowhere: the intent has no observation of it.
+      const observations = await onStore(world, (store) =>
+        store.observationsForIntent(intentId),
+      );
+      expect(observations).toHaveLength(0);
+      await release(world, next);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      // Worker 2 recorded nothing: the chain ends without an outcome, not positive.
+      expect(done?.status).toBe("open");
     } finally {
       await world.runtime.dispose();
     }

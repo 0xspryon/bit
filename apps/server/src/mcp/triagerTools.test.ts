@@ -1,0 +1,692 @@
+/**
+ * Triage at the two MCP endpoints it touches (findings loop F4), over real HTTP against a
+ * real SQLite file: the worker's `record_observation`, and the triager's `submit_verdict`.
+ *
+ * `run/triage.test.ts` owns the service — the session, the budget, the cuts, the restart.
+ * `persistence/triageStore.test.ts` owns the writes. What neither sees is the worker's side
+ * of the call, as the worker's harness receives it:
+ *
+ * - a positive that cites no stored request is refused **before** a triager is spent, and
+ *   any other outcome is not held to the rule;
+ * - `valid` answers with the observation and its triage; a dismissal **fails the call**
+ *   with the triager's reason and which dismissal it was; the third says to record it
+ *   inconclusive, and a fourth positive for that claim is refused without a triager;
+ * - the same operation id is answered with the recorded verdict — after it, and *while the
+ *   triage runs*, when the retry waits for the one triage and writes nothing itself;
+ * - the triager's endpoint lists `submit_verdict` and nothing else, admits only a
+ *   triager's credential, and takes one verdict per run; a worker's credential is `401`
+ *   there, and a triager's is `401` at the worker's endpoint.
+ *
+ * The triage service is a stand-in here that settles a claim as the test scripts it, through
+ * the real store. The harness follows `mcp/inconclusiveReason.test.ts`.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  MAX_TRIAGE_DISMISSALS,
+  NO_CITED_REQUEST_REFUSAL,
+  TRIAGE_STRIKES_REFUSAL,
+  TRIAGE_VALID_DETAIL,
+  triageDismissedDetail,
+  triagePendingDetail,
+  type TriageCause,
+} from "@bit/contracts";
+import { ROLE_TOOLS } from "@bit/prompts";
+import {
+  Context,
+  Deferred,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Scope,
+} from "effect";
+
+import { ControlPlaneEndpoint } from "../http/controlPlane";
+import { multiCaseInput, multiCaseWireArgs } from "../persistence/fixtures";
+import { ObservationStore, type TriageSettled } from "../persistence/store";
+import { TargetStores } from "../persistence/targetStores";
+import { Triage, TriageUnavailable } from "../run/triageApi";
+import { McpCredentials, type IssuedCredential } from "./credentials";
+import { McpCallCounter } from "./server";
+
+const directory = mkdtempSync(join(tmpdir(), "bit-triager-tools-"));
+const databaseFile = join(directory, "hunt.sqlite");
+
+const BINDING = {
+  _tag: "attempt",
+  targetId: "target-1",
+  intentId: "intent-1",
+  attemptId: "attempt-1",
+  harnessSessionId: "ses_test",
+  workerId: "worker-1",
+} as const;
+
+class WorkerCredential extends Context.Service<
+  WorkerCredential,
+  IssuedCredential
+>()("test/TriagerToolsWorkerCredential") {
+  static readonly layer = Layer.effect(
+    WorkerCredential,
+    Effect.flatMap(McpCredentials, (credentials) =>
+      credentials.issue({ ...BINDING, attemptFence: 0 }),
+    ),
+  );
+}
+
+/* ── The stand-in triage service ──────────────────────────────────────────── */
+
+type Scripted =
+  | { readonly status: "valid"; readonly reason: string | null }
+  | {
+      readonly status: "pending";
+      readonly cause: TriageCause;
+      readonly reason: string | null;
+    }
+  | { readonly status: "dismissed"; readonly reason: string };
+
+/** What the next triages come to, in order; and how many were run. */
+const script: Scripted[] = [];
+let checks = 0;
+/** Held closed by a test that wants a triage to still be running; open otherwise. */
+let gate: Deferred.Deferred<void> | undefined;
+let verdictsGiven: string[] = [];
+
+const standIn = Layer.effect(
+  Triage,
+  Effect.gen(function* () {
+    const store = yield* ObservationStore;
+    /** One triage per claim: a second caller joins the first, as the real service does. */
+    const flights = new Map<string, Deferred.Deferred<TriageSettled>>();
+    return Triage.of({
+      check: (_targetId, triageId) =>
+        Effect.gen(function* () {
+          const flying = flights.get(triageId);
+          if (flying !== undefined) return yield* Deferred.await(flying);
+          const done = yield* Deferred.make<TriageSettled>();
+          flights.set(triageId, done);
+          checks += 1;
+          const outcome = script.shift();
+          if (outcome === undefined)
+            return yield* new TriageUnavailable({
+              detail: "the test scripted no outcome for this triage",
+            });
+          if (gate !== undefined) yield* Deferred.await(gate);
+          const settled = yield* store
+            .settleTriage(triageId, outcome)
+            .pipe(Effect.orDie);
+          flights.delete(triageId);
+          yield* Deferred.succeed(done, settled);
+          return settled;
+        }),
+      verdictGiven: (runId) =>
+        Effect.sync(() => {
+          verdictsGiven.push(runId);
+        }),
+      retriage: () => Effect.void,
+      decided: () => Effect.void,
+      checking: () => false,
+      begin: Effect.void,
+      budgetMs: 1_000,
+    });
+  }),
+);
+
+const store = Layer.fresh(ObservationStore.layer(databaseFile));
+
+const testLayer = Layer.unwrap(
+  Effect.map(Triage, (triage) =>
+    Layer.mergeAll(
+      ControlPlaneEndpoint.layer({
+        workers: Layer.succeed(Triage, triage),
+      }),
+      WorkerCredential.layer,
+    ),
+  ),
+).pipe(
+  Layer.provideMerge(standIn),
+  Layer.provideMerge(McpCredentials.layer),
+  Layer.provideMerge(McpCallCounter.layer),
+  Layer.provideMerge(
+    TargetStores.ofStore(BINDING.targetId).pipe(Layer.provide(store)),
+  ),
+  Layer.provideMerge(store),
+);
+
+const runtime = ManagedRuntime.make(testLayer);
+
+let workerUrl = "";
+let triagerUrl = "";
+let workerToken = "";
+
+beforeAll(async () => {
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      const observations = yield* ObservationStore;
+      yield* observations.seedAttempt({
+        ...BINDING,
+        goalId: "goal-1",
+        goal: "Coupons are single use.",
+        question: "Can SAVE10 be redeemed twice?",
+        harnessInstanceId: "claude-code",
+        providerId: "anthropic",
+        modelId: "claude-haiku-4-5",
+        modelOptions: null,
+      });
+      const endpoint = yield* ControlPlaneEndpoint;
+      workerUrl = endpoint.mcpUrl;
+      triagerUrl = endpoint.triagerMcpUrl;
+      workerToken = Redacted.value((yield* WorkerCredential).token);
+    }),
+  );
+});
+
+afterAll(async () => {
+  await runtime.dispose();
+});
+
+/* ── MCP over HTTP ────────────────────────────────────────────────────────── */
+
+let nextId = 1;
+const PROTOCOL_VERSION = "2026-07-28";
+
+interface Answer {
+  readonly status: number;
+  readonly isError: boolean;
+  readonly text: string;
+  readonly data: Record<string, unknown>;
+}
+
+const rpc = async (
+  url: string,
+  token: string,
+  method: "tools/call" | "tools/list",
+  params: Record<string, unknown>,
+  name?: string,
+): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": PROTOCOL_VERSION,
+      "mcp-method": method,
+      ...(name === undefined ? {} : { "mcp-name": name }),
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: nextId++,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
+  });
+  const text = await response.text();
+  return {
+    status: response.status,
+    body: text.startsWith("{")
+      ? (JSON.parse(text) as Record<string, unknown>)
+      : {},
+  };
+};
+
+const call = async (
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<Answer> => {
+  const { status, body } = await rpc(
+    url,
+    token,
+    "tools/call",
+    { name, arguments: args },
+    name,
+  );
+  const result = body["result"] as
+    | {
+        content?: Array<{ text?: string }>;
+        structuredContent?: Record<string, unknown>;
+        isError?: boolean;
+      }
+    | undefined;
+  const error = body["error"] as { message?: string } | undefined;
+  const text = error?.message ?? result?.content?.[0]?.text ?? "";
+  return {
+    status,
+    isError: result?.isError === true || error !== undefined,
+    text,
+    data:
+      result?.structuredContent ??
+      (text.startsWith("{")
+        ? (JSON.parse(text) as Record<string, unknown>)
+        : {}),
+  };
+};
+
+const toolNames = async (url: string, token: string) => {
+  const { status, body } = await rpc(url, token, "tools/list", {});
+  const tools =
+    (body["result"] as { tools?: Array<{ name: string }> } | undefined)
+      ?.tools ?? [];
+  return { status, names: tools.map((tool) => tool.name) };
+};
+
+const record = (args: Record<string, unknown>) =>
+  call(workerUrl, workerToken, "record_observation", args);
+
+const CITED = [{ caido_id: "5010", kind: "sent" }];
+
+/** A positive with its own claim text, so each test's dismissal count is its own. */
+const positive = (
+  operation_id: string,
+  claim: string,
+  over: Record<string, unknown> = {},
+) =>
+  multiCaseWireArgs({
+    operation_id,
+    outcome: "positive",
+    tested_claim: claim,
+    requests: CITED,
+    ...over,
+  });
+
+const onStore = <A, E>(
+  body: (
+    observations: ObservationStore["Service"],
+  ) => Effect.Effect<A, E, never>,
+) => runtime.runPromise(Effect.flatMap(ObservationStore, body));
+
+const stored = () =>
+  onStore((observations) =>
+    Effect.all({
+      observations: observations.observationsForIntent(BINDING.intentId),
+      triages: observations.triagesForAttempt(BINDING.attemptId),
+    }),
+  );
+
+describe("record_observation: a positive cites what it rests on", () => {
+  test("a positive with no cited request is refused by name before any triager runs, and nothing is written", async () => {
+    const before = checks;
+    for (const requests of [undefined, null, []]) {
+      const refused = await record(
+        positive("op-uncited", "An uncited claim.", { requests }),
+      );
+      expect(refused.isError).toBe(true);
+      expect(refused.data["reason"]).toBe("invalid");
+      expect(refused.data["detail"]).toBe(NO_CITED_REQUEST_REFUSAL);
+    }
+    expect(NO_CITED_REQUEST_REFUSAL).toContain("requests");
+    expect(checks).toBe(before);
+    const { observations, triages } = await stored();
+    expect(observations).toHaveLength(0);
+    expect(triages).toHaveLength(0);
+  });
+
+  test("a negative or inconclusive outcome needs no citation, is not triaged, and may cite", async () => {
+    const before = checks;
+    const negative = await record(
+      multiCaseWireArgs({
+        operation_id: "op-negative",
+        outcome: "negative",
+        requests: null,
+      }),
+    );
+    expect(negative.isError).toBe(false);
+    expect("triage" in negative.data).toBe(false);
+    const inconclusive = await record(
+      multiCaseWireArgs({
+        operation_id: "op-inconclusive",
+        outcome: "inconclusive",
+        inconclusive_reason: "rate_limited",
+        requests: [
+          { caido_id: 4991, kind: "referenced", why_not_replayed: "throttled" },
+        ],
+      }),
+    );
+    expect(inconclusive.isError).toBe(false);
+    expect(checks).toBe(before);
+    const { observations } = await stored();
+    const cited = observations.find(
+      (each) => each.observationId === inconclusive.data["observation_id"],
+    );
+    // A numeric id is stored as the string the proxy's tools take.
+    expect(cited?.requests).toEqual([
+      { caidoId: "4991", kind: "referenced", whyNotReplayed: "throttled" },
+    ]);
+    expect(cited?.triage).toBeUndefined();
+  });
+});
+
+describe("record_observation: what the triage came to is the call's answer", () => {
+  test("valid: the observation is recorded with its triage, and the same operation id is answered again without a second triage", async () => {
+    script.push({
+      status: "valid",
+      reason: "5010 shows the second redemption.",
+    });
+    const before = checks;
+    const args = positive("op-valid", "SAVE10 redeems twice on one order.");
+    const recorded = await record(args);
+    expect(recorded.isError).toBe(false);
+    expect(recorded.data["replayed"]).toBe(false);
+    expect(recorded.data["triage"]).toEqual({
+      status: "valid",
+      detail: TRIAGE_VALID_DETAIL,
+    });
+    expect(checks).toBe(before + 1);
+    const again = await record(args);
+    expect(again.isError).toBe(false);
+    expect(again.data["replayed"]).toBe(true);
+    expect(again.data["observation_id"]).toBe(recorded.data["observation_id"]);
+    expect(again.data["triage"]).toEqual(recorded.data["triage"]);
+    expect(checks).toBe(before + 1);
+    // Other input under that id is a conflict, not a second claim.
+    const other = await record(
+      positive("op-valid", "SAVE10 redeems twice on one order.", {
+        requests: [{ caido_id: "9999", kind: "sent" }],
+      }),
+    );
+    expect(other.isError).toBe(true);
+    expect(other.data["reason"]).toBe("conflict");
+    expect(checks).toBe(before + 1);
+  });
+
+  test("pending: recorded with its cause, the worker is told it holds the intent and to carry on", async () => {
+    script.push({
+      status: "pending",
+      cause: "proxy_unreachable",
+      reason: "The proxy MCP did not answer.",
+    });
+    const recorded = await record(
+      positive("op-pending", "SAVE10 survives a cancelled order."),
+    );
+    expect(recorded.isError).toBe(false);
+    expect(recorded.data["triage"]).toEqual({
+      status: "pending",
+      cause: "proxy_unreachable",
+      detail: triagePendingDetail("proxy_unreachable"),
+    });
+    const { observations } = await stored();
+    const observation = observations.find(
+      (each) => each.observationId === recorded.data["observation_id"],
+    );
+    expect(observation?.triage?.status).toBe("pending");
+  });
+
+  test("dismissed: the call fails with the triager's reason and which dismissal it is; nothing is recorded; a retry gets the same answer and counts nothing", async () => {
+    const claim = "SAVE10 applies to another account's cart.";
+    script.push({
+      status: "dismissed",
+      reason: "5010 is the owner's own cart.",
+    });
+    const before = (await stored()).observations.length;
+    const args = positive("op-dismissed-1", claim);
+    const refused = await record(args);
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("triage_dismissed");
+    expect(refused.data["detail"]).toBe(
+      triageDismissedDetail("5010 is the owner's own cart.", 1),
+    );
+    expect(String(refused.data["detail"])).toContain(
+      "5010 is the owner's own cart.",
+    );
+    const checked = checks;
+    const again = await record(args);
+    expect(again.isError).toBe(true);
+    expect(again.data["detail"]).toBe(refused.data["detail"]);
+    expect(checks).toBe(checked);
+    const { observations, triages } = await stored();
+    expect(observations.length).toBe(before);
+    expect(
+      triages
+        .filter((each) => each.testedClaim === claim)
+        .map((each) => `${each.status}:${String(each.dismissal)}`),
+    ).toEqual(["dismissed:1"]);
+  });
+
+  test("the third dismissal says to record it inconclusive · triage_dismissed, and a fourth positive for the claim is refused without a triager", async () => {
+    const claim = "SAVE10 stacks with itself.";
+    const details: string[] = [];
+    for (let attempt = 1; attempt <= MAX_TRIAGE_DISMISSALS; attempt += 1) {
+      script.push({
+        status: "dismissed",
+        reason: `Not shown, try ${String(attempt)}.`,
+      });
+      const refused = await record(
+        positive(`op-strike-${String(attempt)}`, claim),
+      );
+      expect(refused.isError).toBe(true);
+      expect(refused.data["reason"]).toBe("triage_dismissed");
+      details.push(String(refused.data["detail"]));
+    }
+    expect(details).toEqual([
+      triageDismissedDetail("Not shown, try 1.", 1),
+      triageDismissedDetail("Not shown, try 2.", 2),
+      triageDismissedDetail("Not shown, try 3.", 3),
+    ]);
+    // The first two say it may be fixed; only the third says what to record instead.
+    expect(details[0]).not.toContain("triage_dismissed");
+    expect(details[1]).not.toContain("triage_dismissed");
+    expect(details[2]).toContain("inconclusive");
+    expect(details[2]).toContain("triage_dismissed");
+    const checked = checks;
+    const fourth = await record(positive("op-strike-4", claim));
+    expect(fourth.isError).toBe(true);
+    expect(fourth.data["detail"]).toBe(TRIAGE_STRIKES_REFUSAL);
+    expect(TRIAGE_STRIKES_REFUSAL).toContain("triage_dismissed");
+    expect(checks).toBe(checked);
+    // What the worker is told to do is accepted: inconclusive, with that reason, uncounted.
+    const inconclusive = await record(
+      multiCaseWireArgs({
+        operation_id: "op-strike-inconclusive",
+        outcome: "inconclusive",
+        inconclusive_reason: "triage_dismissed",
+        tested_claim: claim,
+        requests: CITED,
+      }),
+    );
+    expect(inconclusive.isError).toBe(false);
+    expect(checks).toBe(checked);
+  });
+
+  test("a retry under the same operation id while the triage runs waits for that one triage: one check, one observation, replayed", async () => {
+    gate = await runtime.runPromise(Deferred.make<void>());
+    script.push({ status: "valid", reason: "Shown." });
+    const before = checks;
+    const args = positive("op-inflight", "SAVE10 redeems after expiry.");
+    const first = record(args);
+    // The claim is persisted as triage running before the triager is asked.
+    for (let tries = 0; tries < 200 && checks === before; tries += 1)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(checks).toBe(before + 1);
+    const during = await stored();
+    const running = during.triages.find(
+      (each) => each.testedClaim === "SAVE10 redeems after expiry.",
+    );
+    expect(running?.status).toBe("running");
+    expect(running?.observationId).toBeNull();
+    const second = record(args);
+    // Neither has answered: the worker's call is held until the verdict.
+    const raced = await Promise.race([
+      first.then(() => "answered"),
+      second.then(() => "answered"),
+      new Promise((resolve) => setTimeout(() => resolve("waiting"), 150)),
+    ]);
+    expect(raced).toBe("waiting");
+    await runtime.runPromise(Deferred.succeed(gate, undefined));
+    gate = undefined;
+    const [one, two] = await Promise.all([first, second]);
+    expect(one.isError).toBe(false);
+    expect(two.isError).toBe(false);
+    expect(one.data["observation_id"]).toBe(two.data["observation_id"]);
+    expect([one.data["replayed"], two.data["replayed"]].sort()).toEqual([
+      false,
+      true,
+    ]);
+    expect(checks).toBe(before + 1);
+    const after = await stored();
+    expect(
+      after.observations.filter(
+        (each) => each.testedClaim === "SAVE10 redeems after expiry.",
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("a triage this process could not run fails the call saying to send it again under the same operation id", async () => {
+    // Nothing scripted: the stand-in answers unavailable.
+    const refused = await record(
+      positive("op-unavailable", "SAVE10 redeems in another currency."),
+    );
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("unavailable");
+    expect(String(refused.data["detail"])).toContain(
+      "under the same operation_id",
+    );
+  });
+});
+
+const credentialScope = Effect.runSync(Scope.make());
+
+describe("the triager's endpoint", () => {
+  const openRun = (claim: string, operationId: string, runId: string) =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const observations = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        const worker = yield* credentials.resolve(workerToken);
+        if (worker === undefined || worker._tag !== "attempt")
+          throw new Error("no worker credential");
+        const begun = yield* observations.beginTriage(
+          worker,
+          multiCaseInput({
+            operationId,
+            outcome: "positive",
+            testedClaim: claim,
+            requests: [{ caidoId: "5010", kind: "sent" }],
+          }),
+        );
+        if (begun._tag !== "started")
+          throw new Error(`expected a started claim, got ${begun._tag}`);
+        yield* observations.startTriageRun({
+          runId,
+          triageId: begun.triageId,
+          trigger: "call",
+          definitionId: "triager",
+          harnessSessionId: `ses_${runId}`,
+          instanceId: "claude-code",
+          providerId: "anthropic",
+          modelId: "claude-haiku-4-5",
+          model: "claude-haiku-4-5",
+          thinking: "low",
+        });
+        // Held open for the file: the test revokes a run's credential itself.
+        const issued = yield* credentials
+          .issue(
+            {
+              _tag: "triager",
+              targetId: BINDING.targetId,
+              triageId: begun.triageId,
+              runId,
+            },
+            60_000,
+          )
+          .pipe(Scope.provide(credentialScope));
+        return {
+          triageId: begun.triageId,
+          token: Redacted.value(issued.token),
+        };
+      }),
+    );
+
+  test("it lists submit_verdict and nothing else; a worker's credential is 401 there, and a triager's is 401 at the worker's endpoint", async () => {
+    const run = await openRun(
+      "SAVE10 redeems for a deleted user.",
+      "op-endpoint-list",
+      "trun_list",
+    );
+    const listed = await toolNames(triagerUrl, run.token);
+    expect(listed.status).toBe(200);
+    expect(listed.names).toEqual([...ROLE_TOOLS.triager]);
+    expect(listed.names).toEqual(["submit_verdict"]);
+    // No worker can accept its own claim.
+    expect((await toolNames(triagerUrl, workerToken)).status).toBe(401);
+    expect(
+      (
+        await call(triagerUrl, workerToken, "submit_verdict", {
+          observation_id: run.triageId,
+          verdict: "valid",
+          reason: "mine is fine",
+        })
+      ).status,
+    ).toBe(401);
+    // And a triager reaches none of a worker's tools.
+    expect((await toolNames(workerUrl, run.token)).status).toBe(401);
+    expect((await call(workerUrl, run.token, "list_assets", {})).status).toBe(
+      401,
+    );
+  });
+
+  test("one verdict per run: it is taken, the service is told, a second call replays it, and a revoked run's credential is 401", async () => {
+    const run = await openRun(
+      "SAVE10 redeems on a refunded order.",
+      "op-endpoint-verdict",
+      "trun_verdict",
+    );
+    verdictsGiven = [];
+    // Another claim's id is not this run's to judge.
+    const wrong = await call(triagerUrl, run.token, "submit_verdict", {
+      observation_id: "tri_999999_other",
+      verdict: "valid",
+      reason: "fine",
+    });
+    expect(wrong.isError).toBe(true);
+    // couldnt_check names its cause, or it is refused.
+    const noCause = await call(triagerUrl, run.token, "submit_verdict", {
+      observation_id: run.triageId,
+      verdict: "couldnt_check",
+      reason: "could not read it",
+    });
+    expect(noCause.isError).toBe(true);
+    expect(noCause.data["reason"]).toBe("invalid");
+    expect(verdictsGiven).toEqual([]);
+    const taken = await call(triagerUrl, run.token, "submit_verdict", {
+      observation_id: run.triageId,
+      verdict: "dismissed",
+      reason: "5010 is a 409, not a second redemption.",
+      cause: null,
+    });
+    expect(taken.isError).toBe(false);
+    expect(taken.data["verdict"]).toBe("dismissed");
+    expect(taken.data["replayed"]).toBe(false);
+    expect(verdictsGiven).toEqual(["trun_verdict"]);
+    // A second verdict does not replace the first.
+    const second = await call(triagerUrl, run.token, "submit_verdict", {
+      observation_id: run.triageId,
+      verdict: "valid",
+      reason: "on reflection, fine",
+    });
+    expect(second.data["verdict"]).toBe("dismissed");
+    expect(second.data["replayed"]).toBe(true);
+    const row = await onStore((observations) =>
+      observations.triageRun("trun_verdict"),
+    );
+    expect(row?.verdict).toBe("dismissed");
+    expect(row?.reason).toBe("5010 is a 409, not a second redemption.");
+    // The run ends: its credential goes with it.
+    await runtime.runPromise(
+      Effect.flatMap(McpCredentials, (credentials) =>
+        credentials.revokeTriageRun("trun_verdict"),
+      ),
+    );
+    expect((await toolNames(triagerUrl, run.token)).status).toBe(401);
+  });
+});

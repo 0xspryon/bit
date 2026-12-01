@@ -365,6 +365,12 @@ export interface HandoffBriefInput {
   readonly summary?: string | undefined;
   /** Why there is no summary, when there is none. */
   readonly summaryMissing?: string | undefined;
+  /**
+   * What of its results was dismissed after it recorded them (findings loop F4): one line a
+   * dismissed positive, with who dismissed it and why. Said after the summary — or after
+   * why there is none — so the next worker reads it whichever it got.
+   */
+  readonly dismissed?: string | undefined;
   /** Its last requests, as bit read them from its transcript; empty when none were read. */
   readonly lastRequests: string;
   readonly scopeBlock?: string | undefined;
@@ -468,10 +474,15 @@ export const handoffBriefValues = (input: HandoffBriefInput) => ({
       input.conditions.trim() === "" ? "none stated" : input.conditions,
     attempt_number: `${String(input.attemptNumber)} (${input.attemptId})`,
     attempt_outcome: input.outcome,
-    attempt_summary:
+    attempt_summary: `${
       input.summary !== undefined && input.summary.trim() !== ""
         ? input.summary
-        : `No summary: ${input.summaryMissing ?? "none was written"}. Read the attempt itself with read_attempt("${input.attemptId}").`,
+        : `No summary: ${input.summaryMissing ?? "none was written"}. Read the attempt itself with read_attempt("${input.attemptId}").`
+    }${
+      input.dismissed === undefined || input.dismissed.trim() === ""
+        ? ""
+        : `\n\n${input.dismissed}`
+    }`,
     attempt_last_requests:
       input.lastRequests.trim() === ""
         ? "none read from its transcript"
