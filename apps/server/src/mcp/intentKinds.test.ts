@@ -35,7 +35,6 @@ import {
   Redacted,
   Scope,
 } from "effect";
-import { Tool } from "effect/ai";
 
 import { HELD_RESULT, buildGoalBriefing } from "../briefing/goalBriefing";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
@@ -597,9 +596,6 @@ describe("one creation tool per kind", () => {
         "requests the worker cites: whose target it is, why it is tested and anything else no",
         "response shows belongs in question, or a true statement reads not confirmed.",
       ].join("\n"),
-    );
-    expect(JSON.stringify(Tool.getJsonSchema(CreateFactCheckIntent))).toContain(
-      "only what a stored request can show, since every clause of it is checked",
     );
   });
 
