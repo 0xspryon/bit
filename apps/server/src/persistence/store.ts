@@ -59,6 +59,7 @@ import {
   endResultOf,
   endResultProblem,
   resultIsTriaged,
+  resultCheckRunningRefusal,
   resultSameEvidenceRefusal,
   resultStrikesRefusal,
   withMarkerIds,
@@ -5057,6 +5058,29 @@ const makeStore = Effect.fnUntraced(function* () {
                   detail: `attempt ${worker.attemptId} had already ended when its result was checked; nothing was changed`,
                 });
               }
+            }
+            /*
+             * One result of an attempt is checked at a time (F5 review 1, L2). A second
+             * `end_attempt` under a **new** operation id, sent while the first call's
+             * result is with the triager, used to start a second triage: two rows, two
+             * triager runs, and an answer about an attempt "already ended". An attempt
+             * ends once, and a second end under another operation id is a conflict that
+             * names the first (bug-forge C3) — so this one is refused the same way, and
+             * told how to get the first call's answer. A retry under the **same**
+             * operation id joined the check above and never comes here.
+             */
+            const checking = yield* sql<{
+              operation_id: string;
+            }>`SELECT operation_id FROM observation_triage
+                WHERE attempt_id = ${worker.attemptId} AND subject = 'result'
+                  AND status = 'running' LIMIT 1`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            );
+            if (checking[0] !== undefined) {
+              return yield* new MutationError({
+                reason: "conflict",
+                detail: resultCheckRunningRefusal(checking[0].operation_id),
+              });
             }
             const checked = yield* checkedAttemptEnd(worker, input);
             if (

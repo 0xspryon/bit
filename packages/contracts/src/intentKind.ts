@@ -551,6 +551,14 @@ export const resultSameEvidenceRefusal = (kind: IntentKind): string => {
   return `The triager already dismissed this result over the requests cited now, and you have recorded no new one since, so it is not checked again: another reason does not change what those requests show. ${STILL_RUNNING} ${fixedStatementRule(kind)} If other requests show the whole of it, record them with record_observation as a positive, citing them, then call end_attempt with ${field} again under a new operation_id.`;
 };
 
+/**
+ * What `end_attempt` says to a call under a new operation id while an earlier call's result
+ * is still with the triager (F5 review 1, L2): one result of an attempt is checked at a
+ * time, and that call's answer is the one to wait for.
+ */
+export const resultCheckRunningRefusal = (operationId: string): string =>
+  `The triager is still checking the result this attempt gave under operation ${operationId}, and one result is checked at a time. This call recorded nothing and started no second check; your attempt is still running. Wait for that call's answer. If it was cut off, send the same call again under operation_id ${operationId}: it is answered with what the check came to.`;
+
 /** What `end_attempt` says to a result already dismissed three times in this attempt. */
 export const resultStrikesRefusal = (kind: IntentKind): string =>
   `The triager has dismissed this result ${String(MAX_RESULT_DISMISSALS)} times in this attempt, so it is not checked again. ${STILL_RUNNING} The result you can still give is ${

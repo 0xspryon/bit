@@ -74,6 +74,9 @@ type Scripted =
 const script: Scripted[] = [];
 let checks = 0;
 
+/** When set, a stand-in check waits for it before it settles: a triage held in flight. */
+let hold: Promise<void> | undefined;
+
 const standIn = Layer.effect(
   Triage,
   Effect.gen(function* () {
@@ -87,6 +90,8 @@ const standIn = Layer.effect(
           const done = yield* Deferred.make<TriageSettled>();
           flights.set(triageId, done);
           checks += 1;
+          if (hold !== undefined)
+            yield* Effect.promise(() => hold ?? Promise.resolve());
           const outcome = script.shift();
           if (outcome === undefined)
             return yield* new TriageUnavailable({
@@ -1271,6 +1276,77 @@ describe("what the triage of a result is held to", () => {
     });
     expect(refused(mismatch)).toContain("goes with verdict 'positive'");
     expect(checks).toBe(ran);
+  });
+
+  test("one result is checked at a time: during a running check a retry under the same operation id waits for it and is answered replayed, and a call under a new one is refused, starting nothing (F5 review 1, L2)", async () => {
+    const { by, end } = await checked("fact_check");
+    const ran = checks;
+    let release: () => void = () => undefined;
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    script.push({ status: "valid", reason: "5012 shows it." });
+    const operationId = op("end");
+    try {
+      const first = end(operationId);
+      // The claim is with the triager.
+      for (let tries = 0; tries < 200; tries += 1) {
+        if (
+          (await claims(by.attemptId)).some(
+            (each) => each.subject === "result" && each.status === "running",
+          ) &&
+          checks === ran + 1
+        )
+          break;
+        await Bun.sleep(10);
+      }
+      expect(checks).toBe(ran + 1);
+
+      // A new operation id: refused as a conflict naming the first, and nothing started.
+      const second = await end(op("end"));
+      expect(second.data["reason"]).toBe("conflict");
+      const detail = refused(second);
+      expect(detail).toBe(
+        `The triager is still checking the result this attempt gave under operation ${operationId}, and one result is checked at a time. This call recorded nothing and started no second check; your attempt is still running. Wait for that call's answer. If it was cut off, send the same call again under operation_id ${operationId}: it is answered with what the check came to.`,
+      );
+      // So is an end that would not be triaged: the attempt's end is being decided.
+      const other = await by.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "negative",
+        fact_check_result: "not_confirmed",
+        ...END,
+      });
+      expect(other.data["reason"]).toBe("conflict");
+      refused(other);
+      expect(checks).toBe(ran + 1);
+      expect(
+        (await claims(by.attemptId)).filter(
+          (each) => each.subject === "result",
+        ),
+      ).toHaveLength(1);
+      expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+
+      // The same operation id: it waits for the check in flight.
+      const retry = end(operationId);
+      await Bun.sleep(30);
+      release();
+      const [answered, joined] = await Promise.all([first, retry]);
+      expect(answered.isError).toBe(false);
+      expect(answered.data["replayed"]).toBe(false);
+      // The retry wrote nothing itself, and says so.
+      expect(joined.isError).toBe(false);
+      expect(joined.data["replayed"]).toBe(true);
+      expect(checks).toBe(ran + 1);
+      expect(
+        (await claims(by.attemptId)).filter(
+          (each) => each.subject === "result",
+        ),
+      ).toHaveLength(1);
+      expect((await attemptRow(by.attemptId))?.end_result).toBe("confirmed");
+    } finally {
+      release();
+      hold = undefined;
+    }
   });
 
   test("the third dismissal names the result that can still be given, and a fourth call is not checked", async () => {
