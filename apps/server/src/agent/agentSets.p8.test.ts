@@ -113,7 +113,7 @@ describe.skipIf(FIXTURE === undefined || !existsSync(FIXTURE ?? ""))(
       expect(retired).toContain("name: worker-racer");
       expect(
         readdirSync(join(root, "ws", "beta", "agent_definitions", "agents")),
-      ).toHaveLength(5);
+      ).toHaveLength(6);
 
       const names = outcome.acme.definitions.map(
         (each) => `${each.role}:${each.id}`,

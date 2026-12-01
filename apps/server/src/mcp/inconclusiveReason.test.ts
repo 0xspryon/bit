@@ -72,16 +72,17 @@ const REASONS = [
   "precondition_unreachable",
   "tooling_failure",
   "out_of_time",
+  // Since the triager can produce it (findings loop F4).
+  "triage_dismissed",
   "other",
 ] as const;
 
 describe("the inconclusive reasons (contract)", () => {
-  test("the list is the six reasons, in order, and nothing else decodes", () => {
+  test("the list is the seven reasons, in order, and nothing else decodes", () => {
     expect(INCONCLUSIVE_REASONS).toEqual([...REASONS]);
     const decode = Schema.decodeUnknownResult(InconclusiveReason);
     for (const reason of REASONS) expect(decode(reason)._tag).toBe("Success");
-    // A later slice adds it when something can produce it; not this one.
-    for (const other of ["triage_dismissed", "rate-limited", "", "null", 7])
+    for (const other of ["triage-dismissed", "rate-limited", "", "null", 7])
       expect(decode(other)._tag).toBe("Failure");
   });
 
@@ -93,6 +94,7 @@ describe("the inconclusive reasons (contract)", () => {
       precondition_unreachable: "Precondition unreachable",
       tooling_failure: "Tooling failure",
       out_of_time: "Out of time",
+      triage_dismissed: "Triage dismissed",
       other: "Other",
     });
     expect(inconclusiveReasonLines()).toEqual([
@@ -101,6 +103,7 @@ describe("the inconclusive reasons (contract)", () => {
       "  precondition_unreachable — the state the test needs could not be set up or reached",
       "  tooling_failure — a tool, proxy or the environment failed; nothing was learned about the target",
       "  out_of_time — the attempt ended before the test could finish",
+      "  triage_dismissed — the triager dismissed this claim as a positive three times: the stored requests do not show it",
       "  other — none of the above; the free text must say what",
     ]);
   });

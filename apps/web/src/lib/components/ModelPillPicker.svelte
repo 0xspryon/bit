@@ -79,8 +79,14 @@
       ? []
       : [{ id: descriptor.id, value: value.thinking }],
   );
+  /** A triager on its default (findings loop F4): bit picks a fast model, said as such. */
+  let triagerDefault = $derived(
+    role === "triager" && value.harness === null && value.model === null,
+  );
   let title = $derived(
-    [
+    triagerDefault
+      ? `bit's default for a check: the highest Haiku model this server has, else the highest GLM Flash, else the first model of the first harness — now ${resolved.harness} › ${resolved.model === "" ? "no model" : resolved.modelName}${resolved.thinkingLabel === undefined ? "" : ` › ${resolved.thinkingLabel}`}`
+      : [
       value.harness === null
         ? `Harness: the server's default, its first configured instance (${resolved.instance?.displayName ?? "none configured"})`
         : resolved.instance === undefined

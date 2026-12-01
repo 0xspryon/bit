@@ -681,13 +681,18 @@ describe("advertised schema parity", () => {
     expect(advertised).not.toContain("observed_behavior");
     expect(advertised).not.toContain("evidence_refs");
     // Every field is required but `assets`, which is optional while its use is measured
-    // (goal port G1), and `inconclusive_reason`, which only an inconclusive outcome
-    // carries (findings loop F1).
+    // (goal port G1), `inconclusive_reason`, which only an inconclusive outcome carries
+    // (findings loop F1), and `requests`, which only a positive must give (findings loop
+    // F4): that rule is the tool's own refusal, with a sentence.
     expect(advertised).toContain("assets");
     expect(advertised).toContain("inconclusive_reason");
+    expect(advertised).toContain("requests");
     expect(tool?.inputSchema.required.sort()).toEqual(
       advertised.filter(
-        (key) => key !== "assets" && key !== "inconclusive_reason",
+        (key) =>
+          key !== "assets" &&
+          key !== "inconclusive_reason" &&
+          key !== "requests",
       ),
     );
   });
