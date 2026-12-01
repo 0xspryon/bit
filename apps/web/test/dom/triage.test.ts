@@ -16,6 +16,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type {
   AgentSessionView,
   GoalObservationView,
+  HarnessInstanceView,
   IntentView,
   TriageView,
 } from "@bit/contracts";
@@ -30,9 +31,11 @@ import {
   agentSessionView,
   agentSessionsPage,
   goalView,
+  harnessInstance,
   intentView,
   ok,
   refused,
+  triageSessionView,
   triageView,
 } from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
@@ -547,6 +550,8 @@ const openSessions = async (
     sessions: AgentSessionView[];
     checks: number;
   },
+  /** This server's harness instances; none unless a test needs a row's driver. */
+  harnesses: readonly HarnessInstanceView[] = [],
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
   fake.onAgentSessions = (_url, _target, query) => {
@@ -557,7 +562,7 @@ const openSessions = async (
       }),
     );
   };
-  fake.onHarnesses = () => ok([]);
+  fake.onHarnesses = () => ok([...harnesses]);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
   await app.connect();
@@ -613,7 +618,7 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     expect(row).toContain("Triager");
   });
 
-  test("a check row opens its session read-only on the page: the claim, the verdict, no box, and a way back", async () => {
+  test("a check row opens its session on the page, to read and not to message: the claim, the verdict, no box, and a way back", async () => {
     const { fake } = await openSessions(() => ({
       sessions: [CHECK],
       checks: 0,
@@ -633,12 +638,67 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     expect(text(panel?.querySelector(".verdict-word") ?? null)).toBe("Valid");
     // No box: a triager judges one claim and ends.
     expect(panel?.querySelector("textarea")).toBeNull();
-    expect(text(panel)).toContain(
-      "Read-only · triager sessions can't be messaged",
-    );
+    expect(text(panel)).toContain("Triager sessions can't be messaged");
+    // "Read-only" is said of no check session (F4 review 1, M1): whether a triager could
+    // only read is its harness's, and this one's harness is not known to the page.
+    expect(text(panel)).not.toContain("Read-only");
+    expect(
+      panel?.querySelector('[data-warning="triager-unconfined"]'),
+    ).toBeNull();
     click(panel?.querySelector("button.back") as HTMLButtonElement);
     await settle();
     expect(document.querySelector(".check")).toBeNull();
     expect(document.querySelectorAll(".rows .row-item").length).toBe(1);
+  });
+
+  test("the agent filter's heading for checks promises nothing about what a check can do (F4 review 1, M1)", async () => {
+    await openSessions(answer);
+    const group = document.querySelector(".agent-filter optgroup");
+    expect(group?.getAttribute("label")).toBe("Checks");
+    expect(text(group)).toBe("Triager");
+  });
+
+  test("a check that ran on Pi says it was not confined to reading: on its row's mark and under its session's header", async () => {
+    const PI = harnessInstance({
+      instanceId: "pi-main",
+      driver: "pi",
+      displayName: "Pi",
+      isDefault: false,
+    });
+    const { fake } = await openSessions(
+      () => ({
+        sessions: [
+          { ...CHECK, harnessInstanceId: "pi-main", fullAccess: true },
+          { ...CHECK, key: "triager:trun_2", sessionId: "ses_tri_2" },
+        ],
+        checks: 0,
+      }),
+      [PI, harnessInstance()],
+    );
+    const SENTENCE =
+      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.";
+    const rows = [...document.querySelectorAll(".rows .row-item")];
+    expect(rows.length).toBe(2);
+    // The Pi row's mark says the check's own sentence; the Claude Code row has no mark.
+    expect(
+      rows[0]
+        ?.querySelector(".access-live .full-access")
+        ?.getAttribute("title"),
+    ).toBe(SENTENCE);
+    expect(rows[1]?.querySelector(".full-access")).toBeNull();
+    fake.onTriageSession = (_b, targetId, runId) => {
+      const view = triageSessionView({ targetId, runId });
+      return ok({ ...view, run: { ...view.run, instanceId: "pi-main" } });
+    };
+    click(rows[0]?.querySelector("a.row") as HTMLElement);
+    await settle();
+    await settle();
+    expect(
+      text(
+        document.querySelector('.check [data-warning="triager-unconfined"]'),
+      ),
+    ).toBe(
+      `${SENTENCE} On a Claude Code instance it runs only what that instance's settings allow.`,
+    );
   });
 });

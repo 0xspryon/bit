@@ -137,10 +137,14 @@
     workers: IconUser,
   } as const;
   const KINDS = AgentSessionKind.literals;
-  /** The agent filter's two groups (A7 E9): the agents, and the checks under their heading. */
+  /**
+   * The agent filter's two groups (A7 E9): the agents, and the checks under their heading.
+   * The board's heading read "Checks · read-only"; that is false of a check on Pi, so the
+   * heading is the kind alone and the row carries the mark (F4 review 1, M1).
+   */
   const AGENT_KINDS = KINDS.filter((kind) => !isCheckSession(kind));
   const CHECK_KINDS = KINDS.filter(isCheckSession);
-  /** The check session open on this page, read-only; "" for the list. */
+  /** The check session open on this page, to read and not to message; "" for the list. */
   let openCheck = $derived(app.triage.sessionRunId);
 
   /**
@@ -262,7 +266,13 @@
           : session.definition}
       </span>
       <span class="access-slot access-live">
-        <FullAccessMark explain driver={driverOf(session)} />
+        <!-- A check session's mark says what full access means for a check (F4 review 1,
+             M1): on Pi it is not confined to reading. -->
+        <FullAccessMark
+          explain
+          driver={driverOf(session)}
+          role={session.kind === "triager" ? "triager" : undefined}
+        />
       </span>
     </span>
   </div>
@@ -473,7 +483,11 @@
           {#each AGENT_KINDS as kind (kind)}
             <option value={kind}>{AGENT_SESSION_AGENT_LABEL[kind]}</option>
           {/each}
-          <optgroup label="Checks · read-only">
+          <!-- "Checks", with no promise about what a check can do (F4 review 1, M1): the
+               group names a kind, and a kind holds sessions of every harness. A check is
+               confined to reading on Claude Code and not on Pi, which its row says — the
+               one place the harness is known — with the full-access mark. -->
+          <optgroup label="Checks">
             {#each CHECK_KINDS as kind (kind)}
               <option value={kind}>{AGENT_SESSION_AGENT_LABEL[kind]}</option>
             {/each}
@@ -513,7 +527,7 @@
       aria-labelledby="agent-sessions-tab-{query.tab}"
     >
       {#if openCheck !== ""}
-        <!-- One check session, read-only, with its way back (A7 E9). -->
+        <!-- One check session, to read and not to message, with its way back (A7 E9). -->
         <TriageSessionPanel {app} />
       {:else if app.agentSessionsState === "failed" && rows.length === 0}
         <div class="notice">
@@ -582,7 +596,7 @@
                         ]}
                         href={pathOf(place)}
                         onclick={(event) => {
-                          // A check session opens read-only on this page (A7 E9); its
+                          // A check session opens on this page with no box (A7 E9); its
                           // address is the attempt it checked, for a middle-click.
                           if (
                             session.check !== undefined &&

@@ -43,6 +43,9 @@
  *   `submit_verdict`: valid, dismissed or couldn't check. It reads the proxy through the
  *   harness's own MCP tooling; from bit it has that one tool, no task and no facts. Endpoint
  *   `triager/mcp`, credential `triager`, one per triage run, revoked when the run ends.
+ *   **Confined to reading on Claude Code only**: what bit limits is its bit tools; what else
+ *   it can run is the harness's ({@link ROLE_PERMISSIONS}), and Pi limits nothing
+ *   ({@link triagerUnconfinedWarning}).
  *
  * Every role but the importer and the triager may also save a fact about the target for the
  * operator's review (`register_fact`, findings loop F2): saved pending, told to no agent
@@ -174,8 +177,9 @@ export const ROLE_PERMISSIONS = {
     main: "full",
     worker: "full",
     challenger: "preapproved",
-    // Read-only by construction (findings loop F4): only what the operator's settings
-    // pre-approve — the proxy MCP's read tools — and its one bit tool.
+    // Confined to reading here, and only here (findings loop F4): it runs what the
+    // operator's settings pre-approve — the proxy MCP's read tools — and its one bit tool.
+    // A rule the operator adds to those settings widens it.
     triager: "preapproved",
   },
   pi: {
@@ -184,6 +188,8 @@ export const ROLE_PERMISSIONS = {
     main: "full",
     worker: "full",
     challenger: "full",
+    // Not confined at all (F4 review 1, M1): a Pi triager can run commands and reach the
+    // target, and the UI says so wherever a triager is chosen or listed.
     triager: "full",
   },
 } as const satisfies Record<
@@ -213,15 +219,46 @@ export const runsWithFullAccess = (
     : ROLE_PERMISSIONS["claude-code"])[role] === "full";
 
 /**
+ * What is true of a triager on a harness that does not confine it (F4 review 1, M1). A
+ * triager is meant to judge stored evidence and make none; on Claude Code bit runs it under
+ * `dontAsk`, so it can only read. Pi has no permission gate, so there the same session can
+ * run a shell and send requests, and nothing of bit's stops it — measured live: a Pi triager
+ * ran shell commands a Claude Code triager was refused.
+ */
+const TRIAGER_UNCONFINED =
+  "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.";
+
+/**
  * What the "full access" mark means on one harness (slice 6c §7, goal port D1): said by the
  * mark's own disclosure, by keyboard and touch as well as on hover. Claude Code limits it
  * with the operator's own settings; Pi has nothing to limit it. A driver this server no
  * longer configures reads as Claude Code, as {@link runsWithFullAccess} does.
+ *
+ * For a **triager** the mark means more than "it can run commands" — a check is supposed
+ * only to read — so with `role` the sentence says that instead (F4 review 1, M1).
  */
-export const fullAccessExplanation = (driver: string | undefined): string =>
-  driver === "pi"
-    ? "Pi has no permission gate: it can run any command."
-    : "Can run any command; your own Claude Code deny rules and hooks still apply.";
+export const fullAccessExplanation = (
+  driver: string | undefined,
+  role?: PromptRole,
+): string =>
+  role === "triager" && runsWithFullAccess("triager", driver)
+    ? TRIAGER_UNCONFINED
+    : driver === "pi"
+      ? "Pi has no permission gate: it can run any command."
+      : "Can run any command; your own Claude Code deny rules and hooks still apply.";
+
+/**
+ * The warning beside a triager's pill, and on a check session that ran there, when its
+ * harness does not confine it; `undefined` where it does. Decided by the one map
+ * ({@link runsWithFullAccess}), so a driver added there with a gate needs no edit here. Not
+ * a refusal: the operator may choose Pi for triage.
+ */
+export const triagerUnconfinedWarning = (
+  driver: string | undefined,
+): string | undefined =>
+  runsWithFullAccess("triager", driver)
+    ? `${TRIAGER_UNCONFINED} On a Claude Code instance it runs only what that instance's settings allow.`
+    : undefined;
 
 /** What the "full access" mark says on hover where the harness is not known. */
 export const FULL_ACCESS_TITLE =

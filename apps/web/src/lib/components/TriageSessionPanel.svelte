@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * One triager session, read-only (findings loop F4, A7 E9): what bit asked it to check, the
+   * One triager session, to read and not to message (findings loop F4, A7 E9): what bit asked it to check, the
    * requests it read, its reasoning and its verdict — with a way back to the list and a link
    * to the worker attempt whose positive it checked.
    *
@@ -9,12 +9,19 @@
    * mount a worker attempt's uses (`readOnlyChat`), over the replay the server read from the
    * harness; a harness that no longer holds the session leaves the verdict and the claim,
    * which bit keeps.
+   *
+   * **"Read-only" is not said of the session** (F4 review 1, M1): the operator cannot
+   * message it, but whether the triager itself could only read is the harness's — true on
+   * Claude Code, not on Pi — so a session that ran on a harness that does not confine a
+   * check says so under its header, in the words goal settings uses beside the pill.
    */
   import {
     MAX_TRIAGE_DISMISSALS,
     TRIAGE_CAUSE_LABELS,
     type TriageSessionView,
   } from "@bit/contracts";
+
+  import { triagerUnconfinedWarning } from "@bit/prompts";
 
   import type { App } from "../app.svelte";
   import { modelNameIn } from "../modelNames";
@@ -30,6 +37,16 @@
   let view = $derived<TriageSessionView | undefined>(app.triage.session);
   let runId = $derived(app.triage.sessionRunId);
   let running = $derived(view !== undefined && view.run.endedAt === null);
+  /** Said when the harness this check ran on does not confine it; absent on Claude Code. */
+  let unconfined = $derived(
+    view === undefined
+      ? undefined
+      : triagerUnconfinedWarning(
+          app.harnesses.find(
+            (instance) => instance.instanceId === view.run.instanceId,
+          )?.driver,
+        ),
+  );
 
   /** The verdict, in the agent's own word. */
   let verdict = $derived.by(() => {
@@ -127,7 +144,7 @@
           : "Reading this check session…"
         : view.narration.note,
     // No box (A7 E9): a triager judges one claim and ends.
-    closed: "Read-only · triager sessions can't be messaged",
+    closed: "Triager sessions can't be messaged",
     turn: () => ({ working: running, background: false, stopping: false }),
     words: WORDS,
     footer: () => ({
@@ -176,6 +193,11 @@
     {/if}
   </header>
 
+  {#if unconfined !== undefined}
+    <p class="unconfined" role="note" data-warning="triager-unconfined">
+      {unconfined}
+    </p>
+  {/if}
   {#if app.triage.sessionDetail !== "" && view === undefined}
     <div class="check-notice">
       <Banner tone="danger">{app.triage.sessionDetail}</Banner>
@@ -244,6 +266,14 @@
     color: var(--text-muted);
     font: 400 12px/16px var(--font-sans);
     cursor: pointer;
+  }
+  .unconfined {
+    margin: 0;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--state-border-warning);
+    background: var(--state-bg-warning);
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
   }
   .back:hover {
     background: var(--overlay-hover);

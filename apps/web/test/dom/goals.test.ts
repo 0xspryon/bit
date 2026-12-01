@@ -1205,8 +1205,24 @@ describe("a goal's Settings tab (H6)", () => {
       "not in this target's loaded agent definitions",
     );
     // Both pills are the server default here, so the check is by the claimant's model.
-    expect(text(section?.querySelector(".field-warning") ?? document)).toBe(
+    expect(
+      [...(section?.querySelectorAll(".field-warning") ?? [])].map((each) =>
+        text(each),
+      ),
+    ).toEqual([
+      // bit's default for a triager resolves to Pi on this server (no Haiku, no GLM
+      // Flash: the first model of the first instance), and on Pi a check is not confined
+      // to reading: said in full beside the pill (F4 review 1, M1).
+      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
       "Same model as the default worker — a check by the model that made the claim adds little.",
+    ]);
+    // The pill's own full-access mark says the check's sentence, not the harness's.
+    expect(
+      section
+        ?.querySelector(".pill-picker .full-access")
+        ?.getAttribute("title"),
+    ).toBe(
+      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.",
     );
     document
       .querySelector<HTMLInputElement>("#settings-plan-automatically")
@@ -1222,6 +1238,54 @@ describe("a goal's Settings tab (H6)", () => {
       definitionId: "triager",
       pill: { harness: null, model: null, thinking: null },
     });
+  });
+
+  test("a triager on a Claude Code instance carries no not-confined warning; the same pill moved to Pi does (F4 review 1, M1)", async () => {
+    const result = await open([COUPON]);
+    const onClaudeCode: GoalSettings = {
+      ...builtInGoalSettings(),
+      triager: {
+        definitionId: "triager",
+        pill: { harness: "claude-code", model: null, thinking: null },
+      },
+    };
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(goalSettingsView({ goalId, settings: onClaudeCode }));
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    const section = () =>
+      document.querySelector("#settings-triage")?.closest("section");
+    expect(
+      section()?.querySelector('[data-warning="triager-unconfined"]'),
+    ).toBeNull();
+    expect(section()?.querySelector(".pill-picker .full-access")).toBeNull();
+    expect(text(section() ?? document)).not.toContain("not confined");
+
+    // The same goal with the pill on Pi: the warning is there, and Save is not held.
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(
+        goalSettingsView({
+          goalId,
+          version: 2,
+          settings: {
+            ...onClaudeCode,
+            triager: {
+              definitionId: "triager",
+              pill: { harness: "pi", model: null, thinking: null },
+            },
+          },
+        }),
+      );
+    result.app.openGoal("goal_coupon", "chat");
+    await settle();
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    expect(
+      text(
+        section()?.querySelector('[data-warning="triager-unconfined"]') ?? null,
+      ),
+    ).toContain("On Pi a check is not confined to reading");
+    expect(text(document)).not.toContain("to fix before saving");
   });
 
   test("two agents on one model are both warned, in the warning colour's class", async () => {

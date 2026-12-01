@@ -157,7 +157,7 @@ export const placeOfSession = (
           }
         : { kind: "attempt", targetId, attemptId: session.subjectId };
     // A check session lives on the attempt it checked (findings loop F4, A7 E9): its row's
-    // address is that attempt's place. A click opens the session itself, read-only, on this
+    // address is that attempt's place. A click opens the session itself, with no box, on this
     // page, with that place as its way back; a middle-click opens the attempt.
     case "triager": {
       const attemptId = session.check?.attemptId ?? session.subjectId;

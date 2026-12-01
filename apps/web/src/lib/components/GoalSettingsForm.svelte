@@ -33,6 +33,7 @@
     type HarnessInstanceView,
     type SettingsProblem,
   } from "@bit/contracts";
+  import { triagerUnconfinedWarning } from "@bit/prompts";
 
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
@@ -137,6 +138,17 @@
         (worker.instance?.instanceId ?? draft.defaultWorker.pill.harness)
     );
   });
+  /**
+   * The triager would run on a harness that does not confine it (F4 review 1, M1): a check
+   * is meant only to read, and on Pi nothing holds it to that. Said beside the pill, in
+   * full, whenever the pill — or bit's default for one that names nothing — resolves to
+   * such an instance. A warning, never a block: the operator may choose Pi for triage.
+   */
+  let triagerUnconfined = $derived(
+    triagerUnconfinedWarning(
+      resolvePill(draft.triager.pill, instances, "triager").instance?.driver,
+    ),
+  );
   /**
    * The warnings to show. **One source**: the server's, which knows whether each harness is
    * ready right now, for the record it answered with; the form's own only for a draft that
@@ -498,11 +510,20 @@
           label="Triager harness, model and thinking"
           subject="The triager"
           note="Saved with these settings; it applies to the next positive a worker records."
-          warning={triagerSameModel}
+          warning={triagerSameModel || triagerUnconfined !== undefined}
           onchange={(next) =>
             edit({ triager: { ...draft.triager, pill: next } })}
         />
         {@render fieldProblems("triager")}
+        {#if triagerUnconfined !== undefined}
+          <p
+            class="field-warning"
+            role="status"
+            data-warning="triager-unconfined"
+          >
+            {triagerUnconfined}
+          </p>
+        {/if}
         {#if triagerSameModel}
           <p class="field-warning" role="status">
             Same model as the default worker — a check by the model that made

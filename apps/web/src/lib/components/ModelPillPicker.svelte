@@ -102,7 +102,7 @@
               : `Thinking: ${resolved.thinkingLabel}`,
           ...(resolved.fullAccess
             ? [
-                `Full access: ${fullAccessExplanation(resolved.instance?.driver)}`,
+                `Full access: ${fullAccessExplanation(resolved.instance?.driver, role)}`,
               ]
             : []),
         ].join(" · "),
@@ -174,7 +174,7 @@
       mark in the chip left the model's name a few pixels. It wraps under the chip when the
       row is narrower than both.
     -->
-    <FullAccessMark explain driver={resolved.instance?.driver} />
+    <FullAccessMark explain driver={resolved.instance?.driver} {role} />
   {/if}
 </span>
 

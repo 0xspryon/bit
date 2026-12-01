@@ -13,27 +13,37 @@
    * picker row) it stays a passive word whose title says the same; the surrounding control
    * says it in full elsewhere.
    *
+   * **On a triager** (F4 review 1, M1) the sentence is the check's own: with `role` set to
+   * `triager` the mark says a check there is not confined to reading, which is what "full
+   * access" means for an agent that is supposed only to read.
+   *
    * Small, in warning colours, never hidden. `shrink` lets it ellipse to "full…" inside a
    * squeezed chip (goal port P1 review, M1) while keeping its box.
    */
+  import type { PromptRole } from "@bit/contracts";
   import { FULL_ACCESS_TITLE, fullAccessExplanation } from "@bit/prompts";
 
   let {
     shrink = false,
     driver = undefined,
     explain = false,
+    role = undefined,
   }: {
     shrink?: boolean;
     /** The session's or pill's harness driver (`claude-code`, `pi`), when known. */
     driver?: string | undefined;
     /** A button that discloses the sentence, where the mark is not inside a control. */
     explain?: boolean;
+    /** The agent's role, where the mark's sentence depends on it (a triager's does). */
+    role?: PromptRole | undefined;
   } = $props();
 
   let open = $state(false);
   const id = $props.id();
   let text = $derived(
-    driver === undefined ? FULL_ACCESS_TITLE : fullAccessExplanation(driver),
+    driver === undefined
+      ? FULL_ACCESS_TITLE
+      : fullAccessExplanation(driver, role),
   );
 </script>
 

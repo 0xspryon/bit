@@ -15,13 +15,14 @@ export const AgentSessionKind = Schema.Literals([
   "importer",
   "worker",
   "planner",
-  // A triager's run on one positive (findings loop F4): a check session, read-only.
+  // A triager's run on one positive (findings loop F4): a check session. The operator can
+  // read it and not message it; whether the triager could only read is its harness's.
   "triager",
 ]);
 export type AgentSessionKind = typeof AgentSessionKind.Type;
 
 /**
- * The kinds that are **checks** (findings loop F4, A7 E9): short read-only sessions bit
+ * The kinds that are **checks** (findings loop F4, A7 E9): short sessions bit
  * starts itself — one per positive a worker records. They are listed under their own
  * heading in the agent filter, and the default view leaves them out behind the Hide checks
  * toggle, since they are many; choosing one of these kinds in the filter shows them.
@@ -273,7 +274,7 @@ export const AgentSessionView = Schema.Struct({
   /**
    * For a check session (findings loop F4, A7 E9): what it checked and what it answered.
    * Its row's second line is the verdict in the agent's own word, its mark mirrors it, and
-   * the row opens the session read-only with a way back to the attempt it checked. Absent
+   * the row opens the session, with no message box, and a way back to the attempt it checked. Absent
    * on every other kind.
    */
   check: Schema.optionalKey(
