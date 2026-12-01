@@ -352,6 +352,81 @@ describe("markers absent counts only if the negative control showed the setup wo
     ).toContain("N2 did not hold");
   });
 
+  test("each control is asked, the first as much as the last (F5 review 1, L6)", () => {
+    const two = withMarkerIds([
+      { kind: "present", text: "p" },
+      { kind: "absent", text: "a" },
+      { kind: "negative_control", text: "c1" },
+      { kind: "negative_control", text: "c2" },
+    ]);
+    const withControls = (
+      first: MarkerResult["result"],
+      second: MarkerResult["result"],
+    ) =>
+      endResultProblem(
+        end({
+          markers: two,
+          findingResult: "markers_absent",
+          markerResults: [
+            { marker: "P1", result: "not_observed" },
+            { marker: "A1", result: "observed" },
+            { marker: "N1", result: first },
+            { marker: "N2", result: second },
+          ],
+        }),
+      );
+    // The first failed and the last held: a rule that looks only at the last accepts it.
+    expect(withControls("not_observed", "observed")).toContain(
+      "N1 did not hold",
+    );
+    expect(withControls("not_checked", "observed")).toContain(
+      "N1 was not checked",
+    );
+    expect(withControls("observed", "not_observed")).toContain(
+      "N2 did not hold",
+    );
+    expect(withControls("observed", "observed")).toBeUndefined();
+  });
+
+  test("a marker the worker left out is asked for, by name: every declared marker needs a result (F5 review 1, L6)", () => {
+    // The control held; the present marker has no entry at all.
+    const noPresent = absent([
+      { marker: "A1", result: "observed" },
+      { marker: "N1", result: "observed" },
+    ]);
+    expect(noPresent).toContain(
+      "finding_result 'markers_absent' needs a result for every declared marker, and marker_results has none for P1.",
+    );
+    expect(noPresent).toContain("your attempt is still running");
+    // Nor the absent marker.
+    expect(
+      absent([
+        { marker: "P1", result: "not_observed" },
+        { marker: "N1", result: "observed" },
+      ]),
+    ).toContain("marker_results has none for A1.");
+    // Both left out: both named.
+    expect(absent([{ marker: "N1", result: "observed" }])).toContain(
+      "marker_results has none for P1, A1.",
+    );
+  });
+
+  test("markers absent goes with a negative verdict only: with inconclusive or positive it is refused, naming the pairs (F5 review 1, L6)", () => {
+    for (const verdict of ["inconclusive", "positive"] as const) {
+      const problem = endResultProblem(
+        end({
+          verdict,
+          findingResult: "markers_absent",
+          markerResults: results("not_observed", "observed", "observed"),
+        }),
+      );
+      expect(problem).toContain(
+        `finding_result 'markers_absent' goes with verdict 'negative', and this call's verdict is '${verdict}'.`,
+      );
+      expect(problem).toContain("your attempt is still running");
+    }
+  });
+
   test("a present marker that was seen is not markers absent: record it and carry on", () => {
     const problem = absent(results("observed", "observed", "observed"));
     expect(problem).toContain("you reported P1 observed");

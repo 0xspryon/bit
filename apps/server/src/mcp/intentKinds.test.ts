@@ -1232,6 +1232,19 @@ for (const kind of ["fact_check", "verification"] as const)
       expect(claim?.status).toBe("valid");
       expect(claim?.observationId).toBe(positive);
       expect(claim?.requests.map((each) => each.caidoId)).toEqual(["5012"]);
+      // The row rests on the observation; it is not that observation's own triage (F5
+      // review 1, L6). The observation was recorded with no triage of its own, so every
+      // read keyed by observation id still says it has none.
+      const read = (
+        await withStore((store) => store.observationsForIntent(intentId))
+      ).find((each) => each.observationId === positive);
+      expect(read?.triage).toBeUndefined();
+      expect(read?.requests?.map((each) => each.caidoId)).toEqual(["5012"]);
+      expect(
+        (await withStore((store) => store.observationTriages(TARGET))).has(
+          positive,
+        ),
+      ).toBe(false);
       // Nothing holds the intent.
       expect(
         await withStore((store) => store.uncheckedPositives(intentId)),
@@ -1342,6 +1355,18 @@ for (const kind of ["fact_check", "verification"] as const)
       );
       expect(claim?.status).toBe("pending");
       expect(claim?.cause).toBe("proxy_unreachable");
+      // A pending result is not a pending observation (F5 review 1, L6): the one it
+      // rests on reads as it did, by its id and target-wide.
+      expect(
+        (
+          await withStore((store) => store.observationsForIntent(intentId))
+        ).find((each) => each.observationId === claim?.observationId)?.triage,
+      ).toBeUndefined();
+      expect(
+        (await withStore((store) => store.observationTriages(TARGET))).has(
+          claim?.observationId ?? "",
+        ),
+      ).toBe(false);
       // What the chain reads before it records an outcome: the intent stays open.
       const held = await withStore((store) =>
         store.uncheckedPositives(intentId),
@@ -1702,12 +1727,28 @@ describe("what the triage of a result is held to", () => {
     // A new positive over the very same request, and the result is checked again: the
     // voided row is no evidence that request was ever checked, so nothing bars it — and
     // a real dismissal now is the first of three, not the second.
-    await observe(by, "positive", "The export held account B's rows.");
+    script.push({ status: "valid", reason: "5012 shows account B's rows." });
+    const again = await by.call(
+      "record_observation",
+      multiCaseWireArgs({
+        operation_id: op("obs"),
+        tested_claim: "The export held account B's rows.",
+        requests: [{ caido_id: "5012", kind: "sent" }],
+      }),
+    );
+    expect(again.isError).toBe(false);
+    // Nor does a voided row contest an observation: nobody ruled on the request.
+    const standing = (
+      await withStore((store) => store.observationsForIntent(intentId))
+    ).find((each) => each.observationId === again.data["observation_id"]);
+    expect(standing?.triage?.status).toBe("valid");
+    expect(standing?.triage?.contested).toBeUndefined();
     script.push({ status: "dismissed", reason: "5012 shows her own rows." });
     const second = refused(await end(op("end")));
     expect(second).toContain("The triager dismissed this result");
     expect(second).toContain("dismissal 1 of 3");
-    expect(checks).toBe(ran + 2);
+    // The voided check, the new observation's own, and this one.
+    expect(checks).toBe(ran + 3);
   });
 
   test("an observation worded exactly as the result's claim does not share the result's three dismissals (F5 review 1, N4)", async () => {
@@ -1881,6 +1922,34 @@ describe("what the triage of a result is held to", () => {
           : [],
       });
     }
+  });
+
+  test("a result's dismissals are counted across a session a later attempt reopened: the third is the third (F5 review 1, L6)", async () => {
+    const { by, end, intentId } = await checked("fact_check");
+    for (const number of [1, 2]) {
+      if (number > 1) await observe(by, "positive", "Another look.", "5040");
+      script.push({ status: "dismissed", reason: "It does not show it." });
+      expect(refused(await end(op("end")))).toContain(
+        `dismissal ${String(number)} of 3`,
+      );
+    }
+    // A Resume reopens the same harness session under a new attempt.
+    await withStore((store) =>
+      store.settleAttempt(by.attemptId, "interrupted"),
+    );
+    const resumed = await worker(intentId, { continues: by });
+    await observe(resumed, "positive", "A third look.", "5050");
+    script.push({ status: "dismissed", reason: "Nor does this." });
+    const third = refused(
+      await resumed.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      }),
+    );
+    expect(third).toContain("dismissal 3 of 3");
+    expect(third).toContain("That was the last check of this result");
   });
 
   test("the third dismissal names the result that can still be given, and a fourth call is not checked", async () => {

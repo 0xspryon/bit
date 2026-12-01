@@ -307,6 +307,37 @@ describe("the tool name the merge rule has to match", () => {
   });
 });
 
+describe("a round stored before intent kinds still pairs its calls (F5 review 1, L6)", () => {
+  // The planner's creation tool was `add_intent` until findings loop F5. A round stored
+  // then replays its calls under that name: it must still merge with its record and say
+  // its question, or an old round shows every intent twice.
+  test("an add_intent call merges with its intent.added record, as each of today's three tools does", () => {
+    for (const name of [
+      "add_intent",
+      "create_exploration_intent",
+      "create_finding_intent",
+      "create_fact_check_intent",
+    ]) {
+      const view = chat({
+        items: [call("call-1", name), result("call-1", false), record({})],
+      });
+      const rows = view.groups[0]?.rows ?? [];
+      expect({ name, rows: rows.length, write: rows[0]?.write }).toEqual({
+        name,
+        rows: 1,
+        write: "recorded",
+      });
+    }
+  });
+
+  test("a pending add_intent call says the question it proposed", () => {
+    const row = chat({ items: [call("call-1", "add_intent")] }).groups[0]
+      ?.rows[0];
+    expect(row?.write).toBe("pending");
+    expect(row?.summary).toBe("can the limiter be bypassed?");
+  });
+});
+
 describe("the one-line domain summary", () => {
   test("an create_exploration_intent call says the question it proposed", () => {
     // The brief's requirement. Without it the row is the raw MCP tool name over two empty
