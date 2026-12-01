@@ -471,6 +471,25 @@ describe("no refusal about a result reads as 'end now'", () => {
     }
   });
 
+  test("an end with no verdict carries no marker results either: what a worker saw of the markers goes with a verdict (F5 review 1, L3)", () => {
+    const base = {
+      intentId: "int_1",
+      kind: "finding" as const,
+      verdict: null,
+      markers: MARKERS,
+    };
+    expect(endResultProblem(base)).toBeUndefined();
+    expect(endResultProblem({ ...base, markerResults: [] })).toBeUndefined();
+    const problem = endResultProblem({
+      ...base,
+      markerResults: [{ marker: "N1", result: "observed" }],
+    });
+    expect(problem).toBe(
+      "An end without a verdict carries no result, and marker_results was given with no verdict. Nothing was recorded and your attempt is still running. Give the verdict your evidence supports together with finding_result and marker_results, or leave marker_results out while your goal winds down and say what you saw of each marker in handoff_summary.",
+    );
+    expect(readsAsEndNow(problem ?? "")).toBe(false);
+  });
+
   test("a dismissed result is told the statement is fixed, and what a statement shown only in part comes to (F5 review 1, F2)", () => {
     const reason =
       "No cited request shows enforcement; rescope the claim to documentation only.";

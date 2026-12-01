@@ -421,7 +421,7 @@ const markersAbsentProblem = (input: EndResultInput): string | undefined => {
  *
  * 1. an exploration intent takes no result ({@link explorationResultRefusal});
  * 2. a field of another kind is refused, naming the right one;
- * 3. an end without a verdict (a wind-down) carries no result;
+ * 3. an end without a verdict (a wind-down) carries no result, and no marker results;
  * 4. the kind's own field is required — except on a finding intent's positive end, which
  *    carries none until reports exist (F6);
  * 5. the result and the verdict must agree;
@@ -448,10 +448,20 @@ export const endResultProblem = (input: EndResultInput): string | undefined => {
 
   const value = valueOf(input, own);
 
-  if (input.verdict === null)
-    return value === undefined
+  if (input.verdict === null) {
+    if (value !== undefined)
+      return `An end without a verdict carries no result, and ${own} was given with no verdict. ${STILL_RUNNING} Give the verdict your evidence supports together with ${own}, or leave both out while your goal winds down.`;
+    /*
+     * Nor marker results (F5 review 1, L3). An end without a verdict is the one write the
+     * read gate lets through, so a worker that had read nothing could store what it "saw"
+     * of each marker, and the page showed it as the newest result per marker. What a
+     * worker saw of the markers is part of a result: it goes with a verdict, or into the
+     * handoff summary in words.
+     */
+    return (input.markerResults ?? []).length === 0
       ? undefined
-      : `An end without a verdict carries no result, and ${own} was given with no verdict. ${STILL_RUNNING} Give the verdict your evidence supports together with ${own}, or leave both out while your goal winds down.`;
+      : `An end without a verdict carries no result, and marker_results was given with no verdict. ${STILL_RUNNING} Give the verdict your evidence supports together with ${own} and marker_results, or leave marker_results out while your goal winds down and say what you saw of each marker in handoff_summary.`;
+  }
 
   if (value === undefined) {
     // A finding intent's positive: its confirmation is the positive observation (F6 adds

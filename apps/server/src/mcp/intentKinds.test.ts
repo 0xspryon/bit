@@ -38,7 +38,11 @@ import {
 import { HELD_RESULT, buildGoalBriefing } from "../briefing/goalBriefing";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { intentViewsOf } from "../http/intentViews";
-import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
+import {
+  multiCaseInput,
+  multiCaseWireArgs,
+  openStartedGoal,
+} from "../persistence/fixtures";
 import {
   ObservationStore,
   operatorScope,
@@ -170,7 +174,8 @@ beforeAll(async () => {
       yield* store.openRound(HOST, {
         goalId: GOAL,
         roundId: ROUND,
-        budget: 40,
+        // More than the suite creates: a round out of budget refuses every creation.
+        budget: 120,
         harnessInstanceId: "pi",
         providerId: "openai",
         modelId: "gpt-5.6-sol",
@@ -685,6 +690,105 @@ describe("a finding intent's worker reads each linked intent before its first wr
       ...ASSET,
     });
     expect(written.isError).toBe(false);
+  });
+
+  test("record_observation and register_fact are held by the gate too, each naming what is unread; once read, both go through (F5 review 1, L3 and L6)", async () => {
+    const one = await explored("Does the audit log honour ?account=?");
+    const made = await finding([one.intentId]);
+    const by = await worker(String(made.data["intent_id"]));
+    const observation = multiCaseWireArgs({
+      operation_id: op("obs"),
+      outcome: "negative",
+    });
+    const early = await by.call("record_observation", observation);
+    expect(early.data["reason"]).toBe("intents_unread");
+    expect(refused(early)).toContain(`Still unread: ${one.intentId}.`);
+    const fact = {
+      operation_id: op("fact"),
+      body: "Invoice ids are sequential integers on shop.test.",
+      why: "It cost a listing to learn.",
+    };
+    const unread = await by.call("register_fact", fact);
+    expect(unread.data["reason"]).toBe("intents_unread");
+    const detail = refused(unread);
+    expect(detail).toContain(`Still unread: ${one.intentId}.`);
+    expect(detail).toContain(
+      "Then send this fact again under the same operation_id.",
+    );
+    // Nothing of either was written.
+    expect(
+      (await withStore((store) => store.observationsForIntent(by.intentId)))
+        .length,
+    ).toBe(0);
+    expect(
+      (await withStore((store) => store.factsForTarget(TARGET))).pending.filter(
+        (each) => each.body === fact.body,
+      ),
+    ).toEqual([]);
+
+    await by.call("read_intent", { intent_id: one.intentId });
+    const saved = await by.call("register_fact", fact);
+    expect(saved.isError).toBe(false);
+    expect(saved.data["status"]).toBe("pending");
+    const recorded = await by.call("record_observation", observation);
+    expect(recorded.data["reason"]).not.toBe("intents_unread");
+  });
+
+  test("an end with no verdict is let through the gate while the goal winds down, and keeps nothing a result would: marker results are refused with it (F5 review 1, L3)", async () => {
+    const one = await explored("Does the refund route honour ?account=?");
+    const made = await finding([one.intentId]);
+    const intentId = String(made.data["intent_id"]);
+    const by = await worker(intentId);
+    const windDownEnd = (extra: Record<string, unknown>) =>
+      by.call("end_attempt", {
+        operation_id: op("end"),
+        reason: "The goal is winding down.",
+        handoff_summary: "Read nothing yet; start from the linked intent.",
+        ...extra,
+      });
+    // Outside a wind-down an end needs a verdict, read or not.
+    expect(refused(await windDownEnd({}))).toContain("verdict is missing");
+    await withStore((store) =>
+      store.recordAttemptWindDown({
+        attemptId: by.attemptId,
+        why: "paused",
+        message: "wrap up",
+      }),
+    );
+    // It has read nothing. With marker results: refused, and nothing is kept of them.
+    const withMarkers = await windDownEnd({
+      marker_results: results("not_observed", "observed", "observed"),
+    });
+    expect(withMarkers.data["reason"]).toBe("invalid");
+    expect(refused(withMarkers)).toBe(
+      "An end without a verdict carries no result, and marker_results was given with no verdict. Nothing was recorded and your attempt is still running. Give the verdict your evidence supports together with finding_result and marker_results, or leave marker_results out while your goal winds down and say what you saw of each marker in handoff_summary.",
+    );
+    expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+    // A verdict with them is a write: the gate holds it.
+    const withVerdict = await windDownEnd({
+      verdict: "negative",
+      finding_result: "markers_absent",
+      marker_results: results("not_observed", "observed", "observed"),
+    });
+    expect(withVerdict.data["reason"]).toBe("intents_unread");
+    refused(withVerdict);
+    // Without either: the wind-down's own end, never held back.
+    const bare = await windDownEnd({});
+    expect(bare.isError).toBe(false);
+    const row = await attemptRow(by.attemptId);
+    expect(row?.end_at).not.toBeNull();
+    expect(row?.end_verdict).toBeNull();
+    expect(row?.end_result).toBeNull();
+    expect(row?.end_marker_results).toBeNull();
+    // The page shows no marker result from it.
+    const stored = await withStore((store) => store.intent(intentId));
+    if (stored === undefined) throw new Error("no intent");
+    const [view] = await withStore((store) => intentViewsOf(store, [stored]));
+    expect(view?.markers?.map((marker) => marker.result ?? null)).toEqual([
+      null,
+      null,
+      null,
+    ]);
   });
 
   test("its own intent reads without a gate; an intent it does not build on is refused", async () => {

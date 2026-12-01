@@ -4893,8 +4893,12 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   ) {
     const { verdict } = checked;
+    // Never beside an end with no verdict (F5 review 1, L3): `endResultProblem` refuses
+    // that call, and this holds it for an end written any other way.
     const markerResults =
-      input.markerResults === undefined || input.markerResults.length === 0
+      verdict === null ||
+      input.markerResults === undefined ||
+      input.markerResults.length === 0
         ? null
         : JSON.stringify(input.markerResults);
     yield* sql`UPDATE attempts

@@ -41,7 +41,11 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
-import { RegisterFact, registerFactHandler } from "./factTool";
+import {
+  RegisterFact,
+  RegisterFactRefused,
+  registerFactHandler,
+} from "./factTool";
 import {
   AssetKind,
   describeScopeState,
@@ -833,7 +837,18 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
       roleHandlers("worker", {
         read_task,
-        register_fact,
+        // A fact is a write (F5 review 1, L3): a finding intent's worker saves none
+        // before it has read what its intent builds on.
+        register_fact: (input) =>
+          Effect.flatMap(McpInvocation, (caller) =>
+            readGated(
+              caller,
+              register_fact(input),
+              (detail) =>
+                new RegisterFactRefused({ reason: "intents_unread", detail }),
+              "Then send this fact again under the same operation_id.",
+            ),
+          ),
         /**
          * One intent in full (findings loop F5): the worker's own, or one its finding
          * intent builds on — whose read is recorded for the read gate. Any other id is
