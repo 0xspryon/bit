@@ -83,6 +83,15 @@
   array of nodes — compare strings (`outerHTML`, `textContent`).
   When a test mutates a file to prove it can fail, copy the file first and restore from
   the copy; a killed run never reaches a cleanup step after it.
+- Run the suites with their temp folders off `/tmp`:
+  `TMPDIR=/run/media/hbt/work/<throwaway> … bun run test --env-mode=loose`. The suites
+  leave their `bit-*` folders behind, and `/tmp` is a 16 GB tmpfs with a user quota — once
+  it is spent, Claude Code loses the captured output of *every* command (`EDQUOT`) and
+  SQLite opens start failing ("Failed to configure database"), which reads as thousands of
+  regressions that are not real. Check for `EDQUOT` and `df -h /tmp` before believing a mass
+  failure. `--env-mode=loose` is required because turbo's strict mode drops `TMPDIR`, as it
+  drops `NODE_OPTIONS`. `bit-trash` moves a `/tmp` path to `/tmp/.bit-trash-<uid>` on the
+  same tmpfs, so it frees nothing until the hourly timer empties it six hours later.
 - Clean up throwaway paths (test data dirs, browser profiles, logs, scratch scripts, a
   test session's `~/.claude/projects/*` folder) with `bit-trash <path>...`, never
   `rm -rf`/`rm -r`/`rm -f`: on the operator's machine a recursive delete stops an agent for
