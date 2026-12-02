@@ -9,9 +9,11 @@
  * after `read_attempt` returned it.
  *
  * A surface node is held the same way (surface tree ST2): the three creation tools accept a
- * node in `nodes` only after `read_node_observations` or `read_ancestor_observations`
- * returned for it this round — keyed by the node's id, not its path, so a path printed two
- * ways (a template, an asset's raw path) is one read.
+ * node in `nodes` only after a read returned what that node holds this round —
+ * `read_node_observations` on it, or `read_ancestor_observations` with it among the
+ * ancestors read, and not the ancestor read of its own path (ST2 review 1, N7). Keyed by
+ * the node's id, not its path, so a path printed two ways (a template, an asset's raw
+ * path) is one read.
  *
  * ## Keyed by the round credential
  *

@@ -84,14 +84,19 @@ const PATH_DESCRIPTION =
 
 /**
  * A number an agent may send as a number, as digits in a string, or not at all: absent,
- * null and the word "null" are none (the optional-nulls rule). Anything else is refused by
- * the handler in a sentence, where a decoder refusal could not say what to send.
+ * null and the word "null" are none (the optional-nulls rule). Anything else — a fraction,
+ * a boolean, a list — is refused by the handler in a sentence, where a decoder refusal
+ * could not say what to send (ST2 review 1, N3). Hence the `Unknown` beside the two forms
+ * the tool advertises: the decoder passes whatever was sent and {@link countOf} answers it,
+ * as `worker_skills` does on the creation tools.
  */
 const optionalCount = (description: string) =>
-  optionalNone(Schema.Union([Schema.Int, Schema.String]), { description });
+  optionalNone(Schema.Union([Schema.Int, Schema.String, Schema.Unknown]), {
+    description,
+  });
 
 const SINCE_DESCRIPTION =
-  "The cursor an earlier read of this same path returned. Only observations recorded after it are returned. Omit it (or null) to read everything.";
+  "The cursor an earlier read of this same path returned. Only observations recorded after it are returned: a read with it does not show a dismissal, a superseded mark or what an operator's merge brought onto the node. Omit it (or null) to read everything.";
 
 export const ReadNodeObservationsArgs = Schema.Struct({
   path: Schema.NonEmptyString.annotate({ description: PATH_DESCRIPTION }),
@@ -160,6 +165,14 @@ const READ_NODE_LINES = [
   "what to do when you no longer have the cursor. When returned is less than",
   "new_since_cursor, read again with since set to the cursor for the next ones.",
   "",
+  "A read with since shows NEW observations and nothing else. It does not show that an",
+  "observation you already have was dismissed since, or is now marked superseded, nor",
+  "an older observation that an operator's merge of two nodes brought onto this one.",
+  "For those, read without since: the answer is then everything the node holds now.",
+  "",
+  "This tool takes path and since. It has no depth, and one that is sent is not read:",
+  "it reads one node. read_ancestor_observations is the read with a depth.",
+  "",
   "Each line is a summary. read_observation(observation_id) gives one in full: read it",
   "before you build on it or contradict it.",
 ];
@@ -176,12 +189,19 @@ const READ_ANCESTOR_LINES = [
   "returned.",
   "",
   "total, new_since_cursor, returned and cursor work as in read_node_observations, and",
-  "this read has its own cursor: keep it apart from the node's.",
+  "this read has its own cursor: keep it apart from the node's. As there, a read with",
+  "since shows new observations only: a dismissal, a superseded mark, or what an",
+  "operator's merge brought onto an ancestor, needs a read without since.",
 ];
 
-/** The line a planner's main agent reads on both tools: the read is what an intent needs. */
+/**
+ * The line a planner's main agent reads on both tools and on its three creation tools: the
+ * read an intent's node needs (ST2 review 1, N7). The node's own read, because that is the
+ * one that returns what the node holds; an ancestor read returns what is above the path it
+ * was given, so it counts for those nodes and not for that path's.
+ */
 export const READ_NODE_BEFORE_INTENT_RULE =
-  "An intent can name a node only after one of read_node_observations and read_ancestor_observations returned for that node's path to you in this round.";
+  "An intent can name a node only after read_node_observations returned for that node's path to you in this round. read_ancestor_observations counts for the ancestors it returned (nodes_read), not for the node whose path you passed.";
 
 const nodeRead = <Name extends string, Args extends Schema.Top>(
   name: Name,
@@ -268,7 +288,7 @@ export const ReadSurface = Tool.make("read_surface", {
  */
 const countOf = (
   name: string,
-  value: number | string | undefined,
+  value: unknown,
   least: number,
 ): Effect.Effect<number | undefined, SurfaceReadRefused> => {
   if (value === undefined) return Effect.succeed(undefined);
@@ -277,7 +297,7 @@ const countOf = (
   const parsed =
     typeof value === "number"
       ? value
-      : /^\d+$/u.test(value.trim())
+      : typeof value === "string" && /^\d+$/u.test(value.trim())
         ? Number(value.trim())
         : Number.NaN;
   return Number.isSafeInteger(parsed) && parsed >= least
@@ -366,9 +386,11 @@ const scopeOf = (stores: TargetStores["Service"], caller: CallerContext) =>
   });
 
 /**
- * The three reads' handlers. `onNodesRead` is told the nodes a read returned for — the node
- * a path named, and for an ancestor read the ancestors too — which is how the planner's
- * endpoint knows what its main agent has read this round (`roundReads.ts`).
+ * The three reads' handlers. `onNodesRead` is told the nodes a read returned what they hold
+ * of — the node a path named for a node read, the ancestors for an ancestor read, and never
+ * the path's own node there (ST2 review 1, N7): an ancestor read returns nothing recorded
+ * on it. That is how the planner's endpoint knows what its main agent has read this round
+ * (`roundReads.ts`).
  */
 export const surfaceReads = (
   stores: TargetStores["Service"],
@@ -382,8 +404,8 @@ export const surfaceReads = (
   const read = (input: {
     readonly path: string;
     readonly ancestors: boolean;
-    readonly since: number | string | undefined;
-    readonly depth: number | string | undefined;
+    readonly since: unknown;
+    readonly depth: unknown;
   }) =>
     Effect.gen(function* () {
       const caller = yield* McpInvocation;
@@ -407,10 +429,10 @@ export const surfaceReads = (
           };
         }),
       );
-      options.onNodesRead?.(caller, [
-        found.node.nodeId,
-        ...found.read.map((node) => node.nodeId),
-      ]);
+      options.onNodesRead?.(
+        caller,
+        found.read.map((node) => node.nodeId),
+      );
       const pathOf = new Map(
         found.read.map((node) => [node.nodeId, node.path]),
       );

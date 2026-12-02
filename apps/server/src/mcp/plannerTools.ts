@@ -2013,8 +2013,9 @@ const refuseUnreadAnchors = (
  * resolve — a path that is no node, or none where the tree has nodes — with the resolver's
  * own sentence. Nothing is written either way.
  *
- * A node is read when either read tool returned for its path in this round: the ancestor
- * read of a path is a read of that path's node too, and of the ancestors it returned.
+ * A node is read when `read_node_observations` returned for its path in this round, or an
+ * ancestor read returned it as one of the ancestors. The ancestor read of a path is not a
+ * read of that path's own node (ST2 review 1, N7): it returns nothing the node holds.
  */
 const refuseUnreadNodes = (
   stores: TargetStores["Service"],
@@ -2046,7 +2047,7 @@ const refuseUnreadNodes = (
       .map((node) => node.path);
     return yield* refused(
       "unread",
-      `Read ${paths.join("; ")} first: call read_node_observations (or read_ancestor_observations) with ${paths.length === 1 ? "that path" : "each of those paths"} in this round, then send this call again. An intent is planned from what its nodes already hold. Nothing was added.`,
+      `Read ${paths.join("; ")} first: call read_node_observations with ${paths.length === 1 ? "that path" : "each of those paths"} in this round, then send this call again. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
     );
   });
 
@@ -2149,9 +2150,28 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
       },
     ) =>
       Effect.gen(function* () {
-        // Its nodes resolve, and each was read this round (surface tree ST2): before
-        // anything else, so an unread node refuses the whole call and nothing is written.
-        yield* refuseUnreadNodes(stores, reads, caller, input.nodes);
+        /*
+         * Its nodes resolve, and each was read this round (surface tree ST2): before
+         * anything else, so an unread node refuses the whole call and nothing is written.
+         *
+         * Unless this operation already made its intent (ST2 review 1, N2). The reads are
+         * in memory and a path can stop being a node, so an exact retry after a server
+         * restart, or after a merge took the named path, was refused `unread` or
+         * `unknown_node` for a write that had succeeded. The intent's id is derived from
+         * the operation, so its being there says the operation was carried out; the store
+         * then answers the retry itself — the original result, or `conflict` when the
+         * input differs — and writes nothing either way.
+         */
+        const carriedOut = yield* onCallersStore(
+          stores,
+          caller.targetId,
+          (store) =>
+            store.intent(
+              derivedIntentId(caller.callerScope, input.operationId),
+            ),
+        );
+        if (carriedOut === undefined)
+          yield* refuseUnreadNodes(stores, reads, caller, input.nodes);
         // A worker the main agent names must be one of the target's loaded workers
         // (goal port slice F), refused by name otherwise.
         if (input.workerDefinition !== undefined) {

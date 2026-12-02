@@ -61,6 +61,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
+import { NODE_READ_MAX } from "./surfaceReads";
 import { McpCallCounter } from "./server";
 import { SessionTasks } from "../agent/sessionTasks";
 import {
@@ -618,10 +619,11 @@ const callPlannerAsSent = async (
 /**
  * Calls a planner tool as the round. An intent names nodes of the surface tree (ST2), and
  * most of this suite is not about that: a creation call that does not say `nodes` is sent
- * the empty list a target with no tree takes, and where the target has a tree — the refusal
- * names its hosts — the first host, read first as the round must. A refused call writes
- * nothing, so the operation id is the test's own on the call that counts. What `nodes` is
- * held to has its own block at the end.
+ * the empty list a target with no tree takes, and where the target has a tree its first
+ * host, read first as the round must. The host comes from `read_surface` and not from a
+ * probing call under the test's operation id: a retry of an operation that made its intent
+ * is answered by the store (ST2 review 1, N2), so a probe with other nodes would be a
+ * conflict. What `nodes` is held to has its own block at the end.
  */
 const callPlanner = async (
   name: string,
@@ -630,13 +632,11 @@ const callPlanner = async (
 ) => {
   if (!CREATION_TOOLS.includes(name) || "nodes" in args)
     return callPlannerAsSent(name, args, bearer);
-  const bare = await callPlannerAsSent(name, { ...args, nodes: [] }, bearer);
-  const host = /this target's: ([^;\s]+?)[;.]? /u.exec(
-    bare.isError && bare.data["reason"] === "invalid"
-      ? String(bare.data["detail"])
-      : "",
-  )?.[1];
-  if (host === undefined) return bare;
+  const tree = await callPlannerAsSent("read_surface", { depth: 0 }, bearer);
+  const host = ((tree.data["structure"] as string[] | undefined) ??
+    [])[0]?.split(" · ")[0];
+  if (host === undefined)
+    return callPlannerAsSent(name, { ...args, nodes: [] }, bearer);
   await callPlannerAsSent("read_node_observations", { path: host }, bearer);
   return callPlannerAsSent(name, { ...args, nodes: [host] }, bearer);
 };
@@ -4127,7 +4127,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
   });
 
   // First, while this round has read nothing.
-  test("an intent names nodes the round has read: a path that is no node is refused with the nearest, an empty list with the hosts, an unread node with the read that is missing — and a read of an asset's raw path, or of a node's ancestors, is a read of the node", async () => {
+  test("an intent names nodes the round has read: a path that is no node is refused with the nearest, an empty list with the hosts, an unread node with the read that is missing — a read of an asset's raw path is a read of the node, and an ancestor read is a read of the ancestors it returned, not of the node it was called on (ST2 review 1, N7)", async () => {
     const unknown = await create("op-nodes-unknown", [
       `${NODE_HOST}/api/order`,
     ]);
@@ -4146,7 +4146,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const unread = await create("op-nodes-made", [ORDERS]);
     expect(unread.data["reason"]).toBe("unread");
     expect(String(unread.data["detail"])).toBe(
-      `Read ${ORDERS} first: call read_node_observations (or read_ancestor_observations) with that path in this round, then send this call again. An intent is planned from what its nodes already hold. Nothing was added.`,
+      `Read ${ORDERS} first: call read_node_observations with that path in this round, then send this call again. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
     );
 
     // A worker's read, and a challenger's, are theirs: neither is this round's.
@@ -4171,11 +4171,26 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const two = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
     expect(two.data["reason"]).toBe("unread");
     expect(String(two.data["detail"])).toContain(
-      `Read ${NODE_HOST}; ${CART} first: call read_node_observations (or read_ancestor_observations) with each of those paths in this round`,
+      `Read ${NODE_HOST}; ${CART} first: call read_node_observations with each of those paths in this round`,
     );
 
-    // An ancestor read answers for the path it was asked about and for each ancestor read.
-    await callPlanner("read_ancestor_observations", { path: CART }, token);
+    // An ancestor read answers for each ancestor it returned — the host among them — and
+    // not for the path it was asked about: it returned nothing that node holds.
+    const above = await callPlanner(
+      "read_ancestor_observations",
+      { path: CART },
+      token,
+    );
+    expect(above.data["nodes_read"]).toContain(NODE_HOST);
+    expect(above.data["nodes_read"]).not.toContain(CART);
+    const afterAbove = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
+    expect(afterAbove.isError).toBe(true);
+    expect(afterAbove.data["reason"]).toBe("unread");
+    expect(String(afterAbove.data["detail"])).toBe(
+      `Read ${CART} first: call read_node_observations with that path in this round, then send this call again. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
+    );
+    // The node's own read is what it takes.
+    await callPlanner("read_node_observations", { path: CART }, token);
     const accepted = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
     expect(accepted.isError ? accepted.text : "accepted").toBe("accepted");
     expect(accepted.data["nodes"]).toEqual([ORDERS, NODE_HOST, CART]);
@@ -4201,6 +4216,47 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const replayed = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
     expect(replayed.data["intent_id"]).toBe(intentId);
     const changed = await create("op-nodes-made", [ORDERS]);
+    expect(changed.isError).toBe(true);
+    expect(changed.data["reason"]).toBe("conflict");
+  });
+
+  test("an exact retry of a call that made its intent is replayed and not held to the node check again, though the path it named is no longer the node that was read; the same operation with other input is a conflict (ST2 review 1, N2)", async () => {
+    const GET_ORDER = `POST ${NODE_HOST}/acme.v1.Orders/Get`;
+    const record = (operationId: string, grpc: boolean) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          yield* store.recordAsset(WORKER, {
+            operationId,
+            kind: "endpoint",
+            url: `${BASE}/acme.v1.Orders/Get`,
+            method: "POST",
+            note: "found in the client bundle",
+            ...(grpc
+              ? { operation: { protocol: "grpc", key: "/acme.v1.Orders/Get" } }
+              : {}),
+          });
+        }).pipe(Effect.orDie),
+      );
+    await record("op-nodes-retry-rest", false);
+    await callPlanner("read_node_observations", { path: GET_ORDER }, token);
+    const first = await create("op-nodes-retry", [GET_ORDER]);
+    expect(first.isError ? first.text : "accepted").toBe("accepted");
+
+    // The endpoint turns out to be a gRPC method: its REST nodes go, and the intent with
+    // them. The path the call named is now another node, which this round has not read.
+    await record("op-nodes-retry-grpc", true);
+    const fresh = await create("op-nodes-retry-new", [GET_ORDER]);
+    expect(fresh.isError).toBe(true);
+    expect(["unread", "unknown_node"]).toContain(String(fresh.data["reason"]));
+
+    // The exact retry is the write that already happened: the original answer, replayed.
+    const retried = await create("op-nodes-retry", [GET_ORDER]);
+    expect(retried.isError ? retried.text : "replayed").toBe("replayed");
+    expect(retried.data["intent_id"]).toBe(first.data["intent_id"]);
+    expect(retried.data["replayed"]).toBe(true);
+    // With other input it is the store's conflict, not a node refusal.
+    const changed = await create("op-nodes-retry", [`${NODE_HOST}/nowhere`]);
     expect(changed.isError).toBe(true);
     expect(changed.data["reason"]).toBe("conflict");
   });
@@ -4332,6 +4388,53 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       token,
     );
     expect(one.data["nodes_read"]).toEqual([`${NODE_HOST}/api/orders/{id}`]);
+
+    // What is no number at all is answered by the tool too, in the same sentence, and not
+    // by the decoder (ST2 review 1, N3): a fraction, a boolean, a list, an object.
+    for (const [value, printed] of [
+      [1.5, "1.5"],
+      [true, "true"],
+      [[1], "[1]"],
+      [{ after: 1 }, '{"after":1}'],
+    ] as const) {
+      const odd = await callPlanner(
+        "read_node_observations",
+        { path: ORDERS, since: value },
+        token,
+      );
+      expect(odd.isError).toBe(true);
+      expect(odd.data["reason"]).toBe("invalid");
+      expect(String(odd.data["detail"])).toBe(
+        `since is a whole number, 0 or more, and ${printed} is not one; leave since out for none. Nothing was read.`,
+      );
+      const far = await callPlanner(
+        "read_ancestor_observations",
+        { path: ORDERS, depth: value },
+        token,
+      );
+      expect(far.data["reason"]).toBe("invalid");
+      expect(String(far.data["detail"])).toBe(
+        `depth is a whole number, 1 or more, and ${printed} is not one; leave depth out for none. Nothing was read.`,
+      );
+      const tree = await callPlanner(
+        "read_surface",
+        { path: NODE_HOST, depth: value },
+        token,
+      );
+      expect(tree.data["reason"]).toBe("invalid");
+      expect(String(tree.data["detail"])).toContain(
+        `depth is a whole number, 0 or more, and ${printed} is not one`,
+      );
+    }
+    // read_node_observations has no depth: one that is sent is not read, the answer is the
+    // node's, and the tool says so where an agent reads what it takes.
+    const noDepth = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS, depth: 2 },
+      token,
+    );
+    expect(noDepth.isError ? noDepth.text : "read").toBe("read");
+    expect(noDepth.data["nodes_read"]).toEqual([ORDERS]);
   });
 
   test("an ancestor read answers what is recorded on the ancestors themselves, nearest first, to the host or as far as depth says; a host has none", async () => {
@@ -4507,9 +4610,30 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       for (const tool of [node, above])
         expect(
           (tool?.description ?? "").includes(
-            "An intent can name a node only after",
+            "An intent can name a node only after read_node_observations returned for that node's path to you in this round. read_ancestor_observations counts for the ancestors it returned (nodes_read), not for the node whose path you passed.",
           ),
         ).toBe(planner);
+      // What a cursor does not show (ST2 review 1, L3), on both reads and on since itself.
+      expect(node?.description ?? "").toContain(
+        "A read with since shows NEW observations and nothing else.",
+      );
+      expect(node?.description ?? "").toContain(
+        "For those, read without since",
+      );
+      expect(above?.description ?? "").toContain(
+        "a read with\nsince shows new observations only: a dismissal, a superseded mark, or what an\noperator's merge brought onto an ancestor, needs a read without since.",
+      );
+      for (const tool of [node, above])
+        expect(
+          JSON.stringify(tool?.inputSchema?.properties["since"]),
+        ).toContain(
+          "does not show a dismissal, a superseded mark or what an operator's merge brought onto the node",
+        );
+      // depth is the ancestor read's, and the node read says it has none (N3).
+      expect(node?.inputSchema?.properties["depth"]).toBeUndefined();
+      expect(node?.description ?? "").toContain(
+        "It has no depth, and one that is sent is not read",
+      );
     }
   });
 
@@ -4547,5 +4671,78 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     await callPlanner("read_node_observations", { path: ORDERS }, nextToken);
     const accepted = await create("op-nodes-next", [ORDERS], nextToken);
     expect(accepted.isError ? accepted.text : "accepted").toBe("accepted");
+  });
+
+  // Last: it puts 205 observations on a node of its own, which the counts above do not hold.
+  test("a read returns at most 100 lines, the oldest of the new ones, and its cursor pages through the rest: 100, 100, 5, none, with total the same throughout (ST2 review 1, L2)", async () => {
+    const REPORTS = `GET ${NODE_HOST}/api/reports`;
+    const count = NODE_READ_MAX * 2 + 5;
+    const ids = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const recorded: string[] = [];
+        for (let index = 0; index < count; index += 1)
+          recorded.push(
+            (yield* store.recordObservation(
+              WORKER,
+              multiCaseInput({
+                operationId: `op-nodes-many-${String(index)}`,
+                assets: [
+                  {
+                    url: `${BASE}/api/reports`,
+                    method: "GET",
+                    relation: "tested" as const,
+                  },
+                ],
+              }),
+            )).observationId,
+          );
+        return recorded;
+      }).pipe(Effect.orDie),
+    );
+    const countsOf = (outcome: ToolOutcome) => [
+      outcome.data["total"],
+      outcome.data["new_since_cursor"],
+      outcome.data["returned"],
+    ];
+    const first = await callWorker("read_node_observations", { path: REPORTS });
+    expect(first.isError ? first.text : "read").toBe("read");
+    expect(countsOf(first)).toEqual([count, count, NODE_READ_MAX]);
+    expect(idsOf(first)).toEqual(ids.slice(0, NODE_READ_MAX));
+    const lines = first.data["observations"] as Array<Record<string, unknown>>;
+    expect(first.data["cursor"]).toBe(lines.at(-1)?.["sequence"]);
+
+    const second = await callWorker("read_node_observations", {
+      path: REPORTS,
+      since: first.data["cursor"],
+    });
+    expect(countsOf(second)).toEqual([
+      count,
+      count - NODE_READ_MAX,
+      NODE_READ_MAX,
+    ]);
+    expect(idsOf(second)).toEqual(ids.slice(NODE_READ_MAX, NODE_READ_MAX * 2));
+
+    const third = await callWorker("read_node_observations", {
+      path: REPORTS,
+      since: second.data["cursor"],
+    });
+    expect(countsOf(third)).toEqual([count, 5, 5]);
+    expect(idsOf(third)).toEqual(ids.slice(NODE_READ_MAX * 2));
+
+    const fourth = await callWorker("read_node_observations", {
+      path: REPORTS,
+      since: third.data["cursor"],
+    });
+    expect(countsOf(fourth)).toEqual([count, 0, 0]);
+    expect(fourth.data["cursor"]).toBe(third.data["cursor"]);
+
+    // The ancestor read is the same read: what is on the operation's parent is none, and
+    // the operation's own 205 are not its ancestors'.
+    const above = await callWorker("read_ancestor_observations", {
+      path: REPORTS,
+      depth: 1,
+    });
+    expect(countsOf(above)).toEqual([0, 0, 0]);
   });
 });
