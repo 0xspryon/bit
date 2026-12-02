@@ -16,6 +16,13 @@
  * | `mcp`     | … → the endpoint (a transport) → the MCP method → the tool, resource, prompt |
  * | `grpc`    | host → `grpc:/` (a transport) → package parts → service → method            |
  *
+ * **Known limitation (v2): gRPC drops the URL path prefix.** A gRPC method hangs straight under
+ * the host (`grpc:/…`), not under the URL path it was served at. A gRPC-web or Connect gateway
+ * mounted at a prefix (`/api/grpc/acme.Orders/Get`, `/admin/grpc/acme.Orders/Get`) loses the
+ * prefix, so two gateways on one `host:port` that serve the same package merge into one subtree,
+ * and observations on the REST namespaces above the prefix are not the method's ancestors.
+ * GraphQL, JSON-RPC and MCP endpoints keep their path. See `docs/v2-roadmap.md` §7.
+ *
  * A REST path segment that reads as an id (a number, a UUID, long hex: {@link isIdSegment})
  * is one **template** node, `{id}`, shared by every such segment under the same parent. That
  * is the only inference there is; the operator corrects it by merging and splitting.

@@ -427,6 +427,9 @@ export const operationIdentityOf = (
           `'${key}' is not a gRPC method path; a grpc key is /package.Service/Method, like /acme.orders.v1.OrderService/GetOrder`,
         );
       }
+      // Only the path's tail is checked, so a gateway prefix before it is accepted — and then
+      // dropped: the chain starts at `grpc:/` under the host, not under the URL path. Two
+      // gateways at different prefixes on one host:port merge (v2, see surface.ts).
       const canonical = `/${match[1] ?? ""}/${match[2] ?? ""}`;
       if (path !== undefined && path !== null && !path.endsWith(canonical)) {
         return refusedOperation(
