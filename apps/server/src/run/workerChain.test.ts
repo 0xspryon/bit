@@ -10994,7 +10994,12 @@ describe("a worker's session compacts (findings loop PC)", () => {
       expect(message).toContain("Can SAVE10 be redeemed twice?");
       expect(message).toContain("end_attempt");
       expect(message).not.toContain(HAND_OFF_HEADING);
-      expect(first[0]?.delivery).toMatchObject({ _tag: "steer" });
+      // Into the turn in flight at its next step: a queued message would wait for the whole
+      // attempt, a Send now would cut it (measured live on Claude Code).
+      expect(first[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "next_step",
+      });
       expect(await compactionsOf(world, started.attemptId)).toMatchObject({
         count: 1,
       });

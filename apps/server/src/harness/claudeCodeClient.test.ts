@@ -4305,7 +4305,14 @@ describe("a second accepted message, and what settlement means after one", () =>
           urgency: "preemptive",
           messageId: "fedcba9876543210fedcba9876543210",
         });
-        yield* Effect.promise(() => driver.pulled(3));
+        // bit's own third timing (findings loop PC): into the turn in flight, at its next
+        // step, costing it nothing.
+        yield* harness.prompt(SESSION, "your state again", {
+          _tag: "steer",
+          urgency: "next_step",
+          messageId: "00112233445566778899aabbccddeeff",
+        });
+        yield* Effect.promise(() => driver.pulled(4));
         return driver.seen;
       }),
     );
@@ -4325,6 +4332,9 @@ describe("a second accepted message, and what settlement means after one", () =>
     );
     expect(seen.priorities[1]).toBe("later");
     expect(seen.priorities[2]).toBe("now");
+    // `next` joins the turn in flight at its next tool boundary: measured 2026-12-02 on
+    // 2.1.310, taken 2.3 s after sending as the call in flight returned, one `result`.
+    expect(seen.priorities[3]).toBe("next");
     // Two different application ids, two different driver ids.
     expect(seen.uuids[1]).not.toBe(seen.uuids[2]);
   });

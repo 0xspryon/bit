@@ -88,7 +88,7 @@ import {
   type AgentHarness,
   type HarnessFailure,
   type SessionRef,
-  type SteerUrgency,
+  type DeliveryTiming,
   type TerminalOutcome,
 } from "./agentHarness";
 import type { HarnessNotReady } from "./resolver";
@@ -672,7 +672,8 @@ export interface LiveAgentSessions<Meta> {
   readonly deliver: (
     entry: LiveAgentSession<Meta>,
     prompt: string,
-    urgency: SteerUrgency,
+    /** The operator's two, or bit's own `next_step` for a message of its own (PC). */
+    urgency: DeliveryTiming,
     /**
      * The files this message carried, read and checked (A6 F9). Stored in the entry's
      * directory first; a failure to store them is {@link UploadWriteFailed}, nothing is

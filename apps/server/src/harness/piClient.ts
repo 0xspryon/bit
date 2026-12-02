@@ -2058,7 +2058,8 @@ export const piHarness = (
           messageId: delivery.messageId,
           text: words,
           images,
-          behavior: delivery.urgency === "preemptive" ? "steer" : "followUp",
+          // `next_step` is a steer too: Pi's steer waits for the step in flight (PC).
+          behavior: delivery.urgency === "queued" ? "followUp" : "steer",
         };
         record.deliveredIds.add(delivery.messageId);
         const sent = yield* Effect.result(

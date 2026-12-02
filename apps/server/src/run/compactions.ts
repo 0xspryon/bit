@@ -15,7 +15,7 @@
  * attempt's count and the number it was started under, whether that message also asks the
  * worker to hand off — or whether the attempt, asked once already, is wound down instead.
  */
-import type { HarnessNarration, SteerUrgency } from "../harness/agentHarness";
+import type { DeliveryTiming, HarnessNarration } from "../harness/agentHarness";
 
 /** A compaction as its harness's stream identified it. */
 export interface NarratedCompaction {
@@ -67,14 +67,10 @@ export const compactionStep = (input: {
       : "wind_down";
 
 /**
- * How the post-compaction message is delivered, per driver, so that it reaches the session
- * **while it works and without costing it work**:
- *
- * - Pi: `preemptive` is its `steer`, taken at the next step boundary — after the tool call in
- *   flight, before the next model call. Its `queued` (`follow_up`) would wait for the run
- *   to finish, which is too late to help.
- * - Claude Code: `queued` is folded in at the next boundary of the turn in flight. Its
- *   `preemptive` (Send now) ends the turn and throws its work in flight away.
+ * How the post-compaction message is delivered, on either driver, so that it reaches the
+ * session **while it works and without costing it work**: at the next step boundary of the
+ * turn in flight ({@link DeliveryTiming}'s `next_step`) — after the tool call in flight,
+ * before the next model call. A queued message would wait for the whole turn, which for a
+ * worker is the whole attempt: too late to help. A preemptive one cuts a Claude Code turn.
  */
-export const compactionSteerUrgency = (driver: string): SteerUrgency =>
-  driver === "pi" ? "preemptive" : "queued";
+export const COMPACTION_STEER_URGENCY: DeliveryTiming = "next_step";

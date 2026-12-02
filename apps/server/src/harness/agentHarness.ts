@@ -1154,8 +1154,27 @@ export interface HarnessNarration {
  *
  * Named for what the caller wants rather than for either driver's word, because the two
  * drivers spell both of them differently and neither spelling is this application's.
+ *
  */
 export type SteerUrgency = "queued" | "preemptive";
+
+/**
+ * When a delivered message joins the session: the operator's two ({@link SteerUrgency}),
+ * and a third that only bit's own messages use (findings loop PC).
+ *
+ * `next_step` is into the turn in flight at its next step boundary, *costing it no work*.
+ * On Pi that is `steer` again — its steer never throws work away. On Claude Code it is
+ * `priority: "next"`, which neither of the other two is: `later` waits for the whole turn
+ * to end — measured live, three messages sent after three compactions of one long worker
+ * turn all arrived together when the turn was over — and `now` cuts the turn. Measured on
+ * SDK 0.3.310 / CLI 2.1.310 (2026-12-02, haiku, a turn of ten Bash calls, the message sent
+ * 7.0 s in while a call ran): `command_lifecycle` `queued` at once, `started` 2.3 s later
+ * as that call returned, the next assistant frame named it in `user_message_uuids` and
+ * answered it, the turn went on to its tenth call and ended in **one** `result`. No
+ * operator route offers it, and nothing stores it: the browser's contract and a round's
+ * steer record keep their two.
+ */
+export type DeliveryTiming = SteerUrgency | "next_step";
 
 /**
  * What kind of prompt this is, which decides what a harness does with it.
@@ -1181,7 +1200,7 @@ export type PromptDelivery =
     }
   | {
       readonly _tag: "steer";
-      readonly urgency: SteerUrgency;
+      readonly urgency: DeliveryTiming;
       /** Deterministic, per steer. See above: never a driver's own format. */
       readonly messageId: string;
     };

@@ -176,7 +176,7 @@ interface Recorder {
   readonly steers: {
     sessionId: string;
     text: string;
-    urgency: "queued" | "preemptive";
+    urgency: "queued" | "preemptive" | "next_step";
     messageId: string;
   }[];
   readonly unregistrations: { sessionId: string; name: string }[];

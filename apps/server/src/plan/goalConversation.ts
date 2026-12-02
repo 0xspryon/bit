@@ -175,7 +175,7 @@ import { FleetStore, isRoleDirectoryId } from "../persistence/fleet";
 import type { StoredGoalSession } from "../persistence/goalSessionStore";
 import { McpCredentials } from "../mcp/credentials";
 import { TargetStores } from "../persistence/targetStores";
-import { compactionOf, compactionSteerUrgency } from "../run/compactions";
+import { COMPACTION_STEER_URGENCY, compactionOf } from "../run/compactions";
 import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
@@ -1235,7 +1235,7 @@ const make = Effect.fnUntraced(function* () {
                   sessions.deliver(
                     held,
                     notice.text,
-                    compactionSteerUrgency(input.harness.instance.driver),
+                    COMPACTION_STEER_URGENCY,
                     undefined,
                     messageId,
                   ),

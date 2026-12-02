@@ -131,7 +131,7 @@ import { derivedMessageId } from "../harness/messageId";
 import {
   compactionOf,
   compactionStep,
-  compactionSteerUrgency,
+  COMPACTION_STEER_URGENCY,
   type NarratedCompaction,
 } from "./compactions";
 import { WindDownWindow, windowMinutes } from "./windDownWindow";
@@ -2457,9 +2457,7 @@ const make = Effect.fnUntraced(function* (options?: {
             .prompt(held.harnessSessionId, message, {
               _tag: "steer",
               urgency:
-                signal.idle === true
-                  ? "queued"
-                  : compactionSteerUrgency(held.harness.instance.driver),
+                signal.idle === true ? "queued" : COMPACTION_STEER_URGENCY,
               // The compaction's own id: a retry of the same one is dropped by the harness.
               messageId: derivedMessageId(
                 `${held.attemptId}/compaction`,

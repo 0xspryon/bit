@@ -3627,9 +3627,15 @@ const userMessage = (
     ...(delivery === undefined
       ? {}
       : {
-          // `later` lets the work in flight finish; `now` cuts it off. The mapping is in
-          // one place so a caller never names a driver's word.
-          priority: delivery.urgency === "preemptive" ? "now" : "later",
+          // `later` lets the work in flight finish; `now` cuts it off; `next` joins the
+          // turn in flight at its next tool boundary and costs it nothing (PC). The mapping
+          // is in one place so a caller never names a driver's word.
+          priority:
+            delivery.urgency === "preemptive"
+              ? "now"
+              : delivery.urgency === "next_step"
+                ? "next"
+                : "later",
         }),
   }) as SDKUserMessage;
 

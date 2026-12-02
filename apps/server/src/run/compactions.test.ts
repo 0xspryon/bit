@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import type { HarnessNarration } from "../harness/agentHarness";
 import {
   compactionOf,
-  compactionSteerUrgency,
+  COMPACTION_STEER_URGENCY,
   compactionStep,
 } from "./compactions";
 
@@ -80,9 +80,7 @@ describe("what an attempt's compaction comes to", () => {
 });
 
 describe("how the message is delivered", () => {
-  test("Pi's steer at the next step boundary; Claude Code's queued message, never its Send now", () => {
-    expect(compactionSteerUrgency("pi")).toBe("preemptive");
-    expect(compactionSteerUrgency("claude-code")).toBe("queued");
-    expect(compactionSteerUrgency("stub")).toBe("queued");
+  test("at the next step of the turn in flight on either driver: never a queued message, never a Send now", () => {
+    expect(COMPACTION_STEER_URGENCY).toBe("next_step");
   });
 });
