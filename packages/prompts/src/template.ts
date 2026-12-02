@@ -123,8 +123,13 @@ export type RenderedSegment =
 /** The longest a template's text may be, in characters, all parts together. */
 export const MAX_TEMPLATE_CHARS = 60_000;
 
-/** A placeholder, as typed: `{{ V.name }}`, the spaces optional. */
-const PLACEHOLDER = /\{\{\s*V\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+/**
+ * A placeholder, as typed: `{{ V.name }}`, the spaces optional — spaces and tabs, never a
+ * line break (F5 review 3, L1). A template renders line by line, so a placeholder wrapped
+ * over two lines is filled by nothing; counted as "used" here, it let a file pass the check
+ * for a required variable and be sent with its braces as typed.
+ */
+const PLACEHOLDER = /\{\{[^\S\n]*V\.([A-Za-z_][A-Za-z0-9_]*)[^\S\n]*\}\}/g;
 
 /** How a variable is written into a template: the chip's insertion. */
 export const placeholder = (name: string): string => `{{ V.${name} }}`;

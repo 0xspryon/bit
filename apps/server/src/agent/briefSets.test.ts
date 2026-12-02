@@ -322,7 +322,7 @@ describe("files bit cannot use (A10 B6)", () => {
     ).toEqual([
       "next-worker-handoff.md|next-worker-handoff|locked block {{ B.scope }} missing: a file places each of its moment's blocks exactly once",
       "notes.md|-|no front matter: a brief starts with front matter naming its moment",
-      "round-wait.md|-|unknown moment 'round-wait': a brief names one of bit's 11 moments",
+      "round-wait.md|-|unknown moment 'round-wait': a brief names one of bit's 12 moments",
     ]);
     const row = view.briefs.find(
       (each) => each.moment === "next-worker-handoff",

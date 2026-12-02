@@ -50,6 +50,7 @@
   import type { ConversationReplayView } from "../conversationChat";
   import {
     attemptChip,
+    attemptCompactionLine,
     durationText,
     pillParts,
     resumableAttempt,
@@ -540,6 +541,20 @@
         },
   );
 
+  /** Its compactions and the settings it started under (findings loop PC), in one line. */
+  let compactionLine = $derived(
+    attempt === undefined
+      ? undefined
+      : attemptCompactionLine(attempt.compaction),
+  );
+  /** The same line's detail: when bit asked it to hand off. */
+  let compactionTitle = $derived.by(() => {
+    const asked = attempt?.compaction?.handOffAskedAt ?? null;
+    return asked === null
+      ? "How often its harness compacted this session, and the goal's two compaction settings as they stood when the attempt started."
+      : `bit asked this worker to hand off ${whenText(asked)}, after compaction ${String(attempt?.compaction?.handOffAfter ?? "")}.`;
+  });
+
   /** The instance pill, held: what this worker runs on. */
   let pill = $derived(
     attempt === undefined ? undefined : pillParts(attempt.pill, app.harnesses),
@@ -750,6 +765,12 @@
         >
         {#if subLine !== ""}<span class="sub-tail">· {subLine}</span>{/if}
       </p>
+      {#if compactionLine !== undefined}
+        <!-- What bit does about this session's compactions, and how many there were (PC). -->
+        <p class="sub compaction" data-compaction title={compactionTitle}>
+          {compactionLine}
+        </p>
+      {/if}
     {/if}
   </header>
 
@@ -886,6 +907,11 @@
     color: var(--text-muted);
     font: 400 12px/18px var(--font-sans);
     white-space: nowrap;
+  }
+  .sub.compaction {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .sub-lead,
   .sub-tail {

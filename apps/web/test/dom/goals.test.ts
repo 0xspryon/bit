@@ -1021,9 +1021,10 @@ describe("a goal's Settings tab (H6)", () => {
     const switches = [
       ...document.querySelectorAll<HTMLInputElement>('input[role="switch"]'),
     ];
-    expect(switches.length).toBe(5);
+    expect(switches.length).toBe(6);
     expect(switches.map(accessibleName)).toEqual([
       "New intents need my approval",
+      "Re-send state after a compaction",
       "Observations",
       "Completed and rejected intents, with their conditions",
       "Summaries of every worker attempt",
@@ -1237,6 +1238,65 @@ describe("a goal's Settings tab (H6)", () => {
     expect(draft.settings.triager).toEqual({
       definitionId: "triager",
       pill: { harness: null, model: null, thinking: null },
+    });
+  });
+
+  test("the two compaction settings sit with the workers: said in full, sent on a save, and a number out of range holds Save (findings loop PC)", async () => {
+    const { fake } = await open([COUPON], {
+      goal: "goal_coupon",
+      tab: "settings",
+    });
+    const resend = document.querySelector<HTMLInputElement>(
+      "#settings-compaction-resend",
+    );
+    const handOff = document.querySelector<HTMLInputElement>(
+      "#settings-compaction-hand-off",
+    );
+    if (resend === null || handOff === null) throw new Error("no rows");
+    // Both are rows of the Workers section, after the default worker.
+    const section = resend.closest("section");
+    expect(text(section?.querySelector("h2") ?? document)).toBe("Workers");
+    expect(handOff.closest("section") === section).toBe(true);
+    expect(
+      text(resend.closest(".field")?.querySelector(".about") ?? document),
+    ).toBe(
+      "Re-send state after a compaction When a harness compacts a session, bit sends it again what it must not lose: a worker its intent's exact question, how it ends and what is contested; the goal agent the approved facts. Off: nothing is re-sent. An attempt keeps the setting it started with.",
+    );
+    expect(text(handOff.closest(".field") ?? document)).toBe(
+      "Hand off after After this many compactions bit asks a worker to end its attempt with a handoff summary, so the next worker starts in a fresh session. One still running at its next compaction is wound down. compactions of an attempt's session",
+    );
+    // The built-in values: on, and five.
+    expect(resend.checked).toBe(true);
+    expect(handOff.value).toBe("5");
+    expect(handOff.min).toBe("1");
+    expect(handOff.max).toBe("50");
+
+    // Out of range: said beside the field, and Save waits.
+    handOff.value = "0";
+    handOff.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(
+      text(
+        handOff.closest(".field")?.querySelector(".field-problem") ?? document,
+      ),
+    ).toBe("Hand off after is a whole number of compactions from 1 to 50.");
+    expect(text()).toContain("One thing to fix before saving");
+    expect((button("Save") as HTMLButtonElement).disabled).toBe(true);
+
+    handOff.value = "2";
+    handOff.dispatchEvent(new Event("input", { bubbles: true }));
+    resend.click();
+    await settle();
+    expect(
+      handOff.closest(".field")?.querySelector(".field-problem"),
+    ).toBeNull();
+    click(button("Save"));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "saveGoalSettings");
+    const draft = sent?.args[3] as { settings: GoalSettings };
+    expect(draft.settings.compaction).toEqual({
+      resendState: false,
+      handOffAfter: 2,
     });
   });
 
@@ -1750,6 +1810,45 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     const draft = sent?.args[2] as { version: number; settings: GoalSettings };
     expect(draft.version).toBe(7);
     expect(draft.settings.plannerChain.length).toBe(2);
+  });
+
+  test("the two compaction settings are goal defaults too: shown as stored, saved with the defaults (findings loop PC)", async () => {
+    const { app, fake } = await open([COUPON]);
+    fake.onGoalDefaults = (_b, targetId) =>
+      ok(
+        goalDefaultsView({
+          targetId,
+          version: 4,
+          settings: {
+            ...builtInGoalSettings(),
+            compaction: { resendState: false, handOffAfter: 3 },
+          },
+        }),
+      );
+    app.openTargetSettings();
+    await settle();
+    const resend = document.querySelector<HTMLInputElement>(
+      "#settings-compaction-resend",
+    );
+    const handOff = document.querySelector<HTMLInputElement>(
+      "#settings-compaction-hand-off",
+    );
+    if (resend === null || handOff === null) throw new Error("no rows");
+    expect(resend.checked).toBe(false);
+    expect(handOff.value).toBe("3");
+    resend.click();
+    handOff.value = "7";
+    handOff.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    click(button("Save"));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "saveGoalDefaults");
+    const draft = sent?.args[2] as { version: number; settings: GoalSettings };
+    expect(draft.version).toBe(4);
+    expect(draft.settings.compaction).toEqual({
+      resendState: true,
+      handOffAfter: 7,
+    });
   });
 
   test("Run at most (whole target) is set on its own, beside the defaults: shown, saved, and said on a goal's Settings tab (goal port W1)", async () => {

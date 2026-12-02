@@ -1721,6 +1721,209 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await reloaded.runtime.dispose();
   });
 
+  /* ── A compaction of the goal agent's session (findings loop PC) ───────────── */
+
+  /** The harness says the session was compacted, as a driver narrates it. */
+  const compactedNarration = (id: string, idle: boolean): HarnessNarration => ({
+    type: "user",
+    sequence: undefined,
+    at: Date.now(),
+    outcome: undefined,
+    detail: {
+      _tag: "marker",
+      marker: "compacted",
+      text: "The harness's own summary.",
+      compaction: { id, trigger: "auto", ...(idle ? { idle: true } : {}) },
+    },
+  });
+  /** How many of the session's compactions still owe it their message, and how many there are. */
+  const compactionsOf = (runtime: ChatRuntime) =>
+    inStore(runtime, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.goalSessionById(GOAL);
+        const session = row?.harnessSessionId ?? "";
+        return {
+          count: yield* store.sessionCompactionCount(session),
+          owed: yield* store.owedCompactions(session),
+        };
+      }),
+    );
+  const waitFor = async (
+    runtime: ChatRuntime,
+    ready: (read: { count: number; owed: number }) => boolean,
+  ) => {
+    const until = Date.now() + 2_000;
+    for (;;) {
+      const read = await compactionsOf(runtime);
+      if (ready(read) || Date.now() > until) return read;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const AFTER_COMPACTION_FACTS =
+    "The operator's approved facts about this target, as they stand now. This list replaces every earlier one, the one in your system prompt included:";
+
+  test("a compaction with no turn running sends nothing on its own; the next message carries the current facts ahead of it, once, and the mark goes when the agent has taken it", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    // The system prompt holds the fact; the session was told revision 1 by it.
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(1);
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", true));
+    expect(await waitFor(first.runtime, (read) => read.owed === 1)).toEqual({
+      count: 1,
+      owed: 1,
+    });
+    // Nothing of its own: that would start a turn with nothing to do.
+    await Effect.runPromise(Effect.sleep("60 millis"));
+    expect(first.recorder.prompts).toHaveLength(1);
+
+    await sending(first.runtime, "carry on");
+    const carried = lastPrompt(first);
+    const pieces = bitMessagePieces(carried);
+    expect(pieces[0]?.kind === "bit" ? pieces[0].messageKind : "").toBe(
+      "after-compaction",
+    );
+    expect(carried).toStartWith(
+      '<bit_message kind="after-compaction">\nbit: your harness compacted this conversation.\n\n',
+    );
+    expect(carried).toContain(
+      `${AFTER_COMPACTION_FACTS}\n\n${factsBlock(["FACT ONE."])}`,
+    );
+    expect(carried).toEndWith("</bit_message>\n\ncarry on");
+    // Accepted is not taken: the mark stays until the harness takes the message.
+    expect((await compactionsOf(first.runtime)).owed).toBe(1);
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
+      0,
+    );
+    await sending(first.runtime, "and another thing");
+    expect(lastPrompt(first)).toBe("and another thing");
+    // The facts had not changed: the row's revision never moved.
+    expect((await rowOf(first.runtime))?.factsRevision).toBe(1);
+    await first.runtime.dispose();
+  });
+
+  test("a compaction mid-turn is answered at once, as a message into the running turn; the same compaction seen again does nothing", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    const until = Date.now() + 2_000;
+    while (first.recorder.prompts.length < 2 && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(first.recorder.prompts).toHaveLength(2);
+    const sent = lastPrompt(first);
+    // bit's message alone: no operator words ride on it.
+    expect(bitMessagePieces(sent)).toHaveLength(1);
+    expect(sent).toContain(factsBlock(["FACT ONE."]));
+    expect((await compactionsOf(first.runtime)).owed).toBe(1);
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
+      0,
+    );
+    // A resumed stream shows it again: no record, no message, nothing owed.
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    await Effect.runPromise(Effect.sleep("80 millis"));
+    expect(first.recorder.prompts).toHaveLength(2);
+    expect(await compactionsOf(first.runtime)).toEqual({ count: 1, owed: 0 });
+    // And the next message carries nothing.
+    await sending(first.runtime, "status?");
+    expect(lastPrompt(first)).toBe("status?");
+    await first.runtime.dispose();
+  });
+
+  test("Re-send state off on the goal: the compaction is recorded, nothing is owed and nothing is sent", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const { first, ready } = world({ events });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await inStore(first.runtime, (store) =>
+      Effect.gen(function* () {
+        const stored = yield* store.goalSettings(GOAL);
+        yield* store.saveGoalSettings(
+          GOAL,
+          {
+            ...stored.settings,
+            compaction: { resendState: false, handOffAfter: 5 },
+          },
+          stored.version,
+        );
+      }),
+    );
+    await sending(first.runtime, "what is happening?");
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    expect(await waitFor(first.runtime, (read) => read.count === 1)).toEqual({
+      count: 1,
+      owed: 0,
+    });
+    await Effect.runPromise(Effect.sleep("60 millis"));
+    expect(first.recorder.prompts).toHaveLength(1);
+    await sending(first.runtime, "carry on");
+    expect(lastPrompt(first)).toBe("carry on");
+    await first.runtime.dispose();
+  });
+
+  test("a target with no approved fact has nothing to re-send: no message, and the mark is settled; facts that also changed travel once, as the changed set", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await sending(first.runtime, "what is happening?");
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", true));
+    expect((await waitFor(first.runtime, (read) => read.owed === 1)).owed).toBe(
+      1,
+    );
+    await sending(first.runtime, "carry on");
+    expect(lastPrompt(first)).toBe("carry on");
+    expect((await compactionsOf(first.runtime)).owed).toBe(0);
+
+    // A fact approved since, and a compaction: one block, the changed one.
+    await writeFact(first.runtime, "FACT ONE.");
+    Queue.offerUnsafe(events, compactedNarration("cmp-2", true));
+    expect((await waitFor(first.runtime, (read) => read.owed === 1)).owed).toBe(
+      1,
+    );
+    await sending(first.runtime, "go on");
+    expect(lastPrompt(first)).toBe(
+      `${factsChangedMessage(["FACT ONE."])}\n\ngo on`,
+    );
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect(await toldIs(first.runtime, 1)).toBe(true);
+    expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
+      0,
+    );
+    await first.runtime.dispose();
+  });
+
+  test("the message after a compaction replays as one line of bit's, never the facts", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const { first, make, ready } = world({ events });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", true));
+    await waitFor(first.runtime, (read) => read.owed === 1);
+    await sending(first.runtime, "carry on");
+    const carried = lastPrompt(first);
+    await first.runtime.dispose();
+    const reloaded = make({ messages: [{ type: "user", text: carried }] });
+    const view = await replaying(reloaded.runtime);
+    expect(
+      view.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.other|bit|bit gave the goal agent the target's approved facts again: its harness had compacted the conversation.",
+      "turn.operator|You|carry on",
+    ]);
+    expect(JSON.stringify(view.items)).not.toContain("FACT ONE.");
+    await reloaded.runtime.dispose();
+  });
+
   test("the message that reopened a session replays as bit's line and the operator's words, with the resume text taken off", async () => {
     const { first, make, ready, root } = world();
     await ready;

@@ -570,19 +570,57 @@ export const intentActionLabel = (
   }
 };
 
-/** Why a goal's agents wind down, as two words (slice 6d): the attempt card's reason. */
+/**
+ * Why an agent winds down, as two or three words (slice 6d): the attempt card's reason. An
+ * attempt is also wound down for its own compactions (findings loop PC): its session
+ * compacted again after bit asked it to hand off.
+ */
 export const windDownReasonLabel = (
-  why: "paused" | "ended" | "completed",
+  why: "paused" | "ended" | "completed" | "compactions",
 ): string =>
   why === "paused"
     ? "Goal paused"
     : why === "ended"
       ? "Goal ended"
-      : "Goal completed";
+      : why === "completed"
+        ? "Goal completed"
+        : "Too many compactions";
 
 /** What the goal is doing while its agents wind down: "Pausing", "Ending", "Completing". */
 export const windDownVerb = (why: "paused" | "ended" | "completed"): string =>
   why === "paused" ? "Pausing" : why === "ended" ? "Ending" : "Completing";
+
+/**
+ * An attempt's compactions in one line for its page (findings loop PC): how many times its
+ * harness compacted the session, and the two goal settings it was started under — whether
+ * bit re-sends its state after each, and after how many it is asked to hand off. Once bit
+ * asked, the line says so. Nothing for an attempt started before the settings that never
+ * compacted: there is nothing to say about it.
+ */
+export const attemptCompactionLine = (
+  compaction: IntentView["attemptList"][number]["compaction"],
+): string | undefined => {
+  if (compaction === undefined) return undefined;
+  if (
+    compaction.count === 0 &&
+    compaction.resendState === null &&
+    compaction.handOffAfter === null
+  )
+    return undefined;
+  return [
+    `Compactions: ${String(compaction.count)}`,
+    compaction.resendState === null
+      ? undefined
+      : `Re-send state: ${compaction.resendState ? "on" : "off"}`,
+    compaction.handOffAfter === null
+      ? undefined
+      : `Hand off after: ${String(compaction.handOffAfter)}${
+          compaction.handOffAskedAt === null ? "" : " (asked)"
+        }`,
+  ]
+    .filter((part) => part !== undefined)
+    .join(" · ");
+};
 
 /** Minutes and seconds left, "4:12"; "0:00" once the deadline has passed. */
 export const clockLeft = (deadlineAt: number, now: number): string => {
@@ -1095,12 +1133,16 @@ export interface AttemptChipWords {
 const attemptChipOf = (
   attempt: IntentView["attemptList"][number],
 ): AttemptChipWords => {
-  const windLead = (why: "paused" | "ended" | "completed"): string =>
+  const windLead = (
+    why: "paused" | "ended" | "completed" | "compactions",
+  ): string =>
     why === "paused"
       ? "Ended when you paused the goal"
       : why === "ended"
         ? "Ended when the goal was ended"
-        : "Ended when the goal was completed";
+        : why === "completed"
+          ? "Ended when the goal was completed"
+          : "Ended by bit: its session compacted again after it was asked to hand off";
   if (attempt.status === "running")
     return attempt.windDown == null
       ? { label: "Running", kind: "running", lead: "" }

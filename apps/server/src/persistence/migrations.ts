@@ -2729,6 +2729,54 @@ const intentKinds = statements(
 );
 
 /**
+ * ## `0037` — a session's compactions (findings loop PC)
+ *
+ * - `session_compactions` — one row per compaction of a harness session, as the harness's
+ *   stream identified it. **Unique on `(session_id, compaction_id)`**: everything bit does
+ *   about a compaction it does only when its insert is the new row, so a restart, a replay
+ *   or a resumed stream never acts twice. `"trigger"` is the harness's own word (`auto`,
+ *   `manual`, `threshold`, `overflow`). `attempt_id` is the worker attempt the session ran
+ *   as then — null for a goal agent's or a planner stage's session — which is what the
+ *   count per attempt is over. `owed` marks a compaction whose message is still to go: a
+ *   goal agent's session compacted with no turn running is not sent a message of its own
+ *   (that would start a turn with nothing to do), so what it must not lose goes ahead of
+ *   the next message into it, and the mark is cleared once the agent has that.
+ * - `attempts.compaction_resend` / `compaction_handoff_after` — the goal's two compaction
+ *   settings as they stood when the attempt started: stamped once, so flipping the setting
+ *   mid-attempt changes nothing for a session already running. Null for an attempt started
+ *   before them.
+ * - `attempts.wind_down_why` gains `compactions`: an attempt still running at the compaction
+ *   after the one that asked it to hand off is wound down for that, not for its goal. A
+ *   column's CHECK cannot be altered, so the column is swapped: renamed, added again with
+ *   the wider CHECK, copied, and the old one dropped. No index, view or trigger names it,
+ *   and the goal's and a round's `wind_down_why` keep their three values — only an attempt
+ *   is wound down for its compactions.
+ */
+const sessionCompactions = statements(
+  `CREATE TABLE session_compactions (
+     session_id TEXT NOT NULL,
+     compaction_id TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     "trigger" TEXT NOT NULL,
+     attempt_id TEXT REFERENCES attempts(id),
+     owed INTEGER NOT NULL DEFAULT 0 CHECK (owed IN (0, 1)),
+     PRIMARY KEY (session_id, compaction_id)
+   )`,
+  `CREATE INDEX session_compactions_by_attempt
+     ON session_compactions (attempt_id) WHERE attempt_id IS NOT NULL`,
+  `ALTER TABLE attempts ADD COLUMN compaction_resend INTEGER
+     CHECK (compaction_resend IS NULL OR compaction_resend IN (0, 1))`,
+  `ALTER TABLE attempts ADD COLUMN compaction_handoff_after INTEGER
+     CHECK (compaction_handoff_after IS NULL OR compaction_handoff_after >= 1)`,
+  `ALTER TABLE attempts RENAME COLUMN wind_down_why TO wind_down_why_0024`,
+  `ALTER TABLE attempts ADD COLUMN wind_down_why TEXT
+     CHECK (wind_down_why IS NULL OR wind_down_why IN
+       ('paused', 'ended', 'completed', 'compactions'))`,
+  `UPDATE attempts SET wind_down_why = wind_down_why_0024`,
+  `ALTER TABLE attempts DROP COLUMN wind_down_why_0024`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2783,6 +2831,7 @@ export const MIGRATIONS: Record<
   "0034_goal_session_facts": goalSessionFacts,
   "0035_citations_and_triage": citationsAndTriage,
   "0036_intent_kinds": intentKinds,
+  "0037_session_compactions": sessionCompactions,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

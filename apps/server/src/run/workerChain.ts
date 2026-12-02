@@ -159,7 +159,15 @@ export const storedMarkerResults = (
 export const handoffOutcomeOf = (
   attempt: Pick<AttemptRow, "status" | "stopped_at"> &
     Partial<
-      Pick<AttemptRow, "stopped_by" | "end_at" | "end_verdict" | "end_reason">
+      Pick<
+        AttemptRow,
+        | "stopped_by"
+        | "end_at"
+        | "end_verdict"
+        | "end_reason"
+        | "wind_down_at"
+        | "wind_down_why"
+      >
     >,
   outcomes: readonly string[],
 ): HandoffAttemptOutcome => {
@@ -170,6 +178,9 @@ export const handoffOutcomeOf = (
   // Its worker's own verdict (bug-forge C3) is how it ended: a positive one hands nothing on.
   const verdict = attemptEndOf(attempt)?.verdict;
   if (verdict === "negative" || verdict === "inconclusive") return verdict;
+  // Wound down for its own compactions (findings loop PC): how it ended is known.
+  if (attempt.wind_down_at != null && attempt.wind_down_why === "compactions")
+    return "when bit ended it after its session had compacted too often";
   if (attempt.status === "failed") return "in an error";
   if (attempt.status === "uncertain" || attempt.status === "interrupted")
     return "with its outcome uncertain";
@@ -219,7 +230,11 @@ const bitKindWords = (kind: string): string =>
                 // that it was stopped and why, never the message.
                 kind === "attempt-stop"
                 ? "a stop message from the planner, not shown to other workers"
-                : kind;
+                : // What bit re-sent after a compaction (findings loop PC): that worker's
+                  // state then, never this reader's instructions.
+                  kind === "after-compaction"
+                  ? "that worker's intent and state again, after its harness compacted the conversation"
+                  : kind;
 
 /**
  * An attempt's transcript as text for `read_attempt`: each message's words, and each tool
@@ -431,14 +446,20 @@ export const contestedLines = (input: {
     readonly continues_attempt_id?: string | null | undefined;
   }[];
   readonly observations: readonly Observation[];
-  readonly scope: "attempt" | "session";
+  /**
+   * Whose observations: the attempt's own, its harness session's, or — for a worker that
+   * starts with no handoff (F5 review 3, L2) — every attempt's of the intent.
+   */
+  readonly scope: "attempt" | "session" | "intent";
   /** How the lines name the attempt itself: "this attempt", or its number. */
   readonly self: string;
 }): readonly string[] => {
   const session =
     input.scope === "session"
       ? sessionAttemptIds(input.attemptId, input.intentAttempts)
-      : new Set([input.attemptId]);
+      : input.scope === "intent"
+        ? new Set(input.intentAttempts.map((row) => row.id))
+        : new Set([input.attemptId]);
   const named = (attemptId: string): string => {
     if (attemptId === input.attemptId) return input.self;
     const at = input.intentAttempts.findIndex((row) => row.id === attemptId);

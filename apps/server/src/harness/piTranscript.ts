@@ -545,6 +545,22 @@ interface CallState {
 }
 
 /**
+ * A Pi compaction's id within its session (findings loop PC). `compaction_end` carries none
+ * — the stored `compaction` entry has one, the event does not — so it is derived from the two
+ * facts the event does carry that a second compaction cannot share: the first entry it kept
+ * and the tokens it started from. The same event read again gives the same id.
+ */
+export const piCompactionId = (result: {
+  readonly firstKeptEntryId?: unknown;
+  readonly tokensBefore?: unknown;
+}): string =>
+  `${typeof result.firstKeptEntryId === "string" ? result.firstKeptEntryId : "none"}:${
+    typeof result.tokensBefore === "number"
+      ? String(result.tokensBefore)
+      : "unknown"
+  }`;
+
+/**
  * Turns one Pi session's RPC events into narration, in order.
  *
  * Stateful, one per session: block ids are `<call>:<contentIndex>`, and `<call>` is this
@@ -564,6 +580,13 @@ export class PiNarrator {
   private lastError: string | undefined;
   /** The run ended on an error nothing retried. */
   private failed = false;
+  /**
+   * No run is in progress: before the first `agent_start`, and from an `agent_end` Pi does
+   * not retry. A compaction that lands then has no turn running (PC).
+   */
+  private runOver = true;
+  /** The model of the last call this narrator saw: whose window a compaction's size is over. */
+  private lastModel: string | undefined;
 
   constructor(
     private readonly prefix: string,
@@ -588,6 +611,7 @@ export class PiNarrator {
       case "agent_start":
         this.failed = false;
         this.lastError = undefined;
+        this.runOver = false;
         break;
       case "message_start": {
         const message = event.message as { role?: unknown } | undefined;
@@ -711,6 +735,7 @@ export class PiNarrator {
             });
         });
         if (usageMeasured(message.usage)) {
+          this.lastModel = model;
           const window = this.hooks.window(model);
           say({
             _tag: "usage",
@@ -762,6 +787,7 @@ export class PiNarrator {
           this.lastError = undefined;
           break;
         }
+        this.runOver = true;
         if (this.lastError !== undefined) {
           this.failed = true;
           say({ _tag: "error", message: truncateNarration(this.lastError) });
@@ -769,13 +795,59 @@ export class PiNarrator {
         }
         break;
       case "compaction_end": {
-        const result = event.result as { summary?: unknown } | undefined;
-        if (typeof result?.summary === "string")
+        // A compaction that did not happen ("Nothing to compact", an aborted one) has no
+        // `result`, and says nothing here.
+        const result = event.result as
+          | {
+              summary?: unknown;
+              firstKeptEntryId?: unknown;
+              tokensBefore?: unknown;
+              estimatedTokensAfter?: unknown;
+            }
+          | undefined;
+        if (typeof result?.summary === "string") {
           say({
             _tag: "marker",
             marker: "compacted",
             text: truncateNarration(result.summary),
+            compaction: {
+              id: piCompactionId(result),
+              trigger:
+                typeof event.reason === "string" && event.reason !== ""
+                  ? event.reason
+                  : "unknown",
+              // Pi compacts between a run's turns, or once the run is over (after
+              // `agent_end`, before `agent_settled`): then no turn is running.
+              ...(this.runOver ? { idle: true } : {}),
+            },
           });
+          /*
+           * The context meter's refresh (PC): Pi's own estimate of the conversation's size
+           * now (`estimatedTokensAfter`, measured), as a measurement of its own — else the
+           * meter keeps the call that set the compaction off until the next one.
+           */
+          const after = result.estimatedTokensAfter;
+          if (
+            typeof after === "number" &&
+            Number.isFinite(after) &&
+            after >= 0
+          ) {
+            const window =
+              this.lastModel === undefined
+                ? undefined
+                : this.hooks.window(this.lastModel);
+            say({
+              _tag: "usage",
+              callId: `compaction:${piCompactionId(result)}`,
+              promptTokens: after,
+              outputTokens: 0,
+              contextLimit: window,
+              model: this.lastModel,
+              compactionAt:
+                window === undefined ? undefined : piCompactionAt(window),
+            });
+          }
+        }
         break;
       }
       case "agent_settled": {

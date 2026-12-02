@@ -1770,6 +1770,91 @@ describe("the contested mark looks up the session's later attempts (F5 review 2,
       byAttemptId: resumed.attemptId,
     });
   });
+  test("a session reopened twice: the third attempt's dismissed result marks the first attempt's observation and the second's, each naming the third, and never another session's (F5 review 3, L3)", async () => {
+    const made = await planner("create_fact_check_intent", {
+      operation_id: op("fact"),
+      statement: "The route documents 30 a minute, and enforces it.",
+      question: "Read the limits route, then send 40 requests in a minute.",
+    });
+    const intentId = String(made.data["intent_id"]);
+    const positive = async (by: Worker, claim: string) => {
+      script.push({
+        status: "valid",
+        reason: "185 shows the documented limit.",
+      });
+      const recorded = await by.call(
+        "record_observation",
+        multiCaseWireArgs({
+          operation_id: op("obs"),
+          tested_claim: claim,
+          requests: [{ caido_id: "185", kind: "sent" }],
+        }),
+      );
+      expect(recorded.isError).toBe(false);
+      return String(recorded.data["observation_id"]);
+    };
+    const settle = (by: Worker) =>
+      withStore((store) => store.settleAttempt(by.attemptId, "interrupted"));
+    const contestedOf = async (observationId: string) =>
+      (await withStore((store) => store.observationsForIntent(intentId))).find(
+        (each) => each.observationId === observationId,
+      )?.triage?.contested;
+
+    // Another session of the chain, citing the same request.
+    const other = await worker(intentId);
+    const others = await positive(other, "The route documents 30 a minute.");
+    await settle(other);
+
+    // Attempt 1 is paused; attempt 2 reopens its session and is paused too; attempt 3
+    // reopens it again and ends "confirmed" over the same request, which is dismissed.
+    const first = await worker(intentId, { index: 1 });
+    const one = await positive(first, "The route documents 30 a minute.");
+    await settle(first);
+    const second = await worker(intentId, { continues: first, index: 1 });
+    const two = await positive(second, "The route documents 30 a minute (2).");
+    await settle(second);
+    const third = await worker(intentId, { continues: second, index: 1 });
+    const three = await positive(third, "The route documents 30 a minute (3).");
+    script.push({ status: "dismissed", reason: "185 shows it documented." });
+    refused(
+      await third.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        fact_check_result: "confirmed",
+        ...END,
+      }),
+    );
+
+    const own = await contestedOf(three);
+    if (own === undefined)
+      throw new Error("the ending attempt's is not marked");
+    expect(own).toEqual({
+      triageId: expect.any(String),
+      reason: "185 shows it documented.",
+      decidedBy: "triager",
+    });
+    // Two reopens back and one: the same session, so the same mark, naming the third.
+    for (const earlier of [one, two])
+      expect(await contestedOf(earlier)).toEqual({
+        ...own,
+        byAttemptId: third.attemptId,
+      });
+    expect(await contestedOf(others)).toBeUndefined();
+
+    // list_attempts, read from the first attempt of the session: each of the three rows
+    // tells its own, and the other session's row tells none.
+    const rows = (await third.call("list_attempts", {})).data[
+      "attempts"
+    ] as Record<string, unknown>[];
+    const row = (by: Worker) =>
+      rows.find((each) => each["attempt_id"] === by.attemptId);
+    for (const by of [first, second, third])
+      expect(row(by)?.["observations_contested"]).toHaveLength(1);
+    expect(String(row(first)?.["observations_contested"])).toContain(
+      `the triager dismissed the result attempt ${String(row(third)?.["number"])} ended with, in the same worker session,`,
+    );
+    expect("observations_contested" in (row(other) ?? {})).toBe(false);
+  });
 });
 
 describe("the chain counts a fact check or a verification Positive only beside the kind's own result (F5 review 1, F1)", () => {

@@ -105,6 +105,7 @@ import {
   RESTART_WITHDRAWN_OUTCOME,
   STOP_WORKER,
 } from "../plan/criticalQuestion";
+import { WindDownWindow } from "./windDownWindow";
 import {
   AttemptSteerRefused,
   RunSupervisor,
@@ -136,7 +137,10 @@ import {
   renderWhatChanged,
   workerAttemptMessage,
   findingRerunNote,
+  CONTESTED_EARLIER_HEADING,
   CONTESTED_HEADING,
+  CONTESTED_NOW_HEADING,
+  HAND_OFF_HEADING,
 } from "@bit/prompts";
 
 const directories: string[] = [];
@@ -596,6 +600,11 @@ const newWorld = (
   },
   /** How long a worker keeps its turn after end_attempt (bug-forge C3 fix 1, M1). */
   endGrace: Duration.Input = "300 millis",
+  /**
+   * The wind-down window the supervisor runs for an attempt it winds down for its own
+   * compactions (findings loop PC); the operator's five minutes when not given.
+   */
+  compactionWindowMs?: number,
 ) => {
   const base =
     root ??
@@ -624,6 +633,11 @@ const newWorld = (
       // bit's skills on disk, as the server provides them (findings loop F3): a worker's
       // session is handed real folders under this world's data root.
       Layer.provide(BitSkills.layer(join(base, "fleet", "skills"))),
+      Layer.provide(
+        compactionWindowMs === undefined
+          ? Layer.empty
+          : Layer.succeed(WindDownWindow, compactionWindowMs),
+      ),
     ),
   ).pipe(
     Layer.provideMerge(stores),
@@ -10285,6 +10299,62 @@ describe("the contested lines of an attempt and of its session (F5 review 2, L4 
     expect([...sessionAttemptIds("att-3", attempts)]).toEqual(["att-3"]);
   });
 
+  test("a session reopened twice is one session from any of its three attempts, whatever order the rows come in (F5 review 3, L3)", () => {
+    // Attempt 1 was paused, attempt 2 reopened its session and was paused too, attempt 3
+    // reopened it again; attempt 4 is the chain's next worker.
+    const twice = [
+      { id: "att-3", continues_attempt_id: "att-2" },
+      { id: "att-4", continues_attempt_id: null },
+      { id: "att-1", continues_attempt_id: null },
+      { id: "att-2", continues_attempt_id: "att-1" },
+    ];
+    for (const from of ["att-1", "att-2", "att-3"])
+      expect([...sessionAttemptIds(from, twice)].sort()).toEqual([
+        "att-1",
+        "att-2",
+        "att-3",
+      ]);
+    expect([...sessionAttemptIds("att-4", twice)]).toEqual(["att-4"]);
+    // The handoff of the third attempt tells the first attempt's observation, contested
+    // by the third's result check: two reopens away.
+    expect(
+      contestedLines({
+        attemptId: "att-3",
+        intentAttempts: [
+          { id: "att-1", continues_attempt_id: null },
+          { id: "att-2", continues_attempt_id: "att-1" },
+          { id: "att-3", continues_attempt_id: "att-2" },
+          { id: "att-4", continues_attempt_id: null },
+        ],
+        observations: [
+          observation("obs-1", "att-1", { byAttemptId: "att-3" }),
+          observation("obs-4", "att-4", {}),
+        ],
+        scope: "session",
+        self: "attempt 3",
+      }),
+    ).toEqual([
+      'An observation attempt 1 recorded (obs-1: "What obs-1 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 3 ended with, in the same worker session, over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+  });
+
+  test("a worker started with no handoff is told every earlier attempt's contested observations, whichever session recorded them (F5 review 3, L2)", () => {
+    // Attempt 4 starts the intent again from its first worker: nothing is its own yet.
+    expect(
+      contestedLines({
+        attemptId: "att-4",
+        intentAttempts: [...attempts, { id: "att-4" }],
+        observations,
+        scope: "intent",
+        self: "this attempt",
+      }),
+    ).toEqual([
+      'An observation attempt 1 recorded (obs-1: "What obs-1 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 2 ended with, in the same worker session, over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+      'An observation attempt 2 recorded (obs-2: "What obs-2 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 2 ended with over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+      'An observation attempt 3 recorded (obs-4: "What obs-4 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 3 ended with over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+  });
+
   test("a handoff tells its attempt's whole session: the earlier attempt's observation too, naming whose result it was", () => {
     expect(
       contestedLines({
@@ -10610,6 +10680,678 @@ describe("the next worker is told which observations the attempt's own result ch
         ].join("\n"),
       );
       await release(world, session);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("a worker that starts without a handoff from the worker before it is told the contested observations too (F5 review 3, L2 and L3)", () => {
+  const REASON =
+    "185 shows the limit documented; no cited request shows it enforced.";
+  const CLAIM = "The limits route documents 30 a minute.";
+
+  /** A fact check with one worker, as an operator's own intent has. */
+  const factCheck = async (world: World, intentId: string) => {
+    await seed(world, 0);
+    await onStore(world, (store) =>
+      store.addIntent(HOST, {
+        operationId: `op-${intentId}`,
+        goalId: "goal-1",
+        intentId,
+        question: "Read the limits route, then send 40 requests.",
+        anchorObservationIds: [],
+        addressesDimension: null,
+        kind: "fact_check",
+        statement: "The route documents 30 a minute, and enforces it.",
+      }),
+    );
+  };
+
+  /**
+   * The attempt records a positive over request 185 that its own triage calls valid, then
+   * ends "confirmed" over the same request, which the triager dismisses: the observation
+   * is contested, and the attempt has not ended.
+   */
+  const contest = (world: World, intentId: string, attemptId: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.loadAttempt(attemptId, TARGET);
+        if (row === undefined) throw new Error("no attempt");
+        const caller = {
+          _tag: "attempt" as const,
+          callerScope: callerScopeOf({
+            _tag: "attempt",
+            targetId: TARGET,
+            attemptId,
+          }),
+          targetId: TARGET,
+          intentId,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        };
+        const claim = yield* store.beginTriage(
+          caller,
+          multiCaseInput({
+            operationId: `obs-${attemptId}`,
+            outcome: "positive",
+            testedClaim: CLAIM,
+            requests: [{ caidoId: "185", kind: "sent" }],
+          }),
+        );
+        if (claim._tag !== "started") throw new Error(claim._tag);
+        const recorded = yield* store.settleTriage(claim.triageId, {
+          status: "valid",
+          reason: "185 shows it.",
+        });
+        if (recorded._tag !== "recorded") throw new Error(recorded._tag);
+        const end = yield* store.beginAttemptEnd(caller, {
+          operationId: `end-${attemptId}`,
+          verdict: "positive",
+          factCheckResult: "confirmed",
+          reason: "185 shows it.",
+        });
+        if (end._tag !== "started") throw new Error(end._tag);
+        yield* store.settleTriage(end.triageId, {
+          status: "dismissed",
+          reason: REASON,
+        });
+        return recorded.result.observationId;
+      }),
+    );
+
+  const line = (observationId: string) =>
+    `- An observation attempt 1 recorded (${observationId}: "${CLAIM}") is contested by its attempt's result check: the triager dismissed the result attempt 1 ended with over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`;
+
+  test("a resume after a pause in a new session: the Resume after pause brief carries the paused attempt's contested observation inside the intent's text (L3)", async () => {
+    const world = newWorld();
+    try {
+      // Not reopenable: the resume is a new session, briefed with "Resume after pause".
+      world.fake.knobs.reopenable = false;
+      const intentId = "int-fact-paused";
+      await factCheck(world, intentId);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const observationId = await contest(world, intentId, started.attemptId);
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).not.toBe(started.harnessSessionId);
+      const brief = await until(
+        () => world.briefing(resumed.attemptId, resumed.harnessSessionId),
+        (text) => text.includes("has now resumed it"),
+      );
+      expect(brief).toContain(
+        `The operator paused this goal, and has now resumed it. Attempt 1 (${started.attemptId}) on this\nintent was asked to wind down when the operator paused this goal, and stopped.`,
+      );
+      expect(brief).toContain(
+        `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_HEADING}\n${line(observationId)}\n\nIts conditions:`,
+      );
+      // Once: the note is the intent's text's, not repeated beside the summary.
+      expect(brief.split("CONTESTED OBSERVATIONS").length).toBe(2);
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an open intent run again from its first worker: its Worker attempt brief ends with the earlier attempt's contested observation, under its own heading (L2)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = "int-fact-again";
+      await factCheck(world, intentId);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // Nothing contested yet: the first worker's brief says nothing of it.
+      expect(
+        await world.briefing(started.attemptId, started.harnessSessionId),
+      ).not.toContain("CONTESTED OBSERVATIONS");
+      const observationId = await contest(world, intentId, started.attemptId);
+      // Its session ends with no result on record: the chain ends, and the intent is open.
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const again = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const brief = await until(
+        () => world.briefing(again.attemptId, again.harnessSessionId),
+        (text) => text.includes("This intent has 1 earlier attempt"),
+      );
+      expect(brief).not.toContain("You are the next");
+      expect(
+        brief
+          .trimEnd()
+          .endsWith(
+            `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_EARLIER_HEADING}\n${line(observationId)}`,
+          ),
+      ).toBe(true);
+      expect(brief).not.toContain(CONTESTED_HEADING);
+      await release(world, again.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a reopened session's Worker attempt brief, read again through bit_read_task, carries it too (L2)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = "int-fact-reopened";
+      await factCheck(world, intentId);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const observationId = await contest(world, intentId, started.attemptId);
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).toBe(started.harnessSessionId);
+      const task = await until(
+        () => taskOf(world, resumed.attemptId),
+        (text) => text.includes("Read the limits route"),
+      );
+      expect(task).toContain(
+        `${CONTESTED_EARLIER_HEADING}\n${line(observationId)}`,
+      );
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a compaction of its session re-sends the contested note, as it stands then (findings loop PC)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = "int-fact-compacted";
+      await factCheck(world, intentId);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // Contested after its brief was written: the brief never said so.
+      const observationId = await contest(world, intentId, started.attemptId);
+      await Bun.sleep(30);
+      await narrate(world, started.harnessSessionId, {
+        _tag: "marker",
+        marker: "compacted",
+        text: "A summary that says nothing of any contest.",
+        compaction: { id: "cmp-1", trigger: "auto" },
+      });
+      const sent = await until(
+        async () =>
+          world.fake
+            .session(started.harnessSessionId)
+            .prompts.find((prompt) =>
+              prompt.text.includes('kind="after-compaction"'),
+            ),
+        (prompt) => prompt !== undefined,
+      );
+      expect(sent?.text).toContain(
+        `${CONTESTED_NOW_HEADING}\n- An observation this attempt recorded (${observationId}: "${CLAIM}") is contested by its attempt's result check: the triager dismissed the result the attempt ended with over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`,
+      );
+      // And the statement it checks, word for word, with how a fact check ends.
+      expect(sent?.text).toContain(
+        "The route documents 30 a minute, and enforces it.",
+      );
+      expect(sent?.text).toContain("fact_check_result");
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+/* ── A worker's session compacts (findings loop PC) ──────────────────────────── */
+
+/** Saves the goal's two compaction settings. */
+const compactionSettings = (
+  world: World,
+  compaction: { readonly resendState: boolean; readonly handOffAfter: number },
+) =>
+  onStore(world, (store) =>
+    Effect.gen(function* () {
+      const stored = yield* store.goalSettings("goal-1");
+      yield* store.saveGoalSettings(
+        "goal-1",
+        { ...stored.settings, compaction },
+        stored.version,
+      );
+    }),
+  );
+
+/** The harness says the session was compacted: the one signal, as a driver narrates it. */
+const compacted = (
+  world: World,
+  sessionId: string,
+  id: string,
+  more: { readonly idle?: boolean } = {},
+) =>
+  narrate(world, sessionId, {
+    _tag: "marker",
+    marker: "compacted",
+    text: `The harness's summary after ${id}.`,
+    compaction: { id, trigger: "auto", ...more },
+  });
+
+const afterCompactionOf = (world: World, sessionId: string) =>
+  world.fake
+    .session(sessionId)
+    .prompts.filter((prompt) =>
+      prompt.text.includes('kind="after-compaction"'),
+    );
+
+const compactionsOf = async (world: World, attemptId: string) =>
+  (
+    await onStore(world, (store) => store.compactionsOfAttempts([attemptId]))
+  ).get(attemptId);
+
+describe("a worker's session compacts (findings loop PC)", () => {
+  test("one record and one message per compaction: the question word for word, how the attempt ends and its number; the same compaction seen again sends nothing", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // Stamped at its start from the goal's settings: on, and five.
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.compaction_resend).toBe(1);
+      expect(row?.compaction_handoff_after).toBe(5);
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      const first = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 1,
+      );
+      const message = first[0]?.text ?? "";
+      // bit's own first line, outside the file's text.
+      expect(message).toContain(
+        "bit: your harness compacted this conversation (compaction 1 of this attempt).",
+      );
+      expect(message).toContain(
+        `YOUR INTENT (${intentId}), which you are working as attempt ${started.attemptId}. Its question, word for word:`,
+      );
+      expect(message).toContain("Can SAVE10 be redeemed twice?");
+      expect(message).toContain("end_attempt");
+      expect(message).not.toContain(HAND_OFF_HEADING);
+      // Into the turn in flight at its next step: a queued message would wait for the whole
+      // attempt, a Send now would cut it (measured live on Claude Code).
+      expect(first[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "next_step",
+      });
+      expect(await compactionsOf(world, started.attemptId)).toMatchObject({
+        count: 1,
+      });
+
+      // The same compaction again — a resumed stream, a replay: no record, no message.
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      await Bun.sleep(150);
+      expect(afterCompactionOf(world, started.harnessSessionId)).toHaveLength(
+        1,
+      );
+      expect((await compactionsOf(world, started.attemptId))?.count).toBe(1);
+
+      // The next one is its own: a second record, a second message, numbered.
+      await compacted(world, started.harnessSessionId, "cmp-2");
+      const second = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 2,
+      );
+      expect(second[1]?.text).toContain("(compaction 2 of this attempt)");
+      // Two deliveries, two ids: a harness drops neither as a repeat of the other.
+      expect(
+        (first[0]?.delivery as { messageId?: string } | undefined)?.messageId,
+      ).not.toBe(
+        (second[1]?.delivery as { messageId?: string } | undefined)?.messageId,
+      );
+
+      // The attempt's page and read_attempt say what happened and under which settings.
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      expect(views[0]?.attemptList[0]?.compaction).toEqual({
+        count: 2,
+        resendState: true,
+        handOffAfter: 5,
+        handOffAskedAt: null,
+      });
+      const rows = await attemptsOf(world, intentId);
+      expect(
+        attemptWire(
+          rows[0]!,
+          1,
+          [],
+          rows,
+          [],
+          "exploration",
+          await compactionsOf(world, started.attemptId),
+        ).compaction,
+      ).toEqual({ count: 2, state_resent: true, hand_off_after: 5 });
+      // bit's message is named, never quoted, to the next reader of the transcript.
+      expect(
+        renderTranscript([{ type: "user", text: message, parts: [] } as never]),
+      ).toContain(
+        "[bit sent: that worker's intent and state again, after its harness compacted the conversation]",
+      );
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Re-send state off: no message, and the compaction is still counted", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await compactionSettings(world, { resendState: false, handOffAfter: 5 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      await until(
+        () => compactionsOf(world, started.attemptId),
+        (found) => found?.count === 1,
+      );
+      await Bun.sleep(150);
+      expect(afterCompactionOf(world, started.harnessSessionId)).toHaveLength(
+        0,
+      );
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      expect(views[0]?.attemptList[0]?.compaction).toMatchObject({
+        count: 1,
+        resendState: false,
+      });
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an attempt keeps the settings it started with: flipping the goal's toggle mid-attempt changes nothing for it", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await compactionSettings(world, { resendState: false, handOffAfter: 1 });
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      const sent = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      // Still re-sent, and no hand-off at one: it started under on and five.
+      expect(sent[0]?.text).toContain("Can SAVE10 be redeemed twice?");
+      expect(sent[0]?.text).not.toContain(HAND_OFF_HEADING);
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("Hand off after 1 with re-sending off: the request to hand off is the only thing sent", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      await compactionSettings(world, { resendState: false, handOffAfter: 1 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      const sent = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      const message = sent[0]?.text ?? "";
+      expect(message).toContain(HAND_OFF_HEADING);
+      expect(message).toContain('inconclusive_reason "out_of_time"');
+      expect(message).toContain("handoff_summary");
+      // None of the state: not the question, not the intent's heading.
+      expect(message).not.toContain("Can SAVE10 be redeemed twice?");
+      expect(message).not.toContain("YOUR INTENT");
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      const shown = views[0]?.attemptList[0]?.compaction;
+      expect(shown).toMatchObject({
+        count: 1,
+        resendState: false,
+        handOffAfter: 1,
+      });
+      expect(shown?.handOffAskedAt).not.toBeNull();
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the message after the Nth compaction asks for the hand-off; one still running at its next compaction is wound down, and its answer hands on to the next worker", async () => {
+    const world = newWorld();
+    try {
+      // Two workers: the wound-down worker 1 hands over to worker 2.
+      const intentId = await seed(world, 1);
+      await compactionSettings(world, { resendState: true, handOffAfter: 1 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      const asked = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      // State and the request, in one message.
+      expect(asked[0]?.text).toContain("Can SAVE10 be redeemed twice?");
+      expect(asked[0]?.text).toContain(HAND_OFF_HEADING);
+
+      // It carries on, and compacts again: the existing wind-down path, for its compactions.
+      await compacted(world, started.harnessSessionId, "cmp-2");
+      const request = await until(
+        async () =>
+          world.fake
+            .session(started.harnessSessionId)
+            .prompts.find((prompt) =>
+              prompt.text.includes('kind="wind-down-request"'),
+            ),
+        (prompt) => prompt !== undefined,
+      );
+      expect(request?.text).toContain("has compacted again");
+      expect(request?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+      // No second after-compaction message: the wind-down request is what it gets.
+      expect(afterCompactionOf(world, started.harnessSessionId)).toHaveLength(
+        1,
+      );
+      const winding = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(winding?.wind_down_why).toBe("compactions");
+      // A third compaction while it winds down asks nothing more.
+      await compacted(world, started.harnessSessionId, "cmp-3");
+      await Bun.sleep(150);
+      expect(
+        world.fake
+          .session(started.harnessSessionId)
+          .prompts.filter((prompt) =>
+            prompt.text.includes('kind="wind-down-request"'),
+          ),
+      ).toHaveLength(1);
+
+      // The worker answers and its turn ends: worker 2 starts, from that answer.
+      await release(world, started.harnessSessionId);
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (found) => found.length === 2,
+      );
+      expect(rows[0]?.status).toBe("interrupted");
+      expect(rows[0]?.handoff_state).toBe("stored");
+      expect(rows[0]?.handoff_summary).toBe(
+        `Wound down ${started.harnessSessionId}: recorded obs-1; next, try GET /b.`,
+      );
+      expect(rows[1]?.chain_index).toBe(1);
+      // A fresh session, not the one that was too long.
+      expect(rows[1]?.harness_session_id).not.toBe(started.harnessSessionId);
+      expect(rows[1]?.continues_attempt_id).toBeNull();
+      const brief = await until(
+        () => world.briefing(rows[1]!.id, rows[1]!.harness_session_id ?? ""),
+        (text) => text.includes("Wound down"),
+      );
+      expect(brief).toContain(
+        "when bit ended it after its session had compacted too often",
+      );
+      const events = await eventsOf(world, intentId);
+      expect(
+        events.find(
+          (event) =>
+            event.kind === "intent.handoff" &&
+            (event.payload as { from?: string }).from === "compactions",
+        )?.payload,
+      ).toMatchObject({
+        attemptId: started.attemptId,
+        state: "stored",
+        forceStopped: false,
+      });
+      // Not a paused-stop: nothing holds the intent in place for a Resume.
+      expect(events.map((event) => event.kind)).not.toContain(
+        "intent.chain.wound_down",
+      );
+      expect(await historyOf(world, intentId)).toContain(
+        "Worker 1 wound down: its session had compacted again after bit asked it to hand off. Its answer is its handoff summary; the next worker continues from it in a fresh session.",
+      );
+      const views = await onStore(world, (store) =>
+        Effect.flatMap(store.intent(intentId), (intent) =>
+          intentViewsOf(store, intent === undefined ? [] : [intent]),
+        ),
+      );
+      expect(views[0]?.attemptList[0]?.windDown?.why).toBe("compactions");
+      await release(world, rows[1]!.harness_session_id ?? "");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a worker that ignores that wind-down is force-stopped when its window runs out, and the last worker's intent reaches its outcome", async () => {
+    // A 300 ms window for the supervisor's own clock.
+    const world = newWorld(undefined, undefined, undefined, 300);
+    try {
+      const intentId = await seed(world, 0);
+      await compactionSettings(world, { resendState: true, handOffAfter: 1 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      world.fake.session(started.harnessSessionId).windDownSilent = true;
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      await compacted(world, started.harnessSessionId, "cmp-2");
+      // Nobody releases its turn: the window runs out and bit stops it by force.
+      const row = await until(
+        () =>
+          onStore(world, (store) =>
+            store.loadAttempt(started.attemptId, TARGET),
+          ),
+        (found) => found?.force_stopped_at != null && found.ended_at !== null,
+      );
+      expect(row?.wind_down_why).toBe("compactions");
+      expect(row?.status).toBe("interrupted");
+      expect(row?.stopped_at).toBeNull();
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      // Its last worker: the chain ends under the usual rules, not held for a Resume.
+      const events = await eventsOf(world, intentId);
+      expect(events.map((event) => event.kind)).not.toContain(
+        "intent.chain.wound_down",
+      );
+      expect(
+        events.find(
+          (event) =>
+            event.kind === "intent.handoff" &&
+            (event.payload as { from?: string }).from === "compactions",
+        )?.payload,
+      ).toMatchObject({ state: "missing", forceStopped: true });
+      expect(done?.status).not.toBe("claimed");
+      expect(world.fake.ended).toContain(started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a compaction after its worker ended the attempt sends nothing, and one with no turn running goes in as a queued message", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      // No turn running (Pi compacts after a turn's end): still answered, queued.
+      await compacted(world, started.harnessSessionId, "cmp-idle", {
+        idle: true,
+      });
+      const sent = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      expect(sent[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "queued",
+      });
+      // Its worker ends the attempt; a compaction after that is counted and not answered.
+      const ended = await endIt(world, started.attemptId, {
+        verdict: "negative",
+        handoffSummary: "Tried the replay; the second redemption was refused.",
+      });
+      expect(ended._tag).toBe("Success");
+      await announceEnd(world, started.attemptId);
+      await compacted(world, started.harnessSessionId, "cmp-late");
+      await until(
+        () => compactionsOf(world, started.attemptId),
+        (found) => found?.count === 2,
+      );
+      await Bun.sleep(150);
+      expect(afterCompactionOf(world, started.harnessSessionId)).toHaveLength(
+        1,
+      );
+      await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }

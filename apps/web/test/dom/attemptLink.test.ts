@@ -30,6 +30,8 @@ import {
   AT,
   goalView,
   intentView,
+  liveActivity,
+  liveCursor,
   liveItem,
   ok,
   replayItem,
@@ -229,6 +231,130 @@ describe("the header and its menu (A12 W1, W3)", () => {
       (item) => item.textContent?.includes("Stop worker…") === true,
     );
     expect((stop as HTMLButtonElement | undefined)?.disabled).toBe(true);
+  });
+});
+
+describe("the session's compactions on the page (findings loop PC)", () => {
+  const line = () => page()?.querySelector("header.head [data-compaction]");
+  const words = () => (line()?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+  test("the header says how often the session compacted and the two settings the attempt started under", async () => {
+    await arrived({
+      attempt: {
+        status: "running",
+        endedAt: null,
+        result: null,
+        compaction: {
+          count: 2,
+          resendState: true,
+          handOffAfter: 5,
+          handOffAskedAt: null,
+        },
+      },
+    });
+    expect(words()).toBe(
+      "Compactions: 2 · Re-send state: on · Hand off after: 5",
+    );
+    expect(line()?.getAttribute("title")).toBe(
+      "How often its harness compacted this session, and the goal's two compaction settings as they stood when the attempt started.",
+    );
+  });
+
+  test("once bit asked the worker to hand off the line says so, and its title says after which compaction", async () => {
+    await arrived({
+      attempt: {
+        compaction: {
+          count: 2,
+          resendState: false,
+          handOffAfter: 2,
+          handOffAskedAt: AT - 60_000,
+        },
+      },
+    });
+    expect(words()).toBe(
+      "Compactions: 2 · Re-send state: off · Hand off after: 2 (asked)",
+    );
+    const title = line()?.getAttribute("title") ?? "";
+    expect(title.startsWith("bit asked this worker to hand off ")).toBe(true);
+    expect(title.endsWith(", after compaction 2.")).toBe(true);
+  });
+
+  test("no line for an attempt with nothing to say: none from the server, or never compacted and started before the settings", async () => {
+    await arrived();
+    expect(line() === null || line() === undefined).toBe(true);
+    for (const each of mounted) each.destroy();
+    mounted = [];
+    await arrived({
+      attempt: {
+        compaction: {
+          count: 0,
+          resendState: null,
+          handOffAfter: null,
+          handOffAskedAt: null,
+        },
+      },
+    });
+    expect(line() === null || line() === undefined).toBe(true);
+  });
+
+  test("a live compacted marker of an attempt re-reads the intents, so the count moves while the page is open", async () => {
+    const { fake } = await arrived({
+      attempt: { status: "running", endedAt: null, result: null },
+    });
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const before = fake.countOf("intents");
+    fake.onIntents = () =>
+      ok({
+        intents: [
+          intentView({
+            intentId: "intent-1",
+            question: QUESTION,
+            status: "claimed",
+            attempts: 1,
+            attemptList: [
+              attemptOf({
+                status: "running",
+                endedAt: null,
+                result: null,
+                compaction: {
+                  count: 1,
+                  resendState: true,
+                  handOffAfter: 5,
+                  handOffAskedAt: null,
+                },
+              }),
+            ],
+          }),
+        ],
+      });
+    // Any other harness note re-reads nothing.
+    fake.watch.send(
+      liveActivity({
+        id: "activity:7",
+        kind: "turn.other",
+        headline: "interrupted",
+        body: "",
+        attemptId: ATTEMPT,
+      }),
+    );
+    await settle();
+    expect(fake.countOf("intents")).toBe(before);
+    fake.watch.send(
+      liveActivity({
+        id: "activity:8",
+        kind: "turn.other",
+        headline: "compacted",
+        body: "what the harness kept",
+        attemptId: ATTEMPT,
+      }),
+    );
+    await settle();
+    await settle();
+    expect(fake.countOf("intents")).toBe(before + 1);
+    expect(words()).toBe(
+      "Compactions: 1 · Re-send state: on · Hand off after: 5",
+    );
   });
 });
 

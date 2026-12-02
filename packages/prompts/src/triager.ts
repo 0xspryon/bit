@@ -186,10 +186,15 @@ const actorLine = (actor: TriageClaimActor): string =>
 const actionLine = (action: TriageClaimAction, index: number): string =>
   `  ${String(index + 1)}. as ${one(action.actorId)}: ${one(action.method)} ${one(action.endpoint)} — ${one(action.description)}\n     claimed to return: ${one(action.observedBehavior)}`;
 
+/**
+ * One cited request, as the triager reads it. `sent` is the worker's word (F5 review 3, L7):
+ * bit never reads the proxy, so it does not assert who sent a request or when — it says what
+ * the worker cited it as.
+ */
 const requestLine = (request: StoredCitedRequest): string =>
   `- ${one(request.caidoId)} — ${
     request.kind === "sent"
-      ? "sent by the worker in its attempt"
+      ? "cited as sent in this attempt (the worker's word)"
       : `referenced: it existed already and was not replayed${
           request.whyNotReplayed === null
             ? ""

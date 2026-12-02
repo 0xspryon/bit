@@ -21,6 +21,17 @@ export const WindDownWhy = Schema.Literals(["paused", "ended", "completed"]);
 export type WindDownWhy = typeof WindDownWhy.Type;
 
 /**
+ * Why one attempt winds down: its goal's reason, or — the one that is the attempt's own
+ * (findings loop PC, migration 0037) — `compactions`: it was asked to hand off after its
+ * goal's number of compactions and was still running at the next one.
+ */
+export const AttemptWindDownWhy = Schema.Literals([
+  ...WindDownWhy.literals,
+  "compactions",
+]);
+export type AttemptWindDownWhy = typeof AttemptWindDownWhy.Type;
+
+/**
  * How an asked attempt's run ended (bug-forge B fix 1, migration 0025): `answered` — its turn
  * ended, its answer is in its transcript; `force_stopped` — its window ran out; `stopped` —
  * stopped while it started, or by the operator; `server_stopped` — the server stopped while
@@ -225,7 +236,7 @@ export const makeWindDownOperations = Effect.fnUntraced(function* (deps: {
     "ObservationStore.recordAttemptWindDown",
   )(function* (input: {
     readonly attemptId: string;
-    readonly why: WindDownWhy;
+    readonly why: AttemptWindDownWhy;
     readonly message: string;
     /**
      * The harness would not take the request (review 1, L1): its answer. The attempt is

@@ -515,7 +515,9 @@ const bitAndOperatorEntries = (
               ? isFirstFactsTelling(piece.framing)
                 ? FACTS_FIRST_TOLD_LINE
                 : FACTS_CHANGED_LINE
-              : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
+              : piece.messageKind === "after-compaction"
+                ? FACTS_AFTER_COMPACTION_LINE
+                : `bit sent the goal agent a message of its own (${piece.messageKind}).`,
     );
   }
   flush();
@@ -532,6 +534,10 @@ const bitAndOperatorEntries = (
  */
 export const FACTS_CHANGED_LINE =
   "bit gave the goal agent the target's approved facts as they stand now: they had changed since it was last told them.";
+
+/** The same for the facts bit re-sent after a compaction (findings loop PC). */
+export const FACTS_AFTER_COMPACTION_LINE =
+  "bit gave the goal agent the target's approved facts again: its harness had compacted the conversation.";
 
 /**
  * The same line for a session that was never told any facts (F2 review 2, N1) — one opened

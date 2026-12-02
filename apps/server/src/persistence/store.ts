@@ -131,6 +131,7 @@ import {
   RoundSteerState,
   STAGE_STOPPED_BY_SERVER,
   SteerNotDeliveredReason,
+  builtInCompaction,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
@@ -188,6 +189,10 @@ import {
   makeWindDownOperations,
   type WindDownOperations,
 } from "./windDownStore";
+import {
+  makeCompactionOperations,
+  type CompactionOperations,
+} from "./compactionStore";
 import type { HarnessObservedStatus } from "../recovery/harnessStatus";
 
 export { DatabaseError } from "./sql";
@@ -2410,6 +2415,14 @@ const AttemptRow = Schema.Struct({
    * Null for an attempt started before facts existed.
    */
   facts_revision: Schema.NullOr(Schema.Int),
+  /**
+   * The goal's compaction settings as they stood when it started (findings loop PC,
+   * migration 0037): whether bit re-sends its state after a compaction (0 or 1), and the
+   * number of compactions after which it is asked to hand off. Stamped once, so a change to
+   * the goal's settings never reaches a running attempt. Null for one started before them.
+   */
+  compaction_resend: Schema.NullOr(Schema.Int),
+  compaction_handoff_after: Schema.NullOr(Schema.Int),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -2991,6 +3004,42 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * The compaction settings an attempt of this intent is stamped with at its start (findings
+   * loop PC): its goal's, as they stand now. A goal whose stored record predates them — or
+   * cannot be read — gives the built-in ones, as the settings schema's own default does.
+   */
+  const compactionSettingsOf = (intentId: string) =>
+    sql<{ settings: string }>`SELECT goals.settings AS settings FROM goals
+        JOIN intents ON intents.goal_id = goals.id
+        WHERE intents.id = ${intentId}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+      Effect.map((rows) => {
+        const built = builtInCompaction();
+        try {
+          const stored = (
+            JSON.parse(rows[0]?.settings ?? "{}") as {
+              compaction?: { resendState?: unknown; handOffAfter?: unknown };
+            }
+          ).compaction;
+          return {
+            resendState:
+              typeof stored?.resendState === "boolean"
+                ? stored.resendState
+                : built.resendState,
+            handOffAfter:
+              typeof stored?.handOffAfter === "number" &&
+              Number.isInteger(stored.handOffAfter) &&
+              stored.handOffAfter >= 1
+                ? stored.handOffAfter
+                : built.handOffAfter,
+          };
+        } catch {
+          return built;
+        }
+      }),
+    );
+
+  /**
    * Creates the goal, intent and attempt a worker will be bound to, and returns the
    * write authority a credential for it must carry.
    *
@@ -3029,12 +3078,13 @@ const makeStore = Effect.fnUntraced(function* () {
           const definitionId =
             input.definitionId ??
             definitionOfWorker(input.chain?.worker ?? null);
+          const compaction = yield* compactionSettingsOf(input.intentId);
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence,
               chain_run, chain_index, worker, resumed_from, definition_id,
               started_automatically, folder, continues_attempt_id, reopen_refused,
-              facts_revision)
+              facts_revision, compaction_resend, compaction_handoff_after)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -3045,7 +3095,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.chain?.worker ?? null}, ${input.chain?.resumedFrom ?? null},
                     ${definitionId}, ${input.startedAutomatically === true ? 1 : 0},
                     ${input.folder ?? null}, ${input.continuesAttemptId ?? null},
-                    ${input.reopenRefused ?? null}, ${input.factsRevision ?? null})
+                    ${input.reopenRefused ?? null}, ${input.factsRevision ?? null},
+                    ${compaction.resendState ? 1 : 0}, ${compaction.handOffAfter})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -3296,6 +3347,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const goalLoopOperations = yield* makeGoalLoopOperations({ appendEvent });
   /** Pause's and End's wind-down (`windDownStore.ts`, slice 6d). */
   const windDownOperations = yield* makeWindDownOperations({ appendEvent });
+  /** A session's compactions, recorded once each (`compactionStore.ts`, findings loop PC). */
+  const compactionOperations = yield* makeCompactionOperations();
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -8802,10 +8855,14 @@ const makeStore = Effect.fnUntraced(function* () {
             input.definitionId ??
             replaced.definition_id ??
             definitionOfWorker(replaced.worker);
+          const replacementCompaction = yield* compactionSettingsOf(
+            replaced.intent_id,
+          );
           yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
-              chain_run, chain_index, worker, definition_id, folder, facts_revision)
+              chain_run, chain_index, worker, definition_id, folder, facts_revision,
+              compaction_resend, compaction_handoff_after)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -8815,7 +8872,9 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.replacesAttemptId},
                     ${replaced.chain_run}, ${replaced.chain_index}, ${replaced.worker},
                     ${replacementDefinition}, ${input.folder ?? null},
-                    ${input.factsRevision ?? null})`.pipe(
+                    ${input.factsRevision ?? null},
+                    ${replacementCompaction.resendState ? 1 : 0},
+                    ${replacementCompaction.handOffAfter})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // Read back rather than assumed: the row was just inserted in this
@@ -13662,6 +13721,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...workerChainOperations,
     ...goalLoopOperations,
     ...windDownOperations,
+    ...compactionOperations,
     ...goalSessionOperations,
     closeDraft,
     reopenIntent,
@@ -13877,6 +13937,7 @@ export class ObservationStore extends Context.Service<
     WorkerChainOperations &
     GoalLoopOperations &
     WindDownOperations &
+    CompactionOperations &
     GoalSessionOperations & {
       /**
        * Closes a draft instead of promoting it, as the round's main agent (goal-loop slice

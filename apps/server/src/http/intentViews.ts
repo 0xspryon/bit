@@ -36,6 +36,7 @@ import { observationConditions } from "../mcp/attemptReads";
 import { windDownEndOfRow } from "../persistence/windDownStore";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import {
+  type AttemptRow,
   definitionOfWorker,
   type ObservationStore,
   type StoredIntent,
@@ -186,6 +187,22 @@ export const historyLine = (
               ? `${workerName(field(payload, "index"))} wrote a handoff summary while its positive waits for triage; a next worker gets it only if that positive is dismissed.`
               : `${workerName(field(payload, "index"))} wrote no handoff summary while its positive waits for triage (${text(field(payload, "reason")) ?? "none was written"}).`,
         };
+      // Wound down for its own compactions (findings loop PC): bit ended it, so the next
+      // worker starts in a fresh conversation.
+      if (field(payload, "from") === "compactions") {
+        const how =
+          field(payload, "forceStopped") === true
+            ? "was force-stopped when its wind-down ran out"
+            : "wound down";
+        return {
+          at,
+          who: "loop",
+          text:
+            state === "stored"
+              ? `${workerName(field(payload, "index"))} ${how}: its session had compacted again after bit asked it to hand off. Its answer is its handoff summary${chainStoppedAfter ? "." : "; the next worker continues from it in a fresh session."}`
+              : `${workerName(field(payload, "index"))} ${how}: its session had compacted again after bit asked it to hand off. No handoff summary (${text(field(payload, "reason")) ?? "none was written"})${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
+        };
+      }
       return {
         at,
         who: "loop",
@@ -557,6 +574,28 @@ export const pausedForOperator = (store: Store, goalId: string) =>
   });
 
 /**
+ * An attempt's compactions as its page and `read_attempt` say them (findings loop PC): how
+ * many times its harness compacted its session, the two goal settings it was started under,
+ * and — once its count reached the hand-off number — when bit asked it to hand off (the
+ * time of that compaction). Both settings are null for an attempt started before them.
+ */
+export const attemptCompactionView = (
+  row: Pick<AttemptRow, "compaction_resend" | "compaction_handoff_after">,
+  compactions:
+    { readonly count: number; readonly at: readonly number[] } | undefined,
+): NonNullable<IntentAttemptView["compaction"]> => {
+  const after = row.compaction_handoff_after;
+  return {
+    count: compactions?.count ?? 0,
+    resendState:
+      row.compaction_resend === null ? null : row.compaction_resend === 1,
+    handOffAfter: after,
+    handOffAskedAt:
+      after === null ? null : (compactions?.at[after - 1] ?? null),
+  };
+};
+
+/**
  * The views of a goal's intents, in order. One read of the goal's settings and rounds, then
  * the per-intent reads.
  */
@@ -654,6 +693,11 @@ const intentViewOf = (
       intent.intentId,
     );
     const events = yield* store.intentEvents(intent.intentId);
+    // Each attempt's compactions (findings loop PC): how many, and when.
+    const compactions = yield* Effect.orElseSucceed(
+      store.compactionsOfAttempts(attempts.map((row) => row.id)),
+      () => new Map<string, { count: number; at: readonly number[] }>(),
+    );
     // Its positives and what triage made of them (findings loop F4).
     const triages = yield* store.triagesForIntent(intent.intentId);
     const unchecked = triages.filter(holdsIntent);
@@ -720,6 +764,8 @@ const intentViewOf = (
         ...(claims.some((each) => each.status === "running")
           ? { triageRunning: true as const }
           : {}),
+        // Its compactions and the two settings it was started under (findings loop PC).
+        compaction: attemptCompactionView(row, compactions.get(row.id)),
         attemptId: row.id,
         number: index + 1,
         status: attemptRunStatus(row.status),
@@ -796,7 +842,8 @@ const intentViewOf = (
             : {
                 why:
                   row.wind_down_why === "ended" ||
-                  row.wind_down_why === "completed"
+                  row.wind_down_why === "completed" ||
+                  row.wind_down_why === "compactions"
                     ? row.wind_down_why
                     : ("paused" as const),
                 at: row.wind_down_at,

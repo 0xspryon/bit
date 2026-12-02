@@ -759,10 +759,35 @@ export type NarrationDetail =
        * the CLI sends it live as a main-thread `user` frame where a Stop landed, before that
        * turn's `result`, and stores the same entry. Its `marker` is `interrupted`. Never the
        * operator's words, and never a message.
+       *
+       * A `compacted` marker is where the harness compacted the conversation, its text the
+       * summary that replaced what came before. Live, it carries {@link compaction}: **the
+       * one signal** bit's post-compaction base hangs off (findings loop PC). A replay's
+       * marker has none — a stored transcript says a compaction happened, never that it is
+       * happening — so nothing acts on a replay.
        */
       readonly _tag: "marker";
       readonly marker: string;
       readonly text: string;
+      /**
+       * Set only on a live `compacted` marker: the compaction's id within its session and
+       * what set it off, in the harness's word.
+       *
+       * - Claude Code: `id` is the `compact_boundary` frame's `uuid` — the stored boundary
+       *   entry's own — and `trigger` its `compact_metadata.trigger` (`auto`, `manual`).
+       * - Pi: `compaction_end` has no id, so one is derived from what it does carry and a
+       *   restart reads back the same: `<firstKeptEntryId>:<tokensBefore>`; `trigger` is its
+       *   `reason` (`threshold`, `overflow`, `manual`).
+       *
+       * `idle` says the compaction landed after the session's run was over (Pi compacts
+       * between `agent_end` and `agent_settled`; Claude Code after a manual `/compact`): there
+       * is no turn left to take a message into, so a consumer must not start one.
+       */
+      readonly compaction?: {
+        readonly id: string;
+        readonly trigger: string;
+        readonly idle?: boolean;
+      };
     }
   | {
       /**
@@ -1129,8 +1154,27 @@ export interface HarnessNarration {
  *
  * Named for what the caller wants rather than for either driver's word, because the two
  * drivers spell both of them differently and neither spelling is this application's.
+ *
  */
 export type SteerUrgency = "queued" | "preemptive";
+
+/**
+ * When a delivered message joins the session: the operator's two ({@link SteerUrgency}),
+ * and a third that only bit's own messages use (findings loop PC).
+ *
+ * `next_step` is into the turn in flight at its next step boundary, *costing it no work*.
+ * On Pi that is `steer` again — its steer never throws work away. On Claude Code it is
+ * `priority: "next"`, which neither of the other two is: `later` waits for the whole turn
+ * to end — measured live, three messages sent after three compactions of one long worker
+ * turn all arrived together when the turn was over — and `now` cuts the turn. Measured on
+ * SDK 0.3.310 / CLI 2.1.310 (2026-12-02, haiku, a turn of ten Bash calls, the message sent
+ * 7.0 s in while a call ran): `command_lifecycle` `queued` at once, `started` 2.3 s later
+ * as that call returned, the next assistant frame named it in `user_message_uuids` and
+ * answered it, the turn went on to its tenth call and ended in **one** `result`. No
+ * operator route offers it, and nothing stores it: the browser's contract and a round's
+ * steer record keep their two.
+ */
+export type DeliveryTiming = SteerUrgency | "next_step";
 
 /**
  * What kind of prompt this is, which decides what a harness does with it.
@@ -1156,7 +1200,7 @@ export type PromptDelivery =
     }
   | {
       readonly _tag: "steer";
-      readonly urgency: SteerUrgency;
+      readonly urgency: DeliveryTiming;
       /** Deterministic, per steer. See above: never a driver's own format. */
       readonly messageId: string;
     };

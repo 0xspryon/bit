@@ -171,6 +171,7 @@ import { TargetStores } from "./persistence/targetStores";
 import { harnessSelection, renderSelection, KNOWN_DRIVERS } from "./run/model";
 import { RunNarrations } from "./run/narration";
 import { RunSupervisor, WorkerEndpoints } from "./run/supervisor";
+import { WindDownWindow } from "./run/windDownWindow";
 import { WorkerActivity } from "./run/workerActivity";
 import { BitSkills, makeBitSkills } from "./skills/skillStore";
 import { triageLayer } from "./run/triage";
@@ -833,9 +834,18 @@ const withoutHarness = Layer.mergeAll(
  * the shared graph both take it, and a layer is memoised by reference, so there is exactly
  * one instance — one set of permits, one subscriber to settled attempts.
  */
+/**
+ * The run supervisor under the operator's wind-down window (`GOAL_WIND_DOWN_MS`): the clock
+ * it runs for an attempt it winds down for its compactions (findings loop PC) is the one a
+ * goal's wind-down runs. One layer value, because a layer is memoised by reference.
+ */
+const runSupervisorLayer = RunSupervisor.layer.pipe(
+  Layer.provide(Layer.succeed(WindDownWindow, SETTINGS.windDownMs)),
+);
+
 const goalCriticalActionsLayer = GoalCriticalActions.layer.pipe(
   Layer.provide(GoalConversations.layer),
-  Layer.provide(RunSupervisor.layer),
+  Layer.provide(runSupervisorLayer),
 );
 
 const agent =
@@ -854,7 +864,7 @@ const agent =
             ),
       ).pipe(Layer.merge(withoutHarness))
     : Layer.mergeAll(
-        RunSupervisor.layer,
+        runSupervisorLayer,
         // The budget is configuration and the only thing this root tells the plan
         // supervisor; everything else it needs is a service below. `FleetStore` is a
         // requirement `RunSupervisor` does not have, because a round runs in a directory

@@ -517,11 +517,15 @@ export const IntentAttemptView = Schema.Struct({
    * it); when its window ran out and it was force-stopped; and the tool calls in flight then
    * or when the server stopped under it, one per line, whose effect is unknown. Absent or null
    * for an attempt no wind-down asked.
+   *
+   * `compactions` (findings loop PC) is the one wind-down that is not its goal's: the attempt
+   * was asked to hand off after its goal's number of compactions, was still running at the
+   * next one, and bit wound it down so the next worker starts fresh.
    */
   windDown: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
-        why: Schema.Literals(["paused", "ended", "completed"]),
+        why: Schema.Literals(["paused", "ended", "completed", "compactions"]),
         at: EpochMillis,
         message: Schema.String,
         forceStoppedAt: Schema.NullOr(EpochMillis),
@@ -547,6 +551,23 @@ export const IntentAttemptView = Schema.Struct({
         refused: Schema.optional(Schema.NullOr(Schema.String)),
       }),
     ),
+  ),
+  /**
+   * Its session's compactions (findings loop PC): how many times its harness compacted the
+   * conversation while it ran, and the two goal settings it was started under — whether bit
+   * re-sent its state after each one, and the count at which it was asked to hand off. Both
+   * are null for an attempt started before the settings existed. Nothing is scored: with the
+   * harness and model in {@link pill}, this is what an operator reads to compare attempts.
+   * Absent on a view from before PC.
+   */
+  compaction: Schema.optionalKey(
+    Schema.Struct({
+      count: Schema.Int,
+      resendState: Schema.NullOr(Schema.Boolean),
+      handOffAfter: Schema.NullOr(Schema.Int),
+      /** When bit asked it to hand off: the compaction that reached the number. Null if never. */
+      handOffAskedAt: Schema.NullOr(EpochMillis),
+    }),
   ),
   /**
    * Its worker's own end (bug-forge C3, `end_attempt`): the verdict, the reason and the

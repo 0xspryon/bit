@@ -9,6 +9,7 @@ import type { IntentView } from "@bit/contracts";
 import {
   ageText,
   attemptChip,
+  attemptCompactionLine,
   attemptStateLabel,
   clockLeft,
   hasUnknownOutcome,
@@ -17,6 +18,7 @@ import {
   reasonLabel,
   resumeWorkerIndex,
   windDownLine,
+  windDownReasonLabel,
   withReason,
 } from "../src/lib/goalFormat";
 
@@ -150,6 +152,98 @@ describe("a goal's wind-down in words (slice 6d)", () => {
     expect(
       attemptStateLabel(attempt({ windDown: { ...wind, end: "answered" } })),
     ).toBe("Goal paused");
+  });
+});
+
+describe("an attempt and its session's compactions (findings loop PC)", () => {
+  const attempt = (
+    over: Partial<IntentView["attemptList"][number]>,
+  ): IntentView["attemptList"][number] =>
+    ({
+      status: "interrupted",
+      startRefusal: null,
+      stop: null,
+      result: null,
+      windDown: null,
+      ...over,
+    }) as IntentView["attemptList"][number];
+
+  const wind = {
+    why: "compactions" as const,
+    at: 1,
+    message: "wrap up",
+    forceStoppedAt: null,
+    uncertainCall: null,
+  };
+
+  test("the line names the count and the two settings the attempt started under, and says once bit asked", () => {
+    expect(
+      attemptCompactionLine({
+        count: 2,
+        resendState: true,
+        handOffAfter: 5,
+        handOffAskedAt: null,
+      }),
+    ).toBe("Compactions: 2 · Re-send state: on · Hand off after: 5");
+    expect(
+      attemptCompactionLine({
+        count: 3,
+        resendState: false,
+        handOffAfter: 2,
+        handOffAskedAt: 1_700_000_000_000,
+      }),
+    ).toBe("Compactions: 3 · Re-send state: off · Hand off after: 2 (asked)");
+    // Started under the settings, never compacted: the settings are still its own.
+    expect(
+      attemptCompactionLine({
+        count: 0,
+        resendState: true,
+        handOffAfter: 5,
+        handOffAskedAt: null,
+      }),
+    ).toBe("Compactions: 0 · Re-send state: on · Hand off after: 5");
+  });
+
+  test("an attempt from before the settings says only its count, and nothing when it never compacted", () => {
+    expect(
+      attemptCompactionLine({
+        count: 1,
+        resendState: null,
+        handOffAfter: null,
+        handOffAskedAt: null,
+      }),
+    ).toBe("Compactions: 1");
+    expect(
+      attemptCompactionLine({
+        count: 0,
+        resendState: null,
+        handOffAfter: null,
+        handOffAskedAt: null,
+      }),
+    ).toBeUndefined();
+    // A server that sends no compaction part at all.
+    expect(attemptCompactionLine(undefined)).toBeUndefined();
+  });
+
+  test("a wind-down for compactions has its own words on the card and the chip", () => {
+    expect(windDownReasonLabel("compactions")).toBe("Too many compactions");
+    expect(
+      attemptStateLabel(attempt({ status: "running", windDown: wind })),
+    ).toBe("Winding down");
+    expect(attemptStateLabel(attempt({ windDown: wind }))).toBe(
+      "Too many compactions",
+    );
+    expect(
+      attemptStateLabel(attempt({ windDown: { ...wind, forceStoppedAt: 2 } })),
+    ).toBe("Force-stopped");
+    const running = attemptChip(attempt({ status: "running", windDown: wind }));
+    expect(running.label).toBe("Winding down");
+    expect(running.lead).toBe("Asked to wrap up: too many compactions");
+    const ended = attemptChip(attempt({ windDown: wind }));
+    expect(ended.label).toBe("Too many compactions");
+    expect(ended.lead).toBe(
+      "Ended by bit: its session compacted again after it was asked to hand off",
+    );
   });
 });
 

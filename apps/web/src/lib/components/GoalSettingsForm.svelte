@@ -21,9 +21,11 @@
   import {
     GOAL_AGENT_DEFINITION_ID,
     MAX_CONCURRENT,
+    MAX_HAND_OFF_COMPACTIONS,
     MAX_INTENTS_PER_ROUND,
     MAX_NOT_MET_ROUNDS,
     MIN_CONCURRENT,
+    MIN_HAND_OFF_COMPACTIONS,
     MIN_INTENTS_PER_ROUND,
     MIN_NOT_MET_ROUNDS,
     goalSettingsCheck,
@@ -191,6 +193,7 @@
     path === "maxConcurrent" ||
     path.startsWith("defaultWorker") ||
     path.startsWith("triager") ||
+    path.startsWith("compaction") ||
     (showGoalAgent && path === "goalAgent");
   /**
    * The problems this page has no field for. The footer never counts a problem it does not
@@ -475,6 +478,65 @@
             edit({ defaultWorker: { ...draft.defaultWorker, pill: next } })}
         />
         {@render fieldProblems("defaultWorker")}
+      </div>
+    </div>
+    <!-- What bit does when a harness compacts a session (findings loop PC). -->
+    <div class="field">
+      <div class="about">
+        <h3 id="settings-compaction-resend-name">
+          Re-send state after a compaction
+        </h3>
+        <p>
+          When a harness compacts a session, bit sends it again what it must not
+          lose: a worker its intent's exact question, how it ends and what is
+          contested; the goal agent the approved facts.
+        </p>
+        <p class="applies">
+          Off: nothing is re-sent. An attempt keeps the setting it started with.
+        </p>
+      </div>
+      <div class="control">
+        {@render toggle(
+          "",
+          draft.compaction.resendState,
+          (next) =>
+            edit({ compaction: { ...draft.compaction, resendState: next } }),
+          "settings-compaction-resend",
+          "settings-compaction-resend-name",
+        )}
+      </div>
+    </div>
+    <div class="field">
+      <div class="about">
+        <h3>
+          <label for="settings-compaction-hand-off">Hand off after</label>
+        </h3>
+        <p>
+          After this many compactions bit asks a worker to end its attempt with
+          a handoff summary, so the next worker starts in a fresh session. One
+          still running at its next compaction is wound down.
+        </p>
+      </div>
+      <div class="control inline">
+        <input
+          id="settings-compaction-hand-off"
+          class="number"
+          type="number"
+          min={MIN_HAND_OFF_COMPACTIONS}
+          max={MAX_HAND_OFF_COMPACTIONS}
+          step="1"
+          disabled={!editable}
+          value={draft.compaction.handOffAfter}
+          oninput={(event) =>
+            edit({
+              compaction: {
+                ...draft.compaction,
+                handOffAfter: event.currentTarget.valueAsNumber,
+              },
+            })}
+        />
+        <span class="unit">compactions of an attempt's session</span>
+        {@render fieldProblems("compaction.handOffAfter")}
       </div>
     </div>
   </section>

@@ -357,7 +357,8 @@ export const parseBriefFile = (
 /**
  * The template bit sends for a moment from a stored body: the body's template with the
  * moment's blocks as bit declares them now (a block bit added since is put at bit's place).
- * bit's own text when there is no body, or the body cannot be read any more.
+ * bit's own text when there is no body, the body cannot be read any more, or it breaks a
+ * rule a file is checked against now.
  */
 export const briefTemplate = (
   moment: PromptBriefId,
@@ -369,7 +370,15 @@ export const briefTemplate = (
   const parsed = parseBriefBody(body);
   if (parsed.inline.length > 0 || parsed.unknown.length > 0)
     return spec.builtIn;
-  return withLockedBlocks(normalise(parsed.template), spec, spec.builtIn);
+  const template = withLockedBlocks(
+    normalise(parsed.template),
+    spec,
+    spec.builtIn,
+  );
+  // A stored body today's rules would not offer is not sent either (F5 review 3, L1): a
+  // body loaded before a rule existed — a required placeholder wrapped over two lines —
+  // would otherwise stay "the text bit last loaded" after its file was refused.
+  return validate(template, spec).length > 0 ? spec.builtIn : template;
 };
 
 /* ── What bit sends, with mock data (A10 B5) ────────────────────────────────── */

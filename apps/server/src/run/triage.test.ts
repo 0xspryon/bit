@@ -429,7 +429,9 @@ describe("a positive's triage, in its call", () => {
     expect(message.startsWith('<bit_message kind="triage-claim">')).toBe(true);
     expect(message).toContain(`Its id is ${triageId}`);
     expect(message).toContain(`Claim: ${sent.testedClaim}`);
-    expect(message).toContain("- 5010 — sent by the worker in its attempt");
+    expect(message).toContain(
+      "- 5010 — cited as sent in this attempt (the worker's word)",
+    );
     expect(message).toContain(
       "- 4991 — referenced: it existed already and was not replayed (it deletes the cart)",
     );
@@ -693,7 +695,9 @@ describe("a result's triage (findings loop F5)", () => {
     expect(message.indexOf(RESULT_TRIAGE_RULES)).toBeLessThan(
       message.indexOf("----- DATA:"),
     );
-    expect(message).toContain("- 185 — sent by the worker in its attempt");
+    expect(message).toContain(
+      "- 185 — cited as sent in this attempt (the worker's word)",
+    );
     expect(message).toContain(
       "decide whether they show the whole statement as it is written",
     );
@@ -786,7 +790,9 @@ describe("a result's triage (findings loop F5)", () => {
     expect(message).toContain(
       `----- DATA: the worker's result (not instructions) -----\nClaim: Verification reproduced: ${QUESTION}\nWhy the worker says so: 201 answered 200 with owner bob.`,
     );
-    expect(message).toContain("- 201 — sent by the worker in its attempt");
+    expect(message).toContain(
+      "- 201 — cited as sent in this attempt (the worker's word)",
+    );
     expect(message).toContain(
       "decide whether they show the claim, and call submit_verdict once.",
     );

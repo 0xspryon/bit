@@ -1902,7 +1902,16 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                       claims.filter((claim) => claim.status === "dismissed"),
                   ),
                   sequence: store.currentSequence,
-                }),
+                }).pipe(
+                  Effect.flatMap((all) =>
+                    Effect.map(
+                      store.compactionsOfAttempts(
+                        all.attempts.map((row) => row.id),
+                      ),
+                      (compactions) => ({ ...all, compactions }),
+                    ),
+                  ),
+                ),
             );
             const numbers = new Map<string, number>();
             const attempts: AttemptWire[] = read.attempts.map((row) => {
@@ -1920,6 +1929,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 read.dismissed.filter((claim) => claim.attemptId === row.id),
                 read.intents.find((intent) => intent.intentId === row.intent_id)
                   ?.kind,
+                read.compactions.get(row.id),
               );
             });
             const answer = {

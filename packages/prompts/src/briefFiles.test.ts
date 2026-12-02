@@ -31,7 +31,7 @@ const problem = (text: string): string => {
 };
 
 describe("bit's moments", () => {
-  test("eleven, listed by group, each with a label, a sent-when and from → to", () => {
+  test("twelve, listed by group, each with a label, a sent-when and from → to", () => {
     expect(BRIEF_MOMENTS.map((brief) => `${brief.group}:${brief.id}`)).toEqual([
       "planner:planner-round",
       "planner:planner-notes",
@@ -39,6 +39,7 @@ describe("bit's moments", () => {
       "worker:worker-attempt",
       "worker:next-worker-handoff",
       "worker:handoff-summary-request",
+      "worker:after-compaction",
       "worker:end-attempt-reminder",
       "goal:answer-question",
       "pause:pause-wind-down-request",
@@ -126,7 +127,7 @@ describe("a file bit cannot use is not offered, with the reason (A10 B6)", () =>
       "no front matter: a brief starts with front matter naming its moment",
     );
     expect(problem("---\nbrief: round-wait\n---\nHi")).toBe(
-      "unknown moment 'round-wait': a brief names one of bit's 11 moments",
+      "unknown moment 'round-wait': a brief names one of bit's 12 moments",
     );
     expect(
       problem("---\nbrief: worker-attempt\nmodel: opus\n---\nHi"),
@@ -186,6 +187,49 @@ describe("a file bit cannot use is not offered, with the reason (A10 B6)", () =>
       briefScenarios(brief.id)[0]!.values,
     );
     expect(sent).toContain("The intent {{ V.intent_thesys }}:");
+  });
+
+  test("a required placeholder wrapped over two lines is a missing variable, on either side of its name (F5 review 3, L1)", () => {
+    const seeded = seededBriefText(builtInBrief("next-worker-handoff")!);
+    // The renderer fills a placeholder per line, so a wrapped one is sent as typed: the
+    // check must not count it as the variable.
+    for (const wrapped of [
+      "{{ V.intent_thesis\n}}",
+      "{{\nV.intent_thesis }}",
+    ]) {
+      const text = seeded.replace("{{ V.intent_thesis }}", wrapped);
+      expect(text).not.toBe(seeded);
+      expect(problem(text)).toContain(
+        "missing required variable {{ V.intent_thesis }}",
+      );
+    }
+    // Spaces and tabs inside the braces are still the variable.
+    expect(
+      problem(
+        seeded.replace("{{ V.intent_thesis }}", "{{\tV.intent_thesis  }}"),
+      ),
+    ).toBe("");
+  });
+
+  test("a stored body with a wrapped required placeholder is not the text bit sends: bit's own is (L1)", () => {
+    const spec = builtInBrief("next-worker-handoff")!;
+    const wrapped = briefBodyText(spec.builtIn).replace(
+      "{{ V.intent_thesis }}",
+      "{{ V.intent_thesis\n}}",
+    );
+    // What "the text bit last loaded" could hold from before the check: never sent now.
+    expect(briefTemplate("next-worker-handoff", wrapped)).toEqual(spec.builtIn);
+    // A body the rules accept is still the one sent.
+    const reworded = briefBodyText(spec.builtIn).replace(
+      "You are the next",
+      "You are now the next",
+    );
+    expect(
+      render(briefTemplate("next-worker-handoff", reworded), spec, {
+        variables: { intent_thesis: "Q?" },
+        blocks: {},
+      }),
+    ).toContain("You are now the next");
   });
 
   test("a moment is named in quotes too, and comments are kept for the view", () => {

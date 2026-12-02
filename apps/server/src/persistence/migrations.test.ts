@@ -280,10 +280,13 @@ const expectSchemaMatches = async (
  * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
  */
 const BUILT_IN_AT_0005 = (() => {
-  // Without the triager (findings loop F4): a record stored before it existed reads the
-  // built-in one through the schema's decoding default, not from these bytes.
+  // Without the triager (findings loop F4) and the compaction settings (PC): a record
+  // stored before they existed reads the built-in ones through the schema's decoding
+  // default, not from these bytes.
   const then = Object.fromEntries(
-    Object.entries(builtInGoalSettings()).filter(([key]) => key !== "triager"),
+    Object.entries(builtInGoalSettings()).filter(
+      ([key]) => key !== "triager" && key !== "compaction",
+    ),
   );
   return { ...then, planAutomatically: false };
 })();
@@ -385,6 +388,7 @@ describe("a fresh database", () => {
       "round_steers",
       "scope_entries",
       "sequence_cursor",
+      "session_compactions",
       "skill_records",
       "skill_scans",
       "target_settings",
@@ -1447,6 +1451,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [34, "goal_session_facts"],
       [35, "citations_and_triage"],
       [36, "intent_kinds"],
+      [37, "session_compactions"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3563,6 +3568,9 @@ describe("0033: a target's facts (findings loop F2)", () => {
         // 0036's result columns: an older attempt gave none.
         end_result: null,
         end_marker_results: null,
+        // 0037's stamps: an older attempt was started under neither setting.
+        compaction_resend: null,
+        compaction_handoff_after: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -3833,5 +3841,171 @@ describe("0036: intent kinds, results and the read gate (findings loop F5)", () 
     ]);
     expect(after.empty).toEqual([{ rows: 0 }]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+  });
+});
+
+describe("0037: a session's compactions (findings loop PC)", () => {
+  test("upgrading a 0036 database keeps every attempt's wind-down reason across the column swap, stamps no old attempt, and adds the table empty", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 37,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const rowsBefore = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("session_compactions");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        for (const [id, why] of [
+          ["a-paused", "paused"],
+          ["a-ended", "ended"],
+          ["a-completed", "completed"],
+          ["a-none", null],
+        ] as const) {
+          yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+                provider_id, model_id, status, started_at, wind_down_at, wind_down_why)
+              VALUES (${id}, 'i-1', 't', 'w', 'p', 'm', 'interrupted', 3,
+                      ${why === null ? null : 4}, ${why})`;
+        }
+        // The old CHECK knows three reasons.
+        const early = yield* Effect.result(
+          sql`UPDATE attempts SET wind_down_why = 'compactions' WHERE id = 'a-none'`,
+        );
+        expect(early._tag).toBe("Failure");
+        return yield* sql<
+          Record<string, unknown>
+        >`SELECT * FROM attempts ORDER BY id`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const attempts = yield* sql<
+          Record<string, unknown>
+        >`SELECT * FROM attempts ORDER BY id`;
+        const columns = yield* sql.unsafe<{ name: string }>(
+          "PRAGMA table_info(attempts)",
+        );
+        // The wider CHECK takes the new reason, and still refuses a word it does not know.
+        const widened = yield* Effect.result(
+          sql`UPDATE attempts SET wind_down_at = 9, wind_down_why = 'compactions'
+              WHERE id = 'a-none'`,
+        );
+        const unknown = yield* Effect.result(
+          sql`UPDATE attempts SET wind_down_why = 'bored' WHERE id = 'a-none'`,
+        );
+        const badResend = yield* Effect.result(
+          sql`UPDATE attempts SET compaction_resend = 2 WHERE id = 'a-none'`,
+        );
+        const badNumber = yield* Effect.result(
+          sql`UPDATE attempts SET compaction_handoff_after = 0 WHERE id = 'a-none'`,
+        );
+        const stamped = yield* Effect.result(
+          sql`UPDATE attempts SET compaction_resend = 0, compaction_handoff_after = 1
+              WHERE id = 'a-none'`,
+        );
+        yield* sql`INSERT INTO session_compactions
+              (session_id, compaction_id, at, "trigger", attempt_id)
+            VALUES ('ses-1', 'cmp-1', 10, 'auto', 'a-none')`;
+        const twice = yield* Effect.result(
+          sql`INSERT INTO session_compactions
+                (session_id, compaction_id, at, "trigger", attempt_id)
+              VALUES ('ses-1', 'cmp-1', 11, 'manual', NULL)`,
+        );
+        // The same compaction id under another session is another compaction.
+        const elsewhere = yield* Effect.result(
+          sql`INSERT INTO session_compactions
+                (session_id, compaction_id, at, "trigger")
+              VALUES ('ses-2', 'cmp-1', 12, 'threshold')`,
+        );
+        const badOwed = yield* Effect.result(
+          sql`UPDATE session_compactions SET owed = 2`,
+        );
+        const orphan = yield* Effect.result(
+          sql`INSERT INTO session_compactions
+                (session_id, compaction_id, at, "trigger", attempt_id)
+              VALUES ('ses-3', 'cmp-1', 13, 'auto', 'a-missing')`,
+        );
+        return {
+          attempts,
+          columns: columns.map((column) => column.name),
+          widened: widened._tag,
+          unknown: unknown._tag,
+          badResend: badResend._tag,
+          badNumber: badNumber._tag,
+          stamped: stamped._tag,
+          twice: twice._tag,
+          elsewhere: elsewhere._tag,
+          badOwed: badOwed._tag,
+          orphan: orphan._tag,
+          compactions: yield* sql<{
+            session_id: string;
+            owed: number;
+            attempt_id: string | null;
+          }>`SELECT session_id, owed, attempt_id FROM session_compactions
+              ORDER BY session_id`,
+          orphans: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA foreign_key_check",
+          ),
+          integrity: yield* sql.unsafe<{
+            integrity_check: string;
+          }>("PRAGMA integrity_check"),
+        };
+      }),
+    );
+    // Every attempt is as it was — its wind-down reason copied across the swap — with no
+    // stamp invented for it.
+    expect(after.attempts).toEqual(
+      rowsBefore.map((row) => ({
+        ...row,
+        compaction_resend: null,
+        compaction_handoff_after: null,
+      })),
+    );
+    expect(after.attempts.map((row) => row["wind_down_why"])).toEqual([
+      "completed",
+      "ended",
+      null,
+      "paused",
+    ]);
+    // The swap left one column of that name and none of its stand-in.
+    expect(
+      after.columns.filter((name) => name.startsWith("wind_down_why")),
+    ).toEqual(["wind_down_why"]);
+    expect(after.widened).toBe("Success");
+    expect(after.unknown).toBe("Failure");
+    expect(after.badResend).toBe("Failure");
+    expect(after.badNumber).toBe("Failure");
+    expect(after.stamped).toBe("Success");
+    expect(after.twice).toBe("Failure");
+    expect(after.elsewhere).toBe("Success");
+    expect(after.badOwed).toBe("Failure");
+    expect(after.orphan).toBe("Failure");
+    expect(after.compactions).toEqual([
+      { session_id: "ses-1", owed: 0, attempt_id: "a-none" },
+      { session_id: "ses-2", owed: 0, attempt_id: null },
+    ]);
+    expect(after.orphans).toEqual([]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    // And the store reads an old attempt's wind-down as before, with no compactions.
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return {
+          why: (yield* store.loadAttempt("a-paused", "t"))?.wind_down_why,
+          stamp: (yield* store.loadAttempt("a-paused", "t"))?.compaction_resend,
+          compactions: (yield* store.compactionsOfAttempts(["a-paused"])).size,
+        };
+      }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
+    );
+    expect(read).toEqual({ why: "paused", stamp: null, compactions: 0 });
   });
 });

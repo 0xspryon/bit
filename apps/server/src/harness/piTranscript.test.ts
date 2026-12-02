@@ -9,6 +9,7 @@ import {
   PiTranscriptError,
   lastMeasuredCall,
   parsePiSession,
+  piCompactionId,
   piMessageEntries,
   retryCategory,
   retryStatus,
@@ -404,6 +405,143 @@ describe("PiNarrator", () => {
     expect(seen.map((each) => each.detail)).toEqual([
       { _tag: "taken", messageIds: ["m1"] },
     ]);
+  });
+
+  /* ── A compaction (findings loop PC) ───────────────────────────────────────── */
+
+  const call = [
+    { type: "message_start", message: { role: "assistant" } },
+    {
+      type: "message_end",
+      message: assistant([{ type: "text", text: "Working." }]),
+    },
+  ];
+  const compaction = (more: Record<string, unknown> = {}) => ({
+    type: "compaction_end",
+    reason: "threshold",
+    aborted: false,
+    willRetry: false,
+    result: {
+      summary: "We listed files.",
+      firstKeptEntryId: "9456d8fe",
+      tokensBefore: 17_534,
+      estimatedTokensAfter: 4_191,
+    },
+    ...more,
+  });
+
+  test("a compaction between a run's turns is one marker with its summary, an id of its own and Pi's reason, then the meter's new figure", () => {
+    const seen = run(narrator(), [
+      { type: "agent_start" },
+      ...call,
+      compaction(),
+    ]).filter(
+      (each) => each.detail._tag === "marker" || each.detail._tag === "usage",
+    );
+    expect(seen.map((each) => each.detail)).toEqual([
+      // The call's own measurement.
+      {
+        _tag: "usage",
+        callId: expect.any(String),
+        promptTokens: 100,
+        outputTokens: 10,
+        contextLimit: 200_000,
+        model: "zai/glm-5.3-flash",
+        compactionAt: expect.any(Number),
+      },
+      {
+        _tag: "marker",
+        marker: "compacted",
+        text: "We listed files.",
+        // Mid-run: a turn is running, so no `idle`.
+        compaction: { id: "9456d8fe:17534", trigger: "threshold" },
+      },
+      // What Pi says the conversation holds now, as no call's measurement.
+      {
+        _tag: "usage",
+        callId: "compaction:9456d8fe:17534",
+        promptTokens: 4_191,
+        outputTokens: 0,
+        contextLimit: 200_000,
+        model: "zai/glm-5.3-flash",
+        compactionAt: expect.any(Number),
+      },
+    ]);
+  });
+
+  test("the same event read again names the same compaction; another one names another", () => {
+    expect(
+      piCompactionId({ firstKeptEntryId: "9456d8fe", tokensBefore: 17_534 }),
+    ).toBe("9456d8fe:17534");
+    expect(
+      piCompactionId({ firstKeptEntryId: "9456d8fe", tokensBefore: 17_534 }),
+    ).toBe(
+      piCompactionId({ firstKeptEntryId: "9456d8fe", tokensBefore: 17_534 }),
+    );
+    expect(
+      piCompactionId({ firstKeptEntryId: "0a1b2c3d", tokensBefore: 31_002 }),
+    ).not.toBe("9456d8fe:17534");
+    // An event that carries neither still gets an id, never an exception.
+    expect(piCompactionId({})).toBe("none:unknown");
+  });
+
+  test("a compaction after the run's end — after agent_end, before agent_settled — says no turn is running", () => {
+    const seen = run(narrator(), [
+      { type: "agent_start" },
+      ...call,
+      { type: "agent_end", willRetry: false },
+      compaction({ reason: "manual" }),
+      { type: "agent_settled", aborted: false },
+    ]);
+    const marker = seen.find((each) => each.detail._tag === "marker")?.detail;
+    expect(marker).toMatchObject({
+      marker: "compacted",
+      compaction: { id: "9456d8fe:17534", trigger: "manual", idle: true },
+    });
+    // A run Pi retries is not over: its compaction is mid-run.
+    const retried = run(narrator(), [
+      { type: "agent_start" },
+      ...call,
+      { type: "agent_end", willRetry: true },
+      compaction({ reason: "overflow" }),
+    ]);
+    expect(
+      retried.find((each) => each.detail._tag === "marker")?.detail,
+    ).toMatchObject({
+      compaction: { id: "9456d8fe:17534", trigger: "overflow" },
+    });
+    expect(
+      (
+        retried.find((each) => each.detail._tag === "marker")?.detail as
+          { compaction?: { idle?: boolean } } | undefined
+      )?.compaction?.idle,
+    ).toBeUndefined();
+  });
+
+  test("a compaction that did not happen says nothing, and one with no size estimate moves no meter", () => {
+    // "Nothing to compact", an aborted one: no result at all (measured).
+    expect(
+      run(narrator(), [
+        { type: "agent_start" },
+        {
+          type: "compaction_end",
+          reason: "manual",
+          aborted: false,
+          willRetry: false,
+          errorMessage:
+            "Compaction failed: Nothing to compact (session too small)",
+        },
+      ]),
+    ).toEqual([]);
+    const seen = run(narrator(), [
+      { type: "agent_start" },
+      {
+        type: "compaction_end",
+        reason: "threshold",
+        result: { summary: "Short.", firstKeptEntryId: "aa", tokensBefore: 9 },
+      },
+    ]);
+    expect(seen.map((each) => each.detail._tag)).toEqual(["marker"]);
   });
 
   test("retry statuses read as categories", () => {

@@ -479,6 +479,52 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     }
   });
 
+  test("bit's own next-step message is a steer on Pi: taken mid-run, ahead of a queued one sent before it (findings loop PC)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      const queued = await Effect.runPromise(
+        f.harness.prompt(ref.id, `QUEUED ${S([{ text: "queued answer" }])}`, {
+          _tag: "steer",
+          urgency: "queued",
+          messageId: "m-queued",
+        }),
+      );
+      const next = await Effect.runPromise(
+        f.harness.prompt(ref.id, `NEXT ${S([{ text: "state answer" }])}`, {
+          _tag: "steer",
+          urgency: "next_step",
+          messageId: "m-next",
+        }),
+      );
+      expect(queued.delivered && next.delivered).toBe(true);
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length > 0, "the run's outcome");
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-next"],
+        ["m-queued"],
+      ]);
+      expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
+        "state answer",
+        "queued answer",
+      ]);
+      expect(outcomes(seen)).toEqual(["succeeded"]);
+    } finally {
+      await close(f);
+    }
+  });
+
   test("a Send now and a queued message mid-turn are each taken, in Pi's order, and named in the replay", async () => {
     const f = await fixture();
     try {
