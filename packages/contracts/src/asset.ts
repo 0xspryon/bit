@@ -24,6 +24,7 @@ import { normaliseHost, ScopeState } from "./scope";
 import {
   ASSET_OPERATION_DESCRIPTION,
   AssetOperationInput,
+  resourceUriTemplateOf,
   type OperationProtocol,
   type SurfaceLevel,
 } from "./surface";
@@ -332,7 +333,15 @@ const GRAPHQL_COORDINATE =
 const GRPC_KEY =
   /^\/?((?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)\/([A-Za-z_][A-Za-z0-9_]*)$/u;
 const JSONRPC_METHOD = /^[^\s.]+(?:\.[^\s.]+)*$/u;
+/** What a method name never holds, and a JSON body or a call with its arguments does. */
+const JSONRPC_NOT_A_NAME = /[(){}[\]"]/u;
 const MCP_KEY = /^(tools\/call|resources\/read|prompts\/get)\s+(\S+)$/u;
+/** GraphQL's root operation types, as a schema names them unless it renames them. */
+const GRAPHQL_ROOT_TYPES: Readonly<Record<string, string>> = {
+  query: "Query",
+  mutation: "Mutation",
+  subscription: "Subscription",
+};
 const REST_KEY = /^([A-Za-z]+)\s+(\/\S*)$/u;
 
 const hasControlCharacter = (value: string): boolean => {
@@ -355,14 +364,20 @@ const refusedOperation = (detail: string): AssetIdentityRefusal => ({
  *
  * - **`graphql`** — a schema coordinate: the type and the field the request selected,
  *   `Query.orders`, `Mutation.refundOrder`. Never the client's operation name, which the
- *   client chooses. The endpoint that carried it is its transport.
+ *   client chooses. The endpoint that carried it is its transport. A root type is taken in
+ *   any case and kept as `Query`, `Mutation` or `Subscription` — `query.orders` is the
+ *   request's own keyword, and it is `Query.orders`; any other type name is kept as sent.
  * - **`grpc`** — the request path, `/package.Service/Method`. gRPC-web and Connect reach
  *   the same method and take the same key. The endpoint's path must end with it, which is
  *   the one check against the asset this makes: `path` is that path, when the caller has it.
- * - **`jsonrpc`** — the body's `method`. Its dotted prefixes become namespaces:
+ * - **`jsonrpc`** — the body's `method`, and only that: the bare name, not the JSON
+ *   around it and not a call with its arguments. Its dotted prefixes become namespaces:
  *   `orders.refund` is `refund` under `orders`.
  * - **`mcp`** — the MCP method and what it names: `tools/call <tool>`,
- *   `resources/read <uri template>`, `prompts/get <prompt>`.
+ *   `resources/read <uri template>`, `prompts/get <prompt>`. A resource's URI is read as
+ *   its template (`resourceUriTemplateOf`): `resources/read order://201` is kept as
+ *   `resources/read order://{id}`, so one resource a worker read does not become a node
+ *   of its own.
  * - **`rest`** — `METHOD /path`. Accepted so a model that names the protocol of a plain
  *   endpoint is not refused, and otherwise unused: the tree is built from the asset's own
  *   method and URL, and an agent's `rest` key never makes a template.
@@ -393,12 +408,15 @@ export const operationIdentityOf = (
           `'${key}' is not a GraphQL schema coordinate; a graphql key is a type and the field selected on it, like Query.orders or Mutation.refundOrder — not the client's operation name`,
         );
       }
+      const sent = match[1] ?? "";
+      const type = GRAPHQL_ROOT_TYPES[sent.toLowerCase()] ?? sent;
+      const field = match[2] ?? "";
       return {
         protocol: "graphql",
-        key,
+        key: `${type}.${field}`,
         steps: [
-          { level: "namespace", key: `graphql:${match[1] ?? ""}` },
-          { level: "operation", key: match[2] ?? "" },
+          { level: "namespace", key: `graphql:${type}` },
+          { level: "operation", key: field },
         ],
       };
     }
@@ -428,6 +446,11 @@ export const operationIdentityOf = (
       };
     }
     case "jsonrpc": {
+      if (JSONRPC_NOT_A_NAME.test(key)) {
+        return refusedOperation(
+          `'${key}' is not a JSON-RPC method name; a jsonrpc key is the bare method name from the request body, like orders.refund or eth_getBalance — not the JSON around it, and not a call with its arguments`,
+        );
+      }
       if (!JSONRPC_METHOD.test(key)) {
         return refusedOperation(
           `'${key}' is not a JSON-RPC method; a jsonrpc key is the request body's method, like orders.refund or eth_getBalance — no spaces, and no empty part between dots`,
@@ -447,15 +470,21 @@ export const operationIdentityOf = (
       const match = MCP_KEY.exec(key);
       if (match === null) {
         return refusedOperation(
-          `'${key}' is not an MCP operation; an mcp key is the MCP method and what it names: tools/call <tool name>, resources/read <uri template> or prompts/get <prompt name>, like tools/call search_orders`,
+          `'${key}' is not an MCP operation; an mcp key is the MCP method and what it names: tools/call <tool name>, resources/read <uri template> or prompts/get <prompt name>, like tools/call search_orders. A resource is keyed by its template, not by the one resource read: resources/read order://{id} is right, resources/read order://201 is wrong`,
         );
       }
+      const method = match[1] ?? "";
+      // A resource read is keyed by its template: one order read is not a node of its own.
+      const named =
+        method === "resources/read"
+          ? resourceUriTemplateOf(match[2] ?? "")
+          : (match[2] ?? "");
       return {
         protocol: "mcp",
-        key: `${match[1] ?? ""} ${match[2] ?? ""}`,
+        key: `${method} ${named}`,
         steps: [
-          { level: "namespace", key: `mcp:${match[1] ?? ""}` },
-          { level: "operation", key: match[2] ?? "" },
+          { level: "namespace", key: `mcp:${method}` },
+          { level: "operation", key: named },
         ],
       };
     }

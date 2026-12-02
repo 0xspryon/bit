@@ -20,6 +20,13 @@
  * is one **template** node, `{id}`, shared by every such segment under the same parent. That
  * is the only inference there is; the operator corrects it by merging and splitting.
  *
+ * The same inference reads an MCP resource's URI ({@link resourceUriTemplateOf}): a worker
+ * that keys a resource by the one it read — `resources/read order://201` — is recorded on
+ * `resources/read order://{id}`, the node every other order lands on. An MCP resource is
+ * one operation node whose key is the whole templated URI, so there is nothing for a merge
+ * or a split to take: those work on REST path nodes, one per segment, and read the raw
+ * segments back from the assets' own paths. A resource's raw URI is not kept anywhere.
+ *
  * ## The node path
  *
  * Every node has one canonical, printable path. It is what an agent passes back, verbatim,
@@ -75,7 +82,7 @@ export type OperationProtocol = typeof OperationProtocol.Type;
 
 /** What the `operation` parameter of `record_asset` and of an asset link says. */
 export const ASSET_OPERATION_DESCRIPTION =
-  "The API operation this request carried, when the URL does not show it. Leave it out (or null) for a plain HTTP endpoint: its operation is its method and path. graphql: the schema coordinate of the field selected, like Query.orders or Mutation.refundOrder (not the client's operation name). grpc (also gRPC-web and Connect): the request path, /package.Service/Method. jsonrpc: the body's method, like orders.refund. mcp: tools/call <tool name>, resources/read <uri template> or prompts/get <prompt name>. One operation per entry: a request that carried two is listed twice, once with each.";
+  "The API operation this request carried, when the URL does not show it. Leave it out (or null) for a plain HTTP endpoint: its operation is its method and path. graphql: the schema coordinate of the field selected, like Query.orders or Mutation.refundOrder (not the client's operation name). grpc (also gRPC-web and Connect): the request path, /package.Service/Method. jsonrpc: the body's method alone, like orders.refund. mcp: tools/call <tool name>, prompts/get <prompt name>, or resources/read <uri template> — the template every such resource shares, not the one resource you read: resources/read order://{id} is right, resources/read order://201 is wrong. One operation per entry: a request that carried two is listed twice, once with each.";
 
 /**
  * One declared operation, as `record_asset` and an observation's asset link take it.
@@ -90,7 +97,7 @@ export const AssetOperationInput = Schema.Struct({
   }),
   key: Schema.String.annotate({
     description:
-      "The operation in its protocol's own form: Mutation.refundOrder; /package.Service/Method; orders.refund; tools/call search_orders.",
+      "The operation in its protocol's own form: Mutation.refundOrder; /package.Service/Method; orders.refund; tools/call search_orders; resources/read order://{id}.",
   }),
 });
 export type AssetOperationInput = typeof AssetOperationInput.Type;
@@ -120,8 +127,30 @@ const NUMBER = /^\d+$/u;
 export const isIdSegment = (segment: string): boolean =>
   NUMBER.test(segment) || UUID.test(segment) || LONG_HEX.test(segment);
 
+/** What stands for an id-like part wherever the inference finds one. */
+const INFERRED_TEMPLATE = "{id}";
+
+/**
+ * An MCP resource URI with its id-like parts as `{id}`: `order://201` and `order://202` are
+ * both `order://{id}`, and `shop://orders/17/lines/3` is `shop://orders/{id}/lines/{id}`.
+ *
+ * The parts are what `/` separates after the scheme, up to a query or a fragment, each read
+ * by {@link isIdSegment} — the tree's one inference, here on a declared key. A URI that is
+ * already a template (`order://{id}`, `order://{order_id}`) comes back as it was.
+ */
+export const resourceUriTemplateOf = (uri: string): string => {
+  const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:/u.exec(uri)?.[0] ?? "";
+  const rest = uri.slice(scheme.length);
+  const cut = rest.search(/[?#]/u);
+  const path = cut === -1 ? rest : rest.slice(0, cut);
+  return `${scheme}${path
+    .split("/")
+    .map((part) => (isIdSegment(part) ? INFERRED_TEMPLATE : part))
+    .join("/")}${cut === -1 ? "" : rest.slice(cut)}`;
+};
+
 /** The key of the template node inference makes: `/{id}`. */
-export const INFERRED_TEMPLATE_KEY = "/{id}";
+export const INFERRED_TEMPLATE_KEY = `/${INFERRED_TEMPLATE}`;
 
 const TEMPLATE_KEY = /^\/\{([A-Za-z_][A-Za-z0-9_]*)\}$/u;
 

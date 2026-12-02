@@ -14,6 +14,7 @@ import {
   isOperationRefusal,
   operationIdentityOf,
   pathSegments,
+  resourceUriTemplateOf,
   segmentKeyOf,
   surfaceNodePath,
   type SurfaceNodeStep,
@@ -220,6 +221,76 @@ describe("an operation key's grammar (operationIdentityOf)", () => {
     expect(steps("rest", "get /orders/{id}")).toEqual(["GET /orders/{id}"]);
   });
 
+  test("an MCP resource is keyed by its template: the one resource a worker read becomes {id}, by the tree's own id inference", () => {
+    // What both weak models sent (ST1 review 1, M1), and what they should have.
+    for (const sent of ["order://201", "order://202", "order://{id}"]) {
+      expect(steps("mcp", `resources/read ${sent}`)).toEqual([
+        "resources/read order://{id}",
+        "namespace mcp:resources/read",
+        "operation order://{id}",
+      ]);
+    }
+    const template = (uri: string) => resourceUriTemplateOf(uri);
+    // Every id-like part, by `isIdSegment`: a number, a UUID, long hex.
+    expect(template("shop://orders/17/lines/3")).toBe(
+      "shop://orders/{id}/lines/{id}",
+    );
+    expect(
+      template("file:///exports/0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e/report"),
+    ).toBe("file:///exports/{id}/report");
+    expect(template("blob:0123456789abcdef")).toBe("blob:{id}");
+    // A query or a fragment is not a part of the path, and stays as sent.
+    expect(template("order://201?expand=lines#17")).toBe(
+      "order://{id}?expand=lines#17",
+    );
+    // Nothing id-like, a template with another name, and no scheme at all: as sent.
+    expect(template("config://app/v2")).toBe("config://app/v2");
+    expect(template("order://{order_id}")).toBe("order://{order_id}");
+    expect(template("orders/latest")).toBe("orders/latest");
+    // A tool or a prompt is named, never templated: `42` is a tool's name.
+    expect(steps("mcp", "tools/call 42")).toEqual([
+      "tools/call 42",
+      "namespace mcp:tools/call",
+      "operation 42",
+    ]);
+    expect(steps("mcp", "prompts/get 2024")).toEqual([
+      "prompts/get 2024",
+      "namespace mcp:prompts/get",
+      "operation 2024",
+    ]);
+  });
+
+  test("a GraphQL root type is taken in any case and kept as Query, Mutation or Subscription; any other type is kept as sent", () => {
+    for (const sent of ["query.orders", "QUERY.orders", "Query.orders"]) {
+      expect(steps("graphql", sent)).toEqual([
+        "Query.orders",
+        "namespace graphql:Query",
+        "operation orders",
+      ]);
+    }
+    expect(steps("graphql", "mutation.refundOrder")).toEqual([
+      "Mutation.refundOrder",
+      "namespace graphql:Mutation",
+      "operation refundOrder",
+    ]);
+    expect(steps("graphql", "subscription.orderChanged")).toEqual([
+      "Subscription.orderChanged",
+      "namespace graphql:Subscription",
+      "operation orderChanged",
+    ]);
+    // Not a root type: a schema's own names are case-sensitive, and the field always is.
+    expect(steps("graphql", "order.Total")).toEqual([
+      "order.Total",
+      "namespace graphql:order",
+      "operation Total",
+    ]);
+    expect(steps("graphql", "RootQuery.orders")).toEqual([
+      "RootQuery.orders",
+      "namespace graphql:RootQuery",
+      "operation orders",
+    ]);
+  });
+
   test("a key that does not read is refused with a sentence that shows a valid one", () => {
     expect(steps("graphql", "RefundOrder")).toContain(
       "like Query.orders or Mutation.refundOrder",
@@ -239,6 +310,30 @@ describe("an operation key's grammar (operationIdentityOf)", () => {
     expect(steps("mcp", "tools/list")).toContain(
       "tools/call <tool name>, resources/read <uri template> or prompts/get <prompt name>",
     );
+    // The refusal shows the wrong key beside the right one (ST1 review 1, M1).
+    expect(steps("mcp", "resources/read")).toContain(
+      "resources/read order://{id} is right, resources/read order://201 is wrong",
+    );
+    // A JSON-RPC key is the bare method name: not the body, and not a call.
+    for (const sent of [
+      '{"method":"orders.refund"}',
+      "orders.refund(1)",
+      "orders.refund()",
+      "orders[0]",
+    ]) {
+      expect(steps("jsonrpc", sent)).toContain(
+        "is not a JSON-RPC method name; a jsonrpc key is the bare method name from the request body, like orders.refund",
+      );
+    }
+    // Names that are names: a slash, a dollar sign, an underscore, a colon.
+    for (const sent of [
+      "textDocument/didOpen",
+      "$/cancelRequest",
+      "eth_getBalance",
+      "ns:method",
+    ]) {
+      expect(steps("jsonrpc", sent)).toBeArray();
+    }
     expect(steps("rest", "/orders")).toContain(
       "leave operation out for a plain HTTP endpoint",
     );
@@ -541,6 +636,68 @@ describe("nodes from recorded assets", () => {
     ]);
     // Raw assets stay the leaves: three endpoints, however many operations.
     expect(read.assets).toBe(3);
+  });
+
+  test("MCP resources: two resources read, each keyed by its own URI, land on one templated node — from record_asset and from an observation's links alike", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "POST", "/mcp", {
+          protocol: "mcp",
+          key: "resources/read order://201",
+        });
+        yield* endpoint(store, "POST", "/mcp", {
+          protocol: "mcp",
+          key: "resources/read order://202",
+        });
+        yield* endpoint(store, "POST", "/mcp", {
+          protocol: "mcp",
+          key: "tools/call search_orders",
+        });
+        const observed = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: nextOperation(),
+            assets: [
+              {
+                url: `${BASE}/mcp`,
+                method: "POST",
+                relation: "tested",
+                operation: {
+                  protocol: "mcp",
+                  key: "resources/read order://203",
+                },
+              },
+              {
+                url: `${BASE}/mcp`,
+                method: "POST",
+                relation: "tested",
+                operation: {
+                  protocol: "mcp",
+                  key: "resources/read order://{id}",
+                },
+              },
+            ],
+          }),
+        );
+        return {
+          observed: observed.observationId,
+          tree: yield* treeLines(store),
+          rows: yield* count(sql, "observation_nodes"),
+        };
+      }),
+    );
+    expect(read.tree).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/mcp [namespace] 0/0",
+      "POST shop.test:8080/mcp [transport] 1/0",
+      "POST shop.test:8080/mcp mcp:resources/read [namespace] 0/0",
+      // Orders 201, 202 and 203 and the template itself: one node, one observation.
+      "POST shop.test:8080/mcp mcp:resources/read order://{id} [operation] 0/1",
+      "POST shop.test:8080/mcp mcp:tools/call [namespace] 0/0",
+      "POST shop.test:8080/mcp mcp:tools/call search_orders [operation] 0/0",
+    ]);
+    // The two entries named one operation, so the link is recorded on it once.
+    expect(read.rows).toBe(1);
   });
 
   test("gRPC: the asset hangs on its method under the host's grpc:/ transport, gRPC-web is the same method, and an asset first recorded plain is re-hung with its observation and its old REST nodes are gone", async () => {
