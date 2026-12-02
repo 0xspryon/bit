@@ -12,6 +12,7 @@ import {
   catalogueEntryOf,
   roundStoppedByServer,
   roundTriggerWords,
+  stageNotNeeded,
   type HarnessInstanceView,
   type IntentView,
   type PlanRoundView,
@@ -70,10 +71,13 @@ export class PlannerView {
   /** Picks a stage; a stage's own panels differ, so an unavailable one falls back. */
   pickStage(stage: RoundStageView): void {
     this.stage = stage.stage;
-    if (stage.kind === "main" && this.panel === "drafts")
-      this.panel = "promoted";
-    if (stage.kind === "challenger" && this.panel === "promoted")
-      this.panel = "drafts";
+    if (!stagePanels(stage).includes(this.panel))
+      this.panel =
+        stage.kind === "main" && this.panel === "drafts"
+          ? "promoted"
+          : stage.kind === "challenger" && this.panel === "promoted"
+            ? "drafts"
+            : "transcript";
   }
 
   /** Reads one round's drafts and what its main agent promoted or closed. */
@@ -169,9 +173,32 @@ export class PlannerView {
 
 /* ── The words ─────────────────────────────────────────────────────────────── */
 
-/** "Challenger 2", "Main agent". */
+/** "Butler", "Challenger 2", "Main agent". */
 export const stageLabel = (stage: Pick<RoundStageView, "kind" | "stage">) =>
-  stage.kind === "main" ? "Main agent" : `Challenger ${String(stage.stage)}`;
+  stage.kind === "main"
+    ? "Main agent"
+    : stage.kind === "butler"
+      ? "Butler"
+      : `Challenger ${String(stage.stage)}`;
+
+/**
+ * The panels beside a stage. A challenger saves drafts, the main agent promotes them; the
+ * butler (surface tree ST3b-1) does neither — it steers, stops and resolves notes — so it
+ * has its transcript and what it was sent, and no third panel to be empty in.
+ */
+export const stagePanels = (
+  stage: Pick<RoundStageView, "kind"> | undefined,
+): readonly StagePanel[] =>
+  stage?.kind === "main"
+    ? ["transcript", "promoted", "briefing"]
+    : stage?.kind === "butler"
+      ? ["transcript", "briefing"]
+      : ["transcript", "drafts", "briefing"];
+
+/** The chain's stages: every stage but the butler, which runs before the chain. */
+export const chainStages = <S extends Pick<RoundStageView, "kind">>(
+  stages: readonly S[],
+): readonly S[] => stages.filter((stage) => stage.kind !== "butler");
 
 /**
  * A stage's status as a word, telling a stage this server's stop cut from one the operator's
@@ -182,7 +209,10 @@ export const stageWord = (
 ): string =>
   stage.status === "interrupted" && stage.failure === STAGE_STOPPED_BY_SERVER
     ? "cut by a server stop"
-    : stageStatusWord(stage.status);
+    : // A butler with an empty inbox (surface tree ST3b-1): skipped, and nothing failed.
+      stageNotNeeded(stage)
+      ? "skipped · nothing to do"
+      : stageStatusWord(stage.status);
 
 /**
  * How a round stands or ended, in a word: the round list's chip and the heading's lead. A
@@ -263,6 +293,11 @@ export const stageMarker = (
   stage: RoundStageView,
   stages: readonly RoundStageView[] = [],
 ): string => {
+  // The butler is handed its inbox, never the briefing or a draft (surface tree ST3b-1).
+  if (stage.kind === "butler")
+    return stageNotNeeded(stage)
+      ? "Butler · no session: nothing to do"
+      : "Butler · fresh session · input: its inbox — the workers running now and your unresolved notes";
   const before = stages.filter((each) => each.stage < stage.stage);
   const opened =
     stage.startedAt !== null &&
@@ -292,10 +327,13 @@ const earlier = (stage: number): string =>
 export const roundProgress = (round: PlanRoundView): string => {
   if (round.status === "running") {
     const running = round.stages.find((stage) => stage.status === "running");
+    // "Challenger 2 of 3" counts the chain; the butler is before it, and is said alone.
     const at =
       running === undefined
         ? "between stages"
-        : `${stageLabel(running)} of ${String(round.stages.length)}`;
+        : running.kind === "butler"
+          ? "Butler"
+          : `${stageLabel(running)} of ${String(chainStages(round.stages).length)}`;
     return `${at} · ${
       round.intentsAdded === 0
         ? "nothing promoted yet"
@@ -330,13 +368,22 @@ export const roundStartedBy = (round: PlanRoundView): string => {
     : words;
 };
 
-/** "5 stages · 1 skipped", "main agent only". */
+/**
+ * "5 stages · 1 skipped", "main agent only" — and "butler + 5 stages" when the round's
+ * butler had something to do (surface tree ST3b-1). The count is the chain's. A butler with
+ * an empty inbox is not said at all, and is never one of the "skipped": nothing failed.
+ */
 export const roundShape = (round: PlanRoundView): string => {
-  if (round.stages.length <= 1) return "main agent only";
+  const chain = chainStages(round.stages);
+  const butler = round.stages.find((stage) => stage.kind === "butler");
+  const lead =
+    butler === undefined || stageNotNeeded(butler) ? "" : "butler + ";
   const skipped = round.stages.filter(
-    (stage) => stage.status === "skipped",
+    (stage) => stage.status === "skipped" && !stageNotNeeded(stage),
   ).length;
-  return `${String(round.stages.length)} stages${skipped === 0 ? "" : ` · ${String(skipped)} skipped`}`;
+  const failed = skipped === 0 ? "" : ` · ${String(skipped)} skipped`;
+  if (chain.length <= 1) return `${lead}main agent only${failed}`;
+  return `${lead}${String(chain.length)} stages${failed}`;
 };
 
 /** A promoted intent's chip (H3b). */

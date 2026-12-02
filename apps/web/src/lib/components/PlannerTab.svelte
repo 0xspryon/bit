@@ -25,7 +25,11 @@
    * Not yet: the T9 opening preview.
    */
   import When from "./When.svelte";
-  import { goalNeverStarted, steerNotDeliveredWords } from "@bit/contracts";
+  import {
+    goalNeverStarted,
+    stageNotNeeded,
+    steerNotDeliveredWords,
+  } from "@bit/contracts";
   import { tick, untrack } from "svelte";
 
   import {
@@ -54,6 +58,7 @@
     stageLabel,
     stageMarker,
     stageModel,
+    stagePanels,
     stageWord,
     roundEndWord,
     type StagePanel,
@@ -88,11 +93,7 @@
       stages.at(-1),
   );
   let live = $derived(selected?.status === "running");
-  let panels = $derived<readonly StagePanel[]>(
-    stage?.kind === "main"
-      ? ["transcript", "promoted", "briefing"]
-      : ["transcript", "drafts", "briefing"],
-  );
+  let panels = $derived<readonly StagePanel[]>(stagePanels(stage));
   let panel = $derived(panels.includes(view.panel) ? view.panel : "transcript");
   let roundDrafts = $derived(
     view.drafts?.key === selected?.roundId && view.drafts?.state === "ready"
@@ -151,7 +152,8 @@
       case "promoted":
         return `Promoted · ${String(roundDrafts?.promoted.length ?? 0)}`;
       case "briefing":
-        return "Briefing";
+        // The butler is handed its inbox, not the goal's briefing (surface tree ST3b-1).
+        return stage?.kind === "butler" ? "Inbox" : "Briefing";
     }
   };
 
@@ -755,10 +757,19 @@
                 tool rows and thinking as the goal chat and the attempt page, read-only. The
                 marker says what the stage was given; a challenger's brief sits under it.
               -->
-              {#if stage.status === "skipped" && stage.failure !== null}
+              {#if stageNotNeeded(stage)}
+                <!-- A butler with an empty inbox (ST3b-1): skipped, and nothing failed. -->
+                <p class="not-needed" role="status">
+                  Not run this round: no worker of this goal was running and no
+                  note of yours was waiting. The round went straight to its
+                  chain.
+                </p>
+              {:else if stage.status === "skipped" && stage.failure !== null}
                 <p class="skipped" role="status">
-                  Skipped: {stage.failure.replace(/\.+$/, "")}. The chain
-                  carried on.
+                  Skipped: {stage.failure.replace(/\.+$/, "")}. {stage.kind ===
+                  "butler"
+                    ? "The round carried on with its chain; what the butler did not finish waits for the next round."
+                    : "The chain carried on."}
                 </p>
               {/if}
               {#if view.narration?.key === stageKey && view.narration.state === "failed"}
@@ -917,7 +928,9 @@
               {#if view.briefing?.key === stageKey && view.briefing.state === "ready"}
                 {#if view.briefing.value.text === ""}
                   <p class="hint">
-                    Nothing was sent to this stage: it never started.
+                    {stageNotNeeded(stage)
+                      ? "Nothing was sent: the butler had nothing to do, so no session was started."
+                      : "Nothing was sent to this stage: it never started."}
                   </p>
                 {:else}
                   <div class="briefing-bar">
@@ -1475,6 +1488,11 @@
   .skipped {
     font-size: 12px;
     color: var(--state-fg-warning, var(--text-muted));
+  }
+  /* A butler with nothing to do: said plainly, not as a warning. */
+  .not-needed {
+    font-size: 12px;
+    color: var(--text-muted);
   }
   .drafts {
     display: flex;
