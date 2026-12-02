@@ -73,6 +73,8 @@ import {
   SessionGuard,
   TargetNotFound,
   TargetRefused,
+  SurfaceChangeRefused,
+  SurfacePathUnknown,
   TargetUnavailable,
   Unauthenticated,
   type AgentSessionActivity,
@@ -169,6 +171,7 @@ import {
   type StoredSteer,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import type { SurfaceRefused } from "../persistence/surfaceStore";
 import type { FactWriteRefused } from "../persistence/factStore";
 import type { StoredStage } from "../persistence/chainStore";
 import {
@@ -703,6 +706,21 @@ const factsAfter = <E extends { readonly _tag: string }>(
       );
     }),
   );
+
+/**
+ * A surface refusal as the contract's two errors: a path that names no node is a `404`
+ * with the nearest paths that exist, and a change the tree cannot do is a `409`.
+ */
+const surfaceRefusal = (
+  refused: SurfaceRefused,
+): SurfacePathUnknown | SurfaceChangeRefused =>
+  refused.reason === "unknown_path"
+    ? new SurfacePathUnknown({
+        path: refused.path,
+        nearest: refused.nearest,
+        detail: refused.detail,
+      })
+    : new SurfaceChangeRefused({ detail: refused.detail });
 
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
@@ -3182,6 +3200,79 @@ const fleetHandlers = HttpApiBuilder.group(
             assetView(entry.asset, entry.scope, linked.get(entry.asset.id)),
           ),
         };
+      }),
+
+      /** One target's surface tree: the skeleton, with counts (surface tree ST1). */
+      surface: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const nodes = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.surfaceTree(row.targetId),
+        ).pipe(Effect.orDie);
+        return { nodes };
+      }),
+
+      /** The node one path names, or the nearest paths that exist. */
+      surfaceNode: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          store.resolveSurfacePath(row.targetId, query.path),
+        ).pipe(
+          // A read changes nothing, so the one refusal it has is the unknown path.
+          Effect.catchTag("SurfaceRefused", (refused) => {
+            const refusal = surfaceRefusal(refused);
+            return refusal._tag === "SurfacePathUnknown"
+              ? Effect.fail(refusal)
+              : Effect.die(refused);
+          }),
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+        );
+      }),
+
+      /**
+       * The operator's two corrections to the tree. Each is one transaction in the store,
+       * and the tree is read after it, on the same connection: what the browser gets back
+       * is the tree the correction left.
+       */
+      mergeSurfaceNodes: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const path = yield* store.mergeSurfaceNodes(row.targetId, {
+              paths: payload.paths,
+              ...(payload.name === undefined ? {} : { name: payload.name }),
+            });
+            return {
+              paths: [path],
+              nodes: yield* store.surfaceTree(row.targetId),
+            };
+          }),
+        ).pipe(
+          Effect.catchTag("SurfaceRefused", (refused) =>
+            Effect.fail(surfaceRefusal(refused)),
+          ),
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+        );
+      }),
+
+      splitSurfaceTemplate: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const paths = yield* store.splitSurfaceTemplate(row.targetId, {
+              path: payload.path,
+              segments: payload.segments,
+            });
+            return { paths, nodes: yield* store.surfaceTree(row.targetId) };
+          }),
+        ).pipe(
+          Effect.catchTag("SurfaceRefused", (refused) =>
+            Effect.fail(surfaceRefusal(refused)),
+          ),
+          Effect.catchTag("FleetError", Effect.die),
+          Effect.catchTag("DatabaseError", Effect.die),
+        );
       }),
 
       /** One target's authored scope, and the block an agent would be given now. */

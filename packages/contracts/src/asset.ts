@@ -19,8 +19,15 @@ import { Schema } from "effect";
 
 import { InconclusiveReason } from "./inconclusiveReason";
 import { ObservationAssetRelation, ObservationOutcome } from "./observation";
-import { nullableWord } from "./none";
+import { nullableWord, optionalNone } from "./none";
 import { normaliseHost, ScopeState } from "./scope";
+import {
+  ASSET_OPERATION_DESCRIPTION,
+  AssetOperationInput,
+  resourceUriTemplateOf,
+  type OperationProtocol,
+  type SurfaceLevel,
+} from "./surface";
 
 /**
  * The asset kinds this build knows.
@@ -104,13 +111,28 @@ const kindMatchesMethod = Schema.makeFilter<{
   { expected: "an endpoint with a method, or a host without one" },
 );
 
-export const RecordAssetInput = Schema.Struct(recordAssetInputFields).check(
-  kindMatchesMethod,
-);
+/**
+ * `record_asset`'s own fields: the shared ones and the operation the endpoint carries
+ * (surface tree ST1). The importer's input does not take one: a program page names hosts
+ * and URLs, not operations.
+ */
+const recordAssetOwnFields = {
+  ...recordAssetInputFields,
+  /**
+   * The operation this endpoint carries when the URL does not show it. Absent and null both
+   * mean none (optional nulls): the endpoint is then its method on its path.
+   */
+  operation: optionalNone(AssetOperationInput, {
+    description: ASSET_OPERATION_DESCRIPTION,
+  }),
+};
+
+export const RecordAssetInput =
+  Schema.Struct(recordAssetOwnFields).check(kindMatchesMethod);
 export type RecordAssetInput = typeof RecordAssetInput.Type;
 
 /** The canonical wire encoding of {@link RecordAssetInput}. */
-export const RecordAssetInputWire = Schema.Struct(recordAssetInputFields)
+export const RecordAssetInputWire = Schema.Struct(recordAssetOwnFields)
   .check(kindMatchesMethod)
   .pipe(Schema.encodeKeys({ operationId: "operation_id" }));
 
@@ -271,6 +293,222 @@ export const isAssetIdentityRefusal = (
   value: AssetIdentity | AssetIdentityRefusal,
 ): value is AssetIdentityRefusal => "_tag" in value;
 
+/**
+ * The key of the host node an asset belongs under (surface tree ST1): `host:port`, an IPv6
+ * host bracketed. It is a host asset's own identity, and the authority inside an
+ * endpoint's.
+ */
+export const surfaceHostKeyOf = (
+  identity: Pick<AssetIdentity, "host" | "port">,
+): string => `${authorityOf(identity.host)}:${String(identity.port)}`;
+
+/** One node an operation adds below what carries it, from the top down. */
+export interface OperationStep {
+  readonly level: Exclude<SurfaceLevel, "host">;
+  readonly key: string;
+}
+
+/**
+ * One declared operation, reduced (surface tree ST1): its protocol, its canonical key, and
+ * the nodes it is in the surface tree.
+ *
+ * `steps` hang below the endpoint that carries the operation — the transport — for
+ * `graphql`, `jsonrpc` and `mcp`, and below the host for `grpc`, whose first step is the
+ * host's `grpc:/` transport. The first step's key carries the protocol (`graphql:Mutation`),
+ * which is what lets one endpoint carry two protocols without their keys colliding. `rest`
+ * has no steps: the endpoint's own method and path are its operation.
+ */
+export interface OperationIdentity {
+  readonly protocol: OperationProtocol;
+  /** The key as bit prints it: trimmed, a gRPC key with its leading slash. */
+  readonly key: string;
+  readonly steps: readonly OperationStep[];
+}
+
+/** The longest operation key bit keeps. */
+export const OPERATION_KEY_MAX = 300;
+
+const GRAPHQL_COORDINATE =
+  /^([_A-Za-z][_0-9A-Za-z]*)\.([_A-Za-z][_0-9A-Za-z]*)$/u;
+const GRPC_KEY =
+  /^\/?((?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)\/([A-Za-z_][A-Za-z0-9_]*)$/u;
+const JSONRPC_METHOD = /^[^\s.]+(?:\.[^\s.]+)*$/u;
+/** What a method name never holds, and a JSON body or a call with its arguments does. */
+const JSONRPC_NOT_A_NAME = /[(){}[\]"]/u;
+const MCP_KEY = /^(tools\/call|resources\/read|prompts\/get)\s+(\S+)$/u;
+/** GraphQL's root operation types, as a schema names them unless it renames them. */
+const GRAPHQL_ROOT_TYPES: Readonly<Record<string, string>> = {
+  query: "Query",
+  mutation: "Mutation",
+  subscription: "Subscription",
+};
+const REST_KEY = /^([A-Za-z]+)\s+(\/\S*)$/u;
+
+const hasControlCharacter = (value: string): boolean => {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+};
+
+const refusedOperation = (detail: string): AssetIdentityRefusal => ({
+  _tag: "refused",
+  detail,
+});
+
+/**
+ * The canonical form of one declared operation, or an instructive refusal (surface tree
+ * ST1). {@link assetIdentityOf}'s sibling: pure, and the only place a key's grammar is
+ * decided.
+ *
+ * - **`graphql`** — a schema coordinate: the type and the field the request selected,
+ *   `Query.orders`, `Mutation.refundOrder`. Never the client's operation name, which the
+ *   client chooses. The endpoint that carried it is its transport. A root type is taken in
+ *   any case and kept as `Query`, `Mutation` or `Subscription` — `query.orders` is the
+ *   request's own keyword, and it is `Query.orders`; any other type name is kept as sent.
+ * - **`grpc`** — the request path, `/package.Service/Method`. gRPC-web and Connect reach
+ *   the same method and take the same key. The endpoint's path must end with it, which is
+ *   the one check against the asset this makes: `path` is that path, when the caller has it.
+ * - **`jsonrpc`** — the body's `method`, and only that: the bare name, not the JSON
+ *   around it and not a call with its arguments. Its dotted prefixes become namespaces:
+ *   `orders.refund` is `refund` under `orders`.
+ * - **`mcp`** — the MCP method and what it names: `tools/call <tool>`,
+ *   `resources/read <uri template>`, `prompts/get <prompt>`. A resource's URI is read as
+ *   its template (`resourceUriTemplateOf`): `resources/read order://201` is kept as
+ *   `resources/read order://{id}`, so one resource a worker read does not become a node
+ *   of its own.
+ * - **`rest`** — `METHOD /path`. Accepted so a model that names the protocol of a plain
+ *   endpoint is not refused, and otherwise unused: the tree is built from the asset's own
+ *   method and URL, and an agent's `rest` key never makes a template.
+ *
+ * The key is trimmed and nothing else is normalised: every part of it is case-sensitive in
+ * its protocol.
+ */
+export const operationIdentityOf = (
+  input: { readonly protocol: OperationProtocol; readonly key: string },
+  path?: string | null,
+): OperationIdentity | AssetIdentityRefusal => {
+  const key = input.key.trim();
+  if (key === "") {
+    return refusedOperation(
+      `an operation needs a key; leave operation out for a plain HTTP endpoint`,
+    );
+  }
+  if (key.length > OPERATION_KEY_MAX || hasControlCharacter(key)) {
+    return refusedOperation(
+      `an operation key is one line of at most ${String(OPERATION_KEY_MAX)} characters`,
+    );
+  }
+  switch (input.protocol) {
+    case "graphql": {
+      const match = GRAPHQL_COORDINATE.exec(key);
+      if (match === null) {
+        return refusedOperation(
+          `'${key}' is not a GraphQL schema coordinate; a graphql key is a type and the field selected on it, like Query.orders or Mutation.refundOrder — not the client's operation name`,
+        );
+      }
+      const sent = match[1] ?? "";
+      const type = GRAPHQL_ROOT_TYPES[sent.toLowerCase()] ?? sent;
+      const field = match[2] ?? "";
+      return {
+        protocol: "graphql",
+        key: `${type}.${field}`,
+        steps: [
+          { level: "namespace", key: `graphql:${type}` },
+          { level: "operation", key: field },
+        ],
+      };
+    }
+    case "grpc": {
+      const match = GRPC_KEY.exec(key);
+      if (match === null) {
+        return refusedOperation(
+          `'${key}' is not a gRPC method path; a grpc key is /package.Service/Method, like /acme.orders.v1.OrderService/GetOrder`,
+        );
+      }
+      const canonical = `/${match[1] ?? ""}/${match[2] ?? ""}`;
+      if (path !== undefined && path !== null && !path.endsWith(canonical)) {
+        return refusedOperation(
+          `the grpc key ${canonical} is not the path of this URL (${path}); a gRPC, gRPC-web or Connect request's path ends with /package.Service/Method, and that is its key`,
+        );
+      }
+      return {
+        protocol: "grpc",
+        key: canonical,
+        steps: [
+          { level: "transport", key: "grpc:/" },
+          ...(match[1] ?? "")
+            .split(".")
+            .map((part): OperationStep => ({ level: "namespace", key: part })),
+          { level: "operation", key: `/${match[2] ?? ""}` },
+        ],
+      };
+    }
+    case "jsonrpc": {
+      if (JSONRPC_NOT_A_NAME.test(key)) {
+        return refusedOperation(
+          `'${key}' is not a JSON-RPC method name; a jsonrpc key is the bare method name from the request body, like orders.refund or eth_getBalance — not the JSON around it, and not a call with its arguments`,
+        );
+      }
+      if (!JSONRPC_METHOD.test(key)) {
+        return refusedOperation(
+          `'${key}' is not a JSON-RPC method; a jsonrpc key is the request body's method, like orders.refund or eth_getBalance — no spaces, and no empty part between dots`,
+        );
+      }
+      const parts = key.split(".");
+      return {
+        protocol: "jsonrpc",
+        key,
+        steps: parts.map((part, index): OperationStep => ({
+          level: index === parts.length - 1 ? "operation" : "namespace",
+          key: index === 0 ? `jsonrpc:${part}` : part,
+        })),
+      };
+    }
+    case "mcp": {
+      const match = MCP_KEY.exec(key);
+      if (match === null) {
+        return refusedOperation(
+          `'${key}' is not an MCP operation; an mcp key is the MCP method and what it names: tools/call <tool name>, resources/read <uri template> or prompts/get <prompt name>, like tools/call search_orders. A resource is keyed by its template, not by the one resource read: resources/read order://{id} is right, resources/read order://201 is wrong`,
+        );
+      }
+      const method = match[1] ?? "";
+      // A resource read is keyed by its template: one order read is not a node of its own.
+      const named =
+        method === "resources/read"
+          ? resourceUriTemplateOf(match[2] ?? "")
+          : (match[2] ?? "");
+      return {
+        protocol: "mcp",
+        key: `${method} ${named}`,
+        steps: [
+          { level: "namespace", key: `mcp:${method}` },
+          { level: "operation", key: named },
+        ],
+      };
+    }
+    case "rest": {
+      const match = REST_KEY.exec(key);
+      if (match === null) {
+        return refusedOperation(
+          `'${key}' is not a REST operation; a rest key is the method and path, like GET /orders/{id} — or leave operation out for a plain HTTP endpoint, whose operation bit reads from method and url`,
+        );
+      }
+      return {
+        protocol: "rest",
+        key: `${(match[1] ?? "").toUpperCase()} ${match[2] ?? ""}`,
+        steps: [],
+      };
+    }
+  }
+};
+
+/** Whether {@link operationIdentityOf} refused. */
+export const isOperationRefusal = (
+  value: OperationIdentity | AssetIdentityRefusal,
+): value is AssetIdentityRefusal => "_tag" in value;
+
 /** What `record_asset` returns. */
 export const RecordAssetResult = Schema.Struct({
   assetId: Schema.String,
@@ -303,6 +541,23 @@ export const RecordAssetResult = Schema.Struct({
   scopeState: Schema.Literals(["in", "out"]),
   /** What decided {@link RecordAssetResult.scopeState}, in words the agent can act on. */
   scopeDetail: Schema.String,
+  /**
+   * The surface node the asset hangs on, by its path (surface tree ST1; review 1, N5): its
+   * method on its path with the tree's templates (`GET 127.0.0.1:8080/api/orders/{id}`),
+   * its gRPC method (`127.0.0.1:8443 grpc:/acme.v1.Orders/Get`), or its host. It is what
+   * names the place the asset has in the tree.
+   *
+   * Optional only for a receipt stored before the field existed, which replays without it.
+   */
+  node: Schema.optionalKey(Schema.String),
+  /**
+   * The node of the operation this call declared, by its path — the key as bit keeps it,
+   * which is not always as it was sent: `resources/read order://201` is kept as
+   * `POST 127.0.0.1:8080/mcp mcp:resources/read order://{id}`. Absent when no operation
+   * was declared, for `rest` (which adds no node), and for a gRPC method, which is
+   * {@link RecordAssetResult.node} itself.
+   */
+  operationNode: Schema.optionalKey(Schema.String),
 });
 export type RecordAssetResult = typeof RecordAssetResult.Type;
 
@@ -320,6 +575,7 @@ export const RecordAssetResultWire = RecordAssetResult.pipe(
     assetId: "asset_id",
     scopeState: "scope_state",
     scopeDetail: "scope_detail",
+    operationNode: "operation_node",
   }),
 );
 

@@ -180,6 +180,14 @@ const count = (payload: unknown, name: string): number => {
   return typeof value === "number" ? value : 0;
 };
 
+/** A payload field that is a list of strings; anything else in it is left out. */
+const texts = (payload: unknown, name: string): readonly string[] => {
+  const value = field(payload, name);
+  return Array.isArray(value)
+    ? value.filter((each): each is string => typeof each === "string")
+    : [];
+};
+
 /**
  * Whether a write record says it changed something.
  *
@@ -1012,6 +1020,36 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body: `You asked for ${text(event.payload, "observationId")} to be checked again; a fresh triager session checks the stored claim.`,
         outcome: null,
       };
+    // The operator's corrections to the surface tree (surface tree ST1; review 1, L4):
+    // plain lines in words, like the goal defaults below. The paths are the payload's, as
+    // the nodes stood — the record of the change; the node id beside them is not, since a
+    // later merge or split may delete that node.
+    case "surface.merged": {
+      const merged = texts(event.payload, "merged");
+      const into = text(event.payload, "into");
+      return {
+        ...base,
+        kind: "record.other",
+        headline: "Surface nodes merged",
+        body:
+          merged.length === 1
+            ? `The operator made ${merged[0] ?? ""} the template ${into}. What is recorded under it from now on lands in that template.`
+            : `The operator merged ${merged.join(" and ")} into the template ${into}. What is recorded under those segments from now on lands in that template.`,
+        outcome: null,
+      };
+    }
+    case "surface.split": {
+      const segments = texts(event.payload, "segments");
+      const into = texts(event.payload, "into");
+      const one = segments.length === 1;
+      return {
+        ...base,
+        kind: "record.other",
+        headline: "Surface template split",
+        body: `The operator took ${segments.map((segment) => `'${segment}'`).join(", ")} out of the template ${text(event.payload, "template")}: ${into.join(", ")} ${one ? "is its own node" : "are their own nodes"} now, and what is recorded under ${one ? "that segment" : "those segments"} from now on stays there.`,
+        outcome: null,
+      };
+    }
     case "goal.defaults.saved":
       return {
         ...base,

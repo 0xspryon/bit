@@ -53,7 +53,14 @@ at least one, or bit refuses it and nothing is recorded:
 Use the absolute URL you actually called (http://host:port/path). List each asset once per
 relation for the whole observation, not once per case. bit records an endpoint it has not
 seen yet, so you need not call record_asset for it first. A URL bit cannot read refuses the
-whole observation and nothing is recorded: fix that entry and send it again.`;
+whole observation and nothing is recorded: fix that entry and send it again.
+When one URL carries many operations — a GraphQL endpoint, a JSON-RPC or gRPC service, an
+MCP server — say which operation an entry is about, in its operation field:
+{ url, method, relation, operation: { protocol: "graphql", key: "Mutation.refundOrder" } }.
+The key is the operation in its protocol's own form: graphql Query.orders; grpc
+/package.Service/Method; jsonrpc the body's method, orders.refund; mcp tools/call <tool name>.
+List that endpoint once per operation you tested or used. Leave operation out for a plain
+HTTP endpoint. A key bit cannot read refuses the whole observation, like a URL it cannot read.`;
 
 /**
  * How a worker cites the stored proxy requests an observation rests on (findings loop F4).

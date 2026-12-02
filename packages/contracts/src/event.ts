@@ -126,6 +126,15 @@ import { Schema } from "effect";
  * recording one is the planner's own write and gets no event of its own in this build.
  */
 export const EventKind = Schema.Literals([
+  /*
+   * A worker recorded an asset. Written by `record_asset`, its payload names besides the
+   * asset where it hangs in the surface tree (`node`, a node path) and, when the call
+   * declared an operation on it, that operation as bit keeps it:
+   * `operation: { protocol, key, node }` (surface tree ST1; review 1, N5). Two events have
+   * neither: one written before those existed, and the one an observation writes for an
+   * asset its links name for the first time — that payload carries `observationId`, and
+   * where the observation is recorded is the observation's own rows.
+   */
   "asset.recorded",
   /**
    * An asset the scope importer read off a program page (D14).
@@ -245,6 +254,19 @@ export const EventKind = Schema.Literals([
   "fact.declined",
   "fact.edited",
   "fact.retired",
+  /*
+   * The operator's corrections to the surface tree (surface tree ST1), under
+   * `<targetId>/operator`: path segments merged into one template (`merged`, `into`), and
+   * raw segments taken back out of one (`template`, `segments`, `into`).
+   *
+   * **The paths in the payload are the record.** Each names nodes by their paths as they
+   * stood when the change was made, and a path can be read long after. The subject — the
+   * template node's id, also `nodeId` in the payload — is only a pointer to the node as it
+   * was then: a later merge or split may delete that node, so nothing should resolve it and
+   * expect a row (ST1 review 1, N2).
+   */
+  "surface.merged",
+  "surface.split",
 ]);
 export type EventKind = typeof EventKind.Type;
 

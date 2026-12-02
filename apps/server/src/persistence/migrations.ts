@@ -2777,6 +2777,168 @@ const sessionCompactions = statements(
 );
 
 /**
+ * ## `0038` — the surface tree: nodes and operations (surface tree ST1)
+ *
+ * The target's API as a tree, built from the assets and operations agents record. The
+ * grammar of a node's path and what each protocol's nodes are is in
+ * `contracts/surface.ts`; `surfaceStore.ts` is every read and write.
+ *
+ * - `surface_nodes` — one node: a host, a transport, a namespace or an operation. `key` is
+ *   the node's own part of its path (`127.0.0.1:8080`, `/orders`, `/{id}`, `GET`,
+ *   `graphql:Mutation`, `refundOrder`), unique under its parent. `protocol` is null for a
+ *   host, `rest` for a node made from a URL, and the declared protocol otherwise.
+ *   `inferred_template` marks the template node inference made for id-like segments, which
+ *   is where the next id-like segment under the same parent goes. No CHECK on `level` or
+ *   `protocol`, for the baseline's reason: the contract owns both sets and every read
+ *   decodes through it.
+ *   **SQLite treats two NULLs as distinct in a UNIQUE constraint**, so
+ *   `UNIQUE (target_id, parent_id, key)` does not hold for hosts, whose parent is null: the
+ *   partial index `surface_nodes_hosts` is what makes a target's host unique.
+ * - `surface_node_assets` — the node each asset hangs on, one row per asset: the host node
+ *   for a host asset; for an endpoint its method node (an operation, or a transport once an
+ *   operation was declared on it), or its gRPC method. Raw assets stay the leaves: `assets`
+ *   is untouched and an asset's identity is what it was.
+ * - `observation_nodes` — the nodes one observation is recorded on. Its own table and not a
+ *   column of `observation_assets`, because one `POST /graphql` asset can carry two
+ *   operations in one observation. `asset_id` is the link the row came from, which is what
+ *   lets a split move exactly the rows of the assets it moves. A link with no declared
+ *   operation is recorded on the asset's own node.
+ * - `surface_segment_rules` — the operator's corrections: under this parent, this raw path
+ *   segment belongs to this node. A merge writes one per literal segment it folds into a
+ *   template, and a split one per segment it takes out, so what is recorded later lands
+ *   where the operator put it and not where inference would.
+ *
+ * **Existing assets get their nodes here**, so a database from before this migration has a
+ * whole tree: each asset's REST chain (no operation was declared before now), and one
+ * `observation_nodes` row per `observation_assets` link. The inference below is a frozen
+ * copy of the contract's as it stood when this was written — a migration does not change
+ * when the contract later does.
+ */
+const surfaceTree = Effect.gen(function* () {
+  yield* statements(
+    `CREATE TABLE surface_nodes (
+       id TEXT PRIMARY KEY,
+       target_id TEXT NOT NULL,
+       parent_id TEXT REFERENCES surface_nodes(id),
+       level TEXT NOT NULL,
+       key TEXT NOT NULL,
+       protocol TEXT,
+       inferred_template INTEGER NOT NULL DEFAULT 0
+         CHECK (inferred_template IN (0, 1)),
+       created_at INTEGER NOT NULL,
+       UNIQUE (target_id, parent_id, key),
+       CHECK ((level = 'host') = (parent_id IS NULL)),
+       CHECK ((level = 'host') = (protocol IS NULL))
+     )`,
+    `CREATE UNIQUE INDEX surface_nodes_hosts
+       ON surface_nodes (target_id, key) WHERE parent_id IS NULL`,
+    `CREATE INDEX surface_nodes_by_parent ON surface_nodes (parent_id)`,
+    `CREATE TABLE surface_node_assets (
+       asset_id TEXT PRIMARY KEY REFERENCES assets(id),
+       node_id TEXT NOT NULL REFERENCES surface_nodes(id)
+     )`,
+    `CREATE INDEX surface_node_assets_by_node ON surface_node_assets (node_id)`,
+    `CREATE TABLE observation_nodes (
+       observation_id TEXT NOT NULL REFERENCES observations(id),
+       node_id TEXT NOT NULL REFERENCES surface_nodes(id),
+       relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')),
+       position INTEGER NOT NULL,
+       asset_id TEXT NOT NULL REFERENCES assets(id),
+       PRIMARY KEY (observation_id, node_id, asset_id, relation)
+     )`,
+    `CREATE INDEX observation_nodes_by_node ON observation_nodes (node_id)`,
+    `CREATE INDEX observation_nodes_by_asset ON observation_nodes (asset_id)`,
+    `CREATE TABLE surface_segment_rules (
+       parent_id TEXT NOT NULL REFERENCES surface_nodes(id),
+       segment TEXT NOT NULL,
+       node_id TEXT NOT NULL REFERENCES surface_nodes(id),
+       created_at INTEGER NOT NULL,
+       PRIMARY KEY (parent_id, segment)
+     )`,
+    `CREATE INDEX surface_segment_rules_by_node
+       ON surface_segment_rules (node_id)`,
+  );
+
+  const sql = yield* SqlClient.SqlClient;
+  const assets = yield* sql<{
+    readonly id: string;
+    readonly target_id: string;
+    readonly kind: string;
+    readonly host: string;
+    readonly port: number;
+    readonly method: string | null;
+    readonly path: string | null;
+    readonly first_seen_at: number;
+  }>`SELECT id, target_id, kind, host, port, method, path, first_seen_at
+       FROM assets ORDER BY first_seen_at, id`;
+  // Frozen copies of `isIdSegment` and of the host key (see the note above).
+  const idSegment = (segment: string): boolean =>
+    /^\d+$/u.test(segment) ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+      segment,
+    ) ||
+    /^[0-9a-f]{16,}$/iu.test(segment);
+  const made = new Map<string, string>();
+  let count = 0;
+  const node = Effect.fnUntraced(function* (
+    asset: (typeof assets)[number],
+    parentId: string | null,
+    level: string,
+    key: string,
+    protocol: string | null,
+    inferred: boolean,
+  ) {
+    const at = `${asset.target_id}\u0000${parentId ?? ""}\u0000${key}`;
+    const known = made.get(at);
+    if (known !== undefined) return known;
+    count += 1;
+    const id = `nod_0038_${String(count).padStart(6, "0")}`;
+    yield* sql`INSERT INTO surface_nodes
+        (id, target_id, parent_id, level, key, protocol, inferred_template, created_at)
+      VALUES (${id}, ${asset.target_id}, ${parentId}, ${level}, ${key}, ${protocol},
+              ${inferred ? 1 : 0}, ${asset.first_seen_at})`;
+    made.set(at, id);
+    return id;
+  });
+  for (const asset of assets) {
+    const authority = asset.host.includes(":") ? `[${asset.host}]` : asset.host;
+    let at = yield* node(
+      asset,
+      null,
+      "host",
+      `${authority}:${String(asset.port)}`,
+      null,
+      false,
+    );
+    if (asset.kind === "endpoint" && asset.method !== null) {
+      const path = asset.path ?? "/";
+      for (const segment of (path.startsWith("/") ? path.slice(1) : path).split(
+        "/",
+      )) {
+        const inferred = idSegment(segment);
+        at = yield* node(
+          asset,
+          at,
+          "namespace",
+          inferred ? "/{id}" : `/${segment}`,
+          "rest",
+          inferred,
+        );
+      }
+      at = yield* node(asset, at, "operation", asset.method, "rest", false);
+    }
+    yield* sql`INSERT INTO surface_node_assets (asset_id, node_id)
+      VALUES (${asset.id}, ${at})`;
+  }
+  yield* sql`INSERT INTO observation_nodes
+      (observation_id, node_id, relation, position, asset_id)
+    SELECT oa.observation_id, placed.node_id, oa.relation,
+           COALESCE(oa.position, 0), oa.asset_id
+      FROM observation_assets oa
+      JOIN surface_node_assets placed ON placed.asset_id = oa.asset_id`;
+});
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2832,6 +2994,7 @@ export const MIGRATIONS: Record<
   "0035_citations_and_triage": citationsAndTriage,
   "0036_intent_kinds": intentKinds,
   "0037_session_compactions": sessionCompactions,
+  "0038_surface_tree": surfaceTree,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

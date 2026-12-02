@@ -34,6 +34,7 @@ import {
   InconclusiveReason,
 } from "./inconclusiveReason";
 import { nullableWord, optionalNone, optionalNoneWord } from "./none";
+import { ASSET_OPERATION_DESCRIPTION, AssetOperationInput } from "./surface";
 import {
   CitedRequest,
   CitedRequestWire,
@@ -347,6 +348,14 @@ export const ObservationAssetInput = Schema.Struct({
     }),
   ),
   relation: ObservationAssetRelation,
+  /**
+   * The operation that request carried, when the URL does not show it (surface tree ST1).
+   * Absent and null both mean none. One per entry: an endpoint that carried two operations
+   * in one observation is listed twice, once with each.
+   */
+  operation: optionalNone(AssetOperationInput, {
+    description: ASSET_OPERATION_DESCRIPTION,
+  }),
 });
 export type ObservationAssetInput = typeof ObservationAssetInput.Type;
 

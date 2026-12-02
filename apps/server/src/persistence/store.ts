@@ -98,9 +98,11 @@ import {
   dimensionAddress,
   endsInNumberRefusal,
   isAssetIdentityRefusal,
+  isOperationRefusal,
   isScopeValueRefusal,
   normaliseHost,
   normaliseScopeEntry,
+  operationIdentityOf,
   parseDimensionAddress,
   scopeStateOf,
   type RejectIntentInput,
@@ -121,6 +123,10 @@ import {
   type RecordObservationInput,
   ObservationOutcome,
   type AssetIdentity,
+  type AssetIdentityRefusal,
+  type AssetOperationInput,
+  type OperationIdentity,
+  type OperationProtocol,
   type LinkedAssetResult,
   type ObservationAssetInput,
   type ObservationAssetLink,
@@ -156,6 +162,7 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
+import { makeSurfaceOperations, type SurfaceOperations } from "./surfaceStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
   ChainWriteRefused,
@@ -3349,6 +3356,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const windDownOperations = yield* makeWindDownOperations({ appendEvent });
   /** A session's compactions, recorded once each (`compactionStore.ts`, findings loop PC). */
   const compactionOperations = yield* makeCompactionOperations();
+  /** The surface tree: nodes, operations and templates (`surfaceStore.ts`, surface tree ST1). */
+  const surfaceOperations = yield* makeSurfaceOperations({ appendEvent });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -4300,6 +4309,7 @@ const makeStore = Effect.fnUntraced(function* () {
             }
 
             yield* checkAttemptAuthority(worker);
+            yield* refuseContradictingOperations(worker, input);
 
             const result = yield* insertObservation(worker, input, recordedAt);
             yield* insertObservationReceipt({
@@ -4400,6 +4410,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
           yield* checkAttemptAuthority(worker);
           yield* checkedObservation(worker, input);
+          yield* refuseContradictingOperations(worker, input);
 
           const claimKey = triageClaimKey(input.testedClaim);
           const counted = yield* dismissalCount(worker.attemptId, claimKey);
@@ -5602,12 +5613,45 @@ const makeStore = Effect.fnUntraced(function* () {
           WHERE asset_id = ${assetId}`,
   });
 
+  /**
+   * A declared operation reduced against the asset that carries it (surface tree ST1):
+   * undefined when none was declared, a refusal for a key that does not read or for one on
+   * a host — a host is a service, and an operation is one request to it.
+   */
+  const declaredOperation = (
+    operation: AssetOperationInput | undefined,
+    identity: AssetIdentity,
+  ): OperationIdentity | AssetIdentityRefusal | undefined => {
+    if (operation === undefined) return undefined;
+    if (identity.kind === "host") {
+      return {
+        _tag: "refused",
+        detail:
+          "a host carries no operation; an operation is declared on the endpoint that carried it, so send that request's url and method",
+      };
+    }
+    return operationIdentityOf(operation, identity.path);
+  };
+
   /** One asset link of `record_observation`, reduced to its identity (goal port G1). */
   interface ResolvedAssetLink {
     readonly url: string;
     readonly relation: ObservationAssetRelation;
     readonly identity: AssetIdentity;
+    /**
+     * The operations it declared (surface tree ST1), in the order sent: none for a plain
+     * link, and several when the worker listed the asset once per operation it carried.
+     * `entry` is the index in `assets` that declared it, for a refusal to name.
+     */
+    readonly operations: readonly DeclaredOperation[];
   }
+
+  /** One operation an asset link declared, with the `assets` entry that declared it. */
+  type DeclaredOperation = OperationIdentity & { readonly entry: number };
+
+  /** What a refused `assets[n].operation` is told after the reason. */
+  const OPERATION_REFUSAL_END =
+    "Nothing was recorded: fix that entry's operation or leave it out, and send the observation again";
 
   /**
    * Reduces `record_observation`'s `assets` to identities, or refuses the whole call (goal
@@ -5616,13 +5660,33 @@ const makeStore = Effect.fnUntraced(function* () {
    * method means an endpoint, none a host. An entry that cannot be read refuses with
    * `record_asset`'s own sentence, naming the entry. Duplicates — the same asset under the
    * same relation, however spelled — collapse onto the first, in the order sent.
+   *
+   * An entry's `operation` (surface tree ST1) is reduced with `operationIdentityOf` and
+   * refused the same way. An asset listed twice with two operations is one link that
+   * declared both: that is how one `POST /graphql` carries a query and a mutation in one
+   * observation. A host carries no operation, and `rest` adds none — the endpoint's method
+   * on its path is already its operation.
+   *
+   * One asset listed as a gRPC method and with an operation of another protocol is refused
+   * (ST1 review 1, L1): a gRPC method is the whole endpoint. What is already recorded of an
+   * asset is checked by {@link refuseContradictingOperations}, which reads the store.
    */
   const resolveObservationAssets = (
     entries: readonly ObservationAssetInput[],
   ): Effect.Effect<readonly ResolvedAssetLink[], MutationError> =>
     Effect.gen(function* () {
-      const seen = new Set<string>();
-      const links: ResolvedAssetLink[] = [];
+      const seen = new Map<
+        string,
+        {
+          readonly url: string;
+          readonly relation: ObservationAssetRelation;
+          readonly identity: AssetIdentity;
+          readonly operations: DeclaredOperation[];
+        }
+      >();
+      // What each asset was declared as, under any relation: gRPC, and anything else.
+      const grpc = new Map<string, string>();
+      const carried = new Map<string, OperationProtocol>();
       for (const [index, entry] of entries.entries()) {
         const method = entry.method ?? null;
         const identity = assetIdentityOf({
@@ -5636,13 +5700,88 @@ const makeStore = Effect.fnUntraced(function* () {
             detail: `assets[${String(index)}]: ${identity.detail}. Nothing was recorded: fix or drop that entry and send the observation again`,
           });
         }
+        const operation = declaredOperation(entry.operation, identity);
+        if (operation !== undefined && isOperationRefusal(operation)) {
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: `assets[${String(index)}].operation: ${operation.detail}. ${OPERATION_REFUSAL_END}`,
+          });
+        }
+        if (operation !== undefined && operation.steps.length > 0) {
+          const asset = `${identity.kind} ${identity.identity}`;
+          if (operation.protocol === "grpc") grpc.set(asset, operation.key);
+          else carried.set(asset, operation.protocol);
+          const method = grpc.get(asset);
+          const other = carried.get(asset);
+          if (method !== undefined && other !== undefined) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `assets[${String(index)}].operation: this observation lists ${identity.identity} as the gRPC method ${method} and with a ${other} operation; a gRPC method is the whole endpoint and carries nothing else, so it is one or the other. ${OPERATION_REFUSAL_END}`,
+            });
+          }
+        }
         const key = `${entry.relation} ${identity.kind} ${identity.identity}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        links.push({ url: entry.url, relation: entry.relation, identity });
+        const link = seen.get(key) ?? {
+          url: entry.url,
+          relation: entry.relation,
+          identity,
+          operations: [],
+        };
+        if (
+          operation !== undefined &&
+          operation.steps.length > 0 &&
+          !link.operations.some(
+            (each) =>
+              each.protocol === operation.protocol &&
+              each.key === operation.key,
+          )
+        ) {
+          link.operations.push({ ...operation, entry: index });
+        }
+        seen.set(key, link);
       }
+      const links: readonly ResolvedAssetLink[] = [...seen.values()];
       return links;
     });
+
+  /**
+   * Refuses an observation whose declared operations contradict what is already recorded of
+   * an asset it names (ST1 review 1, L1): `grpc` on an endpoint that carries operations of
+   * another protocol, or another protocol on an endpoint that is a gRPC method. Naming the
+   * entry, before anything is written and before a triage run is spent.
+   *
+   * Its own step and not part of {@link checkedObservation}, which a triaged positive runs
+   * again when it settles: a settle must not fail on what another worker declared while the
+   * triager ran. Such a late contradiction is recorded on the asset's own node instead
+   * (`placeAsset`).
+   */
+  const refuseContradictingOperations = Effect.fnUntraced(function* (
+    worker: AttemptCaller,
+    input: RecordObservationInput,
+  ) {
+    const links = yield* resolveObservationAssets(input.assets ?? []);
+    for (const link of links) {
+      if (link.operations.length === 0) continue;
+      const stored = yield* findAssetByIdentity({
+        targetId: worker.targetId,
+        kind: link.identity.kind,
+        identity: link.identity.identity,
+      }).pipe(Effect.mapError(lift("assets", link.identity.identity)));
+      if (Option.isNone(stored)) continue;
+      for (const operation of link.operations) {
+        const conflict = yield* surfaceOperations.declarationConflict({
+          assetId: stored.value.id,
+          operation,
+        });
+        if (conflict !== undefined) {
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: `assets[${String(operation.entry)}].operation: ${conflict}. ${OPERATION_REFUSAL_END}`,
+          });
+        }
+      }
+    }
+  });
 
   /**
    * The stored observation's target and the stored asset's, for the same-target rule (goal
@@ -5830,6 +5969,28 @@ const makeStore = Effect.fnUntraced(function* () {
           }).state,
         });
       }
+      // The nodes it is recorded on (surface tree ST1): each link's declared operations, or
+      // the node its asset hangs on. In this transaction, like the links above.
+      yield* surfaceOperations.linkObservationNodes({
+        targetId: worker.targetId,
+        observationId: input.observationId,
+        links: input.links.flatMap((link) => {
+          const asset = assets.get(
+            `${link.identity.kind} ${link.identity.identity}`,
+          );
+          return asset === undefined
+            ? []
+            : [
+                {
+                  assetId: asset.assetId,
+                  identity: link.identity,
+                  relation: link.relation,
+                  operations: link.operations,
+                },
+              ];
+        }),
+        at: input.recordedAt,
+      });
       return linked;
     });
 
@@ -6110,6 +6271,14 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: identity.detail,
             });
           }
+          // The operation it carries (surface tree ST1), reduced before anything is written.
+          const operation = declaredOperation(input.operation, identity);
+          if (operation !== undefined && isOperationRefusal(operation)) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `operation: ${operation.detail}`,
+            });
+          }
 
           /*
            * `created` is read off the insert, not off a timestamp.
@@ -6170,6 +6339,38 @@ const makeStore = Effect.fnUntraced(function* () {
             Effect.mapError(lift("asset_discoveries", asset.id)),
           );
 
+          // A declaration that contradicts where the asset hangs (ST1 review 1, L1) is
+          // refused here, and the failure rolls back the rows above: nothing is recorded.
+          const conflict =
+            operation === undefined
+              ? undefined
+              : yield* surfaceOperations.declarationConflict({
+                  assetId: asset.id,
+                  operation,
+                });
+          if (conflict !== undefined) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `operation: ${conflict}. Nothing was recorded`,
+            });
+          }
+
+          // Its place in the surface tree (surface tree ST1), in this transaction: the
+          // asset's node, and the nodes of the operation it declared. Both are named in
+          // the result and the event by their paths (ST1 review 1, N5).
+          const placed = yield* surfaceOperations.placeAsset({
+            targetId: worker.targetId,
+            assetId: asset.id,
+            identity,
+            operation,
+            at: recordedAt,
+          });
+          const node = yield* surfaceOperations.nodePath(placed.nodeId);
+          const operationNode =
+            placed.recordedOn === placed.nodeId
+              ? undefined
+              : yield* surfaceOperations.nodePath(placed.recordedOn);
+
           /*
            * The asset's scope state, reported on the write.
            *
@@ -6199,6 +6400,8 @@ const makeStore = Effect.fnUntraced(function* () {
             discoveries: discoveries.value,
             scopeState: scopeState.state,
             scopeDetail: describeScopeState(scopeState),
+            node,
+            ...(operationNode === undefined ? {} : { operationNode }),
           };
 
           yield* sql`INSERT INTO command_receipts (
@@ -6224,6 +6427,18 @@ const makeStore = Effect.fnUntraced(function* () {
               identity: identity.identity,
               created,
               discoveredAs: input.url,
+              // Where it hangs in the surface tree, and the operation this call declared
+              // on it — as bit keeps the key, with the node it is (ST1 review 1, N5).
+              node,
+              ...(operation === undefined || operation.steps.length === 0
+                ? {}
+                : {
+                    operation: {
+                      protocol: operation.protocol,
+                      key: operation.key,
+                      node: operationNode ?? node,
+                    },
+                  }),
             },
             recordedAt,
           });
@@ -6403,6 +6618,14 @@ const makeStore = Effect.fnUntraced(function* () {
           const imports = yield* countImports(assetId).pipe(
             Effect.mapError(lift("asset_imports", assetId)),
           );
+
+          // An imported asset has its node too (surface tree ST1), in this transaction.
+          yield* surfaceOperations.placeAsset({
+            targetId: caller.targetId,
+            assetId,
+            identity,
+            at: importedAt,
+          });
 
           /*
            * The asset's scope state, from the one ladder read.
@@ -13704,6 +13927,11 @@ const makeStore = Effect.fnUntraced(function* () {
     ...briefSetOperations,
     ...skillSetOperations,
     ...factOperations,
+    surfaceTree: surfaceOperations.surfaceTree,
+    resolveSurfacePath: surfaceOperations.resolveSurfacePath,
+    surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
+    mergeSurfaceNodes: surfaceOperations.mergeSurfaceNodes,
+    splitSurfaceTemplate: surfaceOperations.splitSurfaceTemplate,
     roundStages: chainOperations.roundStages,
     roundStagesFor: chainOperations.roundStagesFor,
     roundDraftsFor: chainOperations.roundDraftsFor,
@@ -13940,6 +14168,10 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
+    Omit<
+      SurfaceOperations,
+      "placeAsset" | "linkObservationNodes" | "declarationConflict" | "nodePath"
+    > &
     TriageOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &

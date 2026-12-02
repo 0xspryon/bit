@@ -453,6 +453,9 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     );
   });
   const changed = yield* store.whatChangedSince(goalId);
+  // Where the surface tree puts the assets, and the operations declared on them (surface
+  // tree ST1): the one place a template is decided, read here and not inferred again.
+  const surface = yield* store.surfaceLinksForGoal(goalId);
   const index = briefedObservations({
     observations,
     intents: briefedIntents,
@@ -460,6 +463,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       changed.observations.map((observation) => observation.observationId),
     ),
     usedBy: yield* store.findingLinksForGoal(goalId),
+    surface,
   });
 
   const draft: GoalBriefing = {
@@ -469,7 +473,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     preparedAtSequence: sequence,
     intents: briefedIntents,
     index,
-    coverage: coverageIndex(observations),
+    coverage: coverageIndex(observations, surface),
     ...(options.opening === undefined || options.opening === ""
       ? {}
       : { opening: options.opening }),
@@ -803,6 +807,12 @@ const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
               .join(", ")}`
           : `#### ${endpoint.label} [${endpoint.members[0]?.assetId ?? ""}]`,
         ...line(endpoint.lines),
+        // The operations declared on it (surface tree ST1), one line each.
+        ...(endpoint.operations ?? []).flatMap((operation) =>
+          line(operation.lines).map(
+            (text) => `- ${operation.label}: ${text.slice(2)}`,
+          ),
+        ),
       );
     }
   }
