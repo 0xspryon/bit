@@ -126,9 +126,8 @@ const recordAssetOwnFields = {
   }),
 };
 
-export const RecordAssetInput = Schema.Struct(recordAssetOwnFields).check(
-  kindMatchesMethod,
-);
+export const RecordAssetInput =
+  Schema.Struct(recordAssetOwnFields).check(kindMatchesMethod);
 export type RecordAssetInput = typeof RecordAssetInput.Type;
 
 /** The canonical wire encoding of {@link RecordAssetInput}. */
@@ -421,9 +420,9 @@ export const operationIdentityOf = (
         key: canonical,
         steps: [
           { level: "transport", key: "grpc:/" },
-          ...(match[1] ?? "").split(".").map(
-            (part): OperationStep => ({ level: "namespace", key: part }),
-          ),
+          ...(match[1] ?? "")
+            .split(".")
+            .map((part): OperationStep => ({ level: "namespace", key: part })),
           { level: "operation", key: `/${match[2] ?? ""}` },
         ],
       };
@@ -438,12 +437,10 @@ export const operationIdentityOf = (
       return {
         protocol: "jsonrpc",
         key,
-        steps: parts.map(
-          (part, index): OperationStep => ({
-            level: index === parts.length - 1 ? "operation" : "namespace",
-            key: index === 0 ? `jsonrpc:${part}` : part,
-          }),
-        ),
+        steps: parts.map((part, index): OperationStep => ({
+          level: index === parts.length - 1 ? "operation" : "namespace",
+          key: index === 0 ? `jsonrpc:${part}` : part,
+        })),
       };
     }
     case "mcp": {

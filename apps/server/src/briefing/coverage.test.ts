@@ -30,7 +30,10 @@ import {
 
 /** A surface lookup as the store would answer it: where assets hang, what was declared. */
 const surfaceOf = (
-  assets: Record<string, Omit<SurfacePlacement, "nodeId"> & { nodeId?: string }>,
+  assets: Record<
+    string,
+    Omit<SurfacePlacement, "nodeId"> & { nodeId?: string }
+  >,
   operations: readonly (readonly [
     observationId: string,
     assetId: string,
@@ -41,7 +44,8 @@ const surfaceOf = (
     Object.entries(assets).map(([assetId, placed]) => [
       assetId,
       {
-        nodeId: placed.nodeId ?? `node ${placed.method ?? ""} ${placed.location}`,
+        nodeId:
+          placed.nodeId ?? `node ${placed.method ?? ""} ${placed.location}`,
         method: placed.method,
         location: placed.location,
       },
@@ -443,9 +447,9 @@ describe("flows, as the surface tree names their steps (surface tree ST1)", () =
       link("a-2", "GET http://shop.test:80/orders/2"),
     ]);
     const template = { method: "GET", location: "/orders/{id}" };
-    expect(flowOf(two, surfaceOf({ "a-1": template, "a-2": template }))).toEqual(
-      ["GET /orders/{id}"],
-    );
+    expect(
+      flowOf(two, surfaceOf({ "a-1": template, "a-2": template })),
+    ).toEqual(["GET /orders/{id}"]);
     const graphql = observation("Flow", "positive", [
       LOGIN_USED,
       link("a-gql", "POST http://shop.test:80/graphql"),
@@ -573,7 +577,11 @@ describe("coverage by asset (thin briefing 2)", () => {
         endpoint.lines.map((line) => line.members),
       ]),
     ).toEqual([
-      ["GET /orders/{id}", ["/orders/1", "/orders/2"], [["/orders/1", "/orders/2"]]],
+      [
+        "GET /orders/{id}",
+        ["/orders/1", "/orders/2"],
+        [["/orders/1", "/orders/2"]],
+      ],
       ["GET /orders/2024", ["/orders/2024"], [[]]],
     ]);
     // Without the tree nothing is inferred: three assets, three entries.

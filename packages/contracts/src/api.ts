@@ -86,6 +86,15 @@ import {
 } from "./triage";
 import { CONVERSATION_MESSAGE_MAX_CHARS } from "./conversation";
 import { AssetView } from "./asset";
+import {
+  SurfaceChangeRefused,
+  SurfaceChangeView,
+  SurfaceMergeDraft,
+  SurfaceNodeView,
+  SurfacePathUnknown,
+  SurfaceSplitDraft,
+  SurfaceTreeView,
+} from "./surface";
 import { ScopeEntryDraft, ScopeLabelDraft, ScopeView } from "./scope";
 import { GoalDraft, GoalEndDraft, GoalPauseDraft, GoalView } from "./goal";
 import {
@@ -2206,6 +2215,72 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: Schema.Struct({ assets: Schema.Array(AssetView) }),
       error: [TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * One target's surface tree: every node with its path, its level and how many assets
+     * and observations are on it and below it (surface tree ST1).
+     *
+     * The skeleton only — no asset and no observation is in it. Parents come before their
+     * children and siblings are ordered by path, so the list is a tree read top to bottom.
+     * Read-only.
+     */
+    HttpApiEndpoint.get("surface", "/targets/:targetId/surface", {
+      params: { targetId: Schema.String },
+      success: SurfaceTreeView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * The one node a path names.
+     *
+     * The path is matched exactly, as bit printed it. One that names no node is refused as
+     * {@link SurfacePathUnknown}, which carries the nearest paths that do exist — the
+     * same resolution a merge and a split run on the paths they are given.
+     */
+    HttpApiEndpoint.get("surfaceNode", "/targets/:targetId/surface/node", {
+      params: { targetId: Schema.String },
+      query: { path: Schema.String },
+      success: SurfaceNodeView,
+      error: [SurfacePathUnknown, TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * The operator merges path segments into one template.
+     *
+     * A correction to the tree's one inference, and the operator's alone: no agent tool
+     * reaches it. The merged segments stay merged for whatever is recorded later.
+     */
+    HttpApiEndpoint.post(
+      "mergeSurfaceNodes",
+      "/targets/:targetId/surface/merge",
+      {
+        params: { targetId: Schema.String },
+        payload: SurfaceMergeDraft,
+        success: SurfaceChangeView,
+        error: [
+          SurfacePathUnknown,
+          SurfaceChangeRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * The operator splits raw path segments out of a template, each into a literal node of
+     * its own that stays literal for whatever is recorded later.
+     */
+    HttpApiEndpoint.post(
+      "splitSurfaceTemplate",
+      "/targets/:targetId/surface/split",
+      {
+        params: { targetId: Schema.String },
+        payload: SurfaceSplitDraft,
+        success: SurfaceChangeView,
+        error: [
+          SurfacePathUnknown,
+          SurfaceChangeRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
     /**
      * One target's authored scope, and the block an agent would be given right now.
      *

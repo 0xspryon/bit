@@ -9673,3 +9673,321 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     );
   });
 });
+
+describe("a target's surface tree (surface tree ST1)", () => {
+  const target = "surface-1";
+  const bare = "surface-empty";
+  const HOST = "shop.test:8080";
+
+  const register = async (name: string) => {
+    mkdirSync(join(workspaceRoot, name), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, name), name, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+  };
+
+  /** The tree as lines, `path [level] assets/observations`, in the route's order. */
+  const linesOf = (body: Record<string, unknown>) =>
+    (body["nodes"] as ReadonlyArray<Record<string, unknown>>).map(
+      (node) =>
+        `${String(node["path"])} [${String(node["level"])}] ${String(node["assets"])}/${String(node["observations"])}`,
+    );
+
+  const tree = async (targetId: string = target) =>
+    read(await signedIn(`/targets/${targetId}/surface`));
+
+  const post = async (path: string, body: unknown) =>
+    read(
+      await signedIn(`/targets/${target}/surface/${path}`, {
+        method: "POST",
+        body,
+      }),
+    );
+
+  beforeAll(async () => {
+    await register(target);
+    await register(bare);
+    const goal = await read(
+      await signedIn(`/targets/${target}/goals`, {
+        method: "POST",
+        body: { title: "Orders are private." },
+      }),
+    );
+    const goalId = String(goal.body["goalId"]);
+    // No route records an asset: a worker does, through the MCP route. A store over the
+    // same file stands in for the worker.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          yield* store.seedAttempt({
+            targetId: target,
+            goalId,
+            goal: "g",
+            intentId: "int_surface",
+            question: "q",
+            attemptId: "att_surface",
+            workerId: "wk_surface",
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: null,
+          });
+          const caller = {
+            _tag: "attempt",
+            callerScope: `${target}/att_surface`,
+            targetId: target,
+            intentId: "int_surface",
+            attemptId: "att_surface",
+            harnessSessionId: "ses_surface",
+            workerId: "wk_surface",
+            attemptFence: 0,
+          } as const;
+          let operation = 0;
+          for (const [method, path] of [
+            ["GET", "/orders/17"],
+            ["GET", "/orders/0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e"],
+            ["GET", "/users/alice"],
+            ["GET", "/users/bob"],
+          ] as const) {
+            operation += 1;
+            yield* store.recordAsset(caller, {
+              operationId: `asset-${String(operation)}`,
+              kind: "endpoint",
+              url: `http://${HOST}${path}`,
+              method,
+              note: "found while testing",
+            });
+          }
+          yield* store.recordObservation(
+            caller,
+            multiCaseInput({
+              operationId: "obs-surface",
+              assets: [
+                {
+                  url: `http://${HOST}/graphql`,
+                  method: "POST",
+                  relation: "tested",
+                  operation: { protocol: "graphql", key: "Query.orders" },
+                },
+                {
+                  url: `http://${HOST}/graphql`,
+                  method: "POST",
+                  relation: "tested",
+                  operation: {
+                    protocol: "graphql",
+                    key: "Mutation.refundOrder",
+                  },
+                },
+                {
+                  url: `http://${HOST}/orders/17`,
+                  method: "GET",
+                  relation: "used",
+                },
+              ],
+            }),
+          );
+        }).pipe(
+          Effect.provide(
+            ObservationStore.layer(
+              join(fleetRoot, "targets", target, HUNT_FILE),
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test("the tree is the skeleton: every node with its path, its level and its counts, parents before children — and no asset or observation in it", async () => {
+    const response = await tree();
+    expect(response.status).toBe(200);
+    expect(linesOf(response.body)).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/graphql [namespace] 0/0",
+      "POST shop.test:8080/graphql [transport] 1/0",
+      "POST shop.test:8080/graphql graphql:Mutation [namespace] 0/0",
+      "POST shop.test:8080/graphql graphql:Mutation.refundOrder [operation] 0/1",
+      "POST shop.test:8080/graphql graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/graphql graphql:Query.orders [operation] 0/1",
+      "shop.test:8080/orders [namespace] 0/0",
+      "shop.test:8080/orders/{id} [namespace] 0/0",
+      "GET shop.test:8080/orders/{id} [operation] 2/1",
+      "shop.test:8080/users [namespace] 0/0",
+      "shop.test:8080/users/alice [namespace] 0/0",
+      "GET shop.test:8080/users/alice [operation] 1/0",
+      "shop.test:8080/users/bob [namespace] 0/0",
+      "GET shop.test:8080/users/bob [operation] 1/0",
+    ]);
+    const nodes = response.body["nodes"] as ReadonlyArray<
+      Record<string, unknown>
+    >;
+    // camelCase, and exactly these fields: the browser API's view of a node.
+    const host = nodes[0] as Record<string, unknown>;
+    expect(host).toEqual({
+      nodeId: host["nodeId"],
+      parentId: null,
+      level: "host",
+      protocol: null,
+      key: "shop.test:8080",
+      path: "shop.test:8080",
+      depth: 0,
+      template: false,
+      inferredTemplate: false,
+      members: [],
+      assets: 0,
+      observations: 0,
+      assetsBelow: 5,
+      // One observation, on three nodes: counted once.
+      observationsBelow: 1,
+    });
+    expect(String(host["nodeId"])).toStartWith("nod_");
+    expect(nodes[8]).toMatchObject({
+      parentId: nodes[7]?.["nodeId"],
+      protocol: "rest",
+      key: "/{id}",
+      depth: 2,
+      template: true,
+      inferredTemplate: true,
+      members: [
+        { segment: "0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e", assets: 1 },
+        { segment: "17", assets: 1 },
+      ],
+      assetsBelow: 2,
+      observationsBelow: 1,
+    });
+  });
+
+  test("a target with nothing recorded answers with an empty tree, not a failure", async () => {
+    const response = await tree(bare);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ nodes: [] });
+  });
+
+  test("a path resolves to its one node; an unknown path is a 404 naming the nearest that exist", async () => {
+    const path = "POST shop.test:8080/graphql graphql:Mutation.refundOrder";
+    const found = await read(
+      await signedIn(
+        `/targets/${target}/surface/node?path=${encodeURIComponent(path)}`,
+      ),
+    );
+    expect(found.status).toBe(200);
+    expect(found.body).toMatchObject({
+      path,
+      level: "operation",
+      protocol: "graphql",
+      key: "refundOrder",
+      observations: 1,
+    });
+
+    const missing = await read(
+      await signedIn(
+        `/targets/${target}/surface/node?path=${encodeURIComponent("GET shop.test:8080/orders/17")}`,
+      ),
+    );
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({
+      _tag: "SurfacePathUnknown",
+      path: "GET shop.test:8080/orders/17",
+      nearest: [
+        "GET shop.test:8080/orders/{id}",
+        "shop.test:8080/orders",
+        "shop.test:8080/orders/{id}",
+      ],
+      detail:
+        "No node has the path 'GET shop.test:8080/orders/17'. The nearest that exist: GET shop.test:8080/orders/{id}; shop.test:8080/orders; shop.test:8080/orders/{id}. Pass a path exactly as bit printed it.",
+    });
+
+    // No path at all is the request's fault, not an unknown node.
+    const none = await signedIn(`/targets/${target}/surface/node`);
+    expect(none.status).toBe(400);
+  });
+
+  test("a merge the tree cannot do is a 409 that says why, an unknown path in it a 404, and neither changes the tree", async () => {
+    const before = linesOf((await tree()).body);
+    const apart = await post("merge", {
+      paths: [`${HOST}/users/alice`, `${HOST}/orders/{id}`],
+    });
+    expect(apart.status).toBe(409);
+    expect(apart.body["_tag"]).toBe("SurfaceChangeRefused");
+    expect(String(apart.body["detail"])).toContain(
+      "are not under the same node",
+    );
+    const unknown = await post("merge", {
+      paths: [`${HOST}/users/alice`, `${HOST}/users/carol`],
+    });
+    expect(unknown.status).toBe(404);
+    expect(unknown.body).toMatchObject({
+      _tag: "SurfacePathUnknown",
+      path: "shop.test:8080/users/carol",
+    });
+    const notTemplate = await post("split", {
+      path: `${HOST}/users`,
+      segments: ["alice"],
+    });
+    expect(notTemplate.status).toBe(409);
+    expect(String(notTemplate.body["detail"])).toContain("is not a template");
+    // A payload that is not a draft never reaches the store.
+    expect((await post("merge", { paths: "everything" })).status).toBe(400);
+    expect(linesOf((await tree()).body)).toEqual(before);
+  });
+
+  test("the operator merges two segments into a named template and splits one back out; each answers with what it made and the tree it left", async () => {
+    const merged = await post("merge", {
+      paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+      name: "user",
+    });
+    expect(merged.status).toBe(200);
+    expect(merged.body["paths"]).toEqual(["shop.test:8080/users/{user}"]);
+    expect(linesOf(merged.body).slice(-3)).toEqual([
+      "shop.test:8080/users [namespace] 0/0",
+      "shop.test:8080/users/{user} [namespace] 0/0",
+      "GET shop.test:8080/users/{user} [operation] 2/0",
+    ]);
+    // What the route answered is what the tree route reads afterwards.
+    expect(linesOf((await tree()).body)).toEqual(linesOf(merged.body));
+
+    const split = await post("split", {
+      path: `${HOST}/users/{user}`,
+      segments: ["bob"],
+    });
+    expect(split.status).toBe(200);
+    expect(split.body["paths"]).toEqual(["shop.test:8080/users/bob"]);
+    expect(linesOf(split.body).slice(-5)).toEqual([
+      "shop.test:8080/users [namespace] 0/0",
+      "shop.test:8080/users/bob [namespace] 0/0",
+      "GET shop.test:8080/users/bob [operation] 1/0",
+      "shop.test:8080/users/{user} [namespace] 0/0",
+      "GET shop.test:8080/users/{user} [operation] 1/0",
+    ]);
+    const again = await post("split", {
+      path: `${HOST}/users/{user}`,
+      segments: ["bob"],
+    });
+    expect(again.status).toBe(409);
+    expect(again.body["detail"]).toBe(
+      "No asset under shop.test:8080/users/{user} has the segment 'bob'. Its segments: alice. Nothing was changed.",
+    );
+  });
+
+  test("an unknown target is refused, and every route needs a session", async () => {
+    const unknown = await read(await signedIn("/targets/not-a-target/surface"));
+    expect(unknown.status).toBe(404);
+    expect(unknown.body["_tag"]).toBe("TargetNotFound");
+    expect((await call(`/targets/${target}/surface`)).status).toBe(401);
+    expect(
+      (await call(`/targets/${target}/surface/node?path=${HOST}`)).status,
+    ).toBe(401);
+    for (const route of ["merge", "split"]) {
+      const response = await call(`/targets/${target}/surface/${route}`, {
+        method: "POST",
+        body: { paths: [HOST], path: HOST, segments: [] },
+      });
+      expect(response.status).toBe(401);
+    }
+  });
+});

@@ -238,6 +238,17 @@ export const SurfaceTreeView = Schema.Struct({
 export type SurfaceTreeView = typeof SurfaceTreeView.Type;
 
 /**
+ * What a merge or a split answers: the paths it made — the template of a merge, the literal
+ * nodes of a split, in the order asked — and the whole tree as it now stands, because
+ * either moves counts and paths well beyond the nodes it names.
+ */
+export const SurfaceChangeView = Schema.Struct({
+  paths: Schema.Array(Schema.String),
+  nodes: Schema.Array(SurfaceNodeView),
+});
+export type SurfaceChangeView = typeof SurfaceChangeView.Type;
+
+/**
  * The operator merges REST path nodes into one template.
  *
  * `paths` are node paths of namespace nodes under one parent: literal segments, templates,

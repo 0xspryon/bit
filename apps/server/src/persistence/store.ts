@@ -161,10 +161,7 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
-import {
-  makeSurfaceOperations,
-  type SurfaceOperations,
-} from "./surfaceStore";
+import { makeSurfaceOperations, type SurfaceOperations } from "./surfaceStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
   ChainWriteRefused,
