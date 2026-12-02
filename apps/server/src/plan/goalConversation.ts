@@ -915,12 +915,11 @@ const make = Effect.fnUntraced(function* () {
    * arriving in between does not find a mark with nobody answering it.
    */
   const answeringCompaction = new Map<string, number>();
-  const answering = (goalSessionId: string, by: 1 | -1) =>
-    Effect.sync(() => {
-      const next = (answeringCompaction.get(goalSessionId) ?? 0) + by;
-      if (next > 0) answeringCompaction.set(goalSessionId, next);
-      else answeringCompaction.delete(goalSessionId);
-    });
+  const countAnswering = (goalSessionId: string, by: 1 | -1): void => {
+    const next = (answeringCompaction.get(goalSessionId) ?? 0) + by;
+    if (next > 0) answeringCompaction.set(goalSessionId, next);
+    else answeringCompaction.delete(goalSessionId);
+  };
   /**
    * Whether a compaction's own message is on its way to this session with the facts at
    * `revision` (PC fix 1, PC-3): being built, or with the harness and not taken yet. The
@@ -1263,9 +1262,9 @@ const make = Effect.fnUntraced(function* () {
       if (signal === undefined) return Effect.void;
       // Answering starts here, before anything is owed (PC-3), and ends with `answered`.
       const midTurn = signal.idle !== true;
-      if (midTurn) Effect.runSync(answering(input.goalSessionId, 1));
+      if (midTurn) countAnswering(input.goalSessionId, 1);
       const answered = midTurn
-        ? answering(input.goalSessionId, -1)
+        ? Effect.sync(() => countAnswering(input.goalSessionId, -1))
         : Effect.void;
       return stores.open(input.targetId).pipe(
         Effect.flatMap((store) =>
