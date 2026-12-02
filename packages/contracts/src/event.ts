@@ -127,10 +127,13 @@ import { Schema } from "effect";
  */
 export const EventKind = Schema.Literals([
   /*
-   * A worker recorded an asset. Besides the asset, its payload names where the asset hangs
-   * in the surface tree (`node`, a node path) and, when the call declared an operation on
-   * it, that operation as bit keeps it: `operation: { protocol, key, node }` (surface tree
-   * ST1; review 1, N5). An event written before those existed has neither.
+   * A worker recorded an asset. Written by `record_asset`, its payload names besides the
+   * asset where it hangs in the surface tree (`node`, a node path) and, when the call
+   * declared an operation on it, that operation as bit keeps it:
+   * `operation: { protocol, key, node }` (surface tree ST1; review 1, N5). Two events have
+   * neither: one written before those existed, and the one an observation writes for an
+   * asset its links name for the first time — that payload carries `observationId`, and
+   * where the observation is recorded is the observation's own rows.
    */
   "asset.recorded",
   /**
