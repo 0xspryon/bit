@@ -252,6 +252,20 @@ export const AddIntentInput = Schema.Struct({
   linkedIntentIds: Schema.optional(Schema.Array(Schema.String)),
   /** What a fact-check intent checks: the statement, in the planner's words. */
   statement: Schema.optional(Schema.String),
+  /**
+   * The surface nodes the intent is about (surface tree ST2), each by its path as bit prints
+   * it (`contracts/surface.ts`), in order. A host is a node. A path that names no node is
+   * refused with the nearest that exist and nothing is written; an asset's raw path
+   * (`GET 127.0.0.1:8080/api/orders/101`) resolves to the node the asset hangs on.
+   *
+   * **At least one, at every door an agent or the operator creates an intent through** —
+   * the planner's three creation tools and the browser's form always pass the list, and an
+   * empty one is refused with the target's hosts. One exception, which is not a choice: a
+   * target whose tree has no node yet takes only the empty list, since there is nothing to
+   * name; its first intents are about the target as a whole. A caller that passes no list
+   * at all (a fixture, a run seeded by hand) names nothing and is not checked.
+   */
+  nodes: Schema.optional(Schema.Array(Schema.String)),
 });
 export type AddIntentInput = typeof AddIntentInput.Type;
 
@@ -267,6 +281,11 @@ export const AddIntentResult = Schema.Struct({
   topLevel: Schema.Boolean,
   /** True when this call replayed an existing receipt rather than writing anew. */
   replayed: Schema.Boolean,
+  /**
+   * The nodes it names, by the path each resolved to (surface tree ST2), in order. Absent on
+   * a receipt written before intents named nodes.
+   */
+  nodes: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type AddIntentResult = typeof AddIntentResult.Type;
 
@@ -706,6 +725,12 @@ export const IntentView = Schema.Struct({
    * (`<observationId>#u<index>`), or null when none was declared.
    */
   addressesDimension: Schema.NullOr(Schema.String),
+  /**
+   * The surface nodes it is about (surface tree ST2), by path as the tree stands now, in
+   * order. Empty for an intent made before intents named nodes, and for one made while its
+   * target's tree had no node.
+   */
+  nodes: Schema.Array(Schema.String),
   createdAt: EpochMillis,
   /** The attempt holding the claim. Non-null exactly while `status` is `claimed`. */
   claimedByAttemptId: Schema.NullOr(Schema.String),
@@ -936,6 +961,13 @@ export const IntentDraft = Schema.Struct({
   anchorObservationIds: Schema.Array(Schema.String),
   /** Null when the caller did not say which dimension this addresses. */
   addressesDimension: Schema.NullOr(Schema.String),
+  /**
+   * The surface nodes it is about (surface tree ST2), by path: at least one, unless the
+   * target's tree has no node yet (then none). An empty list where there are nodes, and a
+   * path that names no node, are refused as `IntentRefused` `invalid` — the first naming
+   * the target's hosts, the second the nearest paths that exist.
+   */
+  nodes: Schema.Array(Schema.String),
   suggestedInstanceId: Schema.optional(Schema.NonEmptyString),
   suggestedModel: Schema.optional(Schema.NonEmptyString),
   suggestedModelOptions: Schema.optional(Schema.Array(ModelOptionSelection)),

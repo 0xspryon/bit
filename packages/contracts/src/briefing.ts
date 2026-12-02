@@ -14,6 +14,7 @@ import { InconclusiveReason } from "./inconclusiveReason";
 import { IntentKind, IntentResultView } from "./intentKind";
 import { IntentStatus } from "./intent";
 import { Observation, ObservationOutcome } from "./observation";
+import { SurfaceStructureNode } from "./surface";
 
 /**
  * How far a recorded untested dimension has actually been taken.
@@ -250,6 +251,11 @@ export const GoalBriefingIntent = Schema.Struct({
   linkedIntentIds: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What a fact-check intent checks. */
   statement: Schema.optionalKey(Schema.String),
+  /**
+   * The surface nodes it is about (surface tree ST2), by path, in order. Absent for an
+   * intent made before intents named nodes.
+   */
+  nodes: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type GoalBriefingIntent = typeof GoalBriefingIntent.Type;
 
@@ -334,7 +340,7 @@ export const BriefedObservation = Schema.Struct({
   /** Whether its intent is finished — completed with any outcome, closed by a planner, or rejected. */
   intentSettled: Schema.Boolean,
   /**
-   * The assets it links, in the order the worker sent them, as the coverage index shows
+   * The assets it links, in the order the worker sent them, as the surface tree names
    * them (`POST /cart`, `GET /orders/{id}`) — its flow when it names two or more. Empty for
    * an observation with no asset link.
    */
@@ -360,70 +366,6 @@ export const BriefedObservation = Schema.Struct({
 export type BriefedObservation = typeof BriefedObservation.Type;
 
 /**
- * One observation that **tested** an asset of the coverage index (goal port G2; thin
- * briefing 2, decision D2): `used` links are not listed per asset — the observation's own
- * line names them in its flow.
- */
-export const CoverageLine = Schema.Struct({
-  observationId: Schema.String,
-  /**
-   * Under an endpoint template that groups several assets, the member paths this
-   * observation links; empty otherwise.
-   */
-  members: Schema.Array(Schema.String),
-});
-export type CoverageLine = typeof CoverageLine.Type;
-
-/**
- * One endpoint line of the coverage index (goal port G2): one asset, or the several the
- * surface tree hangs on one node — those whose paths differ only in id-like segments
- * (numbers, UUIDs, long hex) under the tree's `{id}` template, and whatever the operator
- * merged (surface tree ST1). Asset identity is not changed by the grouping.
- */
-export const CoverageEndpoint = Schema.Struct({
-  /** `METHOD /path`, or `METHOD /path/{id}` for a group. */
-  label: Schema.String,
-  members: Schema.Array(
-    Schema.Struct({
-      assetId: Schema.String,
-      identity: Schema.String,
-      path: Schema.String,
-    }),
-  ),
-  /** Observations that tested it and declared no operation on it. */
-  lines: Schema.Array(CoverageLine),
-  /**
-   * The operations observations declared on it (surface tree ST1), by `protocol:key`
-   * (`graphql:Mutation.refundOrder`), each with the observations that tested it. Absent
-   * when none was declared.
-   */
-  operations: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        label: Schema.String,
-        lines: Schema.Array(CoverageLine),
-      }),
-    ),
-  ),
-});
-export type CoverageEndpoint = typeof CoverageEndpoint.Type;
-
-/**
- * One host of the coverage index and the endpoints under it (goal port G2): only hosts and
- * endpoints an observation of the goal tested (thin briefing 2).
- */
-export const CoverageHost = Schema.Struct({
-  /** `host:port`. */
-  host: Schema.String,
-  /** The host asset itself, when an observation linked the host and not an endpoint. */
-  hostAssetId: Schema.NullOr(Schema.String),
-  /** Observations that tested the host asset itself. */
-  lines: Schema.Array(CoverageLine),
-  endpoints: Schema.Array(CoverageEndpoint),
-});
-export type CoverageHost = typeof CoverageHost.Type;
-
-/**
  * Everything one goal holds, as a planner round's input (the spec's decision 11, reshaped
  * by goal port G2 and by the thin briefing of 2026-11-26).
  *
@@ -434,7 +376,8 @@ export type CoverageHost = typeof CoverageHost.Type;
  * outcome, actors, the worker's result line (or its claim), its flow, what supersedes it —
  * and `read_observation(observation_id)` returns any of them in full (decision D1: no
  * heuristic picks bodies, because which one a round needs cannot be known ahead of time).
- * {@link coverage} lists, under each tested asset, only ids and outcomes (D2).
+ * {@link structure} is the target's surface tree with counts and no observation at all:
+ * what is recorded on a node is `read_node_observations(path)` (surface tree ST2).
  *
  * Nothing is omitted and nothing is truncated: above the configured ceiling the server
  * still refuses rather than shortening.
@@ -450,8 +393,12 @@ export const GoalBriefing = Schema.Struct({
   intents: Schema.Array(GoalBriefingIntent),
   /** Every observation of the goal as the briefing names it, ascending by sequence. */
   index: Schema.Array(BriefedObservation),
-  /** Coverage by asset: host → endpoint, each with the observations that tested it. */
-  coverage: Schema.Array(CoverageHost),
+  /**
+   * The API structure (surface tree ST2): the target's surface tree, one entry per node,
+   * parents before their children, each with what **this goal** has on it. What "Coverage by
+   * asset" was until the tree existed.
+   */
+  structure: Schema.Array(SurfaceStructureNode),
   /**
    * Why this round started and what changed since the previous one, rendered, when the
    * caller has it (a round's stage); the Briefing tab passes what changed alone.

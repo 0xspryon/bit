@@ -4740,6 +4740,8 @@ describe("a goal's intents", () => {
     question: "Does the limiter reset on a new window?",
     anchorObservationIds: [],
     addressesDimension: null,
+    // A new target's tree has no node yet, so an intent names none (surface tree ST2).
+    nodes: [],
     ...overrides,
   });
 
@@ -4899,6 +4901,118 @@ describe("a goal's intents", () => {
       await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
     );
     expect(listed.body["intents"]).toHaveLength(1);
+  });
+
+  test("an intent names nodes of the target's surface tree by path, and its view lists them as the tree prints them; none, and a path that names no node, are refused with the store's sentence and write nothing (surface tree ST2)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    // A worker records the asset that makes the tree; a store over the same file stands in.
+    await withHunt(targetId, (store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId,
+          goalId,
+          goal: "g",
+          intentId: "int_seed",
+          question: "q",
+          attemptId: "att_seed",
+          workerId: "wk_seed",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt",
+          modelOptions: null,
+          harnessSessionId: null,
+        });
+        yield* store.recordAsset(
+          {
+            _tag: "attempt",
+            callerScope: `${targetId}/att_seed`,
+            targetId,
+            intentId: "int_seed",
+            attemptId: "att_seed",
+            harnessSessionId: "ses_seed",
+            workerId: "wk_seed",
+            attemptFence: 0,
+          },
+          {
+            operationId: "asset-1",
+            kind: "endpoint",
+            url: "http://shop.test:8080/api/orders/17",
+            method: "GET",
+            note: "found while testing",
+          },
+        );
+      }),
+    );
+
+    const created = await read(
+      await addIntent(
+        targetId,
+        goalId,
+        draft({
+          // The asset's raw path, and the host.
+          nodes: ["GET shop.test:8080/api/orders/17", "shop.test:8080"],
+        }),
+      ),
+    );
+    expect(created.status).toBe(201);
+    expect(created.body["nodes"]).toEqual([
+      "GET shop.test:8080/api/orders/{id}",
+      "shop.test:8080",
+    ]);
+
+    // The tree has nodes now, so naming none is refused, with the hosts.
+    const none = await read(await addIntent(targetId, goalId, draft()));
+    expect(none.status).toBe(409);
+    expect(none.body).toEqual({
+      _tag: "IntentRefused",
+      reason: "invalid",
+      detail:
+        "An intent names at least one node of the surface tree, by its path. A host is a node too; this target's: shop.test:8080. Nothing was added.",
+    });
+    const unknown = await read(
+      await addIntent(
+        targetId,
+        goalId,
+        draft({ nodes: ["shop.test:8080", "shop.test:8080/api/order"] }),
+      ),
+    );
+    expect(unknown.status).toBe(409);
+    expect(unknown.body).toMatchObject({
+      _tag: "IntentRefused",
+      reason: "invalid",
+    });
+    expect(String(unknown.body["detail"])).toContain(
+      "No node has the path 'shop.test:8080/api/order'. The nearest that exist: ",
+    );
+    expect(String(unknown.body["detail"])).toContain(
+      "shop.test:8080/api/orders",
+    );
+    // A request with no list at all is malformed, not a refusal.
+    const malformed = await addIntent(targetId, goalId, {
+      question: "q",
+      anchorObservationIds: [],
+      addressesDimension: null,
+    });
+    expect(malformed.status).toBe(400);
+
+    const listed = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}/intents`),
+    );
+    expect(
+      (
+        listed.body["intents"] as ReadonlyArray<{
+          intentId: string;
+          nodes: readonly string[];
+        }>
+      ).map((intent) => [intent.intentId, intent.nodes]),
+    ).toEqual([
+      ["int_seed", []],
+      [
+        String(created.body["intentId"]),
+        ["GET shop.test:8080/api/orders/{id}", "shop.test:8080"],
+      ],
+    ]);
   });
 
   test("an intent anchors to a recorded observation under its goal, and can address its dimension", async () => {
@@ -9868,7 +9982,7 @@ describe("a target's surface tree (surface tree ST1)", () => {
     expect(response.body).toEqual({ nodes: [] });
   });
 
-  test("a path resolves to its one node; an unknown path is a 404 naming the nearest that exist", async () => {
+  test("a path resolves to its one node, an asset's raw path to the node it hangs on; an unknown path is a 404 naming the nearest that exist", async () => {
     const path = "POST shop.test:8080/graphql graphql:Mutation.refundOrder";
     const found = await read(
       await signedIn(
@@ -9884,22 +9998,32 @@ describe("a target's surface tree (surface tree ST1)", () => {
       observations: 1,
     });
 
-    const missing = await read(
+    // An asset's own raw path names the node the asset hangs on (ST1 review 1, N4).
+    const raw = await read(
       await signedIn(
         `/targets/${target}/surface/node?path=${encodeURIComponent("GET shop.test:8080/orders/17")}`,
+      ),
+    );
+    expect(raw.status).toBe(200);
+    expect(raw.body["path"]).toBe("GET shop.test:8080/orders/{id}");
+
+    // An order nothing was recorded under is no asset's path.
+    const missing = await read(
+      await signedIn(
+        `/targets/${target}/surface/node?path=${encodeURIComponent("GET shop.test:8080/orders/18")}`,
       ),
     );
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({
       _tag: "SurfacePathUnknown",
-      path: "GET shop.test:8080/orders/17",
+      path: "GET shop.test:8080/orders/18",
       nearest: [
         "GET shop.test:8080/orders/{id}",
         "shop.test:8080/orders",
         "shop.test:8080/orders/{id}",
       ],
       detail:
-        "No node has the path 'GET shop.test:8080/orders/17'. The nearest that exist: GET shop.test:8080/orders/{id}; shop.test:8080/orders; shop.test:8080/orders/{id}. Pass a path exactly as bit printed it.",
+        "No node has the path 'GET shop.test:8080/orders/18'. The nearest that exist: GET shop.test:8080/orders/{id}; shop.test:8080/orders; shop.test:8080/orders/{id}. Pass a path exactly as bit printed it.",
     });
 
     // No path at all is the request's fault, not an unknown node.

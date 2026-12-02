@@ -436,6 +436,15 @@
       {/if}
     {/if}
   </p>
+  {#if intent.nodes.length > 0}
+    <!-- The surface nodes it is about (surface tree ST2), as plain paths. -->
+    <p class="generated" data-intent-nodes>
+      <span class="faint">{intent.nodes.length === 1 ? "Node" : "Nodes"}</span>
+      {#each intent.nodes as path (path)}
+        <span class="mono node-path">{path}</span>
+      {/each}
+    </p>
+  {/if}
 
   {#if intent.status === "proposed"}
     <div class="box">
@@ -1201,6 +1210,9 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+  }
+  .node-path {
+    overflow-wrap: anywhere;
   }
   .box {
     display: flex;

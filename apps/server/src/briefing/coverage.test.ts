@@ -1,7 +1,8 @@
 /**
  * `coverage.ts`'s rules on their own (goal port G2): what counts as the same claim, the
- * asset rule of superseding, the conclusive/inconclusive exception, and flows and coverage
- * as the surface tree names them (surface tree ST1).
+ * asset rule of superseding, the conclusive/inconclusive exception, and flows as the
+ * surface tree names their steps (surface tree ST1). What was tested where is the tree's
+ * own question since ST2: the API structure, tested in `goalBriefingSurface.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
 
@@ -16,7 +17,6 @@ import {
   actorRoles,
   actorsText,
   briefedObservations,
-  coverageIndex,
   flowOf,
   normalisedClaim,
   oneLineClaim,
@@ -525,145 +525,5 @@ describe("each observation's line (thin briefing 2)", () => {
         false,
       ],
     ]);
-  });
-});
-
-describe("coverage by asset (thin briefing 2)", () => {
-  test("only tested links are listed: an asset an observation only used has no entry, and an observation is listed once per asset", () => {
-    const first = observation("Coupon reuse is refused", "negative", [
-      LOGIN_USED,
-      COUPON,
-    ]);
-    const second = observation("Coupon reuse is refused", "positive", [
-      COUPON,
-      LOGIN_USED,
-    ]);
-    const tree = coverageIndex([first, second]);
-    expect(tree.map((host) => host.host)).toEqual(["shop.test:80"]);
-    expect(tree[0]?.endpoints.map((endpoint) => endpoint.label)).toEqual([
-      "POST /cart/coupon",
-    ]);
-    expect(
-      tree[0]?.endpoints[0]?.lines.map((line) => line.observationId),
-    ).toEqual([first.observationId, second.observationId]);
-    // Only used: no tree at all.
-    expect(coverageIndex([observation("x", "positive", [LOGIN_USED])])).toEqual(
-      [],
-    );
-  });
-
-  test("endpoints group by the node the surface tree hangs them on: one `{id}` entry for two ids of one template, a literal the operator split out apart, and no grouping without the tree", () => {
-    const one = link("a-1", "GET http://shop.test:80/orders/1");
-    const two = link("a-2", "GET http://shop.test:80/orders/2");
-    const year = link("a-2024", "GET http://shop.test:80/orders/2024");
-    const first = observation("Orders are private", "negative", [one, two]);
-    const second = observation("The yearly report is public", "positive", [
-      year,
-    ]);
-    const template = { method: "GET", location: "/orders/{id}" };
-    const grouped = coverageIndex(
-      [first, second],
-      surfaceOf({
-        "a-1": template,
-        "a-2": template,
-        // Split out by the operator: its own node, though it reads as a number.
-        "a-2024": { method: "GET", location: "/orders/2024" },
-      }),
-    );
-    expect(
-      grouped[0]?.endpoints.map((endpoint) => [
-        endpoint.label,
-        endpoint.members.map((member) => member.path),
-        endpoint.lines.map((line) => line.members),
-      ]),
-    ).toEqual([
-      [
-        "GET /orders/{id}",
-        ["/orders/1", "/orders/2"],
-        [["/orders/1", "/orders/2"]],
-      ],
-      ["GET /orders/2024", ["/orders/2024"], [[]]],
-    ]);
-    // Without the tree nothing is inferred: three assets, three entries.
-    expect(
-      coverageIndex([first, second])[0]?.endpoints.map(
-        (endpoint) => endpoint.label,
-      ),
-    ).toEqual(["GET /orders/1", "GET /orders/2", "GET /orders/2024"]);
-  });
-
-  test("an observation that declared operations on an endpoint is listed under each operation, not on the endpoint's own line; one that declared none stays on it", () => {
-    const gql = link("a-gql", "POST http://shop.test:80/graphql");
-    const both = observation("Refunds need the owner", "positive", [gql]);
-    const plain = observation("Introspection is off", "negative", [gql]);
-    const tree = coverageIndex(
-      [both, plain],
-      surfaceOf({ "a-gql": { method: "POST", location: "/graphql" } }, [
-        [
-          both.observationId,
-          "a-gql",
-          ["graphql:Query.orders", "graphql:Mutation.refundOrder"],
-        ],
-      ]),
-    );
-    const endpoint = tree[0]?.endpoints[0];
-    expect(endpoint?.label).toBe("POST /graphql");
-    expect(endpoint?.lines.map((line) => line.observationId)).toEqual([
-      plain.observationId,
-    ]);
-    expect(
-      endpoint?.operations?.map((operation) => [
-        operation.label,
-        operation.lines.map((line) => line.observationId),
-      ]),
-    ).toEqual([
-      ["graphql:Mutation.refundOrder", [both.observationId]],
-      ["graphql:Query.orders", [both.observationId]],
-    ]);
-    // No operation declared anywhere: the key is absent, as before the tree.
-    expect(
-      "operations" in
-        (coverageIndex([plain], surfaceOf({}))[0]?.endpoints[0] ?? {}),
-    ).toBe(false);
-  });
-
-  test("an asset on a gRPC method has one name: its coverage heading is the method, as a flow names it, whether one asset hangs on it or two (ST1 review 1, N7)", () => {
-    const get = link("a-get", "POST http://shop.test:80/acme.v1.Orders/Get");
-    const web = link(
-      "a-web",
-      "POST http://shop.test:80/grpc-web/acme.v1.Orders/Get",
-    );
-    const cancel = link(
-      "a-cancel",
-      "POST http://shop.test:80/acme.v1.Orders/Cancel",
-    );
-    const method = (name: string) => ({
-      method: null,
-      location: `grpc:/acme.v1.Orders/${name}`,
-    });
-    const placed = surfaceOf({
-      "a-get": method("Get"),
-      "a-web": method("Get"),
-      "a-cancel": method("Cancel"),
-    });
-    const read = observation("Orders are private", "negative", [get, web]);
-    const cancelled = observation("Cancel needs the owner", "positive", [
-      cancel,
-    ]);
-    expect(
-      coverageIndex([read, cancelled], placed)[0]?.endpoints.map((endpoint) => [
-        endpoint.label,
-        endpoint.members.map((member) => member.path),
-      ]),
-    ).toEqual([
-      // One asset: not `POST /acme.v1.Orders/Cancel`.
-      ["grpc:/acme.v1.Orders/Cancel", ["/acme.v1.Orders/Cancel"]],
-      [
-        "grpc:/acme.v1.Orders/Get",
-        ["/acme.v1.Orders/Get", "/grpc-web/acme.v1.Orders/Get"],
-      ],
-    ]);
-    // The same name a flow gives the step.
-    expect(flowOf(cancelled, placed)).toEqual(["grpc:/acme.v1.Orders/Cancel"]);
   });
 });

@@ -138,6 +138,7 @@ import {
   STAGE_STOPPED_BY_SERVER,
   SteerNotDeliveredReason,
   builtInCompaction,
+  WorkerObservations,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
@@ -955,6 +956,13 @@ export interface SeedInput {
    * row and copied onto every observation it records. Absent: none recorded.
    */
   readonly factsRevision?: number | undefined;
+  /**
+   * How its worker was told to come by what is recorded (surface tree ST2): the goal's
+   * *Workers' observations* setting its system prompt was rendered under — or, for an
+   * attempt that reopens a session, the one that session was opened under. Stamped on the
+   * row. Absent: none recorded, which reads as `pushed`.
+   */
+  readonly workerObservations?: WorkerObservations | undefined;
 }
 
 /**
@@ -991,6 +999,8 @@ export interface ReplacementInput {
   readonly folder?: string | undefined;
   /** As {@link SeedInput.factsRevision}: a replacement keeps its predecessor's premises. */
   readonly factsRevision?: number | undefined;
+  /** As {@link SeedInput.workerObservations}: what its own system prompt was rendered under. */
+  readonly workerObservations?: WorkerObservations | undefined;
 }
 
 /**
@@ -2430,6 +2440,12 @@ const AttemptRow = Schema.Struct({
    */
   compaction_resend: Schema.NullOr(Schema.Int),
   compaction_handoff_after: Schema.NullOr(Schema.Int),
+  /**
+   * The goal's *Workers' observations* setting its system prompt was rendered under (surface
+   * tree ST2, migration 0039): `pulled` when its worker was told to read its intent's nodes
+   * first. Null for an attempt started before it, or by a caller that named none: `pushed`.
+   */
+  worker_observations: Schema.NullOr(WorkerObservations),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -3091,7 +3107,8 @@ const makeStore = Effect.fnUntraced(function* () {
               model_options, status, started_at, write_fence,
               chain_run, chain_index, worker, resumed_from, definition_id,
               started_automatically, folder, continues_attempt_id, reopen_refused,
-              facts_revision, compaction_resend, compaction_handoff_after)
+              facts_revision, compaction_resend, compaction_handoff_after,
+              worker_observations)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -3103,7 +3120,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${definitionId}, ${input.startedAutomatically === true ? 1 : 0},
                     ${input.folder ?? null}, ${input.continuesAttemptId ?? null},
                     ${input.reopenRefused ?? null}, ${input.factsRevision ?? null},
-                    ${compaction.resendState ? 1 : 0}, ${compaction.handOffAfter})
+                    ${compaction.resendState ? 1 : 0}, ${compaction.handOffAfter},
+                    ${input.workerObservations ?? null})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -7062,6 +7080,33 @@ const makeStore = Effect.fnUntraced(function* () {
               )`.pipe(Effect.mapError(asDatabaseError("transaction")));
       }
 
+      /*
+       * The nodes it is about (surface tree ST2), resolved and written here so a path that
+       * names no node fails the whole write: the refusal is the resolver's own sentence,
+       * naming the nearest paths that exist, and no intent is left behind without it.
+       * A caller that passes a list is held to the rule — at least one node, unless the
+       * target's tree is still empty; one that passes none (a fixture, a spike) names none.
+       */
+      const nodes =
+        input.nodes === undefined
+          ? undefined
+          : yield* surfaceOperations
+              .writeIntentNodes({
+                targetId: host.targetId,
+                intentId: input.intentId,
+                paths: input.nodes,
+              })
+              .pipe(
+                Effect.catchTag("SurfaceRefused", (refused) =>
+                  Effect.fail(
+                    new MutationError({
+                      reason: "invalid",
+                      detail: `${refused.detail} Nothing was added.`,
+                    }),
+                  ),
+                ),
+              );
+
       const result: AddIntentResult = {
         intentId: input.intentId,
         goalId: input.goalId,
@@ -7069,6 +7114,7 @@ const makeStore = Effect.fnUntraced(function* () {
         addressesDimensionId,
         topLevel: input.anchorObservationIds.length === 0,
         replayed: false,
+        ...(nodes === undefined ? {} : { nodes }),
       };
 
       yield* sql`INSERT INTO command_receipts (
@@ -7105,6 +7151,9 @@ const makeStore = Effect.fnUntraced(function* () {
           anchoredTo: input.anchorObservationIds,
           addressesDimensionId,
           topLevel: result.topLevel,
+          // The paths its nodes had when it was added: what was said, not where they are
+          // now — a merge or a split moves a node and its intents, and writes no event here.
+          ...(nodes === undefined ? {} : { nodes }),
           // What the intent hoped to run on, for the record of what was asked. Not
           // what ran: that is `attempt.started`.
           suggestedInstanceId: input.suggestedInstanceId ?? null,
@@ -7382,6 +7431,12 @@ const makeStore = Effect.fnUntraced(function* () {
                       ${JSON.stringify(closure)})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
+          // A closed draft is about what it was closed against (surface tree ST2): the
+          // nodes of the intents whose attempts it cites.
+          yield* surfaceOperations.copyIntentNodes({
+            intentId: input.intentId,
+            attemptIds: input.attemptIds,
+          });
           yield* sql`UPDATE round_drafts SET intent_id = ${input.intentId}
               WHERE id = ${input.draftId}`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
@@ -9094,7 +9149,7 @@ const makeStore = Effect.fnUntraced(function* () {
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
               chain_run, chain_index, worker, definition_id, folder, facts_revision,
-              compaction_resend, compaction_handoff_after)
+              compaction_resend, compaction_handoff_after, worker_observations)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -9106,7 +9161,8 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${replacementDefinition}, ${input.folder ?? null},
                     ${input.factsRevision ?? null},
                     ${replacementCompaction.resendState ? 1 : 0},
-                    ${replacementCompaction.handOffAfter})`.pipe(
+                    ${replacementCompaction.handOffAfter},
+                    ${input.workerObservations ?? null})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           // Read back rather than assumed: the row was just inserted in this
@@ -13930,6 +13986,11 @@ const makeStore = Effect.fnUntraced(function* () {
     surfaceTree: surfaceOperations.surfaceTree,
     resolveSurfacePath: surfaceOperations.resolveSurfacePath,
     surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
+    resolveSurfaceNodes: surfaceOperations.resolveSurfaceNodes,
+    intentNodePaths: surfaceOperations.intentNodePaths,
+    intentNodesForGoal: surfaceOperations.intentNodesForGoal,
+    surfaceStructure: surfaceOperations.surfaceStructure,
+    nodeObservations: surfaceOperations.nodeObservations,
     mergeSurfaceNodes: surfaceOperations.mergeSurfaceNodes,
     splitSurfaceTemplate: surfaceOperations.splitSurfaceTemplate,
     roundStages: chainOperations.roundStages,
@@ -14170,7 +14231,12 @@ export class ObservationStore extends Context.Service<
     FactOperations &
     Omit<
       SurfaceOperations,
-      "placeAsset" | "linkObservationNodes" | "declarationConflict" | "nodePath"
+      | "placeAsset"
+      | "linkObservationNodes"
+      | "declarationConflict"
+      | "nodePath"
+      | "writeIntentNodes"
+      | "copyIntentNodes"
     > &
     TriageOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &

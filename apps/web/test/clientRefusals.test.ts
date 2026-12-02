@@ -249,6 +249,7 @@ describe("the intent refusals, which were missing for the same reason", () => {
       question: "Does the limiter reset on a new window?",
       anchorObservationIds: ["intent-4"],
       addressesDimension: null,
+      nodes: ["shop.test:8080"],
     });
 
     expect(asked).toHaveLength(1);

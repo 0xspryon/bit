@@ -2939,6 +2939,62 @@ const surfaceTree = Effect.gen(function* () {
 });
 
 /**
+ * ## `0039` — the nodes an intent is about, and how a worker's reads start (surface tree ST2)
+ *
+ * - `intent_nodes` — the surface nodes an intent names, in the order given: at least one for
+ *   every intent an agent or the operator creates from here on. A row moves with its node
+ *   when the tree does (a merge, a split, a gRPC re-hang) and to the parent when its node
+ *   is deleted for being empty, so an intent never names a node that is gone.
+ * - `attempts.worker_observations` — the goal's *Workers' observations* setting as it stood
+ *   when the attempt started (`pushed` or `pulled`): stamped once, like the compaction
+ *   settings of `0037`, and a session reopened by a later attempt keeps the one it was
+ *   opened under. Null for an attempt started before it, which reads as `pushed`.
+ *
+ * **Existing intents get their nodes here**, so a database from before this migration reads
+ * whole: the nodes of the observations an intent was anchored to and of those recorded
+ * under it (`tested` links), in that order; and for an intent with neither, the target's
+ * host nodes. An intent of a target with no tree yet gets none.
+ */
+const intentNodes = statements(
+  `CREATE TABLE intent_nodes (
+     intent_id TEXT NOT NULL REFERENCES intents(id),
+     node_id TEXT NOT NULL REFERENCES surface_nodes(id),
+     position INTEGER NOT NULL,
+     PRIMARY KEY (intent_id, node_id)
+   )`,
+  `CREATE INDEX intent_nodes_by_node ON intent_nodes (node_id)`,
+  `ALTER TABLE attempts ADD COLUMN worker_observations TEXT
+     CHECK (worker_observations IS NULL
+            OR worker_observations IN ('pushed', 'pulled'))`,
+  `INSERT INTO intent_nodes (intent_id, node_id, position)
+   SELECT intent_id, node_id,
+          ROW_NUMBER() OVER (PARTITION BY intent_id ORDER BY first_at, node_id) - 1
+     FROM (
+       SELECT source.intent_id AS intent_id, placed.node_id AS node_id,
+              MIN(source.at) AS first_at
+         FROM (
+           SELECT intent_id, observation_id, position AS at FROM intent_anchors
+           UNION ALL
+           SELECT intent_id, id AS observation_id, 1000000 + sequence AS at
+             FROM observations
+         ) source
+         JOIN observation_nodes placed
+           ON placed.observation_id = source.observation_id
+          AND placed.relation = 'tested'
+        GROUP BY source.intent_id, placed.node_id
+     )`,
+  `INSERT INTO intent_nodes (intent_id, node_id, position)
+   SELECT intents.id, hosts.id,
+          ROW_NUMBER() OVER (
+            PARTITION BY intents.id ORDER BY hosts.created_at, hosts.id) - 1
+     FROM intents
+     JOIN surface_nodes hosts
+       ON hosts.target_id = intents.target_id AND hosts.parent_id IS NULL
+    WHERE NOT EXISTS (
+      SELECT 1 FROM intent_nodes named WHERE named.intent_id = intents.id)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -2995,6 +3051,7 @@ export const MIGRATIONS: Record<
   "0036_intent_kinds": intentKinds,
   "0037_session_compactions": sessionCompactions,
   "0038_surface_tree": surfaceTree,
+  "0039_intent_nodes": intentNodes,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

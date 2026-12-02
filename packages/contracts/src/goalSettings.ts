@@ -193,6 +193,25 @@ export const builtInCompaction = (): CompactionSettings => ({
   handOffAfter: DEFAULT_HAND_OFF_COMPACTIONS,
 });
 
+/**
+ * *Workers' observations: pushed / pulled* (surface tree ST2). How a goal's workers come by
+ * what is already recorded about the part of the target they test.
+ *
+ * - `pushed` — as before the surface tree: a worker starts from its brief, and the read
+ *   tools are there if it wants them.
+ * - `pulled` — its system prompt tells it to read its intent's nodes first (the node, then
+ *   its ancestors) and afterwards only what is new since its cursor; after a compaction it
+ *   is told its reads may be gone.
+ *
+ * **Stamped on an attempt when it starts**, like {@link CompactionSettings}: a change applies
+ * to the attempts started after it.
+ */
+export const WorkerObservations = Schema.Literals(["pushed", "pulled"]);
+export type WorkerObservations = typeof WorkerObservations.Type;
+
+/** What a new record names, and a record stored before the setting reads. */
+export const DEFAULT_WORKER_OBSERVATIONS: WorkerObservations = "pushed";
+
 const GoalSettingsFields = Schema.Struct({
   /** Preselected in a new goal's chat; each goal changes it there (T1, not on H6). */
   goalAgent: ModelPill,
@@ -232,6 +251,15 @@ const GoalSettingsFields = Schema.Struct({
    */
   compaction: CompactionSettings.pipe(
     Schema.withDecodingDefaultKey(Effect.sync(() => builtInCompaction())),
+  ),
+  /**
+   * Whether the goal's workers are told to read their intent's nodes ({@link
+   * WorkerObservations}, surface tree ST2). A record stored before it reads `pushed`.
+   */
+  workerObservations: WorkerObservations.pipe(
+    Schema.withDecodingDefaultKey(
+      Effect.sync(() => DEFAULT_WORKER_OBSERVATIONS),
+    ),
   ),
 });
 type GoalSettingsShape = typeof GoalSettingsFields.Type;
@@ -855,6 +883,7 @@ export const builtInGoalSettings = (): GoalSettings => ({
   maxConcurrent: 1,
   triager: builtInTriager(),
   compaction: builtInCompaction(),
+  workerObservations: DEFAULT_WORKER_OBSERVATIONS,
 });
 
 /**
@@ -923,7 +952,11 @@ const sectionValue = (
         settings.endAsNotMetAfter,
       ];
     case "workers":
-      return [settings.defaultWorker, settings.compaction];
+      return [
+        settings.defaultWorker,
+        settings.compaction,
+        settings.workerObservations,
+      ];
     case "triage":
       return settings.triager;
     case "briefing":

@@ -877,7 +877,30 @@ describe("the operator's moves on what the planner decided", () => {
           modelOptions: null,
           harnessSessionId: "ses_a",
         });
-        void seeded;
+        // The cited attempt's intent is about the shop's host (surface tree ST2): a draft
+        // closed against that attempt is about the same node.
+        yield* store.recordAsset(
+          {
+            _tag: "attempt",
+            callerScope: `${TARGET}/att-a`,
+            targetId: TARGET,
+            intentId: "int-a",
+            attemptId: "att-a",
+            harnessSessionId: "ses_a",
+            workerId: "w",
+            attemptFence: seeded.writeFence,
+          },
+          {
+            operationId: "op-asset",
+            kind: "endpoint",
+            url: "http://shop.test:8080/cart/coupon",
+            method: "POST",
+            note: "from the route table",
+          },
+        );
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO intent_nodes (intent_id, node_id, position)
+            SELECT 'int-a', id, 0 FROM surface_nodes WHERE parent_id IS NULL`;
         yield* openRound(
           store,
           "g",
@@ -918,6 +941,7 @@ describe("the operator's moves on what the planner decided", () => {
             question: "Two carts?",
             anchorObservationIds: [],
             addressesDimension: null,
+            nodes: ["POST http://shop.test:8080/cart/coupon"],
           },
           {
             draftId: one.draftId,
@@ -943,7 +967,11 @@ describe("the operator's moves on what the planner decided", () => {
         );
         const after = yield* store.intentsForGoal("g");
         const goal = yield* store.loadGoal("g");
-        return { before, after, refused, goal };
+        const nodes = {
+          promoted: yield* store.intentNodePaths("int-p"),
+          closed: yield* store.intentNodePaths("int-c"),
+        };
+        return { before, after, refused, goal, nodes };
       }),
     );
     const status = (list: typeof read.before, id: string) =>
@@ -967,6 +995,12 @@ describe("the operator's moves on what the planner decided", () => {
       "att-a tested it",
     );
     expect(read.refused._tag).toBe("Failure");
+    // The promoted intent names the node its asset's raw path resolved to; the closed one
+    // the nodes of the intent whose attempt it was closed against.
+    expect(read.nodes).toEqual({
+      promoted: ["POST shop.test:8080/cart/coupon"],
+      closed: ["shop.test:8080"],
+    });
   });
 });
 

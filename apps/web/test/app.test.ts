@@ -793,7 +793,7 @@ describe("intents", () => {
     expect(app.intentsDetail).toContain("no goal 'goal_1'");
   });
 
-  test("adding an intent sends the question trimmed with its anchors and dimension, and no id", async () => {
+  test("adding an intent sends the question trimmed with its anchors, dimension and node paths — one a line, trimmed, blank lines dropped — and no id", async () => {
     const [app, fake] = await onGoal();
     app.openIntentForm();
     app.intentQuestion = "  Is rollover measured?  ";
@@ -801,6 +801,8 @@ describe("intents", () => {
     app.toggleAnchor("obs_2");
     app.toggleAnchor("obs_1");
     app.intentDimension = "obs_2#u0";
+    app.intentNodes =
+      "  shop.test:8080 \n\nGET shop.test:8080/api/orders/{id}\n";
     await app.createIntent();
 
     const sent = fake.calls.find((call) => call.method === "createIntent");
@@ -808,6 +810,7 @@ describe("intents", () => {
       question: "Is rollover measured?",
       anchorObservationIds: ["obs_2"],
       addressesDimension: "obs_2#u0",
+      nodes: ["shop.test:8080", "GET shop.test:8080/api/orders/{id}"],
     });
     // The row is on screen at once and the form is closed and empty.
     expect(app.intents.map((intent) => intent.question)).toEqual([
@@ -816,6 +819,21 @@ describe("intents", () => {
     expect(app.intentFormOpen).toBe(false);
     expect(app.intentQuestion).toBe("");
     expect(app.intentAnchors).toEqual([]);
+    expect(app.intentNodes).toBe("");
+  });
+
+  test("no node typed is sent as an empty list: whether none is allowed is the server's to say (a tree with no node yet)", async () => {
+    const [app, fake] = await onGoal();
+    app.openIntentForm();
+    app.intentQuestion = "q";
+    await app.createIntent();
+    expect(
+      (
+        fake.calls.find((call) => call.method === "createIntent")?.args[3] as {
+          nodes: unknown;
+        }
+      ).nodes,
+    ).toEqual([]);
   });
 
   test("no dimension is sent as null, not as an empty string", async () => {

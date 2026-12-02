@@ -294,6 +294,7 @@
       if (query === "") return true;
       return (
         intent.question.toLowerCase().includes(query) ||
+        intent.nodes.some((path) => path.toLowerCase().includes(query)) ||
         (intent.addressesDimension ?? "").toLowerCase().includes(query) ||
         (intent.addressesDimension === null
           ? false
@@ -426,6 +427,21 @@
           placeholder="What could a bounded test find out?"
           bind:value={app.intentQuestion}
           disabled={app.intentCreating}></textarea>
+      </div>
+
+      <div class="field">
+        <label for="intent-nodes">Surface nodes it is about</label>
+        <textarea
+          id="intent-nodes"
+          class="mono"
+          rows="2"
+          placeholder="One path a line, e.g. shop.test:8080 or GET shop.test:8080/api/orders/&#123;id&#125;"
+          bind:value={app.intentNodes}
+          disabled={app.intentCreating}></textarea>
+        <p class="hint">
+          At least one node of the target's surface tree, by its path; a host is
+          a node. Leave it empty only while the tree has no node yet.
+        </p>
       </div>
 
       <fieldset disabled={app.intentCreating}>
@@ -614,6 +630,13 @@
                           class="dimension"
                           title={intent.addressesDimension}
                           >{dimensionWords(intent.addressesDimension)}</span
+                        >{/if}{#if intent.nodes.length > 0}{" · "}<span
+                          class="mono"
+                          data-intent-nodes
+                          title={intent.nodes.join("\n")}
+                          >{intent.nodes[0]}{intent.nodes.length > 1
+                            ? ` +${String(intent.nodes.length - 1)}`
+                            : ""}</span
                         >{/if}
                     </span>
                   </span>
