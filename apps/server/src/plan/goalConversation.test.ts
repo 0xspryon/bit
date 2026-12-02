@@ -1979,8 +1979,8 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
 
     // A restart. The harness compacts the session inside the prompt that reopens it, as Pi
     // does one that is over its threshold, and accepts that prompt only afterwards.
-    const openGate = Effect.runSync(Deferred.make<void>());
-    const openEntered = Effect.runSync(Deferred.make<void>());
+    const openGate = Deferred.makeUnsafe<void>();
+    const openEntered = Deferred.makeUnsafe<void>();
     const second = make({
       continuation: resumable(root),
       openPromptGate: openGate,
@@ -2136,8 +2136,8 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await sending(first.runtime, "what is happening?");
     const session = (await rowOf(first.runtime))?.harnessSessionId ?? "";
     // The answer's read of the facts is held, so everything below happens before it is sent.
-    const gate = Effect.runSync(Deferred.make<void>());
-    const entered = Effect.runSync(Deferred.make<void>());
+    const gate = Deferred.makeUnsafe<void>();
+    const entered = Deferred.makeUnsafe<void>();
     storeHold.arm = { gate, entered };
     Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
     await Effect.runPromise(Deferred.await(entered));
@@ -2182,8 +2182,8 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
      * it will carry. That read is held: the mark is owed and no message is with the harness
      * yet, which is the window.
      */
-    const gate = Effect.runSync(Deferred.make<void>());
-    const entered = Effect.runSync(Deferred.make<void>());
+    const gate = Deferred.makeUnsafe<void>();
+    const entered = Deferred.makeUnsafe<void>();
     storeHold.arm = { gate, entered };
     Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
     await Effect.runPromise(Deferred.await(entered));
