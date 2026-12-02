@@ -1118,11 +1118,14 @@
   .expand[aria-expanded="true"] .chevron {
     transform: rotate(90deg);
   }
+  /* A container, so the second line can tell a narrow column from a wide one (L4). */
   .text {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: 3px;
     min-width: 0;
+    container-type: inline-size;
   }
   .question {
     overflow: hidden;
@@ -1167,6 +1170,41 @@
   .node-more {
     flex: none;
     white-space: pre;
+  }
+  /*
+   * A narrow column — 768 px with the rail open leaves about 90 px, a dozen characters —
+   * holds no path beside the words. There the node takes lines of its own under them and
+   * wraps, up to three, so a first path of some thirty-five characters is whole on screen
+   * without a hover, and the row grows by those lines. A longer one ends in an ellipsis;
+   * the expanded Nodes line has every path in full.
+   */
+  @container (max-width: 260px) {
+    .anchor {
+      flex-wrap: wrap;
+    }
+    .anchor-words {
+      flex-basis: 100%;
+    }
+    .anchor-node {
+      display: -webkit-box;
+      flex-basis: 100%;
+      max-width: 100%;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
+    }
+    .anchor-node::before {
+      display: none;
+    }
+    .node-first,
+    .node-more {
+      display: inline;
+      overflow: visible;
+      white-space: normal;
+    }
   }
   /* The kind as a word chip on the second line (A9b K1): quiet, and never colour alone. */
   .kind-chip {
