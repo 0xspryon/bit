@@ -458,12 +458,24 @@ export interface WorkerBriefInput {
   readonly folders?: WorkerFolders | undefined;
   /** The skills chosen for its intent, by name, in order (findings loop F3). Absent: none. */
   readonly skills?: readonly string[] | undefined;
+  /**
+   * The observations of the intent's earlier attempts that a result check contests, one
+   * line each (F5 review 3, L2). A worker started with no handoff — the operator runs an
+   * open intent again from its first worker, or a session is reopened — is the next worker
+   * all the same, and is told as a handoff tells it: inside the intent's text
+   * ({@link withContested}), the one variable no brief file can drop. Absent: none is.
+   */
+  readonly contested?: string | undefined;
 }
 
 /** The brief's values for one attempt. Each block owns the blank line after it. */
 export const workerBriefValues = (input: WorkerBriefInput) => ({
   variables: {
-    intent_question: input.question,
+    intent_question: withContested(
+      input.question,
+      input.contested,
+      CONTESTED_EARLIER_HEADING,
+    ),
     earlier_attempts: earlierAttemptsNote(
       input.earlierAttempts ?? 0,
       input.earlierDismissed,
@@ -631,17 +643,26 @@ export const CONTESTED_HEADING =
   "CONTESTED OBSERVATIONS. This is bit's note on the worker before you, not part of the intent:";
 
 /**
+ * The same, above the contested observations of an intent's earlier attempts, for a worker
+ * that starts with no handoff (F5 review 3, L2).
+ */
+export const CONTESTED_EARLIER_HEADING =
+  "CONTESTED OBSERVATIONS. This is bit's note on this intent's earlier attempts, not part of the intent:";
+
+/**
  * An intent's text as a handoff carries it: the intent's own words (and its kind's
  * section), then the contested observations the worker before left, when it left any
- * (F5 review 2, L4). Nothing is added for a handoff with none.
+ * (F5 review 2, L4). Nothing is added for a handoff with none. The Worker attempt brief
+ * carries its own the same way, under {@link CONTESTED_EARLIER_HEADING}.
  */
 export const withContested = (
   thesis: string,
   contested: string | undefined,
+  heading: string = CONTESTED_HEADING,
 ): string =>
   contested === undefined || contested.trim() === ""
     ? thesis
-    : `${thesis}\n\n${CONTESTED_HEADING}\n${contested}`;
+    : `${thesis}\n\n${heading}\n${contested}`;
 
 /** The handoff brief's values for one attempt that ended. */
 export const handoffBriefValues = (input: HandoffBriefInput) => ({

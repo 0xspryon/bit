@@ -136,6 +136,7 @@ import {
   renderWhatChanged,
   workerAttemptMessage,
   findingRerunNote,
+  CONTESTED_EARLIER_HEADING,
   CONTESTED_HEADING,
 } from "@bit/prompts";
 
@@ -10285,6 +10286,62 @@ describe("the contested lines of an attempt and of its session (F5 review 2, L4 
     expect([...sessionAttemptIds("att-3", attempts)]).toEqual(["att-3"]);
   });
 
+  test("a session reopened twice is one session from any of its three attempts, whatever order the rows come in (F5 review 3, L3)", () => {
+    // Attempt 1 was paused, attempt 2 reopened its session and was paused too, attempt 3
+    // reopened it again; attempt 4 is the chain's next worker.
+    const twice = [
+      { id: "att-3", continues_attempt_id: "att-2" },
+      { id: "att-4", continues_attempt_id: null },
+      { id: "att-1", continues_attempt_id: null },
+      { id: "att-2", continues_attempt_id: "att-1" },
+    ];
+    for (const from of ["att-1", "att-2", "att-3"])
+      expect([...sessionAttemptIds(from, twice)].sort()).toEqual([
+        "att-1",
+        "att-2",
+        "att-3",
+      ]);
+    expect([...sessionAttemptIds("att-4", twice)]).toEqual(["att-4"]);
+    // The handoff of the third attempt tells the first attempt's observation, contested
+    // by the third's result check: two reopens away.
+    expect(
+      contestedLines({
+        attemptId: "att-3",
+        intentAttempts: [
+          { id: "att-1", continues_attempt_id: null },
+          { id: "att-2", continues_attempt_id: "att-1" },
+          { id: "att-3", continues_attempt_id: "att-2" },
+          { id: "att-4", continues_attempt_id: null },
+        ],
+        observations: [
+          observation("obs-1", "att-1", { byAttemptId: "att-3" }),
+          observation("obs-4", "att-4", {}),
+        ],
+        scope: "session",
+        self: "attempt 3",
+      }),
+    ).toEqual([
+      'An observation attempt 1 recorded (obs-1: "What obs-1 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 3 ended with, in the same worker session, over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+  });
+
+  test("a worker started with no handoff is told every earlier attempt's contested observations, whichever session recorded them (F5 review 3, L2)", () => {
+    // Attempt 4 starts the intent again from its first worker: nothing is its own yet.
+    expect(
+      contestedLines({
+        attemptId: "att-4",
+        intentAttempts: [...attempts, { id: "att-4" }],
+        observations,
+        scope: "intent",
+        self: "this attempt",
+      }),
+    ).toEqual([
+      'An observation attempt 1 recorded (obs-1: "What obs-1 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 2 ended with, in the same worker session, over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+      'An observation attempt 2 recorded (obs-2: "What obs-2 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 2 ended with over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+      'An observation attempt 3 recorded (obs-4: "What obs-4 claims.") is contested by its attempt\'s result check: the triager dismissed the result attempt 3 ended with over a request it cites — 185 shows part of it. It still stands as an observation; check it yourself before you build on it.',
+    ]);
+  });
+
   test("a handoff tells its attempt's whole session: the earlier attempt's observation too, naming whose result it was", () => {
     expect(
       contestedLines({
@@ -10610,6 +10667,199 @@ describe("the next worker is told which observations the attempt's own result ch
         ].join("\n"),
       );
       await release(world, session);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("a worker that starts without a handoff from the worker before it is told the contested observations too (F5 review 3, L2 and L3)", () => {
+  const REASON =
+    "185 shows the limit documented; no cited request shows it enforced.";
+  const CLAIM = "The limits route documents 30 a minute.";
+
+  /** A fact check with one worker, as an operator's own intent has. */
+  const factCheck = async (world: World, intentId: string) => {
+    await seed(world, 0);
+    await onStore(world, (store) =>
+      store.addIntent(HOST, {
+        operationId: `op-${intentId}`,
+        goalId: "goal-1",
+        intentId,
+        question: "Read the limits route, then send 40 requests.",
+        anchorObservationIds: [],
+        addressesDimension: null,
+        kind: "fact_check",
+        statement: "The route documents 30 a minute, and enforces it.",
+      }),
+    );
+  };
+
+  /**
+   * The attempt records a positive over request 185 that its own triage calls valid, then
+   * ends "confirmed" over the same request, which the triager dismisses: the observation
+   * is contested, and the attempt has not ended.
+   */
+  const contest = (world: World, intentId: string, attemptId: string) =>
+    onStore(world, (store) =>
+      Effect.gen(function* () {
+        const row = yield* store.loadAttempt(attemptId, TARGET);
+        if (row === undefined) throw new Error("no attempt");
+        const caller = {
+          _tag: "attempt" as const,
+          callerScope: callerScopeOf({
+            _tag: "attempt",
+            targetId: TARGET,
+            attemptId,
+          }),
+          targetId: TARGET,
+          intentId,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        };
+        const claim = yield* store.beginTriage(
+          caller,
+          multiCaseInput({
+            operationId: `obs-${attemptId}`,
+            outcome: "positive",
+            testedClaim: CLAIM,
+            requests: [{ caidoId: "185", kind: "sent" }],
+          }),
+        );
+        if (claim._tag !== "started") throw new Error(claim._tag);
+        const recorded = yield* store.settleTriage(claim.triageId, {
+          status: "valid",
+          reason: "185 shows it.",
+        });
+        if (recorded._tag !== "recorded") throw new Error(recorded._tag);
+        const end = yield* store.beginAttemptEnd(caller, {
+          operationId: `end-${attemptId}`,
+          verdict: "positive",
+          factCheckResult: "confirmed",
+          reason: "185 shows it.",
+        });
+        if (end._tag !== "started") throw new Error(end._tag);
+        yield* store.settleTriage(end.triageId, {
+          status: "dismissed",
+          reason: REASON,
+        });
+        return recorded.result.observationId;
+      }),
+    );
+
+  const line = (observationId: string) =>
+    `- An observation attempt 1 recorded (${observationId}: "${CLAIM}") is contested by its attempt's result check: the triager dismissed the result attempt 1 ended with over a request it cites — ${REASON} It still stands as an observation; check it yourself before you build on it.`;
+
+  test("a resume after a pause in a new session: the Resume after pause brief carries the paused attempt's contested observation inside the intent's text (L3)", async () => {
+    const world = newWorld();
+    try {
+      // Not reopenable: the resume is a new session, briefed with "Resume after pause".
+      world.fake.knobs.reopenable = false;
+      const intentId = "int-fact-paused";
+      await factCheck(world, intentId);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const observationId = await contest(world, intentId, started.attemptId);
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).not.toBe(started.harnessSessionId);
+      const brief = await until(
+        () => world.briefing(resumed.attemptId, resumed.harnessSessionId),
+        (text) => text.includes("has now resumed it"),
+      );
+      expect(brief).toContain(
+        `The operator paused this goal, and has now resumed it. Attempt 1 (${started.attemptId}) on this\nintent was asked to wind down when the operator paused this goal, and stopped.`,
+      );
+      expect(brief).toContain(
+        `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_HEADING}\n${line(observationId)}\n\nIts conditions:`,
+      );
+      // Once: the note is the intent's text's, not repeated beside the summary.
+      expect(brief.split("CONTESTED OBSERVATIONS").length).toBe(2);
+      await release(world, resumed.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an open intent run again from its first worker: its Worker attempt brief ends with the earlier attempt's contested observation, under its own heading (L2)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = "int-fact-again";
+      await factCheck(world, intentId);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // Nothing contested yet: the first worker's brief says nothing of it.
+      expect(
+        await world.briefing(started.attemptId, started.harnessSessionId),
+      ).not.toContain("CONTESTED OBSERVATIONS");
+      const observationId = await contest(world, intentId, started.attemptId);
+      // Its session ends with no result on record: the chain ends, and the intent is open.
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      const again = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const brief = await until(
+        () => world.briefing(again.attemptId, again.harnessSessionId),
+        (text) => text.includes("This intent has 1 earlier attempt"),
+      );
+      expect(brief).not.toContain("You are the next");
+      expect(
+        brief
+          .trimEnd()
+          .endsWith(
+            `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_EARLIER_HEADING}\n${line(observationId)}`,
+          ),
+      ).toBe(true);
+      expect(brief).not.toContain(CONTESTED_HEADING);
+      await release(world, again.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a reopened session's Worker attempt brief, read again through bit_read_task, carries it too (L2)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const intentId = "int-fact-reopened";
+      await factCheck(world, intentId);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const observationId = await contest(world, intentId, started.attemptId);
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).toBe(started.harnessSessionId);
+      const task = await until(
+        () => taskOf(world, resumed.attemptId),
+        (text) => text.includes("Read the limits route"),
+      );
+      expect(task).toContain(
+        `${CONTESTED_EARLIER_HEADING}\n${line(observationId)}`,
+      );
+      await release(world, resumed.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }

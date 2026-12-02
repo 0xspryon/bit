@@ -3741,6 +3741,31 @@ const make = Effect.fnUntraced(function* (options?: {
                   ),
                   () => 0,
                 ),
+                /*
+                 * The observations of the intent's earlier attempts that a result check
+                 * contests (F5 review 3, L2): what a worker started with no handoff — an
+                 * open intent run again from its first worker, a reopened session — is told
+                 * in its Worker attempt brief, as a handoff tells the next worker.
+                 */
+                contestedEarlier: Effect.orElseSucceed(
+                  Effect.gen(function* () {
+                    const lines = contestedLines({
+                      attemptId,
+                      intentAttempts: yield* store.attemptsForIntent(
+                        claim.intentId,
+                      ),
+                      observations: yield* store.observationsForIntent(
+                        claim.intentId,
+                      ),
+                      scope: "intent",
+                      self: "this attempt",
+                    });
+                    return lines.length === 0
+                      ? undefined
+                      : lines.map((line) => `- ${line}`).join("\n");
+                  }),
+                  () => undefined,
+                ),
                 // The worker skills the target offers now (findings loop F3): the brief
                 // names only the intent's skills that are still there to open.
                 offeredSkills: Effect.orElseSucceed(
@@ -3771,6 +3796,7 @@ const make = Effect.fnUntraced(function* (options?: {
           offeredSkills,
           earlierDismissed,
           reportedAbsent,
+          contestedEarlier,
         } = read.success;
         if (intent === undefined) {
           return yield* new RunRefused({
@@ -3979,6 +4005,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     ? undefined
                     : { ...folders, previous: undefined },
                 skills: briefSkills,
+                contested: contestedEarlier,
               })
             : start.handoff === undefined
               ? workerBriefText(template, {
@@ -3989,6 +4016,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   earlierDismissed,
                   folders,
                   skills: briefSkills,
+                  contested: contestedEarlier,
                 })
               : start.afterPause === true
                 ? resumeAfterPauseBriefText(template, {

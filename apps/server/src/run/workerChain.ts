@@ -431,14 +431,20 @@ export const contestedLines = (input: {
     readonly continues_attempt_id?: string | null | undefined;
   }[];
   readonly observations: readonly Observation[];
-  readonly scope: "attempt" | "session";
+  /**
+   * Whose observations: the attempt's own, its harness session's, or — for a worker that
+   * starts with no handoff (F5 review 3, L2) — every attempt's of the intent.
+   */
+  readonly scope: "attempt" | "session" | "intent";
   /** How the lines name the attempt itself: "this attempt", or its number. */
   readonly self: string;
 }): readonly string[] => {
   const session =
     input.scope === "session"
       ? sessionAttemptIds(input.attemptId, input.intentAttempts)
-      : new Set([input.attemptId]);
+      : input.scope === "intent"
+        ? new Set(input.intentAttempts.map((row) => row.id))
+        : new Set([input.attemptId]);
   const named = (attemptId: string): string => {
     if (attemptId === input.attemptId) return input.self;
     const at = input.intentAttempts.findIndex((row) => row.id === attemptId);

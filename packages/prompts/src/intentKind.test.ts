@@ -7,15 +7,21 @@ import { describe, expect, test } from "bun:test";
 import { withMarkerIds } from "@bit/contracts";
 
 import {
+  CONTESTED_EARLIER_HEADING,
   CONTESTED_HEADING,
   HANDOFF_BRIEF,
+  RESUME_AFTER_PAUSE_BRIEF,
+  WORKER_BRIEF,
   WORKER_END_PROTOCOL,
   findingRerunNote,
   handoffMessage,
   intentKindSection,
+  resumeAfterPauseBriefText,
+  resumeAfterPauseValues,
   text,
   withContested,
   withIntentKind,
+  workerBriefText,
   workerBriefValues,
 } from "./index";
 
@@ -218,6 +224,101 @@ describe("the worker's brief by intent kind", () => {
     ).not.toContain("CONTESTED OBSERVATIONS");
     expect(withContested(thesis, undefined)).toBe(thesis);
     expect(withContested(thesis, "  ")).toBe(thesis);
+  });
+
+  test("a resume after a pause carries the contested observations as a handoff does: in the intent's text, whatever the file keeps (F5 review 3, L3)", () => {
+    const thesis = withIntentKind("Read the limits route.", {
+      intentId: "int_c",
+      kind: "fact_check",
+      statement: "The route documents 30 a minute, and enforces it.",
+    });
+    const contested =
+      '- An observation attempt 1 recorded (obs_1: "The route documents 30 a minute.") is contested by its attempt\'s result check: the triager dismissed the result attempt 1 ended with over a request it cites — 185 shows it documented, not enforced. It still stands as an observation; check it yourself before you build on it.';
+    const input = {
+      thesis,
+      conditions: "",
+      attemptNumber: 1,
+      attemptId: "att-1",
+      outcome: "negative" as const,
+      summary: "Read the route; was asked to wind down before the 40 requests.",
+      contested,
+      lastRequests: "",
+      woundDown: true,
+    };
+    // The values: the intent's text ends with bit's note, under the handoff's heading.
+    const thesisOf = (values: { readonly variables: object }) =>
+      (values.variables as Record<string, string>)["intent_thesis"];
+    expect(thesisOf(resumeAfterPauseValues(input))).toBe(
+      `${thesis}\n\n${CONTESTED_HEADING}\n${contested}`,
+    );
+    // The stock brief: after the intent, before its conditions; the summary is untouched.
+    const stock = resumeAfterPauseBriefText(RESUME_AFTER_PAUSE_BRIEF, input);
+    expect(stock).toContain(
+      `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_HEADING}\n${contested}\n\nIts conditions:`,
+    );
+    expect(stock).toContain(
+      "What the attempt before you tried and saw:\nRead the route; was asked to wind down before the 40 requests.\n\nIts last requests:",
+    );
+    // An operator's file with nothing optional still carries it.
+    const minimal = resumeAfterPauseBriefText(
+      [text("Carry on.\n\n{{ V.intent_thesis }}\n")],
+      input,
+    );
+    expect(minimal).toBe(
+      `Carry on.\n\n${thesis}\n\n${CONTESTED_HEADING}\n${contested}\n`,
+    );
+    // A resume with nothing contested says nothing of it.
+    expect(
+      resumeAfterPauseBriefText(RESUME_AFTER_PAUSE_BRIEF, {
+        ...input,
+        contested: undefined,
+      }),
+    ).not.toContain("CONTESTED OBSERVATIONS");
+    expect(
+      thesisOf(resumeAfterPauseValues({ ...input, contested: undefined })),
+    ).toBe(thesis);
+  });
+
+  test("a worker started with no handoff is told the intent's contested observations too, in the intent's question and only when there are any (F5 review 3, L2)", () => {
+    const question = withIntentKind("Read the limits route.", {
+      intentId: "int_c",
+      kind: "fact_check",
+      statement: "The route documents 30 a minute, and enforces it.",
+    });
+    const contested =
+      '- An observation attempt 1 recorded (obs_1: "The route documents 30 a minute.") is contested by its attempt\'s result check: the triager dismissed the result attempt 1 ended with over a request it cites — 185 shows it documented, not enforced. It still stands as an observation; check it yourself before you build on it.';
+    // Its own heading: there is no "worker before you" for a run from the first worker.
+    expect(CONTESTED_EARLIER_HEADING).not.toBe(CONTESTED_HEADING);
+    expect(
+      workerBriefValues({ question, contested }).variables.intent_question,
+    ).toBe(`${question}\n\n${CONTESTED_EARLIER_HEADING}\n${contested}`);
+    // The stock brief ends with the question, and so with the note.
+    const stock = workerBriefText(WORKER_BRIEF, { question, contested });
+    expect(
+      stock.endsWith(
+        `an observation is knowledge, and the result goes in end_attempt.\n\n${CONTESTED_EARLIER_HEADING}\n${contested}`,
+      ),
+    ).toBe(true);
+    // A file that keeps only the question keeps the note.
+    expect(
+      workerBriefText([text("{{ V.intent_question }}\n")], {
+        question,
+        contested,
+      }),
+    ).toBe(`${question}\n\n${CONTESTED_EARLIER_HEADING}\n${contested}\n`);
+    // None contested: the brief is what it always was.
+    for (const none of [undefined, "", "  "]) {
+      expect(
+        workerBriefValues({ question, contested: none }).variables
+          .intent_question,
+      ).toBe(question);
+      expect(workerBriefText(WORKER_BRIEF, { question, contested: none })).toBe(
+        workerBriefText(WORKER_BRIEF, { question }),
+      );
+    }
+    expect(workerBriefText(WORKER_BRIEF, { question })).not.toContain(
+      "CONTESTED OBSERVATIONS",
+    );
   });
 
   test("a fact check's worker is told the statement is fixed, and what shown only in part comes to (F5 review 1, F2)", () => {
