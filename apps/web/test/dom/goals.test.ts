@@ -1263,7 +1263,7 @@ describe("a goal's Settings tab (H6)", () => {
       "Re-send state after a compaction When a harness compacts a session, bit sends it again what it must not lose: a worker its intent's exact question, how it ends and what is contested; the goal agent the approved facts. Off: nothing is re-sent. An attempt keeps the setting it started with.",
     );
     expect(text(handOff.closest(".field") ?? document)).toBe(
-      "Hand off after After this many compactions bit asks a worker to end its attempt with a handoff summary, so the next worker starts in a fresh session. One still running at its next compaction is wound down. compactions of an attempt's session",
+      "Hand off after After this many compactions bit asks a worker to end its attempt with a handoff summary, so the next worker starts in a fresh session. One still running at its next compaction is wound down. A request its session has not read yet is repeated at the next two compactions; at the third compaction after this number bit winds the attempt down whether or not the request was read. compactions of an attempt's session",
     );
     // The built-in values: on, and five.
     expect(resend.checked).toBe(true);

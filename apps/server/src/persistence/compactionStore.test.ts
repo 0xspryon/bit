@@ -222,8 +222,8 @@ describe("a compaction is recorded once", () => {
 });
 
 describe("when a worker's hand-off request reached its session (PC fix 1, n1)", () => {
-  test("a compaction owes the request until its session takes one; asked is the first one, from the goal's number on, that owes nothing", async () => {
-    const read = await withStore((store) =>
+  test("a compaction owes the request until its session takes one; then none of the attempt's does, and asked is the first one from the goal's number on", async () => {
+    const read = await withStore((store, sql) =>
       Effect.gen(function* () {
         yield* start(store);
         yield* seedRunning(store, "a-1", "ses-1");
@@ -245,20 +245,38 @@ describe("when a worker's hand-off request reached its session (PC fix 1, n1)", 
         // The fourth sends one too, and the session takes that one.
         yield* store.markCompactionOwed("ses-1", "cmp-4");
         const waiting = yield* of;
-        yield* store.settleCompactionOwed("ses-1", "cmp-4");
-        // Settling one compaction leaves the others owing, and another session alone.
-        yield* store.settleCompactionOwed("ses-other", "cmp-2");
+        // A later attempt reopened the same session, and was asked too.
+        yield* sql`UPDATE attempts SET status = 'interrupted', ended_at = 5
+            WHERE id = 'a-1'`;
+        yield* seedRunning(store, "a-2", "ses-1");
+        yield* store.recordCompaction({
+          sessionId: "ses-1",
+          compactionId: "cmp-5",
+          trigger: "auto",
+          attemptId: "a-2",
+        });
+        yield* store.markCompactionOwed("ses-1", "cmp-5");
+        // Another attempt's take settles nothing here.
+        yield* store.settleAttemptOwed("a-other");
+        const still = yield* of;
+        yield* store.settleAttemptOwed("a-1");
         const taken = yield* of;
-        return { plain, waiting, taken };
+        const later = (yield* store.compactionsOfAttempts(["a-2"])).get("a-2");
+        return { plain, waiting, still, taken, later };
       }),
     );
     expect(read.plain?.owed).toEqual([false, false, false, false]);
     expect(handOffAskedAt(read.plain, 2)).toBe(read.plain?.at[1] ?? -1);
     expect(read.waiting?.owed).toEqual([false, true, true, true]);
     expect(handOffAskedAt(read.waiting, 2)).toBeUndefined();
-    expect(read.taken?.owed).toEqual([false, true, true, false]);
-    // Asked at the fourth compaction: the one whose request the session took.
-    expect(handOffAskedAt(read.taken, 2)).toBe(read.taken?.at[3] ?? -1);
+    expect(read.still?.owed).toEqual([false, true, true, true]);
+    // Its session has a request: the replaced ones owe nothing either (PC fix 2, R2-9).
+    expect(read.taken?.owed).toEqual([false, false, false, false]);
+    // Asked since the second compaction: the one bit first asked at.
+    expect(handOffAskedAt(read.taken, 2)).toBe(read.taken?.at[1] ?? -1);
+    // The attempt that reopened the session still owes its own.
+    expect(read.later?.owed).toEqual([true]);
+    expect(handOffAskedAt(read.later, 1)).toBeUndefined();
     // Below the number, or with no number or no compactions, nothing was asked.
     expect(handOffAskedAt(read.taken, 5)).toBeUndefined();
     expect(handOffAskedAt(read.taken, null)).toBeUndefined();

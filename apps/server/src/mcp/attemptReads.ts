@@ -213,8 +213,9 @@ export const AttemptWire = Schema.Struct({
     state_resent: Schema.NullOr(Schema.Boolean),
     hand_off_after: Schema.NullOr(Schema.Int),
     /**
-     * When bit's request to hand off reached its session — the compaction whose request
-     * the session took, not the count reaching that number (PC fix 1, n1); absent before.
+     * Since when it has been asked to hand off: the compaction bit first asked at, said
+     * once its session has taken a request — not when the count reached that number (PC
+     * fix 1, n1; fix 2, R2-9); absent before.
      */
     hand_off_asked_at: Schema.optionalKey(Schema.String),
   }),

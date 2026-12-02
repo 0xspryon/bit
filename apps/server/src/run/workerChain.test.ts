@@ -11399,16 +11399,22 @@ describe("a worker's session compacts (findings loop PC)", () => {
         count: 2,
         handOffAskedAt: null,
       });
+      // Each compaction owes the request while its session has taken none.
+      expect((await compactionsOf(world, started.attemptId))?.owed).toEqual([
+        true,
+        true,
+      ]);
       // The session takes the second (the first was replaced, and is never reported).
       await took(world, started.harnessSessionId, again[1]);
       const asked = await until(
         () => compactionViewOf(world, intentId),
         (view) => view?.handOffAskedAt != null,
       );
-      // Asked at the second compaction's time, not the first's.
-      expect(asked?.handOffAskedAt).toBe(
-        (await compactionsOf(world, started.attemptId))?.at[1] ?? -1,
-      );
+      // It has a request now, so neither compaction owes one — the replaced one's row
+      // included (PC fix 2, R2-9) — and it reads asked since bit first asked.
+      const rows2 = await compactionsOf(world, started.attemptId);
+      expect(rows2?.owed).toEqual([false, false]);
+      expect(asked?.handOffAskedAt).toBe(rows2?.at[0] ?? -1);
       // Only now does the next compaction wind it down.
       await compacted(world, started.harnessSessionId, "cmp-3");
       await until(
@@ -11422,6 +11428,80 @@ describe("a worker's session compacts (findings loop PC)", () => {
       const rows = await until(
         () => attemptsOf(world, intentId),
         (found) => found.length === 2,
+      );
+      await release(world, rows[1]!.harness_session_id ?? "");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the hand-off has an upper bound: asked at its number and the next two compactions, and wound down at the third whether or not its session took a request (PC fix 2, R2-2)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      await compactionSettings(world, { resendState: true, handOffAfter: 1 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      const windDowns = () =>
+        world.fake
+          .session(started.harnessSessionId)
+          .prompts.filter((prompt) =>
+            prompt.text.includes('kind="wind-down-request"'),
+          );
+      // Three compactions, each answered with the request; the session takes none (its
+      // harness holds them behind other messages, as Pi does).
+      for (const [at, id] of ["cmp-1", "cmp-2", "cmp-3"].entries()) {
+        await compacted(world, started.harnessSessionId, id);
+        const sent = await until(
+          async () => afterCompactionOf(world, started.harnessSessionId),
+          (prompts) => prompts.length === at + 1,
+        );
+        expect(sent[at]?.text).toContain(HAND_OFF_HEADING);
+      }
+      await Bun.sleep(150);
+      expect(windDowns()).toHaveLength(0);
+      // The fourth is the number plus three: the wind-down, with no request taken.
+      await compacted(world, started.harnessSessionId, "cmp-4");
+      const request = await until(
+        async () => windDowns(),
+        (found) => found.length === 1,
+      );
+      expect(request[0]?.text).toContain("has compacted again");
+      // No fourth request went with it.
+      expect(afterCompactionOf(world, started.harnessSessionId)).toHaveLength(
+        3,
+      );
+      const winding = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(winding?.wind_down_why).toBe("compactions");
+      // Its session never took a request, and the page does not say it did.
+      expect(await compactionViewOf(world, intentId)).toMatchObject({
+        count: 4,
+        handOffAskedAt: null,
+      });
+      // A request that arrives late changes nothing: its id was dropped with the wind-down.
+      const before = await compactionsOf(world, started.attemptId);
+      await took(
+        world,
+        started.harnessSessionId,
+        afterCompactionOf(world, started.harnessSessionId)[2],
+      );
+      await Bun.sleep(100);
+      expect((await compactionsOf(world, started.attemptId))?.owed).toEqual(
+        before?.owed,
+      );
+      // The chain goes on as after any compaction wind-down: the next worker, fresh.
+      await release(world, started.harnessSessionId);
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (found) => found.length === 2,
+      );
+      expect(rows[1]?.harness_session_id).not.toBe(started.harnessSessionId);
+      expect(attemptWire(rows[0]!, 1, [], rows).stop_reason).toBe(
+        "compactions",
       );
       await release(world, rows[1]!.harness_session_id ?? "");
     } finally {

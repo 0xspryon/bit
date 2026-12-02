@@ -276,13 +276,15 @@ describe("the session's compactions on the page (findings loop PC)", () => {
     );
     const title = line()?.getAttribute("title") ?? "";
     expect(
-      title.startsWith("bit asked this worker to hand off at its compaction "),
+      title.startsWith(
+        "bit first asked this worker to hand off at its compaction ",
+      ),
     ).toBe(true);
-    // When its session took the request, and the goal's number — not "after compaction
-    // N": a request that never reached it is asked again at a later one (PC fix 1, n1).
+    // Since when it was asked, said once its session has a request, and the goal's number
+    // (PC fix 1, n1; fix 2, R2-9).
     expect(
       title.endsWith(
-        ": its goal hands an attempt off after 2 compactions, and its session took that request.",
+        ": its goal hands an attempt off after 2 compactions, and its session has taken the request.",
       ),
     ).toBe(true);
   });

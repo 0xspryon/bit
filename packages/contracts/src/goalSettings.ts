@@ -180,8 +180,10 @@ export const CompactionSettings = Schema.Struct({
   /**
    * *Hand off after … compactions.* The message after an attempt's Nth compaction asks its
    * worker to end now with a handoff summary, so the next worker starts fresh; an attempt
-   * still running at its next compaction is wound down. A rule about an attempt's length,
-   * not an injection: it holds with {@link resendState} off too.
+   * still running at its next compaction is wound down. A request its session has not
+   * taken is repeated at compactions N+1 and N+2, and at N+3 the attempt is wound down
+   * whether or not one was taken (PC fix 2, R2-2). A rule about an attempt's length, not an
+   * injection: it holds with {@link resendState} off too.
    */
   handOffAfter: Schema.Finite,
 });

@@ -16,9 +16,11 @@
  * `owed` says a compaction still owes its session a message. For a goal agent's session it
  * is the facts that ride with its next message. For a worker's (PC fix 1, n1) it is the
  * **hand-off request**: set on each compaction from its goal's number on while the session
- * has taken no request yet, and cleared on the one whose request the harness reported
- * taken. So "asked" is read off the rows ({@link handOffAskedAt}) and means the request
- * reached the session — not that the count reached the number. No column was added for it.
+ * has taken no request yet, and cleared **on all of the attempt's** when the harness reports
+ * one taken (PC fix 2, R2-9: a request a later one replaced owes nothing either, once the
+ * session has one). So "asked" is read off the rows ({@link handOffAskedAt}) and means a
+ * request reached the session — not that the count reached the number. No column was added
+ * for it.
  *
  * Writes are single statements; none holds the write lock across harness work.
  */
@@ -64,12 +66,16 @@ export interface AttemptCompactions {
 }
 
 /**
- * When bit's hand-off request reached an attempt's session, as its compaction rows say it
- * (PC fix 1, n1): the time of the first compaction, from the goal's number on, whose
- * request the session took — `undefined` while none has. The count reaching the number is
- * not the request arriving: a harness can refuse the message, a run can be over, and Pi
- * hands a session one steer per step. A row from before the mark existed owes nothing, so
- * such an attempt reads as it did: asked at its Nth compaction.
+ * Whether bit's hand-off request reached an attempt's session, as its compaction rows say
+ * it (PC fix 1, n1), and since when it was asked: the time of the first compaction, from
+ * the goal's number on, that owes the request no more — `undefined` while its session has
+ * taken none. The count reaching the number is not the request arriving: a harness can
+ * refuse the message, a run can be over, and Pi hands a session one steer per step.
+ *
+ * The time is the compaction bit **first asked** at (PC fix 2, R2-9), which is the goal's
+ * number: once a session takes a request — that one or a later copy that replaced it —
+ * none of the attempt's rows owes any more. A row from before the mark existed owes
+ * nothing, so such an attempt reads as it did: asked at its Nth compaction.
  */
 export const handOffAskedAt = (
   compactions: AttemptCompactions | undefined,
@@ -191,15 +197,20 @@ export const makeCompactionOperations = Effect.fnUntraced(function* () {
     },
   );
 
-  /** One compaction owes its session nothing any more: its message was taken (n1). */
-  const settleCompactionOwed = Effect.fn(
-    "ObservationStore.settleCompactionOwed",
-  )(function* (sessionId: string, compactionId: string) {
-    yield* query(
-      sql`UPDATE session_compactions SET owed = 0
-          WHERE session_id = ${sessionId} AND compaction_id = ${compactionId}`,
-    );
-  });
+  /**
+   * An attempt's session took a hand-off request (n1): none of the attempt's compactions
+   * owes it one any more — the one whose request it was, and those whose request a later
+   * one replaced (PC fix 2, R2-9). By attempt, not by session: a session a later attempt
+   * reopened keeps its id, and an earlier attempt that was never asked stays that.
+   */
+  const settleAttemptOwed = Effect.fn("ObservationStore.settleAttemptOwed")(
+    function* (attemptId: string) {
+      yield* query(
+        sql`UPDATE session_compactions SET owed = 0
+            WHERE attempt_id = ${attemptId} AND owed = 1`,
+      );
+    },
+  );
 
   /** The session has what its compactions owed it: none owes anything any more. */
   const settleOwedCompactions = Effect.fn(
@@ -217,7 +228,7 @@ export const makeCompactionOperations = Effect.fnUntraced(function* () {
     sessionCompactionCount,
     markCompactionOwed,
     owedCompactions,
-    settleCompactionOwed,
+    settleAttemptOwed,
     settleOwedCompactions,
   } as const;
 });
