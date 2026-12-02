@@ -427,8 +427,11 @@
                           folder see the same.</span
                         >
                       {:else if unused}
+                        <!-- A stored text that is not sent wraps (PC-5): what is sent and why is the
+                             row's whole point, and a tablet's width would cut it to its first words. -->
                         <span
                           class="sub warn-line"
+                          class:wraps={row.storedProblem !== null}
                           title={[
                             ...row.notOffered.map(
                               (each) => `${each.file}: ${each.problem}`,
@@ -1150,6 +1153,10 @@
   }
   .sub.warn-line {
     color: var(--state-fg-warning);
+  }
+  .sub.wraps {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .field.static {
     color: var(--icon-muted);

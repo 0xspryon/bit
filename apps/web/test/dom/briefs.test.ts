@@ -264,6 +264,10 @@ describe("Target settings › Briefs (A10 B1, B6)", () => {
       `The stored text is not sent: ${PROBLEM}`,
     );
     expect(stale.classList.contains("missing")).toBe(true);
+    // The sentence wraps instead of being cut to its first words at a tablet's width.
+    expect(stale.querySelector(".warn-line")?.classList.contains("wraps")).toBe(
+      true,
+    );
     // A row whose stored text is sent says none of it.
     const fine = rowOf("next-worker-handoff");
     expect(text(fine.querySelector(".name-line"))).toBe("next-worker-handoff");

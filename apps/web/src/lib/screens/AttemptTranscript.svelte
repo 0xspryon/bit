@@ -548,15 +548,15 @@
       : attemptCompactionLine(attempt.compaction),
   );
   /**
-   * The same line's detail: when bit's request to hand off reached the worker — the
-   * moment its session took the message, which can be a later compaction than the goal's
-   * number when an earlier request never reached it (PC fix 1, n1).
+   * The same line's detail: which compaction's hand-off request reached the worker — the
+   * time is that compaction's, and it can be a later one than the goal's number when an
+   * earlier request never reached the session (PC fix 1, n1).
    */
   let compactionTitle = $derived.by(() => {
     const asked = attempt?.compaction?.handOffAskedAt ?? null;
     return asked === null
       ? "How often its harness compacted this session, and the goal's two compaction settings as they stood when the attempt started."
-      : `bit asked this worker to hand off ${whenText(asked)}: its goal hands an attempt off after ${String(attempt?.compaction?.handOffAfter ?? "")} ${attempt?.compaction?.handOffAfter === 1 ? "compaction" : "compactions"}, and its session took that request then.`;
+      : `bit asked this worker to hand off at its compaction ${whenText(asked)}: its goal hands an attempt off after ${String(attempt?.compaction?.handOffAfter ?? "")} ${attempt?.compaction?.handOffAfter === 1 ? "compaction" : "compactions"}, and its session took that request.`;
   });
 
   /** The instance pill, held: what this worker runs on. */
