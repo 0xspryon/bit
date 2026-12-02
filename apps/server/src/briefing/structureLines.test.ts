@@ -254,6 +254,63 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     expect(one.leftOut).toBe(148);
   });
 
+  test("among levels of the same kind the one nearer the top gets the room, though a deeper one comes first in the tree; and a level under a collapsed one takes none", () => {
+    const ops = (under: string, depth: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        node(`GET ${under}/op${String(index).padStart(3, "0")}`, depth),
+      );
+    // /a/deep's 100 operations come first in the tree; /b's 100 are one level higher.
+    const nearer = structureListing(
+      tree([
+        node(HOST, 0),
+        node(`${HOST}/a`, 1),
+        node(`${HOST}/a/deep`, 2),
+        ...ops(`${HOST}/a/deep`, 3, 100),
+        node(`${HOST}/b`, 1),
+        ...ops(`${HOST}/b`, 2, 100),
+      ]),
+    );
+    expect(nearer.lines.slice(0, 5)).toEqual([
+      `- ${HOST} · no observations`,
+      `- ${HOST}/a · no observations`,
+      `- ${HOST}/a/deep · no observations`,
+      counted(`${HOST}/a/deep`, 100),
+      `- ${HOST}/b · no observations`,
+    ]);
+    expect(nearer.lines).toHaveLength(105);
+    expect(nearer.leftOut).toBe(100);
+
+    // /a's 200 nodes are one line, so the two operations under each of them are not
+    // listed and are not charged either: /b/x's 100 operations still fit.
+    const under = structureListing(
+      tree([
+        node(HOST, 0),
+        node(`${HOST}/a`, 1),
+        ...Array.from({ length: 200 }, (_, index) => {
+          const child = `${HOST}/a/c${String(index).padStart(3, "0")}`;
+          return [
+            node(child, 2),
+            node(`GET ${child}`, 3),
+            node(`POST ${child}`, 3),
+          ];
+        }).flat(),
+        node(`${HOST}/b`, 1),
+        node(`${HOST}/b/x`, 2),
+        ...ops(`${HOST}/b/x`, 3, 100),
+      ]),
+    );
+    expect(under.lines.slice(0, 6)).toEqual([
+      `- ${HOST} · no observations`,
+      `- ${HOST}/a · no observations`,
+      counted(`${HOST}/a`, 200),
+      `- ${HOST}/b · no observations`,
+      `- ${HOST}/b/x · no observations`,
+      `- GET ${HOST}/b/x/op000 · no observations`,
+    ]);
+    expect(under.lines).toHaveLength(105);
+    expect(under.leftOut).toBe(600);
+  });
+
   test("an unfinished intent's node inside a level that does not fit is collapsed with it: the listing holds no part of that level, in either form (ruling 7)", () => {
     const wide = tree([
       node(HOST, 0),
@@ -269,6 +326,18 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     const listing = structureListing(wide);
     expect(listing.lines).toEqual(expected);
     expect(listing.leftOut).toBe(201);
+    // What the line counts is below the parent: the parent's own observations are on the
+    // parent's own line, and not counted a second time.
+    const own = tree([
+      node(HOST, 0),
+      node(`${HOST}/api`, 1, { observations: 2 }),
+      ...unmapped(`${HOST}/api`, 200).map((each) => ({ ...each, depth: 2 })),
+      node(`${HOST}/api/zz-orders`, 2, { observations: 3 }),
+    ]);
+    expect(structureListing(own).lines.slice(1)).toEqual([
+      `- ${HOST}/api · 2 observations here, 5 with those below`,
+      counted(`${HOST}/api`, 201, "3 of this goal's observations"),
+    ]);
     // The briefing prints one node of that level and counts the 200 others: 2 lines, which
     // fit. With 160 such nodes they do not, and the level is the same one line.
     const worked = tree([

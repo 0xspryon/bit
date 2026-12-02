@@ -4878,6 +4878,29 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
         );
       }).pipe(Effect.orDie),
     );
+    // The rule is in the tool's own description, and after is an argument it offers.
+    const offered = (
+      (await rpc(plannerUrl, "tools/list", {}, token)).body?.["result"] as {
+        readonly tools: ReadonlyArray<{
+          readonly name: string;
+          readonly description: string;
+          readonly inputSchema: { readonly properties: object };
+        }>;
+      }
+    ).tools.find((tool) => tool.name === "read_surface");
+    expect(Object.keys(offered?.inputSchema.properties ?? {})).toEqual([
+      "path",
+      "depth",
+      "after",
+    ]);
+    for (const said of [
+      "never shows part of a level: a level is listed whole, or it is\none line under its parent",
+      "read_surface(path, depth 1) lists ONE level",
+      "While next_after is\nnot null there are more: call again with the same path and depth 1, and after set\nto next_after.",
+      "after goes with path and depth 1 and with nothing else: sent without a path, with\nanother depth or with none, the call is refused.",
+    ])
+      expect(offered?.description).toContain(said);
+
     const page = (after?: string) =>
       callPlanner(
         "read_surface",
