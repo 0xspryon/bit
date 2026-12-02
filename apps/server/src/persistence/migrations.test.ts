@@ -4016,6 +4016,73 @@ describe("0037: a session's compactions (findings loop PC)", () => {
 });
 
 describe("0038: the surface tree (surface tree ST1)", () => {
+  test("the backfill's own id inference, rule by rule: a number, a UUID and sixteen or more hex characters are ids in either case, and nothing shorter or mixed is — pinned here because the migration keeps a frozen copy", async () => {
+    // What each segment is, written out: this is the migration's copy of the rule, and it
+    // stays what it was when the contract's `isIdSegment` later changes.
+    const SEGMENTS: readonly (readonly [string, boolean])[] = [
+      ["17", true],
+      ["0", true],
+      ["0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e", true],
+      ["0B8F2D3C-1E2A-4B5C-9D8E-7F6A5B4C3D2E", true],
+      ["0123456789abcdef", true],
+      ["0123456789ABCDEF0123", true],
+      ["deadbeefdeadbeefdeadbeefdeadbeef", true],
+      // Fifteen hex characters, sixteen with one that is not hex, and words.
+      ["0123456789abcde", false],
+      ["0123456789abcdeg", false],
+      ["0b8f2d3c-1e2a-4b5c-9d8e", false],
+      ["17a", false],
+      ["v2", false],
+      ["latest", false],
+    ];
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 38,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        for (const [index, [segment]] of SEGMENTS.entries()) {
+          // Each under its own parent, so every id-like one makes its own template.
+          const assetPath = `/pin-${String(index)}/${segment}`;
+          yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port,
+                scheme, method, path, first_seen_at)
+              VALUES (${`as-${String(index)}`}, 't', 'endpoint',
+                ${`GET http://shop.test:80${assetPath}`}, 'shop.test', 80, 'http:',
+                'GET', ${assetPath}, ${index})`;
+        }
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const placed = await withSql(
+      path,
+      (sql) =>
+        sql<{ asset_id: string; key: string; inferred: number }>`
+        SELECT p.asset_id AS asset_id, segment.key AS key,
+               segment.inferred_template AS inferred
+          FROM surface_node_assets p
+          JOIN surface_nodes method ON method.id = p.node_id
+          JOIN surface_nodes segment ON segment.id = method.parent_id`,
+    );
+    const byAsset = new Map(placed.map((row) => [row.asset_id, row]));
+    expect(
+      SEGMENTS.map(([segment], index) => {
+        const row = byAsset.get(`as-${String(index)}`);
+        return [segment, row?.key, row?.inferred];
+      }),
+    ).toEqual(
+      SEGMENTS.map(([segment, isId]) =>
+        isId ? [segment, "/{id}", 1] : [segment, `/${segment}`, 0],
+      ),
+    );
+  });
+
   test("upgrading a 0037 database gives every asset its node — path segments as namespaces, id-like ones under one inferred template, per target — and every asset link its node row; the store reads the result as the tree it would have written", async () => {
     const path = newDatabasePath();
     const before = Object.fromEntries(

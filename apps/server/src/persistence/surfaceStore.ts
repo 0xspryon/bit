@@ -27,8 +27,12 @@
  * re-parent nodes, and both leave a row in `surface_segment_rules` per segment, so what is
  * recorded later lands where the operator put it.
  *
- * A node nothing hangs on — no child, no asset, no observation — is deleted when a move
- * empties it.
+ * A node made from a URL that nothing hangs on — no child, no asset, no observation — is
+ * deleted when a move empties it. A declared operation node is never deleted for being
+ * empty: one declared with `record_asset` has no row on it from the start, so "nothing on
+ * it" does not mean "nothing declared it". After a split, the operations declared under the
+ * template's endpoint therefore stay there, also those that only the moved asset's
+ * observations named; they go with the asset only when it was the endpoint's last.
  */
 import {
   INFERRED_TEMPLATE_KEY,
@@ -497,14 +501,6 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         inferred,
         at: input.at,
       });
-      // The node an id-like segment lands in is the parent's inferred template, whoever
-      // made it: the flag says where ids go, and it is never left saying otherwise.
-      if (inferred) {
-        yield* inTx(
-          sql`UPDATE surface_nodes SET inferred_template = 1
-               WHERE id = ${parentId} AND inferred_template = 0`,
-        );
-      }
     }
     return yield* ensureNode({
       targetId: input.targetId,
@@ -540,8 +536,25 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
+   * A parent with no inferred template and a template named `{id}`: that one is it. An
+   * id-like segment recorded next would land there by its name, so the flag says so now —
+   * whether the operator made `{id}` out of literals, renamed a template to it, or the
+   * inferred one beside it was emptied and deleted. Where another template already takes
+   * the ids, a template named `{id}` stays the operator's own and takes only what was
+   * merged into it.
+   */
+  const adoptInference = (parentId: string) =>
+    inTx(sql`UPDATE surface_nodes SET inferred_template = 1
+        WHERE parent_id = ${parentId} AND key = ${INFERRED_TEMPLATE_KEY}
+          AND level = 'namespace' AND protocol = 'rest'
+          AND NOT EXISTS (SELECT 1 FROM surface_nodes other
+                           WHERE other.parent_id = ${parentId}
+                             AND other.inferred_template = 1)`);
+
+  /**
    * Deletes a node nothing hangs on, then its parent if that emptied it, and so on up. A
-   * rule that named a deleted node goes with it.
+   * rule that named a deleted node goes with it, and where the deleted node was its
+   * parent's inferred template, a template named `{id}` beside it takes that over.
    */
   const pruneUp = Effect.fnUntraced(function* (start: string | null) {
     let nodeId = start;
@@ -556,6 +569,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       );
       yield* inTx(sql`DELETE FROM surface_nodes WHERE id = ${nodeId}`);
       nodeId = node.value.parent_id;
+      if (nodeId !== null && node.value.inferred_template === 1)
+        yield* adoptInference(nodeId);
     }
   });
 
@@ -1177,21 +1192,6 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   const isRestNamespace = (node: LoadedNode): boolean =>
     node.level === "namespace" && node.protocol === "rest";
 
-  /**
-   * A parent with no inferred template and a template named `{id}`: that one is it. An
-   * id-like segment recorded next would land there by its name, so the flag says so now —
-   * whether the operator made `{id}` out of literals, renamed a template to it, or split
-   * the inferred one away beside it. Where another template already takes the ids, a
-   * template named `{id}` stays the operator's own and takes only what was merged into it.
-   */
-  const adoptInference = (parentId: string) =>
-    inTx(sql`UPDATE surface_nodes SET inferred_template = 1
-        WHERE parent_id = ${parentId} AND key = ${INFERRED_TEMPLATE_KEY}
-          AND level = 'namespace' AND protocol = 'rest'
-          AND NOT EXISTS (SELECT 1 FROM surface_nodes other
-                           WHERE other.parent_id = ${parentId}
-                             AND other.inferred_template = 1)`);
-
   /** By template node: the raw segments the assets under it have at its place. */
   const templateMembers = (
     tree: LoadedTree,
@@ -1459,21 +1459,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           ) {
             let mirrorParent = under;
             for (const node of chain) {
-              // An inferred template's copy is the inferred template there, if one is.
-              const inferredCopy = node.inferred
-                ? yield* inTx(selectInferredChild(mirrorParent))
-                : Option.none<NodeRow>();
-              const copy = Option.isSome(inferredCopy)
-                ? inferredCopy.value.id
-                : yield* ensureNode({
-                    targetId,
-                    parentId: mirrorParent,
-                    level: node.level,
-                    key: node.key,
-                    protocol: node.protocol,
-                    inferred: node.inferred,
-                    at,
-                  });
+              const copy = yield* ensureNode({
+                targetId,
+                parentId: mirrorParent,
+                level: node.level,
+                key: node.key,
+                protocol: node.protocol,
+                inferred: node.inferred,
+                at,
+              });
               // The operator's rules that name this node hold for its copy too.
               if (node.parentId !== null) {
                 yield* inTx(sql`INSERT OR IGNORE INTO surface_segment_rules
@@ -1540,7 +1534,6 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             }
             literals.push(literalId);
           }
-          yield* adoptInference(parentId);
           const after = yield* loadTree(targetId);
           const paths = literals.map((id) => after.pathOf(id));
           yield* operatorEvent(

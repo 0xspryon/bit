@@ -1683,17 +1683,37 @@ describe("the operator merges path segments into a template", () => {
           path: `${HOST}/v/{doc}`,
           segments: ["1"],
         });
-        const afterSplit = templates(yield* store.surfaceTree(TARGET)).filter(
-          (line) => line.includes("/v/"),
-        );
+        const under = (prefix: string) =>
+          Effect.map(store.surfaceTree(TARGET), (nodes) =>
+            templates(nodes).filter((line) => line.includes(prefix)),
+          );
+        const afterSplit = yield* under("/v/");
         yield* endpoint(store, "GET", "/v/2");
+        const later = yield* under("/v/");
+
+        // /w: the same pair one level down, under a template. Splitting `1` out of
+        // /w/{id} takes the only asset of /w/{id}/x/{doc} with it, and the node is deleted.
+        yield* endpoint(store, "GET", "/w/1/x/5");
+        yield* endpoint(store, "GET", "/w/2/x/q3");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/w/{id}/x/{id}`],
+          name: "doc",
+        });
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/w/{id}/x/q3`],
+        });
+        const nestedBefore = yield* under("/w/{id}/x/");
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/w/{id}`,
+          segments: ["1"],
+        });
         return {
           merged,
           afterMerge,
           afterSplit,
-          later: templates(yield* store.surfaceTree(TARGET)).filter((line) =>
-            line.includes("/v/"),
-          ),
+          later,
+          nestedBefore,
+          nestedAfter: yield* under("/w/"),
         };
       }),
     );
@@ -1706,6 +1726,17 @@ describe("the operator merges path segments into a template", () => {
     ]);
     expect(read.afterSplit).toEqual(["shop.test:8080/v/{id} inferred q3"]);
     expect(read.later).toEqual(["shop.test:8080/v/{id} inferred 2,q3"]);
+    expect(read.nestedBefore).toEqual([
+      "shop.test:8080/w/{id}/x/{doc} inferred 5",
+      "shop.test:8080/w/{id}/x/{id} operator q3",
+    ]);
+    // The copy under /w/1 is the inferred template there; what is left under /w/{id}/x is
+    // the `{id}` alone, and it says it takes the ids now.
+    expect(read.nestedAfter).toEqual([
+      "shop.test:8080/w/1/x/{doc} inferred 5",
+      "shop.test:8080/w/{id} inferred 2",
+      "shop.test:8080/w/{id}/x/{id} inferred q3",
+    ]);
   });
 
   test("subtrees that disagree about a segment are not merged: a segment that is its own node in one and inside a template in the other would be both, so the merge is refused naming the two, and goes through once they agree", async () => {
@@ -1739,10 +1770,33 @@ describe("the operator merges path segments into a template", () => {
             }),
           ),
         ];
+        // The same disagreement two levels down, below two inferred templates that are
+        // named differently: they become one node in a merge, so what is below them is
+        // compared too.
+        yield* endpoint(store, "GET", "/p/alice/o/1/x/7");
+        yield* endpoint(store, "GET", "/p/alice/o/1/x/8");
+        yield* endpoint(store, "GET", "/p/bob/o/2/x/7");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/p/alice/o/{id}`],
+          name: "order",
+        });
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/p/alice/o/{order}/x/{id}`,
+          segments: ["7"],
+        });
+        const nested = yield* surfaceRefused(
+          store.mergeSurfaceNodes(TARGET, {
+            paths: [`${HOST}/p/bob`, `${HOST}/p/alice`],
+          }),
+        );
+        const settled = (lines: readonly string[]): readonly string[] =>
+          lines.filter((line) => !line.includes("/p"));
         const after = {
-          tree: yield* treeLines(store),
-          rules: yield* count(sql, "surface_segment_rules"),
-          events: yield* count(sql, "events"),
+          tree: settled(yield* treeLines(store)),
+          // Less the nested case's own: one rule (its split; a rename writes none), and
+          // five events (three assets, the rename, the split).
+          rules: (yield* count(sql, "surface_segment_rules")) - 1,
+          events: (yield* count(sql, "events")) - 5,
         };
         // Make them agree, as the refusal says: 7 is its own node under bob too.
         yield* store.splitSurfaceTemplate(TARGET, {
@@ -1758,13 +1812,18 @@ describe("the operator merges path segments into a template", () => {
         return {
           before,
           refusals,
+          nested,
           after,
           merged,
-          tree: yield* treeLines(store),
+          tree: settled(yield* treeLines(store)),
         };
       }),
     );
+    // Apart from what the nested case itself recorded and corrected, nothing changed.
     expect(read.after).toEqual(read.before);
+    expect(read.nested.detail).toContain(
+      "These disagree about the segment '7': it is its own node at shop.test:8080/p/alice/o/{order}/x/7 and inside the template shop.test:8080/p/bob/o/{id}/x/{id}.",
+    );
     for (const refusal of read.refusals) {
       expect(refusal.reason).toBe("invalid");
       expect(refusal.detail).toBe(
@@ -1991,7 +2050,10 @@ describe("the operator splits segments out of a template", () => {
       "shop.test:8080/orders/{id} [namespace] 0/0",
       "GET shop.test:8080/orders/{id} [operation] 2/1",
       "shop.test:8080/orders/{id}/graphql [namespace] 0/0",
-      // The other order's endpoint keeps the operation that was declared on it alone.
+      // The endpoint left under the template keeps every operation node, with nothing on
+      // them now: `Query.lines` was declared on order 1 with record_asset, which leaves no
+      // row, so bit cannot tell it from `Mutation.close`, which only order 2024's
+      // observation named. A declared operation is not deleted for being empty.
       "POST shop.test:8080/orders/{id}/graphql [transport] 1/0",
       "POST shop.test:8080/orders/{id}/graphql graphql:Mutation [namespace] 0/0",
       "POST shop.test:8080/orders/{id}/graphql graphql:Mutation.close [operation] 0/0",
@@ -2026,6 +2088,104 @@ describe("the operator splits segments out of a template", () => {
       into: ["shop.test:8080/orders/2024"],
     });
     expect(read.orphans).toEqual([]);
+  });
+
+  test("the operator's corrections below a split segment go with it: a segment split out lower down stays literal under the new node, and one merged into a template lower down stays in that template", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/t/1/lines/7");
+        yield* endpoint(store, "GET", "/t/2/lines/7");
+        yield* endpoint(store, "GET", "/t/2/lines/8");
+        yield* endpoint(store, "GET", "/t/1/k/red");
+        yield* endpoint(store, "GET", "/t/2/k/red");
+        // Two corrections under the template /t/{id}: line 7 is its own thing, and the
+        // word `red` is one of many colours.
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/t/{id}/lines/{id}`,
+          segments: ["7"],
+        });
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/t/{id}/k/red`],
+          name: "colour",
+        });
+        // Then 2 is split out of /t/{id}: its subtree is a copy of what its assets hung on.
+        const split = yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/t/{id}`,
+          segments: ["2"],
+        });
+        const after = yield* treeLines(store);
+        // Recorded later under /t/2: both corrections hold there too.
+        yield* endpoint(store, "DELETE", "/t/2/lines/7");
+        yield* endpoint(store, "DELETE", "/t/2/k/red");
+        // And they still hold under the template, for another id.
+        yield* endpoint(store, "DELETE", "/t/3/lines/7");
+        yield* endpoint(store, "DELETE", "/t/3/k/red");
+        return {
+          split,
+          after,
+          later: yield* treeLines(store),
+          rules: yield* sql<{
+            parent: string;
+            segment: string;
+            node: string;
+          }>`SELECT p.key AS parent, r.segment AS segment, n.key AS node
+               FROM surface_segment_rules r
+               JOIN surface_nodes p ON p.id = r.parent_id
+               JOIN surface_nodes n ON n.id = r.node_id
+              ORDER BY r.segment, r.created_at, r.rowid`,
+        };
+      }),
+    );
+    expect(read.split).toEqual(["shop.test:8080/t/2"]);
+    expect(read.after).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/t [namespace] 0/0",
+      "shop.test:8080/t/2 [namespace] 0/0",
+      "shop.test:8080/t/2/k [namespace] 0/0",
+      "shop.test:8080/t/2/k/{colour} [namespace] 0/0",
+      "GET shop.test:8080/t/2/k/{colour} [operation] 1/0",
+      "shop.test:8080/t/2/lines [namespace] 0/0",
+      "shop.test:8080/t/2/lines/7 [namespace] 0/0",
+      "GET shop.test:8080/t/2/lines/7 [operation] 1/0",
+      "shop.test:8080/t/2/lines/{id} [namespace] 0/0",
+      "GET shop.test:8080/t/2/lines/{id} [operation] 1/0",
+      "shop.test:8080/t/{id} [namespace] 0/0",
+      "shop.test:8080/t/{id}/k [namespace] 0/0",
+      "shop.test:8080/t/{id}/k/{colour} [namespace] 0/0",
+      "GET shop.test:8080/t/{id}/k/{colour} [operation] 1/0",
+      "shop.test:8080/t/{id}/lines [namespace] 0/0",
+      "shop.test:8080/t/{id}/lines/7 [namespace] 0/0",
+      "GET shop.test:8080/t/{id}/lines/7 [operation] 1/0",
+    ]);
+    // Without the rules on the copies, `7` would read as an id and go to /t/2/lines/{id},
+    // and `red` would be a literal node of its own beside {colour}.
+    expect(read.later).toContain(
+      "DELETE shop.test:8080/t/2/lines/7 [operation] 1/0",
+    );
+    expect(read.later).toContain(
+      "DELETE shop.test:8080/t/2/k/{colour} [operation] 1/0",
+    );
+    expect(read.later).toContain(
+      "DELETE shop.test:8080/t/{id}/lines/7 [operation] 1/0",
+    );
+    expect(read.later).toContain(
+      "DELETE shop.test:8080/t/{id}/k/{colour} [operation] 1/0",
+    );
+    expect(read.later.some((line) => line.includes("/k/red"))).toBe(false);
+    expect(
+      read.later.filter((line) => line.includes("/t/2/lines/{id}")),
+    ).toEqual([
+      "shop.test:8080/t/2/lines/{id} [namespace] 0/0",
+      "GET shop.test:8080/t/2/lines/{id} [operation] 1/0",
+    ]);
+    // Each correction is a rule under the template and a copy of it under /t/2.
+    expect(read.rules).toEqual([
+      { parent: "/t", segment: "2", node: "/2" },
+      { parent: "/lines", segment: "7", node: "/7" },
+      { parent: "/lines", segment: "7", node: "/7" },
+      { parent: "/k", segment: "red", node: "/{colour}" },
+      { parent: "/k", segment: "red", node: "/{colour}" },
+    ]);
   });
 
   test("splitting every segment out leaves no template; a merge then a split gives the literals back; a split the tree cannot do is refused and changes nothing", async () => {
