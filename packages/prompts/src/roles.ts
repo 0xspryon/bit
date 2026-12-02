@@ -51,6 +51,12 @@
  * operator's review (`register_fact`, findings loop F2): saved pending, told to no agent
  * until approved.
  *
+ * The same four read the target's surface tree (surface tree ST2): what their goal recorded
+ * on one node (`read_node_observations`) and on its ancestors
+ * (`read_ancestor_observations`), each with a cursor the agent holds, and one observation
+ * in full (`read_observation`). The goal agent also reads the tree's skeleton on demand
+ * (`read_surface`); a planner stage has it in its briefing.
+ *
  * Browser-safe: no imports beyond the contracts.
  */
 import type { PromptRole } from "@bit/contracts";
@@ -75,6 +81,9 @@ export const ROLE_TOOLS = {
     "read_attempt",
     "list_observations",
     "read_observation",
+    "read_surface",
+    "read_node_observations",
+    "read_ancestor_observations",
     "list_open_questions",
   ],
   main: [
@@ -92,6 +101,8 @@ export const ROLE_TOOLS = {
     "read_intent",
     "list_observations",
     "read_observation",
+    "read_node_observations",
+    "read_ancestor_observations",
     "list_open_questions",
     "list_harnesses",
     "steer_attempt",
@@ -107,6 +118,9 @@ export const ROLE_TOOLS = {
     "read_intent",
     "list_attempts",
     "read_attempt",
+    "read_node_observations",
+    "read_ancestor_observations",
+    "read_observation",
     "end_attempt",
   ],
   challenger: [
@@ -119,6 +133,8 @@ export const ROLE_TOOLS = {
     "read_intent",
     "list_observations",
     "read_observation",
+    "read_node_observations",
+    "read_ancestor_observations",
     "list_open_questions",
   ],
   triager: ["submit_verdict"],

@@ -653,6 +653,37 @@ export const observationLine = (entry: BriefedObservation): string => {
   return `- ${parts.join(" · ")}`;
 };
 
+/**
+ * Every observation of a goal as the briefing names it — one line each, by observation id
+ * (surface tree ST2): what the node reads return, so an observation reads the same on its
+ * node as in the planner's briefing, superseding and flows included. Nothing is `new` here:
+ * a read's own cursor says what is new to its reader. Without the list's leading dash.
+ */
+export const goalObservationLines = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
+  Effect.gen(function* () {
+    const intents = yield* store.intentsForGoal(goalId);
+    const index = briefedObservations({
+      observations: yield* store.observationsForGoal(goalId),
+      intents: intents.map((intent) => ({
+        intentId: intent.intentId,
+        status: intent.status,
+        kind: intent.kind,
+      })),
+      sinceLastRound: new Set(),
+      usedBy: yield* store.findingLinksForGoal(goalId),
+      surface: yield* store.surfaceLinksForGoal(goalId),
+    });
+    return new Map(
+      index.map((entry) => [
+        entry.observationId,
+        observationLine(entry).slice(2),
+      ]),
+    );
+  });
+
 /** Whether an intent is the kind the briefing's own sections are written for. */
 const isExploration = (intent: GoalBriefingIntent): boolean =>
   (intent.kind ?? "exploration") === "exploration";

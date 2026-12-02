@@ -598,15 +598,48 @@ const outcomeOf = (body: Record<string, unknown> | null): ToolOutcome => {
   };
 };
 
-const callPlanner = async (
+/** The three tools that create an intent, each of which takes `nodes` (surface tree ST2). */
+const CREATION_TOOLS = [
+  "create_exploration_intent",
+  "create_finding_intent",
+  "create_fact_check_intent",
+];
+
+const callPlannerAsSent = async (
   name: string,
   args: Record<string, unknown>,
-  bearer: string = roundToken,
+  bearer: string,
 ) =>
   outcomeOf(
     (await rpc(plannerUrl, "tools/call", { name, arguments: args }, bearer))
       .body,
   );
+
+/**
+ * Calls a planner tool as the round. An intent names nodes of the surface tree (ST2), and
+ * most of this suite is not about that: a creation call that does not say `nodes` is sent
+ * the empty list a target with no tree takes, and where the target has a tree — the refusal
+ * names its hosts — the first host, read first as the round must. A refused call writes
+ * nothing, so the operation id is the test's own on the call that counts. What `nodes` is
+ * held to has its own block at the end.
+ */
+const callPlanner = async (
+  name: string,
+  args: Record<string, unknown>,
+  bearer: string = roundToken,
+) => {
+  if (!CREATION_TOOLS.includes(name) || "nodes" in args)
+    return callPlannerAsSent(name, args, bearer);
+  const bare = await callPlannerAsSent(name, { ...args, nodes: [] }, bearer);
+  const host = /this target's: ([^;\s]+?)[;.]? /u.exec(
+    bare.isError && bare.data["reason"] === "invalid"
+      ? String(bare.data["detail"])
+      : "",
+  )?.[1];
+  if (host === undefined) return bare;
+  await callPlannerAsSent("read_node_observations", { path: host }, bearer);
+  return callPlannerAsSent(name, { ...args, nodes: [host] }, bearer);
+};
 
 const toolNames = async (
   url: string,
@@ -636,9 +669,12 @@ describe("the tool surface matches the authority", () => {
       "list_intents",
       "list_observations",
       "list_open_questions",
+      // What is recorded on a node of the surface tree, and above it (surface tree ST2).
+      "read_ancestor_observations",
       "read_attempt",
       "read_drafts",
       "read_intent",
+      "read_node_observations",
       "read_observation",
       "read_task",
       "record_round_disposition",
@@ -672,8 +708,13 @@ describe("the tool surface matches the authority", () => {
       "end_attempt",
       "list_assets",
       "list_attempts",
+      // What is recorded on a node of the surface tree, above it, and one observation in
+      // full (surface tree ST2): a worker told to pull reads them itself.
+      "read_ancestor_observations",
       "read_attempt",
       "read_intent",
+      "read_node_observations",
+      "read_observation",
       "read_task",
       "record_asset",
       "record_observation",
@@ -1122,23 +1163,15 @@ describe("objective_met ends the goal, and an ended goal takes no more intents",
     // Ruling 2: ending a goal interrupts nothing, so this round's credential still works —
     // `checkRoundAuthority` has four checks and no goal-status check, deliberately. What
     // ending a goal stops is dispatch, and `create_exploration_intent` is the last dispatch-shaped gap.
-    const outcome = outcomeOf(
-      (
-        await rpc(
-          plannerUrl,
-          "tools/call",
-          {
-            name: "create_exploration_intent",
-            arguments: {
-              operation_id: "op-after-met",
-              question: "Work under a goal that is over.",
-              anchor_observation_ids: [],
-              addresses_dimension: null,
-            },
-          },
-          metRoundToken,
-        )
-      ).body,
+    const outcome = await callPlanner(
+      "create_exploration_intent",
+      {
+        operation_id: "op-after-met",
+        question: "Work under a goal that is over.",
+        anchor_observation_ids: [],
+        addresses_dimension: null,
+      },
+      metRoundToken,
     );
     expect(outcome.isError).toBe(true);
     expect(outcome.data["reason"]).toBe("goal_ended");
@@ -1213,8 +1246,10 @@ describe("a challenger stage's grant is its tool list", () => {
       "list_intents",
       "list_observations",
       "list_open_questions",
+      "read_ancestor_observations",
       "read_drafts",
       "read_intent",
+      "read_node_observations",
       "read_observation",
       "read_task",
       "register_fact",
@@ -3264,11 +3299,14 @@ describe('none values: absent, null and, for an address, the word "null" (option
         (branch) => JSON.stringify(branch) === '{"type":"null"}',
       ).length;
     const addIntent = schemaOf("create_exploration_intent");
+    // `nodes` is required and takes no null (surface tree ST2): an intent names its nodes.
     expect(addIntent?.required ?? []).toEqual([
       "operation_id",
       "question",
       "anchor_observation_ids",
+      "nodes",
     ]);
+    expect(nulls("create_exploration_intent", "nodes")).toBe(0);
     for (const field of [
       "addresses_dimension",
       "suggested_instance_id",
@@ -3899,5 +3937,577 @@ describe("register_fact saves a pending fact for the operator's review (findings
       expect(why?.description).toContain("Why it is worth every agent knowing");
       expect(why?.description).toContain("at most 1000 characters");
     }
+  });
+});
+
+/* ── The surface reads, and the nodes an intent names (surface tree ST2) ─────── */
+
+/**
+ * `read_node_observations` and `read_ancestor_observations` on the endpoints that serve
+ * them here — a worker's, a round's, a challenger's (the goal agent's are in
+ * `goalTools.test.ts`) — and the rule the main agent's creation tools hold `nodes` to: each
+ * names a node of the tree, and a node the round has read.
+ *
+ * A goal of its own on a host of its own, so what the nodes hold is this block's alone. What
+ * a node holds and what the tree looks like are the store's (`surfaceStore.test.ts`); here
+ * it is what an agent is answered.
+ */
+describe("the surface reads, and the nodes an intent names (surface tree ST2)", () => {
+  const GOAL_NODES = "goal-nodes";
+  const ROUND_NODES = "rnd-nodes";
+  const ROUND_NODES_NEXT = "rnd-nodes-next";
+  const NODE_HOST = "nodes.test:8080";
+  const BASE = `http://${NODE_HOST}`;
+  const ORDERS = `GET ${NODE_HOST}/api/orders/{id}`;
+  const CART = `POST ${NODE_HOST}/api/cart`;
+  const WORKER: AttemptCaller = {
+    ...ATTEMPT,
+    callerScope: `${TARGET}/attempt-nodes`,
+    intentId: "intent-nodes",
+    attemptId: "attempt-nodes",
+    harnessSessionId: "ses_nodes_worker",
+  };
+  /** An attempt of another goal that tested the same order. */
+  const ELSEWHERE: AttemptCaller = {
+    ...ATTEMPT,
+    callerScope: `${TARGET}/attempt-nodes-elsewhere`,
+    intentId: "intent-nodes-elsewhere",
+    attemptId: "attempt-nodes-elsewhere",
+    harnessSessionId: "ses_nodes_elsewhere",
+  };
+  let grantScope: Scope.Closeable;
+  let token = "";
+  let nodesWorkerToken = "";
+  let made = { host: "", first: "", second: "", cart: "", other: "" };
+
+  const callWorker = async (name: string, args: Record<string, unknown>) =>
+    outcomeOf(
+      (
+        await rpc(
+          workerUrl,
+          "tools/call",
+          { name, arguments: args },
+          nodesWorkerToken,
+        )
+      ).body,
+    );
+  const callChallenger = async (name: string, args: Record<string, unknown>) =>
+    outcomeOf(
+      (
+        await rpc(
+          challengerUrl,
+          "tools/call",
+          { name, arguments: args },
+          challengerToken,
+        )
+      ).body,
+    );
+  const idsOf = (outcome: ToolOutcome) =>
+    (outcome.data["observations"] as Array<Record<string, unknown>>).map(
+      (each) => each["observation_id"],
+    );
+  const create = (
+    operationId: string,
+    nodes: readonly string[],
+    bearer: string = token,
+  ) =>
+    callPlanner(
+      "create_exploration_intent",
+      {
+        operation_id: operationId,
+        question: `A direction sent as ${operationId}.`,
+        anchor_observation_ids: [],
+        nodes,
+      },
+      bearer,
+    );
+
+  beforeAll(async () => {
+    grantScope = await Effect.runPromise(Scope.make());
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        const seed = (goalId: string, caller: AttemptCaller) =>
+          store.seedAttempt({
+            targetId: TARGET,
+            goalId,
+            goal: `What ${goalId} is after on the orders.`,
+            intentId: caller.intentId,
+            question: "Can one account read another's order?",
+            attemptId: caller.attemptId,
+            workerId: caller.workerId,
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            modelOptions: null,
+            harnessSessionId: caller.harnessSessionId,
+          });
+        yield* seed(GOAL_NODES, WORKER);
+        yield* seed("goal-nodes-elsewhere", ELSEWHERE);
+        let operation = 0;
+        const observe = (
+          caller: AttemptCaller,
+          assets: readonly {
+            readonly path: string;
+            readonly method?: string;
+          }[],
+        ) =>
+          Effect.map(
+            store.recordObservation(
+              caller,
+              multiCaseInput({
+                operationId: `op-nodes-observed-${String((operation += 1))}`,
+                assets: assets.map((asset) => ({
+                  url: `${BASE}${asset.path}`,
+                  ...(asset.method === undefined
+                    ? {}
+                    : { method: asset.method }),
+                  relation: "tested" as const,
+                })),
+              }),
+            ),
+            (recorded) => recorded.observationId,
+          );
+        made = {
+          host: yield* observe(WORKER, [{ path: "/" }]),
+          first: yield* observe(WORKER, [
+            { path: "/api/orders/1", method: "GET" },
+          ]),
+          second: yield* observe(WORKER, [
+            { path: "/api/orders/2", method: "GET" },
+          ]),
+          cart: yield* observe(WORKER, [{ path: "/api/cart", method: "POST" }]),
+          other: yield* observe(ELSEWHERE, [
+            { path: "/api/orders/1", method: "GET" },
+          ]),
+        };
+        const round = yield* store.openRound(HOST, {
+          goalId: GOAL_NODES,
+          roundId: ROUND_NODES,
+          budget: 20,
+          harnessInstanceId: "pi",
+          providerId: "zai",
+          modelId: "glm-5.3-flash",
+          harnessSessionId: "ses_nodes",
+        });
+        token = Redacted.value(
+          (yield* credentials
+            .issue({
+              _tag: "round",
+              targetId: TARGET,
+              goalId: GOAL_NODES,
+              roundId: ROUND_NODES,
+              roundFence: round.writeFence,
+            })
+            .pipe(Scope.provide(grantScope))).token,
+        );
+        nodesWorkerToken = Redacted.value(
+          (yield* credentials
+            .issue({
+              _tag: "attempt",
+              targetId: TARGET,
+              intentId: WORKER.intentId,
+              attemptId: WORKER.attemptId,
+              harnessSessionId: WORKER.harnessSessionId,
+              workerId: WORKER.workerId,
+              attemptFence: 0,
+            })
+            .pipe(Scope.provide(grantScope))).token,
+        );
+      }).pipe(Effect.orDie),
+    );
+  });
+
+  afterAll(async () => {
+    await Effect.runPromise(Scope.close(grantScope, Exit.void));
+  });
+
+  // First, while this round has read nothing.
+  test("an intent names nodes the round has read: a path that is no node is refused with the nearest, an empty list with the hosts, an unread node with the read that is missing — and a read of an asset's raw path, or of a node's ancestors, is a read of the node", async () => {
+    const unknown = await create("op-nodes-unknown", [
+      `${NODE_HOST}/api/order`,
+    ]);
+    expect(unknown.isError).toBe(true);
+    expect(unknown.data["reason"]).toBe("unknown_node");
+    expect(String(unknown.data["detail"])).toContain(`${NODE_HOST}/api/orders`);
+    expect(String(unknown.data["detail"])).toContain("Nothing was added.");
+
+    const none = await create("op-nodes-none", []);
+    expect(none.data["reason"]).toBe("invalid");
+    expect(String(none.data["detail"])).toContain(
+      "An intent names at least one node of the surface tree",
+    );
+    expect(String(none.data["detail"])).toContain(NODE_HOST);
+
+    const unread = await create("op-nodes-made", [ORDERS]);
+    expect(unread.data["reason"]).toBe("unread");
+    expect(String(unread.data["detail"])).toBe(
+      `Read ${ORDERS} first: call read_node_observations (or read_ancestor_observations) with that path in this round, then send this call again. An intent is planned from what its nodes already hold. Nothing was added.`,
+    );
+
+    // A worker's read, and a challenger's, are theirs: neither is this round's.
+    expect(
+      (await callWorker("read_node_observations", { path: ORDERS })).isError,
+    ).toBe(false);
+    expect(
+      (await callChallenger("read_node_observations", { path: ORDERS }))
+        .isError,
+    ).toBe(false);
+    expect((await create("op-nodes-made", [ORDERS])).data["reason"]).toBe(
+      "unread",
+    );
+
+    // The asset's own raw path reads the node it hangs on.
+    const raw = await callPlanner(
+      "read_node_observations",
+      { path: `GET ${NODE_HOST}/api/orders/2` },
+      token,
+    );
+    expect(raw.data["path"]).toBe(ORDERS);
+    const two = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
+    expect(two.data["reason"]).toBe("unread");
+    expect(String(two.data["detail"])).toContain(
+      `Read ${NODE_HOST}; ${CART} first: call read_node_observations (or read_ancestor_observations) with each of those paths in this round`,
+    );
+
+    // An ancestor read answers for the path it was asked about and for each ancestor read.
+    await callPlanner("read_ancestor_observations", { path: CART }, token);
+    const accepted = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
+    expect(accepted.isError ? accepted.text : "accepted").toBe("accepted");
+    expect(accepted.data["nodes"]).toEqual([ORDERS, NODE_HOST, CART]);
+
+    const intentId = String(accepted.data["intent_id"]);
+    const listed = await callPlanner("list_intents", {}, token);
+    expect(
+      (listed.data["intents"] as Array<Record<string, unknown>>).find(
+        (each) => each["intent_id"] === intentId,
+      )?.["nodes"],
+    ).toEqual([ORDERS, NODE_HOST, CART]);
+    const read = await callPlanner(
+      "read_intent",
+      { intent_id: intentId },
+      token,
+    );
+    expect(read.data["nodes"]).toEqual([ORDERS, NODE_HOST, CART]);
+    expect(String(read.data["record"])).toContain(
+      `Nodes of the surface tree it is about: ${ORDERS}; ${NODE_HOST}; ${CART}`,
+    );
+
+    // The exact retry replays; the same operation with other nodes is another request.
+    const replayed = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
+    expect(replayed.data["intent_id"]).toBe(intentId);
+    const changed = await create("op-nodes-made", [ORDERS]);
+    expect(changed.isError).toBe(true);
+    expect(changed.data["reason"]).toBe("conflict");
+  });
+
+  test("a node read answers what the goal recorded on that node, oldest first, one line each, with its counts and a cursor; the cursor returns only what is newer; another goal's observation on the node is not this goal's", async () => {
+    const whole = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS },
+      token,
+    );
+    expect(whole.isError ? whole.text : "read").toBe("read");
+    expect(whole.data["goal_id"]).toBe(GOAL_NODES);
+    expect(whole.data["path"]).toBe(ORDERS);
+    expect(whole.data["nodes_read"]).toEqual([ORDERS]);
+    expect(idsOf(whole)).toEqual([made.first, made.second]);
+    expect(idsOf(whole)).not.toContain(made.other);
+    expect([
+      whole.data["total"],
+      whole.data["new_since_cursor"],
+      whole.data["returned"],
+    ]).toEqual([2, 2, 2]);
+    const lines = whole.data["observations"] as Array<Record<string, unknown>>;
+    expect(whole.data["cursor"]).toBe(lines[1]?.["sequence"]);
+    for (const each of lines) {
+      expect(each["node"]).toBe(ORDERS);
+      // The briefing's own index line: the id, the outcome, the worker's result line.
+      expect(String(each["line"])).toContain(String(each["observation_id"]));
+      expect(String(each["line"])).toContain("positive");
+      expect(String(each["line"])).toContain(multiCaseInput().resultLine);
+      expect(String(each["line"])).not.toContain("\n");
+    }
+    expect(whole.data["below"]).toEqual([]);
+
+    const firstCursor = Number(lines[0]?.["sequence"]);
+    const newer = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS, since: firstCursor },
+      token,
+    );
+    expect(idsOf(newer)).toEqual([made.second]);
+    expect([
+      newer.data["total"],
+      newer.data["new_since_cursor"],
+      newer.data["returned"],
+      newer.data["cursor"],
+    ]).toEqual([2, 1, 1, whole.data["cursor"]]);
+
+    // Nothing newer: nothing returned, and the cursor is the one that was passed.
+    const nothing = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS, since: whole.data["cursor"] },
+      token,
+    );
+    expect([
+      nothing.data["total"],
+      nothing.data["new_since_cursor"],
+      nothing.data["returned"],
+      nothing.data["cursor"],
+    ]).toEqual([2, 0, 0, whole.data["cursor"]]);
+
+    // What is under a node is named, not returned.
+    const api = await callPlanner(
+      "read_node_observations",
+      { path: `${NODE_HOST}/api` },
+      token,
+    );
+    expect(idsOf(api)).toEqual([]);
+    expect(api.data["cursor"]).toBe(0);
+    expect(api.data["below"]).toEqual([
+      { path: `${NODE_HOST}/api/cart`, observations: 1 },
+      { path: `${NODE_HOST}/api/orders`, observations: 2 },
+    ]);
+  });
+
+  test.each([
+    ["absent", {}],
+    ["null", { since: null }],
+    ['the word "null"', { since: "null" }],
+    ["an empty string", { since: "" }],
+    ["zero", { since: 0 }],
+  ] as const)("since %s reads the whole node", async (_label, extra) => {
+    const read = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS, ...extra },
+      token,
+    );
+    expect(idsOf(read)).toEqual([made.first, made.second]);
+  });
+
+  test("since and depth take a number as digits in a string, and anything else is refused in a sentence that says what to send", async () => {
+    const whole = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS },
+      token,
+    );
+    const first = Number(
+      (whole.data["observations"] as Array<Record<string, unknown>>)[0]?.[
+        "sequence"
+      ],
+    );
+    const digits = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS, since: String(first) },
+      token,
+    );
+    expect(idsOf(digits)).toEqual([made.second]);
+    const word = await callPlanner(
+      "read_node_observations",
+      { path: ORDERS, since: "yesterday" },
+      token,
+    );
+    expect(word.isError).toBe(true);
+    expect(word.data["reason"]).toBe("invalid");
+    expect(String(word.data["detail"])).toBe(
+      'since is a whole number, 0 or more, and "yesterday" is not one; leave since out for none. Nothing was read.',
+    );
+    const depth = await callPlanner(
+      "read_ancestor_observations",
+      { path: ORDERS, depth: 0 },
+      token,
+    );
+    expect(depth.data["reason"]).toBe("invalid");
+    expect(String(depth.data["detail"])).toContain(
+      "depth is a whole number, 1 or more",
+    );
+    const one = await callPlanner(
+      "read_ancestor_observations",
+      { path: ORDERS, depth: "1" },
+      token,
+    );
+    expect(one.data["nodes_read"]).toEqual([`${NODE_HOST}/api/orders/{id}`]);
+  });
+
+  test("an ancestor read answers what is recorded on the ancestors themselves, nearest first, to the host or as far as depth says; a host has none", async () => {
+    const above = await callPlanner(
+      "read_ancestor_observations",
+      { path: ORDERS },
+      token,
+    );
+    expect(above.data["path"]).toBe(ORDERS);
+    expect(above.data["nodes_read"]).toEqual([
+      `${NODE_HOST}/api/orders/{id}`,
+      `${NODE_HOST}/api/orders`,
+      `${NODE_HOST}/api`,
+      NODE_HOST,
+    ]);
+    // Only the host has anything on it; the cart is a sibling branch's.
+    expect(idsOf(above)).toEqual([made.host]);
+    expect(
+      (above.data["observations"] as Array<Record<string, unknown>>)[0]?.[
+        "node"
+      ],
+    ).toBe(NODE_HOST);
+    expect([
+      above.data["total"],
+      above.data["new_since_cursor"],
+      above.data["returned"],
+    ]).toEqual([1, 1, 1]);
+    expect("below" in above.data).toBe(false);
+
+    const parent = await callPlanner(
+      "read_ancestor_observations",
+      { path: ORDERS, depth: 1, since: null },
+      token,
+    );
+    expect(parent.data["nodes_read"]).toEqual([`${NODE_HOST}/api/orders/{id}`]);
+    expect([parent.data["total"], parent.data["cursor"]]).toEqual([0, 0]);
+
+    const host = await callPlanner(
+      "read_ancestor_observations",
+      { path: NODE_HOST },
+      token,
+    );
+    expect(host.data["nodes_read"]).toEqual([]);
+    expect(idsOf(host)).toEqual([]);
+  });
+
+  test("a path that names no node is refused with the nearest paths that exist, and nothing is read", async () => {
+    const unknown = await callPlanner(
+      "read_node_observations",
+      { path: `${NODE_HOST}/api/order` },
+      token,
+    );
+    expect(unknown.isError).toBe(true);
+    expect(unknown.data["_tag"]).toBe("SurfaceReadRefused");
+    expect(unknown.data["reason"]).toBe("unknown_path");
+    expect(unknown.data["nearest"]).toContain(`${NODE_HOST}/api/orders`);
+    expect(String(unknown.data["detail"])).toContain("Nothing was read.");
+  });
+
+  test("a worker reads the same node under its intent's goal, by cursor too, and one observation in full — its own goal's, not another's", async () => {
+    const node = await callWorker("read_node_observations", { path: ORDERS });
+    expect(node.isError ? node.text : "read").toBe("read");
+    expect(node.data["goal_id"]).toBe(GOAL_NODES);
+    expect(idsOf(node)).toEqual([made.first, made.second]);
+    const later = await callWorker("read_node_observations", {
+      path: ORDERS,
+      since: node.data["cursor"],
+    });
+    expect([later.data["new_since_cursor"], later.data["returned"]]).toEqual([
+      0, 0,
+    ]);
+    const above = await callWorker("read_ancestor_observations", {
+      path: ORDERS,
+    });
+    expect(idsOf(above)).toEqual([made.host]);
+
+    const full = await callWorker("read_observation", {
+      observation_id: made.first,
+    });
+    expect(full.isError ? full.text : "read").toBe("read");
+    expect(String(full.data["record"])).toContain(made.first);
+    const theirs = await callWorker("read_observation", {
+      observation_id: made.other,
+    });
+    expect(theirs.isError).toBe(true);
+  });
+
+  test("a challenger reads a node under its own goal, which has recorded nothing there", async () => {
+    const node = await callChallenger("read_node_observations", {
+      path: ORDERS,
+    });
+    expect(node.isError ? node.text : "read").toBe("read");
+    expect(node.data["goal_id"]).toBe(GOAL_CHAIN);
+    expect([node.data["total"], node.data["returned"]]).toEqual([0, 0]);
+    const above = await callChallenger("read_ancestor_observations", {
+      path: ORDERS,
+      depth: null,
+    });
+    expect((above.data["nodes_read"] as unknown[]).length).toBe(4);
+  });
+
+  test("the reads advertise since and depth as optional, null named once, and the main agent's two say what an intent needs", async () => {
+    type Listed = {
+      name: string;
+      description?: string;
+      inputSchema?: {
+        required?: string[];
+        properties: Record<string, { anyOf?: unknown[] }>;
+      };
+    };
+    const toolsOf = async (url: string, bearer: string) =>
+      (
+        (await rpc(url, "tools/list", {}, bearer)).body?.["result"] as
+          { tools?: Listed[] } | undefined
+      )?.tools ?? [];
+    for (const [url, bearer, planner] of [
+      [plannerUrl, token, true],
+      [workerUrl, nodesWorkerToken, false],
+      [challengerUrl, challengerToken, false],
+    ] as const) {
+      const tools = await toolsOf(url, bearer);
+      const node = tools.find((each) => each.name === "read_node_observations");
+      const above = tools.find(
+        (each) => each.name === "read_ancestor_observations",
+      );
+      expect(node?.inputSchema?.required ?? []).toEqual(["path"]);
+      expect(above?.inputSchema?.required ?? []).toEqual(["path"]);
+      for (const [tool, field] of [
+        [node, "since"],
+        [above, "since"],
+        [above, "depth"],
+      ] as const)
+        expect(
+          (tool?.inputSchema?.properties[field]?.anyOf ?? []).filter(
+            (branch) => JSON.stringify(branch) === '{"type":"null"}',
+          ).length,
+        ).toBe(1);
+      for (const tool of [node, above])
+        expect(
+          (tool?.description ?? "").includes(
+            "An intent can name a node only after",
+          ),
+        ).toBe(planner);
+    }
+  });
+
+  test("a read in the previous round does not count in the next one", async () => {
+    const nextToken = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        yield* store.settleRound(ROUND_NODES, "settled", {
+          _tag: "supervisor",
+        });
+        const next = yield* store.openRound(HOST, {
+          goalId: GOAL_NODES,
+          roundId: ROUND_NODES_NEXT,
+          budget: 2,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          harnessSessionId: "ses_nodes_next",
+        });
+        const issued = yield* credentials
+          .issue({
+            _tag: "round",
+            targetId: TARGET,
+            goalId: GOAL_NODES,
+            roundId: ROUND_NODES_NEXT,
+            roundFence: next.writeFence,
+          })
+          .pipe(Scope.provide(grantScope));
+        return Redacted.value(issued.token);
+      }).pipe(Effect.orDie),
+    );
+    const refusedNext = await create("op-nodes-next", [ORDERS], nextToken);
+    expect(refusedNext.data["reason"]).toBe("unread");
+    await callPlanner("read_node_observations", { path: ORDERS }, nextToken);
+    const accepted = await create("op-nodes-next", [ORDERS], nextToken);
+    expect(accepted.isError ? accepted.text : "accepted").toBe("accepted");
   });
 });

@@ -615,7 +615,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its seventeen tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2, read_intent since F5) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2, read_intent since F5, the three surface reads since ST2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -625,11 +625,16 @@ describe("the goal agent's tool surface", () => {
       "list_observations",
       "list_open_questions",
       "message_worker",
+      // What is recorded on a node of the surface tree, and above it (surface tree ST2).
+      "read_ancestor_observations",
       "read_attempt",
       "read_graph",
       // One intent in full (findings loop F5): what the briefing folds.
       "read_intent",
+      "read_node_observations",
       "read_observation",
+      // The tree itself, whole or under one node (surface tree ST2).
+      "read_surface",
       "read_task",
       "register_fact",
       "request_worker_stop",
@@ -1578,5 +1583,154 @@ describe("the goal agent saves a fact for the operator's review (findings loop F
     expect(read.set.facts.map((each) => each.id)).not.toContain(
       saved.data["id"],
     );
+  });
+});
+
+/* ── The surface tree (surface tree ST2) ──────────────────────────────────────── */
+
+/**
+ * The goal agent's three surface reads. Last in the file, because it records under the
+ * suite's goal and the blocks above count what that goal holds. What a node holds and how
+ * the tree is cut are the store's (`surfaceStore.test.ts`), and the two observation reads'
+ * answers are held in `plannerTools.test.ts`; here it is that this role is served them, and
+ * `read_surface`, which only this role has.
+ */
+describe("the goal agent reads the surface tree (surface tree ST2)", () => {
+  const NODE_HOST = "tree.test:8080";
+  const ORDERS = `GET ${NODE_HOST}/api/orders/{id}`;
+  let recorded = "";
+
+  beforeAll(async () => {
+    recorded = await readStore((store) =>
+      Effect.map(
+        Effect.gen(function* () {
+          yield* store.seedAttempt({
+            targetId: TARGET,
+            goalId: GOAL,
+            goal: "Determine whether authentication rate limits can be bypassed.",
+            intentId: "intent-tree",
+            question: "Can one account read another's order?",
+            attemptId: "attempt-tree",
+            workerId: ATTEMPT.workerId,
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            modelOptions: null,
+            harnessSessionId: "ses_tree",
+          });
+          return yield* store.recordObservation(
+            {
+              ...ATTEMPT,
+              callerScope: `${TARGET}/attempt-tree`,
+              intentId: "intent-tree",
+              attemptId: "attempt-tree",
+              harnessSessionId: "ses_tree",
+            },
+            multiCaseInput({
+              operationId: "op-tree-observation",
+              assets: [
+                {
+                  url: `http://${NODE_HOST}/api/orders/1`,
+                  method: "GET",
+                  relation: "tested",
+                },
+              ],
+            }),
+          );
+        }),
+        (observation) => observation.observationId,
+      ),
+    );
+  });
+
+  test("read_surface lists the tree, one line per node with its counts, parents before children; a path and a depth cut it", async () => {
+    const whole = await callGoal("read_surface");
+    expect(whole.isError ? whole.text : "read").toBe("read");
+    expect(whole.data["goal_id"]).toBe(GOAL);
+    expect(whole.data["path"]).toBeNull();
+    const lines = whole.data["structure"] as string[];
+    expect(whole.data["nodes"]).toBe(lines.length);
+    // Every node is a line here: nothing is folded, as it is in the briefing.
+    expect(lines).toEqual([
+      `${NODE_HOST} · no observations here, 1 below`,
+      `${NODE_HOST}/api · no observations here, 1 below`,
+      `${NODE_HOST}/api/orders · no observations here, 1 below`,
+      `${NODE_HOST}/api/orders/{id} · no observations here, 1 below`,
+      `${ORDERS} · 1 observation`,
+    ]);
+
+    const under = await callGoal("read_surface", {
+      path: `${NODE_HOST}/api/orders`,
+      depth: "1",
+    });
+    expect(under.data["path"]).toBe(`${NODE_HOST}/api/orders`);
+    expect(under.data["structure"]).toEqual([
+      `${NODE_HOST}/api/orders · no observations here, 1 below`,
+      `${NODE_HOST}/api/orders/{id} · no observations here, 1 below`,
+    ]);
+    const alone = await callGoal("read_surface", {
+      path: NODE_HOST,
+      depth: 0,
+    });
+    expect(alone.data["structure"]).toEqual([
+      `${NODE_HOST} · no observations here, 1 below`,
+    ]);
+    const nulls = await callGoal("read_surface", {
+      path: "null",
+      depth: null,
+    });
+    expect(nulls.data["structure"]).toEqual(lines);
+
+    const unknown = await callGoal("read_surface", {
+      path: `${NODE_HOST}/api/order`,
+    });
+    expect(unknown.isError).toBe(true);
+    expect(unknown.data["reason"]).toBe("unknown_path");
+    expect(unknown.data["nearest"]).toContain(`${NODE_HOST}/api/orders`);
+  });
+
+  test("read_node_observations and read_ancestor_observations answer for its goal, with the cursor", async () => {
+    const node = await callGoal("read_node_observations", { path: ORDERS });
+    expect(node.isError ? node.text : "read").toBe("read");
+    expect(node.data["goal_id"]).toBe(GOAL);
+    expect(
+      (node.data["observations"] as Array<Record<string, unknown>>).map(
+        (each) => each["observation_id"],
+      ),
+    ).toEqual([recorded]);
+    const later = await callGoal("read_node_observations", {
+      path: ORDERS,
+      since: node.data["cursor"],
+    });
+    expect([
+      later.data["total"],
+      later.data["new_since_cursor"],
+      later.data["returned"],
+    ]).toEqual([1, 0, 0]);
+    const above = await callGoal("read_ancestor_observations", {
+      path: ORDERS,
+    });
+    expect((above.data["nodes_read"] as unknown[]).length).toBe(4);
+    expect(above.data["total"]).toBe(0);
+  });
+
+  test("list_intents carries the nodes an intent names", async () => {
+    await readStore((store) =>
+      store.addIntent(HOST, {
+        operationId: "op-tree-intent",
+        intentId: "intent-tree-named",
+        goalId: GOAL,
+        question: "Is the order id checked against the session?",
+        anchorObservationIds: [],
+        addressesDimension: null,
+        nodes: [ORDERS],
+      }),
+    );
+    const listed = await callGoal("list_intents");
+    expect(
+      (listed.data["intents"] as Array<Record<string, unknown>>).find(
+        (each) => each["intent_id"] === "intent-tree-named",
+      )?.["nodes"],
+    ).toEqual([ORDERS]);
   });
 });

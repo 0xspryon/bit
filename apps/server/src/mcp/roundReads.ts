@@ -8,6 +8,11 @@
  * observation **to this session in this round**, and `close_draft` cites an attempt only
  * after `read_attempt` returned it.
  *
+ * A surface node is held the same way (surface tree ST2): the three creation tools accept a
+ * node in `nodes` only after `read_node_observations` or `read_ancestor_observations`
+ * returned for it this round — keyed by the node's id, not its path, so a path printed two
+ * ways (a template, an asset's raw path) is one read.
+ *
  * ## Keyed by the round credential
  *
  * A session is the round's caller scope (`<target>/round/<round>`) plus its write fence.
@@ -28,7 +33,7 @@ import type { CallerContext } from "../persistence/store";
 /** The round caller, as the planner endpoint narrows it. */
 export type RoundCallerContext = Extract<CallerContext, { _tag: "round" }>;
 
-export type RoundReadKind = "observation" | "attempt";
+export type RoundReadKind = "observation" | "attempt" | "node";
 
 /** How many round sessions are remembered before the oldest is forgotten. */
 export const MAX_SESSIONS = 256;

@@ -73,6 +73,12 @@ import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { McpInvocation } from "./invocation";
 import { ReadIntent, goalReadIntent } from "./intentRead";
 import {
+  ReadAncestorObservations,
+  ReadNodeObservations,
+  ReadSurface,
+  surfaceReads,
+} from "./surfaceReads";
+import {
   PlannerObservationWire,
   PlannerQuestionWire,
   ReadObservationArgs,
@@ -631,8 +637,10 @@ export const GoalBriefingOutcome = Schema.Struct({
 export const GetGoalBriefing = Tool.make("get_goal_briefing", {
   description: [
     "This goal's record, rendered exactly as a planner round is given it: every intent and",
-    "every observation named, each observation on one line, and coverage by asset of what",
-    "was tested where. read_observation returns any observation's full record.",
+    "every observation named, each observation on one line, and the API structure: the",
+    "target's surface tree, one line per node with how much is recorded on it.",
+    "read_observation returns any observation's full record; read_node_observations",
+    "what one node holds.",
     "",
     "Read it before you steer. It is the only way to say something to the planner that",
     "takes account of what has already been established — and it is what the planner",
@@ -667,6 +675,8 @@ export const GoalIntentWire = Schema.Struct({
   created_at: Schema.Finite,
   /** The worker skills chosen for it, by name, in order (findings loop F3). */
   worker_skills: Schema.Array(Schema.String),
+  /** The surface-tree nodes it names, by path as the tree stands now (surface tree ST2). */
+  nodes: Schema.Array(Schema.String),
 });
 
 export const ListIntentsOutcome = Schema.Struct({
@@ -1058,6 +1068,11 @@ export const GoalToolkit = roleToolkit("goal", {
   read_attempt: ReadAttempt,
   list_observations: ListObservations,
   read_observation: ReadObservation,
+  // The surface tree (surface tree ST2): its skeleton on demand, and what the goal
+  // recorded on a node and on its ancestors.
+  read_surface: ReadSurface,
+  read_node_observations: ReadNodeObservations,
+  read_ancestor_observations: ReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
 });
 
@@ -1276,6 +1291,7 @@ void FollowUpStatus;
 export const GoalToolkitLayer = GoalToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
+    const surface = surfaceReads(stores);
     const planning = yield* GoalPlanning;
     // The configured ceiling, read once here rather than per call: it is a constant for the
     // life of the process and the figure `get_goal_briefing` refuses by.
@@ -1740,10 +1756,14 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
 
           list_intents: Effect.fn("list_intents")(function* () {
             const caller = yield* goalCaller();
-            const intents = yield* onCallersStore(
+            const { intents, nodes } = yield* onCallersStore(
               stores,
               caller.targetId,
-              (store) => store.intentsForGoal(caller.goalId),
+              (store) =>
+                Effect.all({
+                  intents: store.intentsForGoal(caller.goalId),
+                  nodes: store.intentNodesForGoal(caller.goalId),
+                }),
             );
             return {
               goal_id: caller.goalId,
@@ -1759,11 +1779,16 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 created_at: intent.createdAt,
                 worker_skills: intent.workerSkills,
                 kind: intent.kind,
+                nodes: nodes.get(intent.intentId) ?? [],
               })),
             };
           }),
 
           read_intent: goalReadIntent(stores),
+
+          read_surface: surface.read_surface,
+          read_node_observations: surface.read_node_observations,
+          read_ancestor_observations: surface.read_ancestor_observations,
 
           list_attempts: Effect.fn("list_attempts")(function* () {
             const caller = yield* goalCaller();

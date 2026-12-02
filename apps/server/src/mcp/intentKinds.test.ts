@@ -274,8 +274,25 @@ const call = async (
   };
 };
 
-const planner = (name: string, args: Record<string, unknown>) =>
-  call(plannerUrl, roundToken, name, args);
+/**
+ * A planner tool as the round. An intent names nodes of the surface tree (ST2), which this
+ * suite is not about: a creation call that does not say `nodes` is sent the empty list a
+ * target with no tree takes, and once the target has a tree — the refusal names its hosts —
+ * the first host, read first as the round must. A refused call writes nothing.
+ */
+const planner = async (name: string, args: Record<string, unknown>) => {
+  if (!/^create_\w+_intent$/u.test(name) || "nodes" in args)
+    return call(plannerUrl, roundToken, name, args);
+  const bare = await call(plannerUrl, roundToken, name, { ...args, nodes: [] });
+  const host = /this target's: ([^;\s]+?)[;.]? /u.exec(
+    bare.isError && bare.data["reason"] === "invalid"
+      ? String(bare.data["detail"])
+      : "",
+  )?.[1];
+  if (host === undefined) return bare;
+  await call(plannerUrl, roundToken, "read_node_observations", { path: host });
+  return call(plannerUrl, roundToken, name, { ...args, nodes: [host] });
+};
 
 let operation = 0;
 const op = (word: string) => `op-${word}-${String((operation += 1))}`;

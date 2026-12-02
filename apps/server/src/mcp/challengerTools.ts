@@ -36,6 +36,11 @@ import {
   readDraftsOf,
 } from "./plannerTools";
 import { ReadIntent } from "./intentRead";
+import {
+  ReadAncestorObservations,
+  ReadNodeObservations,
+  surfaceReads,
+} from "./surfaceReads";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
@@ -130,6 +135,9 @@ export const ChallengerToolkit = roleToolkit("challenger", {
   read_intent: ReadIntent,
   list_observations: ListObservations,
   read_observation: ReadObservation,
+  // What the goal recorded on a node and on its ancestors (surface tree ST2).
+  read_node_observations: ReadNodeObservations,
+  read_ancestor_observations: ReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
 });
 
@@ -185,6 +193,7 @@ const onStore = <A>(
 export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
+    const surface = surfaceReads(stores);
     // Every live session's task and write gate (goal port slice F), when this process has it.
     const tasks = Option.getOrUndefined(
       yield* Effect.serviceOption(SessionTasks),
@@ -237,6 +246,8 @@ export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
             );
           }),
           ...graphReads(stores),
+          read_node_observations: surface.read_node_observations,
+          read_ancestor_observations: surface.read_ancestor_observations,
         }),
         ["save_draft", "append_suggestion"],
         (detail) =>
