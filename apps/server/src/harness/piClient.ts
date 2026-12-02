@@ -1762,6 +1762,19 @@ export const piHarness = (
                   delivery,
                   ...back.slice(first).filter((each) => !replaced(each)),
                 ];
+          const dropped = back.filter(replaced);
+          yield* Effect.logInfo(
+            dropped.length === 0
+              ? "a message with a slot found nothing of its slot left in Pi's queue; it is queued behind what Pi holds"
+              : "a queued message was replaced by a newer one of its slot",
+            {
+              sessionId: record.sessionId,
+              slot: delivery.slot,
+              messageId: delivery.messageId,
+              replaced: dropped.map((each) => each.messageId),
+              givenBack: back.length - dropped.length,
+            },
+          );
           let failed: HarnessTransportError | undefined;
           for (const each of order) {
             const sent = yield* Effect.result(

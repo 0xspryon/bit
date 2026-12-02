@@ -593,8 +593,8 @@ export const windDownVerb = (why: "paused" | "ended" | "completed"): string =>
 /**
  * An attempt's compactions in one line for its page (findings loop PC): how many times its
  * harness compacted the session, and the two goal settings it was started under — whether
- * bit re-sends its state after each, and after how many it is asked to hand off. Once bit
- * asked, the line says so. Nothing for an attempt started before the settings that never
+ * bit re-sends its state after each, and after how many it is asked to hand off. Once its
+ * session took that request, the line says so. Nothing for an attempt started before the settings that never
  * compacted: there is nothing to say about it.
  */
 export const attemptCompactionLine = (
