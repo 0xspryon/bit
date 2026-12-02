@@ -6,12 +6,14 @@
  * - `read_ancestor_observations(path, depth?, since?)` — the observations recorded on the
  *   node's ancestors themselves, to the host or `depth` nodes up; never on an ancestor's
  *   other descendants.
- * - `read_surface(path?, depth?)` — the skeleton: one line per node with its counts. The
- *   goal agent's and every planner stage's: a briefing's API structure prints only the part
- *   of the tree its goal has something on (ST2 review 1, L1), and this lists the rest —
- *   150 lines of it a call, by the briefing's own cut (ST2 review 2, F2, F3). It has no
- *   cursor yet, so a level wider than the cut cannot be paged, and hosts and open intents'
- *   nodes are kept past the cut: both are known limitations, written up at
+ * - `read_surface(path?, depth?, after?)` — the skeleton: one line per node with its
+ *   counts. The goal agent's and every planner stage's: a briefing's API structure prints
+ *   only the part of the tree its goal has something on (ST2 review 1, L1), and this lists
+ *   the rest — 150 lines of it a call (ST2 review 2, F2). A listing of more than one level
+ *   never shows a level in part: one that does not fit is a line that counts it
+ *   (`structureListing`). `read_surface(path, depth 1)` is one level, and the one listing
+ *   that pages: `after` is the last path of the page before (`structurePage`; surface tree
+ *   ST3a). The hosts are listed whole and not paged — the known limitation written up at
  *   `STRUCTURE_MAX_LINES` in `briefing/goalBriefing.ts`.
  *
  * One implementation for every role that has them — a worker, a planner stage of either
@@ -48,6 +50,7 @@ import {
   STRUCTURE_MAX_LINES,
   goalObservationLines,
   structureListing,
+  structurePage,
 } from "../briefing/goalBriefing";
 import type { CallerContext, ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
@@ -246,6 +249,13 @@ export const PlannerReadAncestorObservations = nodeRead(
   ReadAncestorObservationsArgs,
 );
 
+/**
+ * What `after` takes, and the one call it goes with. Also the end of the refusal for an
+ * `after` sent any other way, so the rule reads the same in both places.
+ */
+const AFTER_RULE =
+  "after continues a listing of ONE level — the nodes directly under one node — so it goes with path and depth 1, and with nothing else: read_surface(path, depth 1, after)";
+
 export const ReadSurfaceArgs = Schema.Struct({
   path: optionalNone(Schema.String, {
     description:
@@ -254,6 +264,10 @@ export const ReadSurfaceArgs = Schema.Struct({
   depth: optionalCount(
     "How many levels below the starting node to list: 0 is that node alone, 1 adds what is directly under it. Omit it (or null) for everything below.",
   ),
+  after: optionalNone(Schema.String, {
+    description:
+      "For the next page of one level: the next_after an earlier read_surface(path, depth 1) of the same path answered — the last path it listed. Only with path and depth 1. Omit it (or null) for the first page.",
+  }),
 });
 
 export const ReadSurfaceOutcome = Schema.Struct({
@@ -263,16 +277,29 @@ export const ReadSurfaceOutcome = Schema.Struct({
   /** How many nodes are listed. */
   nodes: Schema.Int,
   /**
-   * How many nodes of what was asked for are not listed, because the listing stopped at
-   * its 150 lines: 0 when it is whole. `structure`'s last line then says so too.
+   * How many nodes of what was asked for are not listed: 0 when the listing is whole. In a
+   * listing of several levels, the nodes of the levels that are one line each; in a page
+   * of one level, the nodes that come after this page.
    */
   left_out: Schema.Int,
   /**
-   * One line per node, parents before children: its path, then its counts. When
-   * `left_out` is not 0, one more line at the end that says how many were left out and
-   * how to narrow the listing.
+   * One line per node, parents before children: its path, then its counts. A level that
+   * did not fit is one line under its parent, which counts it and names the call that
+   * lists it. A page that is not the last ends with a line that says how to get the next.
    */
   structure: Schema.Array(Schema.String),
+  /**
+   * `read_surface(path, depth 1)` only — the listing of one level, which comes in pages:
+   * how many nodes are directly under `path`.
+   */
+  level_total: Schema.optionalKey(Schema.Int),
+  /** The same listing only: how many of those nodes this answer lists. */
+  returned: Schema.optionalKey(Schema.Int),
+  /**
+   * The same listing only: the last path this page lists, to pass as `after` for the next
+   * page; null on the last page.
+   */
+  next_after: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export const ReadSurface = Tool.make("read_surface", {
@@ -287,15 +314,30 @@ export const ReadSurface = Tool.make("read_surface", {
     "goes. Leave both out for the whole tree. On a large target read the hosts first",
     "(depth 0 or 1) and then the branch you care about.",
     "",
-    `A listing stops at ${String(STRUCTURE_MAX_LINES)} lines. It keeps every host and every node an unfinished`,
-    "intent names, with the nodes above them; then the nodes this goal has observations",
-    "on, with the nodes above them; then the others — each kind in tree order, as far",
-    "as the lines go. left_out says how many nodes were left out, and so does the last",
-    "line of structure. When left_out is not 0 the listing is not the whole tree: narrow",
-    "it with path and depth.",
+    "A level is the nodes directly under one node. A listing has room for",
+    `${String(STRUCTURE_MAX_LINES)} lines and never shows part of a level: a level is listed whole, or it is`,
+    "one line under its parent that says how many nodes it holds and how to list them —",
+    "'… 400 nodes under <path>, …: read_surface(<path>, depth 1) lists them'. The",
+    "levels that lead to this goal's unfinished intents get the room first, then those",
+    "that lead to its observations, then the others, nearest the top first. Every host",
+    "is always listed. left_out says how many nodes are not listed.",
+    "",
+    "read_surface(path, depth 1) lists ONE level: the node, and the nodes directly",
+    "under it in tree order. It is the one listing that comes in pages, of",
+    `${String(STRUCTURE_MAX_LINES)} lines. It answers level_total (how many nodes are directly under path),`,
+    "returned (how many of them this answer lists) and next_after. While next_after is",
+    "not null there are more: call again with the same path and depth 1, and after set",
+    "to next_after. The first page starts with path's own line; a later page lists only",
+    "the nodes under it, each with its own counts. after is a path compared in tree",
+    "order, so it works even if that node has since been merged away.",
+    "",
+    "after goes with path and depth 1 and with nothing else: sent without a path, with",
+    "another depth or with none, the call is refused. A listing of more levels is not",
+    "paged — where a level does not fit, its one line names the call that lists it.",
     "",
     "A briefing's API structure prints only the nodes this goal has an observation or an",
-    "unfinished intent on, and those above them. Where it says '… N more nodes under",
+    "unfinished intent on, and those above them, under the same rule for a level that",
+    "does not fit. Where it says '… N more nodes under <path>' or '… N nodes under",
     "<path>', read_surface(path, depth 1) lists what is directly under that path.",
   ].join("\n"),
   parameters: ReadSurfaceArgs,
@@ -548,18 +590,51 @@ export const surfaceReads = (
         isNullWord(input.path)
           ? undefined
           : input.path;
+      // `after` as a path is matched: trimmed, runs of whitespace as one space.
+      const after =
+        input.after === undefined ||
+        input.after.trim() === "" ||
+        isNullWord(input.after)
+          ? undefined
+          : input.after.trim().replace(/\s+/gu, " ");
+      if (after !== undefined && (path === undefined || depth !== 1)) {
+        return yield* refused(
+          "invalid",
+          `${AFTER_RULE}. This call sent after ${
+            path === undefined
+              ? "without a path"
+              : depth === undefined
+                ? "without a depth"
+                : `with depth ${String(depth)}`
+          }. A listing of more than one level is not paged: where a level does not fit, its line names the call that lists it. Nothing was read.`,
+        );
+      }
       const scope = yield* scopeOf(stores, caller);
       const structure = yield* onStore(stores, scope.targetId, (store) =>
         store.surfaceStructure(scope.goalId, { path, depth }),
       );
-      const listing = structureListing(structure);
-      return {
+      const answer = (lines: readonly string[], leftOut: number) => ({
         goal_id: scope.goalId,
         path: path === undefined ? null : (structure[0]?.path ?? path),
-        nodes: structure.length - listing.leftOut,
-        left_out: listing.leftOut,
+        left_out: leftOut,
         // Without the list marker the briefing prints its lines with.
-        structure: listing.lines.map((line) => line.slice(2)),
+        structure: lines.map((line) => line.slice(2)),
+      });
+      // One level under one node: the listing that pages.
+      if (path !== undefined && depth === 1) {
+        const page = structurePage(structure, after);
+        return {
+          ...answer(page.lines, page.leftOut),
+          nodes: page.returned + (after === undefined ? 1 : 0),
+          level_total: page.levelTotal,
+          returned: page.returned,
+          next_after: page.nextAfter,
+        };
+      }
+      const listing = structureListing(structure);
+      return {
+        ...answer(listing.lines, listing.leftOut),
+        nodes: structure.length - listing.leftOut,
       };
     }),
   };

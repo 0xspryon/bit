@@ -27,9 +27,9 @@
  *    one line per node with counts and no observation — `read_node_observations(path)`
  *    returns what is recorded on one — then the "untested known endpoints" hint. The one
  *    section with a bound (ST2 review 1, L1; {@link structureListing}): the nodes this goal
- *    has something on and those above them, the rest counted, 150 lines of it — the hosts
- *    and the open intents' nodes always, the nodes holding observations before the counts
- *    (ST2 review 2, F3).
+ *    has something on and those above them, the rest counted, 150 lines of it — every
+ *    host, and below them whole levels only: a level that does not fit is one line that
+ *    counts it and names the `read_surface` call that lists it (surface tree ST3a).
  *
  * `read_observation(observation_id)` returns any observation's full record. No intent and
  * no observation is omitted. Above the configured ceiling the build still **refuses** rather
@@ -815,99 +815,184 @@ const observationsWord = (count: number): string =>
 
 /**
  * How many lines the API structure prints before it stops, in the briefing and in
- * `read_surface` alike (ST2 review 1, L1; review 2, F2).
+ * `read_surface` alike (ST2 review 1, L1; review 2, F2): node lines and the lines that
+ * count a level, a closing line aside.
  *
- * **Known limitations of the cut (ST2 review 3, R1 and R4).**
+ * **A level wider than this is read in pages** (surface tree ST3a): `read_surface(path,
+ * depth 1, after)` lists the nodes directly under one node, {@link STRUCTURE_MAX_LINES} a
+ * page, which is what GraphQL, JSON-RPC and MCP need — a shallow tree with a `Mutation`
+ * type of hundreds of fields ({@link structurePage}).
  *
- * - **A level wider than the cap cannot be listed whole.** `read_surface(path, depth 1)` on a
- *   node with more than 149 children prints 149 of them and the closing line; the rest are
- *   reachable only by a path the agent already has (an observation's flow, an intent's
- *   nodes). This is the case that bites GraphQL, JSON-RPC and MCP, whose trees are shallow
- *   but wide — a schema's `Mutation` type with hundreds of fields. An `after` cursor on
- *   `read_surface` is planned for ST3; until then nothing tells the operator a listing was
- *   cut.
- * - **The "always" lines sit outside the cap.** Hosts and the nodes unfinished intents name
- *   (with their ancestors) are never dropped, so a target with hundreds of hosts (a wildcard
- *   scope) or hundreds of open intents gives a section of that many lines in every briefing
- *   and in `read_surface({})`. The tree was designed around one host; left as is by the
- *   operator (2026-12-02) and deferred to v2 — see `docs/v2-roadmap.md` §7.
+ * **Known limitation (ST2 review 3, R1): the hosts sit outside the cap.** Every host is
+ * listed, in both forms and in `read_surface({depth: 0})`, and the hosts are not paged. A
+ * target with hundreds of hosts (a wildcard scope) gives a section of that many lines in
+ * every briefing; past {@link STRUCTURE_MAX_LINES} nothing under a host is listed or
+ * counted at all, and the closing line says so. The tree was designed around one host;
+ * left as is by the operator (2026-12-02) and deferred to v2 — see `docs/v2-roadmap.md`
+ * §7. Nothing else is outside it: an unfinished intent's node is collapsed with its level
+ * like any other (the intent lists its own nodes).
  */
 export const STRUCTURE_MAX_LINES = 150;
 
-/**
- * How firmly a line of the structure is held when it is cut (ST2 review 2, F3):
- *
- * - `always` — a host's line, the line of a node an unfinished intent names, or of a node
- *   above one. Never dropped: there are as many of these as the goal has hosts and open
- *   intents, which is few, and an intent's node is what a planner and — from ST3 on — a
- *   constraint is looked up by.
- * - `observed` — the line of a node holding the goal's observations, or of a node above
- *   one. Dropped last. Not never: a goal has as many of these as it has tested nodes, and
- *   printing them all took the live 3,603-node goal's section from 151 lines to 303 and
- *   its `read_task` answer past Claude Code's limit for an MCP result (81,105 characters;
- *   the round planned nothing). Every observation is still in the briefing's index.
- * - `other` — everything else: a node the goal has nothing on or under, in `read_surface`,
- *   and a line that counts such nodes in the briefing. Dropped first.
- */
-type StructureHold = "always" | "observed" | "other";
-
-/** One line of the structure, and how a cut treats it. */
-interface StructureEntry {
-  readonly text: string;
-  readonly hold: StructureHold;
-}
-
 /** The API structure as it is printed. */
 export interface StructureListing {
-  /** The lines, each a list item; the last one says what was left out when any was. */
+  /** The lines, each a list item. */
   readonly lines: readonly string[];
-  /** How many lines the cut left out: 0 when it printed everything. */
+  /** How many nodes that would have a line have none: 0 when nothing was collapsed. */
   readonly leftOut: number;
 }
 
-/** What both closing lines say a cut keeps, and in which order it gives up the rest. */
-const STRUCTURE_KEPT =
-  "It keeps the hosts and the nodes an unfinished intent names, with the nodes above them; then the nodes with this goal's observations";
+/** One level of the structure as `read_surface(path, depth 1)` answers it. */
+export interface StructurePage extends StructureListing {
+  /** How many nodes are directly under the node. */
+  readonly levelTotal: number;
+  /** How many of them this page lists. */
+  readonly returned: number;
+  /** The last path listed when more follow — what the next call passes as `after`. */
+  readonly nextAfter: string | null;
+}
+
+/** One node's line: its path, the goal's observations on and below it, its intents. */
+const structureLineOf = (node: SurfaceStructureNode): string => {
+  const parts = [
+    node.path,
+    node.observationsBelow === 0
+      ? "no observations"
+      : node.observationsBelow === node.observations
+        ? observationsWord(node.observations)
+        : node.observations === 0
+          ? `no observations here, ${String(node.observationsBelow)} below`
+          : `${observationsWord(node.observations)} here, ${String(node.observationsBelow)} with those below`,
+  ];
+  if (node.intents > 0)
+    parts.push(
+      `${String(node.intents)} intent${node.intents === 1 ? "" : "s"}`,
+    );
+  return `- ${parts.join(" · ")}`;
+};
+
+/** One node that has a line of its own in a listing, and the level under it. */
+interface ShownNode {
+  readonly node: SurfaceStructureNode;
+  /** The shown node above it, by its place in the list; -1 for a node at the top. */
+  readonly parent: number;
+  /** The shown nodes under it, in tree order: with {@link more}, its level. */
+  readonly under: number[];
+  /** The briefing's line for what the goal has nothing on under this node, if any. */
+  readonly more: string | undefined;
+  /** How many nodes are directly under it: what `read_surface(path, depth 1)` lists. */
+  readonly width: number;
+}
 
 /**
- * The cut (ST2 review 2, F3): {@link STRUCTURE_MAX_LINES} lines, given out by
- * {@link StructureHold}. The `always` lines are counted first; the room that is left goes
- * to the `observed` lines in tree order, and what is left after those to the others, in
- * tree order too. So a second host or an open intent's node is printed wherever it is in
- * the tree with the nodes above it, a node holding the goal's observations goes only when
- * such nodes alone do not fit, and the structure is longer than the cap only when a goal's
- * hosts and open intents alone are.
+ * The lines of a listing of more than one level, never a level in part (surface tree
+ * ST3a, rulings 6 and 7).
  *
- * `closing` is told how many lines were left out and how many of those were `observed`.
+ * A **level** is what is printed directly under one node: its shown nodes and, in the
+ * briefing, the line that counts the rest. Past {@link STRUCTURE_MAX_LINES} a listing used
+ * to keep the lines of nodes holding the goal's observations and drop their siblings, out
+ * of tree order; no cursor could resume that, and a cut in tree order drops every later
+ * sibling too. So a level is now listed whole, or it is **one line under its parent** that
+ * counts it and names the call that lists it — `read_surface(path, depth 1)`, which pages.
+ * A collapsed level's parent keeps its line, and so do the parent's later siblings.
+ *
+ * Which levels get the room: the top nodes are always printed (every host — R1 at
+ * {@link STRUCTURE_MAX_LINES} — or the node the listing starts from). Below them the
+ * levels are taken in this order, each listed when it fits whole with one line for each
+ * of its own nodes' levels: those that lead to an unfinished intent's node, then those
+ * that lead to the goal's observations, then the others; nearer the top first, then in
+ * tree order. A level that does not fit stays collapsed and the next is tried, so a wide
+ * level does not take the room of a narrow one after it. An unfinished intent's node gets
+ * no room of its own: its level is collapsed like any other.
+ *
+ * When the top nodes with one line under each do not fit — more hosts than half the cap —
+ * the top nodes are printed alone (`topOnly`), as the hosts were before this: R1's case.
  */
-const cutStructure = (
-  entries: readonly StructureEntry[],
-  closing: (leftOut: number, observed: number) => string,
-): StructureListing => {
-  if (entries.length <= STRUCTURE_MAX_LINES)
-    return { lines: entries.map((entry) => entry.text), leftOut: 0 };
-  const count = (hold: StructureHold): number =>
-    entries.filter((entry) => entry.hold === hold).length;
-  const room = {
-    observed: Math.max(0, STRUCTURE_MAX_LINES - count("always")),
-    other: Math.max(
-      0,
-      STRUCTURE_MAX_LINES - count("always") - count("observed"),
-    ),
+const fitLevels = (
+  shown: readonly ShownNode[],
+): {
+  readonly lines: string[];
+  /** How many levels are one line each. */
+  readonly collapsed: number;
+  readonly leftOut: number;
+  /** The top nodes alone were printed: not even a line under each fitted. */
+  readonly topOnly: boolean;
+} => {
+  const levelOf = (index: number): number => {
+    const each = shown[index];
+    return each === undefined
+      ? 0
+      : each.under.length + (each.more === undefined ? 0 : 1);
   };
-  const left = { observed: 0, other: 0 };
-  const lines: string[] = [];
-  for (const entry of entries) {
-    if (entry.hold === "always") lines.push(entry.text);
-    else if (room[entry.hold] > 0) {
-      lines.push(entry.text);
-      room[entry.hold] -= 1;
-    } else left[entry.hold] += 1;
+  const top = shown.flatMap((each, index) =>
+    each.parent === -1 ? [index] : [],
+  );
+  let used = top.length + top.filter((index) => levelOf(index) > 0).length;
+  if (used > STRUCTURE_MAX_LINES && top.length > 1) {
+    return {
+      lines: top.flatMap((index) => {
+        const each = shown[index];
+        return each === undefined ? [] : [structureLineOf(each.node)];
+      }),
+      collapsed: 0,
+      leftOut: shown.length - top.length,
+      topOnly: true,
+    };
   }
-  const leftOut = left.observed + left.other;
-  return leftOut === 0
-    ? { lines, leftOut }
-    : { lines: [...lines, closing(leftOut, left.observed)], leftOut };
+  /** 0 for a level that leads to an unfinished intent, 1 to an observation, 2 otherwise. */
+  const rankOf = (each: ShownNode): number =>
+    each.under.some((index) => (shown[index]?.node.intentsBelow ?? 0) > 0)
+      ? 0
+      : each.under.some(
+            (index) => (shown[index]?.node.observationsBelow ?? 0) > 0,
+          )
+        ? 1
+        : 2;
+  const listed = new Set<number>();
+  const order = shown
+    .flatMap((each, index) =>
+      levelOf(index) > 0 ? [{ index, rank: rankOf(each), each }] : [],
+    )
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        a.each.node.depth - b.each.node.depth ||
+        a.index - b.index,
+    );
+  // A level's rank and depth are never before its parent's level's, so one pass in this
+  // order has decided the level a node is in before it reaches the node's own.
+  for (const { index, each } of order) {
+    if (each.parent !== -1 && !listed.has(each.parent)) continue;
+    const cost =
+      levelOf(index) +
+      each.under.filter((under) => levelOf(under) > 0).length -
+      1;
+    if (used + cost > STRUCTURE_MAX_LINES) continue;
+    listed.add(index);
+    used += cost;
+  }
+  const lines: string[] = [];
+  let collapsed = 0;
+  let printed = 0;
+  const print = (index: number): void => {
+    const each = shown[index];
+    if (each === undefined) return;
+    lines.push(structureLineOf(each.node));
+    printed += 1;
+    if (levelOf(index) === 0) return;
+    if (!listed.has(index)) {
+      const below = each.node.observationsBelow - each.node.observations;
+      lines.push(
+        `- … ${String(each.width)} node${each.width === 1 ? "" : "s"} under ${each.node.path}, ${below === 0 ? "no observations of this goal" : `${String(below)} of this goal's observations`} below: read_surface(${each.node.path}, depth 1) lists ${each.width === 1 ? "it" : "them"}`,
+      );
+      collapsed += 1;
+      return;
+    }
+    for (const under of each.under) print(under);
+    if (each.more !== undefined) lines.push(each.more);
+  };
+  for (const index of top) print(index);
+  return { lines, collapsed, leftOut: shown.length - printed, topOnly: false };
 };
 
 /**
@@ -931,19 +1016,20 @@ const cutStructure = (
  *   intent on, and the nodes above those.
  * - **Every other node is counted**, in one line after what is printed under its parent:
  *   `… N more nodes under <parent>, no observations of this goal`. A whole target another
- *   goal mapped is then one line a host. `read_surface(path, depth)` lists them.
+ *   goal mapped is then one line a host. `read_surface(path, depth 1)` lists them.
  * - **A node that only leads somewhere is left out**, as before: nothing recorded on it,
  *   no intent naming it, and exactly one node under it — `/api`, then `/api/orders`, on
  *   the way to `GET /api/orders/{id}`. Such a node is still a node and can be read and
  *   named; it would only repeat its child's count. A host is always printed.
  *
- * ## Both stop at {@link STRUCTURE_MAX_LINES} lines
+ * ## Both stop at {@link STRUCTURE_MAX_LINES} lines, a whole level at a time
  *
  * Unbounded, a target of some thousand nodes took the briefing past its ceiling and every
  * goal of that target lost its rounds, and one `read_surface` with no path put the whole
- * tree into a Pi session's context (243 KB at 3,603 nodes). Past the cap a form is cut
- * ({@link cutStructure}) and its last line says how many lines were left out, how many of
- * those held the goal's observations, and how to read them.
+ * tree into a Pi session's context (243 KB at 3,603 nodes). Past the cap a level that does
+ * not fit is one line ({@link fitLevels}); the briefing's section then ends with a line
+ * that says so and points at `read_surface`, which is where a level is read in pages
+ * ({@link structurePage}). The section itself is never paged.
  */
 export const structureListing = (
   structure: readonly SurfaceStructureNode[],
@@ -956,48 +1042,8 @@ export const structureListing = (
       ],
       leftOut: 0,
     };
-  const lineOf = (node: SurfaceStructureNode): string => {
-    const parts = [
-      node.path,
-      node.observationsBelow === 0
-        ? "no observations"
-        : node.observationsBelow === node.observations
-          ? observationsWord(node.observations)
-          : node.observations === 0
-            ? `no observations here, ${String(node.observationsBelow)} below`
-            : `${observationsWord(node.observations)} here, ${String(node.observationsBelow)} with those below`,
-    ];
-    if (node.intents > 0)
-      parts.push(
-        `${String(node.intents)} intent${node.intents === 1 ? "" : "s"}`,
-      );
-    return `- ${parts.join(" · ")}`;
-  };
-  // How a cut holds each node's line: a host and what leads to an unfinished intent's node
-  // always, what leads to the goal's observations next.
-  const holdOf = (node: SurfaceStructureNode): StructureHold =>
-    node.depth === 0 || node.intentsBelow > 0
-      ? "always"
-      : node.observationsBelow > 0
-        ? "observed"
-        : "other";
-  /** "…, 3 of them with this goal's observations on or under them", or nothing. */
-  const observedPart = (observed: number, what: string): string =>
-    observed === 0
-      ? ""
-      : `, ${String(observed)} of them ${what}with this goal's observations on or under them`;
-  if (options.briefing !== true)
-    return cutStructure(
-      // The node a listing starts from needs no rule of its own: it is the first line, so
-      // it has room before any other of its kind.
-      structure.map((node) => ({ text: lineOf(node), hold: holdOf(node) })),
-      (leftOut, observed) =>
-        `- … ${String(leftOut)} more node${leftOut === 1 ? "" : "s"} left out${observedPart(observed, "")}: a listing stops at ${String(STRUCTURE_MAX_LINES)} lines. ${STRUCTURE_KEPT}; then the others, each in tree order. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
-    );
-  // What the goal has to do with: a host, or anything of its own on the node or below it.
-  const kept = structure.map((node) => holdOf(node) !== "other");
-
-  // Each node's parent, by index: the list is parents before their children.
+  // Each node's parent, by index: the list is parents before their children. The node a
+  // listing starts from has none, whatever its depth.
   const parentOf: number[] = [];
   const open: number[] = [];
   for (const [index, node] of structure.entries()) {
@@ -1016,45 +1062,131 @@ export const structureListing = (
     size[parent] = (size[parent] ?? 0) + (size[index] ?? 0);
     children[parent] = (children[parent] ?? 0) + 1;
   }
-  // The rest, counted on the nearest printed node above: a node that is not kept has
-  // nothing kept under it, so its whole subtree goes into one number.
+  const briefing = options.briefing === true;
+  // What the briefing prints of the tree: a host, or anything of the goal's own on the
+  // node or below it — less a node that only leads to one. `read_surface` prints all.
+  const kept = structure.map(
+    (node) =>
+      !briefing ||
+      node.depth === 0 ||
+      node.intentsBelow > 0 ||
+      node.observationsBelow > 0,
+  );
+  const printed = structure.map(
+    (node, index) =>
+      kept[index] === true &&
+      !(
+        briefing &&
+        node.depth > 0 &&
+        node.observations === 0 &&
+        node.intents === 0 &&
+        children[index] === 1
+      ),
+  );
+  // The rest, counted on the node above: a node that is not kept has nothing kept under
+  // it, so its whole subtree goes into one number.
   const more = structure.map(() => 0);
   for (const [index] of structure.entries()) {
     const parent = parentOf[index] ?? -1;
     if (parent < 0 || kept[index] === true || kept[parent] !== true) continue;
     more[parent] = (more[parent] ?? 0) + (size[index] ?? 0);
   }
-  const entries: StructureEntry[] = [];
-  /** The printed nodes whose own lines are not all out yet, outermost first. */
-  const pending: number[] = [];
-  const closeTo = (depth: number): void => {
-    while ((structure[pending.at(-1) ?? -1]?.depth ?? -1) >= depth) {
-      const index = pending.pop() ?? -1;
-      const count = more[index] ?? 0;
-      if (count > 0)
-        entries.push({
-          text: `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${structure[index]?.path ?? ""}, no observations of this goal`,
-          hold: "other",
-        });
-    }
-  };
+  const shown: ShownNode[] = [];
+  /** Where each printed node is in `shown`. */
+  const place = new Map<number, number>();
   for (const [index, node] of structure.entries()) {
-    if (kept[index] !== true) continue;
-    closeTo(node.depth);
-    pending.push(index);
-    const leadsOnly =
-      node.depth > 0 &&
-      node.observations === 0 &&
-      node.intents === 0 &&
-      children[index] === 1;
-    if (!leadsOnly) entries.push({ text: lineOf(node), hold: holdOf(node) });
+    if (printed[index] !== true) continue;
+    // The nearest printed node above: one that only leads here is passed over.
+    let above = parentOf[index] ?? -1;
+    while (above >= 0 && printed[above] !== true) above = parentOf[above] ?? -1;
+    const parent = above < 0 ? -1 : (place.get(above) ?? -1);
+    const count = more[index] ?? 0;
+    place.set(index, shown.length);
+    shown[parent]?.under.push(shown.length);
+    shown.push({
+      node,
+      parent,
+      under: [],
+      more:
+        count > 0
+          ? `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${node.path}, no observations of this goal`
+          : undefined,
+      width: children[index] ?? 0,
+    });
   }
-  closeTo(0);
-  return cutStructure(
-    entries,
-    (leftOut, observed) =>
-      `- … ${String(leftOut)} more line${leftOut === 1 ? "" : "s"} left out${observedPart(observed, "nodes ")}: this section stops at ${String(STRUCTURE_MAX_LINES)} lines. ${STRUCTURE_KEPT}; then the lines that count other nodes, each in tree order. read_surface(path, depth) lists any part of the tree.`,
+  const fitted = fitLevels(shown);
+  const what = briefing ? "this section" : "a listing";
+  const closing = fitted.topOnly
+    ? [
+        `- … nothing under these hosts is listed or counted: ${what} has room for ${String(STRUCTURE_MAX_LINES)} lines, and its hosts leave none for a line under each. read_surface(host, depth 1) lists the nodes directly under one host.`,
+      ]
+    : // `read_surface` needs none: every level it left out has its own line above.
+      briefing && fitted.collapsed > 0
+      ? [
+          `- … this section stops at ${String(STRUCTURE_MAX_LINES)} lines: ${String(fitted.collapsed)} level${fitted.collapsed === 1 ? "" : "s"} that did not fit ${fitted.collapsed === 1 ? "is" : "are each"} one line above, with the read_surface call that lists it. A level is the nodes directly under one node; read_surface(path, depth 1) lists one whole, and its after continues a level longer than one answer.`,
+        ]
+      : [];
+  return { lines: [...fitted.lines, ...closing], leftOut: fitted.leftOut };
+};
+
+/**
+ * One level, a page at a time (surface tree ST3a): what `read_surface(path, depth 1)`
+ * answers. `structure` is the node and the nodes directly under it, as the store hands
+ * them over: in tree order, which among the nodes under one parent is by path.
+ *
+ * - **Plain tree order**, no node before another for what the goal has on it, so the last
+ *   path of a page is exact as the next page's `after`.
+ * - **`after` is compared as a string** in that same order, not looked up: a page starts
+ *   at the first path that sorts after it. So a path an operator's merge has since taken
+ *   away still continues the listing where it stood, and no revision of the tree is kept.
+ *   An agent may miss a node recorded while it pages, until its next read.
+ * - **A page carries only the nodes it lists.** The node's own line is on the first page
+ *   and not repeated: the answer's `path` names it. Each line's counts are that node's own
+ *   and its subtree's, so the pages add up to the node's totals.
+ * - {@link STRUCTURE_MAX_LINES} lines a page: the first is the node and 149 under it.
+ */
+export const structurePage = (
+  structure: readonly SurfaceStructureNode[],
+  after?: string,
+): StructurePage => {
+  const [node, ...level] = structure;
+  if (node === undefined)
+    return {
+      lines: [],
+      leftOut: 0,
+      levelTotal: 0,
+      returned: 0,
+      nextAfter: null,
+    };
+  const rest =
+    after === undefined ? level : level.filter((each) => each.path > after);
+  const page = rest.slice(
+    0,
+    STRUCTURE_MAX_LINES - (after === undefined ? 1 : 0),
   );
+  const leftOut = rest.length - page.length;
+  const last = page.at(-1);
+  const lines = [
+    ...(after === undefined ? [structureLineOf(node)] : []),
+    ...page.map(structureLineOf),
+  ];
+  if (leftOut > 0)
+    lines.push(
+      `- … ${String(leftOut)} more node${leftOut === 1 ? "" : "s"} under ${node.path} after this page: call read_surface again with the same path and depth 1, and after set to the last path above (next_after)`,
+    );
+  else if (after !== undefined && page.length === 0)
+    lines.push(
+      level.length === 0
+        ? `- … no node is under ${node.path}`
+        : `- … none of the ${String(level.length)} node${level.length === 1 ? "" : "s"} under ${node.path} comes after that path: leave after out to list them from the first`,
+    );
+  return {
+    lines,
+    leftOut,
+    levelTotal: level.length,
+    returned: page.length,
+    nextAfter: leftOut > 0 && last !== undefined ? last.path : null,
+  };
 };
 
 /** {@link structureListing}'s lines alone: what the briefing prints. */

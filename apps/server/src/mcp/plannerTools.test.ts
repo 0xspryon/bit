@@ -4749,9 +4749,9 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     expect(countsOf(above)).toEqual([0, 0, 0]);
   });
 
-  test("read_surface stops at 150 lines and says how many nodes it left out; what the goal has something on is listed though the tree puts it past the stop; path and depth give a part whole; and the answer goes out once (ST2 review 2, F2, F3)", async () => {
+  test("read_surface never lists a level in part: the 80 nodes under a host that do not fit are one line that counts them and names the call that lists them, the hosts after it keep their lines, every node is listed or counted, and the answer goes out once (ST2 review 2, F2; surface tree ST3a, ruling 6)", async () => {
     // A host that sorts before the suite's own, with 240 nodes this goal has nothing on:
-    // in tree order the suite's host, its observations and its intents start at line 242.
+    // 80 resources, a namespace under each and its operation.
     const WIDE = "aaa-wide.test:80";
     await runtime.runPromise(
       Effect.gen(function* () {
@@ -4781,16 +4781,24 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const whole = outcomeOf(sent.body);
     expect(whole.data).toBe(result.structuredContent);
     expect(whole.data["path"]).toBeNull();
+    // Not a page: the fields of one are not in the answer.
+    expect(Object.keys(whole.data)).not.toContain("level_total");
+    expect(Object.keys(whole.data)).not.toContain("next_after");
 
     const lines = whole.data["structure"] as string[];
     const leftOut = Number(whole.data["left_out"]);
-    expect(whole.data["nodes"]).toBe(STRUCTURE_MAX_LINES);
-    expect(lines).toHaveLength(STRUCTURE_MAX_LINES + 1);
-    expect(leftOut).toBeGreaterThan(0);
-    expect(lines.at(-1)).toBe(
-      `… ${String(leftOut)} more nodes left out: a listing stops at 150 lines. It keeps the hosts and the nodes an unfinished intent names, with the nodes above them; then the nodes with this goal's observations; then the others, each in tree order. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
-    );
-    // Past the stop in tree order, and listed: the suite's host, the operation this goal
+    // The wide host's level is 80 nodes and a line under each: it does not fit, and it is
+    // one line. None of the 80 is listed, not the first of them either.
+    const wideAt = lines.indexOf(`${WIDE} · no observations`);
+    expect(lines.slice(wideAt, wideAt + 2)).toEqual([
+      `${WIDE} · no observations`,
+      `… 80 nodes under ${WIDE}, no observations of this goal below: read_surface(${WIDE}, depth 1) lists them`,
+    ]);
+    expect(lines.filter((line) => line.startsWith(`${WIDE}/`))).toEqual([]);
+    expect(leftOut).toBe(80 * 3);
+    expect(lines.length).toBeLessThanOrEqual(STRUCTURE_MAX_LINES);
+    expect(lines.join("\n")).not.toContain("left out");
+    // After the collapsed level, and listed: the suite's host, the operation this goal
     // recorded on, and the one that holds 205.
     const pathsListed = lines.map((line) => line.split(" · ")[0]);
     expect(pathsListed).toContain(NODE_HOST);
@@ -4819,9 +4827,9 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       if (host === WIDE) expect(size).toBe(1 + 80 * 3);
       total += size;
     }
-    expect(STRUCTURE_MAX_LINES + leftOut).toBe(total);
+    expect(Number(whole.data["nodes"]) + leftOut).toBe(total);
 
-    // Narrowed as the last line says: one level under the wide host, whole.
+    // The call the line names: one level under the wide host, whole, in one page.
     const level = await callPlanner(
       "read_surface",
       { path: WIDE, depth: 1 },
@@ -4829,8 +4837,166 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     );
     expect(level.data["left_out"]).toBe(0);
     expect(level.data["nodes"]).toBe(81);
-    expect((level.data["structure"] as string[]).join("\n")).not.toContain(
-      "left out",
+    expect(level.data["level_total"]).toBe(80);
+    expect(level.data["returned"]).toBe(80);
+    expect(level.data["next_after"]).toBeNull();
+    expect(level.data["structure"]).toHaveLength(81);
+  });
+
+  test("read_surface(path, depth 1, after) pages one level: 320 fields of a GraphQL type are three answers in tree order, each naming the next, and the node read from a later page is there; after with any other call is refused in the tool's own sentence and reads nothing (surface tree ST3a, ruling 5)", async () => {
+    const MUTATION = `POST ${NODE_HOST}/graphql graphql:Mutation`;
+    const field = (index: number) => `field${String(index).padStart(3, "0")}`;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        for (let index = 0; index < 320; index += 1)
+          yield* store.recordAsset(WORKER, {
+            operationId: `op-nodes-field-${String(index)}`,
+            kind: "endpoint",
+            url: `${BASE}/graphql`,
+            method: "POST",
+            note: "from the schema",
+            operation: { protocol: "graphql", key: `Mutation.${field(index)}` },
+          });
+        // One observation far down the level: plain tree order does not bring it forward.
+        yield* store.recordObservation(
+          WORKER,
+          multiCaseInput({
+            operationId: "op-nodes-field-observed",
+            assets: [
+              {
+                url: `${BASE}/graphql`,
+                method: "POST",
+                relation: "tested" as const,
+                operation: {
+                  protocol: "graphql",
+                  key: `Mutation.${field(300)}`,
+                },
+              },
+            ],
+          }),
+        );
+      }).pipe(Effect.orDie),
     );
+    const page = (after?: string) =>
+      callPlanner(
+        "read_surface",
+        { path: MUTATION, depth: 1, ...(after === undefined ? {} : { after }) },
+        token,
+      );
+    const first = await page();
+    expect(first.isError ? first.text : "read").toBe("read");
+    const firstLines = first.data["structure"] as string[];
+    expect([
+      first.data["level_total"],
+      first.data["returned"],
+      first.data["left_out"],
+      first.data["nodes"],
+      first.data["next_after"],
+    ]).toEqual([320, 149, 171, 150, `${MUTATION}.${field(148)}`]);
+    expect(firstLines).toHaveLength(STRUCTURE_MAX_LINES + 1);
+    expect(firstLines[0]).toBe(`${MUTATION} · no observations here, 1 below`);
+    expect(firstLines[1]).toBe(`${MUTATION}.${field(0)} · no observations`);
+    expect(firstLines.at(-1)).toBe(
+      `… 171 more nodes under ${MUTATION} after this page: call read_surface again with the same path and depth 1, and after set to the last path above (next_after)`,
+    );
+
+    const second = await page(String(first.data["next_after"]));
+    const secondLines = second.data["structure"] as string[];
+    expect([
+      second.data["level_total"],
+      second.data["returned"],
+      second.data["left_out"],
+      second.data["nodes"],
+      second.data["next_after"],
+    ]).toEqual([320, 150, 21, 150, `${MUTATION}.${field(298)}`]);
+    // The parent's line is not sent again, and the page starts after the one before.
+    expect(secondLines[0]).toBe(`${MUTATION}.${field(149)} · no observations`);
+
+    const third = await page(String(second.data["next_after"]));
+    const thirdLines = third.data["structure"] as string[];
+    expect([
+      third.data["level_total"],
+      third.data["returned"],
+      third.data["left_out"],
+      third.data["next_after"],
+    ]).toEqual([320, 21, 0, null]);
+    expect(thirdLines).toHaveLength(21);
+    expect(thirdLines[1]).toBe(`${MUTATION}.${field(300)} · 1 observation`);
+    // Every field once across the three.
+    const listed = [...firstLines, ...secondLines, ...thirdLines].filter(
+      (line) => line.includes(".field"),
+    );
+    expect(listed).toHaveLength(320);
+    expect(new Set(listed).size).toBe(320);
+    // The node a later page listed is read by the path the page printed.
+    const node = await callPlanner(
+      "read_node_observations",
+      { path: (thirdLines[1] ?? "").split(" · ")[0] },
+      token,
+    );
+    expect(node.isError ? node.text : node.data["total"]).toBe(1);
+
+    // after is the path a line printed, whatever kind of node it is: under the host, the
+    // rest of the level after its first node, in the same order.
+    const under = await callPlanner(
+      "read_surface",
+      { path: NODE_HOST, depth: 1 },
+      token,
+    );
+    const underLines = under.data["structure"] as string[];
+    expect(underLines.length).toBeGreaterThan(2);
+    const rest = await callPlanner(
+      "read_surface",
+      {
+        path: NODE_HOST,
+        depth: 1,
+        after: (underLines[1] ?? "").split(" · ")[0],
+      },
+      token,
+    );
+    expect(rest.data["structure"]).toEqual(underLines.slice(2));
+    expect(rest.data["returned"]).toBe(underLines.length - 2);
+
+    // The whole listing holds none of the 320: one line for the level.
+    const whole = await callPlanner("read_surface", {}, token);
+    const wholeLines = whole.data["structure"] as string[];
+    expect(wholeLines.filter((line) => line.includes(".field"))).toEqual([]);
+    expect(wholeLines).toContain(
+      `… 320 nodes under ${MUTATION}, 1 of this goal's observations below: read_surface(${MUTATION}, depth 1) lists them`,
+    );
+
+    // after with anything but (path, depth 1): refused, with the rule and what was sent.
+    const RULE =
+      "after continues a listing of ONE level — the nodes directly under one node — so it goes with path and depth 1, and with nothing else: read_surface(path, depth 1, after). This call sent after ";
+    const END =
+      ". A listing of more than one level is not paged: where a level does not fit, its line names the call that lists it. Nothing was read.";
+    const sentWith = async (args: Record<string, unknown>) => {
+      const refused = await callPlanner("read_surface", args, token);
+      expect(refused.isError).toBe(true);
+      expect(refused.data["reason"]).toBe("invalid");
+      expect(Object.keys(refused.data)).not.toContain("structure");
+      return refused.text;
+    };
+    const AFTER = `${MUTATION}.${field(148)}`;
+    expect(await sentWith({ after: AFTER })).toContain(
+      `${RULE}without a path${END}`,
+    );
+    expect(await sentWith({ path: MUTATION, after: AFTER })).toContain(
+      `${RULE}without a depth${END}`,
+    );
+    expect(
+      await sentWith({ path: MUTATION, depth: 2, after: AFTER }),
+    ).toContain(`${RULE}with depth 2${END}`);
+    expect(
+      await sentWith({ path: MUTATION, depth: 0, after: AFTER }),
+    ).toContain(`${RULE}with depth 0${END}`);
+    // Sent as "no after" the way models send an absent argument: not an after at all.
+    const none = await callPlanner(
+      "read_surface",
+      { path: MUTATION, depth: 2, after: "null" },
+      token,
+    );
+    expect(none.isError ? none.text : "read").toBe("read");
   });
 });
