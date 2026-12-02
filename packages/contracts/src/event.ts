@@ -247,9 +247,14 @@ export const EventKind = Schema.Literals([
   "fact.retired",
   /*
    * The operator's corrections to the surface tree (surface tree ST1), under
-   * `<targetId>/operator`, subject the template node: path segments merged into one
-   * template (`merged`, `into`), and raw segments taken back out of one (`template`,
-   * `segments`, `into`). Each names nodes by their paths as they stood.
+   * `<targetId>/operator`: path segments merged into one template (`merged`, `into`), and
+   * raw segments taken back out of one (`template`, `segments`, `into`).
+   *
+   * **The paths in the payload are the record.** Each names nodes by their paths as they
+   * stood when the change was made, and a path can be read long after. The subject — the
+   * template node's id, also `nodeId` in the payload — is only a pointer to the node as it
+   * was then: a later merge or split may delete that node, so nothing should resolve it and
+   * expect a row (ST1 review 1, N2).
    */
   "surface.merged",
   "surface.split",

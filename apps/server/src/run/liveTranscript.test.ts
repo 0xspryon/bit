@@ -1012,6 +1012,68 @@ describe("projecting the record", () => {
     expect(saved.goalStatus).toBeUndefined();
   });
 
+  test("the operator's merge and split of surface nodes are plain lines in words, with the paths the change named", () => {
+    const merged = projectEvent(
+      event({
+        kind: "surface.merged",
+        subjectId: "nod_template",
+        payload: {
+          nodeId: "nod_template",
+          merged: ["shop.test:8080/users/alice", "shop.test:8080/users/bob"],
+          into: "shop.test:8080/users/{user}",
+        },
+      }),
+    );
+    expect(merged.kind).toBe("record.other");
+    expect(merged.headline).toBe("Surface nodes merged");
+    expect(merged.body).toBe(
+      "The operator merged shop.test:8080/users/alice and shop.test:8080/users/bob into the template shop.test:8080/users/{user}. What is recorded under those segments from now on lands in that template.",
+    );
+    // One path: a literal made a template, or a template renamed.
+    const renamed = projectEvent(
+      event({
+        kind: "surface.merged",
+        payload: {
+          merged: ["shop.test:8080/orders/{id}"],
+          into: "shop.test:8080/orders/{order}",
+        },
+      }),
+    );
+    expect(renamed.body).toBe(
+      "The operator made shop.test:8080/orders/{id} the template shop.test:8080/orders/{order}. What is recorded under it from now on lands in that template.",
+    );
+    const split = projectEvent(
+      event({
+        kind: "surface.split",
+        payload: {
+          template: "shop.test:8080/orders/{id}",
+          segments: ["101"],
+          into: ["shop.test:8080/orders/101"],
+        },
+      }),
+    );
+    expect(split.kind).toBe("record.other");
+    expect(split.headline).toBe("Surface template split");
+    expect(split.body).toBe(
+      "The operator took '101' out of the template shop.test:8080/orders/{id}: shop.test:8080/orders/101 is its own node now, and what is recorded under that segment from now on stays there.",
+    );
+    const two = projectEvent(
+      event({
+        kind: "surface.split",
+        payload: {
+          template: "shop.test:8080/users/{user}",
+          segments: ["bob", "alice"],
+          into: ["shop.test:8080/users/bob", "shop.test:8080/users/alice"],
+        },
+      }),
+    );
+    expect(two.body).toBe(
+      "The operator took 'bob', 'alice' out of the template shop.test:8080/users/{user}: shop.test:8080/users/bob, shop.test:8080/users/alice are their own nodes now, and what is recorded under those segments from now on stays there.",
+    );
+    for (const record of [merged, renamed, split, two])
+      expect(record.body).not.toContain("does not render");
+  });
+
   test("a goal being ended says how, by whom and why, in the status's words", () => {
     const withReason = projectEvent(
       event({
