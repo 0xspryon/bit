@@ -209,7 +209,12 @@ export const SurfaceNodeView = Schema.Struct({
   depth: Schema.Int,
   /** Whether it stands for several path segments (`{id}`, `{name}`). */
   template: Schema.Boolean,
-  /** Whether that template was inferred from id-like segments, not made by the operator. */
+  /**
+   * Whether id-like segments (a number, a UUID, long hex) recorded under its parent land
+   * here by inference. True for the template the inference made — and it stays true when
+   * the operator renames that template or merges literals into it; false for a template the
+   * operator made out of literal segments alone.
+   */
   inferredTemplate: Schema.Boolean,
   /**
    * For a template: the raw path segments under it and how many assets each has, by
