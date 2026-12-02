@@ -40,6 +40,10 @@ import {
   type AttemptRow,
   type ObservationStore,
 } from "../persistence/store";
+import {
+  handOffAskedAt,
+  type AttemptCompactions,
+} from "../persistence/compactionStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import {
   attemptPill,
@@ -140,10 +144,13 @@ export const AttemptWire = Schema.Struct({
   stopped_by_operator: Schema.Boolean,
   /**
    * Who stopped it (slice 6c, goal port B1): `operator`, `planner` — a round's main agent,
-   * with `stop_attempt` — or null. A planner's stop shows its two-word reason here and never
-   * its message, which was that worker's alone.
+   * with `stop_attempt` — `bit`, or null. A planner's stop shows its two-word reason here
+   * and never its message, which was that worker's alone. `bit` is the attempt bit ended
+   * itself, with `stop_reason` `compactions` (PC fix 1, PC-4): its session had compacted
+   * again after bit asked it to hand off, so bit wound that one attempt down and the next
+   * worker started — nobody stopped it, and the goal was not winding down.
    */
-  stopped_by: Schema.NullOr(Schema.Literals(["operator", "planner"])),
+  stopped_by: Schema.NullOr(Schema.Literals(["operator", "planner", "bit"])),
   stop_reason: Schema.NullOr(Schema.String),
   failure: Schema.NullOr(Schema.String),
   resumed_from: Schema.NullOr(Schema.String),
@@ -205,11 +212,47 @@ export const AttemptWire = Schema.Struct({
     count: Schema.Int,
     state_resent: Schema.NullOr(Schema.Boolean),
     hand_off_after: Schema.NullOr(Schema.Int),
-    /** When its count reached that number and bit asked it to hand off; absent before. */
+    /**
+     * When bit's request to hand off reached its session — the compaction whose request
+     * the session took, not the count reaching that number (PC fix 1, n1); absent before.
+     */
     hand_off_asked_at: Schema.optionalKey(Schema.String),
   }),
 });
 export type AttemptWire = typeof AttemptWire.Type;
+
+/** An attempt's compaction part, as `read_attempt`, `list_attempts` and `read_graph` give it. */
+export const attemptCompactionWire = (
+  row: Pick<AttemptRow, "compaction_resend" | "compaction_handoff_after">,
+  compactions: AttemptCompactions | undefined,
+): AttemptWire["compaction"] => {
+  const after = row.compaction_handoff_after;
+  const askedAt = handOffAskedAt(compactions, after);
+  return {
+    count: compactions?.count ?? 0,
+    state_resent:
+      row.compaction_resend === null ? null : row.compaction_resend === 1,
+    hand_off_after: after,
+    ...(askedAt === undefined
+      ? {}
+      : { hand_off_asked_at: new Date(askedAt).toISOString() }),
+  };
+};
+
+/**
+ * bit wound this attempt down for its own compactions (findings loop PC), and it is over:
+ * the one stop that is neither the operator's nor a planner's (PC fix 1, PC-4).
+ */
+export const endedForCompactions = (
+  row: Pick<
+    AttemptRow,
+    "status" | "stopped_at" | "wind_down_at" | "wind_down_why"
+  >,
+): boolean =>
+  row.stopped_at === null &&
+  row.wind_down_at !== null &&
+  row.wind_down_why === "compactions" &&
+  row.status !== "running";
 
 export const ListAttemptsOutcome = Schema.Struct({
   intent_id: Schema.String,
@@ -392,20 +435,9 @@ export const attemptWire = (
    */
   kind: IntentKind = "exploration",
   /** Its session's compactions (findings loop PC): how many, and when; none when absent. */
-  compactions?: { readonly count: number; readonly at: readonly number[] },
+  compactions?: AttemptCompactions,
 ): AttemptWire => ({
-  compaction: ((after: number | null) => {
-    const askedAt = after === null ? undefined : compactions?.at[after - 1];
-    return {
-      count: compactions?.count ?? 0,
-      state_resent:
-        row.compaction_resend === null ? null : row.compaction_resend === 1,
-      hand_off_after: after,
-      ...(askedAt === undefined
-        ? {}
-        : { hand_off_asked_at: new Date(askedAt).toISOString() }),
-    };
-  })(row.compaction_handoff_after),
+  compaction: attemptCompactionWire(row, compactions),
   attempt_id: row.id,
   number,
   intent_id: row.intent_id,
@@ -469,11 +501,17 @@ export const attemptWire = (
   stopped_by_operator: row.stopped_at !== null && row.stopped_by !== "planner",
   stopped_by:
     row.stopped_at === null
-      ? null
+      ? endedForCompactions(row)
+        ? "bit"
+        : null
       : row.stopped_by === "planner"
         ? "planner"
         : "operator",
-  stop_reason: row.stop_reason === null ? null : neutraliseTag(row.stop_reason),
+  stop_reason: endedForCompactions(row)
+    ? "compactions"
+    : row.stop_reason === null
+      ? null
+      : neutraliseTag(row.stop_reason),
   failure: row.failure === null ? null : neutraliseTag(row.failure),
   resumed_from: row.resumed_from,
   // It reopened that attempt's session (bug-forge C4): its worker remembers that work.

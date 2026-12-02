@@ -1203,6 +1203,27 @@ export type PromptDelivery =
       readonly urgency: DeliveryTiming;
       /** Deterministic, per steer. See above: never a driver's own format. */
       readonly messageId: string;
+      /**
+       * The slot this message fills (PC fix 1, PC-2): a session holds **at most one
+       * untaken message per slot**. A message delivered under a slot takes the place of an
+       * earlier one of the same slot that the harness is still holding in its queue; one
+       * the harness has already taken, or is taking, arrives as it was. For a message that
+       * restates a state — bit's message after a compaction, which says the latest one
+       * holds — so that several of them never queue behind each other.
+       *
+       * What it is for is Pi, which takes **one steer per step boundary** (its
+       * `steeringMode` default, `one-at-a-time`; measured on 1.6.1): three steers queued in
+       * one step arrive over three steps, so with compactions close together the message
+       * for one arrived after the next, and the hand-off request sent with the last never
+       * arrived. Pi's other mode, `all`, would deliver them together, but Pi offers it only
+       * as a setting it **writes into the operator's own `settings.json`**
+       * (`set_steering_mode`, measured: the agent folder's file gains
+       * `"steeringMode": "all"`), which is the operator's Pi and not bit's to change. So the
+       * Pi driver takes the queue back (`clear_queue`) and gives it again without the
+       * replaced message. Claude Code folds every `next` message in at one tool boundary and
+       * has nothing to withdraw: there both arrive, the older first.
+       */
+      readonly slot?: string | undefined;
     };
 
 /** The default for every existing caller: one session, one prompt, never resubmitted. */

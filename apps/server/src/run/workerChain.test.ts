@@ -6939,6 +6939,14 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
         handoffSummary: SUMMARY,
       });
       expect(ended._tag === "Success" && ended.success.verdict).toBeNull();
+      // The goal's wind-down: the answer and the history line say so (and a wind-down
+      // for the attempt's own compactions says otherwise — PC fix 1, PC-4).
+      expect(ended._tag === "Success" ? ended.success.next : "").toContain(
+        "without a verdict while the goal winds down: it ends Paused",
+      );
+      expect(await historyOf(world, intentId)).toContain(
+        "Worker 1 ended its attempt without a verdict while the goal wound down, with a handoff summary.",
+      );
       await release(world, started.harnessSessionId);
       await until(
         () => intentOf(world, intentId),
@@ -10963,6 +10971,28 @@ const compactionsOf = async (world: World, attemptId: string) =>
     await onStore(world, (store) => store.compactionsOfAttempts([attemptId]))
   ).get(attemptId);
 
+/** The harness says the session took that message: folded into the turn in flight. */
+const took = (
+  world: World,
+  sessionId: string,
+  prompt: { readonly delivery: PromptDelivery | undefined } | undefined,
+) =>
+  narrate(world, sessionId, {
+    _tag: "taken",
+    messageIds: [
+      prompt?.delivery?._tag === "steer" ? prompt.delivery.messageId : "",
+    ],
+  });
+
+const compactionViewOf = async (world: World, intentId: string) =>
+  (
+    await onStore(world, (store) =>
+      Effect.flatMap(store.intent(intentId), (intent) =>
+        intentViewsOf(store, intent === undefined ? [] : [intent]),
+      ),
+    )
+  )[0]?.attemptList[0]?.compaction;
+
 describe("a worker's session compacts (findings loop PC)", () => {
   test("one record and one message per compaction: the question word for word, how the attempt ends and its number; the same compaction seen again sends nothing", async () => {
     const world = newWorld();
@@ -11150,7 +11180,42 @@ describe("a worker's session compacts (findings loop PC)", () => {
         resendState: false,
         handOffAfter: 1,
       });
-      expect(shown?.handOffAskedAt).not.toBeNull();
+      // Sent, and not taken yet: nothing says it was asked (PC fix 1, n1). The count
+      // reaching the number is not the request reaching the session.
+      expect(shown?.handOffAskedAt).toBeNull();
+      const rows = await attemptsOf(world, intentId);
+      const wire = async () =>
+        attemptWire(
+          rows[0]!,
+          1,
+          [],
+          rows,
+          [],
+          "exploration",
+          await compactionsOf(world, started.attemptId),
+        ).compaction;
+      expect(await wire()).toEqual({
+        count: 1,
+        state_resent: false,
+        hand_off_after: 1,
+      });
+      // The message fills the session's one after-compaction slot (PC-2).
+      expect(sent[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "next_step",
+        slot: "after-compaction",
+      });
+      // Its session takes it: asked, at that compaction's time.
+      await took(world, started.harnessSessionId, sent[0]);
+      const asked = await until(
+        () => compactionViewOf(world, intentId),
+        (view) => view?.handOffAskedAt != null,
+      );
+      const at = (await compactionsOf(world, started.attemptId))?.at[0];
+      expect(asked?.handOffAskedAt).toBe(at ?? -1);
+      expect((await wire()).hand_off_asked_at).toBe(
+        new Date(at ?? 0).toISOString(),
+      );
       await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
@@ -11175,6 +11240,12 @@ describe("a worker's session compacts (findings loop PC)", () => {
       // State and the request, in one message.
       expect(asked[0]?.text).toContain("Can SAVE10 be redeemed twice?");
       expect(asked[0]?.text).toContain(HAND_OFF_HEADING);
+      // Its session takes the request.
+      await took(world, started.harnessSessionId, asked[0]);
+      await until(
+        () => compactionViewOf(world, intentId),
+        (view) => view?.handOffAskedAt != null,
+      );
 
       // It carries on, and compacts again: the existing wind-down path, for its compactions.
       await compacted(world, started.harnessSessionId, "cmp-2");
@@ -11258,6 +11329,156 @@ describe("a worker's session compacts (findings loop PC)", () => {
         ),
       );
       expect(views[0]?.attemptList[0]?.windDown?.why).toBe("compactions");
+      // read_attempt and read_graph name who ended it and why (PC fix 1, PC-4): bit, for
+      // its compactions — where an operator's or a planner's stop names its reason.
+      const ended = attemptWire(rows[0]!, 1, [], rows);
+      expect(ended.stopped_by).toBe("bit");
+      expect(ended.stop_reason).toBe("compactions");
+      expect(ended.stopped_by_operator).toBe(false);
+      // The next worker, which nobody stopped, names neither.
+      const next = attemptWire(rows[1]!, 2, [], rows);
+      expect(next.stopped_by).toBeNull();
+      expect(next.stop_reason).toBeNull();
+      await release(world, rows[1]!.harness_session_id ?? "");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a hand-off request its session never took is asked again at the next compaction, never answered with a wind-down; the wind-down comes only after one was taken (PC fix 1, PC-2 and n1)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      await compactionSettings(world, { resendState: true, handOffAfter: 1 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      const windDowns = () =>
+        world.fake
+          .session(started.harnessSessionId)
+          .prompts.filter((prompt) =>
+            prompt.text.includes('kind="wind-down-request"'),
+          );
+      // Compactions close together: the first request still waits in the harness's queue
+      // (Pi hands a session one steer per step) when the second compaction comes.
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      await compacted(world, started.harnessSessionId, "cmp-2");
+      const again = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 2,
+      );
+      // The request again, built for this compaction, into the same slot — so the driver
+      // puts it in the first one's place.
+      expect(again[1]?.text).toContain(HAND_OFF_HEADING);
+      expect(again[1]?.text).toContain("(compaction 2 of this attempt)");
+      expect(again.map((prompt) => prompt.delivery)).toMatchObject([
+        { _tag: "steer", slot: "after-compaction" },
+        { _tag: "steer", slot: "after-compaction" },
+      ]);
+      await Bun.sleep(150);
+      expect(windDowns()).toHaveLength(0);
+      expect(
+        (
+          await onStore(world, (store) =>
+            store.loadAttempt(started.attemptId, TARGET),
+          )
+        )?.wind_down_at,
+      ).toBeNull();
+      // Two compactions past the number and still not asked: neither request was taken.
+      expect(await compactionViewOf(world, intentId)).toMatchObject({
+        count: 2,
+        handOffAskedAt: null,
+      });
+      // The session takes the second (the first was replaced, and is never reported).
+      await took(world, started.harnessSessionId, again[1]);
+      const asked = await until(
+        () => compactionViewOf(world, intentId),
+        (view) => view?.handOffAskedAt != null,
+      );
+      // Asked at the second compaction's time, not the first's.
+      expect(asked?.handOffAskedAt).toBe(
+        (await compactionsOf(world, started.attemptId))?.at[1] ?? -1,
+      );
+      // Only now does the next compaction wind it down.
+      await compacted(world, started.harnessSessionId, "cmp-3");
+      await until(
+        async () => windDowns(),
+        (found) => found.length === 1,
+      );
+      expect(afterCompactionOf(world, started.harnessSessionId)).toHaveLength(
+        2,
+      );
+      await release(world, started.harnessSessionId);
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (found) => found.length === 2,
+      );
+      await release(world, rows[1]!.harness_session_id ?? "");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an end without a verdict in that wind-down is told what is true: bit ended the attempt for its compactions, the goal is not winding down, and the next worker starts now (PC fix 1, PC-4)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      await compactionSettings(world, { resendState: true, handOffAfter: 1 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      const asked = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      await took(world, started.harnessSessionId, asked[0]);
+      await until(
+        () => compactionViewOf(world, intentId),
+        (view) => view?.handOffAskedAt != null,
+      );
+      await compacted(world, started.harnessSessionId, "cmp-2");
+      await until(
+        () =>
+          onStore(world, (store) =>
+            store.loadAttempt(started.attemptId, TARGET),
+          ),
+        (row) => row?.wind_down_why === "compactions",
+      );
+      const ended = await endIt(world, started.attemptId, {
+        verdict: null,
+        handoffSummary: SUMMARY,
+      });
+      const next = ended._tag === "Success" ? ended.success.next : "";
+      expect(next).toContain(
+        "bit ended it because your session compacted again after bit asked you to hand off",
+      );
+      expect(next).toContain("The goal is not winding down");
+      expect(next).toContain("starts now in a fresh session");
+      // Nothing of the goal's wind-down: it does not end Paused, and nobody resumes it.
+      expect(next).not.toContain("while the goal winds down");
+      expect(next).not.toContain("Paused");
+      expect(await historyOf(world, intentId)).toContain(
+        "Worker 1 ended its attempt without a verdict, with a handoff summary: bit ended the attempt for its compactions, not the goal. The next worker, if the chain has one, starts now.",
+      );
+      await announceEnd(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      // And it is true: worker 2 starts, in a fresh session.
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (found) => found.length === 2,
+      );
+      expect(rows[1]?.chain_index).toBe(1);
+      expect(rows[1]?.continues_attempt_id).toBeNull();
+      const wire = attemptWire(rows[0]!, 1, [], rows);
+      expect(wire.stopped_by).toBe("bit");
+      expect(wire.stop_reason).toBe("compactions");
       await release(world, rows[1]!.harness_session_id ?? "");
     } finally {
       await world.runtime.dispose();
@@ -11276,9 +11497,14 @@ describe("a worker's session compacts (findings loop PC)", () => {
       world.fake.session(started.harnessSessionId).windDownSilent = true;
       await Bun.sleep(30);
       await compacted(world, started.harnessSessionId, "cmp-1");
-      await until(
+      const asked = await until(
         async () => afterCompactionOf(world, started.harnessSessionId),
         (prompts) => prompts.length === 1,
+      );
+      await took(world, started.harnessSessionId, asked[0]);
+      await until(
+        () => compactionViewOf(world, intentId),
+        (view) => view?.handOffAskedAt != null,
       );
       await compacted(world, started.harnessSessionId, "cmp-2");
       // Nobody releases its turn: the window runs out and bit stops it by force.

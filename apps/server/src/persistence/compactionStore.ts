@@ -13,6 +13,13 @@
  * count is over: a session reopened by a later attempt keeps its id, and each attempt counts
  * its own compactions.
  *
+ * `owed` says a compaction still owes its session a message. For a goal agent's session it
+ * is the facts that ride with its next message. For a worker's (PC fix 1, n1) it is the
+ * **hand-off request**: set on each compaction from its goal's number on while the session
+ * has taken no request yet, and cleared on the one whose request the harness reported
+ * taken. So "asked" is read off the rows ({@link handOffAskedAt}) and means the request
+ * reached the session — not that the count reached the number. No column was added for it.
+ *
  * Writes are single statements; none holds the write lock across harness work.
  */
 import { Clock, Effect } from "effect";
@@ -49,7 +56,30 @@ export interface AttemptCompactions {
   readonly count: number;
   /** When each one was recorded, oldest first. */
   readonly at: readonly number[];
+  /**
+   * Whether each one still owes its session the hand-off request, in the same order (PC fix
+   * 1, n1). Absent on a value built before the mark was read: nothing owed.
+   */
+  readonly owed?: readonly boolean[] | undefined;
 }
+
+/**
+ * When bit's hand-off request reached an attempt's session, as its compaction rows say it
+ * (PC fix 1, n1): the time of the first compaction, from the goal's number on, whose
+ * request the session took — `undefined` while none has. The count reaching the number is
+ * not the request arriving: a harness can refuse the message, a run can be over, and Pi
+ * hands a session one steer per step. A row from before the mark existed owes nothing, so
+ * such an attempt reads as it did: asked at its Nth compaction.
+ */
+export const handOffAskedAt = (
+  compactions: AttemptCompactions | undefined,
+  handOffAfter: number | null,
+): number | undefined => {
+  if (compactions === undefined || handOffAfter === null) return undefined;
+  for (let at = handOffAfter - 1; at < compactions.at.length; at += 1)
+    if (compactions.owed?.[at] !== true) return compactions.at[at];
+  return undefined;
+};
 
 const dbFailure = (error: unknown): DatabaseError =>
   error instanceof DatabaseError
@@ -109,7 +139,8 @@ export const makeCompactionOperations = Effect.fnUntraced(function* () {
       sql<{
         attempt_id: string;
         at: number;
-      }>`SELECT attempt_id, at FROM session_compactions
+        owed: number;
+      }>`SELECT attempt_id, at, owed FROM session_compactions
           WHERE attempt_id IN ${sql.in(attemptIds)}
           ORDER BY at, rowid`,
     );
@@ -118,6 +149,7 @@ export const makeCompactionOperations = Effect.fnUntraced(function* () {
       found.set(row.attempt_id, {
         count: (before?.count ?? 0) + 1,
         at: [...(before?.at ?? []), Number(row.at)],
+        owed: [...(before?.owed ?? []), Number(row.owed) === 1],
       });
     }
     return found;
@@ -135,8 +167,9 @@ export const makeCompactionOperations = Effect.fnUntraced(function* () {
   });
 
   /**
-   * Marks one compaction's message as still to go with its session's next message: a goal
-   * agent's session, which is never sent a message of its own for it while it is idle.
+   * Marks one compaction as still owing its session a message: a goal agent's session, whose
+   * facts go with its next message; a worker's, whose hand-off request is due from this
+   * compaction and has not been taken (PC fix 1, n1).
    */
   const markCompactionOwed = Effect.fn("ObservationStore.markCompactionOwed")(
     function* (sessionId: string, compactionId: string) {
@@ -158,6 +191,16 @@ export const makeCompactionOperations = Effect.fnUntraced(function* () {
     },
   );
 
+  /** One compaction owes its session nothing any more: its message was taken (n1). */
+  const settleCompactionOwed = Effect.fn(
+    "ObservationStore.settleCompactionOwed",
+  )(function* (sessionId: string, compactionId: string) {
+    yield* query(
+      sql`UPDATE session_compactions SET owed = 0
+          WHERE session_id = ${sessionId} AND compaction_id = ${compactionId}`,
+    );
+  });
+
   /** The session has what its compactions owed it: none owes anything any more. */
   const settleOwedCompactions = Effect.fn(
     "ObservationStore.settleOwedCompactions",
@@ -174,6 +217,7 @@ export const makeCompactionOperations = Effect.fnUntraced(function* () {
     sessionCompactionCount,
     markCompactionOwed,
     owedCompactions,
+    settleCompactionOwed,
     settleOwedCompactions,
   } as const;
 });

@@ -565,7 +565,10 @@ export const IntentAttemptView = Schema.Struct({
       count: Schema.Int,
       resendState: Schema.NullOr(Schema.Boolean),
       handOffAfter: Schema.NullOr(Schema.Int),
-      /** When bit asked it to hand off: the compaction that reached the number. Null if never. */
+      /**
+       * When bit's request to hand off reached its session: the compaction whose request
+       * the session took (PC fix 1, n1). Null while none has.
+       */
       handOffAskedAt: Schema.NullOr(EpochMillis),
     }),
   ),

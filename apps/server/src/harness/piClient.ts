@@ -87,6 +87,16 @@
  * - `queued` → `streamingBehavior: "followUp"`: delivered when the agent would otherwise
  *   stop, one at a time.
  *
+ * **One steer per step boundary** too (PC fix 1, PC-2): Pi's `steeringMode` is
+ * `one-at-a-time` by default, and this driver leaves it there. Measured on 1.6.1 with three
+ * steers queued inside one tool call: one was taken after that call, one after the next,
+ * one after the third. `set_steering_mode: "all"` delivers all three after the first — and
+ * **writes `"steeringMode": "all"` into the agent folder's `settings.json`**, the operator's
+ * own file, read by their Pi outside bit; there is no flag or environment variable for it.
+ * So bit does not set it. A message that restates a state names a **slot**
+ * (`PromptDelivery.slot`) instead, and a newer one of the same slot replaces an older one
+ * still in Pi's queue ({@link sendInPlaceOf}).
+ *
  * Pi's stream names no message id, so a delivered message is recognised by its words when
  * Pi takes it (the user `message_end`): the driver's own join of the text it sent to the
  * text Pi echoes, oldest first, never the caller's. The same join names a replayed user
@@ -708,6 +718,8 @@ interface Delivery {
   readonly images: readonly PiImage[];
   /** Pi's queue for it while a run is in flight; none for an opening prompt. */
   readonly behavior: "steer" | "followUp" | undefined;
+  /** The slot it fills (`PromptDelivery.slot`): a newer one of the same slot replaces it. */
+  readonly slot?: string | undefined;
 }
 
 interface PiImage {
@@ -1673,12 +1685,101 @@ export const piHarness = (
             command(rpc, { type: "clear_queue" }, controlTimeout),
             (response) => succeeded("pi.clear_queue", response),
           );
-          const held = record.untaken.splice(0);
+          // A held message this one replaces (its slot) is not given again.
+          const held = record.untaken
+            .splice(0)
+            .filter(
+              (each) =>
+                delivery.slot === undefined || each.slot !== delivery.slot,
+            );
           const [first, ...rest] = [...held, delivery];
           if (first === undefined) return;
           yield* sendPrompt(record, first, controlTimeout);
           for (const each of rest)
             yield* sendPrompt(record, each, controlTimeout, true);
+        });
+
+      /**
+       * A message into a running session in place of the queued ones of its slot (PC fix 1,
+       * PC-2; `PromptDelivery.slot`). Pi takes one steer per step boundary, so bit's own
+       * messages would otherwise wait behind each other; and Pi can only take its whole
+       * queue back, not one message. So: `clear_queue`, then everything Pi was still
+       * holding is given again in its order — this driver's own copies, as
+       * {@link sendHeldFirst} gives them — with the new message where the first replaced
+       * one stood.
+       *
+       * Only what `clear_queue` **returned** is given again. A message Pi had already taken
+       * off its queue for the step it is starting is not in that answer although it is not
+       * narrated taken yet (`untaken` still lists it): giving it again would deliver it
+       * twice. It arrives as it was, and the new message is then queued behind nothing.
+       */
+      const sendInPlaceOf = (
+        record: SessionRecord,
+        delivery: Delivery,
+      ): Effect.Effect<void, HarnessTransportError> =>
+        Effect.gen(function* () {
+          const rpc = record.rpc;
+          if (rpc === undefined) {
+            return yield* Effect.fail(
+              transport("pi.prompt", "the session has no Pi process"),
+            );
+          }
+          const cleared = yield* command(
+            rpc,
+            { type: "clear_queue" },
+            controlTimeout,
+          );
+          yield* succeeded("pi.clear_queue", cleared);
+          const texts = (value: unknown): readonly string[] =>
+            Array.isArray(value)
+              ? value.filter((each): each is string => typeof each === "string")
+              : [];
+          const data = cleared.data as
+            { steering?: unknown; followUp?: unknown } | undefined;
+          // Each returned text joined to this driver's own copy, oldest first.
+          const back: Delivery[] = [];
+          const giveBack = (
+            text: string,
+            behavior: "steer" | "followUp",
+          ): void => {
+            const at = record.untaken.findIndex((each) => each.text === text);
+            const [own] = at < 0 ? [] : record.untaken.splice(at, 1);
+            // One this driver did not queue (an extension's): given back as it was.
+            back.push(
+              own ?? { messageId: undefined, text, images: [], behavior },
+            );
+          };
+          for (const text of texts(data?.steering)) giveBack(text, "steer");
+          for (const text of texts(data?.followUp)) giveBack(text, "followUp");
+          const replaced = (each: Delivery) =>
+            each.messageId !== undefined && each.slot === delivery.slot;
+          const first = back.findIndex(replaced);
+          const order =
+            first < 0
+              ? [...back, delivery]
+              : [
+                  ...back.slice(0, first),
+                  delivery,
+                  ...back.slice(first).filter((each) => !replaced(each)),
+                ];
+          let failed: HarnessTransportError | undefined;
+          for (const each of order) {
+            const sent = yield* Effect.result(
+              sendPrompt(record, each, controlTimeout),
+            );
+            if (sent._tag === "Success") continue;
+            if (each === delivery) failed = sent.failure;
+            else
+              yield* Effect.logWarning(
+                "a message taken back from Pi's queue could not be given again; it was not delivered",
+                {
+                  sessionId: record.sessionId,
+                  messageId: each.messageId,
+                  detail: sent.failure.detail,
+                },
+              );
+          }
+          if (failed !== undefined) return yield* Effect.fail(failed);
         });
 
       /** Stops a process and everything it started, once at a time, bounded. */
@@ -2063,6 +2164,7 @@ export const piHarness = (
           images,
           // `next_step` is a steer too: Pi's steer waits for the step in flight (PC).
           behavior: delivery.urgency === "queued" ? "followUp" : "steer",
+          ...(delivery.slot === undefined ? {} : { slot: delivery.slot }),
         };
         record.deliveredIds.add(delivery.messageId);
         const sent = yield* Effect.result(
@@ -2070,8 +2172,12 @@ export const piHarness = (
             Effect.suspend(() => {
               const idle = !record.busy && record.pendingPrompts === 0;
               if (idle) turnBegins(record);
-              return idle && record.untaken.length > 0
-                ? sendHeldFirst(record, message)
+              if (idle && record.untaken.length > 0)
+                return sendHeldFirst(record, message);
+              // An untaken message of its slot is replaced, not queued behind (PC-2).
+              return message.slot !== undefined &&
+                record.untaken.some((each) => each.slot === message.slot)
+                ? sendInPlaceOf(record, message)
                 : sendPrompt(record, message, controlTimeout);
             }),
           ),

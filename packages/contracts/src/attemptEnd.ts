@@ -157,10 +157,17 @@ const LAST_WORDS =
  * loop F4). While there is one the intent is **held open**: a Positive verdict does not
  * complete it and no next worker starts, until each is settled. The answer used to say
  * "which completes the intent" regardless (F4 review 1, N1); it says what is true.
+ *
+ * `windDownWhy` is why the **attempt** is winding down, when it is. An end without a
+ * verdict is allowed only then, and what follows depends on whose wind-down it is: the
+ * goal's leaves the intent Paused, while bit's own — for the session's compactions
+ * (`"compactions"`, findings loop PC) — goes straight on to the next worker. The answer
+ * used to describe both as the goal's (PC review 1, PC-4).
  */
 export const attemptEndNext = (
   verdict: AttemptVerdict | null,
   awaitingTriage = 0,
+  windDownWhy: string | null = null,
 ): string => {
   const held =
     awaitingTriage <= 0
@@ -171,7 +178,9 @@ export const attemptEndNext = (
       ? `Your attempt has ended Positive, which completes the intent. ${LAST_WORDS}`
       : `Your attempt has ended Positive. ${held}: it completes then, if a positive of yours stands. ${LAST_WORDS}`;
   if (verdict === null)
-    return `Your attempt has ended without a verdict while the goal winds down: it ends Paused, and the worker that resumes it starts from your summary. ${LAST_WORDS}`;
+    return windDownWhy === "compactions"
+      ? `Your attempt has ended without a verdict: bit ended it because your session compacted again after bit asked you to hand off. The goal is not winding down: the next worker on this intent, if there is one, starts now in a fresh session and continues from your summary. ${LAST_WORDS}`
+      : `Your attempt has ended without a verdict while the goal winds down: it ends Paused, and the worker that resumes it starts from your summary. ${LAST_WORDS}`;
   return `Your attempt has ended ${verdict === "negative" ? "Negative" : "Inconclusive"}. ${
     held === undefined
       ? "The next worker on this intent, if there is one, continues from your summary."

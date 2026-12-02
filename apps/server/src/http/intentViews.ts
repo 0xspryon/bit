@@ -33,6 +33,10 @@ import { Effect, Option } from "effect";
 import { attemptEndFacts, intentResultOf } from "../briefing/intentResult";
 
 import { observationConditions } from "../mcp/attemptReads";
+import {
+  handOffAskedAt,
+  type AttemptCompactions,
+} from "../persistence/compactionStore";
 import { windDownEndOfRow } from "../persistence/windDownStore";
 import { goalAgentStopAction } from "../plan/criticalQuestion";
 import {
@@ -227,7 +231,11 @@ export const historyLine = (
         who: "loop",
         text:
           verdict === null
-            ? `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
+            ? // Whose wind-down it was (PC review 1, PC-4): bit's own, for the session's
+              // compactions, goes straight on to the next worker.
+              field(payload, "windDownWhy") === "compactions"
+              ? `${worker} ended its attempt without a verdict, with a handoff summary: bit ended the attempt for its compactions, not the goal. The next worker, if the chain has one, starts now.`
+              : `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
             : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` (${why})`}${
                 held
                   ? "; a positive of the intent was still awaiting triage, so the intent stays open until it is checked."
@@ -576,13 +584,13 @@ export const pausedForOperator = (store: Store, goalId: string) =>
 /**
  * An attempt's compactions as its page and `read_attempt` say them (findings loop PC): how
  * many times its harness compacted its session, the two goal settings it was started under,
- * and — once its count reached the hand-off number — when bit asked it to hand off (the
- * time of that compaction). Both settings are null for an attempt started before them.
+ * and when bit's request to hand off **reached its session** — the time of the compaction
+ * whose request the session took, not of the count reaching the number (PC fix 1, n1).
+ * Both settings are null for an attempt started before them.
  */
 export const attemptCompactionView = (
   row: Pick<AttemptRow, "compaction_resend" | "compaction_handoff_after">,
-  compactions:
-    { readonly count: number; readonly at: readonly number[] } | undefined,
+  compactions: AttemptCompactions | undefined,
 ): NonNullable<IntentAttemptView["compaction"]> => {
   const after = row.compaction_handoff_after;
   return {
@@ -590,8 +598,7 @@ export const attemptCompactionView = (
     resendState:
       row.compaction_resend === null ? null : row.compaction_resend === 1,
     handOffAfter: after,
-    handOffAskedAt:
-      after === null ? null : (compactions?.at[after - 1] ?? null),
+    handOffAskedAt: handOffAskedAt(compactions, after) ?? null,
   };
 };
 

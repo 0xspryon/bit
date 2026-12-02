@@ -175,7 +175,11 @@ import { FleetStore, isRoleDirectoryId } from "../persistence/fleet";
 import type { StoredGoalSession } from "../persistence/goalSessionStore";
 import { McpCredentials } from "../mcp/credentials";
 import { TargetStores } from "../persistence/targetStores";
-import { COMPACTION_STEER_URGENCY, compactionOf } from "../run/compactions";
+import {
+  COMPACTION_SLOT,
+  COMPACTION_STEER_URGENCY,
+  compactionOf,
+} from "../run/compactions";
 import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
@@ -1238,6 +1242,8 @@ const make = Effect.fnUntraced(function* () {
                     COMPACTION_STEER_URGENCY,
                     undefined,
                     messageId,
+                    // In place of an earlier one still untaken (PC fix 1, PC-2).
+                    COMPACTION_SLOT,
                   ),
                 );
                 if (sent._tag === "Failure") {

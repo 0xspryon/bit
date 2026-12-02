@@ -643,6 +643,81 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     }
   });
 
+  test("a message with a slot takes the place of an untaken one of that slot: Pi's one steer per step never makes bit's own messages wait behind each other, and the others keep their place (PC fix 1, PC-2)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      const send = (
+        id: string,
+        urgency: "queued" | "next_step",
+        slot?: string,
+      ) =>
+        Effect.runPromise(
+          f.harness.prompt(
+            ref.id,
+            `${id.toUpperCase()} ${S([{ text: `${id} answer` }])}`,
+            {
+              _tag: "steer",
+              urgency,
+              messageId: id,
+              ...(slot === undefined ? {} : { slot }),
+            },
+          ),
+        );
+      // All inside the one tool call: a queued message, an operator's steer, then three
+      // of bit's own for one slot — each built later than the one before.
+      const sent = [
+        await send("m-queued", "queued"),
+        await send("m-operator", "next_step"),
+        await send("m-first", "next_step", "after-compaction"),
+        await send("m-second", "next_step", "after-compaction"),
+        await send("m-third", "next_step", "after-compaction"),
+      ];
+      expect(sent.map((each) => each.delivered)).toEqual([
+        true,
+        true,
+        true,
+        true,
+        true,
+      ]);
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length > 0, "the run's outcome");
+      // The operator's steer first, as sent; the newest of the slot where the first of
+      // them stood; the two it replaced never; the queued one when the run would stop.
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-operator"],
+        ["m-third"],
+        ["m-queued"],
+      ]);
+      expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
+        "m-operator answer",
+        "m-third answer",
+        "m-queued answer",
+      ]);
+      expect(outcomes(seen)).toEqual(["succeeded"]);
+      // Pi's own file holds exactly those: a replaced message was never the agent's.
+      const replay = await Effect.runPromise(f.harness.messages(ref.id));
+      expect(
+        replay
+          .filter((entry) => entry.type === "user")
+          .map((entry) => entry.messageIds),
+      ).toEqual([undefined, ["m-operator"], ["m-third"], ["m-queued"]]);
+    } finally {
+      await close(f);
+    }
+  });
+
   test("a Send now and a queued message mid-turn are each taken, in Pi's order, and named in the replay", async () => {
     const f = await fixture();
     try {
