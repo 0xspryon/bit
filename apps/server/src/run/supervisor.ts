@@ -2480,6 +2480,7 @@ const make = Effect.fnUntraced(function* (options?: {
       count,
       resendState,
       handOff: step === "hand_off",
+      handOffAfter: handOffAfter ?? undefined,
     });
     if (message === "")
       return yield* quiet(

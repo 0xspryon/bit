@@ -141,6 +141,7 @@ import {
   CONTESTED_HEADING,
   CONTESTED_NOW_HEADING,
   HAND_OFF_HEADING,
+  TASK_UNCHANGED_LINE,
 } from "@bit/prompts";
 
 const directories: string[] = [];
@@ -1141,6 +1142,48 @@ describe("the chain's pure parts", () => {
 
 /* ── The chain, through the supervisor ───────────────────────────────────────── */
 
+/**
+ * Findings loop F4: a positive nobody has checked holds its intent open. The claim is
+ * written as the worker's `record_observation` would — begun, then settled pending — and
+ * decided later as the operator's card or a re-triage does.
+ */
+const pendingPositive = (world: World, attemptId: string) =>
+  onStore(world, (store) =>
+    Effect.gen(function* () {
+      const row = yield* store.loadAttempt(attemptId, TARGET);
+      if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+      const begun = yield* store.beginTriage(
+        {
+          _tag: "attempt",
+          callerScope: callerScopeOf({
+            _tag: "attempt",
+            targetId: TARGET,
+            attemptId,
+          }),
+          targetId: TARGET,
+          intentId: row.intent_id,
+          attemptId,
+          harnessSessionId: row.harness_session_id ?? "",
+          workerId: row.worker_id,
+          attemptFence: row.write_fence,
+        },
+        multiCaseInput({
+          operationId: `obs-${attemptId}`,
+          outcome: "positive",
+          requests: [{ caidoId: "5010", kind: "sent" }],
+        }),
+      );
+      if (begun._tag !== "started")
+        throw new Error(`expected a started claim, got ${begun._tag}`);
+      yield* store.settleTriage(begun.triageId, {
+        status: "pending",
+        cause: "proxy_unreachable",
+        reason: "The proxy MCP did not answer.",
+      });
+      return begun.triageId;
+    }),
+  );
+
 describe("an intent's workers run one after another", () => {
   test("worker 1 ends without a positive: its summary is taken, worker 2 starts from it, the outcome is derived and every session ends", async () => {
     const world = newWorld();
@@ -1302,48 +1345,6 @@ describe("an intent's workers run one after another", () => {
       await world.runtime.dispose();
     }
   });
-
-  /**
-   * Findings loop F4: a positive nobody has checked holds its intent open. The claim is
-   * written as the worker's `record_observation` would — begun, then settled pending — and
-   * decided later as the operator's card or a re-triage does.
-   */
-  const pendingPositive = (world: World, attemptId: string) =>
-    onStore(world, (store) =>
-      Effect.gen(function* () {
-        const row = yield* store.loadAttempt(attemptId, TARGET);
-        if (row === undefined) throw new Error(`no attempt ${attemptId}`);
-        const begun = yield* store.beginTriage(
-          {
-            _tag: "attempt",
-            callerScope: callerScopeOf({
-              _tag: "attempt",
-              targetId: TARGET,
-              attemptId,
-            }),
-            targetId: TARGET,
-            intentId: row.intent_id,
-            attemptId,
-            harnessSessionId: row.harness_session_id ?? "",
-            workerId: row.worker_id,
-            attemptFence: row.write_fence,
-          },
-          multiCaseInput({
-            operationId: `obs-${attemptId}`,
-            outcome: "positive",
-            requests: [{ caidoId: "5010", kind: "sent" }],
-          }),
-        );
-        if (begun._tag !== "started")
-          throw new Error(`expected a started claim, got ${begun._tag}`);
-        yield* store.settleTriage(begun.triageId, {
-          status: "pending",
-          cause: "proxy_unreachable",
-          reason: "The proxy MCP did not answer.",
-        });
-        return begun.triageId;
-      }),
-    );
 
   const afterTriage = (world: World, intentId: string) =>
     world.run(
@@ -11376,6 +11377,10 @@ describe("a worker's session compacts (findings loop PC)", () => {
       // puts it in the first one's place.
       expect(again[1]?.text).toContain(HAND_OFF_HEADING);
       expect(again[1]?.text).toContain("(compaction 2 of this attempt)");
+      // It names the goal's number, not this compaction's, as the one it hands off after.
+      expect(again[1]?.text).toContain(
+        "This was compaction 2 of this attempt, and its goal hands an attempt off after 1:",
+      );
       expect(again.map((prompt) => prompt.delivery)).toMatchObject([
         { _tag: "steer", slot: "after-compaction" },
         { _tag: "steer", slot: "after-compaction" },
@@ -11480,6 +11485,113 @@ describe("a worker's session compacts (findings loop PC)", () => {
       expect(wire.stopped_by).toBe("bit");
       expect(wire.stop_reason).toBe("compactions");
       await release(world, rows[1]!.harness_session_id ?? "");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("the message carries what bit holds for the attempt at that moment: a wind-down in progress, what triage dismissed afterwards, the intent's skills, and where its task is (PC review 1, PC-7 and PC-6)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      // The intent's skills, as the target holds them and the intent chose them.
+      const skill = (name: string) => ({
+        role: "worker" as const,
+        folder: name,
+        name,
+        description: `When to open ${name}.`,
+        body: `How to do ${name}.`,
+        fileText: `How to do ${name}.`,
+        problem: null,
+        mark: null,
+        loadedAt: 1,
+      });
+      await onStore(world, (store) =>
+        store.writeSkillScan(
+          { targetId: TARGET, folder: "/defs", loadedAt: 1, gone: 0 },
+          [skill("race-window"), skill("idor-two-accounts"), skill("unchosen")],
+        ),
+      );
+      const database = new Database(huntPath(world));
+      for (const [position, name] of [
+        "race-window",
+        "idor-two-accounts",
+      ].entries())
+        database
+          .query(
+            "INSERT INTO intent_skills (intent_id, position, skill_name) VALUES (?, ?, ?)",
+          )
+          .run(intentId, position, name);
+      database.close();
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+
+      // Nothing dismissed, no wind-down: neither line, and the skills and the task line.
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      const plain = (
+        await until(
+          async () => afterCompactionOf(world, started.harnessSessionId),
+          (prompts) => prompts.length === 1,
+        )
+      )[0]?.text;
+      expect(plain).not.toContain("A WIND-DOWN IS IN PROGRESS");
+      expect(plain).not.toContain("no longer stands");
+      expect(plain).toContain(
+        "Skills for this intent: race-window, idor-two-accounts. Open one when you are about to do what it describes.",
+      );
+      // Where its task is, and none of the task itself (PC-6): no locked block is copied.
+      expect(plain).toContain(TASK_UNCHANGED_LINE);
+      expect(plain).not.toContain("unchosen");
+
+      // A positive of this attempt is dismissed after it was recorded, and the goal is
+      // paused: the attempt is asked to wind down.
+      const triageId = await pendingPositive(world, started.attemptId);
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "5010 is the owner's own cart, not another account's.",
+        }),
+      );
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await compacted(world, started.harnessSessionId, "cmp-2");
+      const held = (
+        await until(
+          async () => afterCompactionOf(world, started.harnessSessionId),
+          (prompts) => prompts.length === 2,
+        )
+      )[1]?.text;
+      // The wind-down first (mutant P10), with whose it is and that its clock holds.
+      expect(held).toContain(
+        "A WIND-DOWN IS IN PROGRESS. The operator paused this goal before this compaction, and you were asked to wrap up; that still holds, and its clock did not restart.",
+      );
+      // What was dismissed afterwards, with who and why (mutant P13).
+      expect(held).toContain(
+        "What an attempt of this intent claimed and no longer stands, whatever a summary says:\n- ",
+      );
+      expect(held).toContain(
+        "was dismissed afterwards by the operator, so it does not count: 5010 is the owner's own cart, not another account's.",
+      );
+      expect(held).toContain("this attempt");
+      // The skills again (mutant P17), and the task line.
+      expect(held).toContain(
+        "Skills for this intent: race-window, idor-two-accounts. Open one when you are about to do what it describes.",
+      );
+      expect(held).toContain(TASK_UNCHANGED_LINE);
+      // In the registry's order.
+      const order = [
+        "A WIND-DOWN IS IN PROGRESS",
+        "Can SAVE10 be redeemed twice?",
+        "no longer stands",
+        "Skills for this intent",
+        TASK_UNCHANGED_LINE,
+      ].map((piece) => (held ?? "").indexOf(piece));
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(order[0]).toBeGreaterThan(0);
+      await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }
