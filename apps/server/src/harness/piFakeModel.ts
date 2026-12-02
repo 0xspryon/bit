@@ -14,11 +14,17 @@
  * - `{ "text": "…", "chunks"?: n, "delayMs"?: ms }` — a reply, streamed in `chunks` pieces
  *   with `delayMs` between them (so a test can Stop mid-reply).
  * - `{ "thinking": "…", "text": "…" }` — a thinking block, then the reply.
- * - `{ "tool": "bash", "args": { … } }` — one tool call.
+ * - `{ "tool": "bash", "args": { … }, "promptTokens"?: n }` — one tool call; with
+ *   `promptTokens`, the answer reports that context size instead (to cross a compaction
+ *   threshold at a chosen step).
  * - `{ "tools": [{ "tool": "bash", "args": { … } }, …] }` — several tool calls in one
  *   assistant message, as a model that asks two things at once makes them.
  * - `{ "status": 429, "error": "…" }` — the provider refuses this call.
  * - `{ "hang": true }` — never answers: the call stays in flight until the client goes away.
+ *
+ * A call that offers **no tools** is Pi's own summarisation for a compaction; where the
+ * script's step would be a tool call, it is answered with {@link FAKE_COMPACTION_SUMMARY},
+ * after `summary.delayMs` (a test's way to keep a compaction in flight).
  *
  * Usage is reported on every answer: `prompt_tokens` grows with the conversation (100 per
  * message), so a context reading can be told from a stale one.
@@ -33,7 +39,12 @@ export type FakeStep =
       readonly chunks?: number;
       readonly delayMs?: number;
     }
-  | { readonly tool: string; readonly args: unknown }
+  | {
+      readonly tool: string;
+      readonly args: unknown;
+      /** The `prompt_tokens` this answer reports, in place of 100 per message. */
+      readonly promptTokens?: number;
+    }
   | {
       readonly tools: readonly {
         readonly tool: string;
@@ -57,9 +68,18 @@ export interface FakeModelRequest {
   readonly reasoningEffort: string | undefined;
 }
 
+/** What the fake answers Pi's summarisation call with: a compaction's summary. */
+export const FAKE_COMPACTION_SUMMARY =
+  "Summary: the work so far, as the fake tells it.";
+
 export interface FakeModel {
   readonly url: string;
   readonly requests: FakeModelRequest[];
+  /**
+   * How Pi's summarisation call is answered: after `delayMs`, which a test sets to keep a
+   * compaction in flight (0 at first). Mutable: the test's to move.
+   */
+  readonly summary: { delayMs: number };
   readonly stop: () => Promise<void>;
 }
 
@@ -80,6 +100,7 @@ const sleep = (ms: number) =>
 /** Starts the fake on a free port of 127.0.0.1. */
 export const startFakeModel = (): FakeModel => {
   const requests: FakeModelRequest[] = [];
+  const summary = { delayMs: 0 };
   let calls = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -191,6 +212,16 @@ export const startFakeModel = (): FakeModel => {
           .filter((message) => message.role === "assistant").length;
         step = script[taken] ?? { text: "done" };
       }
+      /*
+       * A call that offers no tools is not a turn of the session: it is Pi summarising the
+       * conversation for a compaction, and the text it was given quotes the script. A tool
+       * call there fails the compaction ("Summarization attempted to call a tool"), so it
+       * gets a summary instead (PC fix 1).
+       */
+      if (offered.length === 0 && ("tool" in step || "tools" in step)) {
+        step = { text: FAKE_COMPACTION_SUMMARY };
+        if (summary.delayMs > 0) await sleep(summary.delayMs);
+      }
       if ("status" in step) {
         return Response.json(
           { error: { message: step.error, type: "fake", code: step.status } },
@@ -215,10 +246,14 @@ export const startFakeModel = (): FakeModel => {
         created: 0,
         model: body.model ?? "fake",
       };
+      const promptTokens =
+        "tool" in step && step.promptTokens !== undefined
+          ? step.promptTokens
+          : 100 * messages.length;
       const usage = {
-        prompt_tokens: 100 * messages.length,
+        prompt_tokens: promptTokens,
         completion_tokens: 10,
-        total_tokens: 100 * messages.length + 10,
+        total_tokens: promptTokens + 10,
       };
       const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
       const encoder = new TextEncoder();
@@ -328,6 +363,7 @@ export const startFakeModel = (): FakeModel => {
   return {
     url: `http://127.0.0.1:${String(server.port)}`,
     requests,
+    summary,
     stop: () => server.stop(true),
   };
 };

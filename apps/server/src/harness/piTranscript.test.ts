@@ -518,6 +518,51 @@ describe("PiNarrator", () => {
     ).toBeUndefined();
   });
 
+  test("a compaction while a prompt is on its way in is that run's, not an idle one: before the first agent_start, and between two runs (PC fix 1, PC-1)", () => {
+    const idleOf = (seen: readonly HarnessNarration[]) =>
+      (
+        seen.find((each) => each.detail._tag === "marker")?.detail as
+          { compaction?: { idle?: boolean } } | undefined
+      )?.compaction?.idle;
+    let inFlight = true;
+    const prompted = () =>
+      new PiNarrator("p", {
+        taken: () => undefined,
+        window: () => 200_000,
+        promptInFlight: () => inFlight,
+      });
+    // A reopened session over its threshold: Pi compacts inside the prompt, before the
+    // run's `agent_start` (measured, Pi 1.6.1).
+    expect(idleOf(run(prompted(), [compaction()]))).toBeUndefined();
+    // The same between two runs: the first is over, the second's prompt is in flight.
+    expect(
+      idleOf(
+        run(prompted(), [
+          { type: "agent_start" },
+          ...call,
+          { type: "agent_end", willRetry: false },
+          { type: "agent_settled", aborted: false },
+          compaction(),
+        ]),
+      ),
+    ).toBeUndefined();
+    // With no prompt in flight the same two are idle, as before.
+    inFlight = false;
+    expect(idleOf(run(prompted(), [compaction()]))).toBe(true);
+    expect(
+      idleOf(
+        run(prompted(), [
+          { type: "agent_start" },
+          ...call,
+          { type: "agent_end", willRetry: false },
+          compaction(),
+        ]),
+      ),
+    ).toBe(true);
+    // A narrator told nothing of prompts keeps the old reading.
+    expect(idleOf(run(narrator(), [compaction()]))).toBe(true);
+  });
+
   test("a compaction that did not happen says nothing, and one with no size estimate moves no meter", () => {
     // "Nothing to compact", an aborted one: no result at all (measured).
     expect(

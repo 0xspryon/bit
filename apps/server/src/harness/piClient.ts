@@ -1257,6 +1257,9 @@ export const piHarness = (
             return [delivery.messageId];
           },
           window: windowOf,
+          // A prompt command Pi has not answered: it answers one that starts a run only
+          // after the run is prepared, compaction included (PC fix 1, PC-1).
+          promptInFlight: () => record().pendingPrompts > 0,
         });
 
       /** The process went away without this harness ending it: the turn is uncertain. */

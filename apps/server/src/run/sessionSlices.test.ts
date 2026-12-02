@@ -246,6 +246,69 @@ describe("a compaction (bug-forge C4 fix 1, M1)", () => {
   });
 });
 
+describe("a compaction made inside the prompt that reopens the session (PC fix 1, PC-1)", () => {
+  const at = (entry: MessageEntry, time: number): MessageEntry => ({
+    ...entry,
+    at: time,
+  });
+  const compacted = (time: number): MessageEntry => ({
+    ...said("user", "Summary so far."),
+    at: time,
+    marker: "compacted",
+  });
+  // Pi's order (measured): the compaction entry, then the resume message.
+  const entries = (compactedAt: number): readonly MessageEntry[] => [
+    at(said("user", taskReadyMessage("worker-attempt")), 1_000),
+    at(said("assistant", "A: cut here."), 2_000),
+    compacted(compactedAt),
+    at(reopened("att_B", "att_A"), 5_010),
+    at(said("assistant", "B: carrying on."), 6_000),
+  ];
+  const a = { id: "att_A", continues: false, startedAt: 900, endedAt: 2_500 };
+  const b = { id: "att_B", continues: true, startedAt: 4_000, endedAt: null };
+
+  test("it is the reopened attempt's — the one whose run and count it is in — and no longer the earlier attempt's", () => {
+    // Made at 5 000, after B started at 4 000: inside B's prompt.
+    const read = entries(5_000);
+    expect(texts(attemptPart(read, b, [a, b]).entries)).toEqual([
+      "Summary so far.",
+      '<bit_message kind="worker-session-resume">',
+      "B: carrying on.",
+    ]);
+    expect(texts(attemptPart(read, a, [a, b]).entries)).toEqual([
+      '<bit_message kind="worker-attempt">',
+      "A: cut here.",
+    ]);
+  });
+
+  test("one made while no attempt ran — before the reopened attempt started — stays the earlier attempt's", () => {
+    const read = entries(3_000);
+    expect(texts(attemptPart(read, b, [a, b]).entries)).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "B: carrying on.",
+    ]);
+    expect(texts(attemptPart(read, a, [a, b]).entries)).toEqual([
+      '<bit_message kind="worker-attempt">',
+      "A: cut here.",
+      "Summary so far.",
+    ]);
+  });
+
+  test("a read told nothing of the reopened attempt's start keeps the mark as where its part begins", () => {
+    const read = entries(5_000);
+    expect(texts(attemptSlice(read, "att_B", true))).toEqual([
+      '<bit_message kind="worker-session-resume">',
+      "B: carrying on.",
+    ]);
+    // The earlier attempt, read without its siblings, keeps the compaction as before.
+    expect(texts(attemptPart(read, a).entries)).toEqual([
+      '<bit_message kind="worker-attempt">',
+      "A: cut here.",
+      "Summary so far.",
+    ]);
+  });
+});
+
 describe("a cut read, with the session's other attempts (bug-forge E, C4 review 2 N4)", () => {
   const cut = [
     summary(5_000),
