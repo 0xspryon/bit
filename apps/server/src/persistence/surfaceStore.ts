@@ -497,6 +497,14 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         inferred,
         at: input.at,
       });
+      // The node an id-like segment lands in is the parent's inferred template, whoever
+      // made it: the flag says where ids go, and it is never left saying otherwise.
+      if (inferred) {
+        yield* inTx(
+          sql`UPDATE surface_nodes SET inferred_template = 1
+               WHERE id = ${parentId} AND inferred_template = 0`,
+        );
+      }
     }
     return yield* ensureNode({
       targetId: input.targetId,
@@ -1068,9 +1076,14 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     new SurfaceRefused({ reason: "invalid", path, nearest: [], detail });
 
   /**
-   * Folds one node into another: its children (a child the other already has by key is
-   * folded into that one, the rest re-parented), its assets, its observation rows and its
-   * rules. Then deletes it.
+   * Folds one node into another: its children (a child the other already has is folded
+   * into that one, the rest re-parented), its assets, its observation rows and its rules.
+   * Then deletes it.
+   *
+   * The other "already has" a child by its key — and, for the inferred template, by what it
+   * is: a parent has one template its id-like segments land in, so two parents' inferred
+   * templates are one after the merge whatever each is named (the other's name stands), and
+   * the flag is on the node that results.
    */
   const mergeInto = (
     targetId: string,
@@ -1079,9 +1092,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   ): Effect.Effect<void, DatabaseError> =>
     Effect.gen(function* () {
       for (const child of yield* inTx(selectChildren(from))) {
-        const twin = yield* inTx(
-          selectChild({ targetId, parentId: into, key: child.key }),
-        );
+        const inferredTwin =
+          child.inferred_template === 1
+            ? yield* inTx(selectInferredChild(into))
+            : Option.none<NodeRow>();
+        const twin = Option.isSome(inferredTwin)
+          ? inferredTwin
+          : yield* inTx(
+              selectChild({ targetId, parentId: into, key: child.key }),
+            );
         if (Option.isNone(twin)) {
           yield* inTx(
             sql`UPDATE surface_nodes SET parent_id = ${into} WHERE id = ${child.id}`,
@@ -1159,6 +1178,89 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     node.level === "namespace" && node.protocol === "rest";
 
   /**
+   * A parent with no inferred template and a template named `{id}`: that one is it. An
+   * id-like segment recorded next would land there by its name, so the flag says so now —
+   * whether the operator made `{id}` out of literals, renamed a template to it, or split
+   * the inferred one away beside it. Where another template already takes the ids, a
+   * template named `{id}` stays the operator's own and takes only what was merged into it.
+   */
+  const adoptInference = (parentId: string) =>
+    inTx(sql`UPDATE surface_nodes SET inferred_template = 1
+        WHERE parent_id = ${parentId} AND key = ${INFERRED_TEMPLATE_KEY}
+          AND level = 'namespace' AND protocol = 'rest'
+          AND NOT EXISTS (SELECT 1 FROM surface_nodes other
+                           WHERE other.parent_id = ${parentId}
+                             AND other.inferred_template = 1)`);
+
+  /** By template node: the raw segments the assets under it have at its place. */
+  const templateMembers = (
+    tree: LoadedTree,
+  ): ReadonlyMap<string, ReadonlySet<string>> => {
+    const members = new Map<string, Set<string>>();
+    for (const asset of tree.assets) {
+      for (const node of tree.chainOf(asset.nodeId)) {
+        if (!isRestNamespace(node) || !isTemplateKey(node.key)) continue;
+        const segment = segmentAt(tree, asset, node.id);
+        if (segment === undefined) continue;
+        const set = members.get(node.id) ?? new Set<string>();
+        set.add(segment);
+        members.set(node.id, set);
+      }
+    }
+    return members;
+  };
+
+  /**
+   * The corrections two merged subtrees disagree on (ST1 review 1, L3): a raw segment that
+   * is its own literal node under one of the nodes becoming one, and a member of a template
+   * under another. Merging them would leave that segment both — literal for one's assets, in
+   * the template for the other's — so the merge is refused and the operator makes them
+   * agree first. `group` are nodes that become one node; what is below them is paired the
+   * way {@link mergeInto} pairs it, by key and the inferred templates together.
+   */
+  const mergeConflict = (
+    tree: LoadedTree,
+    members: ReadonlyMap<string, ReadonlySet<string>>,
+    group: readonly LoadedNode[],
+  ):
+    | {
+        readonly segment: string;
+        readonly literal: LoadedNode;
+        readonly template: LoadedNode;
+      }
+    | undefined => {
+    if (group.length < 2) return undefined;
+    const children = group
+      .flatMap((node) => tree.children.get(node.id) ?? [])
+      .filter(isRestNamespace);
+    for (const literal of children) {
+      if (isTemplateKey(literal.key)) continue;
+      const segment = literal.key.slice(1);
+      const template = children.find(
+        (node) =>
+          isTemplateKey(node.key) &&
+          node.parentId !== literal.parentId &&
+          members.get(node.id)?.has(segment) === true,
+      );
+      if (template !== undefined) return { segment, literal, template };
+    }
+    // The inferred templates are one node, with whatever shares a name with one of them.
+    const inferredKeys = new Set(
+      children.filter((node) => node.inferred).map((node) => node.key),
+    );
+    const paired = new Map<string, LoadedNode[]>();
+    for (const child of children) {
+      const key = inferredKeys.has(child.key) ? "{inferred}" : child.key;
+      paired.set(key, [...(paired.get(key) ?? []), child]);
+    }
+    for (const nodes of paired.values()) {
+      const found = mergeConflict(tree, members, nodes);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+
+  /**
    * Merges REST path nodes under one parent into one template (the operator's correction).
    *
    * The template is the sibling already named as asked, else a template among the merged
@@ -1166,6 +1268,13 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * given. Every other merged node is folded into it ({@link mergeInto}), and each literal
    * segment gets a rule, so an asset recorded later under that segment lands in the
    * template. Answers the template's path.
+   *
+   * **Where id-like segments land** (`inferred_template`) follows the merge: the template is
+   * the parent's inferred one when any merged node was, in whatever order the paths were
+   * given, and a template named `{id}` is it when the parent has no other
+   * ({@link adoptInference}). So no merge makes a second template for ids to go to.
+   *
+   * Subtrees that disagree about a segment are not merged ({@link mergeConflict}).
    */
   const mergeSurfaceNodes = Effect.fn("SurfaceStore.mergeSurfaceNodes")(
     function* (
@@ -1218,6 +1327,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           const sibling = (tree.children.get(parentId) ?? []).find(
             (node) => node.key === key,
           );
+          const conflict = mergeConflict(tree, templateMembers(tree), [
+            ...merged,
+            ...(sibling === undefined ||
+            merged.some((node) => node.id === sibling.id)
+              ? []
+              : [sibling]),
+          ]);
+          if (conflict !== undefined) {
+            const literal = tree.pathOf(conflict.literal.id);
+            const template = tree.pathOf(conflict.template.id);
+            return yield* refuse(
+              first,
+              `These disagree about the segment '${conflict.segment}': it is its own node at ${literal} and inside the template ${template}. Merged, it would be both. Make them agree first — split '${conflict.segment}' out of ${template}, or merge ${literal} into the template beside it — then merge again. Nothing was changed.`,
+            );
+          }
           let templateId: string;
           if (sibling !== undefined) {
             templateId = sibling.id;
@@ -1250,6 +1374,15 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             }
             yield* mergeInto(targetId, node.id, templateId);
           }
+          // Where ids land is the template's now if it was any merged node's: the flag
+          // follows the segments, in whatever order the paths were given.
+          if (merged.some((node) => node.inferred)) {
+            yield* inTx(
+              sql`UPDATE surface_nodes SET inferred_template = 1
+                   WHERE id = ${templateId}`,
+            );
+          }
+          yield* adoptInference(parentId);
           const after = yield* loadTree(targetId);
           const path = after.pathOf(templateId);
           yield* operatorEvent(
@@ -1326,15 +1459,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           ) {
             let mirrorParent = under;
             for (const node of chain) {
-              const copy = yield* ensureNode({
-                targetId,
-                parentId: mirrorParent,
-                level: node.level,
-                key: node.key,
-                protocol: node.protocol,
-                inferred: node.inferred,
-                at,
-              });
+              // An inferred template's copy is the inferred template there, if one is.
+              const inferredCopy = node.inferred
+                ? yield* inTx(selectInferredChild(mirrorParent))
+                : Option.none<NodeRow>();
+              const copy = Option.isSome(inferredCopy)
+                ? inferredCopy.value.id
+                : yield* ensureNode({
+                    targetId,
+                    parentId: mirrorParent,
+                    level: node.level,
+                    key: node.key,
+                    protocol: node.protocol,
+                    inferred: node.inferred,
+                    at,
+                  });
               // The operator's rules that name this node hold for its copy too.
               if (node.parentId !== null) {
                 yield* inTx(sql`INSERT OR IGNORE INTO surface_segment_rules
@@ -1401,6 +1540,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             }
             literals.push(literalId);
           }
+          yield* adoptInference(parentId);
           const after = yield* loadTree(targetId);
           const paths = literals.map((id) => after.pathOf(id));
           yield* operatorEvent(

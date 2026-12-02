@@ -239,10 +239,16 @@ export const SurfaceNodeView = Schema.Struct({
   /** Whether it stands for several path segments (`{id}`, `{name}`). */
   template: Schema.Boolean,
   /**
-   * Whether id-like segments (a number, a UUID, long hex) recorded under its parent land
-   * here by inference. True for the template the inference made — and it stays true when
-   * the operator renames that template or merges literals into it; false for a template the
-   * operator made out of literal segments alone.
+   * Whether this is the template id-like segments (a number, a UUID, long hex) recorded
+   * under its parent land in. It means that and nothing else, and at most one node under a
+   * parent has it.
+   *
+   * It follows the segments, not the name or who made the node: it stays through a rename,
+   * and a merge that takes the inferred template in — in whatever order its paths are
+   * given, or by renaming it onto a sibling — leaves it on the template that results. A
+   * template named `{id}` has it when the parent has no other such template, whether the
+   * inference made it or the operator did. False for every other template: one the operator
+   * made under a name of their own takes only the segments merged into it.
    */
   inferredTemplate: Schema.Boolean,
   /**

@@ -1552,14 +1552,242 @@ describe("the operator merges path segments into a template", () => {
           { segment: "latest", assets: 1 },
         ],
       ],
+      // The operator made it, and it is where ids under /reports go: the flag says so.
       [
         "/{id}",
-        false,
+        true,
         [
           { segment: "9", assets: 1 },
           { segment: "q3", assets: 1 },
         ],
       ],
+    ]);
+  });
+
+  /** The templates of a tree: `path inferred|operator members`. */
+  const templates = (nodes: readonly SurfaceNodeView[]) =>
+    nodes
+      .filter((node) => node.template)
+      .map(
+        (node) =>
+          `${node.path} ${node.inferredTemplate ? "inferred" : "operator"} ${node.members.map((member) => member.segment).join(",")}`,
+      );
+
+  test("where ids land follows the segments: an operator-made {id} is the inferred template and stays it through a rename, and a merge that takes the inferred template in leaves the flag on the result in either argument order — no second template appears", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        // /orders: no template yet. The operator makes `{id}` out of one literal.
+        yield* endpoint(store, "GET", "/orders/latest");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/orders/latest`],
+        });
+        const made = templates(yield* store.surfaceTree(TARGET));
+        // Renamed, it still takes the ids: one template, not a new `{id}` beside it.
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/orders/{id}`],
+          name: "order",
+        });
+        yield* endpoint(store, "GET", "/orders/104");
+
+        // /a and /b: an inferred `{id}` and an operator's `{name}`, merged in both orders.
+        for (const parent of ["a", "b"]) {
+          yield* endpoint(store, "GET", `/${parent}/1`);
+          yield* endpoint(store, "GET", `/${parent}/x`);
+          yield* store.mergeSurfaceNodes(TARGET, {
+            paths: [`${HOST}/${parent}/x`],
+            name: "name",
+          });
+        }
+        const first = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/a/{id}`, `${HOST}/a/{name}`],
+        });
+        const second = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/b/{name}`, `${HOST}/b/{id}`],
+        });
+        // /c: the inferred template renamed onto a sibling that exists.
+        yield* endpoint(store, "GET", "/c/1");
+        yield* endpoint(store, "GET", "/c/x");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/c/x`],
+          name: "slug",
+        });
+        const third = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/c/{id}`],
+          name: "slug",
+        });
+        // The next id under each.
+        yield* endpoint(store, "GET", "/a/2");
+        yield* endpoint(store, "GET", "/b/2");
+        yield* endpoint(store, "GET", "/c/2");
+
+        // /d: the inferred template renamed, then a literal made `{id}` beside it: that
+        // one is the operator's own, and ids keep going where they went.
+        yield* endpoint(store, "GET", "/d/1");
+        yield* endpoint(store, "GET", "/d/q3");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/d/{id}`],
+          name: "doc",
+        });
+        yield* store.mergeSurfaceNodes(TARGET, { paths: [`${HOST}/d/q3`] });
+        yield* endpoint(store, "GET", "/d/2");
+        return {
+          made,
+          first,
+          second,
+          third,
+          templates: templates(yield* store.surfaceTree(TARGET)),
+        };
+      }),
+    );
+    expect(read.made).toEqual(["shop.test:8080/orders/{id} inferred latest"]);
+    expect(read.first).toBe("shop.test:8080/a/{id}");
+    expect(read.second).toBe("shop.test:8080/b/{name}");
+    expect(read.third).toBe("shop.test:8080/c/{slug}");
+    expect(read.templates).toEqual([
+      "shop.test:8080/a/{id} inferred 1,2,x",
+      "shop.test:8080/b/{name} inferred 1,2,x",
+      "shop.test:8080/c/{slug} inferred 1,2,x",
+      "shop.test:8080/d/{doc} inferred 1,2",
+      "shop.test:8080/d/{id} operator q3",
+      "shop.test:8080/orders/{order} inferred 104,latest",
+    ]);
+  });
+
+  test("merged subtrees keep one template for ids: two parents' inferred templates are one whatever each is named, and the template left when the inferred one is split away is found again by its name", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        // alice's ids are under `{order}` (the inferred template, renamed); bob's under `{id}`.
+        yield* endpoint(store, "GET", "/u/alice/o/1");
+        yield* endpoint(store, "GET", "/u/bob/o/2");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/u/alice/o/{id}`],
+          name: "order",
+        });
+        const merged = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/u/bob`, `${HOST}/u/alice`],
+          name: "user",
+        });
+        yield* endpoint(store, "GET", "/u/alice/o/3");
+        const afterMerge = templates(yield* store.surfaceTree(TARGET));
+
+        // /v: the inferred `{id}` renamed to `{doc}`, an operator's `{id}` made beside it,
+        // then `{doc}` split away to nothing: `{id}` is where ids go now.
+        yield* endpoint(store, "GET", "/v/1");
+        yield* endpoint(store, "GET", "/v/q3");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/v/{id}`],
+          name: "doc",
+        });
+        yield* store.mergeSurfaceNodes(TARGET, { paths: [`${HOST}/v/q3`] });
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/v/{doc}`,
+          segments: ["1"],
+        });
+        const afterSplit = templates(yield* store.surfaceTree(TARGET)).filter(
+          (line) => line.includes("/v/"),
+        );
+        yield* endpoint(store, "GET", "/v/2");
+        return {
+          merged,
+          afterMerge,
+          afterSplit,
+          later: templates(yield* store.surfaceTree(TARGET)).filter((line) =>
+            line.includes("/v/"),
+          ),
+        };
+      }),
+    );
+    expect(read.merged).toBe("shop.test:8080/u/{user}");
+    // One template under /u/{user}/o — named as the first path's was, bob's — and the next
+    // id is in it: not an `{order}` holding alice's ids beside an `{id}` holding the rest.
+    expect(read.afterMerge).toEqual([
+      "shop.test:8080/u/{user} operator alice,bob",
+      "shop.test:8080/u/{user}/o/{id} inferred 1,2,3",
+    ]);
+    expect(read.afterSplit).toEqual(["shop.test:8080/v/{id} inferred q3"]);
+    expect(read.later).toEqual(["shop.test:8080/v/{id} inferred 2,q3"]);
+  });
+
+  test("subtrees that disagree about a segment are not merged: a segment that is its own node in one and inside a template in the other would be both, so the merge is refused naming the two, and goes through once they agree", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/u/alice/o/7");
+        yield* endpoint(store, "GET", "/u/alice/o/8");
+        yield* endpoint(store, "GET", "/u/bob/o/7");
+        yield* endpoint(store, "GET", "/u/bob/o/8");
+        // The operator's correction under alice: order 7 is its own thing.
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/u/alice/o/{id}`,
+          segments: ["7"],
+        });
+        const before = {
+          tree: yield* treeLines(store),
+          rules: yield* count(sql, "surface_segment_rules"),
+          events: yield* count(sql, "events"),
+        };
+        const refusals = [
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, {
+              paths: [`${HOST}/u/alice`, `${HOST}/u/bob`],
+              name: "user",
+            }),
+          ),
+          yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, {
+              paths: [`${HOST}/u/bob`, `${HOST}/u/alice`],
+              name: "user",
+            }),
+          ),
+        ];
+        const after = {
+          tree: yield* treeLines(store),
+          rules: yield* count(sql, "surface_segment_rules"),
+          events: yield* count(sql, "events"),
+        };
+        // Make them agree, as the refusal says: 7 is its own node under bob too.
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/u/bob/o/{id}`,
+          segments: ["7"],
+        });
+        const merged = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/u/alice`, `${HOST}/u/bob`],
+          name: "user",
+        });
+        yield* endpoint(store, "DELETE", "/u/bob/o/7");
+        yield* endpoint(store, "GET", "/u/carol/o/7");
+        return {
+          before,
+          refusals,
+          after,
+          merged,
+          tree: yield* treeLines(store),
+        };
+      }),
+    );
+    expect(read.after).toEqual(read.before);
+    for (const refusal of read.refusals) {
+      expect(refusal.reason).toBe("invalid");
+      expect(refusal.detail).toBe(
+        "These disagree about the segment '7': it is its own node at shop.test:8080/u/alice/o/7 and inside the template shop.test:8080/u/bob/o/{id}. Merged, it would be both. Make them agree first — split '7' out of shop.test:8080/u/bob/o/{id}, or merge shop.test:8080/u/alice/o/7 into the template beside it — then merge again. Nothing was changed.",
+      );
+    }
+    expect(read.merged).toBe("shop.test:8080/u/{user}");
+    // Segment 7 is one thing: a literal node, for alice's asset, bob's, and what came later
+    // under a merged user. carol was never merged, and has her own inference.
+    expect(read.tree).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/u [namespace] 0/0",
+      "shop.test:8080/u/carol [namespace] 0/0",
+      "shop.test:8080/u/carol/o [namespace] 0/0",
+      "shop.test:8080/u/carol/o/{id} [namespace] 0/0",
+      "GET shop.test:8080/u/carol/o/{id} [operation] 1/0",
+      "shop.test:8080/u/{user} [namespace] 0/0",
+      "shop.test:8080/u/{user}/o [namespace] 0/0",
+      "shop.test:8080/u/{user}/o/7 [namespace] 0/0",
+      "DELETE shop.test:8080/u/{user}/o/7 [operation] 1/0",
+      "GET shop.test:8080/u/{user}/o/7 [operation] 2/0",
+      "shop.test:8080/u/{user}/o/{id} [namespace] 0/0",
+      "GET shop.test:8080/u/{user}/o/{id} [operation] 2/0",
     ]);
   });
 
