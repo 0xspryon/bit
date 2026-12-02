@@ -401,6 +401,19 @@ export interface HarnessQuery extends AsyncIterable<SDKMessage> {
   ): Promise<{ readonly errors?: unknown }>;
   interrupt(): Promise<unknown>;
   /**
+   * Takes one queued message back out of the CLI's command queue, by the uuid it was sent
+   * under (the control request `cancel_async_message`): `true` when it was still queued and
+   * is gone, `false` when the CLI had already taken it off the queue to run. How a Stop
+   * withdraws bit's own untaken message before it interrupts (PC fix 2, R2-3; see
+   * `interruptSession`).
+   *
+   * **Optional, and cast on** like the steer's `uuid` and `priority`: SDK 0.3.310's `Query`
+   * object has the method (`sdk.mjs`) and its typings name only the request
+   * (`SDKControlCancelAsyncMessageRequest`), not the method. A query without it — an older
+   * SDK, a test's — withdraws nothing, and the Stop goes on as it did.
+   */
+  cancelAsyncMessage?(uuid: string): Promise<boolean>;
+  /**
    * Stops one task the CLI is running — a background shell, say — by the `task_id` its
    * `system/task_started` named. The CLI answers with that task's `task_notification`
    * (`status: "stopped"`). What `interrupt()` does not reach: see `interruptSession`.
@@ -875,6 +888,20 @@ interface SessionRecord {
   settling: boolean;
   /** The application message ids this session has accepted, so a retry delivers once. */
   readonly deliveredIds: Set<string>;
+  /**
+   * The driver uuids of the messages sent under a slot (`PromptDelivery.slot`): bit's own
+   * messages, which a Stop withdraws while they are still {@link untaken} (PC fix 2,
+   * R2-3). Kept for the session's life; only one still untaken is ever acted on.
+   */
+  readonly slotted: Set<string>;
+  /**
+   * A Stop landed on a turn of this session and nothing but bit's own messages has come
+   * since (PC fix 2, R2-3): a message with a slot is not taken in (`delivered: false`) — on
+   * this harness it would open a turn of its own, which is the Stop undone. Set by
+   * `interruptSession`; cleared by the next message without a slot, the operator's or one
+   * of bit's ordinary ones.
+   */
+  stopHoldsSlots: boolean;
   /** The live query, once {@link prompt} has launched one. */
   query: HarnessQuery | undefined;
   /** Releases the held-back prompt once the MCP registration is in place. */
@@ -4998,6 +5025,8 @@ export const claudeCodeHarness = (
           stamped: false,
           settling: false,
           deliveredIds: new Set<string>(),
+          slotted: new Set<string>(),
+          stopHoldsSlots: false,
           query: undefined,
           release: undefined,
           offer: undefined,
@@ -5402,6 +5431,16 @@ export const claudeCodeHarness = (
          * **above** it for a second reason: nothing may be added to `unanswered` on a path
          * that then refuses, or `waitForIdle` would wait for a turn nobody started.
          */
+        /*
+         * A Stop wins over bit's own message (PC fix 2, R2-3): after one, a message with a
+         * slot is not taken in until something else is. Read and acted on in this same
+         * synchronous step, so a Stop cannot land between the check and the offer. Not
+         * remembered as delivered: the caller keeps what it owes for its next message.
+         */
+        if (delivery.slot !== undefined && record.stopHoldsSlots) {
+          return { delivered: false };
+        }
+        if (delivery.slot === undefined) record.stopHoldsSlots = false;
         if (Deferred.isDoneUnsafe(record.idle)) {
           record.idle = Deferred.makeUnsafe<void, HarnessFailure>();
         }
@@ -5409,6 +5448,7 @@ export const claudeCodeHarness = (
         const uuid = claudeCodeMessageId(delivery.messageId);
         record.unanswered.add(uuid);
         record.untaken.set(uuid, delivery.messageId);
+        if (delivery.slot !== undefined) record.slotted.add(uuid);
         // The operator spoke after the Stop all: what the CLI opens next may be theirs to see.
         record.quellFor.clear();
         record.quellUntil = 0;
@@ -6063,6 +6103,72 @@ export const claudeCodeHarness = (
           ),
         );
 
+      /**
+       * A Stop wins over bit's own message (PC fix 2, R2-3; the operator's ruling): the
+       * messages this session was sent under a slot and has not taken are taken back out of
+       * the CLI's queue **before** the interrupt is sent, and none is taken in afterwards
+       * until something else is ({@link SessionRecord.stopHoldsSlots}).
+       *
+       * Measured before this (PC review 2, CLI 2.1.310): the CLI keeps a queued message
+       * across an interrupt and runs it at once as a turn of its own — so bit's message
+       * after a compaction restarted the agent 24 ms after the operator stopped it, and the
+       * agent went on with the stopped request. An operator's own queued message still runs
+       * (`queuedOnInterrupt: "runs"`); only bit's are withdrawn.
+       *
+       * One the CLI had already taken off its queue is not cancelled (`false`): it was
+       * folded into the turn being stopped, and is narrated taken as ever. A cancel the CLI
+       * does not answer in time is logged and the Stop goes on: at worst that message runs,
+       * as before this fix, and the Stop's answer says a turn is running.
+       */
+      const withdrawSlotted = (
+        record: SessionRecord,
+        live: HarnessQuery,
+      ): Effect.Effect<void> =>
+        Effect.gen(function* () {
+          record.stopHoldsSlots = true;
+          const queued = [...record.untaken.keys()].filter((uuid) =>
+            record.slotted.has(uuid),
+          );
+          if (queued.length === 0) return;
+          const cancel = live.cancelAsyncMessage?.bind(live);
+          if (cancel === undefined) {
+            yield* Effect.logWarning(
+              "this Claude Code query cannot take a queued message back, so a Stop leaves bit's own queued message where it is; it may open a turn",
+              { sessionId: record.sessionId, queued: queued.length },
+            );
+            return;
+          }
+          for (const uuid of queued) {
+            const cancelled = yield* Effect.result(
+              Effect.timeout(
+                Effect.tryPromise(() => cancel(uuid)),
+                // The Stop's own bound: a CLI that will not answer must not hold it up.
+                interruptTimeout,
+              ),
+            );
+            const messageId = record.untaken.get(uuid);
+            if (cancelled._tag === "Failure") {
+              yield* Effect.logWarning(
+                "a Stop could not take bit's own queued message back; it may open a turn",
+                {
+                  sessionId: record.sessionId,
+                  messageId,
+                  detail: String(cancelled.failure),
+                },
+              );
+              continue;
+            }
+            if (!cancelled.success) continue;
+            // Gone from the CLI's queue: nothing will answer it, and nothing takes it.
+            record.untaken.delete(uuid);
+            record.unanswered.delete(uuid);
+            yield* Effect.logInfo(
+              "a Stop withdrew bit's own queued message; it opens no turn",
+              { sessionId: record.sessionId, messageId },
+            );
+          }
+        });
+
       const interruptSession: AgentHarness["Service"]["interruptSession"] =
         Effect.fn("claudeCodeHarness.interruptSession")(function* (sessionId) {
           const record = sessions.get(sessionId);
@@ -6129,6 +6235,7 @@ export const claudeCodeHarness = (
             for (const held of [...record.questions.values()]) held.retract();
           }
           const live = record.query;
+          if (turn) yield* withdrawSlotted(record, live);
           const asked = yield* Effect.result(
             Effect.timeout(
               Effect.tryPromise({

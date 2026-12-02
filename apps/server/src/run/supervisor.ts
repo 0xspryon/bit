@@ -2532,6 +2532,11 @@ const make = Effect.fnUntraced(function* (options?: {
           );
           return;
         }
+        if (!delivered.success.delivered) {
+          // Held back by its harness after a Stop of the turn (R2-3): nothing went in.
+          held.handOffRequests.delete(messageId);
+          return yield* quiet("its turn was stopped");
+        }
         // Waited for like any steer: a turn it opens is the run's.
         held.steered = true;
         yield* Effect.logInfo(

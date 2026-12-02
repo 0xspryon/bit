@@ -163,6 +163,8 @@ interface Recorder {
     text: string;
     delivery: string;
     urgency?: string;
+    /** The slot a message of bit's own was delivered under (`PromptDelivery.slot`). */
+    slot?: string;
     /** The files it carried (A6 F9), as `[kind, name, path]`. Absent when it carried none. */
     attachments?: readonly (readonly [string, string, string])[];
   }[];
@@ -257,6 +259,12 @@ const fakeHarness = (
      * `refused` as one that timed out or would not take it.
      */
     readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
+    /**
+     * PC fix 2 (R2-3): while `now` is set, a message with a slot — one of bit's own — is
+     * held back as a driver holds it after a Stop: nothing is recorded and the answer is
+     * `delivered: false`.
+     */
+    readonly slotHeld?: { now?: boolean } | undefined;
     /**
      * Bug-forge C2 fix 2 (L4): reading the session's messages fails — `not_found` as a
      * harness answers a session it deleted, `unreachable` as one that could not be asked.
@@ -373,6 +381,12 @@ const fakeHarness = (
                   yield* Deferred.await(options.openPromptGate);
                 }
               }
+              if (
+                delivery._tag === "steer" &&
+                delivery.slot !== undefined &&
+                options?.slotHeld?.now === true
+              )
+                return { delivered: false };
               if (delivery._tag === "steer")
                 options?.steerIds?.push(delivery.messageId);
               recorder.prompts.push({
@@ -381,6 +395,9 @@ const fakeHarness = (
                 delivery: delivery._tag,
                 ...(delivery._tag === "steer"
                   ? { urgency: delivery.urgency }
+                  : {}),
+                ...(delivery._tag === "steer" && delivery.slot !== undefined
+                  ? { slot: delivery.slot }
                   : {}),
                 ...(operator === undefined || operator.attachments.length === 0
                   ? {}
@@ -471,6 +488,22 @@ const world = (options?: {
   readonly events?: Queue.Queue<HarnessNarration> | undefined;
   readonly steerIds?: string[] | undefined;
   readonly steerFails?: { now?: "not_found" | "refused" } | undefined;
+  readonly slotHeld?: { now?: boolean } | undefined;
+  /**
+   * PC fix 2 (R2-4, mutants R5 and R8): while `arm` is set, the conversation service's next
+   * read of the target's approved facts announces itself on `entered` and parks on `gate` —
+   * once. A message's facts are read in one place, so this holds one message's building in
+   * flight, which is the only way to put something else inside the window in which a
+   * compaction's answer is being built. The test's own reads go through the ungated stores.
+   */
+  readonly storeHold?:
+    | {
+        arm?: {
+          readonly gate: Deferred.Deferred<void>;
+          readonly entered: Deferred.Deferred<void>;
+        };
+      }
+    | undefined;
   readonly endHold?:
     | { gate?: Deferred.Deferred<void>; entered?: Deferred.Deferred<void> }
     | undefined;
@@ -490,6 +523,37 @@ const world = (options?: {
 
   const fleet = FleetStore.layer(root);
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
+  /** The same stores, with {@link storeHold} in front of the facts read: the service's alone. */
+  const serviceStores =
+    options?.storeHold === undefined
+      ? stores
+      : Layer.effect(
+          TargetStores,
+          Effect.map(TargetStores, (real) =>
+            TargetStores.of({
+              ...real,
+              open: (targetId) =>
+                Effect.map(real.open(targetId), (store) => ({
+                  ...store,
+                  approvedFactsAt: (
+                    ...read: Parameters<typeof store.approvedFactsAt>
+                  ) =>
+                    Effect.andThen(
+                      Effect.suspend(() => {
+                        const arm = options.storeHold?.arm;
+                        if (arm === undefined) return Effect.void;
+                        delete options.storeHold?.arm;
+                        return Effect.andThen(
+                          Deferred.succeed(arm.entered, undefined),
+                          Deferred.await(arm.gate),
+                        );
+                      }),
+                      store.approvedFactsAt(...read),
+                    ),
+                })),
+            }),
+          ),
+        ).pipe(Layer.provide(stores));
 
   let minted = 0;
   const mint = (): string => {
@@ -513,6 +577,9 @@ const world = (options?: {
     readonly messagesFail?: "not_found" | "unreachable" | undefined;
     /** Every prompt of this process fails, the one that opens a session included. */
     readonly promptFails?: boolean;
+    /** This process's opening prompt parks, where the world's own does not (PC fix 2). */
+    readonly openPromptGate?: Deferred.Deferred<void> | undefined;
+    readonly openPromptEntered?: Deferred.Deferred<void> | undefined;
   }) => {
     const recorder = emptyRecorder();
     const settings = { ...options, ...over };
@@ -574,7 +641,7 @@ const world = (options?: {
             ),
           ),
         ),
-        Layer.provide(stores),
+        Layer.provide(serviceStores),
         Layer.provide(fleet),
         Layer.provide(credentials),
         Layer.provide(RunNarrations.layer),
@@ -1891,6 +1958,165 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await sending(first.runtime, "thanks");
     expect(lastPrompt(first)).toBe("thanks");
     await first.runtime.dispose();
+  });
+
+  /** Waits until this process's harness has been handed `count` prompts. */
+  const promptsOf = async (process: { recorder: Recorder }, count: number) => {
+    const until = Date.now() + 2_000;
+    while (process.recorder.prompts.length < count && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return process.recorder.prompts.length;
+  };
+
+  test("a compaction inside the prompt that reopens a session is answered there, as a message into that turn, and the mark goes when the agent has taken it (PC fix 2, R2-1)", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, make, ready, root } = world({ events, steerIds });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    await first.runtime.dispose();
+
+    // A restart. The harness compacts the session inside the prompt that reopens it, as Pi
+    // does one that is over its threshold, and accepts that prompt only afterwards.
+    const openGate = Effect.runSync(Deferred.make<void>());
+    const openEntered = Effect.runSync(Deferred.make<void>());
+    const second = make({
+      continuation: resumable(root),
+      openPromptGate: openGate,
+      openPromptEntered: openEntered,
+    });
+    const reopening = sending(second.runtime, "are you still there?");
+    await Effect.runPromise(Deferred.await(openEntered));
+    expect(second.recorder.prompts).toHaveLength(0);
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+
+    // bit's message goes in while the opening prompt is still on its way.
+    expect(await promptsOf(second, 1)).toBe(1);
+    const answer = second.recorder.prompts[0];
+    expect([answer?.delivery, answer?.urgency, answer?.slot]).toEqual([
+      "steer",
+      "next_step",
+      "after-compaction",
+    ]);
+    expect(bitMessagePieces(answer?.text ?? "")).toHaveLength(1);
+    expect(answer?.text).toContain(
+      `${AFTER_COMPACTION_FACTS}\n\n${factsBlock(["FACT ONE."])}`,
+    );
+    expect(await compactionsOf(second.runtime)).toEqual({ count: 1, owed: 1 });
+
+    await Effect.runPromise(Deferred.succeed(openGate, undefined));
+    expect((await reopening).conversation).toBe("resumed");
+    // The prompt that reopened it carries the operator's words and no second copy.
+    expect(second.recorder.prompts).toHaveLength(2);
+    expect(second.recorder.prompts[1]?.delivery).toBe("open");
+    expect(lastPrompt(second)).not.toContain(FACTS_HEADING);
+    expect(lastPrompt(second)).toEndWith("\n\nare you still there?");
+
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect(
+      (await waitFor(second.runtime, (read) => read.owed === 0)).owed,
+    ).toBe(0);
+    await sending(second.runtime, "and now?");
+    expect(lastPrompt(second)).toBe("and now?");
+    await second.runtime.dispose();
+  });
+
+  test("a Stop wins over bit's own message: one held back after it is not on its way, and the operator's next message carries the facts (PC fix 2, R2-3)", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const slotHeld: { now?: boolean } = {};
+    const { first, ready } = world({ events, steerIds, slotHeld });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    // The operator stopped the turn; its compaction is narrated after the Stop.
+    slotHeld.now = true;
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    expect(await waitFor(first.runtime, (read) => read.owed === 1)).toEqual({
+      count: 1,
+      owed: 1,
+    });
+    await Effect.runPromise(Effect.sleep("80 millis"));
+    // Nothing went in: bit's message opens no turn after a Stop.
+    expect(first.recorder.prompts).toHaveLength(1);
+
+    delete slotHeld.now;
+    await sending(first.runtime, "carry on");
+    const carried = lastPrompt(first);
+    expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
+    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(carried).toEndWith("</bit_message>\n\ncarry on");
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
+      0,
+    );
+    await first.runtime.dispose();
+  });
+
+  test("a Stop wins over bit's own message: one already with the harness is withdrawn by the Stop, so the operator's next message carries the facts (PC fix 2, R2-3)", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({
+      events,
+      steerIds,
+      interrupt: Effect.succeed(true),
+    });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    expect(await promptsOf(first, 2)).toBe(2);
+    expect(first.recorder.prompts[1]?.slot).toBe("after-compaction");
+    // With the harness, not taken: on its way. The operator stops the turn.
+    const stopped = await stopping(first.runtime);
+    expect(stopped._tag).toBe("Success");
+    // No message of the operator's sat behind the turn: bit's own is not one.
+    expect(JSON.stringify(stopped)).not.toContain("message you sent");
+
+    await sending(first.runtime, "carry on");
+    const carried = lastPrompt(first);
+    expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
+    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(carried).toEndWith("</bit_message>\n\ncarry on");
+    expect((await compactionsOf(first.runtime)).owed).toBe(1);
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
+      0,
+    );
+    await first.runtime.dispose();
+  });
+
+  test("a compaction's message the session would not take is not on its way: the message that reopens the session carries the facts", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const built = world({ events, steerIds, steerFails });
+    const { first, ready } = built;
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    const session = (await rowOf(first.runtime))?.harnessSessionId ?? "";
+    steerFails.now = "refused";
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    // The refusal closes the session, as any refused message does.
+    const until = Date.now() + 2_000;
+    while (first.recorder.ended.length < 1 && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(first.recorder.ended).toEqual([session]);
+    expect(first.recorder.prompts).toHaveLength(1);
+    expect((await compactionsOf(first.runtime)).owed).toBe(1);
+    delete steerFails.now;
+    await first.runtime.dispose();
+
+    const second = built.make({ continuation: resumable(built.root) });
+    const after = await sending(second.runtime, "carry on");
+    expect(after.conversation).toBe("resumed");
+    const carried = lastPrompt(second);
+    expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
+    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(carried).toEndWith("\n\ncarry on");
+    await second.runtime.dispose();
   });
 
   test("Re-send state off on the goal: the compaction is recorded, nothing is owed and nothing is sent", async () => {

@@ -274,6 +274,12 @@ const fakeHarness = () => {
     reopenable: boolean;
     reportDirectory: string | undefined;
     forgotten: Set<string>;
+    /**
+     * PC fix 2 (R2-3): a message with a slot — one of bit's own — is held back, as a driver
+     * holds it after a Stop of the turn: nothing is recorded, and the answer is
+     * `delivered: false`.
+     */
+    holdSlots: boolean;
   } = {
     failCreate: false,
     failRegister: false,
@@ -292,6 +298,7 @@ const fakeHarness = () => {
     reopenable: false,
     reportDirectory: undefined,
     forgotten: new Set(),
+    holdSlots: false,
   };
   const outage = (operation: string) =>
     new HarnessTransportError({
@@ -406,6 +413,12 @@ const fakeHarness = () => {
         }
         if (knobs.diePrompt && text.includes('kind="goal-agent-message"'))
           return Effect.die(new Error("the delivery seam broke"));
+        if (
+          knobs.holdSlots &&
+          delivery?._tag === "steer" &&
+          delivery.slot !== undefined
+        )
+          return Effect.succeed({ delivered: false });
         const hook = knobs.onPrompt;
         const take = Effect.andThen(
           Effect.sync(() => {
@@ -11504,6 +11517,48 @@ describe("a worker's session compacts (findings loop PC)", () => {
         "compactions",
       );
       await release(world, rows[1]!.harness_session_id ?? "");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a message its harness held back after a Stop was not sent: nothing reads as asked, and the request is asked at the next compaction (PC fix 2, R2-3)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      await compactionSettings(world, { resendState: true, handOffAfter: 1 });
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await Bun.sleep(30);
+      world.fake.knobs.holdSlots = true;
+      await compacted(world, started.harnessSessionId, "cmp-1");
+      await until(
+        () => compactionViewOf(world, intentId),
+        (view) => view?.count === 1,
+      );
+      await Bun.sleep(150);
+      expect(afterCompactionOf(world, started.harnessSessionId)).toHaveLength(
+        0,
+      );
+      expect(await compactionViewOf(world, intentId)).toMatchObject({
+        count: 1,
+        handOffAskedAt: null,
+      });
+      // Its harness takes bit's messages again: the request, still owed, goes with this one.
+      world.fake.knobs.holdSlots = false;
+      await compacted(world, started.harnessSessionId, "cmp-2");
+      const sent = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (prompts) => prompts.length === 1,
+      );
+      expect(sent[0]?.text).toContain(HAND_OFF_HEADING);
+      await took(world, started.harnessSessionId, sent[0]);
+      await until(
+        () => compactionViewOf(world, intentId),
+        (view) => view?.handOffAskedAt != null,
+      );
+      await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }

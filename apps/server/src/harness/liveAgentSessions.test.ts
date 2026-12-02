@@ -1417,6 +1417,79 @@ describe("a Stop's answer about a follow-up", () => {
     );
   }, 10_000);
 
+  test("bit's own message sent while the turn ran is not a follow-up: the Stop claims no message the operator sent (PC fix 2, R2-3)", async () => {
+    const prompts: Array<{ readonly slot: string | undefined }> = [];
+    const { harness } = turnHarness({
+      prompt: (_sessionId, _text, delivery) =>
+        Effect.sync(() => {
+          prompts.push({
+            slot: delivery?._tag === "steer" ? delivery.slot : undefined,
+          });
+          return { delivered: true };
+        }),
+      // The turn outlives the Stop, as Claude Code's does when it goes on to a queued message.
+      waitForIdle: () => Effect.never,
+      interruptSession: () => Effect.succeed(true),
+    });
+    const outcome = await withImporterSessions(harness, ({ sessions, plan }) =>
+      Effect.gen(function* () {
+        yield* opening(sessions, plan);
+        const entry = sessions.ready(IMPORT);
+        if (entry === undefined) return yield* Effect.die("not opened");
+        const sent = yield* sessions.deliver(
+          entry,
+          "what you must not lose",
+          "next_step",
+          undefined,
+          undefined,
+          "after-compaction",
+        );
+        return { sent, stop: yield* stopOf(sessions) };
+      }),
+    );
+    expect(prompts.map((prompt) => prompt.slot)).toEqual([
+      undefined,
+      "after-compaction",
+    ]);
+    expect(outcome.result.sent.delivered).toBe(true);
+    expect(outcome.result.stop.followUp).toBe(false);
+    expect(outcome.result.stop.working).toBe(true);
+    expect(outcome.result.stop.detail).toContain("still finishing");
+    expect(outcome.result.stop.detail).not.toContain("message you sent");
+  }, 10_000);
+
+  test("a message of bit's own the harness held back is reported as not delivered, and the session is kept (PC fix 2, R2-3)", async () => {
+    let held = false;
+    const { harness } = turnHarness({
+      prompt: (_sessionId, _text, delivery) =>
+        Effect.sync(() =>
+          delivery?._tag === "steer" && delivery.slot !== undefined && held
+            ? { delivered: false }
+            : { delivered: true },
+        ),
+      interruptSession: () => Effect.succeed(true),
+    });
+    const outcome = await withImporterSessions(harness, ({ sessions, plan }) =>
+      Effect.gen(function* () {
+        yield* opening(sessions, plan);
+        const entry = sessions.ready(IMPORT);
+        if (entry === undefined) return yield* Effect.die("not opened");
+        held = true;
+        const sent = yield* sessions.deliver(
+          entry,
+          "what you must not lose",
+          "next_step",
+          undefined,
+          undefined,
+          "after-compaction",
+        );
+        return { sent, kept: sessions.ready(IMPORT) !== undefined };
+      }),
+    );
+    expect(outcome.result.sent.delivered).toBe(false);
+    expect(outcome.result.kept).toBe(true);
+  }, 10_000);
+
   test("with nothing sent behind it, a turn still busy after the Stop is still finishing — no message is claimed", async () => {
     const { harness } = turnHarness({
       interruptSession: () => Effect.succeed(true),
@@ -1817,6 +1890,48 @@ describe("a turn marked in flight for a restart", () => {
       `open:${id}`,
       `settled:${id}`,
     ]);
+  });
+
+  test("bit's own message writes no turn mark: a restart owes it no note (PC fix 2, R2-3)", async () => {
+    const turns = turnMarksRecorder();
+    const { harness, endTurn } = perTurnHarness();
+    const outcome = await withImporterSessions(
+      harness,
+      ({ sessions, plan }) =>
+        Effect.gen(function* () {
+          yield* opening(sessions, plan);
+          const entry = sessions.ready(IMPORT);
+          if (entry === undefined) return yield* Effect.die("not opened");
+          const sessionId = entry.sessionId;
+          yield* endTurn;
+          yield* settleFibers;
+          yield* sessions.deliver(
+            entry,
+            "what you must not lose",
+            "next_step",
+            undefined,
+            undefined,
+            "after-compaction",
+          );
+          const ownMarked = turns.marked.has(sessionId);
+          yield* endTurn;
+          yield* settleFibers;
+          // The operator's next message is marked as ever.
+          yield* sessions.deliver(entry, "and the API hosts", "queued");
+          return {
+            sessionId,
+            ownMarked,
+            operatorMarked: turns.marked.has(sessionId),
+          };
+        }),
+      { turns },
+    );
+    expect(outcome.result.ownMarked).toBe(false);
+    expect(outcome.result.operatorMarked).toBe(true);
+    // Two marks were written: the opening prompt's and the operator's message's.
+    const id = outcome.result.sessionId;
+    expect(turns.trail.filter((step) => step === `open:${id}`)).toHaveLength(2);
+    expect(turns.trail[turns.trail.length - 1]).toBe(`open:${id}`);
   });
 
   test("a wait for idle that fails — the CLI or Pi gone mid-turn — keeps the mark, so a restart owes the turn its note (B)", async () => {

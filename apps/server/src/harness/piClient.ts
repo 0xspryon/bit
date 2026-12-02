@@ -110,6 +110,11 @@
  * message *first*; this driver re-sequences so the held one goes first, as the Stop notice
  * tells the operator ({@link sendHeldFirst}).
  *
+ * **bit's own messages are not held** (PC fix 2, R2-3): one sent under a slot and still
+ * untaken when a Stop comes is withdrawn — dropped from what this driver gives again, and
+ * out of Pi's queue when that is next cleared — and none is taken in until a message
+ * without a slot is. A Stop wins over bit's own message.
+ *
  * ## Questions for the operator (slice 3)
  *
  * A session opened with `operatorQuestions` (the importer's) is offered bit's
@@ -798,6 +803,26 @@ interface SessionRecord {
   pendingPrompts: number;
   /** Messages Pi has queued and not yet taken, oldest first. */
   untaken: Delivery[];
+  /**
+   * bit's own messages a Stop withdrew ({@link Delivery.slot}; PC fix 2, R2-3): no longer
+   * {@link untaken} — nothing gives them again — though Pi's queue may still hold their
+   * words until it is next cleared ({@link queueStale}). Kept only so that one Pi had
+   * already taken off its queue when the Stop came, and still writes into the stopped
+   * turn, is joined to its own id and not to the operator's oldest message.
+   */
+  withdrawn: Delivery[];
+  /**
+   * Pi's queue holds a message this driver no longer counts ({@link withdrawn}): the next
+   * message into the idle session takes the queue back first, as after any Stop that left
+   * one held (`sendHeldFirst`).
+   */
+  queueStale: boolean;
+  /**
+   * A Stop landed on a run of this session and nothing but bit's own messages has come
+   * since (PC fix 2, R2-3): a message with a slot is not taken in (`delivered: false`).
+   * Cleared by the next message without a slot.
+   */
+  stopHoldsSlots: boolean;
   readonly deliveredIds: Set<string>;
   /** The words of each steer Pi took, with its ids, oldest first: the replay's join. */
   readonly taken: { readonly text: string; readonly ids: readonly string[] }[];
@@ -1063,12 +1088,20 @@ export const piHarness = (
         }
       };
 
-      /** Takes the first queued message whose words are `text`, or the oldest. */
+      /**
+       * Takes the first queued message whose words are `text`, or the oldest. One a Stop
+       * withdrew that Pi had already taken off its queue is still its own (R2-3): it is
+       * looked for before the oldest stands in for it.
+       */
       const take = (
         record: SessionRecord,
         text: string,
       ): Delivery | undefined => {
         const index = record.untaken.findIndex((each) => each.text === text);
+        if (index < 0) {
+          const gone = record.withdrawn.findIndex((each) => each.text === text);
+          if (gone >= 0) return record.withdrawn.splice(gone, 1)[0];
+        }
         const at = index >= 0 ? index : record.untaken.length > 0 ? 0 : -1;
         if (at < 0) return undefined;
         const [delivery] = record.untaken.splice(at, 1);
@@ -1685,6 +1718,9 @@ export const piHarness = (
             command(rpc, { type: "clear_queue" }, controlTimeout),
             (response) => succeeded("pi.clear_queue", response),
           );
+          // Pi's queue is empty: what a Stop withdrew is gone from it too (R2-3).
+          record.queueStale = false;
+          record.withdrawn = [];
           // A held message this one replaces (its slot) is not given again.
           const held = record.untaken
             .splice(0)
@@ -1708,10 +1744,22 @@ export const piHarness = (
        * {@link sendHeldFirst} gives them — with the new message where the first replaced
        * one stood.
        *
-       * Only what `clear_queue` **returned** is given again. A message Pi had already taken
-       * off its queue for the step it is starting is not in that answer although it is not
-       * narrated taken yet (`untaken` still lists it): giving it again would deliver it
-       * twice. It arrives as it was, and the new message is then queued behind nothing.
+       * Only what `clear_queue` **returned** is given again; a message this driver still
+       * counts untaken that is not in that answer is on its way as it was, and giving it
+       * again would deliver it twice.
+       *
+       * What that answer holds, read from Pi 1.6.1's source and measured (PC fix 2):
+       * `clear_queue` returns Pi's own list of queued texts, and a text leaves that list
+       * only when Pi **writes** the message (`message_start`) — the same event this driver
+       * narrates it taken on. So the two agree except for an event still on its way here.
+       * Two consequences. A prompt Pi is taking in through a compaction of its own is never
+       * in the window either: this driver sends one message at a time (`delivering`), so
+       * that prompt has been answered, and its message written, before anything else goes
+       * in. And a steer Pi has taken off its queue *for the step it is preparing*, with a
+       * compaction in flight before it is written, **is still in the answer** — a
+       * replacement made in that window would give it again and Pi would write it twice
+       * (measured). bit's own messages do not come in that window: each follows a
+       * compaction's end, by which time Pi has written the steer it held.
        */
       const sendInPlaceOf = (
         record: SessionRecord,
@@ -1958,6 +2006,9 @@ export const piHarness = (
           busy: false,
           pendingPrompts: 0,
           untaken: [],
+          withdrawn: [],
+          queueStale: false,
+          stopHoldsSlots: false,
           deliveredIds: new Set(),
           taken: [],
           outcome: undefined,
@@ -2179,13 +2230,24 @@ export const piHarness = (
           behavior: delivery.urgency === "queued" ? "followUp" : "steer",
           ...(delivery.slot === undefined ? {} : { slot: delivery.slot }),
         };
+        /*
+         * A Stop wins over bit's own message (PC fix 2, R2-3): after one, a message with a
+         * slot is not taken in until something else is — into the idle session it would
+         * start a run. Not remembered as delivered: the caller keeps what it owes for its
+         * next message.
+         */
+        if (message.slot !== undefined && record.stopHoldsSlots) {
+          return { delivered: false };
+        }
+        if (message.slot === undefined) record.stopHoldsSlots = false;
         record.deliveredIds.add(delivery.messageId);
         const sent = yield* Effect.result(
           Semaphore.withPermit(record.delivering)(
             Effect.suspend(() => {
               const idle = !record.busy && record.pendingPrompts === 0;
               if (idle) turnBegins(record);
-              if (idle && record.untaken.length > 0)
+              // Held after a Stop, or still in Pi's queue though a Stop withdrew it.
+              if (idle && (record.untaken.length > 0 || record.queueStale))
                 return sendHeldFirst(record, message);
               // An untaken message of its slot is replaced, not queued behind (PC-2).
               return message.slot !== undefined &&
@@ -2415,6 +2477,29 @@ export const piHarness = (
            * any withdrawal.
            */
           withdrawQuestions(record);
+          /*
+           * And bit's own untaken messages (PC fix 2, R2-3; the operator's ruling): a Stop
+           * wins over them. In one synchronous step, before the `abort` is written, they
+           * stop being this driver's to give — Pi holds a queued message after a Stop and
+           * this driver gives the held ones again ahead of the operator's next message
+           * (`sendHeldFirst`), which would put bit's stale message at the head of the turn
+           * the operator asks for next. Pi's own copy goes when the queue is next cleared
+           * (`queueStale`), and no new one is taken in meanwhile (`stopHoldsSlots`). The
+           * operator's own held messages are untouched.
+           */
+          record.stopHoldsSlots = true;
+          const own = record.untaken.filter((each) => each.slot !== undefined);
+          if (own.length > 0) {
+            record.untaken = record.untaken.filter(
+              (each) => each.slot === undefined,
+            );
+            record.withdrawn.push(...own);
+            record.queueStale = true;
+            yield* Effect.logInfo(
+              "a Stop withdrew bit's own queued message; it opens no turn",
+              { sessionId, messageIds: own.map((each) => each.messageId) },
+            );
+          }
           // `abort` answers once Pi is idle, after its `agent_settled` (measured).
           const asked = yield* Effect.result(
             command(rpc, { type: "abort" }, interruptTimeout),
