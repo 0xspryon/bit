@@ -877,8 +877,9 @@ describe("the operator's moves on what the planner decided", () => {
           modelOptions: null,
           harnessSessionId: "ses_a",
         });
-        // The cited attempt's intent is about the shop's host (surface tree ST2): a draft
-        // closed against that attempt is about the same node.
+        // The cited attempt's intent was made before the shop's tree had a node, so the
+        // first record gives it the shop's host (ST2 review 1, M1): a draft closed against
+        // that attempt is about the same node.
         yield* store.recordAsset(
           {
             _tag: "attempt",
@@ -898,9 +899,6 @@ describe("the operator's moves on what the planner decided", () => {
             note: "from the route table",
           },
         );
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO intent_nodes (intent_id, node_id, position)
-            SELECT 'int-a', id, 0 FROM surface_nodes WHERE parent_id IS NULL`;
         yield* openRound(
           store,
           "g",

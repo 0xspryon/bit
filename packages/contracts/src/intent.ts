@@ -262,8 +262,9 @@ export const AddIntentInput = Schema.Struct({
    * the planner's three creation tools and the browser's form always pass the list, and an
    * empty one is refused with the target's hosts. One exception, which is not a choice: a
    * target whose tree has no node yet takes only the empty list, since there is nothing to
-   * name; its first intents are about the target as a whole. A caller that passes no list
-   * at all (a fixture, a run seeded by hand) names nothing and is not checked.
+   * name; its first intents are about the target as a whole, and are given its first host
+   * when a record makes it a node. A caller that passes no list at all (a fixture, a run
+   * seeded by hand) names nothing and is not checked.
    */
   nodes: Schema.optional(Schema.Array(Schema.String)),
 });
@@ -728,8 +729,8 @@ export const IntentView = Schema.Struct({
   addressesDimension: Schema.NullOr(Schema.String),
   /**
    * The surface nodes it is about (surface tree ST2), by path as the tree stands now, in
-   * order. Empty for an intent made before intents named nodes, and for one made while its
-   * target's tree had no node.
+   * order. Empty only while its target's tree has no node: an intent made then is given the
+   * target's first host when a record makes it a node (ST2 review 1, M1).
    */
   nodes: Schema.Array(Schema.String),
   createdAt: EpochMillis,

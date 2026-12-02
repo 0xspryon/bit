@@ -90,10 +90,19 @@ describe("roleSystemPrompt", () => {
     expect(workerPulledReads([nodes[0] ?? ""])).toContain(
       "Your intent is about this node:",
     );
-    // An intent made while the tree was empty names none.
-    expect(workerPulledReads([])).toContain(
-      "Your intent names no node of that tree yet, so there is nothing to\nread first.",
-    );
+    // An intent made while the tree was empty names none: said with why, and with what
+    // changes it — the first record gives it the target's host (ST2 review 1, M1).
+    const none = workerPulledReads([]);
+    expect(none).toStartWith(WORKER_PULLED_READS_HEADING);
+    for (const needle of [
+      "Nothing is recorded of this target yet, so that tree has no node,\nyour intent names none and there is nothing to read first.",
+      "the\ntarget's host becomes a node, and your intent names it from then on.",
+      "read_intent(your intent id) lists it under nodes.",
+      "read_node_observations(path) with each path it lists",
+    ])
+      expect(none).toContain(needle);
+    // Nothing in it reads as a node to read now.
+    expect(none).not.toContain("Your intent is about");
   });
 
   test("a planner stage: the body, the stage's opening, the task protocol, the pointer", () => {

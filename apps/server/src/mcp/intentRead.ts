@@ -76,7 +76,8 @@ export const ReadIntentOutcome = Schema.Struct({
   statement: Schema.optionalKey(Schema.String),
   /**
    * The nodes of the surface tree it is about, by path, as the tree stands now (surface
-   * tree ST2); empty for an intent made while the target's tree had no node.
+   * tree ST2); empty only while the target's tree has no node — its first host is given
+   * to every intent that names none.
    */
   nodes: Schema.Array(Schema.String),
   /** A finding intent's declared markers; empty for any other kind. */

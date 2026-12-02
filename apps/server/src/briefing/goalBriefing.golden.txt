@@ -26,9 +26,11 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 
 - [open] intent-coupon — nothing is working it; the operator may run it
   Can a used coupon be applied again?
+  nodes: shop.test:8080
 
 - [open] intent-orders — nothing is working it; the operator may run it
   Can one customer read another customer's order?
+  nodes: shop.test:8080
 
 - [open] intent-cart — nothing is working it; the operator may run it
   Does the cart trust a client-sent total?
@@ -49,7 +51,7 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 
 ## API structure
 
-- shop.test:8080 · 1 observation here, 8 with those below
+- shop.test:8080 · 1 observation here, 8 with those below · 2 intents
 - GET shop.test:8080/api/orders/{id} · 2 observations
 - shop.test:8080/cart · no observations here, 6 below
 - POST shop.test:8080/cart · 3 observations · 1 intent

@@ -1652,7 +1652,8 @@ describe("the goal agent reads the surface tree (surface tree ST2)", () => {
     expect(whole.data["nodes"]).toBe(lines.length);
     // Every node is a line here: nothing is folded, as it is in the briefing.
     expect(lines).toEqual([
-      `${NODE_HOST} · no observations here, 1 below`,
+      // The two intents seeded before the tree had a node name its first host (M1).
+      `${NODE_HOST} · no observations here, 1 below · 2 intents`,
       `${NODE_HOST}/api · no observations here, 1 below`,
       `${NODE_HOST}/api/orders · no observations here, 1 below`,
       `${NODE_HOST}/api/orders/{id} · no observations here, 1 below`,
@@ -1673,7 +1674,7 @@ describe("the goal agent reads the surface tree (surface tree ST2)", () => {
       depth: 0,
     });
     expect(alone.data["structure"]).toEqual([
-      `${NODE_HOST} · no observations here, 1 below`,
+      `${NODE_HOST} · no observations here, 1 below · 2 intents`,
     ]);
     const nulls = await callGoal("read_surface", {
       path: "null",

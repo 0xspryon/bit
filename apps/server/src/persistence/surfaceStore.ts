@@ -39,7 +39,9 @@
  *
  * An intent names the nodes it is about (`intent_nodes`, migration `0039`):
  * {@link SurfaceOperations.writeIntentNodes} resolves the paths and writes the rows in the
- * transaction that creates the intent, and every move of a node above moves its rows.
+ * transaction that creates the intent, and every move of a node above moves its rows. An
+ * intent made while the tree was empty names none, and is given the target's first host in
+ * the transaction that makes it (`nameFirstHost`).
  * {@link SurfaceOperations.nodeObservations} is what the two read tools answer from — the
  * goal's observations recorded on one node, or on its ancestors — and
  * {@link SurfaceOperations.surfaceStructure} is the tree as one goal sees it. All three read
@@ -560,6 +562,33 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
 
   /* ── Node writes (inside the caller's transaction) ─────────────────────── */
 
+  /**
+   * A target's first host, given to every intent of the target that names no node (ST2
+   * review 1, M1) — in the transaction that made the host, since this is called where the
+   * host's row is written.
+   *
+   * An intent names no node only because there was none to name: a target's first intents
+   * are made while its tree is empty and take the empty list. They are about the target as
+   * a whole, which from here on is its host, the rule `0039` gave the intents it found
+   * without a node. Without this such an intent stayed nodeless for good, and whatever
+   * hangs on an intent's nodes — its worker's reads, later its constraints — never reached
+   * it.
+   *
+   * Only the first host: once the tree has a node an intent cannot be made without one
+   * (`resolveSurfaceNodes`), so a host that appears later finds no nodeless intent an agent
+   * or the operator made.
+   */
+  const nameFirstHost = (targetId: string, hostId: string) =>
+    inTx(sql`INSERT INTO intent_nodes (intent_id, node_id, position)
+      SELECT intents.id, ${hostId}, 0
+        FROM intents
+       WHERE intents.target_id = ${targetId}
+         AND NOT EXISTS (SELECT 1 FROM intent_nodes named
+                          WHERE named.intent_id = intents.id)
+         AND NOT EXISTS (SELECT 1 FROM surface_nodes other
+                          WHERE other.target_id = ${targetId}
+                            AND other.parent_id IS NULL AND other.id <> ${hostId})`);
+
   /** One node under a parent, made if it is not there; a node kept at its higher level. */
   const ensureNode = Effect.fnUntraced(function* (input: {
     readonly targetId: string;
@@ -591,6 +620,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         (id, target_id, parent_id, level, key, protocol, inferred_template, created_at)
       VALUES (${id}, ${input.targetId}, ${input.parentId}, ${input.level},
               ${input.key}, ${input.protocol}, ${input.inferred ? 1 : 0}, ${input.at})`);
+    if (input.parentId === null) yield* nameFirstHost(input.targetId, id);
     return id;
   });
 
@@ -690,6 +720,17 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     );
     yield* inTx(sql`DELETE FROM intent_nodes WHERE node_id = ${from}`);
   });
+
+  /**
+   * Gives the intents that name one node another node as well, after the ones each already
+   * names; an intent that names both already is left as it is.
+   */
+  const addIntentRows = (beside: string, added: string) =>
+    inTx(sql`INSERT OR IGNORE INTO intent_nodes (intent_id, node_id, position)
+      SELECT named.intent_id, ${added},
+             (SELECT MAX(own.position) + 1 FROM intent_nodes own
+               WHERE own.intent_id = named.intent_id)
+        FROM intent_nodes named WHERE named.node_id = ${beside}`);
 
   /**
    * Deletes a node nothing hangs on, then its parent if that emptied it, and so on up. A
@@ -913,8 +954,13 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                WHERE asset_id = ${assetId}`,
         );
         yield* moveObservationRows(assetId, own.id, methodNodeId);
-        // An intent on the endpoint follows it to the method it turned out to be.
-        yield* moveIntentRows(own.id, methodNodeId);
+        // An intent on the endpoint follows it to the method it turned out to be. Where
+        // the endpoint's node still holds another asset — a template two orders hang
+        // on, one of them now a gRPC method — the intent is about that one too: it
+        // keeps the node and gains the method's (ST2 review 1, L6).
+        const left = yield* inTx(selectNodeLoad(own.id));
+        if (left.assets === 0) yield* moveIntentRows(own.id, methodNodeId);
+        else yield* addIntentRows(own.id, methodNodeId);
         yield* pruneUp(own.id);
       }
       return { nodeId: methodNodeId, recordedOn: methodNodeId };
@@ -1277,9 +1323,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    *
    * An intent names at least one node, with one exception that is not a choice: a target
    * whose tree has no node yet. Nothing can be named there, so the list must be empty —
-   * the first intents of a new target are about the target as a whole, and the nodes
-   * appear as their workers record assets. Once the tree has a node an empty list is
-   * refused, with the hosts, which are nodes too.
+   * the first intents of a new target are about the target as a whole, and name its first
+   * host from the moment a worker's record makes it a node (`nameFirstHost`). Once the tree
+   * has a node an empty list is refused, with the hosts, which are nodes too.
    */
   const resolveSurfaceNodes = Effect.fn("SurfaceStore.resolveSurfaceNodes")(
     function* (targetId: string, paths: readonly string[]) {

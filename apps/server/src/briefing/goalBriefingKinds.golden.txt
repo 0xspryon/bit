@@ -47,6 +47,7 @@ Objective (the broad aim, NOT settled by any single observation below):
 
 - [open] int-list — nothing is working it; the operator may run it
   Does the invoice list honour ?account=?
+  nodes: shop.test:8080
 
 - [open] int-export — nothing is working it; the operator may run it
   Does the export honour ?account=?
@@ -90,7 +91,7 @@ Each is one statement about the target a worker checked; read_intent(intent_id) 
 
 ## API structure
 
-- shop.test:8080 · no observations here, 10 below
+- shop.test:8080 · no observations here, 10 below · 1 intent
 - GET shop.test:8080/api/v2/invoices/{id} · 10 observations
 
 ## Preparation status

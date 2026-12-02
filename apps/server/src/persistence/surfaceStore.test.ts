@@ -2486,13 +2486,96 @@ describe("the nodes an intent names (surface tree ST2)", () => {
       "i-whole",
       "intent-1",
     ]);
+    // The two made before the tree had a node were given its first host (the test below);
+    // the fixture's, made after it without a list, names none.
     expect(read.rows).toEqual([
       { intent_id: "i-made", position: 0 },
       { intent_id: "i-made", position: 1 },
+      { intent_id: "i-whole", position: 0 },
+      { intent_id: "intent-1", position: 0 },
     ]);
     const named = [...(read.made.nodes ?? [])];
     expect(read.paths).toEqual(named);
-    expect(read.byGoal).toEqual([["i-made", named]]);
+    expect(read.byGoal).toEqual([
+      ["i-made", named],
+      ["i-whole", [HOST]],
+      ["intent-1", [HOST]],
+    ]);
+  });
+
+  test("an intent made while the tree was empty names the target's first host from the write that makes it: every nodeless intent of the target, in that transaction — and a host that appears later is given to none (ST2 review 1, M1)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* addIntent(store, "i-first", []);
+        yield* addIntent(store, "i-second", []);
+        const empty = yield* store.intentNodePaths("i-first");
+        // A record that is refused writes no host, so it names nothing.
+        const refusedRecord = yield* refused(
+          store.recordAsset(CALLER, {
+            operationId: nextOperation(),
+            kind: "endpoint",
+            url: `${BASE}/graphql`,
+            method: "POST",
+            note: "a key bit cannot read",
+            operation: { protocol: "graphql", key: "not a coordinate" },
+          }),
+        );
+        const stillEmpty = yield* store.intentNodePaths("i-first");
+        // The first record of the target: its host becomes a node.
+        yield* endpoint(store, "GET", "/api/orders/17");
+        const first = {
+          first: yield* store.intentNodePaths("i-first"),
+          second: yield* store.intentNodePaths("i-second"),
+          // The seeded intent named none either: it is one of the target's.
+          seeded: yield* store.intentNodePaths("intent-1"),
+        };
+        // From here on a list is asked for; a caller that passes none is not checked, and
+        // a second host is not handed to what such a caller left nodeless.
+        const none = yield* refused(addIntent(store, "i-none", []));
+        yield* addIntent(store, "i-fixture");
+        yield* store.recordAsset(CALLER, {
+          operationId: nextOperation(),
+          kind: "endpoint",
+          url: "http://admin.shop.test:9090/health",
+          method: "GET",
+          note: "a second host",
+        });
+        return {
+          empty,
+          refusedRecord: refusedRecord.reason,
+          stillEmpty,
+          first,
+          none: none.reason,
+          later: {
+            first: yield* store.intentNodePaths("i-first"),
+            fixture: yield* store.intentNodePaths("i-fixture"),
+          },
+          hosts: (yield* store.surfaceTree(TARGET))
+            .filter((node) => node.level === "host")
+            .map((node) => node.path),
+          rows: yield* sql<{
+            intent_id: string;
+            position: number;
+          }>`SELECT intent_id, position FROM intent_nodes ORDER BY intent_id, position`,
+        };
+      }),
+    );
+    expect(read.empty).toEqual([]);
+    expect(read.refusedRecord).toBe("invalid");
+    expect(read.stillEmpty).toEqual([]);
+    expect(read.first).toEqual({
+      first: [HOST],
+      second: [HOST],
+      seeded: [HOST],
+    });
+    expect(read.none).toBe("invalid");
+    expect(read.hosts).toEqual(["admin.shop.test:9090", HOST]);
+    expect(read.later).toEqual({ first: [HOST], fixture: [] });
+    expect(read.rows).toEqual([
+      { intent_id: "i-first", position: 0 },
+      { intent_id: "i-second", position: 0 },
+      { intent_id: "intent-1", position: 0 },
+    ]);
   });
 
   test("an intent follows its nodes through the operator's corrections: a merge moves it to the template, and a node emptied by a split hands its intents to its parent", async () => {
@@ -2581,6 +2664,111 @@ describe("the nodes an intent names (surface tree ST2)", () => {
     expect(
       read.tree.filter((line) => line.includes("shop.test:8080/acme")),
     ).toEqual([]);
+  });
+
+  test("a gRPC declaration on one asset of a node that holds another: the intent keeps that node and gains the method's, and moves off it only when its last asset has left (ST2 review 1, L6)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Get");
+        yield* endpoint(store, "POST", "/acme.v1.Orders/List");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/acme.v1.Orders/Get`, `${HOST}/acme.v1.Orders/List`],
+          name: "m",
+        });
+        yield* addIntent(store, "i-orders", [
+          `POST ${HOST}/acme.v1.Orders/{m}`,
+        ]);
+        // One that names the method's node already gains nothing: one row, not two.
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Get", {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/Get",
+        });
+        const one = yield* store.intentNodePaths("i-orders");
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Get", {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/Get",
+        });
+        const again = yield* store.intentNodePaths("i-orders");
+        const treeOne = yield* treeLines(store);
+        yield* endpoint(store, "POST", "/acme.v1.Orders/List", {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/List",
+        });
+        return {
+          one,
+          again,
+          treeOne,
+          both: yield* store.intentNodePaths("i-orders"),
+          tree: yield* treeLines(store),
+          positions: (yield* sql<{
+            position: number;
+          }>`SELECT position FROM intent_nodes WHERE intent_id = 'i-orders'
+              ORDER BY position`).map((row) => row.position),
+        };
+      }),
+    );
+    // List is still a plain endpoint under the template: the intent is about it too.
+    expect(read.one).toEqual([
+      `POST ${HOST}/acme.v1.Orders/{m}`,
+      `${HOST} grpc:/acme.v1.Orders/Get`,
+    ]);
+    expect(read.again).toEqual(read.one);
+    expect(read.treeOne).toContain(
+      `POST ${HOST}/acme.v1.Orders/{m} [operation] 1/0`,
+    );
+    // Its last asset left: the node is gone, and the intent is on the two methods.
+    expect(read.both).toEqual([
+      `${HOST} grpc:/acme.v1.Orders/List`,
+      `${HOST} grpc:/acme.v1.Orders/Get`,
+    ]);
+    expect(read.positions).toEqual([0, 1]);
+    expect(read.tree.filter((line) => line.includes(`${HOST}/acme`))).toEqual(
+      [],
+    );
+  });
+
+  test("a host an intent names is kept when it is emptied: the intent has no node above it to go to (ST2 review 1, L2)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Get");
+        yield* addIntent(store, "i-host", [HOST]);
+        /*
+         * No write of the store empties a host — an asset always hangs on it or under it —
+         * so the state is made by hand: a second host that holds the endpoint's REST nodes
+         * and the intent, and nothing else. Declaring the endpoint a gRPC method then
+         * re-hangs its asset under the host its URL names, and prunes the old nodes up to
+         * the host that was made here.
+         */
+        yield* sql`INSERT INTO surface_nodes
+            (id, target_id, parent_id, level, key, protocol, inferred_template, created_at)
+          VALUES ('nod_old_host', ${TARGET}, NULL, 'host', 'old.test:8080', NULL, 0, 1)`;
+        yield* sql`UPDATE surface_nodes SET parent_id = 'nod_old_host'
+                    WHERE key = '/acme.v1.Orders'`;
+        yield* sql`UPDATE intent_nodes SET node_id = 'nod_old_host'
+                    WHERE intent_id = 'i-host'`;
+        const before = yield* treeLines(store);
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Get", {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/Get",
+        });
+        return {
+          before,
+          named: yield* store.intentNodePaths("i-host"),
+          tree: yield* treeLines(store),
+        };
+      }),
+    );
+    expect(read.before).toContain(
+      "POST old.test:8080/acme.v1.Orders/Get [operation] 1/0",
+    );
+    // Its REST nodes are gone; the host they were under is not, and the intent is on it.
+    expect(read.named).toEqual(["old.test:8080"]);
+    expect(read.tree.filter((line) => line.startsWith("old.test"))).toEqual([
+      "old.test:8080 [host] 0/0",
+    ]);
+    expect(read.tree).toContain(
+      `${HOST} grpc:/acme.v1.Orders/Get [operation] 1/0`,
+    );
   });
 
   test("an attempt is stamped with how its worker gets its observations when the caller says; one started without is not", async () => {
@@ -2779,8 +2967,10 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
         };
       }),
     );
+    // The host is named by i-orders and by the seeded intent, which was made before the
+    // tree had a node and so was given its first host (M1).
     expect(read.whole).toEqual([
-      `0 ${HOST} 1/3 i1`,
+      `0 ${HOST} 1/3 i2`,
       `1 ${HOST}/api 0/2 i0`,
       `2 ${HOST}/api/cart 0/1 i0`,
       `3 POST ${HOST}/api/cart 1/1 i0`,
@@ -2792,7 +2982,7 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
     ]);
     // Another goal sees its own one observation and none of this goal's intents.
     expect(read.theirs).toEqual([
-      `0 ${HOST} 0/1 i0`,
+      `0 ${HOST} 0/1 i1`,
       `1 ${HOST}/api 0/1 i0`,
       `2 ${HOST}/api/orders 0/1 i0`,
       `3 ${HOST}/api/orders/{id} 0/1 i0`,
@@ -2803,7 +2993,7 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
       `2 ${HOST}/api/cart 0/1 i0`,
       `2 ${HOST}/api/orders 0/2 i0`,
     ]);
-    expect(read.top).toEqual([`0 ${HOST} 1/3 i1`]);
+    expect(read.top).toEqual([`0 ${HOST} 1/3 i2`]);
     expect(read.unknown.reason).toBe("unknown_path");
     expect(read.noGoal).toEqual([]);
   });

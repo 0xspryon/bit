@@ -76,15 +76,24 @@ export const WORKER_PULLED_READS_HEADING = "READ WHAT IS ALREADY RECORDED";
  * (`sessionState.ts`).
  *
  * `nodes` are the intent's node paths as the tree stood when the session was opened. An
- * intent made while the target's tree was empty names none, and is told so.
+ * intent names none only while its target's tree is empty, and is told so — and told what
+ * changes that: the first record makes the target's host a node, and the store gives it to
+ * every intent that names none (ST2 review 1, M1).
  */
 export const workerPulledReads = (nodes: readonly string[]): string =>
   nodes.length === 0
     ? `${WORKER_PULLED_READS_HEADING}
 
 bit does not hand you this goal's earlier observations: you read them yourself, from the
-target's surface tree. Your intent names no node of that tree yet, so there is nothing to
-read first. read_intent(your intent id) names its nodes if that changes.`
+target's surface tree. Nothing is recorded of this target yet, so that tree has no node,
+your intent names none and there is nothing to read first.
+
+That changes with the first asset or observation anyone records, you included: the
+target's host becomes a node, and your intent names it from then on.
+read_intent(your intent id) lists it under nodes. From then on, before you record an
+observation, and when bit tells you your harness compacted this conversation, call
+read_node_observations(path) with each path it lists: you get what other workers
+recorded there, one line each, and the nodes below that hold more.`
     : `${WORKER_PULLED_READS_HEADING}
 
 bit does not hand you this goal's earlier observations: you read them yourself, from the

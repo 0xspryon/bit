@@ -405,8 +405,9 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
         .filter((line) => line.startsWith("- ")),
     ).toEqual([
       // The host: o9 tested it, and eight of the nine tested something on or below it
-      // (o8 links nothing).
-      "- shop.test:8080 · 1 observation here, 8 with those below",
+      // (o8 links nothing). The fixture's two intents were made before the tree had a
+      // node, so they name its first host (ST2 review 1, M1).
+      "- shop.test:8080 · 1 observation here, 8 with those below · 2 intents",
       "- GET shop.test:8080/api/orders/{id} · 2 observations",
       "- shop.test:8080/cart · no observations here, 6 below",
       // The open intent names this node.
@@ -882,7 +883,7 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
         .split("\n")
         .filter((line) => line.startsWith("- ")),
     ).toEqual([
-      "- shop.test:8080 · no observations here, 3 below",
+      "- shop.test:8080 · no observations here, 3 below · 1 intent",
       // `plain` declared no operation: it is on the endpoint itself.
       "- POST shop.test:8080/graphql · 1 observation here, 3 with those below",
       "- POST shop.test:8080/graphql graphql:Mutation.refundOrder · 1 observation",
@@ -922,19 +923,19 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
         .split("\n")
         .filter((line) => line.startsWith("- "));
     expect(paths(read.before.rendered)).toEqual([
-      "- shop.test:8080 · no observations here, 1 below",
+      "- shop.test:8080 · no observations here, 1 below · 1 intent",
       "- GET shop.test:8080/api/orders/{id} · 1 observation",
     ]);
     expect(flowsOf(read.before.rendered)).toEqual([]);
     // Split: the literal is a node of its own beside the template.
     expect(paths(read.split.rendered)).toEqual([
-      "- shop.test:8080 · no observations here, 1 below",
+      "- shop.test:8080 · no observations here, 1 below · 1 intent",
       "- shop.test:8080/api/orders · no observations here, 1 below",
       "- GET shop.test:8080/api/orders/2024 · 1 observation",
       "- GET shop.test:8080/api/orders/{id} · 1 observation",
     ]);
     expect(paths(read.merged.rendered)).toEqual([
-      "- shop.test:8080 · no observations here, 1 below",
+      "- shop.test:8080 · no observations here, 1 below · 1 intent",
       "- GET shop.test:8080/api/orders/{order} · 1 observation",
     ]);
   });

@@ -12020,11 +12020,95 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
       );
       const prompt = promptOf(world, started.harnessSessionId);
       expect(prompt).toContain(workerPulledReads([]));
-      expect(prompt).toContain("Your intent names no node of that tree yet");
+      expect(prompt).toContain(
+        "Nothing is recorded of this target yet, so that tree has no node",
+      );
       // Nothing to read first, so its task says nothing of it.
       const task = await wholeTaskOf(world, started.attemptId);
       expect("read_first" in task.task).toBe(false);
       await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("pulled, on an intent made while the tree was empty: the first record gives it the target's host — its task then opens with the read, and the next worker's instructions name the host (ST2 review 1, M1)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = false;
+      const intentId = await seed(world, 1);
+      await workerObservations(world, "pulled");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      expect(promptOf(world, started.harnessSessionId)).toContain(
+        workerPulledReads([]),
+      );
+      expect(
+        "read_first" in (await wholeTaskOf(world, started.attemptId)).task,
+      ).toBe(false);
+      // The target's first record, by another goal's worker: its host becomes a node.
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          yield* store.seedAttempt({
+            targetId: TARGET,
+            goalId: "goal-tree",
+            goal: "Map the shop.",
+            intentId: "int-tree",
+            question: "What does the shop expose?",
+            attemptId: "att-tree",
+            workerId: "worker-tree",
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt-5.6-sol",
+            modelOptions: null,
+            harnessSessionId: "ses_tree",
+          });
+          yield* store.recordAsset(
+            {
+              _tag: "attempt",
+              callerScope: `${TARGET}/att-tree`,
+              targetId: TARGET,
+              intentId: "int-tree",
+              attemptId: "att-tree",
+              harnessSessionId: "ses_tree",
+              workerId: "worker-tree",
+              attemptFence: 0,
+            },
+            {
+              operationId: "op-tree-asset",
+              kind: "endpoint",
+              url: "http://shop.test:8080/api/orders/17",
+              method: "GET",
+              note: "found while mapping",
+            },
+          );
+        }),
+      );
+      // The running worker's task names the host from its next read on.
+      expect(
+        (await wholeTaskOf(world, started.attemptId)).task["read_first"],
+      ).toEqual({ what: WORKER_READ_FIRST, nodes: ["shop.test:8080"] });
+      // The next worker of the intent, in a fresh session, is told to read it.
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      const next = await resumedOk(world, intentId, started.attemptId);
+      expect(next.harnessSessionId).not.toBe(started.harnessSessionId);
+      const prompt = promptOf(world, next.harnessSessionId);
+      expect(prompt).toContain(workerPulledReads(["shop.test:8080"]));
+      expect(prompt).toContain(
+        "Your intent is about this node:\n- shop.test:8080",
+      );
+      expect(
+        (await wholeTaskOf(world, next.attemptId)).task["read_first"],
+      ).toEqual({ what: WORKER_READ_FIRST, nodes: ["shop.test:8080"] });
+      await release(world, next.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }

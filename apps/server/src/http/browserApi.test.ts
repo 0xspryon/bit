@@ -5007,7 +5007,8 @@ describe("a goal's intents", () => {
         }>
       ).map((intent) => [intent.intentId, intent.nodes]),
     ).toEqual([
-      ["int_seed", []],
+      // Made before the tree had a node: given its first host (ST2 review 1, M1).
+      ["int_seed", ["shop.test:8080"]],
       [
         String(created.body["intentId"]),
         ["GET shop.test:8080/api/orders/{id}", "shop.test:8080"],
