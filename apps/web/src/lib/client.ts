@@ -255,6 +255,11 @@ export const REFUSAL_TAGS = new Set([
   "TriageNotFound",
   "TriageActionRefused",
   "TriageRunNotFound",
+  // The surface tree's two answers (surface tree ST1): a node path that names no node,
+  // with the nearest that exist, and a merge or split the tree cannot do as asked. No
+  // screen calls those routes yet; when one does, both are sentences it shows.
+  "SurfacePathUnknown",
+  "SurfaceChangeRefused",
   // A goal briefing over the configured ceiling. **It has to be here or the panel lies.**
   // The server built the briefing, measured it, and declined to hand it over — that is an
   // answer carrying two numbers the panel prints, and classifying it as transport trouble

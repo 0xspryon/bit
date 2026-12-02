@@ -814,3 +814,118 @@ describe("the untested-endpoints hint waits for the goal's first observation (go
     expect(read.after.briefing.untestedEndpoints?.inScope).toBe(1);
   });
 });
+
+describe("the briefing reads the surface tree (surface tree ST1)", () => {
+  const sectionOf = (rendered: string, heading: string): string => {
+    const from = rendered.indexOf(heading);
+    return rendered.slice(from, rendered.indexOf("\n## ", from + 1));
+  };
+  const flowsOf = (rendered: string): readonly string[] =>
+    [...rendered.matchAll(/\[flow: ([^\]]+)\]/gu)].map(
+      (match) => match[1] ?? "",
+    );
+
+  test("an observation that declared operations is named by them in its flow and listed per operation under the endpoint; one that declared none is the endpoint's own line", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const worker = yield* seedIntent(store, "intent-1", "Refunds?");
+        const graphql = (
+          key: string,
+          relation: "tested" | "used" = "tested",
+        ): ObservationAssetInput => ({
+          url: `${SHOP}/graphql`,
+          method: "POST",
+          relation,
+          operation: { protocol: "graphql", key },
+        });
+        const both = yield* observe(
+          store,
+          worker,
+          "both",
+          "refundOrder refunds another shopper's order.",
+          "positive",
+          [
+            used("/login"),
+            graphql("Query.orders"),
+            graphql("Mutation.refundOrder"),
+          ],
+        );
+        const query = yield* observe(
+          store,
+          worker,
+          "query",
+          "orders lists only the caller's orders.",
+          "negative",
+          [graphql("Query.orders")],
+        );
+        const plain = yield* observe(
+          store,
+          worker,
+          "plain",
+          "The endpoint refuses introspection.",
+          "negative",
+          [tested("/graphql")],
+        );
+        return { both, query, plain, built: yield* buildGoalBriefing(GOAL) };
+      }),
+    );
+    const { rendered } = read.built;
+    expect(flowsOf(rendered)).toEqual([
+      "POST /login → POST /graphql graphql:Query.orders → POST /graphql graphql:Mutation.refundOrder",
+    ]);
+    const coverage = sectionOf(rendered, "## Coverage by asset").split("\n");
+    const at = coverage.findIndex((line) =>
+      line.startsWith("#### POST /graphql ["),
+    );
+    expect(coverage.slice(at + 1, at + 4)).toEqual([
+      `- ${read.plain} negative`,
+      `- graphql:Mutation.refundOrder: ${read.both} positive`,
+      `- graphql:Query.orders: ${read.both} positive, ${read.query} negative`,
+    ]);
+  });
+
+  test("an operator's split shows: two order ids the inference put under one {id} are two lines once one is split out", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const worker = yield* seedIntent(store, "intent-1", "Orders?");
+        yield* observe(store, worker, "a", "Order 1 is private.", "negative", [
+          tested("/api/orders/1", "GET"),
+          tested("/api/orders/2024", "GET"),
+        ]);
+        const before = yield* buildGoalBriefing(GOAL);
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: "shop.test:8080/api/orders/{id}",
+          segments: ["2024"],
+        });
+        const split = yield* buildGoalBriefing(GOAL);
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [
+            "shop.test:8080/api/orders/2024",
+            "shop.test:8080/api/orders/{id}",
+          ],
+          name: "order",
+        });
+        return { before, split, merged: yield* buildGoalBriefing(GOAL) };
+      }),
+    );
+    const headings = (rendered: string) =>
+      sectionOf(rendered, "## Coverage by asset")
+        .split("\n")
+        .filter((line) => line.startsWith("#### "))
+        // Without the asset ids and scope each endpoint carries in brackets.
+        .map((line) => line.slice(5).replace(/ \[[^\]]*\]/gu, ""));
+    expect(headings(read.before.rendered)).toEqual([
+      "GET /api/orders/{id} — 2 endpoints: /api/orders/1, /api/orders/2024",
+    ]);
+    expect(flowsOf(read.before.rendered)).toEqual([]);
+    // Split: the literal is an endpoint of its own, and the template has one member left,
+    // which a line names as the request it was.
+    expect(headings(read.split.rendered)).toEqual([
+      "GET /api/orders/1",
+      "GET /api/orders/2024",
+    ]);
+    expect(headings(read.merged.rendered)).toEqual([
+      "GET /api/orders/{order} — 2 endpoints: /api/orders/1, /api/orders/2024",
+    ]);
+  });
+});

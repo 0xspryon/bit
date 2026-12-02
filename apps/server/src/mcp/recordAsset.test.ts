@@ -255,6 +255,7 @@ describe("the advertised tool", () => {
       "kind",
       "method",
       "note",
+      "operation",
       "operation_id",
       "url",
     ]);
@@ -648,6 +649,197 @@ describe("none values on the worker's tools", () => {
     });
     expect(endpoint.isError).toBe(true);
     expect(endpoint.text).toContain("method");
+  });
+});
+
+/* ── The operation an endpoint carries (surface tree ST1) ────────────────────────── */
+
+describe("the operation an asset carries, on the wire", () => {
+  const GRAPHQL = "https://ops.acme.test/graphql";
+
+  const surface = () =>
+    runtime.runPromise(
+      Effect.flatMap(ObservationStore, (store) =>
+        Effect.map(store.surfaceTree(BINDING.targetId), (nodes) =>
+          nodes
+            .map((node) => node.path)
+            .filter((path) => path.includes("ops.acme.test")),
+        ),
+      ),
+    );
+
+  test("both tools advertise operation as optional — an object of protocol and key, or null — and say what a key looks like", async () => {
+    const tools =
+      (
+        (await rpc("tools/list", {})).body?.["result"] as {
+          tools?: Array<{
+            name: string;
+            description: string;
+            inputSchema: {
+              properties: Record<string, Record<string, unknown>>;
+              required?: string[];
+            };
+          }>;
+        }
+      )?.tools ?? [];
+    const asset = tools.find((each) => each.name === "record_asset");
+    expect(asset?.inputSchema.required ?? []).not.toContain("operation");
+    const advertised = asset?.inputSchema.properties["operation"];
+    const branches = (advertised?.["anyOf"] ?? []) as Array<
+      Record<string, unknown>
+    >;
+    expect(
+      branches.filter((branch) => JSON.stringify(branch) === '{"type":"null"}'),
+    ).toHaveLength(1);
+    const object = branches.find((branch) => branch["type"] === "object") as
+      | {
+          properties: Record<string, Record<string, unknown>>;
+          required: string[];
+        }
+      | undefined;
+    expect(Object.keys(object?.properties ?? {}).sort()).toEqual([
+      "key",
+      "protocol",
+    ]);
+    expect([...(object?.required ?? [])].sort()).toEqual(["key", "protocol"]);
+    expect(object?.properties["protocol"]?.["enum"]).toEqual([
+      "rest",
+      "graphql",
+      "grpc",
+      "jsonrpc",
+      "mcp",
+    ]);
+    expect(String(advertised?.["description"])).toContain(
+      "Mutation.refundOrder",
+    );
+    expect(asset?.description).toContain("Call this once per operation");
+    // The same field on each asset link of an observation.
+    expect(
+      JSON.stringify(
+        tools.find((each) => each.name === "record_observation")?.inputSchema
+          .properties["assets"],
+      ),
+    ).toContain("/package.Service/Method");
+  });
+
+  test("record_asset records each operation under the one endpoint; null is the same as leaving it out; a key bit cannot read is refused with a valid one and nothing is written", async () => {
+    const send = (
+      operationId: string,
+      operation: unknown,
+      url: string = GRAPHQL,
+    ) =>
+      record({
+        operation_id: operationId,
+        kind: "endpoint",
+        url,
+        method: "POST",
+        note: "The app's GraphQL endpoint.",
+        ...(operation === undefined ? {} : { operation }),
+      });
+    const mutation = await send("op-operation-1", {
+      protocol: "graphql",
+      key: "Mutation.refundOrder",
+    });
+    expect(mutation.isError).toBe(false);
+    expect(mutation.data["created"]).toBe(true);
+    const query = await send("op-operation-2", {
+      protocol: "graphql",
+      key: "Query.orders",
+    });
+    // The same asset: an operation is not a second endpoint.
+    expect(query.data["asset_id"]).toBe(mutation.data["asset_id"]);
+    expect(query.data["created"]).toBe(false);
+    const nulled = await send("op-operation-3", null);
+    expect(nulled.isError).toBe(false);
+    expect(nulled.data["asset_id"]).toBe(mutation.data["asset_id"]);
+
+    const before = (await storedAssets()).length;
+    const bad = await send(
+      "op-operation-bad",
+      { protocol: "graphql", key: "refundOrder" },
+      "https://ops.acme.test/other",
+    );
+    expect(bad.isError).toBe(true);
+    expect(bad.data["reason"]).toBe("invalid");
+    expect(String(bad.data["detail"])).toContain(
+      "operation: 'refundOrder' is not a GraphQL schema coordinate",
+    );
+    expect(String(bad.data["detail"])).toContain("Mutation.refundOrder");
+    // A protocol off the list never reaches the store: the decoder names the list.
+    const unknown = await send(
+      "op-operation-soap",
+      { protocol: "soap", key: "GetOrder" },
+      "https://ops.acme.test/other",
+    );
+    expect(unknown.isError).toBe(true);
+    expect(unknown.text).toContain("graphql");
+    expect((await storedAssets()).length).toBe(before);
+
+    expect(await surface()).toEqual([
+      "ops.acme.test:443",
+      "ops.acme.test:443/graphql",
+      "POST ops.acme.test:443/graphql",
+      "POST ops.acme.test:443/graphql graphql:Mutation",
+      "POST ops.acme.test:443/graphql graphql:Mutation.refundOrder",
+      "POST ops.acme.test:443/graphql graphql:Query",
+      "POST ops.acme.test:443/graphql graphql:Query.orders",
+    ]);
+  });
+
+  test("record_observation takes an operation on each asset link, and a bad key refuses the observation naming the entry", async () => {
+    const observe = async (operationId: string, assets: unknown[]) =>
+      outcomeOf(
+        (
+          await rpc("tools/call", {
+            name: "record_observation",
+            arguments: multiCaseWireArgs({
+              operation_id: operationId,
+              outcome: "negative",
+              assets,
+            }),
+          })
+        ).body,
+      );
+    const RPC = "https://ops.acme.test/rpc";
+    const refused = await observe("op-operation-obs-bad", [
+      { url: RPC, method: "POST", relation: "tested", operation: null },
+      {
+        url: RPC,
+        method: "POST",
+        relation: "tested",
+        operation: { protocol: "jsonrpc", key: "orders refund" },
+      },
+    ]);
+    expect(refused.isError).toBe(true);
+    expect(String(refused.data["detail"])).toContain(
+      "assets[1].operation: 'orders refund' is not a JSON-RPC method",
+    );
+    expect(await surface()).not.toContain("ops.acme.test:443/rpc");
+
+    const recorded = await observe("op-operation-obs", [
+      {
+        url: RPC,
+        method: "POST",
+        relation: "tested",
+        operation: { protocol: "jsonrpc", key: "orders.refund" },
+      },
+      {
+        url: RPC,
+        method: "POST",
+        relation: "tested",
+        operation: { protocol: "jsonrpc", key: "orders.list" },
+      },
+    ]);
+    expect(recorded.isError).toBe(false);
+    // One endpoint linked, whatever it carried: the result is the asset link's, unchanged.
+    expect(recorded.data["assets"]).toHaveLength(1);
+    expect((await surface()).filter((path) => path.includes("/rpc"))).toEqual([
+      "ops.acme.test:443/rpc",
+      "POST ops.acme.test:443/rpc",
+      "POST ops.acme.test:443/rpc jsonrpc:orders",
+      "POST ops.acme.test:443/rpc jsonrpc:orders.list",
+      "POST ops.acme.test:443/rpc jsonrpc:orders.refund",
+    ]);
   });
 });
 
