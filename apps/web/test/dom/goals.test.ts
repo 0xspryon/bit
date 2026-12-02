@@ -1241,6 +1241,149 @@ describe("a goal's Settings tab (H6)", () => {
     });
   });
 
+  /* ── The butler's row (surface tree ST3b-1) ──────────────────────────────── */
+
+  const butlerField = () =>
+    document.querySelector<HTMLElement>('[data-field="butler"]') ?? undefined;
+  const butlerPill = () =>
+    butlerField()?.querySelector<HTMLElement>(
+      'button[aria-label^="Butler harness, model and thinking"]',
+    ) ?? undefined;
+  const withButler = (
+    pill: GoalSettings["butler"]["pill"],
+    main: GoalSettings["butler"]["pill"] = {
+      harness: "claude-code",
+      model: null,
+      thinking: "high",
+    },
+    definitionId = "butler",
+  ): GoalSettings => {
+    const base = builtInGoalSettings();
+    return {
+      ...base,
+      plannerChain: base.plannerChain.map((entry) => ({
+        ...entry,
+        pill: main,
+      })),
+      butler: { definitionId, pill },
+    };
+  };
+  const openButler = async (settings: GoalSettings) => {
+    const result = await open([COUPON]);
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(goalSettingsView({ goalId, settings }));
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    return result;
+  };
+
+  test("the Butler row leads the Planner section: its definition, and a pill that follows the main agent's until it names its own", async () => {
+    await openButler(
+      withButler({ harness: null, model: null, thinking: null }),
+    );
+    const section = document
+      .querySelector("#settings-planner")
+      ?.closest("section");
+    // Before the chain, since it runs before it.
+    const field = butlerField();
+    const chain = section?.querySelector(".chain-field");
+    expect(field).toBeDefined();
+    expect(
+      (field?.compareDocumentPosition(chain as Node) ?? 0) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(text(field?.querySelector(".about") ?? undefined)).toBe(
+      "Butler Runs before the chain, in a session of its own, only when a worker of the goal is running or a note of yours is unresolved: it steers or stops a worker going astray and resolves housekeeping notes. A round with neither skips it. A change applies from the next round.",
+    );
+    expect(
+      field?.querySelector(".worker-definition")?.getAttribute("aria-label"),
+    ).toBe("Butler definition: butler");
+    // No harness or model of its own: it reads as the main agent's pill, and says so.
+    expect(text(butlerPill())).toBe("Claude Code › claude-sonnet-5 › High");
+    expect(
+      text(field?.querySelector('[data-butler="follows"]') ?? undefined),
+    ).toBe("Same as the main agent");
+    expect(
+      field?.querySelector(".pill-picker")?.getAttribute("title") ?? "",
+    ).toStartWith(
+      "Same as the main agent: Claude Code › claude-sonnet-5 › High. Pick a harness or a model to give it its own.",
+    );
+    expect(text(field)).not.toContain("Use the main agent's");
+    expect(text(document)).not.toContain("to fix before saving");
+  });
+
+  test("a butler on a pill of its own shows it, and Use the main agent's clears it; the save sends the row", async () => {
+    const { fake } = await openButler(
+      withButler({
+        harness: "pi",
+        model: "openai/gpt-5.6-sol",
+        thinking: null,
+      }),
+    );
+    expect(text(butlerPill())).toBe("Pi › openai/gpt-5.6-sol");
+    expect(butlerField()?.querySelector('[data-butler="follows"]')).toBeNull();
+    click(button("Use the main agent's", butlerField()));
+    await settle();
+    expect(text(butlerPill())).toBe("Claude Code › claude-sonnet-5 › High");
+    expect(
+      text(
+        butlerField()?.querySelector('[data-butler="follows"]') ?? undefined,
+      ),
+    ).toBe("Same as the main agent");
+    click(button("Save"));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "saveGoalSettings");
+    const draft = sent?.args[3] as { settings: GoalSettings };
+    expect(draft.settings.butler).toEqual({
+      definitionId: "butler",
+      pill: { harness: null, model: null, thinking: null },
+    });
+  });
+
+  test("a thinking level of its own is kept on the main agent's model, and said in the pill's title", async () => {
+    await openButler(
+      withButler({ harness: null, model: null, thinking: "max" }),
+    );
+    expect(text(butlerPill())).toBe("Claude Code › claude-sonnet-5 › Max");
+    expect(
+      text(
+        butlerField()?.querySelector('[data-butler="follows"]') ?? undefined,
+      ),
+    ).toBe("Same as the main agent");
+    expect(
+      butlerField()?.querySelector(".pill-picker")?.getAttribute("title") ?? "",
+    ).toContain("(its own thinking level)");
+  });
+
+  test("a butler definition this target does not load is marked on its row and holds Save", async () => {
+    await openButler(
+      withButler(
+        { harness: null, model: null, thinking: null },
+        undefined,
+        "night-butler",
+      ),
+    );
+    expect(
+      [...(butlerField()?.querySelectorAll(".field-problem") ?? [])].map(
+        (each) => text(each),
+      ),
+    ).toEqual([
+      "The butler names 'night-butler', which is not in this target's loaded agent definitions.",
+    ]);
+    expect(
+      butlerField()?.querySelector(".worker-definition")?.className ?? "",
+    ).toContain("missing");
+    // Placed on the row, so the footer counts it as marked above.
+    document
+      .querySelector<HTMLInputElement>("#settings-plan-automatically")
+      ?.click();
+    await settle();
+    expect(text()).toContain(
+      "One thing to fix before saving: it is marked above.",
+    );
+    expect((button("Save") as HTMLButtonElement).disabled).toBe(true);
+  });
+
   test("the two compaction settings sit with the workers: said in full, sent on a save, and a number out of range holds Save (findings loop PC)", async () => {
     const { fake } = await open([COUPON], {
       goal: "goal_coupon",
@@ -1846,6 +1989,53 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     const draft = sent?.args[2] as { version: number; settings: GoalSettings };
     expect(draft.version).toBe(7);
     expect(draft.settings.plannerChain.length).toBe(2);
+  });
+
+  test("the Butler row is a goal default too: shown as stored, on its own pill, and saved with the defaults (surface tree ST3b-1)", async () => {
+    const { app, fake } = await open([COUPON]);
+    fake.onGoalDefaults = (_b, targetId) =>
+      ok(
+        goalDefaultsView({
+          targetId,
+          version: 4,
+          settings: {
+            ...builtInGoalSettings(),
+            butler: {
+              definitionId: "butler",
+              pill: { harness: "claude-code", model: null, thinking: null },
+            },
+          },
+        }),
+      );
+    app.openTargetSettings();
+    await settle();
+    const field = document.querySelector<HTMLElement>('[data-field="butler"]');
+    expect(
+      field?.querySelector(".worker-definition")?.getAttribute("aria-label"),
+    ).toBe("Butler definition: butler");
+    expect(
+      text(
+        field?.querySelector(
+          'button[aria-label^="Butler harness, model and thinking"]',
+        ) ?? document,
+      ),
+    ).toBe("Claude Code › claude-sonnet-5 › Default");
+    // Its own pill, so it does not say it follows the main agent's.
+    expect(field?.querySelector('[data-butler="follows"]')).toBeNull();
+    click(button("Use the main agent's", field ?? document));
+    await settle();
+    expect(
+      text(field?.querySelector('[data-butler="follows"]') ?? document),
+    ).toBe("Same as the main agent");
+    click(button("Save"));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "saveGoalDefaults");
+    const draft = sent?.args[2] as { version: number; settings: GoalSettings };
+    expect(draft.version).toBe(4);
+    expect(draft.settings.butler).toEqual({
+      definitionId: "butler",
+      pill: { harness: null, model: null, thinking: null },
+    });
   });
 
   test("the two compaction settings are goal defaults too: shown as stored, saved with the defaults (findings loop PC)", async () => {

@@ -39,9 +39,10 @@
     /**
      * The role it picks for (bug-forge D): a worker, or the planner chain's main agent — so
      * the operator can pick another main agent before deleting one (A10 T7b) — or the
-     * triager that checks a worker's positives (findings loop F4, A15).
+     * triager that checks a worker's positives (findings loop F4, A15), or the butler that
+     * runs before a round's chain (surface tree ST3b-1).
      */
-    role?: "worker" | "main" | "triager";
+    role?: "worker" | "main" | "triager" | "butler";
     disabled?: boolean;
     ondefinition?: ((action: DefinitionAction) => void) | undefined;
     onchange: (definitionId: string) => void;

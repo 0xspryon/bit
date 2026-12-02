@@ -28,6 +28,7 @@
     MIN_HAND_OFF_COMPACTIONS,
     MIN_INTENTS_PER_ROUND,
     MIN_NOT_MET_ROUNDS,
+    butlerPillFor,
     goalSettingsCheck,
     problemsAt,
     type AgentDefinitionView,
@@ -125,6 +126,10 @@
     }),
   );
   let problems = $derived(check.problems);
+  /** The butler names a harness or a model of its own; otherwise it follows the main agent. */
+  let butlerOwn = $derived(
+    draft.butler.pill.harness !== null || draft.butler.pill.model !== null,
+  );
   /**
    * The triager would run on the model the default worker runs on (A15 S3): a check by the
    * model that made the claim adds little. A warning, never a block; compared against the
@@ -193,6 +198,7 @@
     path === "maxConcurrent" ||
     path.startsWith("defaultWorker") ||
     path.startsWith("triager") ||
+    path.startsWith("butler") ||
     path.startsWith("compaction") ||
     (showGoalAgent && path === "goalAgent");
   /**
@@ -395,6 +401,63 @@
 
   <section aria-labelledby="settings-planner">
     <h2 id="settings-planner">Planner</h2>
+    <!-- The stage before the chain (surface tree ST3b-1): its definition and its pill. -->
+    <div class="field" data-field="butler">
+      <div class="about">
+        <h3>Butler</h3>
+        <p>
+          Runs before the chain, in a session of its own, only when a worker of
+          the goal is running or a note of yours is unresolved: it steers or
+          stops a worker going astray and resolves housekeeping notes. A round
+          with neither skips it. A change applies from the next round.
+        </p>
+      </div>
+      <div class="control pills">
+        <WorkerDefinitionPicker
+          value={draft.butler.definitionId}
+          {definitions}
+          disabled={!editable}
+          role="butler"
+          label="Butler definition"
+          {ondefinition}
+          onchange={(definitionId) =>
+            edit({ butler: { ...draft.butler, definitionId } })}
+        />
+        <ModelPillPicker
+          value={draft.butler.pill}
+          {instances}
+          disabled={!editable}
+          role="butler"
+          label="Butler harness, model and thinking"
+          subject="The butler"
+          note="Saved with these settings; it applies from the next round."
+          inherit={{ pill: butlerPillFor(draft), from: "the main agent" }}
+          onchange={(next) => edit({ butler: { ...draft.butler, pill: next } })}
+        />
+        {#if butlerOwn}
+          {#if editable}
+            <button
+              type="button"
+              class="follow"
+              title="Clears the butler's own harness and model, so it runs on whatever the main agent runs on."
+              onclick={() =>
+                edit({
+                  butler: {
+                    ...draft.butler,
+                    pill: { harness: null, model: null, thinking: null },
+                  },
+                })}>Use the main agent's</button
+            >
+          {/if}
+        {:else}
+          <span class="follows" data-butler="follows"
+            >Same as the main agent</span
+          >
+        {/if}
+        {@render fieldProblems("butler")}
+      </div>
+    </div>
+
     <div class="chain-field">
       <div class="chain-head">
         <h3>Planner chain</h3>
@@ -824,6 +887,29 @@
   .applies {
     color: var(--text-faint);
     font: 400 11px/15px var(--font-sans);
+  }
+  /* The butler's pill follows the main agent's: said beside it, in the same quiet words. */
+  .follows {
+    align-self: center;
+    color: var(--text-faint);
+    font: 400 11px/15px var(--font-sans);
+  }
+  .follow {
+    align-self: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    font: 400 11px/15px var(--font-sans);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .follow:hover {
+    color: var(--text-base);
+  }
+  .follow:focus-visible {
+    outline: 2px solid var(--border-focus, currentColor);
+    outline-offset: 2px;
   }
   /* Under the goal's own Run at most, a line of its own (goal port W1). */
   .target-max {

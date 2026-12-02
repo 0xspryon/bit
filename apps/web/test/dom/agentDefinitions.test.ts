@@ -147,6 +147,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       "Importer 1 role: importer",
       "Goal agent 1 role: goal",
       "Planner main agent 1 role: main",
+      "Butler 1 role: butler",
       "Challenger 4 role: challenger",
       "Worker 1 role: worker",
       "Triager 1 role: triager",
@@ -510,7 +511,15 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       [...document.querySelectorAll(".panel .role .mono")].map((each) =>
         text(each),
       ),
-    ).toEqual(["importer", "goal", "main", "challenger", "worker", "triager"]);
+    ).toEqual([
+      "importer",
+      "goal",
+      "main",
+      "butler",
+      "challenger",
+      "worker",
+      "triager",
+    ]);
   });
 
   test("a definition opens read-only: its file, the role's real tools, Used by; What bit sends shows the three parts", async () => {
