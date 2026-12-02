@@ -739,6 +739,43 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       ),
     );
 
+  test("a message with a slot stands where the one it replaces stood, ahead of what was queued behind that one (PC review 2, mutant R1)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      // bit's message first, an operator's steer behind it, then bit's newer one.
+      await steerInto(f, ref.id, "m-first", "next_step", "after-compaction");
+      await steerInto(f, ref.id, "m-operator", "next_step");
+      await steerInto(f, ref.id, "m-second", "next_step", "after-compaction");
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length > 0, "the run's outcome");
+      // The newer one keeps bit's place in the queue: it does not go to the back.
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-second"],
+        ["m-operator"],
+      ]);
+      const replay = await Effect.runPromise(f.harness.messages(ref.id));
+      expect(
+        replay
+          .filter((entry) => entry.type === "user")
+          .map((entry) => entry.messageIds),
+      ).toEqual([undefined, ["m-second"], ["m-operator"]]);
+    } finally {
+      await close(f);
+    }
+  });
+
   test("a Stop wins over bit's own message: one still in Pi's queue is withdrawn and never reaches the agent, none is taken in until the operator has spoken, and the operator's own held message runs as ever (PC fix 2, R2-3)", async () => {
     const f = await fixture();
     try {

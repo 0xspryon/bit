@@ -2119,6 +2119,94 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await second.runtime.dispose();
   });
 
+  test("a refused compaction's message is forgotten by the refusal itself, not only by the narration ending: one refused after the session's narration had already ended still leaves the facts owed to the reopening message (PC review 2, mutant R5)", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const steerFails: { now?: "not_found" | "refused" } = {};
+    const storeHold: NonNullable<
+      NonNullable<Parameters<typeof world>[0]>["storeHold"]
+    > = {};
+    const scratch = world({ events, steerIds, steerFails, storeHold });
+    const { ready, root } = scratch;
+    await ready;
+    await scratch.first.runtime.dispose();
+    // One process throughout: what is "on its way" is that process's memory.
+    const first = scratch.make({ continuation: resumable(root) });
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    const session = (await rowOf(first.runtime))?.harnessSessionId ?? "";
+    // The answer's read of the facts is held, so everything below happens before it is sent.
+    const gate = Effect.runSync(Deferred.make<void>());
+    const entered = Effect.runSync(Deferred.make<void>());
+    storeHold.arm = { gate, entered };
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    await Effect.runPromise(Deferred.await(entered));
+    /*
+     * The session's narration ends — a broken stream says nothing about the session, which
+     * is kept — and with it goes the sweep that forgets a session's waiters. Then the
+     * session refuses the message.
+     */
+    await Effect.runPromise(Queue.shutdown(events));
+    await Effect.runPromise(Effect.sleep("60 millis"));
+    steerFails.now = "refused";
+    await Effect.runPromise(Deferred.succeed(gate, undefined));
+    const until = Date.now() + 2_000;
+    while (first.recorder.ended.length < 1 && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(first.recorder.ended).toEqual([session]);
+    expect(first.recorder.prompts).toHaveLength(1);
+    delete steerFails.now;
+    await Effect.runPromise(Effect.sleep("60 millis"));
+
+    const after = await sending(first.runtime, "carry on");
+    expect(after.conversation).toBe("resumed");
+    const carried = lastPrompt(first);
+    expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
+    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(carried).toEndWith("\n\ncarry on");
+    await first.runtime.dispose();
+  });
+
+  test("an operator message that arrives while the compaction's answer is still being built carries no second copy of the facts (PC review 2, mutant R8)", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const storeHold: NonNullable<
+      NonNullable<Parameters<typeof world>[0]>["storeHold"]
+    > = {};
+    const { first, ready } = world({ events, steerIds, storeHold });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    /*
+     * The narrator records the compaction and marks it owed; then the answer reads the facts
+     * it will carry. That read is held: the mark is owed and no message is with the harness
+     * yet, which is the window.
+     */
+    const gate = Effect.runSync(Deferred.make<void>());
+    const entered = Effect.runSync(Deferred.make<void>());
+    storeHold.arm = { gate, entered };
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    await Effect.runPromise(Deferred.await(entered));
+    expect((await compactionsOf(first.runtime)).owed).toBe(1);
+    expect(first.recorder.prompts).toHaveLength(1);
+
+    await sending(first.runtime, "status?");
+    expect(lastPrompt(first)).toBe("status?");
+
+    // The answer goes out with the facts, once.
+    await Effect.runPromise(Deferred.succeed(gate, undefined));
+    expect(await promptsOf(first, 3)).toBe(3);
+    expect(first.recorder.prompts[2]?.slot).toBe("after-compaction");
+    expect(lastPrompt(first)).toContain(factsBlock(["FACT ONE."]));
+    Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
+    expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
+      0,
+    );
+    await sending(first.runtime, "thanks");
+    expect(lastPrompt(first)).toBe("thanks");
+    await first.runtime.dispose();
+  });
+
   test("Re-send state off on the goal: the compaction is recorded, nothing is owed and nothing is sent", async () => {
     const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
     const { first, ready } = world({ events });
