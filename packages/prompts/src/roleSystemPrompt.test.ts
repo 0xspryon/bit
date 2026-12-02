@@ -11,10 +11,12 @@ import {
   TASK_POINTER,
   TASK_PROTOCOL,
   WORKER_ASSET_LINKS_PROTOCOL,
+  WORKER_PULLED_READS_HEADING,
   agentPreview,
   goalProtocolText,
   roleProtocolText,
   roleSystemPrompt,
+  workerPulledReads,
 } from "./index";
 import { SAMPLE_FACTS } from "./mock";
 
@@ -45,6 +47,51 @@ describe("roleSystemPrompt", () => {
       / true$/,
     );
     expect(text.endsWith(TASK_POINTER)).toBe(true);
+  });
+
+  test("a worker that pulls its observations: the reads it makes first sit after the task protocol and before what its observations link; pushed, the default, adds nothing (surface tree ST2)", () => {
+    const pushed = roleSystemPrompt(BODY, { role: "worker", facts: [] });
+    expect(pushed).not.toContain(WORKER_PULLED_READS_HEADING);
+    const nodes = [
+      "GET shop.test:8080/api/orders/{id}",
+      "shop.test:8080/api/cart",
+    ];
+    const pulled = roleSystemPrompt(BODY, {
+      role: "worker",
+      facts: [],
+      pulledNodes: nodes,
+    });
+    const pieces = [
+      BODY,
+      TASK_PROTOCOL,
+      workerPulledReads(nodes),
+      WORKER_ASSET_LINKS_PROTOCOL,
+      TASK_POINTER,
+    ];
+    expect(
+      `${order(pulled, pieces)} ${String(ascending(pulled, pieces))}`,
+    ).toMatch(/ true$/);
+    // Everything else is the pushed prompt, untouched.
+    expect(pulled.replace(`${workerPulledReads(nodes)}\n\n`, "")).toBe(pushed);
+    const block = workerPulledReads(nodes);
+    expect(block).toStartWith(WORKER_PULLED_READS_HEADING);
+    for (const needle of [
+      "Your intent is about these nodes:",
+      "- GET shop.test:8080/api/orders/{id}\n- shop.test:8080/api/cart",
+      "call read_node_observations(path)",
+      "then read_ancestor_observations(path)",
+      "Keep the cursor each read returns",
+      "with since set to that\n   cursor",
+      "read_observation(observation_id) gives one in full",
+    ])
+      expect(block).toContain(needle);
+    expect(workerPulledReads([nodes[0] ?? ""])).toContain(
+      "Your intent is about this node:",
+    );
+    // An intent made while the tree was empty names none.
+    expect(workerPulledReads([])).toContain(
+      "Your intent names no node of that tree yet, so there is nothing to\nread first.",
+    );
   });
 
   test("a planner stage: the body, the stage's opening, the task protocol, the pointer", () => {

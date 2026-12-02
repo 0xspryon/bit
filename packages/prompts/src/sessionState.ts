@@ -219,6 +219,11 @@ export interface SessionState {
   readonly windDown?: { readonly why: SessionWindDownWhy } | undefined;
   /** A goal agent's current facts block, whole ({@link factsBlock}). */
   readonly facts?: string | undefined;
+  /**
+   * A worker told to read the surface tree itself (*Workers' observations: pulled*, surface
+   * tree ST2): what its reads returned, and their cursors, were in the conversation.
+   */
+  readonly pulledReads?: boolean | undefined;
 }
 
 /** One thing a session must not lose: when it is said, and its lines for a session. */
@@ -239,6 +244,15 @@ const blank = (value: string | undefined): boolean =>
 /** The skills chosen for an intent, in one line: which are meant for it, and when to open one. */
 export const intentSkillsLine = (skills: readonly string[]): string =>
   `Skills for this intent: ${skills.join(", ")}. Open one when you are about to do what it describes.`;
+
+/**
+ * What a worker that pulls its observations is told after a compaction (surface tree ST2).
+ * Its instruction to read is in its system prompt, which a compaction does not touch; what
+ * the reads returned and the cursors it kept are not, and a cursor kept from a summary
+ * would hide what the summary dropped.
+ */
+export const PULLED_READS_LINE =
+  "Your earlier reads may be gone; read your intent's nodes again without a cursor.";
 
 /** What a wind-down in progress asks of its session, said again after a compaction. */
 const windDownLines = (why: SessionWindDownWhy): readonly string[] => [
@@ -263,6 +277,8 @@ const windDownLines = (why: SessionWindDownWhy): readonly string[] => [
  * are a worker's brief's own lines that F4 and F3 put there and a compaction can drop: what
  * attempts of the intent claimed that triage dismissed afterwards (nothing else tells a
  * running worker of a dismissal made after the fact), and the skills chosen for the intent.
+ * A worker that pulls its observations is told its reads may be gone
+ * ({@link PULLED_READS_LINE}, surface tree ST2).
  * Last for a worker's attempt, one line on its task ({@link TASK_UNCHANGED_LINE}, PC-6).
  */
 export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
@@ -331,6 +347,14 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
       (session.skills ?? []).length === 0
         ? []
         : [intentSkillsLine(session.skills ?? [])],
+  },
+  {
+    id: "reads",
+    at: ["after-compaction"],
+    lines: (session) =>
+      session.role === "worker" && session.pulledReads === true
+        ? [PULLED_READS_LINE]
+        : [],
   },
   {
     id: "task",

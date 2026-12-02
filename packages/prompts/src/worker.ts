@@ -64,6 +64,44 @@ prompts/get <prompt name>.
 List that endpoint once per operation you tested or used. Leave operation out for a plain
 HTTP endpoint. A key bit cannot read refuses the whole observation, like a URL it cannot read.`;
 
+/** The first line of {@link workerPulledReads}, so a reader and a test can find it. */
+export const WORKER_PULLED_READS_HEADING = "READ WHAT IS ALREADY RECORDED";
+
+/**
+ * What a worker is told when its goal's *Workers' observations* is **pulled** (surface tree
+ * ST2): bit hands it no observation, and it reads its intent's nodes of the surface tree
+ * itself — the node, then its ancestors — before it tests, and by cursor afterwards. In the
+ * system prompt, so a compaction cannot drop it; what a compaction can drop is what the
+ * reads returned and their cursors, which the registry's `reads` line says
+ * (`sessionState.ts`).
+ *
+ * `nodes` are the intent's node paths as the tree stood when the session was opened. An
+ * intent made while the target's tree was empty names none, and is told so.
+ */
+export const workerPulledReads = (nodes: readonly string[]): string =>
+  nodes.length === 0
+    ? `${WORKER_PULLED_READS_HEADING}
+
+bit does not hand you this goal's earlier observations: you read them yourself, from the
+target's surface tree. Your intent names no node of that tree yet, so there is nothing to
+read first. read_intent(your intent id) names its nodes if that changes.`
+    : `${WORKER_PULLED_READS_HEADING}
+
+bit does not hand you this goal's earlier observations: you read them yourself, from the
+target's surface tree, before you test anything. Your intent is about ${nodes.length === 1 ? "this node" : "these nodes"}:
+${nodes.map((node) => `- ${node}`).join("\n")}
+
+1. First, for each node above, call read_node_observations(path) for what is recorded on
+   the node itself, then read_ancestor_observations(path) for what is recorded above it:
+   what holds for a path or a host holds for everything under it. Pass the path exactly
+   as it is printed above. Each read returns one line per observation;
+   read_observation(observation_id) gives one in full — read it before you build on an
+   observation or contradict it.
+2. Keep the cursor each read returns. Later — before you record an observation, and
+   before you end your attempt — read the same paths again with since set to that
+   cursor: you get only what other workers recorded in the meantime.
+A path that is refused has moved: read_intent(your intent id) names the nodes as they are now.`;
+
 /**
  * How a worker cites the stored proxy requests an observation rests on (findings loop F4).
  * In its system prompt beside the asset links: a positive without a citation is refused, and
