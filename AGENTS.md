@@ -109,11 +109,12 @@
   uploads test fails (it passes only on tmpfs), and turbo then skips the packages it had not
   started, so that run reports less than it looks.
 - Clean up throwaway paths (test data dirs, browser profiles, logs, scratch scripts, a
-  test session's `~/.claude/projects/*` folder) with `bit-trash <path>...`, never
+  test session's `~/.claude/projects/*` or `~/.pi/agent/sessions/*` folder) with `bit-trash <path>...`, never
   `rm -rf`/`rm -r`/`rm -f`: on the operator's machine a recursive delete stops an agent for
   approval even in full-access mode. `bit-trash` (`~/.local/bin`) moves each path into a
   trash folder that an hourly user timer empties after six hours, and accepts only paths
-  under `/run/media/hbt/work`, `/tmp` and `~/.claude/projects`, never this repo. Do not
+  under `/run/media/hbt/work`, `/tmp`, `~/.claude/projects` and `~/.pi/agent/sessions`
+  (never the operator's own `--home-hbt--` there), never this repo. Do not
   reword a delete to get past the check. Stopping your own processes by recorded PID, port
   or scope unit needs no approval; never kill by name or with `pkill -f`/`pgrep -f`.
 - Keep evidence — logs, screenshots, CDP dumps and the scripts that made them for a live check
