@@ -4989,6 +4989,7 @@ const makeStore = Effect.fnUntraced(function* () {
       reason,
       summary,
       windingDown,
+      windDownWhy: attempt.wind_down_why,
       chainIndex: attempt.chain_index,
       result,
     };
@@ -5011,6 +5012,8 @@ const makeStore = Effect.fnUntraced(function* () {
       readonly reason: string;
       readonly summary: string;
       readonly windingDown: boolean;
+      /** Why the attempt winds down, when it does: the goal's reason, or `compactions`. */
+      readonly windDownWhy: string | null;
       readonly chainIndex: number | null;
       readonly result: AttemptResult | null;
     },
@@ -5055,7 +5058,7 @@ const makeStore = Effect.fnUntraced(function* () {
       verdict,
       endedAt: write.endedAt,
       replayed: false,
-      next: attemptEndNext(verdict, awaitingTriage),
+      next: attemptEndNext(verdict, awaitingTriage, checked.windDownWhy),
     };
     yield* sql`INSERT INTO command_receipts (
       key, caller_scope, operation, operation_id, request_hash, result, created_at
@@ -5084,6 +5087,11 @@ const makeStore = Effect.fnUntraced(function* () {
         // The result it gave beside the verdict (findings loop F5), when its kind takes one.
         ...(checked.result === null ? {} : { result: checked.result }),
         windingDown: checked.windingDown,
+        // Whose wind-down it was (PC review 1, PC-4): bit's own for the session's
+        // compactions goes on to the next worker, the goal's leaves the intent Paused.
+        ...(checked.windDownWhy === null
+          ? {}
+          : { windDownWhy: checked.windDownWhy }),
         // Only when the intent is held (F4 review 1, N1): its history line then
         // does not say a Positive end completes it.
         ...(awaitingTriage > 0 ? { awaitingTriage } : {}),
@@ -5523,6 +5531,7 @@ const makeStore = Effect.fnUntraced(function* () {
               reason: input.reason.trim(),
               summary: (input.handoffSummary ?? "").trim(),
               windingDown: attempt.wind_down_at !== null,
+              windDownWhy: attempt.wind_down_why,
               chainIndex: attempt.chain_index,
               result: endResultOf({
                 intentId: row.intent_id,

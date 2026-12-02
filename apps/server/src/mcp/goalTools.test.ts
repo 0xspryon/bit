@@ -40,6 +40,7 @@ import {
   type AttemptCaller,
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
+import { attemptCompactionWire } from "./attemptReads";
 import { McpCredentials } from "./credentials";
 import { GoalBriefingCeiling, GoalPlanning } from "./goalTools";
 import type { GoalWorkerMessageInput } from "../run/steering";
@@ -1195,6 +1196,51 @@ describe("what the agent can read", () => {
     expect(attempts[0]?.["model_id"]).toBe("gpt-5.6-sol");
     // Where its worker's files are (thin briefing 5; asserted since fix 1, L2).
     expect(attempts[0]?.["folder"]).toBe(ATTEMPT_FOLDER);
+  });
+
+  test("list_attempts carries each attempt's compaction part, as a planner's does (PC fix 1, n2)", async () => {
+    const part = async () =>
+      (
+        (await callGoal("list_attempts")).data["attempts"] as Array<
+          Record<string, unknown>
+        >
+      )[0]?.["compaction"];
+    const row = await readStore((store) =>
+      store.loadAttempt(ATTEMPT.attemptId, TARGET),
+    );
+    const settings = {
+      state_resent:
+        row?.compaction_resend == null ? null : row.compaction_resend === 1,
+      hand_off_after: row?.compaction_handoff_after ?? null,
+    };
+    // None yet: the count, and the two settings it started under.
+    expect(await part()).toEqual({ count: 0, ...settings });
+    await readStore((store) =>
+      Effect.forEach(["cmp-1", "cmp-2"], (compactionId) =>
+        store.recordCompaction({
+          sessionId: ATTEMPT.harnessSessionId,
+          compactionId,
+          trigger: "auto",
+          attemptId: ATTEMPT.attemptId,
+        }),
+      ),
+    );
+    expect(await part()).toEqual({ count: 2, ...settings });
+    // The planner's read of the same attempt says the same.
+    const [stored] = await readStore((store) =>
+      Effect.map(store.compactionsOfAttempts([ATTEMPT.attemptId]), (found) => [
+        found.get(ATTEMPT.attemptId),
+      ]),
+    );
+    expect(await part()).toEqual(
+      attemptCompactionWire(
+        {
+          compaction_resend: row?.compaction_resend ?? null,
+          compaction_handoff_after: row?.compaction_handoff_after ?? null,
+        },
+        stored,
+      ),
+    );
   });
 
   test("list_observations answers the digest with dimension addresses", async () => {

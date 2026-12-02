@@ -1838,6 +1838,61 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await first.runtime.dispose();
   });
 
+  test("the facts once: an operator message that arrives before the agent took the compaction's message carries no second copy, and neither does a second compaction; changed facts still travel (PC fix 1, PC-3)", async () => {
+    const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
+    const steerIds: string[] = [];
+    const { first, ready } = world({ events, steerIds });
+    await ready;
+    await writeFact(first.runtime, "FACT ONE.");
+    await sending(first.runtime, "what is happening?");
+    const sentBy = async (count: number) => {
+      const until = Date.now() + 2_000;
+      while (first.recorder.prompts.length < count && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      return first.recorder.prompts.length;
+    };
+    Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
+    expect(await sentBy(2)).toBe(2);
+    expect(lastPrompt(first)).toContain(factsBlock(["FACT ONE."]));
+    const answer = steerIds.at(-1) ?? "";
+    // Accepted, not taken: it waits behind the tool call in flight, and the mark is owed.
+    expect((await compactionsOf(first.runtime)).owed).toBe(1);
+
+    // The operator writes meanwhile: their words alone. The facts are on their way once.
+    await sending(first.runtime, "status?");
+    expect(lastPrompt(first)).toBe("status?");
+    // A second compaction before the first's message was taken: that message lands after
+    // both, with these same facts, so nothing more is sent.
+    Queue.offerUnsafe(events, compactedNarration("cmp-2", false));
+    expect(
+      (await waitFor(first.runtime, (read) => read.count === 2)).count,
+    ).toBe(2);
+    await Effect.runPromise(Effect.sleep("80 millis"));
+    expect(first.recorder.prompts).toHaveLength(3);
+    await sending(first.runtime, "still there?");
+    expect(lastPrompt(first)).toBe("still there?");
+
+    // Facts that changed since that message was built are not what it carries: the
+    // changed set travels with the next message, as it always does.
+    await writeFact(first.runtime, "FACT TWO.");
+    await sending(first.runtime, "and now?");
+    expect(lastPrompt(first)).toBe(
+      `${factsChangedMessage(["FACT ONE.", "FACT TWO."])}\n\nand now?`,
+    );
+    const changed = steerIds.at(-1) ?? "";
+
+    // The agent takes the compaction's message: nothing is owed any more.
+    Queue.offerUnsafe(events, takenNarration([answer]));
+    expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
+      0,
+    );
+    Queue.offerUnsafe(events, takenNarration([changed]));
+    expect(await toldIs(first.runtime, 2)).toBe(true);
+    await sending(first.runtime, "thanks");
+    expect(lastPrompt(first)).toBe("thanks");
+    await first.runtime.dispose();
+  });
+
   test("Re-send state off on the goal: the compaction is recorded, nothing is owed and nothing is sent", async () => {
     const events = Effect.runSync(Queue.unbounded<HarnessNarration>());
     const { first, ready } = world({ events });

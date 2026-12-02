@@ -229,7 +229,7 @@
               onclick={() => void folderState.askDelete(row.moment)}
               ><IconTrash width="12" height="12" />Delete…</button
             >
-          {:else if row.sending === "stored"}
+          {:else if row.state !== null}
             <button
               type="button"
               class="delete-off"
@@ -261,7 +261,29 @@
 
     <div class="columns">
       <div class="main">
-        {#if row.state === "file_missing"}
+        {#if row.storedProblem !== null}
+          <!-- A stored text bit's rules no longer pass is not sent (PC review 1, PC-5). -->
+          <div class="warning-box" role="status" data-stored-problem>
+            <IconWarning width="13" height="13" />
+            <span>
+              The text bit loaded from this file{row.loadedAt === null
+                ? ""
+                : ` ${dayText(row.loadedAt)}`} is not sent: {row.storedProblem}.
+              bit sends its built-in text for this moment instead (What bit
+              sends shows it) until a file that passes is read.
+              {#if row.state === "file_missing"}
+                Its file is gone from the folder.
+              {:else if row.state === "claimed_twice"}
+                {row.claimedBy.join(" and ")} both name {row.moment}, so neither
+                is used.
+              {:else if unusedBecause.length > 0}
+                The folder's file is not offered either: {unusedBecause.join(
+                  "; ",
+                )}.
+              {/if}
+            </span>
+          </div>
+        {:else if row.state === "file_missing"}
           <div class="warning-box" role="status">
             <IconWarning width="13" height="13" />
             <span>

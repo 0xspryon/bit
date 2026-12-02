@@ -16,6 +16,7 @@ import {
   CONTESTED_NOW_HEADING,
   HAND_OFF_HEADING,
   SESSION_STATE_CONTRIBUTORS,
+  TASK_UNCHANGED_LINE,
   afterCompactionCountOf,
   afterCompactionHeader,
   handOffRequest,
@@ -64,6 +65,7 @@ describe("the registry", () => {
       ["contested", "brief+after-compaction"],
       ["dismissed", "after-compaction"],
       ["skills", "after-compaction"],
+      ["task", "after-compaction"],
       ["facts", "after-compaction"],
     ]);
   });
@@ -138,9 +140,31 @@ describe("what a worker is told after a compaction", () => {
     );
     expect(state).toContain("- int-a");
     expect(state).toContain('finding_result "markers_absent"');
+    // Last: the skills, then the one line on its task (PC review 1, PC-6) — which says
+    // where the task, its scope and its rules are, and copies none of them.
     expect(state).toEndWith(
-      "Skills for this intent: idor-checks. Open one when you are about to do what it describes.",
+      `Skills for this intent: idor-checks. Open one when you are about to do what it describes.\n\n${TASK_UNCHANGED_LINE}`,
     );
+    expect(TASK_UNCHANGED_LINE).toBe(
+      "Your task, its scope and its rules are unchanged; read them again with bit_read_task.",
+    );
+  });
+
+  test("the task line is a worker attempt's alone: a goal agent's message has none, and a brief never carries it (PC-6)", () => {
+    expect(
+      sessionStateText(
+        { role: "goal-agent", facts: "<facts>one</facts>" },
+        "after-compaction",
+      ),
+    ).not.toContain("bit_read_task");
+    expect(sessionStateText(FINDING, "brief")).not.toContain("bit_read_task");
+    // A session nothing else is held for still gets it, with its attempt.
+    expect(
+      sessionStateText(
+        { role: "worker", attemptId: "att-1" },
+        "after-compaction",
+      ),
+    ).toBe(TASK_UNCHANGED_LINE);
   });
 
   test("an exploration intent has no kind section, so how it ends is said in a line of its own — after a compaction only", () => {
@@ -151,7 +175,7 @@ describe("what a worker is told after a compaction", () => {
       kind: { intentId: "int-1", kind: "exploration" },
     };
     expect(sessionStateText(session, "after-compaction")).toBe(
-      "YOUR INTENT (int-1), which you are working as attempt att-1. Its question, word for word:\nCan SAVE10 be redeemed twice?\n\nHow it ends: this is an exploration intent, which takes no result. End it with end_attempt as your instructions say (ENDING YOUR ATTEMPT): a verdict, your reason and, unless the verdict is positive, a handoff summary.",
+      "YOUR INTENT (int-1), which you are working as attempt att-1. Its question, word for word:\nCan SAVE10 be redeemed twice?\n\nHow it ends: this is an exploration intent, which takes no result. End it with end_attempt as your instructions say (ENDING YOUR ATTEMPT): a verdict, your reason and, unless the verdict is positive, a handoff summary.\n\nYour task, its scope and its rules are unchanged; read them again with bit_read_task.",
     );
     expect(sessionStateText(session, "brief")).toBe(
       "Can SAVE10 be redeemed twice?",
@@ -342,6 +366,11 @@ describe("the message after a compaction", () => {
     const base = handOffRequest({ count: 3 });
     expect(base).toStartWith(
       `${HAND_OFF_HEADING} This was compaction 3 of this attempt, and its goal hands an attempt off after 3:`,
+    );
+    // Asked again past the number (an earlier request never reached the session — PC fix
+    // 1, n1): this compaction's count, and the goal's number as the one it hands off after.
+    expect(handOffRequest({ count: 5, handOffAfter: 3 })).toStartWith(
+      `${HAND_OFF_HEADING} This was compaction 5 of this attempt, and its goal hands an attempt off after 3:`,
     );
     expect(base).toContain(
       'call end_attempt with verdict "inconclusive", inconclusive_reason "out_of_time", your reason, and a handoff_summary:',

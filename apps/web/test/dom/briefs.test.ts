@@ -230,6 +230,50 @@ describe("Target settings › Briefs (A10 B1, B6)", () => {
     ]);
   });
 
+  test("a stored text that no longer passes bit's rules is not sent: the row says bit's text is sent and why, not the stored one (PC review 1, PC-5)", async () => {
+    const PROBLEM = "missing required variable {{ V.intent_question }}";
+    const fake = new FakeServer();
+    fake.onBriefFolder = (_b, targetId) =>
+      ok(
+        briefFolderView({
+          targetId,
+          briefs: briefFolderView().briefs.map((row) =>
+            row.moment === "worker-attempt"
+              ? briefRow(row.moment, {
+                  label: "edited",
+                  sending: "builtin",
+                  storedProblem: PROBLEM,
+                })
+              : row,
+          ),
+        }),
+      );
+    await open(fake);
+    const stale = rowOf("worker-attempt");
+    expect(text(stale.querySelector(".name-line"))).toBe(
+      "worker-attempt not sent",
+    );
+    const who = text(stale.querySelector(".who"));
+    expect(who).toContain(
+      "worker-attempt.md not used · sending bit's text: the text loaded",
+    );
+    expect(who).toContain(`no longer passes bit's rules (${PROBLEM})`);
+    expect(who).not.toContain("sending the text loaded");
+    expect(who).not.toContain("nothing was ever loaded");
+    expect(stale.querySelector(".warn-line")?.getAttribute("title")).toBe(
+      `The stored text is not sent: ${PROBLEM}`,
+    );
+    expect(stale.classList.contains("missing")).toBe(true);
+    // The sentence wraps instead of being cut to its first words at a tablet's width.
+    expect(stale.querySelector(".warn-line")?.classList.contains("wraps")).toBe(
+      true,
+    );
+    // A row whose stored text is sent says none of it.
+    const fine = rowOf("next-worker-handoff");
+    expect(text(fine.querySelector(".name-line"))).toBe("next-worker-handoff");
+    expect(fine.querySelector(".warn-line")).toBeNull();
+  });
+
   test("Delete… in a present file's menu is disabled with the hint; a missing file's Delete opens B7 and deletes bit's copy", async () => {
     const fake = new FakeServer();
     fake.onBriefFolder = (_b, targetId) => ok(folderWith(targetId));
@@ -404,6 +448,65 @@ describe("one brief, read-only (A10 B4, B5)", () => {
     expect(text(document.querySelector(".rendered-message .locked pre"))).toBe(
       "This session now works as attempt att-32, after attempt att-31.",
     );
+  });
+
+  test("a stored text that is not sent: the page says so and why, never that bit sends the text below; Delete stays as its file's state has it (PC review 1, PC-5)", async () => {
+    const PROBLEM = "missing required variable {{ V.intent_thesis }}";
+    const fake = new FakeServer();
+    fake.onBriefDetail = () =>
+      ok(
+        briefDetailView("next-worker-handoff", {
+          brief: briefRow("next-worker-handoff", {
+            label: "edited",
+            sending: "builtin",
+            storedProblem: PROBLEM,
+          }),
+        }),
+      );
+    await open(fake, "next-worker-handoff");
+    const box = text(document.querySelector(".warning-box"));
+    expect(box).toContain("The text bit loaded from this file");
+    expect(box).toContain(`is not sent: ${PROBLEM}.`);
+    expect(box).toContain(
+      "bit sends its built-in text for this moment instead (What bit sends shows it) until a file that passes is read.",
+    );
+    expect(box).not.toContain("bit sends the text below");
+    expect(box).not.toContain("keeps sending the text below");
+    // Its file is still there: Delete is shown, disabled, as for any present file.
+    expect(
+      document.querySelector<HTMLButtonElement>(".delete-off")?.disabled,
+    ).toBe(true);
+  });
+
+  test("a stored text that is not sent, under a file that is not offered either: one box, saying bit's built-in text is sent (PC-5)", async () => {
+    const fake = new FakeServer();
+    fake.onBriefDetail = () =>
+      ok(
+        briefDetailView("next-worker-handoff", {
+          brief: briefRow("next-worker-handoff", {
+            label: "edited",
+            state: "file_not_offered",
+            sending: "builtin",
+            storedProblem: "missing required variable {{ V.intent_thesis }}",
+            notOffered: [
+              {
+                file: "next-worker-handoff.md",
+                problem: "missing required variable {{ V.intent_thesis }}",
+                moment: "next-worker-handoff",
+              },
+            ],
+          }),
+        }),
+      );
+    await open(fake, "next-worker-handoff");
+    const boxes = [...document.querySelectorAll(".warning-box")];
+    expect(boxes).toHaveLength(1);
+    const box = text(boxes[0] ?? null);
+    expect(box).toContain("is not sent: missing required variable");
+    expect(box).toContain(
+      "The folder's file is not offered either: next-worker-handoff.md: missing required variable {{ V.intent_thesis }}.",
+    );
+    expect(box).not.toContain("bit sends the text below");
   });
 
   test("a moment with no file shows bit's text and offers no Delete", async () => {

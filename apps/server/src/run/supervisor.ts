@@ -131,6 +131,8 @@ import { derivedMessageId } from "../harness/messageId";
 import {
   compactionOf,
   compactionStep,
+  handOffDue,
+  COMPACTION_SLOT,
   COMPACTION_STEER_URGENCY,
   type NarratedCompaction,
 } from "./compactions";
@@ -732,6 +734,18 @@ interface Supervised extends RunningAttempt {
   runOver: boolean;
   /** What its brief says of its intent, to say again after a compaction (PC). */
   readonly stateBase: SessionStateBase | undefined;
+  /**
+   * The post-compaction messages that carried the hand-off request and that its harness has
+   * not reported taken, by message id, each with its compaction's id (PC fix 1, n1).
+   */
+  readonly handOffRequests: Map<string, string>;
+  /**
+   * Its session took a hand-off request (n1), as the narration reported it: from its next
+   * compaction on it is wound down instead of asked again. In memory only — it is this
+   * run's, and a run does not outlive its process; the views read the same fact from the
+   * compaction rows (`handOffAskedAt`).
+   */
+  handOffAsked: boolean;
 }
 
 /**
@@ -2394,7 +2408,12 @@ const make = Effect.fnUntraced(function* (options?: {
   /**
    * Everything bit does about one compaction of a worker's session, once the record says it
    * is new: the message built from what the session must not lose, when its goal re-sends
-   * state; the request to hand off at the goal's number; the wind-down past it.
+   * state; the request to hand off from the goal's number on, until its session has taken
+   * one; the wind-down at a compaction after that (`asked`, as the narration stood when
+   * this compaction was reported — PC fix 1, n1).
+   *
+   * The message fills one slot of the session (`COMPACTION_SLOT`, PC-2): on Pi, which hands
+   * a session one steer per step, it takes the place of an earlier one still queued.
    *
    * Nothing is sent into a run that is over or that its worker ended. A compaction that
    * landed with no turn running (Pi compacts after a turn's end; a manual one on Claude
@@ -2408,6 +2427,7 @@ const make = Effect.fnUntraced(function* (options?: {
     held: Supervised,
     signal: NarratedCompaction,
     count: number,
+    asked: boolean,
   ) {
     const row = yield* Effect.scoped(
       Effect.flatMap(stores.open(held.targetId), (store) =>
@@ -2416,11 +2436,31 @@ const make = Effect.fnUntraced(function* (options?: {
     ).pipe(Effect.orElseSucceed(() => undefined));
     // As stamped at its start: the goal's settings now are not this attempt's.
     const resendState = row?.compaction_resend !== 0;
+    const handOffAfter = row?.compaction_handoff_after ?? null;
     const step = compactionStep({
       count,
-      handOffAfter: row?.compaction_handoff_after ?? null,
+      handOffAfter,
       windingDown: held.windingDown !== undefined,
+      asked,
     });
+    /*
+     * The request is owed from here until the session takes one (n1), whatever this
+     * compaction goes on to send: the row says so, and `noteHandOffTaken` clears it. Marked
+     * before anything can return, so a request that is never sent never reads as asked.
+     */
+    if (handOffDue({ count, handOffAfter, asked }))
+      yield* Effect.scoped(
+        Effect.flatMap(stores.open(held.targetId), (store) =>
+          store.markCompactionOwed(held.harnessSessionId, signal.id),
+        ),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "a compaction's hand-off request could not be marked as still owed; the attempt's page may say it was asked before it was",
+            { attemptId: held.attemptId, compactionId: signal.id, cause },
+          ),
+        ),
+      );
     const quiet = (why: string) =>
       Effect.logInfo("a worker's session was compacted; nothing is sent", {
         attemptId: held.attemptId,
@@ -2440,6 +2480,7 @@ const make = Effect.fnUntraced(function* (options?: {
       count,
       resendState,
       handOff: step === "hand_off",
+      handOffAfter: handOffAfter ?? undefined,
     });
     if (message === "")
       return yield* quiet(
@@ -2447,26 +2488,32 @@ const make = Effect.fnUntraced(function* (options?: {
           ? "nothing is held for it"
           : "its goal does not re-send state after a compaction",
       );
+    // The compaction's own id: a retry of the same one is dropped by the harness.
+    const messageId = derivedMessageId(
+      `${held.attemptId}/compaction`,
+      signal.id,
+    );
     yield* held.lock.withPermit(
       Effect.gen(function* () {
         if (held.ending || held.runOver) return yield* quiet("its run is over");
         if (yield* endRecorded(held))
           return yield* quiet("its worker ended the attempt");
+        // Before the send: the harness can report it taken before the send returns.
+        if (step === "hand_off") held.handOffRequests.set(messageId, signal.id);
         const delivered = yield* Effect.result(
           held.harness
             .prompt(held.harnessSessionId, message, {
               _tag: "steer",
               urgency:
                 signal.idle === true ? "queued" : COMPACTION_STEER_URGENCY,
-              // The compaction's own id: a retry of the same one is dropped by the harness.
-              messageId: derivedMessageId(
-                `${held.attemptId}/compaction`,
-                signal.id,
-              ),
+              messageId,
+              // In place of an earlier one its harness still holds untaken (PC-2).
+              slot: COMPACTION_SLOT,
             })
             .pipe(Effect.timeout(askTimeout)),
         );
         if (delivered._tag === "Failure") {
+          held.handOffRequests.delete(messageId);
           yield* Effect.logWarning(
             "a harness would not take the message after a compaction; the session carries on from its own summary",
             {
@@ -2523,9 +2570,12 @@ const make = Effect.fnUntraced(function* (options?: {
         Effect.flatMap((recorded) => {
           const held = supervised.get(attemptId);
           if (!recorded.isNew || held === undefined) return Effect.void;
+          // Read here, in the narration's own order: a request taken after this compaction
+          // was reported does not count as asked before it.
+          const asked = held.handOffAsked;
           return Effect.asVoid(
             Effect.forkIn(
-              afterCompaction(held, signal, recorded.count).pipe(
+              afterCompaction(held, signal, recorded.count, asked).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logError(
                     "what bit does after a compaction ended abnormally",
@@ -2541,6 +2591,54 @@ const make = Effect.fnUntraced(function* (options?: {
           Effect.logWarning(
             "a compaction could not be recorded; nothing is done about it",
             { attemptId, compactionId: signal.id, cause },
+          ),
+        ),
+      );
+    });
+
+  /**
+   * The harness took a post-compaction message that carried the hand-off request (PC fix 1,
+   * n1): the attempt has now been asked — its next compaction winds it down — and the
+   * compaction's row stops owing the request, which is what its page and the read tools
+   * read "asked" from. A row that could not be cleared is logged: the run still knows.
+   */
+  const noteHandOffTaken = (
+    targetId: string,
+    attemptId: string,
+    harnessSessionId: string,
+    entry: HarnessNarration,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (entry.detail._tag !== "taken") return Effect.void;
+      const held = supervised.get(attemptId);
+      if (held === undefined) return Effect.void;
+      const taken = entry.detail.messageIds.flatMap((id) => {
+        const compactionId = held.handOffRequests.get(id);
+        held.handOffRequests.delete(id);
+        return compactionId === undefined ? [] : [compactionId];
+      });
+      if (taken.length === 0) return Effect.void;
+      held.handOffAsked = true;
+      return Effect.scoped(
+        Effect.flatMap(stores.open(targetId), (store) =>
+          Effect.forEach(
+            taken,
+            (compactionId) =>
+              store.settleCompactionOwed(harnessSessionId, compactionId),
+            { discard: true },
+          ),
+        ),
+      ).pipe(
+        Effect.andThen(
+          Effect.logInfo("a worker's session took bit's hand-off request", {
+            attemptId,
+            compactionIds: taken,
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "a hand-off request was taken, and that could not be recorded; the attempt's page may say it was not asked",
+            { attemptId, cause },
           ),
         ),
       );
@@ -2566,7 +2664,10 @@ const make = Effect.fnUntraced(function* (options?: {
         Effect.andThen(
           Effect.andThen(
             Effect.andThen(
-              noteTaken(attemptId, entry),
+              Effect.andThen(
+                noteTaken(attemptId, entry),
+                noteHandOffTaken(targetId, attemptId, harnessSessionId, entry),
+              ),
               noteCompaction(targetId, attemptId, harnessSessionId, entry),
             ),
             watchForWorkerEnd(attemptId, entry, callTools, subagentCalls),
@@ -3553,6 +3654,8 @@ const make = Effect.fnUntraced(function* (options?: {
           endCutAt: undefined,
           runOver: false,
           stateBase: input.stateBase,
+          handOffRequests: new Map(),
+          handOffAsked: false,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({

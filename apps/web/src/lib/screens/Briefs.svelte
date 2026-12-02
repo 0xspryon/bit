@@ -87,11 +87,17 @@
     builtin: "No file: bit sends its built-in text",
   };
 
-  /** What is sent instead, said on a row whose file is not used. */
+  /**
+   * What is sent instead, said on a row whose file is not used. A stored text that no
+   * longer passes bit's rules is not sent either (PC review 1, PC-5): the row says bit's
+   * text is, and why.
+   */
   const sendingWords = (row: BriefRowView): string =>
-    row.sending === "stored" && row.loadedAt !== null
-      ? `sending the text loaded ${dayText(row.loadedAt)}`
-      : "sending bit's text: nothing was ever loaded";
+    row.storedProblem !== null
+      ? `sending bit's text: the text loaded ${row.loadedAt === null ? "earlier" : dayText(row.loadedAt)} no longer passes bit's rules (${row.storedProblem})`
+      : row.sending === "stored" && row.loadedAt !== null
+        ? `sending the text loaded ${dayText(row.loadedAt)}`
+        : "sending bit's text: nothing was ever loaded";
 
   const pathOf = (row: BriefRowView): string =>
     view === undefined || row.file === null
@@ -106,7 +112,7 @@
       ...(row.file === null
         ? []
         : [{ id: "copy", label: "Copy file path", separator: true }]),
-      ...(row.sending === "builtin"
+      ...(row.state === null
         ? []
         : [
             {
@@ -356,10 +362,13 @@
                 {@const unused =
                   row.state === "claimed_twice" ||
                   row.state === "file_not_offered" ||
-                  (row.notOffered.length > 0 && row.state !== "loaded")}
+                  (row.notOffered.length > 0 && row.state !== "loaded") ||
+                  row.storedProblem !== null}
                 <li
                   class="row"
-                  class:missing={row.state !== null && row.state !== "loaded"}
+                  class:missing={(row.state !== null &&
+                    row.state !== "loaded") ||
+                    row.storedProblem !== null}
                   data-moment={row.moment}
                 >
                   <a
@@ -381,6 +390,10 @@
                         {:else if row.state === null && row.notOffered.length > 0}
                           <span class="mark-two"
                             ><IconWarning width="10" height="10" />not offered</span
+                          >
+                        {:else if row.storedProblem !== null && row.state === "loaded"}
+                          <span class="mark-two"
+                            ><IconWarning width="10" height="10" />not sent</span
                           >
                         {:else}
                           <AgentMarks
@@ -414,16 +427,30 @@
                           folder see the same.</span
                         >
                       {:else if unused}
+                        <!-- A stored text that is not sent wraps (PC-5): what is sent and why is the
+                             row's whole point, and a tablet's width would cut it to its first words. -->
                         <span
                           class="sub warn-line"
-                          title={row.notOffered
-                            .map((each) => `${each.file}: ${each.problem}`)
-                            .join("\n")}
+                          class:wraps={row.storedProblem !== null}
+                          title={[
+                            ...row.notOffered.map(
+                              (each) => `${each.file}: ${each.problem}`,
+                            ),
+                            ...(row.storedProblem === null
+                              ? []
+                              : [
+                                  `The stored text is not sent: ${row.storedProblem}`,
+                                ]),
+                          ].join("\n")}
                           ><span class="mono"
                             >{filesWords(
                               row.state === "claimed_twice"
                                 ? row.claimedBy
-                                : row.notOffered.map((each) => each.file),
+                                : row.notOffered.length > 0
+                                  ? row.notOffered.map((each) => each.file)
+                                  : row.file === null
+                                    ? []
+                                    : [row.file],
                             )}</span
                           >
                           not used · {sendingWords(row)}</span
@@ -1126,6 +1153,10 @@
   }
   .sub.warn-line {
     color: var(--state-fg-warning);
+  }
+  .sub.wraps {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .field.static {
     color: var(--icon-muted);

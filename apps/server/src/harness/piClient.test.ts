@@ -525,6 +525,199 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     }
   });
 
+  test("a compaction Pi makes inside a prompt, before the run starts, is that run's: not idle, and bit's message after it is taken while the run works (PC fix 1, PC-1)", async () => {
+    // An agent folder of this test's own: Pi compacts at 3 000 tokens of fake-1's 200 000.
+    const ownAgent = join(root, "agent-prerun-compaction");
+    mkdirSync(ownAgent, { recursive: true });
+    writeFileSync(join(ownAgent, "models.json"), fakeModelsJson(model.url));
+    writeFileSync(
+      join(ownAgent, "settings.json"),
+      JSON.stringify({
+        compaction: {
+          enabled: true,
+          reserveTokens: 197_000,
+          keepRecentTokens: 1,
+        },
+      }),
+    );
+    const folders = {
+      records: join(root, "prerun-compaction", "records"),
+      work: join(root, "prerun-compaction", "work"),
+    };
+    const first = await fixture({ agentDir: ownAgent }, folders);
+    let sessionId = "";
+    try {
+      const ref = await open(first.harness, first.work, "");
+      sessionId = ref.id;
+      const seen = listen(first.harness, ref.id, first.scope);
+      /*
+       * One call that reports 5 000 tokens and starts a long tool call: the session is over
+       * its threshold, and its process is killed there — as a stopped server kills it —
+       * before Pi has compacted.
+       */
+      await Effect.runPromise(
+        first.harness.prompt(
+          ref.id,
+          `one ${S([
+            {
+              tool: "bash",
+              args: { command: "sleep 30" },
+              promptTokens: 5_000,
+            },
+            { text: "one done" },
+          ])}`,
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      process.kill(recordedPid(first.records), "SIGKILL");
+    } finally {
+      await close(first);
+    }
+    const second = await fixture({ agentDir: ownAgent }, folders);
+    // The summary takes a moment, as a model's does: the prompt is in flight meanwhile.
+    model.summary.delayMs = 400;
+    try {
+      await Effect.runPromise(
+        second.harness.createSession({
+          title: "bit test session",
+          model: "fake/fake-1",
+          directory: folders.work,
+          resume: sessionId,
+          multiTurn: true,
+        }),
+      );
+      const seen = listen(second.harness, sessionId, second.scope);
+      const compacted = () =>
+        details(seen, "marker").find((each) => each.marker === "compacted");
+      // What the run supervisor does with the signal: its message, queued when the
+      // compaction says no turn is running, at the next step otherwise.
+      const sent = (async () => {
+        await until(() => compacted() !== undefined, "the compaction");
+        return Effect.runPromise(
+          second.harness.prompt(sessionId, "STATE after the compaction", {
+            _tag: "steer",
+            urgency:
+              compacted()?.compaction?.idle === true ? "queued" : "next_step",
+            messageId: "m-state",
+          }),
+        );
+      })();
+      await Effect.runPromise(
+        second.harness.prompt(
+          sessionId,
+          `two ${S([
+            { tool: "bash", args: { command: "sleep 1" } },
+            { tool: "bash", args: { command: "sleep 1" } },
+            { text: "two done" },
+          ])}`,
+        ),
+      );
+      expect((await sent).delivered).toBe(true);
+      await Effect.runPromise(second.harness.waitForIdle(sessionId));
+      await until(() => outcomes(seen).length > 0, "the run's outcome");
+      // Pi compacted before the run began: the marker precedes everything the run said.
+      const order = seen.map((entry) =>
+        entry.detail._tag === "marker"
+          ? `marker:${entry.detail.marker}`
+          : entry.detail._tag === "taken"
+            ? `taken:${entry.detail.messageIds.join(",")}`
+            : entry.detail._tag === "toolCall"
+              ? "toolCall"
+              : entry.detail._tag === "reply"
+                ? `reply:${entry.detail.text}`
+                : undefined,
+      );
+      const at = (what: string) => order.indexOf(what);
+      expect(at("marker:compacted")).toBeGreaterThanOrEqual(0);
+      expect(at("marker:compacted")).toBeLessThan(at("toolCall"));
+      // A prompt was in flight, so the compaction is not an idle one…
+      expect(compacted()?.compaction?.idle).toBeUndefined();
+      // …and the message sent for it joined the run while it worked: taken before the
+      // run's last reply, not held until the agent would stop.
+      expect(at("taken:m-state")).toBeGreaterThanOrEqual(0);
+      expect(at("taken:m-state")).toBeLessThan(at("reply:two done"));
+      expect(outcomes(seen)).toEqual(["succeeded"]);
+    } finally {
+      model.summary.delayMs = 0;
+      await close(second);
+    }
+  });
+
+  test("a message with a slot takes the place of an untaken one of that slot: Pi's one steer per step never makes bit's own messages wait behind each other, and the others keep their place (PC fix 1, PC-2)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      const send = (
+        id: string,
+        urgency: "queued" | "next_step",
+        slot?: string,
+      ) =>
+        Effect.runPromise(
+          f.harness.prompt(
+            ref.id,
+            `${id.toUpperCase()} ${S([{ text: `${id} answer` }])}`,
+            {
+              _tag: "steer",
+              urgency,
+              messageId: id,
+              ...(slot === undefined ? {} : { slot }),
+            },
+          ),
+        );
+      // All inside the one tool call: a queued message, an operator's steer, then three
+      // of bit's own for one slot — each built later than the one before.
+      const sent = [
+        await send("m-queued", "queued"),
+        await send("m-operator", "next_step"),
+        await send("m-first", "next_step", "after-compaction"),
+        await send("m-second", "next_step", "after-compaction"),
+        await send("m-third", "next_step", "after-compaction"),
+      ];
+      expect(sent.map((each) => each.delivered)).toEqual([
+        true,
+        true,
+        true,
+        true,
+        true,
+      ]);
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length > 0, "the run's outcome");
+      // The operator's steer first, as sent; the newest of the slot where the first of
+      // them stood; the two it replaced never; the queued one when the run would stop.
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-operator"],
+        ["m-third"],
+        ["m-queued"],
+      ]);
+      expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
+        "m-operator answer",
+        "m-third answer",
+        "m-queued answer",
+      ]);
+      expect(outcomes(seen)).toEqual(["succeeded"]);
+      // Pi's own file holds exactly those: a replaced message was never the agent's.
+      const replay = await Effect.runPromise(f.harness.messages(ref.id));
+      expect(
+        replay
+          .filter((entry) => entry.type === "user")
+          .map((entry) => entry.messageIds),
+      ).toEqual([undefined, ["m-operator"], ["m-third"], ["m-queued"]]);
+    } finally {
+      await close(f);
+    }
+  });
+
   test("a Send now and a queued message mid-turn are each taken, in Pi's order, and named in the replay", async () => {
     const f = await fixture();
     try {

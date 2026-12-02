@@ -531,6 +531,15 @@ export interface PiNarratorHooks {
   readonly taken: (text: string) => readonly string[] | undefined;
   /** The model's window, for a usage entry, by `provider/model`. */
   readonly window: (model: string) => number | undefined;
+  /**
+   * Whether a prompt the driver sent has not been answered yet (PC fix 1, PC-1). Pi answers
+   * a prompt that starts a run only once the run's messages are prepared, and it compacts
+   * a session that is over its threshold **inside that preparation**, before `agent_start`
+   * (`_prepareRun`, read in Pi 1.6.1 and measured: a reopened session cut above its
+   * threshold compacts on the resume prompt). A compaction that lands then is in the run
+   * the prompt is starting, not in an idle session. Absent: no prompt is ever in flight.
+   */
+  readonly promptInFlight?: () => boolean;
 }
 
 /** One RPC record, as far as the narrator reads one. */
@@ -582,7 +591,8 @@ export class PiNarrator {
   private failed = false;
   /**
    * No run is in progress: before the first `agent_start`, and from an `agent_end` Pi does
-   * not retry. A compaction that lands then has no turn running (PC).
+   * not retry. A compaction that lands then has no turn running (PC) — unless a prompt is
+   * on its way in, whose run it then belongs to ({@link PiNarratorHooks.promptInFlight}).
    */
   private runOver = true;
   /** The model of the last call this narrator saw: whose window a compaction's size is over. */
@@ -817,8 +827,12 @@ export class PiNarrator {
                   ? event.reason
                   : "unknown",
               // Pi compacts between a run's turns, or once the run is over (after
-              // `agent_end`, before `agent_settled`): then no turn is running.
-              ...(this.runOver ? { idle: true } : {}),
+              // `agent_end`, before `agent_settled`): then no turn is running. One made
+              // while a prompt is starting a run is that run's (PC fix 1, PC-1): a message
+              // sent as idle would wait, as a follow-up, until the agent stops.
+              ...(this.runOver && this.hooks.promptInFlight?.() !== true
+                ? { idle: true }
+                : {}),
             },
           });
           /*

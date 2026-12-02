@@ -29,6 +29,12 @@
  *   compaction as one entry. Every mark is then in the read, and the compaction's summary
  *   sits where it happened — in the part of the attempt that was running then (or, for a
  *   compaction while none ran, the part of the last one before it), shown as `compacted`.
+ *   One exception to "where it happened" (PC fix 1, PC-1): Pi compacts a reopened session
+ *   that is over its threshold **inside the prompt that reopens it**, and stores the
+ *   compaction before the resume message. That compaction was made in the reopened
+ *   attempt's run — its count is that attempt's (`session_compactions.attempt_id`) — so a
+ *   compaction directly before a mark, made at or after the marked attempt started,
+ *   belongs to the marked attempt's part ({@link partStart}).
  * - **A read that is still cut** — it opens at a compaction summary, so marks before it may
  *   be gone — is split by time where its marks cannot: what comes before the read's first
  *   mark belongs to the attempt that ran when the compaction happened, told by the summary's
@@ -244,19 +250,28 @@ export const attemptPart = (
   siblings?: readonly SliceAttempt[],
 ): AttemptPart => {
   const marks = sessionMarks(entries);
+  /** When a marked attempt started, as far as this read was told. */
+  const startedOf = (attemptId: string): number | undefined =>
+    attemptId === attempt.id
+      ? attempt.startedAt
+      : siblings?.find((each) => each.id === attemptId)?.startedAt;
+  /** Where a mark's attempt's part begins: its mark, or a compaction made in its prompt. */
+  const beginOf = (mark: SessionMark): number =>
+    partStart(entries, mark.index, startedOf(mark.attemptId));
   const own = attempt.continues
     ? marks.findIndex((mark) => mark.attemptId === attempt.id)
     : -1;
-  if (own >= 0) {
-    const start = marks[own]?.index ?? entries.length;
-    const next = marks[own + 1]?.index;
+  const ownMark = marks[own];
+  if (ownMark !== undefined) {
+    const start = beginOf(ownMark);
+    const next = marks[own + 1];
     return {
       entries: withoutSyntheticBeforeCompaction(
         entries.slice(
           start,
           next === undefined
             ? entries.length
-            : beforeResume(entries, start, next),
+            : beforeResume(entries, start, beginOf(next)),
         ),
       ),
     };
@@ -267,7 +282,7 @@ export const attemptPart = (
     withoutSyntheticBeforeCompaction(
       first === undefined
         ? entries
-        : entries.slice(0, beforeResume(entries, 0, first.index)),
+        : entries.slice(0, beforeResume(entries, 0, beginOf(first))),
     );
   if (cutByCompaction(entries)) {
     const at = entries[0]?.at;
@@ -314,6 +329,35 @@ const withoutSyntheticBeforeCompaction = (
     const after = entries[next];
     return !(after?.type === "user" && after.marker === "compacted");
   });
+
+/**
+ * Where a reopened attempt's part begins (PC fix 1, PC-1): at its mark — or, when the
+ * harness compacted the session inside the prompt that reopened it, at that compaction.
+ * Pi does (`_prepareRun`, measured on 1.6.1: a session cut above its threshold compacts on
+ * the resume prompt and stores the compaction entry before the resume message), and the
+ * compaction is then the reopened attempt's: made in its run and counted for it. Told from
+ * a compaction made while no attempt ran — the earlier attempt's, as before — by its time
+ * against the reopened attempt's own start; without that start the mark is where it begins.
+ */
+const partStart = (
+  entries: readonly MessageEntry[],
+  mark: number,
+  startedAt: number | undefined,
+): number => {
+  if (startedAt === undefined) return mark;
+  let start = mark;
+  for (;;) {
+    const before = entries[start - 1];
+    if (
+      before?.type !== "user" ||
+      before.marker !== "compacted" ||
+      before.at === undefined ||
+      before.at < startedAt
+    )
+      return start;
+    start -= 1;
+  }
+};
 
 /**
  * Where a part ends before the next attempt's mark (measured live, bug-forge C4): resuming a

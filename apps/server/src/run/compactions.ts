@@ -42,9 +42,16 @@ export const compactionOf = (
  *
  * - `state` — the post-compaction message, when its goal re-sends state;
  * - `hand_off` — the same message, ending with the request to end now with a handoff
- *   summary: this is the compaction its goal hands an attempt off after;
- * - `wind_down` — it was asked at an earlier compaction and is still running: bit ends it
- *   through the wind-down path.
+ *   summary: its count has reached the number its goal hands an attempt off after, and its
+ *   session has **taken no such request yet**;
+ * - `wind_down` — its session took the request at an earlier compaction and it is still
+ *   running: bit ends it through the wind-down path.
+ *
+ * "Asked" is the request having reached the session, not the count having reached the
+ * number (PC fix 1, n1 and PC-2): a request the harness refused, or one still waiting in
+ * Pi's queue when the next compaction came, is asked again with that compaction's message,
+ * and the wind-down starts only at a compaction after the session took one. An attempt is
+ * never wound down for a request it was not given.
  *
  * An attempt already winding down is not asked twice: it gets the state message, which says
  * the wind-down still holds. One started before the setting existed has no number.
@@ -57,14 +64,31 @@ export const compactionStep = (input: {
   /** *Hand off after … compactions*, as stamped on the attempt; null when it has none. */
   readonly handOffAfter: number | null;
   readonly windingDown: boolean;
+  /** Whether its session has taken a hand-off request, as the narration reported it. */
+  readonly asked: boolean;
 }): CompactionStep =>
   input.handOffAfter === null ||
   input.windingDown ||
   input.count < input.handOffAfter
     ? "state"
-    : input.count === input.handOffAfter
-      ? "hand_off"
-      : "wind_down";
+    : input.asked
+      ? "wind_down"
+      : "hand_off";
+
+/**
+ * Whether a compaction leaves the hand-off request owed to its session: its count is at or
+ * past the goal's number and the session has taken none. Recorded on the compaction's row
+ * (`owed`) until a request is taken, which is what the views read "asked" from — also for a
+ * compaction that sends none (an attempt winding down, a run that is over).
+ */
+export const handOffDue = (input: {
+  readonly count: number;
+  readonly handOffAfter: number | null;
+  readonly asked: boolean;
+}): boolean =>
+  input.handOffAfter !== null &&
+  input.count >= input.handOffAfter &&
+  !input.asked;
 
 /**
  * How the post-compaction message is delivered, on either driver, so that it reaches the
@@ -74,3 +98,12 @@ export const compactionStep = (input: {
  * worker is the whole attempt: too late to help. A preemptive one cuts a Claude Code turn.
  */
 export const COMPACTION_STEER_URGENCY: DeliveryTiming = "next_step";
+
+/**
+ * The slot the post-compaction message fills in its session (`PromptDelivery.slot`; PC fix
+ * 1, PC-2): a newer one takes the place of one its harness has not taken yet, so on Pi —
+ * one steer per step boundary — they never wait behind each other. The message says the
+ * latest one holds, and is built from the session's state now, so the newer one loses
+ * nothing the older one said.
+ */
+export const COMPACTION_SLOT = "after-compaction";

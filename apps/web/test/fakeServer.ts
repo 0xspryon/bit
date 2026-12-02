@@ -624,6 +624,7 @@ export const briefRow = (
   unknownVariables: [],
   notOffered: [],
   sending: "stored",
+  storedProblem: null,
   ...over,
 });
 

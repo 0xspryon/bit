@@ -275,8 +275,16 @@ describe("the session's compactions on the page (findings loop PC)", () => {
       "Compactions: 2 · Re-send state: off · Hand off after: 2 (asked)",
     );
     const title = line()?.getAttribute("title") ?? "";
-    expect(title.startsWith("bit asked this worker to hand off ")).toBe(true);
-    expect(title.endsWith(", after compaction 2.")).toBe(true);
+    expect(
+      title.startsWith("bit asked this worker to hand off at its compaction "),
+    ).toBe(true);
+    // When its session took the request, and the goal's number — not "after compaction
+    // N": a request that never reached it is asked again at a later one (PC fix 1, n1).
+    expect(
+      title.endsWith(
+        ": its goal hands an attempt off after 2 compactions, and its session took that request.",
+      ),
+    ).toBe(true);
   });
 
   test("no line for an attempt with nothing to say: none from the server, or never compacted and started before the settings", async () => {

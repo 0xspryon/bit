@@ -28,6 +28,7 @@ import {
   builtInBrief,
   defaultBriefRevision,
   isBriefMoment,
+  storedBriefProblem,
 } from "@bit/prompts";
 import { Effect } from "effect";
 import { join } from "node:path";
@@ -50,11 +51,30 @@ import {
 type Fleet = FleetStore["Service"];
 type Stores = TargetStores["Service"];
 
-/** One moment's row, from its stored copy (if any) and the files not offered. */
+/**
+ * One moment's row, from its stored copy (if any) and the files not offered.
+ *
+ * `sending` is what `briefTemplate` does with the stored body, asked of the same code
+ * (`storedBriefProblem`): a stored body that no longer passes bit's rules is not sent, and
+ * the row says so, with why (PC review 1, PC-5).
+ */
 export const briefRow = (
   moment: BriefRowView["moment"],
   record: StoredBrief | undefined,
   problems: readonly BriefFileProblem[],
+): BriefRowView => {
+  const storedProblem =
+    record === undefined
+      ? null
+      : (storedBriefProblem(moment, record.body) ?? null);
+  return briefRowOf(moment, record, problems, storedProblem);
+};
+
+const briefRowOf = (
+  moment: BriefRowView["moment"],
+  record: StoredBrief | undefined,
+  problems: readonly BriefFileProblem[],
+  storedProblem: string | null,
 ): BriefRowView => ({
   moment,
   label:
@@ -78,7 +98,9 @@ export const briefRow = (
         record !== undefined &&
         problem.file === record.file),
   ),
-  sending: record === undefined ? "builtin" : "stored",
+  sending:
+    record === undefined || storedProblem !== null ? "builtin" : "stored",
+  storedProblem,
 });
 
 /** Briefs' view of what the target holds (A10 B1). Reads no folder. */

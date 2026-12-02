@@ -687,6 +687,8 @@ export interface LiveAgentSessions<Meta> {
      * is minted here. Either way a fresh random id, never derived.
      */
     messageId?: string,
+    /** The slot the message fills (`PromptDelivery.slot`): bit's own messages only. */
+    slot?: string,
   ) => Effect.Effect<
     {
       /**
@@ -1408,6 +1410,7 @@ export const makeLiveAgentSessions = <Meta>(
       urgency,
       uploads,
       minted,
+      slot,
     ) =>
       Effect.gen(function* () {
         // Stored before the harness is asked, and a failure here closes nothing.
@@ -1432,6 +1435,7 @@ export const makeLiveAgentSessions = <Meta>(
                */
               urgency,
               messageId,
+              ...(slot === undefined ? {} : { slot }),
             },
             { attachments, uploadsFolder: uploadsFolderIn(entry.directory) },
           ),

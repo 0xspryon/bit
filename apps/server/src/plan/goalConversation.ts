@@ -93,6 +93,12 @@
  * travel. Either way the mark is cleared when the agent has taken it. A target with no
  * approved fact has nothing to re-send, so nothing is sent and the mark is cleared.
  *
+ * **Once.** The mark stays owed until the agent has *taken* the message, which mid-turn can
+ * be a whole tool call later. A message sent in between — the operator's, or a second
+ * compaction's — carries no second copy of the same facts (PC fix 1, PC-3): the one on its
+ * way lands after both. Facts that changed since it was built still travel, as the changed
+ * set, and a message refused or lost with its session silences nothing.
+ *
  * ## No idle timeout, and that is a decision rather than an omission
  *
  * The brief offers `GOAL_SESSION_IDLE_TIMEOUT_MS` "if you need one". Nothing here needs
@@ -175,7 +181,11 @@ import { FleetStore, isRoleDirectoryId } from "../persistence/fleet";
 import type { StoredGoalSession } from "../persistence/goalSessionStore";
 import { McpCredentials } from "../mcp/credentials";
 import { TargetStores } from "../persistence/targetStores";
-import { COMPACTION_STEER_URGENCY, compactionOf } from "../run/compactions";
+import {
+  COMPACTION_SLOT,
+  COMPACTION_STEER_URGENCY,
+  compactionOf,
+} from "../run/compactions";
 import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
@@ -887,8 +897,51 @@ const make = Effect.fnUntraced(function* () {
    */
   const takenWaiters = new Map<
     string,
-    { readonly goalSessionId: string; readonly run: Effect.Effect<void> }
+    {
+      readonly goalSessionId: string;
+      readonly run: Effect.Effect<void>;
+      /**
+       * Set on the waiter of a compaction's own message (PC fix 1, PC-3): the facts
+       * revision that message carries. While it waits, the session's next message carries
+       * the same facts nowhere else ({@link compactionAnswerInFlight}).
+       */
+      readonly afterCompaction?: number;
+    }
   >();
+  /**
+   * Sessions whose mid-turn compaction is being answered right now — from the moment the
+   * narrator saw it until its message is with the harness (or was not sent) — by how many
+   * (PC fix 1, PC-3). Counted before the compaction is marked owed, so an operator message
+   * arriving in between does not find a mark with nobody answering it.
+   */
+  const answeringCompaction = new Map<string, number>();
+  const countAnswering = (goalSessionId: string, by: 1 | -1): void => {
+    const next = (answeringCompaction.get(goalSessionId) ?? 0) + by;
+    if (next > 0) answeringCompaction.set(goalSessionId, next);
+    else answeringCompaction.delete(goalSessionId);
+  };
+  /**
+   * Whether a compaction's own message is on its way to this session with the facts at
+   * `revision` (PC fix 1, PC-3): being built, or with the harness and not taken yet. The
+   * agent gets its facts **once**: a message sent meanwhile carries no second copy. The
+   * operator's message used to carry one, because the compaction's mark stays owed until
+   * the agent has taken its message, and that message can wait a whole tool call.
+   *
+   * It stops being true when the message is taken, refused, or lost with its session's
+   * narration ({@link dropWaiters}) — after which the next message carries what is owed.
+   */
+  const compactionAnswerInFlight = (
+    goalSessionId: string,
+    revision: number,
+  ): boolean => {
+    for (const waiter of takenWaiters.values())
+      if (
+        waiter.goalSessionId === goalSessionId &&
+        waiter.afterCompaction === revision
+      )
+        return true;
+    return false;
+  };
   /** Runs, once each, the waiters of the messages a `taken` names. */
   const runTaken = (messageIds: readonly string[]) =>
     Effect.forEach(
@@ -912,6 +965,8 @@ const make = Effect.fnUntraced(function* () {
       for (const [messageId, waiter] of takenWaiters)
         if (waiter.goalSessionId === goalSessionId)
           takenWaiters.delete(messageId);
+      // Nothing is being answered in a session whose narration is over (PC-3).
+      answeringCompaction.delete(goalSessionId);
     });
 
   /** Marks a session active now, for the picker's order. A failure only costs the order. */
@@ -960,8 +1015,20 @@ const make = Effect.fnUntraced(function* () {
    *
    * A read that fails carries nothing and says so in the log: the operator's message still
    * goes, and the next one asks again.
+   *
+   * **Once** (PC fix 1, PC-3): nothing is carried while a compaction's own message is on
+   * its way with these facts. `forCompaction` is that message asking for its own text: it
+   * is not silenced by its own answering, only by an earlier one still untaken.
    */
-  const factsNoticeFor = (targetId: string, goalSessionId: string) =>
+  const factsNoticeFor = (
+    targetId: string,
+    goalSessionId: string,
+    forCompaction = false,
+  ) =>
+    !forCompaction && answeringCompaction.has(goalSessionId)
+      ? Effect.succeed(undefined)
+      : factsNoticeOf(targetId, goalSessionId);
+  const factsNoticeOf = (targetId: string, goalSessionId: string) =>
     stores.open(targetId).pipe(
       Effect.flatMap((store) =>
         Effect.gen(function* () {
@@ -982,6 +1049,9 @@ const make = Effect.fnUntraced(function* () {
       Effect.scoped,
       Effect.flatMap(({ row, facts, owed, template }) => {
         if (row === undefined) return Effect.succeed(undefined);
+        // A compaction's message carrying exactly these is already on its way (PC-3).
+        if (compactionAnswerInFlight(goalSessionId, facts.revision))
+          return Effect.succeed(undefined);
         const settleOwed = stores.open(targetId).pipe(
           Effect.flatMap((store) =>
             store.settleOwedCompactions(row.harnessSessionId),
@@ -998,6 +1068,7 @@ const make = Effect.fnUntraced(function* () {
         if (row.factsRevision !== facts.revision)
           return Effect.succeed({
             text: factsChangedMessage(bodies, row.factsRevision === null),
+            revision: facts.revision,
             // The changed set, whole, is what a compaction owed it too.
             told: Effect.andThen(
               stores.open(targetId).pipe(
@@ -1031,7 +1102,11 @@ const make = Effect.fnUntraced(function* () {
         });
         return text === ""
           ? Effect.as(settleOwed, undefined)
-          : Effect.succeed({ text, told: settleOwed });
+          : Effect.succeed({
+              text,
+              revision: facts.revision,
+              told: settleOwed,
+            });
       }),
       Effect.catchCause((cause) =>
         Effect.as(
@@ -1185,6 +1260,12 @@ const make = Effect.fnUntraced(function* () {
     Effect.suspend(() => {
       const signal = compactionOf(entry);
       if (signal === undefined) return Effect.void;
+      // Answering starts here, before anything is owed (PC-3), and ends with `answered`.
+      const midTurn = signal.idle !== true;
+      if (midTurn) countAnswering(input.goalSessionId, 1);
+      const answered = midTurn
+        ? Effect.sync(() => countAnswering(input.goalSessionId, -1))
+        : Effect.void;
       return stores.open(input.targetId).pipe(
         Effect.flatMap((store) =>
           Effect.gen(function* () {
@@ -1213,13 +1294,14 @@ const make = Effect.fnUntraced(function* () {
         Effect.flatMap((sendNow) => {
           // Its session's own scope: a close takes the delivery with it.
           const held = sessions.ready(input.goalSessionId);
-          if (!sendNow || held === undefined) return Effect.void;
+          if (!sendNow || held === undefined) return answered;
           return Effect.asVoid(
             Effect.forkIn(
               Effect.gen(function* () {
                 const notice = yield* factsNoticeFor(
                   input.targetId,
                   input.goalSessionId,
+                  true,
                 );
                 if (notice === undefined) return;
                 // The compaction's own id: a retry of the same one is dropped by the harness.
@@ -1227,9 +1309,11 @@ const make = Effect.fnUntraced(function* () {
                   `${input.goalSessionId}/compaction`,
                   signal.id,
                 );
+                // From here the waiter says it is on its way, until the agent takes it.
                 takenWaiters.set(messageId, {
                   goalSessionId: input.goalSessionId,
                   run: notice.told,
+                  afterCompaction: notice.revision,
                 });
                 const sent = yield* Effect.result(
                   sessions.deliver(
@@ -1238,6 +1322,8 @@ const make = Effect.fnUntraced(function* () {
                     COMPACTION_STEER_URGENCY,
                     undefined,
                     messageId,
+                    // In place of an earlier one still untaken (PC fix 1, PC-2).
+                    COMPACTION_SLOT,
                   ),
                 );
                 if (sent._tag === "Failure") {
@@ -1250,15 +1336,18 @@ const make = Effect.fnUntraced(function* () {
                     },
                   );
                 }
-              }),
+              }).pipe(Effect.ensuring(answered)),
               held.scope,
             ),
           );
         }),
         Effect.catchCause((cause) =>
-          Effect.logWarning(
-            "a goal-agent session's compaction could not be recorded; nothing is sent for it",
-            { goalSessionId: input.goalSessionId, cause },
+          Effect.andThen(
+            answered,
+            Effect.logWarning(
+              "a goal-agent session's compaction could not be recorded; nothing is sent for it",
+              { goalSessionId: input.goalSessionId, cause },
+            ),
           ),
         ),
       );

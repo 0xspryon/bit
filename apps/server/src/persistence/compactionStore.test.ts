@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { handOffAskedAt } from "./compactionStore";
 import { openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
 import { ObservationStore } from "./store";
@@ -217,6 +218,51 @@ describe("a compaction is recorded once", () => {
     expect(read.owed).toBe(2);
     expect(read.after).toBe(0);
     expect(read.other).toBe(1);
+  });
+});
+
+describe("when a worker's hand-off request reached its session (PC fix 1, n1)", () => {
+  test("a compaction owes the request until its session takes one; asked is the first one, from the goal's number on, that owes nothing", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* start(store);
+        yield* seedRunning(store, "a-1", "ses-1");
+        for (const id of ["cmp-1", "cmp-2", "cmp-3", "cmp-4"])
+          yield* store.recordCompaction({
+            sessionId: "ses-1",
+            compactionId: id,
+            trigger: "auto",
+            attemptId: "a-1",
+          });
+        const of = Effect.map(store.compactionsOfAttempts(["a-1"]), (found) =>
+          found.get("a-1"),
+        );
+        // Hand off after 2. Nothing owed yet: as an attempt from before the mark reads.
+        const plain = yield* of;
+        // The second and third each sent a request nobody took.
+        yield* store.markCompactionOwed("ses-1", "cmp-2");
+        yield* store.markCompactionOwed("ses-1", "cmp-3");
+        // The fourth sends one too, and the session takes that one.
+        yield* store.markCompactionOwed("ses-1", "cmp-4");
+        const waiting = yield* of;
+        yield* store.settleCompactionOwed("ses-1", "cmp-4");
+        // Settling one compaction leaves the others owing, and another session alone.
+        yield* store.settleCompactionOwed("ses-other", "cmp-2");
+        const taken = yield* of;
+        return { plain, waiting, taken };
+      }),
+    );
+    expect(read.plain?.owed).toEqual([false, false, false, false]);
+    expect(handOffAskedAt(read.plain, 2)).toBe(read.plain?.at[1] ?? -1);
+    expect(read.waiting?.owed).toEqual([false, true, true, true]);
+    expect(handOffAskedAt(read.waiting, 2)).toBeUndefined();
+    expect(read.taken?.owed).toEqual([false, true, true, false]);
+    // Asked at the fourth compaction: the one whose request the session took.
+    expect(handOffAskedAt(read.taken, 2)).toBe(read.taken?.at[3] ?? -1);
+    // Below the number, or with no number or no compactions, nothing was asked.
+    expect(handOffAskedAt(read.taken, 5)).toBeUndefined();
+    expect(handOffAskedAt(read.taken, null)).toBeUndefined();
+    expect(handOffAskedAt(undefined, 2)).toBeUndefined();
   });
 });
 

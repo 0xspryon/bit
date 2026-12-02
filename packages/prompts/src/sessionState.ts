@@ -149,6 +149,15 @@ const kindEnds = (intent: IntentKindBrief): readonly string[] => {
 const EXPLORATION_ENDS =
   "How it ends: this is an exploration intent, which takes no result. End it with end_attempt as your instructions say (ENDING YOUR ATTEMPT): a verdict, your reason and, unless the verdict is positive, a handoff summary.";
 
+/**
+ * What a worker is told of its task after a compaction (PC review 1, PC-6): the task, its
+ * scope and its rules are not said again — the brief's locked blocks stay where they are —
+ * but the worker is told they still hold and where to read them. `bit_read_task` returns
+ * the brief it was started with for as long as its session lives.
+ */
+export const TASK_UNCHANGED_LINE =
+  "Your task, its scope and its rules are unchanged; read them again with bit_read_task.";
+
 /* ── The contested note (F5 review 2, L4; review 3, L2) ────────────────────── */
 
 /**
@@ -254,6 +263,7 @@ const windDownLines = (why: SessionWindDownWhy): readonly string[] => [
  * are a worker's brief's own lines that F4 and F3 put there and a compaction can drop: what
  * attempts of the intent claimed that triage dismissed afterwards (nothing else tells a
  * running worker of a dismissal made after the fact), and the skills chosen for the intent.
+ * Last for a worker's attempt, one line on its task ({@link TASK_UNCHANGED_LINE}, PC-6).
  */
 export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
   {
@@ -321,6 +331,14 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
       (session.skills ?? []).length === 0
         ? []
         : [intentSkillsLine(session.skills ?? [])],
+  },
+  {
+    id: "task",
+    at: ["after-compaction"],
+    lines: (session) =>
+      session.role === "worker" && session.attemptId !== undefined
+        ? [TASK_UNCHANGED_LINE]
+        : [],
   },
   {
     id: "facts",
@@ -426,7 +444,7 @@ export const AFTER_COMPACTION_SPEC: TemplateSpec = {
       required: true,
       description:
         "What bit holds for this session, in its exact words: a worker's intent (its question, a finding intent's markers, how it ends), the contested observations, a wind-down in progress; a goal agent's current facts",
-      mock: "YOUR INTENT (int-8), which you are working as attempt att-31. Its question, word for word:\nCan SAVE10 be redeemed twice by sending both redeem requests at once?\n\nHow it ends: this is an exploration intent, which takes no result. End it with end_attempt as your instructions say (ENDING YOUR ATTEMPT): a verdict, your reason and, unless the verdict is positive, a handoff summary.",
+      mock: "YOUR INTENT (int-8), which you are working as attempt att-31. Its question, word for word:\nCan SAVE10 be redeemed twice by sending both redeem requests at once?\n\nHow it ends: this is an exploration intent, which takes no result. End it with end_attempt as your instructions say (ENDING YOUR ATTEMPT): a verdict, your reason and, unless the verdict is positive, a handoff summary.\n\nYour task, its scope and its rules are unchanged; read them again with bit_read_task.",
     },
   ],
   blocks: [],
@@ -485,8 +503,14 @@ const inconclusiveShape = (kind: IntentKind | undefined): string =>
  * whether or not the goal re-sends state, and with that off it is the only thing sent.
  */
 export const handOffRequest = (input: {
-  /** The attempt's compactions so far: the number its goal hands off after. */
+  /** The attempt's compactions so far. */
   readonly count: number;
+  /**
+   * The number its goal hands an attempt off after. The count itself when left out; lower
+   * than it when an earlier request never reached the session and this one asks again (PC
+   * fix 1, n1).
+   */
+  readonly handOffAfter?: number | undefined;
   readonly kind?: IntentKind | undefined;
 }): string =>
-  `${HAND_OFF_HEADING} This was compaction ${String(input.count)} of this attempt, and its goal hands an attempt off after ${String(input.count)}: a conversation compacted this often has lost too much of its own work. End this attempt now, so the next worker starts in a fresh conversation. Finish only the step you are in the middle of, record what you observed and have not recorded yet, then call end_attempt with verdict "inconclusive", inconclusive_reason "out_of_time"${inconclusiveShape(input.kind)}, your reason, and a handoff_summary: what you tried, naming the requests and the endpoints; what you saw, with the observation ids you recorded; what you could not tell; and what you would try next. If your evidence already settles the intent, end with that verdict instead. Start nothing new. If this attempt is still running at its next compaction, bit winds it down.`;
+  `${HAND_OFF_HEADING} This was compaction ${String(input.count)} of this attempt, and its goal hands an attempt off after ${String(input.handOffAfter ?? input.count)}: a conversation compacted this often has lost too much of its own work. End this attempt now, so the next worker starts in a fresh conversation. Finish only the step you are in the middle of, record what you observed and have not recorded yet, then call end_attempt with verdict "inconclusive", inconclusive_reason "out_of_time"${inconclusiveShape(input.kind)}, your reason, and a handoff_summary: what you tried, naming the requests and the endpoints; what you saw, with the observation ids you recorded; what you could not tell; and what you would try next. If your evidence already settles the intent, end with that verdict instead. Start nothing new. If this attempt is still running at its next compaction, bit winds it down.`;

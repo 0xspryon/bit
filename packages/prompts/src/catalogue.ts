@@ -1188,6 +1188,8 @@ export interface AfterCompactionInput {
   readonly resendState: boolean;
   /** The attempt reached its goal's *Hand off after … compactions* with this one. */
   readonly handOff?: boolean | undefined;
+  /** That number, when this compaction is past it: the request is being asked again. */
+  readonly handOffAfter?: number | undefined;
 }
 
 /**
@@ -1216,6 +1218,7 @@ export const afterCompactionMessage = (
     input.handOff === true && input.count !== undefined
       ? handOffRequest({
           count: input.count,
+          handOffAfter: input.handOffAfter,
           kind: input.session.kind?.kind,
         })
       : undefined,
