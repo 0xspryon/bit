@@ -2023,15 +2023,13 @@ const refuseUnreadNodes = (
     const named = yield* withTargetStore(stores, caller.targetId, (store) =>
       store.resolveSurfaceNodes(caller.targetId, nodes),
     ).pipe(
-      Effect.catch((error) =>
-        Effect.fail(
-          error._tag === "SurfaceRefused"
-            ? refused(
-                error.reason === "unknown_path" ? "unknown_node" : "invalid",
-                `${error.detail} Nothing was added.`,
-              )
-            : asRefusal(error),
-        ),
+      Effect.mapError((error) =>
+        error._tag === "SurfaceRefused"
+          ? refused(
+              error.reason === "unknown_path" ? "unknown_node" : "invalid",
+              `${error.detail} Nothing was added.`,
+            )
+          : asRefusal(error),
       ),
     );
     const unread = reads.unread(

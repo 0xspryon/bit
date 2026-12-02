@@ -257,9 +257,7 @@ const GoalSettingsFields = Schema.Struct({
    * WorkerObservations}, surface tree ST2). A record stored before it reads `pushed`.
    */
   workerObservations: WorkerObservations.pipe(
-    Schema.withDecodingDefaultKey(
-      Effect.sync(() => DEFAULT_WORKER_OBSERVATIONS),
-    ),
+    Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_WORKER_OBSERVATIONS)),
   ),
 });
 type GoalSettingsShape = typeof GoalSettingsFields.Type;

@@ -2714,7 +2714,7 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
     expect(read.node.read.map((each) => each.path)).toEqual([ORDERS]);
     expect(ids(read.node)).toEqual([made.first, made.second]);
     expect(read.node.rows.map((row) => row.sequence)).toEqual(
-      [...read.node.rows.map((row) => row.sequence)].sort((a, b) => a - b),
+      read.node.rows.map((row) => row.sequence).sort((a, b) => a - b),
     );
     expect(read.node.below).toEqual([]);
     expect(read.raw.node.path).toBe(ORDERS);
