@@ -61,6 +61,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
+import { STRUCTURE_MAX_LINES } from "../briefing/goalBriefing";
 import { NODE_READ_MAX } from "./surfaceReads";
 import { McpCallCounter } from "./server";
 import { SessionTasks } from "../agent/sessionTasks";
@@ -4371,7 +4372,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     expect(word.isError).toBe(true);
     expect(word.data["reason"]).toBe("invalid");
     expect(String(word.data["detail"])).toBe(
-      'since is a whole number, 0 or more, and "yesterday" is not one; leave since out for none. Nothing was read.',
+      'since is a whole number, 0 or more, and "yesterday" is not one. Leave since out to read everything, not only what is new. Nothing was read.',
     );
     const depth = await callPlanner(
       "read_ancestor_observations",
@@ -4379,8 +4380,10 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       token,
     );
     expect(depth.data["reason"]).toBe("invalid");
-    expect(String(depth.data["detail"])).toContain(
-      "depth is a whole number, 1 or more",
+    // What leaving it out does is said in the tool's own words: "none" of a depth read as
+    // no levels where it means no limit (ST2 review 2, N2).
+    expect(String(depth.data["detail"])).toBe(
+      "depth is a whole number, 1 or more, and 0 is not one. Leave depth out to read every ancestor up to the host. Nothing was read.",
     );
     const one = await callPlanner(
       "read_ancestor_observations",
@@ -4405,7 +4408,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       expect(odd.isError).toBe(true);
       expect(odd.data["reason"]).toBe("invalid");
       expect(String(odd.data["detail"])).toBe(
-        `since is a whole number, 0 or more, and ${printed} is not one; leave since out for none. Nothing was read.`,
+        `since is a whole number, 0 or more, and ${printed} is not one. Leave since out to read everything, not only what is new. Nothing was read.`,
       );
       const far = await callPlanner(
         "read_ancestor_observations",
@@ -4414,7 +4417,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       );
       expect(far.data["reason"]).toBe("invalid");
       expect(String(far.data["detail"])).toBe(
-        `depth is a whole number, 1 or more, and ${printed} is not one; leave depth out for none. Nothing was read.`,
+        `depth is a whole number, 1 or more, and ${printed} is not one. Leave depth out to read every ancestor up to the host. Nothing was read.`,
       );
       const tree = await callPlanner(
         "read_surface",
@@ -4422,8 +4425,8 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
         token,
       );
       expect(tree.data["reason"]).toBe("invalid");
-      expect(String(tree.data["detail"])).toContain(
-        `depth is a whole number, 0 or more, and ${printed} is not one`,
+      expect(String(tree.data["detail"])).toBe(
+        `depth is a whole number, 0 or more, and ${printed} is not one. Leave depth out to list everything below the starting node. Nothing was read.`,
       );
     }
     // read_node_observations has no depth: one that is sent is not read, the answer is the
@@ -4744,5 +4747,90 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       depth: 1,
     });
     expect(countsOf(above)).toEqual([0, 0, 0]);
+  });
+
+  test("read_surface stops at 150 lines and says how many nodes it left out; what the goal has something on is listed though the tree puts it past the stop; path and depth give a part whole; and the answer goes out once (ST2 review 2, F2, F3)", async () => {
+    // A host that sorts before the suite's own, with 240 nodes this goal has nothing on:
+    // in tree order the suite's host, its observations and its intents start at line 242.
+    const WIDE = "aaa-wide.test:80";
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        for (let index = 0; index < 80; index += 1)
+          yield* store.recordAsset(WORKER, {
+            operationId: `op-nodes-wide-${String(index)}`,
+            kind: "endpoint",
+            url: `http://aaa-wide.test/r${String(index).padStart(2, "0")}/x`,
+            method: "GET",
+            note: "mapped by a crawl",
+          });
+      }).pipe(Effect.orDie),
+    );
+    const sent = await rpc(
+      plannerUrl,
+      "tools/call",
+      { name: "read_surface", arguments: {} },
+      token,
+    );
+    const result = sent.body?.["result"] as {
+      readonly content: readonly unknown[];
+      readonly structuredContent: Record<string, unknown>;
+    };
+    // Once: the structured answer, and no second copy of it as text beside it.
+    expect(result.content).toEqual([]);
+    const whole = outcomeOf(sent.body);
+    expect(whole.data).toBe(result.structuredContent);
+    expect(whole.data["path"]).toBeNull();
+
+    const lines = whole.data["structure"] as string[];
+    const leftOut = Number(whole.data["left_out"]);
+    expect(whole.data["nodes"]).toBe(STRUCTURE_MAX_LINES);
+    expect(lines).toHaveLength(STRUCTURE_MAX_LINES + 1);
+    expect(leftOut).toBeGreaterThan(0);
+    expect(lines.at(-1)).toBe(
+      `… ${String(leftOut)} more nodes left out: a listing stops at 150 lines for everything but the hosts, the nodes this goal has an observation or an unfinished intent on, and the nodes above them. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
+    );
+    // Past the stop in tree order, and listed: the suite's host, the operation this goal
+    // recorded on, and the one that holds 205.
+    const pathsListed = lines.map((line) => line.split(" · ")[0]);
+    expect(pathsListed).toContain(NODE_HOST);
+    expect(pathsListed).toContain(ORDERS);
+    expect(pathsListed).toContain(`GET ${NODE_HOST}/api/reports`);
+    expect(lines.find((line) => line.startsWith(`${ORDERS} · `))).toContain(
+      "observation",
+    );
+
+    // Every node is in the listing or in the count: host by host, the target's nodes add
+    // up to what the whole listing printed and what it left out.
+    const hosts = await callPlanner("read_surface", { depth: 0 }, token);
+    expect(hosts.data["left_out"]).toBe(0);
+    const hostPaths = (hosts.data["structure"] as string[]).map(
+      (line) => line.split(" · ")[0] ?? "",
+    );
+    expect(hostPaths).toContain(WIDE);
+    expect(hostPaths).toContain(NODE_HOST);
+    // The wide host comes before the suite's own in tree order.
+    expect(hostPaths.indexOf(WIDE)).toBeLessThan(hostPaths.indexOf(NODE_HOST));
+    for (const host of hostPaths) expect(pathsListed).toContain(host);
+    let total = 0;
+    for (const host of hostPaths) {
+      const under = await callPlanner("read_surface", { path: host }, token);
+      const size = Number(under.data["nodes"]) + Number(under.data["left_out"]);
+      if (host === WIDE) expect(size).toBe(1 + 80 * 3);
+      total += size;
+    }
+    expect(STRUCTURE_MAX_LINES + leftOut).toBe(total);
+
+    // Narrowed as the last line says: one level under the wide host, whole.
+    const level = await callPlanner(
+      "read_surface",
+      { path: WIDE, depth: 1 },
+      token,
+    );
+    expect(level.data["left_out"]).toBe(0);
+    expect(level.data["nodes"]).toBe(81);
+    expect((level.data["structure"] as string[]).join("\n")).not.toContain(
+      "left out",
+    );
   });
 });

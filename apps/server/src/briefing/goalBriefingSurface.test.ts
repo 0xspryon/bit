@@ -436,6 +436,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
       observations: 2,
       observationsBelow: 2,
       intents: 0,
+      intentsBelow: 0,
     });
     // Each observation's flow is named once, on its own line.
     expect(

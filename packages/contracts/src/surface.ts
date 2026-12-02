@@ -294,6 +294,12 @@ export const SurfaceStructureNode = Schema.Struct({
   observationsBelow: Schema.Int,
   /** The goal's intents that name this node and are not finished. */
   intents: Schema.Int,
+  /**
+   * The goal's unfinished intents that name this node or any node below it, each once.
+   * Not printed: it is how a listing that stops knows which nodes lead to an intent's,
+   * also when `depth` left the intent's own node out of it.
+   */
+  intentsBelow: Schema.Int,
 });
 export type SurfaceStructureNode = typeof SurfaceStructureNode.Type;
 

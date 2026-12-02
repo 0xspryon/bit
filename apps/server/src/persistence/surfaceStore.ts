@@ -1522,10 +1522,19 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     };
     const lines: SurfaceStructureNode[] = [];
     const indexOf = new Map<string, number>();
-    const visit = (node: LoadedNode, depth: number): Set<string> => {
+    /** What one node has with those below it: the observations and the live intents. */
+    interface Below {
+      readonly observations: Set<string>;
+      readonly intents: Set<string>;
+    }
+    const visit = (node: LoadedNode, depth: number): Below => {
       const index = lines.length;
       const own = observationsOn.get(node.id) ?? new Set<string>();
-      const below = new Set(own);
+      const naming = intentsOn.get(node.id) ?? new Set<string>();
+      const below: Below = {
+        observations: new Set(own),
+        intents: new Set(naming),
+      };
       indexOf.set(node.id, index);
       lines.push({
         path: tree.pathOf(node.id),
@@ -1533,16 +1542,23 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         level: node.level,
         observations: own.size,
         observationsBelow: 0,
-        intents: intentsOn.get(node.id)?.size ?? 0,
+        intents: naming.size,
+        intentsBelow: 0,
       });
       for (const child of [...(tree.children.get(node.id) ?? [])].sort(
         byPath,
       )) {
-        for (const id of visit(child, depth + 1)) below.add(id);
+        const under = visit(child, depth + 1);
+        for (const id of under.observations) below.observations.add(id);
+        for (const id of under.intents) below.intents.add(id);
       }
       const line = lines[index];
       if (line !== undefined)
-        lines[index] = { ...line, observationsBelow: below.size };
+        lines[index] = {
+          ...line,
+          observationsBelow: below.observations.size,
+          intentsBelow: below.intents.size,
+        };
       return below;
     };
     for (const host of [...tree.hosts].sort(byPath)) visit(host, 0);

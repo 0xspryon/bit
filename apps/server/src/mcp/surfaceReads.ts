@@ -8,7 +8,8 @@
  *   other descendants.
  * - `read_surface(path?, depth?)` — the skeleton: one line per node with its counts. The
  *   goal agent's and every planner stage's: a briefing's API structure prints only the part
- *   of the tree its goal has something on (ST2 review 1, L1), and this lists the rest.
+ *   of the tree its goal has something on (ST2 review 1, L1), and this lists the rest —
+ *   150 lines of it a call, by the briefing's own cut (ST2 review 2, F2, F3).
  *
  * One implementation for every role that has them — a worker, a planner stage of either
  * kind, the goal agent — because what a node holds does not depend on who asks. What does
@@ -40,7 +41,11 @@ import { isNullWord, optionalNone } from "@bit/contracts";
 import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
-import { goalObservationLines, structureLines } from "../briefing/goalBriefing";
+import {
+  STRUCTURE_MAX_LINES,
+  goalObservationLines,
+  structureListing,
+} from "../briefing/goalBriefing";
 import type { CallerContext, ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { McpInvocation } from "./invocation";
@@ -254,7 +259,16 @@ export const ReadSurfaceOutcome = Schema.Struct({
   path: Schema.NullOr(Schema.String),
   /** How many nodes are listed. */
   nodes: Schema.Int,
-  /** One line per node, parents before children: its path, then its counts. */
+  /**
+   * How many nodes of what was asked for are not listed, because the listing stopped at
+   * its 150 lines: 0 when it is whole. `structure`'s last line then says so too.
+   */
+  left_out: Schema.Int,
+  /**
+   * One line per node, parents before children: its path, then its counts. When
+   * `left_out` is not 0, one more line at the end that says how many were left out and
+   * how to narrow the listing.
+   */
   structure: Schema.Array(Schema.String),
 });
 
@@ -270,6 +284,12 @@ export const ReadSurface = Tool.make("read_surface", {
     "goes. Leave both out for the whole tree. On a large target read the hosts first",
     "(depth 0 or 1) and then the branch you care about.",
     "",
+    `A listing stops at ${String(STRUCTURE_MAX_LINES)} lines. Past that it still prints every host, every node this`,
+    "goal has an observation or an unfinished intent on and the nodes above them, and",
+    "leaves out the others from where its room ends, in tree order. left_out says how",
+    "many nodes were left out, and so does the last line of structure. When left_out is",
+    "not 0 the listing is not the whole tree: narrow it with path and depth.",
+    "",
     "A briefing's API structure prints only the nodes this goal has an observation or an",
     "unfinished intent on, and those above them. Where it says '… N more nodes under",
     "<path>', read_surface(path, depth 1) lists what is directly under that path.",
@@ -284,12 +304,14 @@ export const ReadSurface = Tool.make("read_surface", {
 
 /**
  * `since` and `depth` as a number: `undefined` for none, or a refusal that says what the
- * parameter takes.
+ * parameter takes and what the read does without it — `without`, in the tool's own words,
+ * because "none" of a depth reads as no levels where it means no limit (ST2 review 2, N2).
  */
 const countOf = (
   name: string,
   value: unknown,
   least: number,
+  without: string,
 ): Effect.Effect<number | undefined, SurfaceReadRefused> => {
   if (value === undefined) return Effect.succeed(undefined);
   if (typeof value === "string" && (value.trim() === "" || isNullWord(value)))
@@ -305,7 +327,7 @@ const countOf = (
     : Effect.fail(
         refused(
           "invalid",
-          `${name} is a whole number, ${String(least)} or more, and ${JSON.stringify(value)} is not one; leave ${name} out for none. Nothing was read.`,
+          `${name} is a whole number, ${String(least)} or more, and ${JSON.stringify(value)} is not one. Leave ${name} out ${without}. Nothing was read.`,
         ),
       );
 };
@@ -409,8 +431,18 @@ export const surfaceReads = (
   }) =>
     Effect.gen(function* () {
       const caller = yield* McpInvocation;
-      const since = yield* countOf("since", input.since, 0);
-      const depth = yield* countOf("depth", input.depth, 1);
+      const since = yield* countOf(
+        "since",
+        input.since,
+        0,
+        "to read everything, not only what is new",
+      );
+      const depth = yield* countOf(
+        "depth",
+        input.depth,
+        1,
+        "to read every ancestor up to the host",
+      );
       const scope = yield* scopeOf(stores, caller);
       const { found, lines } = yield* onStore(stores, scope.targetId, (store) =>
         Effect.gen(function* () {
@@ -500,7 +532,12 @@ export const surfaceReads = (
       input: typeof ReadSurfaceArgs.Type,
     ) {
       const caller = yield* McpInvocation;
-      const depth = yield* countOf("depth", input.depth, 0);
+      const depth = yield* countOf(
+        "depth",
+        input.depth,
+        0,
+        "to list everything below the starting node",
+      );
       const path =
         input.path === undefined ||
         input.path.trim() === "" ||
@@ -511,11 +548,14 @@ export const surfaceReads = (
       const structure = yield* onStore(stores, scope.targetId, (store) =>
         store.surfaceStructure(scope.goalId, { path, depth }),
       );
+      const listing = structureListing(structure);
       return {
         goal_id: scope.goalId,
         path: path === undefined ? null : (structure[0]?.path ?? path),
-        nodes: structure.length,
-        structure: structureLines(structure).map((line) => line.slice(2)),
+        nodes: structure.length - listing.leftOut,
+        left_out: listing.leftOut,
+        // Without the list marker the briefing prints its lines with.
+        structure: listing.lines.map((line) => line.slice(2)),
       };
     }),
   };
