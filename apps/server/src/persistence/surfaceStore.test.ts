@@ -2578,6 +2578,129 @@ describe("the nodes an intent names (surface tree ST2)", () => {
     ]);
   });
 
+  test("the observation that makes the first node gives a nodeless intent the hosts it tested, not a login host it only used — whichever link came first; with no tested link, every host it made; and a host recorded later joins none (ST2 review 2, F1)", async () => {
+    const SSO = "sso.test:80";
+    const observe = (
+      store: Store,
+      assets: readonly {
+        readonly url: string;
+        readonly method: string;
+        readonly relation: "tested" | "used";
+      }[],
+    ) =>
+      store.recordObservation(
+        CALLER,
+        multiCaseInput({ operationId: nextOperation(), assets: [...assets] }),
+      );
+    const login = {
+      url: "http://sso.test/login",
+      method: "POST",
+      relation: "used",
+    } as const;
+    const order = {
+      url: `${BASE}/api/orders/7`,
+      method: "GET",
+      relation: "tested",
+    } as const;
+    const named = (
+      store: Store,
+      first: Parameters<typeof observe>[1],
+      later?: Parameters<typeof observe>[1],
+    ) =>
+      Effect.gen(function* () {
+        yield* addIntent(store, "i-empty", []);
+        yield* observe(store, first);
+        const after = {
+          empty: yield* store.intentNodePaths("i-empty"),
+          seeded: yield* store.intentNodePaths("intent-1"),
+        };
+        if (later === undefined) return { ...after, later: after.empty };
+        yield* observe(store, later);
+        return { ...after, later: yield* store.intentNodePaths("i-empty") };
+      });
+
+    // The login host is linked first and only used: the intents name the tested host.
+    const usedFirst = await withSeeded((store) =>
+      named(store, [login, order], [{ ...login, relation: "tested" }]),
+    );
+    expect(usedFirst.empty).toEqual([HOST]);
+    expect(usedFirst.seeded).toEqual([HOST]);
+    // What tests the login host afterwards is a later write: it joins no intent.
+    expect(usedFirst.later).toEqual([HOST]);
+
+    // The same two links the other way round: the same host.
+    const testedFirst = await withSeeded((store) =>
+      named(store, [order, login]),
+    );
+    expect(testedFirst.empty).toEqual([HOST]);
+
+    // Two tested hosts: both, in the order they were sent.
+    const bothTested = await withSeeded((store) =>
+      named(store, [{ ...login, relation: "tested" }, order]),
+    );
+    expect(bothTested.empty).toEqual([SSO, HOST]);
+
+    // Nothing tested: every host the write made, in the order it made them.
+    const noneTested = await withSeeded((store) =>
+      named(store, [login, { ...order, relation: "used" }]),
+    );
+    expect(noneTested.empty).toEqual([SSO, HOST]);
+  });
+
+  test("a settled intent is given the first host too: every status, and another goal's intents (ST2 review 2, N1)", async () => {
+    const STATUSES = [
+      "proposed",
+      "open",
+      "claimed",
+      "completed_positive",
+      "completed_negative",
+      "completed_inconclusive",
+      "closed_by_planner",
+      "rejected",
+    ];
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        for (const status of STATUSES) {
+          yield* addIntent(store, `i-${status}`, []);
+          yield* sql`UPDATE intents SET status = ${status} WHERE id = ${`i-${status}`}`;
+        }
+        const statuses = yield* sql<{
+          status: string;
+        }>`SELECT DISTINCT status FROM intents ORDER BY status`;
+        // Another goal of the same target, with an intent of its own.
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "goal-2",
+          goal: "Carts are private.",
+          intentId: "intent-2",
+          question: "Can one shopper read another's cart?",
+          attemptId: "attempt-2",
+          workerId: "worker-2",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: null,
+        });
+        yield* endpoint(store, "GET", "/api/orders/17");
+        const paths: Record<string, readonly string[]> = {};
+        for (const status of STATUSES)
+          paths[status] = yield* store.intentNodePaths(`i-${status}`);
+        return {
+          paths,
+          statuses: statuses.map((row) => row.status),
+          otherGoal: yield* store.intentNodePaths("intent-2"),
+        };
+      }),
+    );
+    expect(read.otherGoal).toEqual([HOST]);
+    // Every status took hold: the column has no check this list fell foul of.
+    expect(read.statuses).toEqual([...STATUSES].sort());
+    expect(read.paths).toEqual(
+      Object.fromEntries(STATUSES.map((status) => [status, [HOST]])),
+    );
+  });
+
   test("an intent follows its nodes through the operator's corrections: a merge moves it to the template, and a node emptied by a split hands its intents to its parent", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
