@@ -45,18 +45,30 @@ export const compactionOf = (
  *   summary: its count has reached the number its goal hands an attempt off after, and its
  *   session has **taken no such request yet**;
  * - `wind_down` — its session took the request at an earlier compaction and it is still
- *   running: bit ends it through the wind-down path.
+ *   running, or the request has gone untaken for {@link HAND_OFF_BOUND} compactions: bit
+ *   ends it through the wind-down path.
  *
  * "Asked" is the request having reached the session, not the count having reached the
  * number (PC fix 1, n1 and PC-2): a request the harness refused, or one still waiting in
  * Pi's queue when the next compaction came, is asked again with that compaction's message,
- * and the wind-down starts only at a compaction after the session took one. An attempt is
- * never wound down for a request it was not given.
+ * and the wind-down starts at a compaction after the session took one.
+ *
+ * **With an upper bound** (PC fix 2, R2-2; the operator's ruling): the request is made at
+ * compaction N and again at N+1 and N+2 while untaken, and at compaction
+ * N + {@link HAND_OFF_BOUND} the attempt is wound down whether or not its session took one.
+ * Without it an attempt whose harness never hands the request over — on Pi every message
+ * queued ahead of it costs one more compaction — had no end by this rule at all.
  *
  * An attempt already winding down is not asked twice: it gets the state message, which says
  * the wind-down still holds. One started before the setting existed has no number.
  */
 export type CompactionStep = "state" | "hand_off" | "wind_down";
+
+/**
+ * How many compactions past its goal's number an attempt is wound down at, taken or not
+ * (PC fix 2, R2-2): asked at N, N+1 and N+2, wound down at N+3.
+ */
+export const HAND_OFF_BOUND = 3;
 
 export const compactionStep = (input: {
   /** The attempt's compactions on record, this one included. */
@@ -71,7 +83,7 @@ export const compactionStep = (input: {
   input.windingDown ||
   input.count < input.handOffAfter
     ? "state"
-    : input.asked
+    : input.asked || input.count >= input.handOffAfter + HAND_OFF_BOUND
       ? "wind_down"
       : "hand_off";
 

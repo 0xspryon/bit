@@ -718,6 +718,274 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     }
   });
 
+  /** One steer into a running session, answered `<id> answer` when the agent reads it. */
+  const steerInto = (
+    f: Fixture,
+    sessionId: string,
+    id: string,
+    urgency: "queued" | "next_step",
+    slot?: string,
+  ) =>
+    Effect.runPromise(
+      f.harness.prompt(
+        sessionId,
+        `${id.toUpperCase()} ${S([{ text: `${id} answer` }])}`,
+        {
+          _tag: "steer",
+          urgency,
+          messageId: id,
+          ...(slot === undefined ? {} : { slot }),
+        },
+      ),
+    );
+
+  test("a message with a slot stands where the one it replaces stood, ahead of what was queued behind that one (PC review 2, mutant R1)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 1.5; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      // bit's message first, an operator's steer behind it, then bit's newer one.
+      await steerInto(f, ref.id, "m-first", "next_step", "after-compaction");
+      await steerInto(f, ref.id, "m-operator", "next_step");
+      await steerInto(f, ref.id, "m-second", "next_step", "after-compaction");
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length > 0, "the run's outcome");
+      // The newer one keeps bit's place in the queue: it does not go to the back.
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-second"],
+        ["m-operator"],
+      ]);
+      const replay = await Effect.runPromise(f.harness.messages(ref.id));
+      expect(
+        replay
+          .filter((entry) => entry.type === "user")
+          .map((entry) => entry.messageIds),
+      ).toEqual([undefined, ["m-second"], ["m-operator"]]);
+    } finally {
+      await close(f);
+    }
+  });
+
+  test("a Stop wins over bit's own message: one still in Pi's queue is withdrawn and never reaches the agent, none is taken in until the operator has spoken, and the operator's own held message runs as ever (PC fix 2, R2-3)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 30; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      await steerInto(f, ref.id, "m-held", "queued");
+      /*
+       * Measured on Pi 1.6.1: the abort ends the tool call, which is a step boundary, and
+       * Pi writes the one steer it takes there into the stopped turn — with no model call
+       * after it. So an operator's steer is ahead of bit's message here: Pi takes that one,
+       * and bit's stays in its queue, which is the case a Stop has to withdraw.
+       */
+      await steerInto(f, ref.id, "m-steer", "next_step");
+      const own = await steerInto(
+        f,
+        ref.id,
+        "m-own",
+        "next_step",
+        "after-compaction",
+      );
+      expect(own.delivered).toBe(true);
+      expect(await Effect.runPromise(f.harness.interruptSession(ref.id))).toBe(
+        true,
+      );
+      await until(
+        () => outcomes(seen).length > 0,
+        "the stopped turn's outcome",
+      );
+      expect(outcomes(seen)).toEqual(["interrupted"]);
+      // The operator's message is held for their next one; bit's is nobody's any more.
+      expect(await Effect.runPromise(f.harness.holding(ref.id))).toBe(true);
+      // A compaction narrated after the Stop: its message is not taken in.
+      const late = await steerInto(
+        f,
+        ref.id,
+        "m-late",
+        "next_step",
+        "after-compaction",
+      );
+      expect(late.delivered).toBe(false);
+      await Bun.sleep(500);
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-steer"],
+      ]);
+      expect(details(seen, "reply")).toEqual([]);
+      expect(
+        (await Effect.runPromise(f.harness.sessionStatus(ref.id))).activity,
+      ).toBe("idle");
+
+      await steerInto(f, ref.id, "m-next", "queued");
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length === 2, "the second turn");
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-steer"],
+        ["m-held"],
+        ["m-next"],
+      ]);
+      expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
+        "m-held answer",
+        "m-next answer",
+      ]);
+      // Pi's own file never held bit's withdrawn message, nor the one held back.
+      const replay = await Effect.runPromise(f.harness.messages(ref.id));
+      const words = replay
+        .filter((entry) => entry.type === "user")
+        .map((entry) => entry.text.split(" ")[0]);
+      expect(words.filter((word) => word === "M-OWN")).toEqual([]);
+      expect(words.filter((word) => word === "M-LATE")).toEqual([]);
+      // The operator has spoken: bit's messages are taken in again.
+      const again = await steerInto(
+        f,
+        ref.id,
+        "m-late",
+        "queued",
+        "after-compaction",
+      );
+      expect(again.delivered).toBe(true);
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+    } finally {
+      await close(f);
+    }
+  });
+
+  test("a Stop that leaves only bit's own message in Pi's queue: nothing is held for the operator, and their next message clears it out before it goes in (PC fix 2, R2-3)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 30; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      // Pi takes the operator's steer at the abort; bit's stays in its queue, withdrawn.
+      await steerInto(f, ref.id, "m-steer", "next_step");
+      await steerInto(f, ref.id, "m-own", "next_step", "after-compaction");
+      expect(await Effect.runPromise(f.harness.interruptSession(ref.id))).toBe(
+        true,
+      );
+      await until(
+        () => outcomes(seen).length > 0,
+        "the stopped turn's outcome",
+      );
+      expect(await Effect.runPromise(f.harness.holding(ref.id))).toBe(false);
+      // A turn with a step boundary in it, where Pi would take a steer left in its queue.
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          `M-NEXT ${S([
+            { tool: "bash", args: { command: "sleep 0.3; echo slept" } },
+            { text: "m-next answer" },
+          ])}`,
+          { _tag: "steer", urgency: "queued", messageId: "m-next" },
+        ),
+      );
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length === 2, "the second turn");
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-steer"],
+        ["m-next"],
+      ]);
+      expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
+        "m-next answer",
+      ]);
+      const replay = await Effect.runPromise(f.harness.messages(ref.id));
+      expect(
+        replay
+          .filter((entry) => entry.type === "user")
+          .map((entry) => entry.text.split(" ")[0])
+          .filter((word) => word === "M-OWN"),
+      ).toEqual([]);
+    } finally {
+      await close(f);
+    }
+  });
+
+  test("a Stop with bit's own message next in Pi's queue: Pi writes it into the stopped turn itself, under its own id, and it begins no turn; nothing is held for the operator (PC fix 2, R2-3)", async () => {
+    const f = await fixture();
+    try {
+      const ref = await open(f.harness, f.work, "");
+      const seen = listen(f.harness, ref.id, f.scope);
+      await Effect.runPromise(
+        f.harness.prompt(
+          ref.id,
+          S([
+            { tool: "bash", args: { command: "sleep 30; echo slept" } },
+            { text: "after" },
+          ]),
+        ),
+      );
+      await until(() => details(seen, "toolCall").length > 0, "the tool call");
+      await steerInto(f, ref.id, "m-own", "next_step", "after-compaction");
+      expect(await Effect.runPromise(f.harness.interruptSession(ref.id))).toBe(
+        true,
+      );
+      await until(
+        () => outcomes(seen).length > 0,
+        "the stopped turn's outcome",
+      );
+      await Bun.sleep(500);
+      // Taken at the boundary the abort made — as bit's message, not as nobody's — and
+      // nothing answers it: the session is idle and stays so.
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-own"],
+      ]);
+      expect(details(seen, "reply")).toEqual([]);
+      expect(outcomes(seen)).toEqual(["interrupted"]);
+      expect(
+        (await Effect.runPromise(f.harness.sessionStatus(ref.id))).activity,
+      ).toBe("idle");
+      expect(await Effect.runPromise(f.harness.holding(ref.id))).toBe(false);
+
+      await steerInto(f, ref.id, "m-next", "queued");
+      await Effect.runPromise(f.harness.waitForIdle(ref.id));
+      await until(() => outcomes(seen).length === 2, "the second turn");
+      expect(details(seen, "taken").map((taken) => taken.messageIds)).toEqual([
+        ["m-own"],
+        ["m-next"],
+      ]);
+      expect(details(seen, "reply").map((reply) => reply.text)).toEqual([
+        "m-next answer",
+      ]);
+      // In Pi's file once, where the stopped turn ended.
+      const replay = await Effect.runPromise(f.harness.messages(ref.id));
+      expect(
+        replay
+          .filter((entry) => entry.type === "user")
+          .map((entry) => entry.text.split(" ")[0])
+          .filter((word) => word === "M-OWN"),
+      ).toEqual(["M-OWN"]);
+    } finally {
+      await close(f);
+    }
+  });
+
   test("a Send now and a queued message mid-turn are each taken, in Pi's order, and named in the replay", async () => {
     const f = await fixture();
     try {

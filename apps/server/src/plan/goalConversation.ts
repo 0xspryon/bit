@@ -969,6 +969,24 @@ const make = Effect.fnUntraced(function* () {
       answeringCompaction.delete(goalSessionId);
     });
 
+  /**
+   * Drops the waiters of one session's own after-compaction messages: the operator stopped
+   * its turn, and a Stop withdraws such a message while it is still untaken (PC fix 2,
+   * R2-3; `PromptDelivery.slot`). With the waiter gone nothing says the facts are "on their
+   * way", the compaction stays owed, and the operator's next message carries them — never
+   * a turn bit opened by itself after a Stop. One the agent did take first has run its
+   * waiter already; one whose take is reported only after this is sent the facts a second
+   * time with the next message, which is the safe side of that race.
+   */
+  const dropCompactionWaiters = (goalSessionId: string): void => {
+    for (const [messageId, waiter] of takenWaiters)
+      if (
+        waiter.goalSessionId === goalSessionId &&
+        waiter.afterCompaction !== undefined
+      )
+        takenWaiters.delete(messageId);
+  };
+
   /** Marks a session active now, for the picker's order. A failure only costs the order. */
   const touch = (targetId: string, goalSessionId: string) =>
     stores.open(targetId).pipe(
@@ -1292,9 +1310,31 @@ const make = Effect.fnUntraced(function* () {
         ),
         Effect.scoped,
         Effect.flatMap((sendNow) => {
+          if (!sendNow) return answered;
+          /*
+           * The entry whether or not its opening prompt has been accepted yet (PC fix 2,
+           * R2-1) — `get`, not `ready`. Pi compacts a session that is over its threshold
+           * *inside* the prompt that reopens it and accepts that prompt only afterwards, so
+           * at this moment the reopened session is published and not yet "ready". Waiting
+           * for ready sent nothing: the turn that answers the operator's message ran on the
+           * summary alone, and the facts came one whole turn late. The message goes in as
+           * the worker's does in the same window — a steer while the prompt is in flight,
+           * taken at the turn's first step boundary. Only a compaction that is the turn's
+           * own reaches here (`idle` is false), so the session has been prompted.
+           */
+          const held = sessions.get(input.goalSessionId);
+          if (held === undefined)
+            return Effect.andThen(
+              answered,
+              Effect.logInfo(
+                "a goal-agent session compacted mid-turn and this server no longer holds it; its next message carries what the compaction owes it",
+                {
+                  goalSessionId: input.goalSessionId,
+                  compactionId: signal.id,
+                },
+              ),
+            );
           // Its session's own scope: a close takes the delivery with it.
-          const held = sessions.ready(input.goalSessionId);
-          if (!sendNow || held === undefined) return answered;
           return Effect.asVoid(
             Effect.forkIn(
               Effect.gen(function* () {
@@ -1303,7 +1343,17 @@ const make = Effect.fnUntraced(function* () {
                   input.goalSessionId,
                   true,
                 );
-                if (notice === undefined) return;
+                if (notice === undefined) {
+                  // Never silent (R2-1): an earlier one still on its way, or nothing held.
+                  yield* Effect.logInfo(
+                    "a goal-agent session compacted mid-turn and nothing is sent for it now: an earlier message with the same facts is still on its way, or there is nothing to re-send",
+                    {
+                      goalSessionId: input.goalSessionId,
+                      compactionId: signal.id,
+                    },
+                  );
+                  return;
+                }
                 // The compaction's own id: a retry of the same one is dropped by the harness.
                 const messageId = derivedMessageId(
                   `${input.goalSessionId}/compaction`,
@@ -1330,6 +1380,26 @@ const make = Effect.fnUntraced(function* () {
                   takenWaiters.delete(messageId);
                   yield* Effect.logWarning(
                     "a goal-agent session would not take the message after a compaction; its next message carries it",
+                    {
+                      goalSessionId: input.goalSessionId,
+                      compactionId: signal.id,
+                    },
+                  );
+                } else if (sent.success.delivered) {
+                  yield* Effect.logInfo(
+                    "a goal-agent session compacted mid-turn; bit sent what it must not lose",
+                    {
+                      goalSessionId: input.goalSessionId,
+                      compactionId: signal.id,
+                      // False for a session whose opening prompt is still on its way in.
+                      opened: held.preambled,
+                    },
+                  );
+                } else {
+                  // Held back after the operator's Stop (R2-3): nothing is on its way.
+                  takenWaiters.delete(messageId);
+                  yield* Effect.logInfo(
+                    "a goal-agent session was stopped before the message after its compaction went in; its next message carries it",
                     {
                       goalSessionId: input.goalSessionId,
                       compactionId: signal.id,
@@ -2529,6 +2599,9 @@ const make = Effect.fnUntraced(function* () {
         : yield* sessions
             .interrupt(held.id)
             .pipe(Effect.mapError((failure) => turnStopRefusal(failure, what)));
+    // A Stop withdraws bit's own untaken message (R2-3): nothing is on its way any more.
+    if (held !== undefined && found._tag === "interrupted")
+      dropCompactionWaiters(held.id);
     return turnStopped({
       found,
       conversationId: goalSessionId ?? input.goalId,

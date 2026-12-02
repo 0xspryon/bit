@@ -2384,8 +2384,15 @@ const make = Effect.fnUntraced(function* (options?: {
     });
     yield* Effect.logInfo(
       "an attempt compacted again after it was asked to hand off; it is wound down",
-      { attemptId: held.attemptId, asked: asked._tag },
+      {
+        attemptId: held.attemptId,
+        asked: asked._tag,
+        // False at the bound (R2-2): wound down with no request taken.
+        requestTaken: held.handOffAsked,
+      },
     );
+    // Nothing more is asked of it: the requests still out are nobody's to wait for (R2-9).
+    held.handOffRequests.clear();
     if (asked._tag !== "delivered" && asked._tag !== "undelivered") return;
     const left = Math.max(0, asked.at + windowMs - Date.now());
     yield* Effect.forkIn(
@@ -2410,7 +2417,8 @@ const make = Effect.fnUntraced(function* (options?: {
    * is new: the message built from what the session must not lose, when its goal re-sends
    * state; the request to hand off from the goal's number on, until its session has taken
    * one; the wind-down at a compaction after that (`asked`, as the narration stood when
-   * this compaction was reported — PC fix 1, n1).
+   * this compaction was reported — PC fix 1, n1), or at the number plus three whatever was
+   * taken (`HAND_OFF_BOUND` — PC fix 2, R2-2).
    *
    * The message fills one slot of the session (`COMPACTION_SLOT`, PC-2): on Pi, which hands
    * a session one steer per step, it takes the place of an earlier one still queued.
@@ -2524,6 +2532,11 @@ const make = Effect.fnUntraced(function* (options?: {
           );
           return;
         }
+        if (!delivered.success.delivered) {
+          // Held back by its harness after a Stop of the turn (R2-3): nothing went in.
+          held.handOffRequests.delete(messageId);
+          return yield* quiet("its turn was stopped");
+        }
         // Waited for like any steer: a turn it opens is the run's.
         held.steered = true;
         yield* Effect.logInfo(
@@ -2598,14 +2611,15 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /**
    * The harness took a post-compaction message that carried the hand-off request (PC fix 1,
-   * n1): the attempt has now been asked — its next compaction winds it down — and the
-   * compaction's row stops owing the request, which is what its page and the read tools
-   * read "asked" from. A row that could not be cleared is logged: the run still knows.
+   * n1): the attempt has now been asked — its next compaction winds it down — and its
+   * compactions' rows stop owing the request, which is what its page and the read tools
+   * read "asked" from. All of them (PC fix 2, R2-9): a request a later one replaced is not
+   * owed either, and its id is dropped with the rest. Rows that could not be cleared are
+   * logged: the run still knows.
    */
   const noteHandOffTaken = (
     targetId: string,
     attemptId: string,
-    harnessSessionId: string,
     entry: HarnessNarration,
   ): Effect.Effect<void> =>
     Effect.suspend(() => {
@@ -2614,19 +2628,15 @@ const make = Effect.fnUntraced(function* (options?: {
       if (held === undefined) return Effect.void;
       const taken = entry.detail.messageIds.flatMap((id) => {
         const compactionId = held.handOffRequests.get(id);
-        held.handOffRequests.delete(id);
         return compactionId === undefined ? [] : [compactionId];
       });
       if (taken.length === 0) return Effect.void;
       held.handOffAsked = true;
+      // It has a request: the ones that one replaced are nobody's to wait for (R2-9).
+      held.handOffRequests.clear();
       return Effect.scoped(
         Effect.flatMap(stores.open(targetId), (store) =>
-          Effect.forEach(
-            taken,
-            (compactionId) =>
-              store.settleCompactionOwed(harnessSessionId, compactionId),
-            { discard: true },
-          ),
+          store.settleAttemptOwed(attemptId),
         ),
       ).pipe(
         Effect.andThen(
@@ -2666,7 +2676,7 @@ const make = Effect.fnUntraced(function* (options?: {
             Effect.andThen(
               Effect.andThen(
                 noteTaken(attemptId, entry),
-                noteHandOffTaken(targetId, attemptId, harnessSessionId, entry),
+                noteHandOffTaken(targetId, attemptId, entry),
               ),
               noteCompaction(targetId, attemptId, harnessSessionId, entry),
             ),

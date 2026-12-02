@@ -213,8 +213,9 @@ export const AttemptWire = Schema.Struct({
     state_resent: Schema.NullOr(Schema.Boolean),
     hand_off_after: Schema.NullOr(Schema.Int),
     /**
-     * When bit's request to hand off reached its session — the compaction whose request
-     * the session took, not the count reaching that number (PC fix 1, n1); absent before.
+     * Since when it has been asked to hand off: the compaction bit first asked at, said
+     * once its session has taken a request — not when the count reached that number (PC
+     * fix 1, n1; fix 2, R2-9); absent before.
      */
     hand_off_asked_at: Schema.optionalKey(Schema.String),
   }),
@@ -240,19 +241,25 @@ export const attemptCompactionWire = (
 };
 
 /**
- * bit wound this attempt down for its own compactions (findings loop PC), and it is over:
- * the one stop that is neither the operator's nor a planner's (PC fix 1, PC-4).
+ * bit ended this attempt for its own compactions (findings loop PC): the one stop that is
+ * neither the operator's nor a planner's (PC fix 1, PC-4). Three things have to hold. It
+ * was wound down for its compactions. It is **over** — one still running inside that
+ * wind-down has not been stopped by anyone yet. And it did **not end with its worker's own
+ * verdict** (PC fix 2, R2-7): a worker that settled its intent inside the wind-down ended
+ * its attempt itself, and its verdict is what the attempt came to — bit ended only the one
+ * that ended without a verdict, or that it stopped by force.
  */
 export const endedForCompactions = (
   row: Pick<
     AttemptRow,
-    "status" | "stopped_at" | "wind_down_at" | "wind_down_why"
+    "status" | "stopped_at" | "wind_down_at" | "wind_down_why" | "end_verdict"
   >,
 ): boolean =>
   row.stopped_at === null &&
   row.wind_down_at !== null &&
   row.wind_down_why === "compactions" &&
-  row.status !== "running";
+  row.status !== "running" &&
+  row.end_verdict === null;
 
 export const ListAttemptsOutcome = Schema.Struct({
   intent_id: Schema.String,

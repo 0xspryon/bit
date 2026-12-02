@@ -2561,6 +2561,11 @@ const turnDrivenSdk = () => {
     contextReads: 0,
     closes: 0,
     interrupts: 0,
+    /**
+     * The control requests a Stop makes, in the order the CLI got them: `cancel:<uuid>` for
+     * a `cancelAsyncMessage` and `interrupt` (PC fix 2, R2-3).
+     */
+    stopRequests: [] as string[],
     /** The task ids `stopTask` was called with, in order. */
     stoppedTasks: [] as string[],
     /** When each `stopTask` was called, by task id, in `Date.now()` milliseconds. */
@@ -2593,6 +2598,12 @@ const turnDrivenSdk = () => {
     ignoreStopTask: boolean;
     /** Never answers `stopTask` for these task ids, and leaves the task running. */
     hangStopTask: Set<string>;
+    /**
+     * What `cancelAsyncMessage` answers (PC fix 2, R2-3): `true` — the message was still
+     * queued and is gone, so no `result` will name it; `false` — the CLI had taken it
+     * already; `missing` — the query has no such method, as one of an older SDK.
+     */
+    cancel: boolean | "missing";
   } = {
     refuse: undefined,
     hang: undefined,
@@ -2601,6 +2612,7 @@ const turnDrivenSdk = () => {
     hangInterrupt: false,
     ignoreStopTask: false,
     hangStopTask: new Set(),
+    cancel: true,
   };
   /**
    * The tasks started and not yet over, by `task_id`, with their `task_type` and the
@@ -2668,6 +2680,7 @@ const turnDrivenSdk = () => {
         setMcpServers: async () => ({}),
         interrupt: async () => {
           seen.interrupts += 1;
+          seen.stopRequests.push("interrupt");
           if (controls.refuseInterrupt) {
             throw new Error("the CLI did not acknowledge the interrupt");
           }
@@ -2682,6 +2695,18 @@ const turnDrivenSdk = () => {
           }
           return undefined;
         },
+        ...(controls.cancel === "missing"
+          ? {}
+          : {
+              cancelAsyncMessage: async (uuid: string) => {
+                seen.stopRequests.push(`cancel:${uuid}`);
+                if (controls.cancel !== true) return false;
+                // Gone from the queue: the CLI runs no turn for it and no `result` names it.
+                const at = toAnswer.indexOf(uuid);
+                if (at >= 0) toAnswer.splice(at, 1);
+                return at >= 0;
+              },
+            }),
         stopTask: async (taskId) => {
           seen.stoppedTasks.push(taskId);
           seen.stopTaskAt.set(taskId, Date.now());
@@ -4767,6 +4792,156 @@ describe("stopping a conversation's turn (A6 F5)", () => {
     expect(outcome.after.outcome).toBe("succeeded");
     expect(outcome.closes).toBe(0);
   });
+
+  /** One of bit's own messages: a slot, and the urgency bit sends them at (PC). */
+  const own = (harness: AgentHarness["Service"], id: string) =>
+    harness.prompt(TALK, `bit's message ${id}`, {
+      _tag: "steer",
+      urgency: "next_step",
+      messageId: id.padEnd(32, "0"),
+      slot: "after-compaction",
+    });
+  /** Idle within the bound, or `waiting`: a session still owed a `result` never answers. */
+  const idleSoon = (harness: AgentHarness["Service"]) =>
+    harness.waitForIdle(TALK).pipe(
+      Effect.as("idle" as const),
+      Effect.timeoutOrElse({
+        duration: "300 millis",
+        orElse: () => Effect.succeed("waiting" as const),
+      }),
+    );
+
+  test("a Stop wins over bit's own message: it is taken back out of the CLI's queue before the interrupt, so it opens no turn and the session is idle when the stopped turn ends (PC fix 2, R2-3)", async () => {
+    /*
+     * Measured on 2.1.310 before this (PC review 2): the CLI kept bit's queued message
+     * across the interrupt and ran it 24 ms later as a turn of its own — the agent went on
+     * with the request the operator had stopped.
+     */
+    const outcome = await withTurnDriven((harness, driver) =>
+      Effect.gen(function* () {
+        yield* talking(harness, driver);
+        const sent = yield* own(harness, "cc");
+        yield* Effect.promise(() => driver.pulled(2));
+        const stopped = yield* harness.interruptSession(TALK);
+        // The stopped turn's `result`, and no other: nothing is queued behind it.
+        driver.emitResult();
+        const idle = yield* idleSoon(harness);
+        const after = yield* harness.sessionStatus(TALK);
+        return {
+          sent,
+          stopped,
+          idle,
+          after,
+          requests: [...driver.seen.stopRequests],
+          uuid: driver.seen.uuids[1],
+        };
+      }),
+    );
+    expect(outcome.sent.delivered).toBe(true);
+    expect(outcome.stopped).toBe(true);
+    expect(outcome.requests).toEqual([
+      `cancel:${String(outcome.uuid)}`,
+      "interrupt",
+    ]);
+    expect(outcome.idle).toBe("idle");
+    expect(outcome.after.activity).toBe("idle");
+    expect(outcome.after.outcome).toBe("interrupted");
+  });
+
+  test("the operator's own queued message is left where it is: a Stop takes back only bit's (PC fix 2, R2-3)", async () => {
+    const outcome = await withTurnDriven((harness, driver) =>
+      Effect.gen(function* () {
+        yield* talking(harness, driver);
+        yield* steer(harness, "bb");
+        yield* own(harness, "cc");
+        yield* Effect.promise(() => driver.pulled(3));
+        yield* harness.interruptSession(TALK);
+        driver.emitResult();
+        // The operator's message is a turn of its own, as ever (`queuedOnInterrupt: "runs"`).
+        const between = yield* idleSoon(harness);
+        driver.emitResult();
+        const after = yield* idleSoon(harness);
+        return {
+          between,
+          after,
+          status: yield* harness.sessionStatus(TALK),
+          requests: [...driver.seen.stopRequests],
+          uuids: [...driver.seen.uuids],
+        };
+      }),
+    );
+    expect(outcome.requests).toEqual([
+      `cancel:${String(outcome.uuids[2])}`,
+      "interrupt",
+    ]);
+    expect(outcome.between).toBe("waiting");
+    expect(outcome.after).toBe("idle");
+    expect(outcome.status.outcome).toBe("succeeded");
+  });
+
+  test("after a Stop a message of bit's own is not taken in until one that is not bit's has been (PC fix 2, R2-3)", async () => {
+    const outcome = await withTurnDriven((harness, driver) =>
+      Effect.gen(function* () {
+        yield* talking(harness, driver);
+        yield* harness.interruptSession(TALK);
+        driver.emitResult();
+        yield* harness.waitForIdle(TALK);
+        // A compaction narrated after the Stop: on this harness its message would open a turn.
+        const held = yield* own(harness, "cc");
+        yield* Effect.sleep("40 millis");
+        const pulledHeld = driver.seen.prompts.length;
+        const status = yield* harness.sessionStatus(TALK);
+        // Not remembered as delivered: the same id is taken in once the operator has spoken.
+        const operator = yield* steer(harness, "dd");
+        yield* Effect.promise(() => driver.pulled(2));
+        const again = yield* own(harness, "cc");
+        yield* Effect.promise(() => driver.pulled(3));
+        return {
+          held,
+          pulledHeld,
+          status,
+          operator,
+          again,
+          requests: [...driver.seen.stopRequests],
+        };
+      }),
+    );
+    expect(outcome.held.delivered).toBe(false);
+    expect(outcome.pulledHeld).toBe(1);
+    expect(outcome.status.activity).toBe("idle");
+    expect(outcome.operator.delivered).toBe(true);
+    expect(outcome.again.delivered).toBe(true);
+    // Nothing was queued at the Stop, so nothing was asked back.
+    expect(outcome.requests).toEqual(["interrupt"]);
+  });
+
+  for (const cancel of [false, "missing"] as const) {
+    test(`a message of bit's own the CLI ${cancel === false ? "had already taken" : "cannot be asked to give back"} stays the session's: the Stop still stops, and the session waits for that message's turn (PC fix 2, R2-3)`, async () => {
+      const outcome = await withTurnDriven((harness, driver) =>
+        Effect.gen(function* () {
+          driver.controls.cancel = cancel;
+          yield* talking(harness, driver);
+          yield* own(harness, "cc");
+          yield* Effect.promise(() => driver.pulled(2));
+          const stopped = yield* harness.interruptSession(TALK);
+          driver.emitResult();
+          const between = yield* idleSoon(harness);
+          driver.emitResult();
+          const after = yield* idleSoon(harness);
+          return {
+            stopped,
+            between,
+            after,
+            interrupts: driver.seen.interrupts,
+          };
+        }),
+      );
+      expect(outcome.stopped).toBe(true);
+      expect(outcome.interrupts).toBe(1);
+      expect(outcome.between).toBe("waiting");
+      expect(outcome.after).toBe("idle");
+    });
+  }
 
   test("a conversation between turns has nothing to interrupt, and the CLI is not asked", async () => {
     const outcome = await withTurnDriven((harness, driver) =>

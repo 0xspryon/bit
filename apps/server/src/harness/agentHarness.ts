@@ -1222,6 +1222,16 @@ export type PromptDelivery =
        * Pi driver takes the queue back (`clear_queue`) and gives it again without the
        * replaced message. Claude Code folds every `next` message in at one tool boundary and
        * has nothing to withdraw: there both arrive, the older first.
+       *
+       * **A Stop wins over a message with a slot** (PC fix 2, R2-3; the operator's ruling).
+       * A slot marks the message as bit's own, and {@link AgentHarness.interruptSession}
+       * withdraws every untaken one before it stops the turn: left queued, Claude Code ran
+       * it at once as a turn of its own — the agent went on with the request the operator
+       * had just stopped — and Pi gave it again at the head of the operator's next turn.
+       * After a Stop no message with a slot is taken in (`prompt` answers `delivered:
+       * false`, sending nothing) until one without a slot has been: bit's own message
+       * never opens the first turn after a Stop. A message still queued when a turn simply
+       * ends, with no Stop, may open a turn — that is the session carrying on.
        */
       readonly slot?: string | undefined;
     };
@@ -1248,10 +1258,15 @@ export interface PromptAccepted {
   /**
    * Whether this call put a new message into the session.
    *
-   * `false` only for a `steer` whose `messageId` this session has already accepted: the
+   * `false` for a `steer` whose `messageId` this session has already accepted: the
    * retry is answered successfully and **nothing is sent again**. A caller that treated
    * this as a failure would retry forever; a caller that ignored it entirely would be
    * correct about the session's state and would merely not know it had retried.
+   *
+   * `false` too, with nothing sent, for a message with a `slot` — one of bit's own — into
+   * a session a Stop landed on and nothing else has been sent into since (PC fix 2, R2-3;
+   * {@link PromptDelivery}'s `slot`). That one is not remembered as accepted: its caller
+   * still owes the session what it carried, and sends it with whatever comes next.
    */
   readonly delivered: boolean;
 }

@@ -687,7 +687,13 @@ export interface LiveAgentSessions<Meta> {
      * is minted here. Either way a fresh random id, never derived.
      */
     messageId?: string,
-    /** The slot the message fills (`PromptDelivery.slot`): bit's own messages only. */
+    /**
+     * The slot the message fills (`PromptDelivery.slot`): bit's own messages only. Such a
+     * message is not an operator's turn — it writes no turn mark, and a Stop never calls it
+     * "a message you sent" (PC fix 2, R2-3). It may also go into a session whose opening
+     * prompt is still on its way in ({@link LiveAgentSessions.get}, not `ready`): a
+     * compaction the harness makes inside that prompt is answered there (R2-1).
+     */
     slot?: string,
   ) => Effect.Effect<
     {
@@ -698,6 +704,12 @@ export interface LiveAgentSessions<Meta> {
       readonly messageId: string;
       /** The files, as stored: where each is, for the operator's turn (A6 U13). */
       readonly attachments: readonly MessageAttachment[];
+      /**
+       * Whether the harness took the message in (`AgentHarness.prompt`). False for one of
+       * bit's own messages (one with a `slot`) held back after a Stop (PC fix 2, R2-3):
+       * nothing was sent, and its caller still owes the session what it carried.
+       */
+      readonly delivered: boolean;
     },
     HarnessFailure | UploadWriteFailed
   >;
@@ -1022,10 +1034,20 @@ export const makeLiveAgentSessions = <Meta>(
      * state only words a Stop, and "still finishing" is the safer thing to say than a
      * message that may not exist.
      */
-    const promptAccepted = (entry: LiveAgentSession<Meta>) =>
+    const promptAccepted = (
+      entry: LiveAgentSession<Meta>,
+      /**
+       * What was accepted (PC fix 2, R2-3 and R2-1). Only an operator's `message` into a
+       * busy session is a follow-up a Stop has to tell them about. The `opening` prompt
+       * never is — and can find the session busy already, when one of bit's own messages
+       * went in while it was on its way (a compaction inside the prompt that reopens a
+       * session). bit's `own` message (one with a slot) is nobody's to be told about.
+       */
+      kind: "opening" | "message" | "own",
+    ) =>
       Effect.gen(function* () {
         const state = turnsOf(entry.scope);
-        if (state.busy) state.followUps += 1;
+        if (state.busy && kind === "message") state.followUps += 1;
         state.busy = true;
         state.epoch += 1;
         if (state.watching) return;
@@ -1369,7 +1391,7 @@ export const makeLiveAgentSessions = <Meta>(
                   };
                   live.set(input.id, preambledEntry);
                   stage = { _tag: "ready" };
-                  yield* promptAccepted(preambledEntry);
+                  yield* promptAccepted(preambledEntry, "opening");
                   return preambledEntry;
                 }),
               ).pipe(
@@ -1419,7 +1441,14 @@ export const makeLiveAgentSessions = <Meta>(
             ? []
             : yield* storeUploads(entry.directory, uploads);
         const messageId = minted ?? newDeliveryId();
-        if (role.turns !== undefined) yield* markTurn(entry, role.turns);
+        /*
+         * No durable mark for one of bit's own messages (one with a slot; PC fix 2): it
+         * joins the turn in flight, whose message wrote the mark already, and a harness may
+         * not take it in at all after a Stop — a mark written for it then would outlive the
+         * stopped turn's, and a restart would continue a conversation the operator stopped.
+         */
+        if (role.turns !== undefined && slot === undefined)
+          yield* markTurn(entry, role.turns);
         const accepted = yield* Effect.result(
           entry.harness.prompt(
             entry.sessionId,
@@ -1444,8 +1473,13 @@ export const makeLiveAgentSessions = <Meta>(
           yield* closeSession(entry, closeReasonFor(accepted.failure));
           return yield* Effect.fail(accepted.failure);
         }
-        if (accepted.success.delivered) yield* promptAccepted(entry);
-        return { messageId, attachments };
+        if (accepted.success.delivered)
+          yield* promptAccepted(entry, slot === undefined ? "message" : "own");
+        return {
+          messageId,
+          attachments,
+          delivered: accepted.success.delivered,
+        };
       });
 
     const interrupt: LiveAgentSessions<Meta>["interrupt"] = (id) =>

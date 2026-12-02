@@ -514,7 +514,10 @@
         <p>
           After this many compactions bit asks a worker to end its attempt with
           a handoff summary, so the next worker starts in a fresh session. One
-          still running at its next compaction is wound down.
+          still running at its next compaction is wound down. A request its
+          session has not read yet is repeated at the next two compactions; at
+          the third compaction after this number bit winds the attempt down
+          whether or not the request was read.
         </p>
       </div>
       <div class="control inline">

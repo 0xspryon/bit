@@ -9,6 +9,7 @@ import {
   compactionOf,
   COMPACTION_STEER_URGENCY,
   compactionStep,
+  HAND_OFF_BOUND,
   handOffDue,
 } from "./compactions";
 
@@ -81,17 +82,38 @@ describe("what an attempt's compaction comes to", () => {
     expect(step(2, 1, { asked: true })).toBe("wind_down");
   });
 
-  test("a request its session never took is asked again, and never answered with a wind-down (PC fix 1, n1 and PC-2)", () => {
+  test("a request its session never took is asked again at the next two compactions, not answered with a wind-down (PC fix 1, n1 and PC-2)", () => {
     // Past the number with no request taken — refused by the harness, or still waiting
     // in Pi's queue when the next compaction came: the request again, not the wind-down.
-    expect([6, 7, 9].map((count) => step(count, 5))).toEqual([
-      "hand_off",
+    expect([6, 7].map((count) => step(count, 5))).toEqual([
       "hand_off",
       "hand_off",
     ]);
     expect(step(2, 1)).toBe("hand_off");
     // Below the number nothing was asked, whatever the mark says.
     expect(step(4, 5, { asked: true })).toBe("state");
+  });
+
+  test("the hand-off has an upper bound: at the number plus three the attempt is wound down whether or not its session took a request (PC fix 2, R2-2)", () => {
+    expect(HAND_OFF_BOUND).toBe(3);
+    // Asked at N, N+1 and N+2; wound down at N+3 and at any compaction after it.
+    expect([5, 6, 7, 8, 9, 12].map((count) => step(count, 5))).toEqual([
+      "hand_off",
+      "hand_off",
+      "hand_off",
+      "wind_down",
+      "wind_down",
+      "wind_down",
+    ]);
+    expect([1, 2, 3, 4].map((count) => step(count, 1))).toEqual([
+      "hand_off",
+      "hand_off",
+      "hand_off",
+      "wind_down",
+    ]);
+    // Taken or not makes no difference at the bound; a wind-down under way is not repeated.
+    expect(step(8, 5, { asked: true })).toBe("wind_down");
+    expect(step(8, 5, { winding: true })).toBe("state");
   });
 
   test("an attempt already winding down is asked nothing more, and one started before the setting has no number", () => {
