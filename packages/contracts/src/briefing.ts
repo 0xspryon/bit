@@ -375,9 +375,10 @@ export const CoverageLine = Schema.Struct({
 export type CoverageLine = typeof CoverageLine.Type;
 
 /**
- * One endpoint line of the coverage index (goal port G2): one asset, or — for display only
- * — several whose paths differ only in id-like segments (numbers, UUIDs, long hex), under
- * one `{id}` template. Asset identity is not changed by the grouping.
+ * One endpoint line of the coverage index (goal port G2): one asset, or the several the
+ * surface tree hangs on one node — those whose paths differ only in id-like segments
+ * (numbers, UUIDs, long hex) under the tree's `{id}` template, and whatever the operator
+ * merged (surface tree ST1). Asset identity is not changed by the grouping.
  */
 export const CoverageEndpoint = Schema.Struct({
   /** `METHOD /path`, or `METHOD /path/{id}` for a group. */
@@ -389,7 +390,21 @@ export const CoverageEndpoint = Schema.Struct({
       path: Schema.String,
     }),
   ),
+  /** Observations that tested it and declared no operation on it. */
   lines: Schema.Array(CoverageLine),
+  /**
+   * The operations observations declared on it (surface tree ST1), by `protocol:key`
+   * (`graphql:Mutation.refundOrder`), each with the observations that tested it. Absent
+   * when none was declared.
+   */
+  operations: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        label: Schema.String,
+        lines: Schema.Array(CoverageLine),
+      }),
+    ),
+  ),
 });
 export type CoverageEndpoint = typeof CoverageEndpoint.Type;
 

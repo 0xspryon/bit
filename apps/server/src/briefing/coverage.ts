@@ -23,8 +23,9 @@
  *   superseded: when unsure, do not supersede.
  * - **on the same assets** — the later one is about every asset the earlier one is about
  *   ({@link aboutAssets}: its `tested` links, or every link when it tested none), by raw
- *   asset id. Path-id grouping is display only: `/orders/1` (someone else's order) and
- *   `/orders/2` (the control) are different assets and never supersede each other.
+ *   asset id. The surface tree's templates group assets and never merge them: `/orders/1`
+ *   (someone else's order) and `/orders/2` (the control) are different assets and never
+ *   supersede each other.
  * - **not a conclusive result by an inconclusive one** — a positive or negative earlier
  *   observation is never superseded by a later inconclusive one; an inconclusive one is
  *   superseded by anything later that qualifies.
@@ -50,6 +51,12 @@ import type {
   Observation,
   ObservationAssetLink,
 } from "@bit/contracts";
+
+import {
+  NO_SURFACE_LINKS,
+  surfaceLinkKey,
+  type SurfaceLinks,
+} from "../persistence/surfaceStore";
 
 /** A claim as superseding compares it: case folded, whitespace collapsed, no trailing stop. */
 export const normalisedClaim = (claim: string): string =>
@@ -242,7 +249,7 @@ export const supersededBy = (
   return result;
 };
 
-/* ── Identities, paths and the id grouping ─────────────────────────────────── */
+/* ── Identities, and where the surface tree puts them ──────────────────────── */
 
 /** An endpoint identity's parts: `METHOD scheme//host:port/path`. */
 interface EndpointParts {
@@ -265,30 +272,49 @@ export const endpointParts = (identity: string): EndpointParts | undefined => {
   };
 };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const LONG_HEX = /^[0-9a-f]{16,}$/iu;
-const NUMBER = /^\d+$/u;
-
-/** A path segment that reads as an id: a number, a UUID, or a long hex string. */
-export const isIdSegment = (segment: string): boolean =>
-  NUMBER.test(segment) || UUID.test(segment) || LONG_HEX.test(segment);
-
-/** A path with its id-like segments as `{id}`: display grouping only, never identity. */
-export const pathTemplate = (path: string): string =>
-  path
-    .split("/")
-    .map((segment) => (isIdSegment(segment) ? "{id}" : segment))
-    .join("/");
+/**
+ * One linked endpoint as the surface tree names it (surface tree ST1): its method and where
+ * it is under its host, with the tree's templates. Nothing is inferred here — the tree is
+ * the one place a path segment becomes `{id}`, and the operator's merges and splits show
+ * through it. An asset the tree does not hold (none should exist) reads as its raw path.
+ */
+const placedOf = (
+  link: ObservationAssetLink,
+  parts: EndpointParts,
+  surface: SurfaceLinks,
+): { readonly method: string | null; readonly location: string } =>
+  surface.assets.get(link.assetId) ?? {
+    method: parts.method,
+    location: parts.path,
+  };
 
 /**
- * One linked asset as the index and a flow show it: `METHOD /path` with ids templated, or
- * the host. `withHost` prefixes an endpoint's host, for a flow that crosses hosts.
+ * One linked asset as the index and a flow show it: `METHOD /path` with the tree's
+ * templates, or the host; one step per operation the link declared
+ * (`POST /graphql graphql:Mutation.refundOrder`). `withHost` puts an endpoint's host before
+ * its path, for a flow that crosses hosts.
  */
-const stepOf = (link: ObservationAssetLink, withHost: boolean): string => {
-  if (link.kind === "host") return link.identity;
+const stepsOf = (
+  observation: Observation,
+  link: ObservationAssetLink,
+  withHost: boolean,
+  surface: SurfaceLinks,
+): readonly string[] => {
+  if (link.kind === "host") return [link.identity];
   const parts = endpointParts(link.identity);
-  if (parts === undefined) return link.identity;
-  return `${parts.method} ${withHost ? parts.host : ""}${pathTemplate(parts.path)}`;
+  if (parts === undefined) return [link.identity];
+  const placed = placedOf(link, parts, surface);
+  const step =
+    placed.method === null
+      ? `${withHost ? `${parts.host} ` : ""}${placed.location}`
+      : `${placed.method} ${withHost ? parts.host : ""}${placed.location}`;
+  const operations =
+    surface.operations.get(
+      surfaceLinkKey(observation.observationId, link.assetId, link.relation),
+    ) ?? [];
+  return operations.length === 0
+    ? [step]
+    : operations.map((operation) => `${step} ${operation}`);
 };
 
 const hostOf = (link: ObservationAssetLink): string =>
@@ -297,10 +323,14 @@ const hostOf = (link: ObservationAssetLink): string =>
     : (endpointParts(link.identity)?.host ?? link.identity);
 
 /**
- * An observation's assets in the order the worker sent them, one step per distinct asset,
- * as the index shows them. Its flow when there are two or more.
+ * An observation's assets in the order the worker sent them, one step per distinct asset —
+ * or per operation it declared on one — as the index shows them. Its flow when there are
+ * two or more.
  */
-export const flowOf = (observation: Observation): readonly string[] => {
+export const flowOf = (
+  observation: Observation,
+  surface: SurfaceLinks = NO_SURFACE_LINKS,
+): readonly string[] => {
   const links = observation.assets ?? [];
   const seen = new Set<string>();
   const distinct = links.filter((link) => {
@@ -309,7 +339,9 @@ export const flowOf = (observation: Observation): readonly string[] => {
     return true;
   });
   const hosts = new Set(distinct.map(hostOf));
-  const steps = distinct.map((link) => stepOf(link, hosts.size > 1));
+  const steps = distinct.flatMap((link) =>
+    stepsOf(observation, link, hosts.size > 1, surface),
+  );
   // Two assets that show as one step (`/orders/1`, `/orders/2`) are one step of the flow.
   return steps.filter((step, index) => step !== steps[index - 1]);
 };
@@ -343,6 +375,11 @@ export const briefedObservations = (input: {
    * `→ <finding intent>` on that intent's observations. Absent: none does.
    */
   readonly usedBy?: ReadonlyMap<string, readonly string[]> | undefined;
+  /**
+   * Where the surface tree puts the linked assets, and the operations the observations
+   * declared (surface tree ST1): what a flow's steps are named from. Absent: raw paths.
+   */
+  readonly surface?: SurfaceLinks | undefined;
 }): readonly BriefedObservation[] => {
   /*
    * Supersession is the exploration lines' alone (findings loop F5). An observation
@@ -384,7 +421,7 @@ export const briefedObservations = (input: {
         actors: actorRoles(observation) ?? [],
         supersededBy: superseded.get(id) ?? null,
         intentSettled: settledIntents.has(observation.provenance.intentId),
-        flow: flowOf(observation),
+        flow: flowOf(observation, input.surface ?? NO_SURFACE_LINKS),
         // A positive that could not be checked yet (findings loop F4).
         ...(observation.triage?.status === "pending"
           ? { triagePending: observation.triage.cause }
@@ -441,18 +478,27 @@ const finishLines = (
  * Coverage by asset: the host → endpoint tree of the assets the goal's observations
  * **tested**, each with the observations that tested it (thin briefing 2, decision D2).
  * `used` links are not listed — an observation's own line names them in its flow — and an
- * asset nothing tested has no entry. Endpoints whose paths differ only in id-like segments
- * share one `{id}` entry, listing the member assets (display only). Hosts and endpoints
- * sort by name, lines by sequence.
+ * asset nothing tested has no entry.
+ *
+ * **The grouping is the surface tree's** (surface tree ST1): endpoints that hang on one node
+ * share one entry, named by the node's path with its templates, and list their member
+ * assets. So assets whose paths differ only in id-like segments share an `{id}` entry
+ * because the tree put them under one template, and what the operator merged or split
+ * shows here as it does in the tree. An observation that declared operations on an endpoint
+ * is listed under each operation, not on the endpoint's own line. Hosts and endpoints sort
+ * by name, lines by sequence.
  */
 export const coverageIndex = (
   observations: readonly Observation[],
+  surface: SurfaceLinks = NO_SURFACE_LINKS,
 ): readonly CoverageHost[] => {
   interface EndpointDraft {
     readonly method: string;
-    readonly template: string;
+    /** The entry's name when it groups several assets. */
+    readonly label: string;
     readonly members: Map<string, { identity: string; path: string }>;
     readonly lines: Map<string, LineDraft>;
+    readonly operations: Map<string, Map<string, LineDraft>>;
   }
   interface HostDraft {
     hostAssetId: string | null;
@@ -488,19 +534,42 @@ export const coverageIndex = (
         continue;
       }
       const host = hostDraft(parts.host);
-      const template = pathTemplate(parts.path);
-      const key = `${template} ${parts.method}`;
+      const placed = placedOf(link, parts, surface);
+      // Sorted by path, then method; one entry per node of the tree.
+      const key =
+        placed.method === null
+          ? placed.location
+          : `${placed.location} ${placed.method}`;
       const endpoint = host.endpoints.get(key) ?? {
         method: parts.method,
-        template,
+        label:
+          placed.method === null
+            ? placed.location
+            : `${placed.method} ${placed.location}`,
         members: new Map(),
         lines: new Map(),
+        operations: new Map(),
       };
       endpoint.members.set(link.assetId, {
         identity: link.identity,
         path: parts.path,
       });
-      addLine(endpoint.lines, observation, parts.path);
+      const declared =
+        surface.operations.get(
+          surfaceLinkKey(
+            observation.observationId,
+            link.assetId,
+            link.relation,
+          ),
+        ) ?? [];
+      if (declared.length === 0)
+        addLine(endpoint.lines, observation, parts.path);
+      for (const operation of declared) {
+        const lines =
+          endpoint.operations.get(operation) ?? new Map<string, LineDraft>();
+        addLine(lines, observation, parts.path);
+        endpoint.operations.set(operation, lines);
+      }
       host.endpoints.set(key, endpoint);
     }
   }
@@ -518,9 +587,21 @@ export const coverageIndex = (
             .sort((a, b) => a.path.localeCompare(b.path));
           const grouped = members.length > 1;
           return {
-            label: `${endpoint.method} ${grouped ? endpoint.template : (members[0]?.path ?? endpoint.template)}`,
+            label: grouped
+              ? endpoint.label
+              : `${endpoint.method} ${members[0]?.path ?? ""}`,
             members,
             lines: finishLines(endpoint.lines, grouped),
+            ...(endpoint.operations.size === 0
+              ? {}
+              : {
+                  operations: [...endpoint.operations.entries()]
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([label, lines]) => ({
+                      label,
+                      lines: finishLines(lines, grouped),
+                    })),
+                }),
           };
         }),
     }));
