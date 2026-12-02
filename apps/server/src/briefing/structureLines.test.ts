@@ -208,7 +208,7 @@ describe("the API structure's lines (surface tree ST2)", () => {
     expect(listing.lines.at(-1)).toStartWith("- … 159 more nodes left out: ");
   });
 
-  test("read_surface's cut keeps the node a listing starts from, and a node that leads to an intent's which depth left out of the listing", () => {
+  test("read_surface's cut keeps a node that leads to an intent's which depth left out of the listing, and the node the listing starts from", () => {
     // read_surface(<host>/api, depth 1) on a wide level: the store hands over the node and
     // what is directly under it, each with what it has below it in the whole tree.
     const under = [

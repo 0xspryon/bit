@@ -946,10 +946,12 @@ export const structureListing = (
   );
   if (options.briefing !== true)
     return cutStructure(
+      // The node a listing starts from needs no rule of its own: it is the first line, so
+      // it has room before any other, and when the kept lines alone fill the listing it
+      // is above one of them.
       structure.map((node, index) => ({
         text: lineOf(node),
-        // The node the listing starts from is what was asked for: it is always its first line.
-        always: index === 0 || kept[index] === true,
+        always: kept[index] === true,
       })),
       (leftOut) =>
         `- … ${String(leftOut)} more node${leftOut === 1 ? "" : "s"} left out: a listing stops at ${String(STRUCTURE_MAX_LINES)} lines for everything but ${STRUCTURE_ALWAYS}. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
