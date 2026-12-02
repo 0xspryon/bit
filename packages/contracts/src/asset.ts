@@ -541,6 +541,23 @@ export const RecordAssetResult = Schema.Struct({
   scopeState: Schema.Literals(["in", "out"]),
   /** What decided {@link RecordAssetResult.scopeState}, in words the agent can act on. */
   scopeDetail: Schema.String,
+  /**
+   * The surface node the asset hangs on, by its path (surface tree ST1; review 1, N5): its
+   * method on its path with the tree's templates (`GET 127.0.0.1:8080/api/orders/{id}`),
+   * its gRPC method (`127.0.0.1:8443 grpc:/acme.v1.Orders/Get`), or its host. It is what
+   * names the place the asset has in the tree.
+   *
+   * Optional only for a receipt stored before the field existed, which replays without it.
+   */
+  node: Schema.optionalKey(Schema.String),
+  /**
+   * The node of the operation this call declared, by its path — the key as bit keeps it,
+   * which is not always as it was sent: `resources/read order://201` is kept as
+   * `POST 127.0.0.1:8080/mcp mcp:resources/read order://{id}`. Absent when no operation
+   * was declared, for `rest` (which adds no node), and for a gRPC method, which is
+   * {@link RecordAssetResult.node} itself.
+   */
+  operationNode: Schema.optionalKey(Schema.String),
 });
 export type RecordAssetResult = typeof RecordAssetResult.Type;
 
@@ -558,6 +575,7 @@ export const RecordAssetResultWire = RecordAssetResult.pipe(
     assetId: "asset_id",
     scopeState: "scope_state",
     scopeDetail: "scope_detail",
+    operationNode: "operation_node",
   }),
 );
 

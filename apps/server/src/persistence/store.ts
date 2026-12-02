@@ -6347,14 +6347,20 @@ const makeStore = Effect.fnUntraced(function* () {
           }
 
           // Its place in the surface tree (surface tree ST1), in this transaction: the
-          // asset's node, and the nodes of the operation it declared.
-          yield* surfaceOperations.placeAsset({
+          // asset's node, and the nodes of the operation it declared. Both are named in
+          // the result and the event by their paths (ST1 review 1, N5).
+          const placed = yield* surfaceOperations.placeAsset({
             targetId: worker.targetId,
             assetId: asset.id,
             identity,
             operation,
             at: recordedAt,
           });
+          const node = yield* surfaceOperations.nodePath(placed.nodeId);
+          const operationNode =
+            placed.recordedOn === placed.nodeId
+              ? undefined
+              : yield* surfaceOperations.nodePath(placed.recordedOn);
 
           /*
            * The asset's scope state, reported on the write.
@@ -6385,6 +6391,8 @@ const makeStore = Effect.fnUntraced(function* () {
             discoveries: discoveries.value,
             scopeState: scopeState.state,
             scopeDetail: describeScopeState(scopeState),
+            node,
+            ...(operationNode === undefined ? {} : { operationNode }),
           };
 
           yield* sql`INSERT INTO command_receipts (
@@ -6410,6 +6418,18 @@ const makeStore = Effect.fnUntraced(function* () {
               identity: identity.identity,
               created,
               discoveredAs: input.url,
+              // Where it hangs in the surface tree, and the operation this call declared
+              // on it — as bit keeps the key, with the node it is (ST1 review 1, N5).
+              node,
+              ...(operation === undefined || operation.steps.length === 0
+                ? {}
+                : {
+                    operation: {
+                      protocol: operation.protocol,
+                      key: operation.key,
+                      node: operationNode ?? node,
+                    },
+                  }),
             },
             recordedAt,
           });

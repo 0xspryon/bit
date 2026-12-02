@@ -126,6 +126,12 @@ import { Schema } from "effect";
  * recording one is the planner's own write and gets no event of its own in this build.
  */
 export const EventKind = Schema.Literals([
+  /*
+   * A worker recorded an asset. Besides the asset, its payload names where the asset hangs
+   * in the surface tree (`node`, a node path) and, when the call declared an operation on
+   * it, that operation as bit keeps it: `operation: { protocol, key, node }` (surface tree
+   * ST1; review 1, N5). An event written before those existed has neither.
+   */
   "asset.recorded",
   /**
    * An asset the scope importer read off a program page (D14).

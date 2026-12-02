@@ -742,6 +742,11 @@ describe("the operation an asset carries, on the wire", () => {
     });
     expect(mutation.isError).toBe(false);
     expect(mutation.data["created"]).toBe(true);
+    // Where it went, on the wire: the asset's node and the declared operation's.
+    expect(mutation.data["node"]).toBe("POST ops.acme.test:443/graphql");
+    expect(mutation.data["operation_node"]).toBe(
+      "POST ops.acme.test:443/graphql graphql:Mutation.refundOrder",
+    );
     const query = await send("op-operation-2", {
       protocol: "graphql",
       key: "Query.orders",
@@ -752,6 +757,9 @@ describe("the operation an asset carries, on the wire", () => {
     const nulled = await send("op-operation-3", null);
     expect(nulled.isError).toBe(false);
     expect(nulled.data["asset_id"]).toBe(mutation.data["asset_id"]);
+    expect(nulled.data["node"]).toBe("POST ops.acme.test:443/graphql");
+    expect("operation_node" in nulled.data).toBe(false);
+    expect("operationNode" in nulled.data).toBe(false);
 
     const before = (await storedAssets()).length;
     const bad = await send(

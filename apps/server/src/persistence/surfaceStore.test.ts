@@ -796,6 +796,101 @@ describe("nodes from recorded assets", () => {
     expect(read.assets).toBe(3);
   });
 
+  test("record_asset says where the asset went: the result names its node by path and the node of the operation it declared, as bit keeps the key; the event carries both; a replay answers the same", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const order = yield* endpoint(store, "GET", "/orders/101");
+        const resourceInput = {
+          operationId: nextOperation(),
+          kind: "endpoint" as const,
+          url: `${BASE}/mcp`,
+          method: "POST",
+          note: "found while testing",
+          operation: {
+            protocol: "mcp" as const,
+            key: "resources/read order://201",
+          },
+        };
+        const resource = yield* store.recordAsset(CALLER, resourceInput);
+        const replayed = yield* store.recordAsset(CALLER, resourceInput);
+        const grpc = yield* endpoint(store, "POST", "/acme.v1.Orders/Get", {
+          protocol: "grpc",
+          key: "acme.v1.Orders/Get",
+        });
+        const rest = yield* endpoint(store, "GET", "/orders/102", {
+          protocol: "rest",
+          key: "GET /orders/{id}",
+        });
+        const host = yield* store.recordAsset(CALLER, {
+          operationId: nextOperation(),
+          kind: "host",
+          url: BASE,
+          method: null,
+          note: "found while testing",
+        });
+        const events = yield* sql<{
+          payload: string;
+        }>`SELECT payload FROM events WHERE kind = 'asset.recorded'
+           ORDER BY sequence`;
+        return {
+          results: [order, resource, replayed, grpc, rest, host].map(
+            (result) => ({
+              node: result.node,
+              operationNode: result.operationNode,
+              replayed: result.replayed,
+            }),
+          ),
+          events: events.map((event) => {
+            const payload = JSON.parse(event.payload) as Record<
+              string,
+              unknown
+            >;
+            return { node: payload["node"], operation: payload["operation"] };
+          }),
+        };
+      }),
+    );
+    const ORDERS = "GET shop.test:8080/orders/{id}";
+    const MCP = "POST shop.test:8080/mcp";
+    const RESOURCE = `${MCP} mcp:resources/read order://{id}`;
+    const GRPC = "shop.test:8080 grpc:/acme.v1.Orders/Get";
+    expect(read.results).toEqual([
+      // The asset is /orders/101; its node is the template it landed in.
+      { node: ORDERS, operationNode: undefined, replayed: false },
+      // Sent as order://201, kept as the template: the result says so.
+      { node: MCP, operationNode: RESOURCE, replayed: false },
+      { node: MCP, operationNode: RESOURCE, replayed: true },
+      // A gRPC method is the asset's own node, so there is no second one to name.
+      { node: GRPC, operationNode: undefined, replayed: false },
+      // rest adds no node.
+      { node: ORDERS, operationNode: undefined, replayed: false },
+      { node: "shop.test:8080", operationNode: undefined, replayed: false },
+    ]);
+    // One event per write (the replay wrote nothing), each with the node; the declared
+    // operation is there as bit keeps it, and a rest declaration, which is no node, is not.
+    expect(read.events).toEqual([
+      { node: ORDERS, operation: undefined },
+      {
+        node: MCP,
+        operation: {
+          protocol: "mcp",
+          key: "resources/read order://{id}",
+          node: RESOURCE,
+        },
+      },
+      {
+        node: GRPC,
+        operation: {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/Get",
+          node: GRPC,
+        },
+      },
+      { node: ORDERS, operation: undefined },
+      { node: "shop.test:8080", operation: undefined },
+    ]);
+  });
+
   test("an endpoint is a gRPC method or it carries other protocols' operations, never both: the declaration that would make it both is refused with why and what to send, and nothing is written", async () => {
     const GRPC = { protocol: "grpc", key: "/a.B/M" } as const;
     const GRAPHQL = { protocol: "graphql", key: "Query.orders" } as const;

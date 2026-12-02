@@ -277,6 +277,12 @@ export const RECORD_ASSET_DESCRIPTION = [
   "false when your discovery merged onto an asset that already existed — that is new",
   "provenance about a known thing, and both facts are kept. replayed is true only when",
   "you reused an operation_id and nothing was written at all.",
+  "",
+  "node in the result is where bit put the asset in the target's surface tree: its",
+  "method and path with an id-like part as {id}, so /orders/101 and /orders/102 are",
+  "one node. operation_node is the operation you declared, as bit keeps it — which",
+  "may not be as you sent it: resources/read order://201 is kept as",
+  "resources/read order://{id}.",
 ].join("\n");
 
 /**
