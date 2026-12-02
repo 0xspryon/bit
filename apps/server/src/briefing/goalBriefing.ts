@@ -27,8 +27,9 @@
  *    one line per node with counts and no observation — `read_node_observations(path)`
  *    returns what is recorded on one — then the "untested known endpoints" hint. The one
  *    section with a bound (ST2 review 1, L1; {@link structureListing}): the nodes this goal
- *    has something on and those above them, the rest counted, and past 150 lines only the
- *    former (ST2 review 2, F3).
+ *    has something on and those above them, the rest counted, 150 lines of it — the hosts
+ *    and the open intents' nodes always, the nodes holding observations before the counts
+ *    (ST2 review 2, F3).
  *
  * `read_observation(observation_id)` returns any observation's full record. No intent and
  * no observation is omitted. Above the configured ceiling the build still **refuses** rather
@@ -819,20 +820,26 @@ const observationsWord = (count: number): string =>
 export const STRUCTURE_MAX_LINES = 150;
 
 /**
- * What the API structure never leaves out, in the words both closing lines use (ST2 review
- * 2, F3).
+ * How firmly a line of the structure is held when it is cut (ST2 review 2, F3):
+ *
+ * - `always` — a host's line, the line of a node an unfinished intent names, or of a node
+ *   above one. Never dropped: there are as many of these as the goal has hosts and open
+ *   intents, which is few, and an intent's node is what a planner and — from ST3 on — a
+ *   constraint is looked up by.
+ * - `observed` — the line of a node holding the goal's observations, or of a node above
+ *   one. Dropped last. Not never: a goal has as many of these as it has tested nodes, and
+ *   printing them all took the live 3,603-node goal's section from 151 lines to 303 and
+ *   its `read_task` answer past Claude Code's limit for an MCP result (81,105 characters;
+ *   the round planned nothing). Every observation is still in the briefing's index.
+ * - `other` — everything else: a node the goal has nothing on or under, in `read_surface`,
+ *   and a line that counts such nodes in the briefing. Dropped first.
  */
-const STRUCTURE_ALWAYS =
-  "the hosts, the nodes this goal has an observation or an unfinished intent on, and the nodes above them";
+type StructureHold = "always" | "observed" | "other";
 
-/** One line of the structure, and whether a cut may drop it. */
+/** One line of the structure, and how a cut treats it. */
 interface StructureEntry {
   readonly text: string;
-  /**
-   * A host's line, the line of a node this goal has an observation or an unfinished intent
-   * on, or of a node above one: a cut never drops it.
-   */
-  readonly always: boolean;
+  readonly hold: StructureHold;
 }
 
 /** The API structure as it is printed. */
@@ -843,34 +850,49 @@ export interface StructureListing {
   readonly leftOut: number;
 }
 
+/** What both closing lines say a cut keeps, and in which order it gives up the rest. */
+const STRUCTURE_KEPT =
+  "It keeps the hosts and the nodes an unfinished intent names, with the nodes above them; then the nodes with this goal's observations";
+
 /**
- * The cut (ST2 review 2, F3): at most {@link STRUCTURE_MAX_LINES} lines, and never without
- * a line that is `always`. Those are counted first; what room is left goes to the other
- * lines in tree order, and the ones past it are left out. So a second host, an open intent's
- * node or a node holding the goal's observations is printed wherever it is in the tree, with
- * the nodes above it, and a listing is longer than the cap only when those lines alone are
- * — which is the goal's own work on the tree, not the target's size.
+ * The cut (ST2 review 2, F3): {@link STRUCTURE_MAX_LINES} lines, given out by
+ * {@link StructureHold}. The `always` lines are counted first; the room that is left goes
+ * to the `observed` lines in tree order, and what is left after those to the others, in
+ * tree order too. So a second host or an open intent's node is printed wherever it is in
+ * the tree with the nodes above it, a node holding the goal's observations goes only when
+ * such nodes alone do not fit, and the structure is longer than the cap only when a goal's
+ * hosts and open intents alone are.
+ *
+ * `closing` is told how many lines were left out and how many of those were `observed`.
  */
 const cutStructure = (
   entries: readonly StructureEntry[],
-  closing: (leftOut: number) => string,
+  closing: (leftOut: number, observed: number) => string,
 ): StructureListing => {
   if (entries.length <= STRUCTURE_MAX_LINES)
     return { lines: entries.map((entry) => entry.text), leftOut: 0 };
-  let room =
-    STRUCTURE_MAX_LINES - entries.filter((entry) => entry.always).length;
-  let leftOut = 0;
+  const count = (hold: StructureHold): number =>
+    entries.filter((entry) => entry.hold === hold).length;
+  const room = {
+    observed: Math.max(0, STRUCTURE_MAX_LINES - count("always")),
+    other: Math.max(
+      0,
+      STRUCTURE_MAX_LINES - count("always") - count("observed"),
+    ),
+  };
+  const left = { observed: 0, other: 0 };
   const lines: string[] = [];
   for (const entry of entries) {
-    if (entry.always) lines.push(entry.text);
-    else if (room > 0) {
+    if (entry.hold === "always") lines.push(entry.text);
+    else if (room[entry.hold] > 0) {
       lines.push(entry.text);
-      room -= 1;
-    } else leftOut += 1;
+      room[entry.hold] -= 1;
+    } else left[entry.hold] += 1;
   }
+  const leftOut = left.observed + left.other;
   return leftOut === 0
     ? { lines, leftOut }
-    : { lines: [...lines, closing(leftOut)], leftOut };
+    : { lines: [...lines, closing(leftOut, left.observed)], leftOut };
 };
 
 /**
@@ -905,10 +927,8 @@ const cutStructure = (
  * Unbounded, a target of some thousand nodes took the briefing past its ceiling and every
  * goal of that target lost its rounds, and one `read_surface` with no path put the whole
  * tree into a Pi session's context (243 KB at 3,603 nodes). Past the cap a form is cut
- * ({@link cutStructure}) and its last line says how many lines were left out and how to
- * read them. What the cut can drop is a node the goal has nothing on or under, in
- * `read_surface`, and a count line in the briefing, where every node line is already one
- * the cut keeps.
+ * ({@link cutStructure}) and its last line says how many lines were left out, how many of
+ * those held the goal's observations, and how to read them.
  */
 export const structureListing = (
   structure: readonly SurfaceStructureNode[],
@@ -938,24 +958,29 @@ export const structureListing = (
       );
     return `- ${parts.join(" · ")}`;
   };
-  // What the goal has to do with: a host, or anything of its own on the node or below it.
-  // These are the lines no cut drops.
-  const kept = structure.map(
-    (node) =>
-      node.depth === 0 || node.observationsBelow > 0 || node.intentsBelow > 0,
-  );
+  // How a cut holds each node's line: a host and what leads to an unfinished intent's node
+  // always, what leads to the goal's observations next.
+  const holdOf = (node: SurfaceStructureNode): StructureHold =>
+    node.depth === 0 || node.intentsBelow > 0
+      ? "always"
+      : node.observationsBelow > 0
+        ? "observed"
+        : "other";
+  /** "…, 3 of them with this goal's observations on or under them", or nothing. */
+  const observedPart = (observed: number, what: string): string =>
+    observed === 0
+      ? ""
+      : `, ${String(observed)} of them ${what}with this goal's observations on or under them`;
   if (options.briefing !== true)
     return cutStructure(
       // The node a listing starts from needs no rule of its own: it is the first line, so
-      // it has room before any other, and when the kept lines alone fill the listing it
-      // is above one of them.
-      structure.map((node, index) => ({
-        text: lineOf(node),
-        always: kept[index] === true,
-      })),
-      (leftOut) =>
-        `- … ${String(leftOut)} more node${leftOut === 1 ? "" : "s"} left out: a listing stops at ${String(STRUCTURE_MAX_LINES)} lines for everything but ${STRUCTURE_ALWAYS}. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
+      // it has room before any other of its kind.
+      structure.map((node) => ({ text: lineOf(node), hold: holdOf(node) })),
+      (leftOut, observed) =>
+        `- … ${String(leftOut)} more node${leftOut === 1 ? "" : "s"} left out${observedPart(observed, "")}: a listing stops at ${String(STRUCTURE_MAX_LINES)} lines. ${STRUCTURE_KEPT}; then the others, each in tree order. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
     );
+  // What the goal has to do with: a host, or anything of its own on the node or below it.
+  const kept = structure.map((node) => holdOf(node) !== "other");
 
   // Each node's parent, by index: the list is parents before their children.
   const parentOf: number[] = [];
@@ -994,7 +1019,7 @@ export const structureListing = (
       if (count > 0)
         entries.push({
           text: `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${structure[index]?.path ?? ""}, no observations of this goal`,
-          always: false,
+          hold: "other",
         });
     }
   };
@@ -1007,13 +1032,13 @@ export const structureListing = (
       node.observations === 0 &&
       node.intents === 0 &&
       children[index] === 1;
-    if (!leadsOnly) entries.push({ text: lineOf(node), always: true });
+    if (!leadsOnly) entries.push({ text: lineOf(node), hold: holdOf(node) });
   }
   closeTo(0);
   return cutStructure(
     entries,
-    (leftOut) =>
-      `- … ${String(leftOut)} more line${leftOut === 1 ? "" : "s"} left out, each a count of nodes this goal has nothing on: this section stops at ${String(STRUCTURE_MAX_LINES)} lines for everything but ${STRUCTURE_ALWAYS}. read_surface(path, depth) lists any part of the tree.`,
+    (leftOut, observed) =>
+      `- … ${String(leftOut)} more line${leftOut === 1 ? "" : "s"} left out${observedPart(observed, "nodes ")}: this section stops at ${String(STRUCTURE_MAX_LINES)} lines. ${STRUCTURE_KEPT}; then the lines that count other nodes, each in tree order. read_surface(path, depth) lists any part of the tree.`,
   );
 };
 

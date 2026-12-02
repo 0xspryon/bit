@@ -4788,7 +4788,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     expect(lines).toHaveLength(STRUCTURE_MAX_LINES + 1);
     expect(leftOut).toBeGreaterThan(0);
     expect(lines.at(-1)).toBe(
-      `… ${String(leftOut)} more nodes left out: a listing stops at 150 lines for everything but the hosts, the nodes this goal has an observation or an unfinished intent on, and the nodes above them. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
+      `… ${String(leftOut)} more nodes left out: a listing stops at 150 lines. It keeps the hosts and the nodes an unfinished intent names, with the nodes above them; then the nodes with this goal's observations; then the others, each in tree order. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.`,
     );
     // Past the stop in tree order, and listed: the suite's host, the operation this goal
     // recorded on, and the one that holds 205.

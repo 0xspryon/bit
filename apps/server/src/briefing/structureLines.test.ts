@@ -149,7 +149,7 @@ describe("the API structure's lines (surface tree ST2)", () => {
       `- GET ${HOST}/item-148 · no observations`,
     );
     expect(cut.lines.at(-1)).toBe(
-      "- … 3451 more nodes left out: a listing stops at 150 lines for everything but the hosts, the nodes this goal has an observation or an unfinished intent on, and the nodes above them. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.",
+      "- … 3451 more nodes left out: a listing stops at 150 lines. It keeps the hosts and the nodes an unfinished intent names, with the nodes above them; then the nodes with this goal's observations; then the others, each in tree order. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.",
     );
     // One node left out is one node, in the singular.
     expect(
@@ -178,7 +178,7 @@ describe("the API structure's lines (surface tree ST2)", () => {
     node(`GET ${LATE}/static`, 2),
   ]);
 
-  test("read_surface's cut never drops a host, an unfinished intent's node or a node holding the goal's observations, nor the nodes above them, wherever they are in the tree; it drops the others, from where its room ends (ST2 review 2, F3)", () => {
+  test("read_surface's cut keeps a host, an unfinished intent's node and a node holding the goal's observations, with the nodes above them, wherever they are in the tree; it drops the others, from where its room ends (ST2 review 2, F3)", () => {
     // Before the fix the cut was the first 150 lines: none of these was in it.
     const listing = structureListing(PAST_THE_CUT);
     const always = [
@@ -226,61 +226,96 @@ describe("the API structure's lines (surface tree ST2)", () => {
     expect(listing.leftOut).toBe(202 - STRUCTURE_MAX_LINES);
   });
 
-  test("the briefing's cut drops only the lines that count other nodes, and keeps every host, intent node and observation node past it with the nodes above them (ST2 review 2, F3)", () => {
-    // 160 resources this goal tested one operation of, each with one sibling it did not:
-    // per resource a line above the operation, the operation's own, and a count line.
-    const worked: SurfaceStructureNode[] = [node(HOST, 0)];
-    for (let index = 0; index < 160; index += 1) {
+  /** `count` resources this goal tested one operation of, each with one it did not. */
+  const worked = (count: number): SurfaceStructureNode[] => {
+    const nodes: SurfaceStructureNode[] = [node(HOST, 0)];
+    for (let index = 0; index < count; index += 1) {
       const resource = `${HOST}/r${String(index).padStart(3, "0")}`;
-      worked.push(
+      nodes.push(
         node(resource, 1),
         node(`GET ${resource}`, 2, { observations: 1 }),
         node(`POST ${resource}`, 2),
       );
     }
-    worked.push(
+    return nodes;
+  };
+
+  test("when the nodes holding the goal's observations alone do not fit, the cut drops them last and from the end of the tree, never a host or an unfinished intent's node — in both forms, with a last line that says how many of each went (ST2 review 2, F3)", () => {
+    // 160 worked resources, then a second host with an intent on one node of it: per
+    // resource a line above the operation, the operation's own, and in the briefing a
+    // count line.
+    const nodes = tree([
+      ...worked(160),
       node(LATE, 0),
       node(`${LATE}/cart`, 1, { intents: 1 }),
       node(`${LATE}/docs`, 1),
-    );
-    const listing = structureListing(tree(worked), { briefing: true });
-    // 1 + 160 × 2 + 2 lines that are always printed: more than the cap, so every count
-    // line goes and nothing else does.
-    expect(listing.lines).toHaveLength(1 + 320 + 2 + 1);
-    expect(listing.lines[0]).toBe(
+    ]);
+    const briefing = structureListing(nodes, { briefing: true });
+    // Three lines are always printed: the two hosts and the intent's node. The other 147
+    // go to the worked nodes from the top of the tree: 73 resources and the line above
+    // the 74th's operation.
+    expect(briefing.lines).toHaveLength(STRUCTURE_MAX_LINES + 1);
+    expect(briefing.lines[0]).toBe(
       `- ${HOST} · no observations here, 160 below`,
     );
-    expect(listing.lines).toContain(
-      `- ${HOST}/r159 · no observations here, 1 below`,
+    expect(briefing.lines.slice(1, 148)).toEqual(
+      worked(160)
+        .slice(1)
+        .filter((each) => !each.path.startsWith("POST "))
+        .slice(0, 147)
+        .map((each) =>
+          each.path.startsWith("GET ")
+            ? `- ${each.path} · 1 observation`
+            : `- ${each.path} · no observations here, 1 below`,
+        ),
     );
-    expect(listing.lines).toContain(`- GET ${HOST}/r159 · 1 observation`);
-    expect(listing.lines).toContain(`- ${LATE} · no observations`);
-    expect(listing.lines).toContain(
+    expect(briefing.lines[147]).toBe(
+      `- ${HOST}/r073 · no observations here, 1 below`,
+    );
+    // Past the cut in tree order, and printed: the second host and the intent's node.
+    expect(briefing.lines.slice(148, 150)).toEqual([
+      `- ${LATE} · no observations`,
       `- ${LATE}/cart · no observations · 1 intent`,
+    ]);
+    expect(briefing.lines.slice(0, -1).join("\n")).not.toContain("more node");
+    // 173 worked lines and the 161 count lines.
+    expect(briefing.leftOut).toBe(173 + 161);
+    expect(briefing.lines.at(-1)).toBe(
+      "- … 334 more lines left out, 173 of them nodes with this goal's observations on or under them: this section stops at 150 lines. It keeps the hosts and the nodes an unfinished intent names, with the nodes above them; then the nodes with this goal's observations; then the lines that count other nodes, each in tree order. read_surface(path, depth) lists any part of the tree.",
     );
-    expect(listing.lines.slice(0, -1).join("\n")).not.toContain("more node");
-    // 160 counts under the resources and one under the second host.
-    expect(listing.leftOut).toBe(161);
+
+    // read_surface's form: the same three, the same 147, and none of the 162 other nodes.
+    const listing = structureListing(nodes);
+    expect(listing.lines.slice(0, 150)).toEqual(briefing.lines.slice(0, 150));
+    expect(listing.leftOut).toBe(173 + 160 + 1);
     expect(listing.lines.at(-1)).toBe(
-      "- … 161 more lines left out, each a count of nodes this goal has nothing on: this section stops at 150 lines for everything but the hosts, the nodes this goal has an observation or an unfinished intent on, and the nodes above them. read_surface(path, depth) lists any part of the tree.",
+      "- … 334 more nodes left out, 173 of them with this goal's observations on or under them: a listing stops at 150 lines. It keeps the hosts and the nodes an unfinished intent names, with the nodes above them; then the nodes with this goal's observations; then the others, each in tree order. Narrow it with path and depth: read_surface(path, depth 1) lists what is directly under one node.",
     );
   });
 
-  test("the briefing's cut gives the room that is left to the count lines in tree order", () => {
-    // 70 worked resources: 1 + 140 lines that are always printed, and 70 count lines of
+  test("more hosts and intent nodes than the cap are all printed, and nothing else is", () => {
+    const hosts = Array.from({ length: 160 }, (_, index) =>
+      node(`h${String(index).padStart(3, "0")}.test:80`, 0),
+    );
+    const listing = structureListing(
+      tree([...worked(3), ...hosts.flatMap((host) => [host])]),
+    );
+    expect(listing.lines).toHaveLength(161 + 1);
+    expect(listing.leftOut).toBe(9);
+    expect(listing.lines.at(-1)).toStartWith(
+      "- … 9 more nodes left out, 6 of them with this goal's observations on or under them: ",
+    );
+  });
+
+  test("the briefing's cut prints every node holding the goal's observations when they fit, and gives the room that is left to the count lines in tree order", () => {
+    // 70 worked resources: the host, 140 lines of worked nodes, and 70 count lines of
     // which nine fit under the cap.
-    const worked: SurfaceStructureNode[] = [node(HOST, 0)];
-    for (let index = 0; index < 70; index += 1) {
-      const resource = `${HOST}/r${String(index).padStart(3, "0")}`;
-      worked.push(
-        node(resource, 1),
-        node(`GET ${resource}`, 2, { observations: 1 }),
-        node(`POST ${resource}`, 2),
-      );
-    }
-    const listing = structureListing(tree(worked), { briefing: true });
+    const listing = structureListing(tree(worked(70)), { briefing: true });
     expect(listing.lines).toHaveLength(STRUCTURE_MAX_LINES + 1);
     expect(listing.leftOut).toBe(61);
+    expect(listing.lines.at(-1)).toStartWith(
+      "- … 61 more lines left out: this section stops at 150 lines. ",
+    );
     const counts = listing.lines.filter((line) => line.includes("more node"));
     expect(counts).toHaveLength(9);
     expect(counts[0]).toBe(
@@ -293,9 +328,7 @@ describe("the API structure's lines (surface tree ST2)", () => {
     expect(listing.lines).toContain(`- GET ${HOST}/r069 · 1 observation`);
 
     // At the cap exactly nothing is cut: 49 resources are 1 + 98 + 49 = 148 lines.
-    const whole = structureListing(tree(worked.slice(0, 1 + 49 * 3)), {
-      briefing: true,
-    });
+    const whole = structureListing(tree(worked(49)), { briefing: true });
     expect(whole.leftOut).toBe(0);
     expect(whole.lines).toHaveLength(148);
   });
