@@ -172,7 +172,7 @@ describe("what a worker is told after a compaction", () => {
 
   test("a worker that pulls its observations is told its reads may be gone, in one line before the task line, after a compaction only; one that does not is told nothing of reads (surface tree ST2)", () => {
     expect(PULLED_READS_LINE).toBe(
-      "Your earlier reads may be gone; read your intent's nodes again without a cursor.",
+      "Your earlier reads may be gone; read your intent's nodes again without a cursor. read_intent(your intent id) lists them, and while it lists none there is nothing to read.",
     );
     expect(
       sessionStateText(

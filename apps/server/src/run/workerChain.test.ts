@@ -11992,7 +11992,7 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
         (prompts) => prompts.length === 1,
       );
       expect(PULLED_READS_LINE).toBe(
-        "Your earlier reads may be gone; read your intent's nodes again without a cursor.",
+        "Your earlier reads may be gone; read your intent's nodes again without a cursor. read_intent(your intent id) lists them, and while it lists none there is nothing to read.",
       );
       // One line, before the line on its task.
       expect(first[0]?.text).toContain(

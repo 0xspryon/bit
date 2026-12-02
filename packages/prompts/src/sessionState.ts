@@ -251,12 +251,17 @@ export const intentSkillsLine = (skills: readonly string[]): string =>
  * the reads returned and the cursors it kept are not, and a cursor kept from a summary
  * would hide what the summary dropped.
  *
+ * It says where the nodes are listed and that there may be none (ST2 fix 1, live): a worker
+ * whose intent was made while the tree was empty names no node until the first record, and
+ * told only to "read your intent's nodes again", Haiku guessed the host's path and was
+ * refused.
+ *
  * Not said to a worker that is being asked to stop (ST2 review 1, N5): one winding down,
  * or one whose message carries the hand-off request (`afterCompactionMessage`), is told
  * "Start nothing new", and a round of reads is something new.
  */
 export const PULLED_READS_LINE =
-  "Your earlier reads may be gone; read your intent's nodes again without a cursor.";
+  "Your earlier reads may be gone; read your intent's nodes again without a cursor. read_intent(your intent id) lists them, and while it lists none there is nothing to read.";
 
 /** What a wind-down in progress asks of its session, said again after a compaction. */
 const windDownLines = (why: SessionWindDownWhy): readonly string[] => [
