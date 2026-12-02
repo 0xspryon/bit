@@ -496,6 +496,12 @@ export const coverageIndex = (
     readonly method: string;
     /** The entry's name when it groups several assets. */
     readonly label: string;
+    /**
+     * The tree names it by something other than its method and path — a gRPC method,
+     * `grpc:/pkg.Service/Method`. That is then its one name, grouped or not, which is
+     * the name a flow gives it too (ST1 review 1, N7).
+     */
+    readonly named: boolean;
     readonly members: Map<string, { identity: string; path: string }>;
     readonly lines: Map<string, LineDraft>;
     readonly operations: Map<string, Map<string, LineDraft>>;
@@ -546,6 +552,7 @@ export const coverageIndex = (
           placed.method === null
             ? placed.location
             : `${placed.method} ${placed.location}`,
+        named: placed.method === null,
         members: new Map(),
         lines: new Map(),
         operations: new Map(),
@@ -587,9 +594,10 @@ export const coverageIndex = (
             .sort((a, b) => a.path.localeCompare(b.path));
           const grouped = members.length > 1;
           return {
-            label: grouped
-              ? endpoint.label
-              : `${endpoint.method} ${members[0]?.path ?? ""}`,
+            label:
+              grouped || endpoint.named
+                ? endpoint.label
+                : `${endpoint.method} ${members[0]?.path ?? ""}`,
             members,
             lines: finishLines(endpoint.lines, grouped),
             ...(endpoint.operations.size === 0

@@ -626,4 +626,44 @@ describe("coverage by asset (thin briefing 2)", () => {
         (coverageIndex([plain], surfaceOf({}))[0]?.endpoints[0] ?? {}),
     ).toBe(false);
   });
+
+  test("an asset on a gRPC method has one name: its coverage heading is the method, as a flow names it, whether one asset hangs on it or two (ST1 review 1, N7)", () => {
+    const get = link("a-get", "POST http://shop.test:80/acme.v1.Orders/Get");
+    const web = link(
+      "a-web",
+      "POST http://shop.test:80/grpc-web/acme.v1.Orders/Get",
+    );
+    const cancel = link(
+      "a-cancel",
+      "POST http://shop.test:80/acme.v1.Orders/Cancel",
+    );
+    const method = (name: string) => ({
+      method: null,
+      location: `grpc:/acme.v1.Orders/${name}`,
+    });
+    const placed = surfaceOf({
+      "a-get": method("Get"),
+      "a-web": method("Get"),
+      "a-cancel": method("Cancel"),
+    });
+    const read = observation("Orders are private", "negative", [get, web]);
+    const cancelled = observation("Cancel needs the owner", "positive", [
+      cancel,
+    ]);
+    expect(
+      coverageIndex([read, cancelled], placed)[0]?.endpoints.map((endpoint) => [
+        endpoint.label,
+        endpoint.members.map((member) => member.path),
+      ]),
+    ).toEqual([
+      // One asset: not `POST /acme.v1.Orders/Cancel`.
+      ["grpc:/acme.v1.Orders/Cancel", ["/acme.v1.Orders/Cancel"]],
+      [
+        "grpc:/acme.v1.Orders/Get",
+        ["/acme.v1.Orders/Get", "/grpc-web/acme.v1.Orders/Get"],
+      ],
+    ]);
+    // The same name a flow gives the step.
+    expect(flowOf(cancelled, placed)).toEqual(["grpc:/acme.v1.Orders/Cancel"]);
+  });
 });
