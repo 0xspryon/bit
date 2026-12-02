@@ -88,7 +88,9 @@ read first. read_intent(your intent id) names its nodes if that changes.`
     : `${WORKER_PULLED_READS_HEADING}
 
 bit does not hand you this goal's earlier observations: you read them yourself, from the
-target's surface tree, before you test anything. Your intent is about ${nodes.length === 1 ? "this node" : "these nodes"}:
+target's surface tree. This is part of every attempt, not of your task: do it right after
+bit_read_task and before the first step your task names, also when the task lists its
+steps and does not mention it. Your intent is about ${nodes.length === 1 ? "this node" : "these nodes"}:
 ${nodes.map((node) => `- ${node}`).join("\n")}
 
 1. First, for each node above, call read_node_observations(path) for what is recorded on
@@ -97,9 +99,11 @@ ${nodes.map((node) => `- ${node}`).join("\n")}
    as it is printed above. Each read returns one line per observation;
    read_observation(observation_id) gives one in full — read it before you build on an
    observation or contradict it.
-2. Keep the cursor each read returns. Later — before you record an observation, and
-   before you end your attempt — read the same paths again with since set to that
-   cursor: you get only what other workers recorded in the meantime.
+2. Keep the cursor each read returns. Before you record an observation, and before you
+   end your attempt, read the same paths again with since set to that cursor: you get
+   only what other workers recorded in the meantime.
+3. When bit tells you your harness compacted this conversation, what you read and your
+   cursors went with it: read the nodes again, without since, before you go on.
 A path that is refused has moved: read_intent(your intent id) names the nodes as they are now.`;
 
 /**

@@ -1882,6 +1882,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 goalId: ids.goalId,
                 intentId: ids.intentId,
                 briefing,
+                pulled: input.workerObservations === "pulled",
               }),
             ),
           ),

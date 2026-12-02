@@ -44,12 +44,22 @@ export const workerTask = (
     readonly goalId: string;
     readonly intentId: string;
     readonly briefing: string;
+    /**
+     * The attempt reads its goal's observations itself (*Workers' observations: pulled*,
+     * surface tree ST2): its task opens with the reads to make first, and its intent's
+     * nodes as the tree stands at this read.
+     */
+    readonly pulled?: boolean | undefined;
   },
 ): Effect.Effect<TaskContent, unknown> =>
   Effect.gen(function* () {
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     const own = intents.find((intent) => intent.intentId === input.intentId);
+    const readFirst =
+      input.pulled === true
+        ? yield* store.intentNodePaths(input.intentId)
+        : undefined;
     const neighbours = intents.filter(
       (intent) => intent.intentId !== input.intentId,
     );
@@ -59,6 +69,7 @@ export const workerTask = (
         intent: own === undefined ? null : intentView(own),
         briefing: input.briefing,
         neighbours: neighbours.map(intentView),
+        readFirst,
       }),
       fingerprint: fingerprintOf({
         question: own?.question ?? null,

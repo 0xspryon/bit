@@ -80,8 +80,10 @@ describe("roleSystemPrompt", () => {
       "- GET shop.test:8080/api/orders/{id}\n- shop.test:8080/api/cart",
       "call read_node_observations(path)",
       "then read_ancestor_observations(path)",
+      "do it right after\nbit_read_task and before the first step your task names",
       "Keep the cursor each read returns",
-      "with since set to that\n   cursor",
+      "read the same paths again with since set to that cursor",
+      "read the nodes again, without since, before you go on",
       "read_observation(observation_id) gives one in full",
     ])
       expect(block).toContain(needle);

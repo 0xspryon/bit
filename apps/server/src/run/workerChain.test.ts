@@ -144,6 +144,7 @@ import {
   TASK_UNCHANGED_LINE,
   PULLED_READS_LINE,
   WORKER_PULLED_READS_HEADING,
+  WORKER_READ_FIRST,
   workerPulledReads,
 } from "@bit/prompts";
 
@@ -11713,6 +11714,13 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
     world.fake.session(sessionId).systemPrompt ?? "";
   const stampsOf = async (world: World, intentId: string) =>
     (await attemptsOf(world, intentId)).map((row) => row.worker_observations);
+  /** The whole task a worker reads, as `bit_read_task` answers it. */
+  const wholeTaskOf = (world: World, attemptId: string) =>
+    world.runtime.runPromise(
+      Effect.flatMap(SessionTasks, (tasks) =>
+        tasks.read(`attempt:${attemptId}`),
+      ),
+    );
   const workerObservations = (world: World, mode: "pushed" | "pulled") =>
     onStore(world, (store) =>
       Effect.gen(function* () {
@@ -11791,6 +11799,8 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
       expect(prompt).toContain(WORKER_ASSET_LINKS_PROTOCOL);
       expect(prompt).not.toContain(WORKER_PULLED_READS_HEADING);
       expect(prompt).not.toContain("read_node_observations");
+      const task = await wholeTaskOf(world, started.attemptId);
+      expect("read_first" in task.task).toBe(false);
       await Bun.sleep(30);
       await compacted(world, started.harnessSessionId, "cmp-1");
       const sent = await until(
@@ -11822,6 +11832,17 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
       expect(prompt.indexOf(WORKER_PULLED_READS_HEADING)).toBeLessThan(
         prompt.indexOf(WORKER_ASSET_LINKS_PROTOCOL),
       );
+      // Its task opens with the same reads, and the nodes as the tree stands: what a weak
+      // model works from once it has read its task. The brief below it is a pushed worker's.
+      const task = await wholeTaskOf(world, started.attemptId);
+      expect(Object.keys(task.task).slice(0, 2)).toEqual([
+        "role",
+        "read_first",
+      ]);
+      expect(task.task["read_first"]).toEqual({
+        what: WORKER_READ_FIRST,
+        nodes: [ORDERS],
+      });
       // Its brief is what a pushed worker's is: no observation in it either way.
       expect(
         world.fake.session(started.harnessSessionId).prompts[0]?.text,
@@ -11865,6 +11886,9 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
       const prompt = promptOf(world, started.harnessSessionId);
       expect(prompt).toContain(workerPulledReads([]));
       expect(prompt).toContain("Your intent names no node of that tree yet");
+      // Nothing to read first, so its task says nothing of it.
+      const task = await wholeTaskOf(world, started.attemptId);
+      expect("read_first" in task.task).toBe(false);
       await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
