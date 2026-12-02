@@ -759,10 +759,35 @@ export type NarrationDetail =
        * the CLI sends it live as a main-thread `user` frame where a Stop landed, before that
        * turn's `result`, and stores the same entry. Its `marker` is `interrupted`. Never the
        * operator's words, and never a message.
+       *
+       * A `compacted` marker is where the harness compacted the conversation, its text the
+       * summary that replaced what came before. Live, it carries {@link compaction}: **the
+       * one signal** bit's post-compaction base hangs off (findings loop PC). A replay's
+       * marker has none — a stored transcript says a compaction happened, never that it is
+       * happening — so nothing acts on a replay.
        */
       readonly _tag: "marker";
       readonly marker: string;
       readonly text: string;
+      /**
+       * Set only on a live `compacted` marker: the compaction's id within its session and
+       * what set it off, in the harness's word.
+       *
+       * - Claude Code: `id` is the `compact_boundary` frame's `uuid` — the stored boundary
+       *   entry's own — and `trigger` its `compact_metadata.trigger` (`auto`, `manual`).
+       * - Pi: `compaction_end` has no id, so one is derived from what it does carry and a
+       *   restart reads back the same: `<firstKeptEntryId>:<tokensBefore>`; `trigger` is its
+       *   `reason` (`threshold`, `overflow`, `manual`).
+       *
+       * `idle` says the compaction landed after the session's run was over (Pi compacts
+       * between `agent_end` and `agent_settled`; Claude Code after a manual `/compact`): there
+       * is no turn left to take a message into, so a consumer must not start one.
+       */
+      readonly compaction?: {
+        readonly id: string;
+        readonly trigger: string;
+        readonly idle?: boolean;
+      };
     }
   | {
       /**

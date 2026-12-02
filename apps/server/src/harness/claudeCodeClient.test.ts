@@ -1203,9 +1203,139 @@ describe("outcomes", () => {
       [...outcome.narrated].map((entry) => [entry.type, entry.detail._tag]),
     ).toEqual([
       ["system", "opaque"],
-      ["result", "opaque"],
+      // The boundary's compaction, said on the frame after it (findings loop PC).
+      ["result", "marker"],
     ]);
     expect(outcome.status.outcome).toBe("succeeded");
+  });
+
+  /* ── A compaction (findings loop PC) ───────────────────────────────────────── */
+
+  /** The CLI's boundary frame, as measured on 2.1.334 (`bit_evidence/findings-pc/step0`). */
+  const boundary = (
+    sessionId: string,
+    trigger: "auto" | "manual",
+    more: Record<string, unknown> = {},
+  ): SDKMessage =>
+    ({
+      type: "system",
+      subtype: "compact_boundary",
+      compact_metadata: {
+        trigger,
+        pre_tokens: 40_673,
+        post_tokens: 6_148,
+        ...more,
+      },
+      session_id: sessionId,
+      uuid: "00000000-0000-4000-8000-00000000c001",
+    }) as unknown as SDKMessage;
+
+  /** The synthetic `user` frame that follows it with the summary. */
+  const summaryFrame = (sessionId: string, content: unknown): SDKMessage =>
+    ({
+      type: "user",
+      isSynthetic: true,
+      message: { role: "user", content },
+      parent_tool_use_id: null,
+      session_id: sessionId,
+      uuid: "00000000-0000-4000-8000-00000000c002",
+    }) as unknown as SDKMessage;
+
+  test("an automatic compaction is one live marker with the summary, the boundary's own id and trigger, and the size the CLI says is left — then the turn carries on", async () => {
+    const sessionId = "ignored";
+    const outcome = await run([
+      boundary(sessionId, "auto"),
+      // An automatic one's summary is an array of text blocks (measured).
+      summaryFrame(sessionId, [
+        { type: "text", text: "This session is being continued. " },
+        { type: "text", text: "We listed files." },
+      ]),
+      assistant(sessionId),
+      result(sessionId, "success"),
+    ]);
+    const details = [...outcome.narrated].map((entry) => entry.detail);
+    expect(details.slice(0, 3)).toEqual([
+      // The boundary itself narrates nothing of its own.
+      { _tag: "opaque" },
+      {
+        _tag: "marker",
+        marker: "compacted",
+        text: "This session is being continued. \nWe listed files.",
+        // Mid-turn: the turn carries on, so no `idle`.
+        compaction: {
+          id: "00000000-0000-4000-8000-00000000c001",
+          trigger: "auto",
+        },
+      },
+      // The context meter's refresh: no call's measurement, the CLI's own figure.
+      {
+        _tag: "usage",
+        callId: "compaction:00000000-0000-4000-8000-00000000c001",
+        promptTokens: 6_148,
+        outputTokens: 0,
+        // The window the scripted CLI states for the session's model.
+        contextLimit: 1_000_000,
+        model: undefined,
+        compactionAt: undefined,
+      },
+    ]);
+    // The summary is not a message anyone sent: it narrates as the marker and nothing else.
+    expect(
+      details.filter(
+        (detail) => detail._tag === "marker" && detail.marker === "compacted",
+      ),
+    ).toHaveLength(1);
+    expect(details.some((detail) => detail._tag === "reply")).toBe(true);
+    expect(outcome.status.outcome).toBe("succeeded");
+  });
+
+  test("a manual compaction's summary is a string, and it says no turn is running", async () => {
+    const sessionId = "ignored";
+    const outcome = await run([
+      boundary(sessionId, "manual"),
+      summaryFrame(sessionId, "The conversation so far, in short."),
+      result(sessionId, "success"),
+    ]);
+    const marker = [...outcome.narrated]
+      .map((entry) => entry.detail)
+      .find((detail) => detail._tag === "marker");
+    expect(marker).toEqual({
+      _tag: "marker",
+      marker: "compacted",
+      text: "The conversation so far, in short.",
+      compaction: {
+        id: "00000000-0000-4000-8000-00000000c001",
+        trigger: "manual",
+        idle: true,
+      },
+    });
+  });
+
+  test("a boundary whose summary never comes is still signalled, on the next frame, with no words; one without a size moves no meter", async () => {
+    const sessionId = "ignored";
+    const outcome = await run([
+      boundary(sessionId, "auto", { post_tokens: undefined }),
+      assistant(sessionId),
+      result(sessionId, "success"),
+    ]);
+    const details = [...outcome.narrated].map((entry) => entry.detail);
+    expect(details[1]).toEqual({
+      _tag: "marker",
+      marker: "compacted",
+      text: "",
+      compaction: {
+        id: "00000000-0000-4000-8000-00000000c001",
+        trigger: "auto",
+      },
+    });
+    // The frame it rode on still narrates its own words.
+    expect(details[2]).toMatchObject({ _tag: "reply" });
+    expect(
+      details.some(
+        (detail) =>
+          detail._tag === "usage" && detail.callId.startsWith("compaction:"),
+      ),
+    ).toBe(false);
   });
 
   /* ── Usage: per call, never per turn ───────────────────────────────────────── */

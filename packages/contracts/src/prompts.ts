@@ -111,6 +111,8 @@ export const PromptBriefId = Schema.Literals([
   // bug-forge E: the end_attempt reminder (C3) and the reopened session's text (C4).
   "end-attempt-reminder",
   "resumed-session",
+  // Findings loop PC: what a session is sent after its harness compacted it.
+  "after-compaction",
 ]);
 export type PromptBriefId = typeof PromptBriefId.Type;
 

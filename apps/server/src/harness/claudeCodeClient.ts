@@ -982,6 +982,14 @@ interface SessionRecord {
    */
   interrupted: boolean;
   /**
+   * A `compact_boundary` the stream showed whose summary has not followed yet (findings loop
+   * PC): the compaction's id and trigger, held for the one frame it takes the CLI to send
+   * the summary — the synthetic `user` frame right after it (measured, CLI 2.1.334: the same
+   * millisecond) — so the live *compacted* marker carries the summary as a replay's does.
+   */
+  pendingCompaction:
+    { id: string; trigger: string; postTokens: number | undefined } | undefined;
+  /**
    * The {@link interrupted} this turn holds was moved on to it from the turn before, which
    * a Send now cut before the Stop reached it (A6 U6 review 3, see `cutBySendNow`). The CLI
    * stops the turn the Send now opens (measured), but should it ever let that turn finish,
@@ -2498,6 +2506,7 @@ const narrate = (
     | "streamed"
     | "subagents"
     | "interrupted"
+    | "pendingCompaction"
     | "model"
     | "spellings"
   >,
@@ -2669,6 +2678,43 @@ const narrate = (
     }
   }
 
+  /*
+   * The harness compacted the conversation (findings loop PC). The boundary is the signal —
+   * it carries the compaction's own id (`uuid`, the stored boundary entry's) and what set it
+   * off — and the summary that replaced the conversation is the next frame: a synthetic
+   * `user` message. The boundary is held for that one frame, so the live *compacted* marker
+   * reads as a replay's does ({@link cliMarker}): one marker, its text the summary.
+   * A resume and a replay never show the boundary again (measured), and the id is recorded
+   * once whoever sends it, so nothing here has to remember what it has seen.
+   */
+  if (message.type === "system" && message.subtype === "compact_boundary") {
+    // Read off an `unknown` view: a boundary without its metadata or its uuid — none
+    // measured, but nothing in a frame may end the stream — is one bit cannot name, and
+    // narrates as any other system frame.
+    const boundary = message as {
+      readonly uuid?: unknown;
+      readonly compact_metadata?: {
+        readonly trigger?: unknown;
+        readonly post_tokens?: unknown;
+      };
+    };
+    const after = boundary.compact_metadata?.post_tokens;
+    if (typeof boundary.uuid === "string" && boundary.uuid !== "")
+      session.pendingCompaction = {
+        id: boundary.uuid,
+        trigger:
+          typeof boundary.compact_metadata?.trigger === "string"
+            ? boundary.compact_metadata.trigger
+            : "unknown",
+        // The conversation's size after it, as the CLI states it (measured: `post_tokens`).
+        postTokens:
+          typeof after === "number" && Number.isFinite(after) && after >= 0
+            ? after
+            : undefined,
+      };
+    return [frame({ _tag: "opaque" })];
+  }
+
   // Read off an `unknown` view of the message rather than narrowing the SDK's own union:
   // `BetaMessage`'s content blocks are a wide, version-specific union, and asserting a
   // shape the SDK has already built would add a second place for it to be wrong.
@@ -2677,6 +2723,61 @@ const narrate = (
   ).content;
   const blocks = Array.isArray(content) ? content : [];
   const details: NarrationDetail[] = [];
+
+  const compacted = session.pendingCompaction;
+  if (
+    compacted !== undefined &&
+    (message.type === "user" ||
+      message.type === "assistant" ||
+      message.type === "result")
+  ) {
+    session.pendingCompaction = undefined;
+    const summary =
+      message.type === "user" &&
+      (message as { isSynthetic?: unknown }).isSynthetic === true;
+    const marker: NarrationDetail = {
+      _tag: "marker",
+      marker: COMPACTED_MARKER,
+      // The summary when it is the frame that followed; nothing when the CLI sent none.
+      text: summary
+        ? truncateNarration(
+            typeof content === "string" ? content : textOfBlocks(blocks),
+          )
+        : "",
+      compaction: {
+        id: compacted.id,
+        trigger: compacted.trigger,
+        // A manual `/compact` is a turn of its own, with no turn running after it; an
+        // automatic one lands inside a turn, which carries on.
+        ...(compacted.trigger === "manual" ? { idle: true } : {}),
+      },
+    };
+    /*
+     * The context meter's refresh (PC): the size the CLI says the conversation has now, as
+     * a measurement of its own. Without it the meter keeps the last call's figure — the one
+     * that set the compaction off — until the next call, which after a manual compaction is
+     * the operator's next message. Its id is the compaction's, so it is no call's.
+     */
+    const refreshed: NarrationDetail | undefined =
+      compacted.postTokens === undefined
+        ? undefined
+        : {
+            _tag: "usage",
+            callId: `compaction:${compacted.id}`,
+            promptTokens: compacted.postTokens,
+            outputTokens: 0,
+            contextLimit: session.contextLimit,
+            model: session.lastCallModel,
+            compactionAt: undefined,
+          };
+    // The summary frame is the marker and nothing else: it is not a message anyone sent.
+    if (summary)
+      return refreshed === undefined
+        ? [frame(marker)]
+        : [frame(marker), frame(refreshed)];
+    details.push(marker);
+    if (refreshed !== undefined) details.push(refreshed);
+  }
 
   const failed = assistantError(message, blocks);
   if (failed !== undefined) {
@@ -3105,6 +3206,8 @@ const interruptMarkerText = (content: unknown): string | undefined => {
 
 /** The {@link MessageEntry.marker} the CLI's interrupt marker is stored and narrated under. */
 const INTERRUPT_MARKER = "interrupted";
+/** The marker where the harness compacted the conversation, live and in a replay alike. */
+const COMPACTED_MARKER = "compacted";
 
 /**
  * Whether a stored entry is the CLI's own record of a local slash command rather than
@@ -4904,6 +5007,7 @@ export const claudeCodeHarness = (
           subagents: new Map(),
           questions: new Map<string, HeldQuestion>(),
           interrupted: false,
+          pendingCompaction: undefined,
           interruptMoved: false,
           tasks: new Map<string, TrackedTask>(),
           stoppedHere: new Set<string>(),

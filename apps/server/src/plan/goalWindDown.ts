@@ -56,10 +56,10 @@ import { TargetStores } from "../persistence/targetStores";
 import type { WindDownInProgress } from "../persistence/windDownStore";
 import { RunSupervisor } from "../run/supervisor";
 import { LoopSignals, announce } from "../run/steering";
+import { WIND_DOWN_MS } from "../run/windDownWindow";
 import { PlanSupervisor } from "./planSupervisor";
 
-/** The window's default: five minutes, the operator's decision. */
-export const WIND_DOWN_MS = 300_000;
+export { WIND_DOWN_MS } from "../run/windDownWindow";
 
 /** How often a wind-down looks again while something of it still runs. */
 export const WIND_DOWN_TICK_MS = 1_000;

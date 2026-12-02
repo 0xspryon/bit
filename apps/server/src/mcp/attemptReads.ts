@@ -194,6 +194,20 @@ export const AttemptWire = Schema.Struct({
       at: Schema.String,
     }),
   ),
+  /**
+   * Its session's compactions (findings loop PC): how many times its harness compacted the
+   * conversation while it ran as this attempt, and the two goal settings it was started
+   * under — whether bit re-sent its state after each one, and after how many it was asked
+   * to hand off. Both settings are null for an attempt started before them. `worker` names
+   * the harness and model it ran on.
+   */
+  compaction: Schema.Struct({
+    count: Schema.Int,
+    state_resent: Schema.NullOr(Schema.Boolean),
+    hand_off_after: Schema.NullOr(Schema.Int),
+    /** When its count reached that number and bit asked it to hand off; absent before. */
+    hand_off_asked_at: Schema.optionalKey(Schema.String),
+  }),
 });
 export type AttemptWire = typeof AttemptWire.Type;
 
@@ -377,7 +391,21 @@ export const attemptWire = (
    * of whether the statement was confirmed.
    */
   kind: IntentKind = "exploration",
+  /** Its session's compactions (findings loop PC): how many, and when; none when absent. */
+  compactions?: { readonly count: number; readonly at: readonly number[] },
 ): AttemptWire => ({
+  compaction: ((after: number | null) => {
+    const askedAt = after === null ? undefined : compactions?.at[after - 1];
+    return {
+      count: compactions?.count ?? 0,
+      state_resent:
+        row.compaction_resend === null ? null : row.compaction_resend === 1,
+      hand_off_after: after,
+      ...(askedAt === undefined
+        ? {}
+        : { hand_off_asked_at: new Date(askedAt).toISOString() }),
+    };
+  })(row.compaction_handoff_after),
   attempt_id: row.id,
   number,
   intent_id: row.intent_id,
@@ -652,6 +680,9 @@ export const attemptReads = (
           const dismissed = (yield* store.triagesForIntent(
             scope.intentId,
           )).filter((claim) => claim.status === "dismissed");
+          const compactions = yield* store.compactionsOfAttempts(
+            rows.map((row) => row.id),
+          );
           return {
             intent_id: scope.intentId,
             question: intent?.question ?? "",
@@ -665,6 +696,7 @@ export const attemptReads = (
                 rows,
                 dismissed.filter((claim) => claim.attemptId === row.id),
                 intent?.kind,
+                compactions.get(row.id),
               ),
             ),
           };
@@ -704,9 +736,13 @@ export const attemptReads = (
           const dismissed = (yield* store.triagesForAttempt(row.id)).filter(
             (claim) => claim.status === "dismissed",
           );
+          const compactions = (yield* store.compactionsOfAttempts([
+            row.id,
+          ])).get(row.id);
           return {
             row,
             all,
+            compactions,
             number: all.findIndex((candidate) => candidate.id === row.id) + 1,
             question: intent?.question ?? "",
             kind: intent?.kind,
@@ -745,6 +781,7 @@ export const attemptReads = (
           found.all,
           found.dismissed,
           found.kind,
+          found.compactions,
         ),
         question: found.question,
         observations: found.observations.map((observation) => ({

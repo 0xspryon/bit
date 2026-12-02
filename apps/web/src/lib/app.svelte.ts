@@ -7293,7 +7293,14 @@ export class App {
       frame.kind !== "intent.chain" &&
       // A positive's triage moved (findings loop F4): its attempt's records, its intent's
       // pending card and what holds the intent open are all read from the intents.
-      !frame.kind.startsWith("triage.")
+      !frame.kind.startsWith("triage.") &&
+      // A worker's session was compacted (findings loop PC): its attempt's count moved, and
+      // no record event says so — the live marker is the only signal.
+      !(
+        frame.kind === "turn.other" &&
+        frame.headline === "compacted" &&
+        frame.attemptId !== null
+      )
     ) {
       return;
     }

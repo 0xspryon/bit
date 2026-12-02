@@ -129,6 +129,13 @@ import {
 } from "../harness/agentHarness";
 import { derivedMessageId } from "../harness/messageId";
 import {
+  compactionOf,
+  compactionStep,
+  compactionSteerUrgency,
+  type NarratedCompaction,
+} from "./compactions";
+import { WindDownWindow, windowMinutes } from "./windDownWindow";
+import {
   resolveSessionModelOptions,
   thinkingOptions,
 } from "../harness/modelOptions";
@@ -160,8 +167,8 @@ import {
   callLines,
   windDownCutOff,
   windDownEndOfRow,
+  type AttemptWindDownWhy,
   type WindDownEnd,
-  type WindDownWhy,
 } from "../persistence/windDownStore";
 import {
   sessionPermissions,
@@ -178,6 +185,9 @@ import {
   resumeAfterPauseBriefText,
   resumedSessionMessage,
   withIntentKind,
+  afterCompactionMessage,
+  CONTESTED_NOW_HEADING,
+  type IntentKindBrief,
   summaryRequestMessage,
   windDownRequestMessage,
   roleSystemPrompt,
@@ -551,6 +561,19 @@ export const chooseHarness = (
  * Internal, and the only place the prompt exists. It is the intent's `question`, taken from
  * the claim and not from the caller, so a run is exactly the intent that was claimed.
  */
+/**
+ * What a worker's brief told it of its intent that does not change while it runs (findings
+ * loop PC): the question as stored, what its kind's section is built from, and the skills
+ * chosen for it. Kept on the running attempt so the message after a compaction says them
+ * again in the same words; what can change — the contested observations, a dismissal made
+ * after the fact, a wind-down — is read when the compaction happens.
+ */
+interface SessionStateBase {
+  readonly question: string;
+  readonly kind: IntentKindBrief;
+  readonly skills: readonly string[];
+}
+
 interface Dispatch extends RunInput {
   /**
    * The attempt this one carries on from, when it is a continuation (S7).
@@ -591,6 +614,8 @@ interface Dispatch extends RunInput {
   readonly systemPrompt?: string | undefined;
   /** The facts revision `systemPrompt` was rendered from, stamped on the attempt (F2). */
   readonly factsRevision?: number | undefined;
+  /** What its brief says of its intent, kept to say again after a compaction (PC). */
+  readonly stateBase?: SessionStateBase | undefined;
   readonly fallback: HarnessChoice["fallback"];
   /** Its place in the intent's worker chain (goal-loop slice 5a). */
   readonly chain: {
@@ -677,7 +702,8 @@ interface Supervised extends RunningAttempt {
    * Its goal's wind-down asked it to wrap up (slice 6d), set under {@link lock} once the
    * request is in: it settles `interrupted` and its chain does not advance.
    */
-  windingDown: { readonly why: WindDownWhy; readonly at: number } | undefined;
+  windingDown:
+    { readonly why: AttemptWindDownWhy; readonly at: number } | undefined;
   /** The window ran out and it is being stopped by force (slice 6d). */
   forceStopping: boolean;
   /** Its tool calls without a result yet, by call id: what a force-stop leaves uncertain. */
@@ -704,6 +730,8 @@ interface Supervised extends RunningAttempt {
    * under the same id for a new attempt, someone else's.
    */
   runOver: boolean;
+  /** What its brief says of its intent, to say again after a compaction (PC). */
+  readonly stateBase: SessionStateBase | undefined;
 }
 
 /**
@@ -950,7 +978,7 @@ export class RunSupervisor extends Context.Service<
     readonly forceStop: (
       attemptId: string,
       /** The wind-down's reason, for a start it stops (absent: a pause). */
-      why?: WindDownWhy | undefined,
+      why?: AttemptWindDownWhy | undefined,
     ) => Effect.Effect<void>;
     /**
      * Ends every worker session of a goal this process still holds whose run is over, and
@@ -1116,7 +1144,7 @@ export interface WindDownInput {
   readonly targetId: string;
   readonly goalId: string;
   readonly attemptId: string;
-  readonly why: WindDownWhy;
+  readonly why: AttemptWindDownWhy;
   /** Whole minutes it has left, for the request's words. */
   readonly minutes: number;
 }
@@ -1266,6 +1294,8 @@ const make = Effect.fnUntraced(function* (options?: {
   const summaryTimeout = options?.summaryTimeout ?? HANDOFF_SUMMARY_TIMEOUT;
   const endGrace = options?.endGrace ?? WORKER_END_GRACE;
   const takenHoldMs = options?.takenHoldMs ?? TAKEN_HOLD_MS;
+  // Read once, where the layer is built: a run's fibers do not carry the reference.
+  const windDownWindowMs = yield* WindDownWindow;
   /**
    * The only thing in this file that knows there is more than one harness.
    *
@@ -2253,6 +2283,271 @@ const make = Effect.fnUntraced(function* (options?: {
       : { ...entry, detail: { ...entry.detail, text } };
   };
 
+  /* ── A session its harness compacted (findings loop PC) ─────────────────── */
+
+  /**
+   * What the registry's contributors read of a running attempt now (`@bit/prompts`,
+   * `sessionState.ts`): what its brief said of its intent ({@link SessionStateBase}), and
+   * what bit holds for it at this moment — the observations of the intent a result check
+   * contests, what attempts of it claimed that triage dismissed afterwards, and a wind-down
+   * it was asked into. A read that fails leaves that part out; the rest is still sent.
+   */
+  const sessionStateOf = Effect.fnUntraced(function* (held: Supervised) {
+    const read = yield* Effect.scoped(
+      Effect.flatMap(stores.open(held.targetId), (store) =>
+        Effect.gen(function* () {
+          const attempts = yield* store.attemptsForIntent(held.intentId);
+          const numbered = (attemptId: string): string => {
+            if (attemptId === held.attemptId) return "this attempt";
+            const at = attempts.findIndex((row) => row.id === attemptId);
+            return at < 0 ? "an earlier attempt" : `attempt ${String(at + 1)}`;
+          };
+          const contested = contestedLines({
+            attemptId: held.attemptId,
+            intentAttempts: attempts,
+            observations: yield* store.observationsForIntent(held.intentId),
+            scope: "intent",
+            self: "this attempt",
+          });
+          const dismissed = (yield* store.triagesForIntent(held.intentId))
+            .filter(
+              (each) =>
+                each.status === "dismissed" && each.observationId !== null,
+            )
+            .map(
+              (each) =>
+                `- ${lateDismissalLine(each, numbered(each.attemptId))}`,
+            );
+          return {
+            contested: contested.map((line) => `- ${line}`).join("\n"),
+            dismissed: dismissed.join("\n"),
+          };
+        }),
+      ),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.as(
+          Effect.logWarning(
+            "what bit holds for a compacted attempt could not be read in full; its message goes without the contested and dismissed notes",
+            { attemptId: held.attemptId, cause },
+          ),
+          { contested: "", dismissed: "" },
+        ),
+      ),
+    );
+    return {
+      role: "worker" as const,
+      attemptId: held.attemptId,
+      question: held.stateBase?.question,
+      kind: held.stateBase?.kind,
+      skills: held.stateBase?.skills,
+      contested: { lines: read.contested, heading: CONTESTED_NOW_HEADING },
+      dismissed: read.dismissed,
+      windDown:
+        held.windingDown === undefined
+          ? undefined
+          : { why: held.windingDown.why },
+    };
+  });
+
+  /**
+   * Ends an attempt that compacted past its goal's number through the wind-down path (PC):
+   * the request every wind-down sends, with `compactions` as its reason, and — since no goal
+   * drives this one — its own clock: the attempt is stopped by force when the window runs
+   * out, as a goal's wind-down stops it. Its chain step then hands on to the next worker
+   * instead of holding the intent in place (`chainStep`, 1b).
+   */
+  const windDownForCompactions = Effect.fnUntraced(function* (
+    held: Supervised,
+  ) {
+    const windowMs = windDownWindowMs;
+    const asked = yield* windDown({
+      targetId: held.targetId,
+      goalId: held.goalId,
+      attemptId: held.attemptId,
+      why: "compactions",
+      minutes: windowMinutes(windowMs),
+    });
+    yield* Effect.logInfo(
+      "an attempt compacted again after it was asked to hand off; it is wound down",
+      { attemptId: held.attemptId, asked: asked._tag },
+    );
+    if (asked._tag !== "delivered" && asked._tag !== "undelivered") return;
+    const left = Math.max(0, asked.at + windowMs - Date.now());
+    yield* Effect.forkIn(
+      Effect.andThen(
+        Effect.sleep(Duration.millis(left)),
+        Effect.suspend(() =>
+          // Still this run, and wound down for this: a goal's own wind-down that came
+          // first keeps its own clock.
+          supervised.get(held.attemptId) === held &&
+          !held.runOver &&
+          held.windingDown?.why === "compactions"
+            ? forceStop(held.attemptId, "compactions")
+            : Effect.void,
+        ),
+      ),
+      serviceScope,
+    );
+  });
+
+  /**
+   * Everything bit does about one compaction of a worker's session, once the record says it
+   * is new: the message built from what the session must not lose, when its goal re-sends
+   * state; the request to hand off at the goal's number; the wind-down past it.
+   *
+   * Nothing is sent into a run that is over or that its worker ended. A compaction that
+   * landed with no turn running (Pi compacts after a turn's end; a manual one on Claude
+   * Code) is answered too, as a **queued** message: the worker has not ended its attempt, so
+   * the turn that message opens is the one its end_attempt reminder would have opened, with
+   * its state in it. Delivered under the attempt's lock, like every steer, so it lands
+   * before the run stops waiting or not at all. Never fails: a compaction bit could not
+   * answer is logged.
+   */
+  const afterCompaction = Effect.fnUntraced(function* (
+    held: Supervised,
+    signal: NarratedCompaction,
+    count: number,
+  ) {
+    const row = yield* Effect.scoped(
+      Effect.flatMap(stores.open(held.targetId), (store) =>
+        store.loadAttempt(held.attemptId, held.targetId),
+      ),
+    ).pipe(Effect.orElseSucceed(() => undefined));
+    // As stamped at its start: the goal's settings now are not this attempt's.
+    const resendState = row?.compaction_resend !== 0;
+    const step = compactionStep({
+      count,
+      handOffAfter: row?.compaction_handoff_after ?? null,
+      windingDown: held.windingDown !== undefined,
+    });
+    const quiet = (why: string) =>
+      Effect.logInfo("a worker's session was compacted; nothing is sent", {
+        attemptId: held.attemptId,
+        compactionId: signal.id,
+        count,
+        why,
+      });
+    if (held.runOver || held.ending) return yield* quiet("its run is over");
+    if (step === "wind_down") return yield* windDownForCompactions(held);
+    const template = yield* Effect.scoped(
+      Effect.flatMap(stores.open(held.targetId), (store) =>
+        briefText(store, held.targetId, "after-compaction"),
+      ),
+    ).pipe(Effect.orDie);
+    const message = afterCompactionMessage(template, {
+      session: yield* sessionStateOf(held),
+      count,
+      resendState,
+      handOff: step === "hand_off",
+    });
+    if (message === "")
+      return yield* quiet(
+        resendState
+          ? "nothing is held for it"
+          : "its goal does not re-send state after a compaction",
+      );
+    yield* held.lock.withPermit(
+      Effect.gen(function* () {
+        if (held.ending || held.runOver) return yield* quiet("its run is over");
+        if (yield* endRecorded(held))
+          return yield* quiet("its worker ended the attempt");
+        const delivered = yield* Effect.result(
+          held.harness
+            .prompt(held.harnessSessionId, message, {
+              _tag: "steer",
+              urgency:
+                signal.idle === true
+                  ? "queued"
+                  : compactionSteerUrgency(held.harness.instance.driver),
+              // The compaction's own id: a retry of the same one is dropped by the harness.
+              messageId: derivedMessageId(
+                `${held.attemptId}/compaction`,
+                signal.id,
+              ),
+            })
+            .pipe(Effect.timeout(askTimeout)),
+        );
+        if (delivered._tag === "Failure") {
+          yield* Effect.logWarning(
+            "a harness would not take the message after a compaction; the session carries on from its own summary",
+            {
+              attemptId: held.attemptId,
+              compactionId: signal.id,
+              detail: delivered.failure.message,
+            },
+          );
+          return;
+        }
+        // Waited for like any steer: a turn it opens is the run's.
+        held.steered = true;
+        yield* Effect.logInfo(
+          "a worker's session was compacted; bit sent what it must not lose",
+          {
+            attemptId: held.attemptId,
+            compactionId: signal.id,
+            trigger: signal.trigger,
+            count,
+            resendState,
+            handOff: step === "hand_off",
+          },
+        );
+      }),
+    );
+  });
+
+  /**
+   * The narration's compaction signal (PC): recorded here, in the narrator, so the record is
+   * made in the order the harness reported it — and only a **new** record goes any further.
+   * A compaction this process, an earlier one or a resumed stream already recorded does
+   * nothing. What follows is forked off the narrator, so a message being delivered never
+   * holds the stream up.
+   */
+  const noteCompaction = (
+    targetId: string,
+    attemptId: string,
+    harnessSessionId: string,
+    entry: HarnessNarration,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const signal = compactionOf(entry);
+      if (signal === undefined) return Effect.void;
+      return Effect.scoped(
+        Effect.flatMap(stores.open(targetId), (store) =>
+          store.recordCompaction({
+            sessionId: harnessSessionId,
+            compactionId: signal.id,
+            trigger: signal.trigger,
+            attemptId,
+          }),
+        ),
+      ).pipe(
+        Effect.flatMap((recorded) => {
+          const held = supervised.get(attemptId);
+          if (!recorded.isNew || held === undefined) return Effect.void;
+          return Effect.asVoid(
+            Effect.forkIn(
+              afterCompaction(held, signal, recorded.count).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logError(
+                    "what bit does after a compaction ended abnormally",
+                    { attemptId, compactionId: signal.id, cause },
+                  ),
+                ),
+              ),
+              serviceScope,
+            ),
+          );
+        }),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "a compaction could not be recorded; nothing is done about it",
+            { attemptId, compactionId: signal.id, cause },
+          ),
+        ),
+      );
+    });
+
   const narrateSession = Effect.fnUntraced(function* (
     targetId: string,
     attemptId: string,
@@ -2272,7 +2567,10 @@ const make = Effect.fnUntraced(function* (options?: {
       Stream.runForEach(harness.sessionEvents(harnessSessionId), (entry) =>
         Effect.andThen(
           Effect.andThen(
-            noteTaken(attemptId, entry),
+            Effect.andThen(
+              noteTaken(attemptId, entry),
+              noteCompaction(targetId, attemptId, harnessSessionId, entry),
+            ),
             watchForWorkerEnd(attemptId, entry, callTools, subagentCalls),
           ),
           Effect.andThen(
@@ -3256,6 +3554,7 @@ const make = Effect.fnUntraced(function* (options?: {
           endAt: undefined,
           endCutAt: undefined,
           runOver: false,
+          stateBase: input.stateBase,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -3975,7 +4274,7 @@ const make = Effect.fnUntraced(function* (options?: {
          * intents to read first, the shape its end takes. Carried inside the question,
          * which every brief names, so a target's own brief file cannot drop it.
          */
-        const briefQuestion = withIntentKind(claim.question, {
+        const kindBrief: IntentKindBrief = {
           intentId: intent.intentId,
           kind: intent.kind,
           markers: intent.markers,
@@ -3989,7 +4288,8 @@ const make = Effect.fnUntraced(function* (options?: {
            * leaves the summary out dropped it).
            */
           reportedAbsent,
-        });
+        };
+        const briefQuestion = withIntentKind(claim.question, kindBrief);
         // The briefing `bit_read_task` hands it (slice F): the brief bit used to send as
         // its first message, with no opening — the persona is in its system prompt.
         const briefing =
@@ -4168,6 +4468,11 @@ const make = Effect.fnUntraced(function* (options?: {
           question: claim.question,
           task,
           briefing,
+          stateBase: {
+            question: claim.question,
+            kind: kindBrief,
+            skills: briefSkills,
+          },
           systemPrompt,
           factsRevision: facts.success?.revision,
           fallback: choice.fallback,
@@ -4599,11 +4904,23 @@ const make = Effect.fnUntraced(function* (options?: {
           return;
         }
 
+        // Wound down for its own compactions, and its wind-down ran its course (PC): 1b
+        // records its answer and the chain goes on. One the server's stop cut off is not
+        // handed on — what it had in flight is unknown — and pauses like any other (2.).
+        const handedOff =
+          attempt.wind_down_at !== null &&
+          attempt.stopped_at === null &&
+          attempt.wind_down_why === "compactions" &&
+          !windDownCutOff(windDownEndOfRow(attempt));
         // 1b. Its goal's wind-down asked it to wrap up (slice 6d): a paused-stop. The chain
         //     does not advance and the intent is not completed: it goes back to open, keeping
         //     its place, and the attempt's answer to the request is its handoff for the one
         //     that resumes it. An operator's own Stop during the wind-down is a stop (2.).
-        if (attempt.wind_down_at !== null && attempt.stopped_at === null) {
+        if (
+          attempt.wind_down_at !== null &&
+          attempt.stopped_at === null &&
+          (handedOff || attempt.wind_down_why !== "compactions")
+        ) {
           // A verdict given while it wound down (bug-forge C3) is the attempt's result: the
           // chain is held at the next worker, or, after the last, the intent reaches its
           // outcome. Without one it is a paused-stop, as before.
@@ -4619,8 +4936,31 @@ const make = Effect.fnUntraced(function* (options?: {
             yield* finish(store, intent, attempt.id, attempt.chain_run);
             return;
           }
-          yield* windDownHandoff(store, intent, attempt);
-          return;
+          if (!handedOff) {
+            yield* windDownHandoff(store, intent, attempt);
+            return;
+          }
+          /*
+           * Wound down for its compactions (findings loop PC), not for its goal: the
+           * attempt was asked to hand off so the next worker starts in a fresh
+           * conversation, so the chain goes on exactly as it does after a worker that
+           * ended inconclusive — the next worker is handed its answer, or, after the last,
+           * the chain ends under the usual rules. Nothing holds the intent in place: a
+           * Resume would reopen the very session that was too long.
+           */
+          const handoff = yield* recordWindDownAnswer(store, attempt);
+          yield* store.recordChainEvent({
+            intentId,
+            kind: "intent.handoff",
+            payload: {
+              attemptId: attempt.id,
+              index: attempt.chain_index,
+              state: handoff.state,
+              reason: handoff.reason,
+              from: "compactions",
+              forceStopped: attempt.force_stopped_at !== null,
+            },
+          });
         }
 
         // 2a. A planner round stopped it (slice 6c): no summary is asked, and the chain
@@ -4633,6 +4973,7 @@ const make = Effect.fnUntraced(function* (options?: {
         //    startup sweep alike — bug-forge C3 fix 1, M1 and L1 — so it does not come here.)
         if (
           !plannerStopped &&
+          !handedOff &&
           (attempt.stopped_at !== null ||
             attempt.status === "interrupted" ||
             attempt.status === "uncertain")
@@ -4687,7 +5028,7 @@ const make = Effect.fnUntraced(function* (options?: {
         const next = (attempt.chain_index ?? 0) + 1;
         if (next >= chain.length) {
           if (unchecked.length > 0) return yield* holdForTriage;
-          if (!plannerStopped && !voided)
+          if (!plannerStopped && !voided && !handedOff)
             yield* store.recordHandoff(
               attempt.id,
               ended?.summary != null
@@ -4704,8 +5045,9 @@ const make = Effect.fnUntraced(function* (options?: {
         }
 
         // 4. The handoff, then the next worker.
-        if (plannerStopped || voided) {
-          // Recorded above: the stop message, or why its positive no longer stands.
+        if (plannerStopped || voided || handedOff) {
+          // Recorded above: the stop message, why its positive no longer stands, or its
+          // answer to the wind-down its compactions brought on.
         } else if (attempt.status === "failed") {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
@@ -4798,6 +5140,44 @@ const make = Effect.fnUntraced(function* (options?: {
     );
 
   /**
+   * Stores a wound-down attempt's answer to the wind-down request as its handoff summary, or
+   * why there is none (slice 6d): the summary its `end_attempt` carried, else what it wrote
+   * after the request. Answers what is on record. One already stored is left as it is.
+   */
+  const recordWindDownAnswer = Effect.fnUntraced(function* (
+    store: ObservationStore["Service"],
+    attempt: AttemptRow,
+  ) {
+    const end = windDownEndOfRow(attempt);
+    const ended = attemptEndOf(attempt);
+    if (attempt.handoff_state === "stored")
+      return { state: "stored" as const, reason: null };
+    if (ended?.summary != null) {
+      // Its end_attempt carried the summary (bug-forge C3): that is the handoff.
+      yield* store.recordHandoff(attempt.id, {
+        state: "stored",
+        summary: ended.summary,
+        reason: null,
+      });
+      return { state: "stored" as const, reason: null };
+    }
+    const entries = yield* readMessages(attempt);
+    // An answer after the request counts however the run ended; a run cut off before it
+    // answered is said to be, never "answered with nothing" (bug-forge B fix 1, M1).
+    const summary = entries === undefined ? "" : summaryAfterWindDown(entries);
+    const handoff =
+      summary !== ""
+        ? { state: "stored" as const, summary, reason: null }
+        : {
+            state: "missing" as const,
+            summary: null,
+            reason: missingWindDownAnswer(end, entries === undefined, attempt),
+          };
+    yield* store.recordHandoff(attempt.id, handoff);
+    return { state: handoff.state, reason: handoff.reason };
+  });
+
+  /**
    * A wound-down attempt's chain step (slice 6d): its answer to the wind-down request is
    * stored as its handoff summary — or why there is none — its session is ended, and the
    * intent goes back to open with `intent.chain.wound_down`, which names the attempt and the
@@ -4811,34 +5191,7 @@ const make = Effect.fnUntraced(function* (options?: {
   ) {
     const end = windDownEndOfRow(attempt);
     const ended = attemptEndOf(attempt);
-    if (attempt.handoff_state !== "stored" && ended?.summary != null) {
-      // Its end_attempt carried the summary (bug-forge C3): that is the handoff.
-      yield* store.recordHandoff(attempt.id, {
-        state: "stored",
-        summary: ended.summary,
-        reason: null,
-      });
-    } else if (attempt.handoff_state !== "stored") {
-      const entries = yield* readMessages(attempt);
-      // An answer after the request counts however the run ended; a run cut off before it
-      // answered is said to be, never "answered with nothing" (bug-forge B fix 1, M1).
-      const summary =
-        entries === undefined ? "" : summaryAfterWindDown(entries);
-      yield* store.recordHandoff(
-        attempt.id,
-        summary !== ""
-          ? { state: "stored", summary, reason: null }
-          : {
-              state: "missing",
-              summary: null,
-              reason: missingWindDownAnswer(
-                end,
-                entries === undefined,
-                attempt,
-              ),
-            },
-      );
-    }
+    yield* recordWindDownAnswer(store, attempt);
     yield* endAttemptSession(attempt);
     yield* store
       .endChain({
@@ -6166,7 +6519,7 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const stopStartForWindDown = (
     attemptId: string,
-    why: WindDownWhy,
+    why: AttemptWindDownWhy,
   ): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const fiber = yield* FiberMap.get(fibers, attemptId);
@@ -6174,7 +6527,10 @@ const make = Effect.fnUntraced(function* (options?: {
       if (!startStops.has(attemptId))
         startStops.set(attemptId, {
           by: "chain",
-          why: `stopped while it started, because the goal was ${why === "paused" ? "paused" : why === "ended" ? "ended" : "completed"}`,
+          why:
+            why === "compactions"
+              ? "stopped while it started, because its session had compacted past its goal's number"
+              : `stopped while it started, because the goal was ${why === "paused" ? "paused" : why === "ended" ? "ended" : "completed"}`,
         });
       const held = supervised.get(attemptId);
       if (held === undefined) releasingStarts.add(attemptId);
@@ -6262,7 +6618,9 @@ const make = Effect.fnUntraced(function* (options?: {
                 why:
                   input.why === "paused"
                     ? "its goal was paused while the triager ran"
-                    : "its goal was ended while the triager ran",
+                    : input.why === "compactions"
+                      ? "its attempt was wound down after its compactions while the triager ran"
+                      : "its goal was ended while the triager ran",
               });
             // Delivered as a steer, preemptively: at the worker's next step boundary, after
             // the tool call it is in returns (Pi), or by ending the turn it is in (Claude

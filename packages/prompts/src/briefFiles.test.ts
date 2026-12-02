@@ -31,7 +31,7 @@ const problem = (text: string): string => {
 };
 
 describe("bit's moments", () => {
-  test("eleven, listed by group, each with a label, a sent-when and from → to", () => {
+  test("twelve, listed by group, each with a label, a sent-when and from → to", () => {
     expect(BRIEF_MOMENTS.map((brief) => `${brief.group}:${brief.id}`)).toEqual([
       "planner:planner-round",
       "planner:planner-notes",
@@ -39,6 +39,7 @@ describe("bit's moments", () => {
       "worker:worker-attempt",
       "worker:next-worker-handoff",
       "worker:handoff-summary-request",
+      "worker:after-compaction",
       "worker:end-attempt-reminder",
       "goal:answer-question",
       "pause:pause-wind-down-request",
@@ -126,7 +127,7 @@ describe("a file bit cannot use is not offered, with the reason (A10 B6)", () =>
       "no front matter: a brief starts with front matter naming its moment",
     );
     expect(problem("---\nbrief: round-wait\n---\nHi")).toBe(
-      "unknown moment 'round-wait': a brief names one of bit's 11 moments",
+      "unknown moment 'round-wait': a brief names one of bit's 12 moments",
     );
     expect(
       problem("---\nbrief: worker-attempt\nmodel: opus\n---\nHi"),

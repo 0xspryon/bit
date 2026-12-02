@@ -80,7 +80,18 @@
  * own, and nothing more while the revision stands. A session from before facts existed was
  * told none (`null`) and gets the block with its first message.
  *
- * V2(PC): a compaction can reword that copy; the post-compaction slice re-sends it.
+ * ## A compaction (findings loop PC)
+ *
+ * A harness that compacts a goal-agent session replaces its conversation with a summary,
+ * which can reword or drop the facts a message told it. The narrator records each
+ * compaction once (`session_compactions`) and, when the goal re-sends state after one
+ * (*Re-send state after a compaction*, read from the goal's settings then — a goal-agent
+ * session has no attempt to stamp them on), marks it **owed**. A session compacted mid-turn
+ * is sent the `after-compaction` message at once, as a message into its running turn; one
+ * compacted with no turn running is sent nothing of its own — that would start a turn with
+ * nothing to do — and gets the same message ahead of the next one into it, as changed facts
+ * travel. Either way the mark is cleared when the agent has taken it. A target with no
+ * approved fact has nothing to re-send, so nothing is sent and the mark is cleared.
  *
  * ## No idle timeout, and that is a decision rather than an omission
  *
@@ -125,7 +136,12 @@ import {
   type Duration,
 } from "effect";
 
-import type { AgentHarness, HarnessFailure } from "../harness/agentHarness";
+import type {
+  AgentHarness,
+  HarnessFailure,
+  HarnessNarration,
+} from "../harness/agentHarness";
+import { derivedMessageId } from "../harness/messageId";
 import type { QuestionNotPending } from "../harness/errors";
 import { pendingQuestionView } from "../harness/questions";
 import {
@@ -159,11 +175,13 @@ import { FleetStore, isRoleDirectoryId } from "../persistence/fleet";
 import type { StoredGoalSession } from "../persistence/goalSessionStore";
 import { McpCredentials } from "../mcp/credentials";
 import { TargetStores } from "../persistence/targetStores";
+import { compactionOf, compactionSteerUrgency } from "../run/compactions";
 import { RunNarrations } from "../run/narration";
 import { narrateCoalesced } from "../run/streamingCoalescer";
 import { WorkerEndpoints } from "../run/supervisor";
 import { GOAL_AGENT_DEFINITION_ID, defaultPillInstance } from "@bit/contracts";
 import {
+  afterCompactionMessage,
   factsBlock,
   factsChangedMessage,
   sessionPermissions,
@@ -175,7 +193,7 @@ import {
 } from "@bit/prompts";
 import { newGoalSessionId } from "../persistence/identifier";
 import { cameOf, criticalActionQuestion } from "./criticalQuestion";
-import { definitionText, goalAgentOf } from "../agent/promptTexts";
+import { briefText, definitionText, goalAgentOf } from "../agent/promptTexts";
 import { SessionTasks, type TaskRegistration } from "../agent/sessionTasks";
 import { goalAgentTask } from "../agent/taskContent";
 import { conversationTurnMarks } from "../conversation/turnMarks";
@@ -946,21 +964,43 @@ const make = Effect.fnUntraced(function* () {
   const factsNoticeFor = (targetId: string, goalSessionId: string) =>
     stores.open(targetId).pipe(
       Effect.flatMap((store) =>
-        Effect.all({
-          row: store.goalSessionById(goalSessionId),
-          facts: store.approvedFactsAt(targetId),
+        Effect.gen(function* () {
+          const row = yield* store.goalSessionById(goalSessionId);
+          const facts = yield* store.approvedFactsAt(targetId);
+          // Compactions of its harness session whose message is still to go (PC).
+          const owed =
+            row === undefined
+              ? 0
+              : yield* store.owedCompactions(row.harnessSessionId);
+          const template =
+            owed === 0
+              ? undefined
+              : yield* briefText(store, targetId, "after-compaction");
+          return { row, facts, owed, template };
         }),
       ),
       Effect.scoped,
-      Effect.map(({ row, facts }) =>
-        row === undefined || row.factsRevision === facts.revision
-          ? undefined
-          : {
-              text: factsChangedMessage(
-                facts.facts.map((fact) => fact.body),
-                row.factsRevision === null,
-              ),
-              told: stores.open(targetId).pipe(
+      Effect.flatMap(({ row, facts, owed, template }) => {
+        if (row === undefined) return Effect.succeed(undefined);
+        const settleOwed = stores.open(targetId).pipe(
+          Effect.flatMap((store) =>
+            store.settleOwedCompactions(row.harnessSessionId),
+          ),
+          Effect.scoped,
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "a goal-agent session has what its compaction owed it, and that could not be recorded; its next message carries it again",
+              { goalSessionId, cause },
+            ),
+          ),
+        );
+        const bodies = facts.facts.map((fact) => fact.body);
+        if (row.factsRevision !== facts.revision)
+          return Effect.succeed({
+            text: factsChangedMessage(bodies, row.factsRevision === null),
+            // The changed set, whole, is what a compaction owed it too.
+            told: Effect.andThen(
+              stores.open(targetId).pipe(
                 Effect.flatMap((store) =>
                   store.recordGoalSessionFactsTold(
                     goalSessionId,
@@ -975,8 +1015,24 @@ const make = Effect.fnUntraced(function* () {
                   ),
                 ),
               ),
-            },
-      ),
+              owed === 0 ? Effect.void : settleOwed,
+            ),
+          });
+        if (owed === 0 || template === undefined)
+          return Effect.succeed(undefined);
+        // Its session compacted since it last had the facts (PC): the current set again,
+        // in the after-compaction message. No approved fact, nothing to re-send.
+        const text = afterCompactionMessage(template, {
+          session: {
+            role: "goal-agent",
+            facts: bodies.length === 0 ? undefined : factsBlock(bodies),
+          },
+          resendState: true,
+        });
+        return text === ""
+          ? Effect.as(settleOwed, undefined)
+          : Effect.succeed({ text, told: settleOwed });
+      }),
       Effect.catchCause((cause) =>
         Effect.as(
           Effect.logWarning(
@@ -1110,6 +1166,104 @@ const make = Effect.fnUntraced(function* () {
    * **Publishing is not persisting.** An entry published with nobody listening is gone, and
    * a reload replays from the harness instead (`plan/goalNarration.ts`).
    */
+  /**
+   * The narration's compaction signal (findings loop PC; this module's header): recorded
+   * once, marked owed when the goal re-sends state, and — for a session compacted mid-turn
+   * — answered at once with the message its next one would carry. Never fails and never
+   * holds the stream up: the delivery is forked.
+   */
+  const noteCompaction = (
+    input: {
+      readonly harness: AgentHarness["Service"];
+      readonly targetId: string;
+      readonly goalId: string;
+      readonly goalSessionId: string;
+      readonly sessionId: string;
+    },
+    entry: HarnessNarration,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const signal = compactionOf(entry);
+      if (signal === undefined) return Effect.void;
+      return stores.open(input.targetId).pipe(
+        Effect.flatMap((store) =>
+          Effect.gen(function* () {
+            const recorded = yield* store.recordCompaction({
+              sessionId: input.sessionId,
+              compactionId: signal.id,
+              trigger: signal.trigger,
+            });
+            if (!recorded.isNew) return false;
+            const resend = (yield* store.goalSettings(input.goalId)).settings
+              .compaction.resendState;
+            if (resend)
+              yield* store.markCompactionOwed(input.sessionId, signal.id);
+            yield* Effect.logInfo("a goal-agent session was compacted", {
+              goalSessionId: input.goalSessionId,
+              compactionId: signal.id,
+              trigger: signal.trigger,
+              count: recorded.count,
+              resend,
+              idle: signal.idle === true,
+            });
+            return resend && signal.idle !== true;
+          }),
+        ),
+        Effect.scoped,
+        Effect.flatMap((sendNow) => {
+          // Its session's own scope: a close takes the delivery with it.
+          const held = sessions.ready(input.goalSessionId);
+          if (!sendNow || held === undefined) return Effect.void;
+          return Effect.asVoid(
+            Effect.forkIn(
+              Effect.gen(function* () {
+                const notice = yield* factsNoticeFor(
+                  input.targetId,
+                  input.goalSessionId,
+                );
+                if (notice === undefined) return;
+                // The compaction's own id: a retry of the same one is dropped by the harness.
+                const messageId = derivedMessageId(
+                  `${input.goalSessionId}/compaction`,
+                  signal.id,
+                );
+                takenWaiters.set(messageId, {
+                  goalSessionId: input.goalSessionId,
+                  run: notice.told,
+                });
+                const sent = yield* Effect.result(
+                  sessions.deliver(
+                    held,
+                    notice.text,
+                    compactionSteerUrgency(input.harness.instance.driver),
+                    undefined,
+                    messageId,
+                  ),
+                );
+                if (sent._tag === "Failure") {
+                  takenWaiters.delete(messageId);
+                  yield* Effect.logWarning(
+                    "a goal-agent session would not take the message after a compaction; its next message carries it",
+                    {
+                      goalSessionId: input.goalSessionId,
+                      compactionId: signal.id,
+                    },
+                  );
+                }
+              }),
+              held.scope,
+            ),
+          );
+        }),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "a goal-agent session's compaction could not be recorded; nothing is sent for it",
+            { goalSessionId: input.goalSessionId, cause },
+          ),
+        ),
+      );
+    });
+
   const narrate = Effect.fnUntraced(function* (input: {
     readonly harness: AgentHarness["Service"];
     readonly targetId: string;
@@ -1128,7 +1282,7 @@ const make = Effect.fnUntraced(function* () {
             Stream.tap((entry) =>
               entry.detail._tag === "taken"
                 ? runTaken(entry.detail.messageIds)
-                : Effect.void,
+                : noteCompaction(input, entry),
             ),
           ),
         publish: (entry) =>

@@ -28,6 +28,7 @@ import {
   roundBriefValues,
 } from "./round";
 import { SCOPE_BLOCK_MARKER } from "./scope";
+import { sessionStateText } from "./sessionState";
 import type { RenderValues } from "./template";
 import {
   handoffBriefValues,
@@ -488,6 +489,71 @@ export const briefScenarios = (
             "Bash: curl -X POST http://lab/coupons/SAVE10/redeem",
           ],
         }),
+      },
+    ];
+  }
+  if (id === "after-compaction") {
+    return [
+      {
+        id: "finding",
+        label: "A worker on a finding intent",
+        detail:
+          "Sample goal · attempt att-31's session was compacted while it checked int-8's markers.",
+        values: {
+          variables: {
+            session_state: sessionStateText(
+              {
+                role: "worker",
+                attemptId: "att-31",
+                question,
+                kind: {
+                  intentId: "int-8",
+                  kind: "finding",
+                  markers: [
+                    {
+                      id: "P1",
+                      kind: "present",
+                      text: "both redeem requests answer 200 and the order shows the discount twice",
+                    },
+                    {
+                      id: "A1",
+                      kind: "absent",
+                      text: "the second redeem answers 409",
+                    },
+                    {
+                      id: "N1",
+                      kind: "negative_control",
+                      text: "one redeem request answers 200 once",
+                    },
+                  ],
+                },
+              },
+              "after-compaction",
+            ),
+          },
+          blocks: {},
+        },
+      },
+      {
+        id: "winding-down",
+        label: "A worker asked to wind down",
+        detail:
+          "You paused the goal; attempt att-31's session was compacted while it wound down.",
+        values: {
+          variables: {
+            session_state: sessionStateText(
+              {
+                role: "worker",
+                attemptId: "att-31",
+                question,
+                kind: { intentId: "int-8", kind: "exploration" },
+                windDown: { why: "paused" },
+              },
+              "after-compaction",
+            ),
+          },
+          blocks: {},
+        },
       },
     ];
   }

@@ -112,6 +112,14 @@ import {
   type BitMessageKind,
 } from "./tag";
 import {
+  AFTER_COMPACTION_BRIEF,
+  AFTER_COMPACTION_SPEC,
+  afterCompactionHeader,
+  handOffRequest,
+  sessionStateText,
+  type SessionState,
+} from "./sessionState";
+import {
   hashText,
   neutraliseTag,
   render,
@@ -462,6 +470,20 @@ export const BUILT_IN_BRIEFS: readonly BriefSpec[] = [
     kind: "worker-session-resume",
     builtIn: RESUMED_SESSION_BRIEF,
     ...RESUMED_SESSION_SPEC,
+  },
+  {
+    id: "after-compaction",
+    name: "After a compaction",
+    group: "worker",
+    description:
+      "What a session is sent after its harness compacted the conversation: what bit holds for it, in bit's exact words, in case the summary reworded or dropped it — a worker's intent with its markers and how it ends, the contested observations, a wind-down in progress; a goal agent's current facts. Sent once per compaction, and only while the goal's \"Re-send state after a compaction\" is on. bit writes its first line before the file's text, and the request to hand off after the goal's number of compactions after it, whatever the file says.",
+    sentWhen:
+      "A harness compacts a worker's or a goal agent's session, once per compaction",
+    fromTo: "bit → the compacted session",
+    to: "worker",
+    kind: "after-compaction",
+    builtIn: AFTER_COMPACTION_BRIEF,
+    ...AFTER_COMPACTION_SPEC,
   },
   {
     id: "end-attempt-reminder",
@@ -1152,6 +1174,59 @@ export const attemptStopMessage = (reason: string, message: string): string =>
     kind: "attempt-stop",
     framing: attemptStopText(neutraliseTag(reason), neutraliseTag(message)),
   });
+
+/** What {@link afterCompactionMessage} is built from. */
+export interface AfterCompactionInput {
+  /** The session as bit reads it now: what the registry's contributors speak of. */
+  readonly session: SessionState;
+  /** The attempt's compaction this is, for a worker's session; absent for any other. */
+  readonly count?: number | undefined;
+  /**
+   * The goal's *Re-send state after a compaction*, as the attempt was started under it.
+   * Off: the registry's lines are not sent.
+   */
+  readonly resendState: boolean;
+  /** The attempt reached its goal's *Hand off after … compactions* with this one. */
+  readonly handOff?: boolean | undefined;
+}
+
+/**
+ * The one message bit sends a session after a compaction (findings loop PC), in an
+ * `after-compaction` tag: bit's first line, then the target's "After a compaction" text
+ * round what the registry says of the session, then — for an attempt that reached its
+ * goal's number of compactions — the request to hand off.
+ *
+ * **Empty when there is nothing to send**: re-sending is off or no contributor has a line,
+ * and no hand-off is due. The caller sends nothing then.
+ */
+export const afterCompactionMessage = (
+  template: PromptTemplate,
+  input: AfterCompactionInput,
+): string => {
+  const state = input.resendState
+    ? sessionStateText(input.session, "after-compaction")
+    : "";
+  const parts = [
+    state === ""
+      ? undefined
+      : render(template, briefSpec("after-compaction"), {
+          variables: { session_state: state },
+          blocks: {},
+        }),
+    input.handOff === true && input.count !== undefined
+      ? handOffRequest({
+          count: input.count,
+          kind: input.session.kind?.kind,
+        })
+      : undefined,
+  ].filter((part): part is string => part !== undefined);
+  return parts.length === 0
+    ? ""
+    : wrapBitMessage({
+        kind: "after-compaction",
+        framing: [afterCompactionHeader(input.count), ...parts].join("\n\n"),
+      });
+};
 
 /**
  * The reminder a worker gets once when its turn ends without `end_attempt` (bug-forge C3),

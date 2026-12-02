@@ -68,6 +68,8 @@ export const BIT_MESSAGE_KINDS = [
   "facts-changed",
   // The one claim a triager checks (findings loop F4): its session's only message.
   "triage-claim",
+  // What a session is sent after its harness compacted it (findings loop PC).
+  "after-compaction",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -133,6 +135,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "worker-session-resume",
   "facts-changed",
   "triage-claim",
+  "after-compaction",
 ]);
 
 /**

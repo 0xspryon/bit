@@ -517,6 +517,46 @@ describe("the one validator", () => {
     ).toBe("Success");
   });
 
+  test("the two compaction settings (findings loop PC): on and five built in, a whole number from 1 to 50, and a record stored before them decodes with the built-in pair", () => {
+    const base = builtInGoalSettings();
+    expect(base.compaction).toEqual({ resendState: true, handOffAfter: 5 });
+    const withHandOff = (handOffAfter: number) => ({
+      ...base,
+      compaction: { ...base.compaction, handOffAfter },
+    });
+    expect(problemsOf(withHandOff(0))).toEqual([
+      {
+        path: "compaction.handOffAfter",
+        message:
+          "Hand off after is a whole number of compactions from 1 to 50.",
+      },
+    ]);
+    expect(pathsOf(withHandOff(51))).toEqual(["compaction.handOffAfter"]);
+    expect(pathsOf(withHandOff(2.5))).toEqual(["compaction.handOffAfter"]);
+    expect(pathsOf(withHandOff(Number.NaN))).toEqual([
+      "compaction.handOffAfter",
+    ]);
+    expect(pathsOf(withHandOff(1))).toEqual([]);
+    expect(pathsOf(withHandOff(50))).toEqual([]);
+    // Off is a setting like any other.
+    expect(
+      pathsOf({
+        ...base,
+        compaction: { resendState: false, handOffAfter: 5 },
+      }),
+    ).toEqual([]);
+    const older = Object.fromEntries(
+      Object.entries(
+        Schema.encodeSync(GoalSettings)(base) as Record<string, unknown>,
+      ).filter(([key]) => key !== "compaction"),
+    );
+    expect("compaction" in older).toBe(false);
+    expect(Schema.decodeUnknownSync(GoalSettings)(older).compaction).toEqual({
+      resendState: true,
+      handOffAfter: 5,
+    });
+  });
+
   test("a challenger's brief is one line and not empty, and its definition is a challenger's", () => {
     const chain = (brief: string, definitionId = CHALLENGER_DEFINITION_ID) => {
       const base = builtInGoalSettings();

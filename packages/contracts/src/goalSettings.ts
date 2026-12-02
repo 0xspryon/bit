@@ -69,6 +69,11 @@ export const MIN_NOT_MET_ROUNDS = 1;
 export const MAX_NOT_MET_ROUNDS = 20;
 /** The built-in "End as not met after" value. */
 export const DEFAULT_NOT_MET_ROUNDS = 2;
+/** "Hand off after … compactions" (findings loop PC): the range a goal may set. */
+export const MIN_HAND_OFF_COMPACTIONS = 1;
+export const MAX_HAND_OFF_COMPACTIONS = 50;
+/** After this many compactions of its session a worker is asked to hand off, by default. */
+export const DEFAULT_HAND_OFF_COMPACTIONS = 5;
 
 /**
  * Where an agent runs: a harness instance, a model in it and a thinking level, each `null`
@@ -158,6 +163,36 @@ export const builtInTriager = (): WorkerChoice => ({
   pill: defaultModelPill(),
 });
 
+/**
+ * What bit does when a harness compacts one of the goal's sessions (findings loop PC). Both
+ * are **stamped on an attempt when it starts**: a change here applies to the attempts
+ * started after it, and never to one already running, so every attempt ran under one
+ * setting from its first turn to its last.
+ */
+export const CompactionSettings = Schema.Struct({
+  /**
+   * *Re-send state after a compaction.* On: after each compaction bit sends the session one
+   * message with what it must not lose, in bit's exact words. Off: bit sends no
+   * post-compaction message to this goal's sessions, so the harness's own compaction can be
+   * read on its own. The marker, the count and the hand-off below happen either way.
+   */
+  resendState: Schema.Boolean,
+  /**
+   * *Hand off after … compactions.* The message after an attempt's Nth compaction asks its
+   * worker to end now with a handoff summary, so the next worker starts fresh; an attempt
+   * still running at its next compaction is wound down. A rule about an attempt's length,
+   * not an injection: it holds with {@link resendState} off too.
+   */
+  handOffAfter: Schema.Finite,
+});
+export type CompactionSettings = typeof CompactionSettings.Type;
+
+/** The compaction settings a new record names, and a record stored before them reads. */
+export const builtInCompaction = (): CompactionSettings => ({
+  resendState: true,
+  handOffAfter: DEFAULT_HAND_OFF_COMPACTIONS,
+});
+
 const GoalSettingsFields = Schema.Struct({
   /** Preselected in a new goal's chat; each goal changes it there (T1, not on H6). */
   goalAgent: ModelPill,
@@ -189,6 +224,14 @@ const GoalSettingsFields = Schema.Struct({
    */
   triager: WorkerChoice.pipe(
     Schema.withDecodingDefaultKey(Effect.sync(() => builtInTriager())),
+  ),
+  /**
+   * After a compaction (findings loop PC): whether bit re-sends a session's state, and after
+   * how many compactions a worker hands off. A record stored before them reads the built-in
+   * ones.
+   */
+  compaction: CompactionSettings.pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => builtInCompaction())),
   ),
 });
 type GoalSettingsShape = typeof GoalSettingsFields.Type;
@@ -683,6 +726,18 @@ export const goalSettingsCheck = (
       `Intents at once is a whole number from ${String(MIN_CONCURRENT)} to ${String(MAX_CONCURRENT)}.`,
     );
   }
+  if (
+    !whole(
+      settings.compaction.handOffAfter,
+      MIN_HAND_OFF_COMPACTIONS,
+      MAX_HAND_OFF_COMPACTIONS,
+    )
+  ) {
+    add(
+      "compaction.handOffAfter",
+      `Hand off after is a whole number of compactions from ${String(MIN_HAND_OFF_COMPACTIONS)} to ${String(MAX_HAND_OFF_COMPACTIONS)}.`,
+    );
+  }
   const strip = ({ path, message }: Finding): SettingsProblem => ({
     path,
     message,
@@ -799,6 +854,7 @@ export const builtInGoalSettings = (): GoalSettings => ({
   planAutomatically: true,
   maxConcurrent: 1,
   triager: builtInTriager(),
+  compaction: builtInCompaction(),
 });
 
 /**
@@ -867,7 +923,7 @@ const sectionValue = (
         settings.endAsNotMetAfter,
       ];
     case "workers":
-      return settings.defaultWorker;
+      return [settings.defaultWorker, settings.compaction];
     case "triage":
       return settings.triager;
     case "briefing":

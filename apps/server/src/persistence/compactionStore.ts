@@ -1,0 +1,183 @@
+/**
+ * A session's compactions (findings loop PC; migration `0037`).
+ *
+ * A harness compacts a session by itself: it replaces the conversation so far with a summary
+ * and carries on. bit learns of it from the harness's stream — one signal per harness — and
+ * everything it does about it hangs off **one insert**: `session_compactions` is unique on
+ * `(session_id, compaction_id)`, and a caller acts only when its insert was the new row. A
+ * restarted server, a replayed transcript or a resumed stream that shows the same compaction
+ * again inserts nothing, so nothing is sent twice.
+ *
+ * `attempt_id` is the worker attempt the session ran as when it compacted, null for a session
+ * that is not a worker's (a goal agent's, a planner stage's). It is what the per-attempt
+ * count is over: a session reopened by a later attempt keeps its id, and each attempt counts
+ * its own compactions.
+ *
+ * Writes are single statements; none holds the write lock across harness work.
+ */
+import { Clock, Effect } from "effect";
+import { SqlClient } from "effect/sql";
+
+import { DatabaseError, asDatabaseError } from "./sql";
+
+/** One compaction bit learned of, as the harness's stream identified it. */
+export interface CompactionSignal {
+  /** The harness session that compacted. */
+  readonly sessionId: string;
+  /**
+   * The compaction's id within its session: the harness's own when it gives one (Claude
+   * Code's boundary uuid), else derived from what it does give (Pi: the first kept entry
+   * and the tokens before).
+   */
+  readonly compactionId: string;
+  /** What set it off, in the harness's word: `auto`, `manual`, `threshold`, `overflow`. */
+  readonly trigger: string;
+  /** The worker attempt the session runs as, when it is a worker's. */
+  readonly attemptId?: string | undefined;
+}
+
+/** What recording a compaction answers. */
+export interface CompactionRecorded {
+  /** Whether this insert was the new row. Everything bit does, it does only when it was. */
+  readonly isNew: boolean;
+  /** How many compactions are on record for the attempt, this one included; else the session's. */
+  readonly count: number;
+}
+
+/** An attempt's compactions, for its page and `read_attempt`. */
+export interface AttemptCompactions {
+  readonly count: number;
+  /** When each one was recorded, oldest first. */
+  readonly at: readonly number[];
+}
+
+const dbFailure = (error: unknown): DatabaseError =>
+  error instanceof DatabaseError
+    ? error
+    : (error as { _tag?: string })._tag === "SqlError"
+      ? asDatabaseError("query")(error as never)
+      : new DatabaseError({
+          operation: "query",
+          reason: "a compaction record could not be read or written",
+          cause: error,
+        });
+
+/** The compaction records' operations, on the target's one connection. */
+export const makeCompactionOperations = Effect.fnUntraced(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const query = <A>(
+    effect: Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, DatabaseError> => effect.pipe(Effect.mapError(dbFailure));
+
+  /**
+   * Records one compaction, once. A second record of the same `(session, compaction)` —
+   * from a restart, a replay or a resumed stream — inserts nothing and answers
+   * `isNew: false`, with the count as it stands.
+   */
+  const recordCompaction = Effect.fn("ObservationStore.recordCompaction")(
+    function* (signal: CompactionSignal) {
+      const at = yield* Clock.currentTimeMillis;
+      const inserted = yield* query(
+        sql<{ at: number }>`INSERT INTO session_compactions
+              (session_id, compaction_id, at, "trigger", attempt_id)
+            VALUES (${signal.sessionId}, ${signal.compactionId}, ${at},
+                    ${signal.trigger}, ${signal.attemptId ?? null})
+            ON CONFLICT (session_id, compaction_id) DO NOTHING
+            RETURNING at`,
+      );
+      const counted = yield* query(
+        signal.attemptId === undefined
+          ? sql<{ n: number }>`SELECT COUNT(*) AS n FROM session_compactions
+              WHERE session_id = ${signal.sessionId}`
+          : sql<{ n: number }>`SELECT COUNT(*) AS n FROM session_compactions
+              WHERE attempt_id = ${signal.attemptId}`,
+      );
+      return {
+        isNew: inserted.length > 0,
+        count: Number(counted[0]?.n ?? 0),
+      } satisfies CompactionRecorded;
+    },
+  );
+
+  /** The compactions of each given attempt that has any: attempt id → count and times. */
+  const compactionsOfAttempts = Effect.fn(
+    "ObservationStore.compactionsOfAttempts",
+  )(function* (attemptIds: readonly string[]) {
+    const found = new Map<string, AttemptCompactions>();
+    if (attemptIds.length === 0) return found;
+    const rows = yield* query(
+      sql<{
+        attempt_id: string;
+        at: number;
+      }>`SELECT attempt_id, at FROM session_compactions
+          WHERE attempt_id IN ${sql.in(attemptIds)}
+          ORDER BY at, rowid`,
+    );
+    for (const row of rows) {
+      const before = found.get(row.attempt_id);
+      found.set(row.attempt_id, {
+        count: (before?.count ?? 0) + 1,
+        at: [...(before?.at ?? []), Number(row.at)],
+      });
+    }
+    return found;
+  });
+
+  /** How many compactions are on record for one harness session, whoever ran it. */
+  const sessionCompactionCount = Effect.fn(
+    "ObservationStore.sessionCompactionCount",
+  )(function* (sessionId: string) {
+    const counted = yield* query(
+      sql<{ n: number }>`SELECT COUNT(*) AS n FROM session_compactions
+          WHERE session_id = ${sessionId}`,
+    );
+    return Number(counted[0]?.n ?? 0);
+  });
+
+  /**
+   * Marks one compaction's message as still to go with its session's next message: a goal
+   * agent's session, which is never sent a message of its own for it while it is idle.
+   */
+  const markCompactionOwed = Effect.fn("ObservationStore.markCompactionOwed")(
+    function* (sessionId: string, compactionId: string) {
+      yield* query(
+        sql`UPDATE session_compactions SET owed = 1
+            WHERE session_id = ${sessionId} AND compaction_id = ${compactionId}`,
+      );
+    },
+  );
+
+  /** How many of a session's compactions still owe it their message. */
+  const owedCompactions = Effect.fn("ObservationStore.owedCompactions")(
+    function* (sessionId: string) {
+      const counted = yield* query(
+        sql<{ n: number }>`SELECT COUNT(*) AS n FROM session_compactions
+            WHERE session_id = ${sessionId} AND owed = 1`,
+      );
+      return Number(counted[0]?.n ?? 0);
+    },
+  );
+
+  /** The session has what its compactions owed it: none owes anything any more. */
+  const settleOwedCompactions = Effect.fn(
+    "ObservationStore.settleOwedCompactions",
+  )(function* (sessionId: string) {
+    yield* query(
+      sql`UPDATE session_compactions SET owed = 0
+          WHERE session_id = ${sessionId} AND owed = 1`,
+    );
+  });
+
+  return {
+    recordCompaction,
+    compactionsOfAttempts,
+    sessionCompactionCount,
+    markCompactionOwed,
+    owedCompactions,
+    settleOwedCompactions,
+  } as const;
+});
+
+export type CompactionOperations = Effect.Success<
+  ReturnType<typeof makeCompactionOperations>
+>;

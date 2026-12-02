@@ -139,7 +139,7 @@ const folderWith = (targetId: string) =>
       {
         file: "round-wait.md",
         problem:
-          "unknown moment 'round-wait': a brief names one of bit's 11 moments",
+          "unknown moment 'round-wait': a brief names one of bit's 12 moments",
         moment: null,
       },
     ],
@@ -154,7 +154,7 @@ describe("Target settings › Briefs (A10 B1, B6)", () => {
     );
     expect(groups).toEqual([
       "Planner rounds 3 to: planner",
-      "Worker chain 4 to: workers",
+      "Worker chain 5 to: workers",
       "Goal chat 1 to: goal agent",
       "Pause 3 to: workers, planner",
     ]);
@@ -226,7 +226,7 @@ describe("Target settings › Briefs (A10 B1, B6)", () => {
       "answer-question.md missing required variable {{ V.question }}",
       "next-worker-handoff copy.md two files for one moment: next-worker-handoff.md names next-worker-handoff too. Neither is used until one changes.",
       "next-worker-handoff.md two files for one moment: next-worker-handoff copy.md names next-worker-handoff too.",
-      "round-wait.md unknown moment 'round-wait': a brief names one of bit's 11 moments",
+      "round-wait.md unknown moment 'round-wait': a brief names one of bit's 12 moments",
     ]);
   });
 
