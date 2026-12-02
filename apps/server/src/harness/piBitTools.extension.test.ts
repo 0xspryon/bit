@@ -178,3 +178,59 @@ describe("piBitTools at load", () => {
     expect(process.env.BIT_MCP_URL).toBeUndefined();
   });
 });
+
+describe("what a bit tool's answer is to the model", () => {
+  /** An MCP endpoint of this test's own that offers two tools and answers each one way. */
+  const serve = () =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        const call = (await request.json()) as {
+          method: string;
+          params: { name?: string };
+        };
+        const result =
+          call.method === "tools/list"
+            ? { tools: [{ name: "read_surface" }, { name: "read_intent" }] }
+            : call.params.name === "read_surface"
+              ? // Sent once: the structured answer and no text beside it.
+                { content: [], structuredContent: { nodes: 2 } }
+              : {
+                  content: [{ type: "text", text: '{"intent_id":"i-1"}' }],
+                  structuredContent: { intent_id: "i-1" },
+                };
+        return Response.json({ jsonrpc: "2.0", id: 1, result });
+      },
+    });
+
+  test("an answer bit sends once, as structuredContent with no text, reaches the model as that JSON; one sent both ways reaches it as its text (ST2 review 2, F2)", async () => {
+    const server = serve();
+    try {
+      // A reload: the endpoint and its bearer are in this process's memory already.
+      (globalThis as { [KEPT]?: unknown })[KEPT] = {
+        url: `http://127.0.0.1:${String(server.port)}/mcp`,
+        token: "test-bearer",
+      };
+      await bitTools(pi as never);
+      expect(registered).toEqual(["bit_read_surface", "bit_read_intent"]);
+      const answers = [];
+      for (const tool of tools)
+        answers.push(
+          await tool.execute("call_1", {}, undefined, undefined, undefined),
+        );
+      expect(answers).toEqual([
+        {
+          content: [{ type: "text", text: '{"nodes":2}' }],
+          details: { nodes: 2 },
+        },
+        {
+          content: [{ type: "text", text: '{"intent_id":"i-1"}' }],
+          details: { intent_id: "i-1" },
+        },
+      ]);
+    } finally {
+      await server.stop(true);
+    }
+  });
+});
