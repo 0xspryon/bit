@@ -14,6 +14,7 @@ export * from "./triage";
 export * from "./observation";
 export * from "./briefing";
 export * from "./asset";
+export * from "./surface";
 export * from "./scope";
 export * from "./scopeImport";
 export * from "./agentSessions";

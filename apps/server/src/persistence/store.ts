@@ -98,9 +98,11 @@ import {
   dimensionAddress,
   endsInNumberRefusal,
   isAssetIdentityRefusal,
+  isOperationRefusal,
   isScopeValueRefusal,
   normaliseHost,
   normaliseScopeEntry,
+  operationIdentityOf,
   parseDimensionAddress,
   scopeStateOf,
   type RejectIntentInput,
@@ -121,6 +123,9 @@ import {
   type RecordObservationInput,
   ObservationOutcome,
   type AssetIdentity,
+  type AssetIdentityRefusal,
+  type AssetOperationInput,
+  type OperationIdentity,
   type LinkedAssetResult,
   type ObservationAssetInput,
   type ObservationAssetLink,
@@ -156,6 +161,10 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
+import {
+  makeSurfaceOperations,
+  type SurfaceOperations,
+} from "./surfaceStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
   ChainWriteRefused,
@@ -3349,6 +3358,8 @@ const makeStore = Effect.fnUntraced(function* () {
   const windDownOperations = yield* makeWindDownOperations({ appendEvent });
   /** A session's compactions, recorded once each (`compactionStore.ts`, findings loop PC). */
   const compactionOperations = yield* makeCompactionOperations();
+  /** The surface tree: nodes, operations and templates (`surfaceStore.ts`, surface tree ST1). */
+  const surfaceOperations = yield* makeSurfaceOperations({ appendEvent });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -5593,11 +5604,36 @@ const makeStore = Effect.fnUntraced(function* () {
           WHERE asset_id = ${assetId}`,
   });
 
+  /**
+   * A declared operation reduced against the asset that carries it (surface tree ST1):
+   * undefined when none was declared, a refusal for a key that does not read or for one on
+   * a host — a host is a service, and an operation is one request to it.
+   */
+  const declaredOperation = (
+    operation: AssetOperationInput | undefined,
+    identity: AssetIdentity,
+  ): OperationIdentity | AssetIdentityRefusal | undefined => {
+    if (operation === undefined) return undefined;
+    if (identity.kind === "host") {
+      return {
+        _tag: "refused",
+        detail:
+          "a host carries no operation; an operation is declared on the endpoint that carried it, so send that request's url and method",
+      };
+    }
+    return operationIdentityOf(operation, identity.path);
+  };
+
   /** One asset link of `record_observation`, reduced to its identity (goal port G1). */
   interface ResolvedAssetLink {
     readonly url: string;
     readonly relation: ObservationAssetRelation;
     readonly identity: AssetIdentity;
+    /**
+     * The operations it declared (surface tree ST1), in the order sent: none for a plain
+     * link, and several when the worker listed the asset once per operation it carried.
+     */
+    readonly operations: readonly OperationIdentity[];
   }
 
   /**
@@ -5607,13 +5643,26 @@ const makeStore = Effect.fnUntraced(function* () {
    * method means an endpoint, none a host. An entry that cannot be read refuses with
    * `record_asset`'s own sentence, naming the entry. Duplicates — the same asset under the
    * same relation, however spelled — collapse onto the first, in the order sent.
+   *
+   * An entry's `operation` (surface tree ST1) is reduced with `operationIdentityOf` and
+   * refused the same way. An asset listed twice with two operations is one link that
+   * declared both: that is how one `POST /graphql` carries a query and a mutation in one
+   * observation. A host carries no operation, and `rest` adds none — the endpoint's method
+   * on its path is already its operation.
    */
   const resolveObservationAssets = (
     entries: readonly ObservationAssetInput[],
   ): Effect.Effect<readonly ResolvedAssetLink[], MutationError> =>
     Effect.gen(function* () {
-      const seen = new Set<string>();
-      const links: ResolvedAssetLink[] = [];
+      const seen = new Map<
+        string,
+        {
+          readonly url: string;
+          readonly relation: ObservationAssetRelation;
+          readonly identity: AssetIdentity;
+          readonly operations: OperationIdentity[];
+        }
+      >();
       for (const [index, entry] of entries.entries()) {
         const method = entry.method ?? null;
         const identity = assetIdentityOf({
@@ -5627,11 +5676,34 @@ const makeStore = Effect.fnUntraced(function* () {
             detail: `assets[${String(index)}]: ${identity.detail}. Nothing was recorded: fix or drop that entry and send the observation again`,
           });
         }
+        const operation = declaredOperation(entry.operation, identity);
+        if (operation !== undefined && isOperationRefusal(operation)) {
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: `assets[${String(index)}].operation: ${operation.detail}. Nothing was recorded: fix that entry's operation or leave it out, and send the observation again`,
+          });
+        }
         const key = `${entry.relation} ${identity.kind} ${identity.identity}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        links.push({ url: entry.url, relation: entry.relation, identity });
+        const link = seen.get(key) ?? {
+          url: entry.url,
+          relation: entry.relation,
+          identity,
+          operations: [],
+        };
+        if (
+          operation !== undefined &&
+          operation.steps.length > 0 &&
+          !link.operations.some(
+            (each) =>
+              each.protocol === operation.protocol &&
+              each.key === operation.key,
+          )
+        ) {
+          link.operations.push(operation);
+        }
+        seen.set(key, link);
       }
+      const links: readonly ResolvedAssetLink[] = [...seen.values()];
       return links;
     });
 
@@ -5821,6 +5893,28 @@ const makeStore = Effect.fnUntraced(function* () {
           }).state,
         });
       }
+      // The nodes it is recorded on (surface tree ST1): each link's declared operations, or
+      // the node its asset hangs on. In this transaction, like the links above.
+      yield* surfaceOperations.linkObservationNodes({
+        targetId: worker.targetId,
+        observationId: input.observationId,
+        links: input.links.flatMap((link) => {
+          const asset = assets.get(
+            `${link.identity.kind} ${link.identity.identity}`,
+          );
+          return asset === undefined
+            ? []
+            : [
+                {
+                  assetId: asset.assetId,
+                  identity: link.identity,
+                  relation: link.relation,
+                  operations: link.operations,
+                },
+              ];
+        }),
+        at: input.recordedAt,
+      });
       return linked;
     });
 
@@ -6101,6 +6195,14 @@ const makeStore = Effect.fnUntraced(function* () {
               detail: identity.detail,
             });
           }
+          // The operation it carries (surface tree ST1), reduced before anything is written.
+          const operation = declaredOperation(input.operation, identity);
+          if (operation !== undefined && isOperationRefusal(operation)) {
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `operation: ${operation.detail}`,
+            });
+          }
 
           /*
            * `created` is read off the insert, not off a timestamp.
@@ -6160,6 +6262,16 @@ const makeStore = Effect.fnUntraced(function* () {
           const discoveries = yield* countDiscoveries(asset.id).pipe(
             Effect.mapError(lift("asset_discoveries", asset.id)),
           );
+
+          // Its place in the surface tree (surface tree ST1), in this transaction: the
+          // asset's node, and the nodes of the operation it declared.
+          yield* surfaceOperations.placeAsset({
+            targetId: worker.targetId,
+            assetId: asset.id,
+            identity,
+            operation,
+            at: recordedAt,
+          });
 
           /*
            * The asset's scope state, reported on the write.
@@ -6394,6 +6506,14 @@ const makeStore = Effect.fnUntraced(function* () {
           const imports = yield* countImports(assetId).pipe(
             Effect.mapError(lift("asset_imports", assetId)),
           );
+
+          // An imported asset has its node too (surface tree ST1), in this transaction.
+          yield* surfaceOperations.placeAsset({
+            targetId: caller.targetId,
+            assetId,
+            identity,
+            at: importedAt,
+          });
 
           /*
            * The asset's scope state, from the one ladder read.
@@ -13695,6 +13815,11 @@ const makeStore = Effect.fnUntraced(function* () {
     ...briefSetOperations,
     ...skillSetOperations,
     ...factOperations,
+    surfaceTree: surfaceOperations.surfaceTree,
+    resolveSurfacePath: surfaceOperations.resolveSurfacePath,
+    surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
+    mergeSurfaceNodes: surfaceOperations.mergeSurfaceNodes,
+    splitSurfaceTemplate: surfaceOperations.splitSurfaceTemplate,
     roundStages: chainOperations.roundStages,
     roundStagesFor: chainOperations.roundStagesFor,
     roundDraftsFor: chainOperations.roundDraftsFor,
@@ -13931,6 +14056,7 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
+    Omit<SurfaceOperations, "placeAsset" | "linkObservationNodes"> &
     TriageOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &

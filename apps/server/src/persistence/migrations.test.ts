@@ -39,7 +39,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { SqliteMigrator } from "@effect/sql-sqlite-bun";
@@ -372,6 +372,7 @@ describe("a fresh database", () => {
       "observation_assets",
       "observation_dimension_links",
       "observation_dimensions",
+      "observation_nodes",
       "observation_requests",
       "observation_triage",
       "observations",
@@ -391,6 +392,9 @@ describe("a fresh database", () => {
       "session_compactions",
       "skill_records",
       "skill_scans",
+      "surface_node_assets",
+      "surface_nodes",
+      "surface_segment_rules",
       "target_settings",
       "triage_dismissals",
       "triage_runs",
@@ -1452,6 +1456,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [35, "citations_and_triage"],
       [36, "intent_kinds"],
       [37, "session_compactions"],
+      [38, "surface_tree"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -4007,5 +4012,252 @@ describe("0037: a session's compactions (findings loop PC)", () => {
       }).pipe(Effect.scoped, Effect.provide(ObservationStore.layer(path))),
     );
     expect(read).toEqual({ why: "paused", stamp: null, compactions: 0 });
+  });
+});
+
+describe("0038: the surface tree (surface tree ST1)", () => {
+  test("upgrading a 0037 database gives every asset its node — path segments as namespaces, id-like ones under one inferred template, per target — and every asset link its node row; the store reads the result as the tree it would have written", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 38,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("surface_nodes");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+              provider_id, model_id, status, started_at)
+            VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 3)`;
+        yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+              intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+              outcome, interpretation, limitations, untested_dimensions, recorded_at,
+              setup, cases)
+            VALUES ('o-1', 1, 'case_based', 't', 'i-1', 'a-1', 's', 'w', 'claim',
+              'negative', 'i', '[]', '[]', 35, 'setup', '[]')`;
+        const asset = (
+          id: string,
+          target: string,
+          method: string | null,
+          host: string,
+          port: number,
+          assetPath: string | null,
+          at: number,
+        ) =>
+          sql`INSERT INTO assets (id, target_id, kind, identity, host, port, scheme,
+                method, path, first_seen_at)
+              VALUES (${id}, ${target}, ${method === null ? "host" : "endpoint"},
+                ${`${method ?? ""} ${host}:${String(port)}${assetPath ?? ""}`}, ${host},
+                ${port}, ${method === null ? null : "http:"}, ${method}, ${assetPath},
+                ${at})`;
+        yield* asset("as-host", "t", null, "shop.test", 80, null, 10);
+        yield* asset(
+          "as-17",
+          "t",
+          "GET",
+          "shop.test",
+          80,
+          "/api/orders/17",
+          11,
+        );
+        yield* asset(
+          "as-uuid",
+          "t",
+          "GET",
+          "shop.test",
+          80,
+          "/api/orders/0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e",
+          12,
+        );
+        yield* asset(
+          "as-del",
+          "t",
+          "DELETE",
+          "shop.test",
+          80,
+          "/api/orders/17",
+          13,
+        );
+        yield* asset("as-root", "t", "GET", "shop.test", 80, "/", 14);
+        yield* asset("as-gql", "t", "POST", "shop.test", 80, "/graphql", 15);
+        yield* asset("as-v6", "t", "GET", "::1", 8080, "/v1/health/", 16);
+        // Another target in the same file is another tree.
+        yield* asset(
+          "as-other",
+          "t2",
+          "GET",
+          "shop.test",
+          80,
+          "/api/orders/9",
+          17,
+        );
+        const link = (
+          asset: string,
+          relation: string,
+          position: number | null,
+        ) =>
+          sql`INSERT INTO observation_assets (observation_id, asset_id, relation,
+                created_at, position)
+              VALUES ('o-1', ${asset}, ${relation}, 40, ${position})`;
+        yield* link("as-gql", "tested", 0);
+        yield* link("as-17", "tested", 1);
+        yield* link("as-17", "used", 2);
+        // A link from before 0020 has no position.
+        yield* link("as-host", "used", null);
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const insert = (
+          id: string,
+          parent: string | null,
+          level: string,
+          key: string,
+          protocol: string | null,
+        ) =>
+          Effect.map(
+            Effect.result(
+              sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key,
+                    protocol, created_at)
+                  VALUES (${id}, 't', ${parent}, ${level}, ${key}, ${protocol}, 50)`,
+            ),
+            (result) => result._tag,
+          );
+        const host =
+          (yield* sql<{ id: string }>`SELECT id FROM surface_nodes
+            WHERE target_id = 't' AND key = 'shop.test:80'`)[0]?.id ?? "";
+        return {
+          nodes: yield* sql<{ target_id: string; n: number }>`
+            SELECT target_id, COUNT(*) AS n FROM surface_nodes GROUP BY target_id
+             ORDER BY target_id`,
+          ids: (yield* sql<{ id: string }>`SELECT id FROM surface_nodes
+              ORDER BY id LIMIT 2`).map((row) => row.id),
+          placed: yield* sql<{ asset_id: string; key: string; level: string }>`
+            SELECT p.asset_id, n.key, n.level FROM surface_node_assets p
+              JOIN surface_nodes n ON n.id = p.node_id ORDER BY p.asset_id`,
+          rows: yield* sql<{
+            asset_id: string;
+            relation: string;
+            position: number;
+            key: string;
+          }>`SELECT o.asset_id, o.relation, o.position, n.key FROM observation_nodes o
+               JOIN surface_nodes n ON n.id = o.node_id
+              ORDER BY o.position, o.asset_id`,
+          // One host per target and key, though its parent is NULL.
+          secondHost: yield* insert("n-h", null, "host", "shop.test:80", null),
+          otherHost: yield* insert("n-h2", null, "host", "other.test:80", null),
+          hostWithParent: yield* insert("n-x", host, "host", "x", null),
+          orphanNamespace: yield* insert(
+            "n-y",
+            null,
+            "namespace",
+            "/y",
+            "rest",
+          ),
+          hostProtocol: yield* insert("n-z", null, "host", "z.test:80", "rest"),
+          noProtocol: yield* insert("n-w", host, "namespace", "/w", null),
+          sibling: yield* insert("n-api", host, "namespace", "/api", "rest"),
+          ghostParent: yield* insert(
+            "n-g",
+            "nod_none",
+            "namespace",
+            "/g",
+            "rest",
+          ),
+          orphans: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA foreign_key_check",
+          ),
+          integrity: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA integrity_check",
+          ),
+        };
+      }),
+    );
+    expect(after.nodes).toEqual([
+      // host; /, GET; /api, /orders, /{id}, GET, DELETE; /graphql, POST;
+      // [::1]:8080, /v1, /health, /, GET.
+      { target_id: "t", n: 15 },
+      { target_id: "t2", n: 5 },
+    ]);
+    expect(after.ids).toEqual(["nod_0038_000001", "nod_0038_000002"]);
+    expect(after.placed).toEqual([
+      { asset_id: "as-17", key: "GET", level: "operation" },
+      { asset_id: "as-del", key: "DELETE", level: "operation" },
+      { asset_id: "as-gql", key: "POST", level: "operation" },
+      { asset_id: "as-host", key: "shop.test:80", level: "host" },
+      { asset_id: "as-other", key: "GET", level: "operation" },
+      { asset_id: "as-root", key: "GET", level: "operation" },
+      { asset_id: "as-uuid", key: "GET", level: "operation" },
+      { asset_id: "as-v6", key: "GET", level: "operation" },
+    ]);
+    expect(after.rows).toEqual([
+      { asset_id: "as-gql", relation: "tested", position: 0, key: "POST" },
+      {
+        asset_id: "as-host",
+        relation: "used",
+        position: 0,
+        key: "shop.test:80",
+      },
+      { asset_id: "as-17", relation: "tested", position: 1, key: "GET" },
+      { asset_id: "as-17", relation: "used", position: 2, key: "GET" },
+    ]);
+    expect(after.secondHost).toBe("Failure");
+    expect(after.otherHost).toBe("Success");
+    expect(after.hostWithParent).toBe("Failure");
+    expect(after.orphanNamespace).toBe("Failure");
+    expect(after.hostProtocol).toBe("Failure");
+    expect(after.noProtocol).toBe("Failure");
+    expect(after.sibling).toBe("Failure");
+    expect(after.ghostParent).toBe("Failure");
+    expect(after.orphans).toEqual([]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+
+    // The store reads the backfilled tree as the one it writes, and adds to it in place.
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM surface_nodes WHERE id = 'n-h2'`;
+        const tree = yield* store.surfaceTree("t");
+        return tree.map(
+          (node) =>
+            `${node.path} [${node.level}] ${String(node.assets)}/${String(node.observations)}`,
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ObservationStore.layerWithClient.pipe(
+            Layer.provideMerge(sqliteLayer(path)),
+          ),
+        ),
+      ),
+    );
+    expect(read).toEqual([
+      "[::1]:8080 [host] 0/0",
+      "[::1]:8080/v1 [namespace] 0/0",
+      "[::1]:8080/v1/health [namespace] 0/0",
+      "[::1]:8080/v1/health/ [namespace] 0/0",
+      "GET [::1]:8080/v1/health/ [operation] 1/0",
+      "shop.test:80 [host] 1/1",
+      "shop.test:80/ [namespace] 0/0",
+      "GET shop.test:80/ [operation] 1/0",
+      "shop.test:80/api [namespace] 0/0",
+      "shop.test:80/api/orders [namespace] 0/0",
+      "shop.test:80/api/orders/{id} [namespace] 0/0",
+      "DELETE shop.test:80/api/orders/{id} [operation] 1/0",
+      "GET shop.test:80/api/orders/{id} [operation] 2/1",
+      "shop.test:80/graphql [namespace] 0/0",
+      "POST shop.test:80/graphql [operation] 1/1",
+    ]);
   });
 });

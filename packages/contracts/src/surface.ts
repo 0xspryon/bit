@@ -1,0 +1,293 @@
+/**
+ * The surface tree (surface tree ST1): the target's API as a tree of nodes, built from the
+ * assets and operations agents record.
+ *
+ * ## The levels
+ *
+ * **host → transport → namespace… → operation.** (`member` — a GraphQL object field, a gRPC
+ * message field, a REST parameter — is reserved and not built.) Raw assets stay the leaves:
+ * an asset's identity is unchanged, and every asset hangs under exactly one node.
+ *
+ * | Protocol  | What the nodes are                                                          |
+ * | --------- | --------------------------------------------------------------------------- |
+ * | `rest`    | host → one namespace per path segment → the method (an operation)           |
+ * | `graphql` | … → the endpoint (a transport) → the type → the field                       |
+ * | `jsonrpc` | … → the endpoint (a transport) → one namespace per dotted prefix → method   |
+ * | `mcp`     | … → the endpoint (a transport) → the MCP method → the tool, resource, prompt |
+ * | `grpc`    | host → `grpc:/` (a transport) → package parts → service → method            |
+ *
+ * A REST path segment that reads as an id (a number, a UUID, long hex: {@link isIdSegment})
+ * is one **template** node, `{id}`, shared by every such segment under the same parent. That
+ * is the only inference there is; the operator corrects it by merging and splitting.
+ *
+ * ## The node path
+ *
+ * Every node has one canonical, printable path. It is what an agent passes back, verbatim,
+ * to name a node, and it is resolved by exact match. The grammar, by what the node is:
+ *
+ * ```
+ * host                    <host>:<port>                      127.0.0.1:8080
+ * REST namespace          <host>:<port><path>                127.0.0.1:8080/api/orders/{id}
+ * REST operation          <METHOD> <host>:<port><path>       GET 127.0.0.1:8080/api/orders/{id}
+ * HTTP transport          <METHOD> <host>:<port><path>       POST 127.0.0.1:8080/graphql
+ * below an HTTP transport <transport> <protocol>:<key>       POST 127.0.0.1:8080/graphql graphql:Mutation.refundOrder
+ *                                                            POST 127.0.0.1:8080/graphql graphql:Mutation
+ *                                                            POST 127.0.0.1:8080/rpc jsonrpc:orders.refund
+ *                                                            POST 127.0.0.1:8080/mcp mcp:tools/call search_orders
+ * gRPC                    <host>:<port> grpc:<key>           127.0.0.1:8443 grpc:/acme.orders.v1.OrderService/GetOrder
+ *                                                            127.0.0.1:8443 grpc:/acme.orders (a namespace)
+ *                                                            127.0.0.1:8443 grpc:/ (all gRPC on the host)
+ * ```
+ *
+ * - `<host>` is the asset's normalised host, bracketed when it is an IPv6 literal, and the
+ *   port is always explicit — the same `host:port` a host asset's identity is.
+ * - `<path>` is the URL path with its template segments as `{name}`. `<host>:<port>` alone
+ *   is the host; `<host>:<port>/` is the path `/`. A trailing slash is its own node, as it is
+ *   its own asset.
+ * - An operation's path ends with its protocol and its canonical key, so the path of a
+ *   declared operation is always `<where it is carried> <protocol>:<key>`. A namespace above
+ *   it is the same with the key cut at a boundary.
+ * - Parts are separated by single spaces. No part holds a space except an MCP key, whose
+ *   method and name are separated by one (`mcp:tools/call search_orders`).
+ *
+ * `{` and `}` cannot appear in a URL path (`URL` percent-encodes them), so `{name}` in a
+ * path always means a template node and never a literal segment.
+ *
+ * Browser-safe: Effect Schema only.
+ */
+import { Schema } from "effect";
+
+/**
+ * The protocols an operation can be declared in.
+ *
+ * `rest` is what an endpoint is when nothing is declared: its operation is its method on its
+ * path, which bit derives from the asset. The other four name an operation the URL does not
+ * show.
+ */
+export const OperationProtocol = Schema.Literals([
+  "rest",
+  "graphql",
+  "grpc",
+  "jsonrpc",
+  "mcp",
+]);
+export type OperationProtocol = typeof OperationProtocol.Type;
+
+/** What the `operation` parameter of `record_asset` and of an asset link says. */
+export const ASSET_OPERATION_DESCRIPTION =
+  "The API operation this request carried, when the URL does not show it. Leave it out (or null) for a plain HTTP endpoint: its operation is its method and path. graphql: the schema coordinate of the field selected, like Query.orders or Mutation.refundOrder (not the client's operation name). grpc (also gRPC-web and Connect): the request path, /package.Service/Method. jsonrpc: the body's method, like orders.refund. mcp: tools/call <tool name>, resources/read <uri template> or prompts/get <prompt name>. One operation per entry: a request that carried two is listed twice, once with each.";
+
+/**
+ * One declared operation, as `record_asset` and an observation's asset link take it.
+ *
+ * The key's grammar is not checked here: `operationIdentityOf` checks it and refuses with a
+ * sentence that says what a valid key of that protocol looks like.
+ */
+export const AssetOperationInput = Schema.Struct({
+  protocol: OperationProtocol.annotate({
+    description:
+      "rest, graphql, grpc (also gRPC-web and Connect), jsonrpc or mcp.",
+  }),
+  key: Schema.String.annotate({
+    description:
+      "The operation in its protocol's own form: Mutation.refundOrder; /package.Service/Method; orders.refund; tools/call search_orders.",
+  }),
+});
+export type AssetOperationInput = typeof AssetOperationInput.Type;
+
+/** A node's level. `member` is reserved and not built. */
+export const SurfaceLevel = Schema.Literals([
+  "host",
+  "transport",
+  "namespace",
+  "operation",
+]);
+export type SurfaceLevel = typeof SurfaceLevel.Type;
+
+/** One node of a chain, from the host down: what {@link surfaceNodePath} reads. */
+export interface SurfaceNodeStep {
+  readonly level: SurfaceLevel;
+  /** Null for a host; `rest` for a node made from the URL. */
+  readonly protocol: OperationProtocol | null;
+  readonly key: string;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const LONG_HEX = /^[0-9a-f]{16,}$/iu;
+const NUMBER = /^\d+$/u;
+
+/** A path segment that reads as an id: a number, a UUID, or a long hex string. */
+export const isIdSegment = (segment: string): boolean =>
+  NUMBER.test(segment) || UUID.test(segment) || LONG_HEX.test(segment);
+
+/** The key of the template node inference makes: `/{id}`. */
+export const INFERRED_TEMPLATE_KEY = "/{id}";
+
+const TEMPLATE_KEY = /^\/\{([A-Za-z_][A-Za-z0-9_]*)\}$/u;
+
+/** Whether a REST namespace key is a template (`/{id}`, `/{name}`). */
+export const isTemplateKey = (key: string): boolean => TEMPLATE_KEY.test(key);
+
+/** A template's name, as an operator may give one: letters, digits and underscores. */
+export const isTemplateName = (name: string): boolean =>
+  /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name);
+
+/**
+ * The segments of a URL path, in order: `/api/orders/17` is `api`, `orders`, `17`; `/` is
+ * one empty segment, and so is a trailing slash's.
+ */
+export const pathSegments = (path: string): readonly string[] =>
+  (path.startsWith("/") ? path.slice(1) : path).split("/");
+
+/**
+ * The key of the REST namespace node one path segment falls under when nothing else says:
+ * `/{id}` for an id-like segment ({@link isIdSegment}), the segment itself otherwise.
+ *
+ * The one inference of the tree. Everything that shows a template — a node path, the
+ * briefing's coverage — reads the tree this wrote, and does not infer again.
+ */
+export const segmentKeyOf = (
+  segment: string,
+): { readonly key: string; readonly inferred: boolean } =>
+  isIdSegment(segment)
+    ? { key: INFERRED_TEMPLATE_KEY, inferred: true }
+    : { key: `/${segment}`, inferred: false };
+
+/** What goes between a declared node and the one above it, in a path. */
+const separatorOf = (
+  step: SurfaceNodeStep,
+  parent: SurfaceNodeStep | undefined,
+): string => {
+  if (step.protocol === "mcp") return " ";
+  if (step.protocol === "grpc") {
+    // A method's key carries its slash (`/GetOrder`), as a REST segment's does: a service
+    // `B` and a method `B` under one package part are then two keys.
+    return parent?.level === "transport" || step.key.startsWith("/") ? "" : ".";
+  }
+  return ".";
+};
+
+/**
+ * The canonical path of the last node of a chain (see the grammar above). `chain` runs from
+ * the host down to the node, the node included.
+ */
+export const surfaceNodePath = (chain: readonly SurfaceNodeStep[]): string => {
+  let location = "";
+  let method: string | undefined;
+  let declared = "";
+  let previous: SurfaceNodeStep | undefined;
+  for (const step of chain) {
+    if (step.level === "host") location = step.key;
+    else if (step.protocol === "rest") {
+      if (step.level === "namespace") location += step.key;
+      else method = step.key;
+    } else if (declared === "") declared = ` ${step.key}`;
+    else declared += `${separatorOf(step, previous)}${step.key}`;
+    previous = step;
+  }
+  return `${method === undefined ? "" : `${method} `}${location}${declared}`;
+};
+
+/**
+ * One node of a target's surface tree, as the browser route returns it.
+ *
+ * The counts are of what is **on** the node (`assets`, `observations`) and of the node with
+ * everything below it (`assetsBelow`, `observationsBelow`). An observation is counted once
+ * per node however many of its links land there, and is not counted once it was dismissed.
+ */
+export const SurfaceNodeView = Schema.Struct({
+  nodeId: Schema.String,
+  /** Null for a host. */
+  parentId: Schema.NullOr(Schema.String),
+  level: SurfaceLevel,
+  /** Null for a host. */
+  protocol: Schema.NullOr(OperationProtocol),
+  key: Schema.String,
+  /** The node's canonical path: what names it. */
+  path: Schema.String,
+  /** How many nodes are above it: 0 for a host. */
+  depth: Schema.Int,
+  /** Whether it stands for several path segments (`{id}`, `{name}`). */
+  template: Schema.Boolean,
+  /** Whether that template was inferred from id-like segments, not made by the operator. */
+  inferredTemplate: Schema.Boolean,
+  /**
+   * For a template: the raw path segments under it and how many assets each has, by
+   * segment. What a split names. Empty for any other node.
+   */
+  members: Schema.Array(
+    Schema.Struct({ segment: Schema.String, assets: Schema.Int }),
+  ),
+  /** Assets that hang on this node. */
+  assets: Schema.Int,
+  /** Observations recorded on this node. */
+  observations: Schema.Int,
+  /** Assets on this node or below it. */
+  assetsBelow: Schema.Int,
+  /** Observations recorded on this node or below it. */
+  observationsBelow: Schema.Int,
+});
+export type SurfaceNodeView = typeof SurfaceNodeView.Type;
+
+/**
+ * A target's surface tree: every node, parents before their children, siblings by path.
+ */
+export const SurfaceTreeView = Schema.Struct({
+  nodes: Schema.Array(SurfaceNodeView),
+});
+export type SurfaceTreeView = typeof SurfaceTreeView.Type;
+
+/**
+ * The operator merges REST path nodes into one template.
+ *
+ * `paths` are node paths of namespace nodes under one parent: literal segments, templates,
+ * or both. They become one template node, and everything below them is merged under it. One
+ * path is enough: a single literal segment becomes a template. `name` names the template
+ * (`{name}`); left out, an existing template among them keeps its name, and a new one is
+ * `{id}`.
+ */
+export const SurfaceMergeDraft = Schema.Struct({
+  paths: Schema.Array(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+});
+export type SurfaceMergeDraft = typeof SurfaceMergeDraft.Type;
+
+/**
+ * The operator splits raw path segments out of a template.
+ *
+ * `path` is the template node's path; `segments` are raw segments under it
+ * ({@link SurfaceNodeView.members}). Each becomes a literal node of its own beside the
+ * template, with the assets and observations that were recorded under that segment, and
+ * stays literal for whatever is recorded later.
+ */
+export const SurfaceSplitDraft = Schema.Struct({
+  path: Schema.String,
+  segments: Schema.Array(Schema.String),
+});
+export type SurfaceSplitDraft = typeof SurfaceSplitDraft.Type;
+
+/** No node of the target has this path. `nearest` names the closest ones that exist. */
+export class SurfacePathUnknown extends Schema.TaggedError<SurfacePathUnknown>()(
+  "SurfacePathUnknown",
+  {
+    path: Schema.String,
+    nearest: Schema.Array(Schema.String),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** A merge or split the tree cannot do as asked; `detail` says why and what would work. */
+export class SurfaceChangeRefused extends Schema.TaggedError<SurfaceChangeRefused>()(
+  "SurfaceChangeRefused",
+  { detail: Schema.String },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}

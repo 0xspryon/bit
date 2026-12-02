@@ -245,6 +245,14 @@ export const EventKind = Schema.Literals([
   "fact.declined",
   "fact.edited",
   "fact.retired",
+  /*
+   * The operator's corrections to the surface tree (surface tree ST1), under
+   * `<targetId>/operator`, subject the template node: path segments merged into one
+   * template (`merged`, `into`), and raw segments taken back out of one (`template`,
+   * `segments`, `into`). Each names nodes by their paths as they stood.
+   */
+  "surface.merged",
+  "surface.split",
 ]);
 export type EventKind = typeof EventKind.Type;
 

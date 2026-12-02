@@ -1,0 +1,1497 @@
+/**
+ * The surface tree (surface tree ST1), against a real SQLite file: the grammar of an
+ * operation key and of a node path, the nodes `record_asset`, `record_observation` and the
+ * importer write in their own transactions, the one inference of a template, path
+ * resolution with its nearest paths, and the operator's merge and split.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  isIdSegment,
+  isOperationRefusal,
+  operationIdentityOf,
+  pathSegments,
+  segmentKeyOf,
+  surfaceNodePath,
+  type SurfaceNodeStep,
+  type SurfaceNodeView,
+} from "@bit/contracts";
+import { Effect, Layer } from "effect";
+import { SqlClient } from "effect/sql";
+
+import { multiCaseInput } from "./fixtures";
+import { sqliteLayer } from "./sql";
+import {
+  ObservationStore,
+  type AttemptCaller,
+  type HostContext,
+} from "./store";
+import { nearestPaths, surfaceLinkKey } from "./surfaceStore";
+
+type Store = ObservationStore["Service"];
+
+const directories: string[] = [];
+afterEach(() => {
+  while (directories.length > 0) {
+    const directory = directories.pop();
+    if (directory !== undefined)
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+const newDatabasePath = () => {
+  const directory = mkdtempSync(join(tmpdir(), "bit-surface-"));
+  directories.push(directory);
+  return join(directory, "hunt.sqlite");
+};
+
+const TARGET = "target-1";
+const HOST = "shop.test:8080";
+const BASE = `http://${HOST}`;
+
+const CALLER: AttemptCaller = {
+  _tag: "attempt",
+  callerScope: `${TARGET}/attempt-1`,
+  targetId: TARGET,
+  intentId: "intent-1",
+  attemptId: "attempt-1",
+  harnessSessionId: "ses_abc",
+  workerId: "worker-1",
+  attemptFence: 0,
+};
+
+const OPERATOR: HostContext = {
+  callerScope: `${TARGET}/operator`,
+  targetId: TARGET,
+};
+
+/** A store on a fresh file with one running attempt, and the file's own client. */
+const withSeeded = <A, E>(
+  use: (
+    store: Store,
+    sql: SqlClient.SqlClient,
+  ) => Effect.Effect<A, E, SqlClient.SqlClient>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "goal-1",
+          goal: "Orders are private.",
+          intentId: "intent-1",
+          question: "Can one shopper read another's order?",
+          attemptId: "attempt-1",
+          workerId: "worker-1",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: null,
+        });
+        return yield* use(store, sql);
+      }).pipe(
+        Effect.provide(
+          ObservationStore.layerWithClient.pipe(
+            Layer.provideMerge(sqliteLayer(newDatabasePath())),
+          ),
+        ),
+      ),
+    ),
+  );
+
+/** The error of one tag an effect fails with; any other outcome is the test's defect. */
+const failureOf =
+  <Tag extends string>(tag: Tag) =>
+  <A, E extends { readonly _tag: string }, R>(
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<Extract<E, { readonly _tag: Tag }>, never, R> =>
+    Effect.matchEffect(effect, {
+      onSuccess: () =>
+        Effect.die(new Error(`expected a ${tag}, and the call succeeded`)),
+      onFailure: (error) =>
+        error._tag === tag
+          ? Effect.succeed(error as Extract<E, { readonly _tag: Tag }>)
+          : Effect.die(error),
+    });
+/** A store write's refusal. */
+const refused = failureOf("MutationError");
+/** A surface read's or correction's refusal. */
+const surfaceRefused = failureOf("SurfaceRefused");
+
+let operation = 0;
+const nextOperation = () => {
+  operation += 1;
+  return `op-${String(operation)}`;
+};
+
+/** Records one endpoint, with the operation it carries when one is given. */
+const endpoint = (
+  store: Store,
+  method: string,
+  path: string,
+  declared?: {
+    readonly protocol: "rest" | "graphql" | "grpc" | "jsonrpc" | "mcp";
+    readonly key: string;
+  },
+) =>
+  store.recordAsset(CALLER, {
+    operationId: nextOperation(),
+    kind: "endpoint",
+    url: `${BASE}${path}`,
+    method,
+    note: "found while testing",
+    ...(declared === undefined ? {} : { operation: declared }),
+  });
+
+/** A tree as lines: `path [level] assets/observations`, in the route's order. */
+const lines = (nodes: readonly SurfaceNodeView[]): readonly string[] =>
+  nodes.map(
+    (node) =>
+      `${node.path} [${node.level}] ${String(node.assets)}/${String(node.observations)}`,
+  );
+
+const treeLines = (store: Store) =>
+  Effect.map(store.surfaceTree(TARGET), lines);
+
+const count = (sql: SqlClient.SqlClient, table: string) =>
+  Effect.map(
+    sql<{ n: number }>`SELECT COUNT(*) AS n FROM ${sql(table)}`,
+    (rows) => rows[0]?.n ?? -1,
+  );
+
+describe("an operation key's grammar (operationIdentityOf)", () => {
+  const steps = (
+    protocol: Parameters<typeof operationIdentityOf>[0]["protocol"],
+    key: string,
+    path?: string,
+  ) => {
+    const identity = operationIdentityOf({ protocol, key }, path);
+    return isOperationRefusal(identity)
+      ? identity.detail
+      : [
+          identity.key,
+          ...identity.steps.map((step) => `${step.level} ${step.key}`),
+        ];
+  };
+
+  test("each protocol's key reduces to its canonical form and the nodes it is", () => {
+    expect(steps("graphql", " Mutation.refundOrder ")).toEqual([
+      "Mutation.refundOrder",
+      "namespace graphql:Mutation",
+      "operation refundOrder",
+    ]);
+    // gRPC-web and Connect take the same key; the leading slash is canonical.
+    expect(steps("grpc", "acme.orders.v1.OrderService/GetOrder")).toEqual([
+      "/acme.orders.v1.OrderService/GetOrder",
+      "transport grpc:/",
+      "namespace acme",
+      "namespace orders",
+      "namespace v1",
+      "namespace OrderService",
+      "operation /GetOrder",
+    ]);
+    expect(steps("jsonrpc", "admin.users.delete")).toEqual([
+      "admin.users.delete",
+      "namespace jsonrpc:admin",
+      "namespace users",
+      "operation delete",
+    ]);
+    expect(steps("jsonrpc", "eth_getBalance")).toEqual([
+      "eth_getBalance",
+      "operation jsonrpc:eth_getBalance",
+    ]);
+    expect(steps("mcp", "tools/call   search_orders")).toEqual([
+      "tools/call search_orders",
+      "namespace mcp:tools/call",
+      "operation search_orders",
+    ]);
+    expect(steps("mcp", "resources/read file:///{path}")).toEqual([
+      "resources/read file:///{path}",
+      "namespace mcp:resources/read",
+      "operation file:///{path}",
+    ]);
+    // `rest` adds no node: the endpoint's own method and path are its operation.
+    expect(steps("rest", "get /orders/{id}")).toEqual(["GET /orders/{id}"]);
+  });
+
+  test("a key that does not read is refused with a sentence that shows a valid one", () => {
+    expect(steps("graphql", "RefundOrder")).toContain(
+      "like Query.orders or Mutation.refundOrder",
+    );
+    expect(steps("graphql", "Mutation.refund.order")).toContain(
+      "is not a GraphQL schema coordinate",
+    );
+    expect(steps("grpc", "GetOrder")).toContain(
+      "a grpc key is /package.Service/Method",
+    );
+    expect(steps("jsonrpc", "orders..refund")).toContain(
+      "no empty part between dots",
+    );
+    expect(steps("jsonrpc", "orders refund")).toContain(
+      "is not a JSON-RPC method",
+    );
+    expect(steps("mcp", "tools/list")).toContain(
+      "tools/call <tool name>, resources/read <uri template> or prompts/get <prompt name>",
+    );
+    expect(steps("rest", "/orders")).toContain(
+      "leave operation out for a plain HTTP endpoint",
+    );
+    expect(steps("graphql", "   ")).toContain("an operation needs a key");
+    expect(steps("jsonrpc", "a".repeat(301))).toContain(
+      "at most 300 characters",
+    );
+  });
+
+  test("a grpc key must be the path the request went to", () => {
+    expect(
+      steps("grpc", "/acme.v1.Orders/Get", "/grpc-web/acme.v1.Orders/Get"),
+    ).toEqual([
+      "/acme.v1.Orders/Get",
+      "transport grpc:/",
+      "namespace acme",
+      "namespace v1",
+      "namespace Orders",
+      "operation /Get",
+    ]);
+    expect(steps("grpc", "/acme.v1.Orders/Get", "/graphql")).toContain(
+      "is not the path of this URL (/graphql)",
+    );
+  });
+});
+
+describe("a node's path (surfaceNodePath)", () => {
+  const host: SurfaceNodeStep = { level: "host", protocol: null, key: HOST };
+  const rest = (key: string): SurfaceNodeStep => ({
+    level: "namespace",
+    protocol: "rest",
+    key,
+  });
+  const method = (
+    key: string,
+    level: "operation" | "transport" = "operation",
+  ): SurfaceNodeStep => ({ level, protocol: "rest", key });
+
+  test("the grammar, protocol by protocol", () => {
+    expect(surfaceNodePath([host])).toBe("shop.test:8080");
+    expect(surfaceNodePath([host, rest("/")])).toBe("shop.test:8080/");
+    expect(
+      surfaceNodePath([host, rest("/api"), rest("/orders"), rest("/{id}")]),
+    ).toBe("shop.test:8080/api/orders/{id}");
+    expect(
+      surfaceNodePath([
+        host,
+        rest("/api"),
+        rest("/orders"),
+        rest("/{id}"),
+        method("GET"),
+      ]),
+    ).toBe("GET shop.test:8080/api/orders/{id}");
+    const transport = [host, rest("/graphql"), method("POST", "transport")];
+    expect(surfaceNodePath(transport)).toBe("POST shop.test:8080/graphql");
+    expect(
+      surfaceNodePath([
+        ...transport,
+        { level: "namespace", protocol: "graphql", key: "graphql:Mutation" },
+      ]),
+    ).toBe("POST shop.test:8080/graphql graphql:Mutation");
+    expect(
+      surfaceNodePath([
+        ...transport,
+        { level: "namespace", protocol: "graphql", key: "graphql:Mutation" },
+        { level: "operation", protocol: "graphql", key: "refundOrder" },
+      ]),
+    ).toBe("POST shop.test:8080/graphql graphql:Mutation.refundOrder");
+    expect(
+      surfaceNodePath([
+        host,
+        rest("/rpc"),
+        method("POST", "transport"),
+        { level: "namespace", protocol: "jsonrpc", key: "jsonrpc:admin" },
+        { level: "namespace", protocol: "jsonrpc", key: "users" },
+        { level: "operation", protocol: "jsonrpc", key: "delete" },
+      ]),
+    ).toBe("POST shop.test:8080/rpc jsonrpc:admin.users.delete");
+    expect(
+      surfaceNodePath([
+        host,
+        rest("/mcp"),
+        method("POST", "transport"),
+        { level: "namespace", protocol: "mcp", key: "mcp:tools/call" },
+        { level: "operation", protocol: "mcp", key: "search_orders" },
+      ]),
+    ).toBe("POST shop.test:8080/mcp mcp:tools/call search_orders");
+    const grpc: SurfaceNodeStep[] = [
+      host,
+      { level: "transport", protocol: "grpc", key: "grpc:/" },
+      { level: "namespace", protocol: "grpc", key: "acme" },
+      { level: "namespace", protocol: "grpc", key: "v1" },
+      { level: "namespace", protocol: "grpc", key: "Orders" },
+      { level: "operation", protocol: "grpc", key: "/Get" },
+    ];
+    expect(surfaceNodePath(grpc.slice(0, 2))).toBe("shop.test:8080 grpc:/");
+    expect(surfaceNodePath(grpc.slice(0, 4))).toBe(
+      "shop.test:8080 grpc:/acme.v1",
+    );
+    expect(surfaceNodePath(grpc)).toBe(
+      "shop.test:8080 grpc:/acme.v1.Orders/Get",
+    );
+  });
+
+  test("a declared operation's path is always what carries it, then protocol:key", () => {
+    for (const [protocol, key] of [
+      ["graphql", "Query.orders"],
+      ["jsonrpc", "admin.users.delete"],
+      ["jsonrpc", "ping"],
+      ["mcp", "prompts/get summary"],
+    ] as const) {
+      const identity = operationIdentityOf({ protocol, key });
+      if (isOperationRefusal(identity)) throw new Error(identity.detail);
+      expect(
+        surfaceNodePath([
+          host,
+          rest("/x"),
+          method("POST", "transport"),
+          ...identity.steps.map((step) => ({ ...step, protocol })),
+        ]),
+      ).toBe(`POST shop.test:8080/x ${protocol}:${identity.key}`);
+    }
+    const grpc = operationIdentityOf({
+      protocol: "grpc",
+      key: "/acme.v1.Orders/Get",
+    });
+    if (isOperationRefusal(grpc)) throw new Error(grpc.detail);
+    expect(
+      surfaceNodePath([
+        host,
+        ...grpc.steps.map((step) => ({ ...step, protocol: "grpc" as const })),
+      ]),
+    ).toBe("shop.test:8080 grpc:/acme.v1.Orders/Get");
+  });
+});
+
+describe("the one inference: id-like path segments", () => {
+  test("numbers, UUIDs and long hex are ids; words, versions and short hex are not", () => {
+    expect(isIdSegment("42")).toBe(true);
+    expect(isIdSegment("0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e")).toBe(true);
+    expect(isIdSegment("5f2b9c0e1d3a4f6b")).toBe(true);
+    expect(isIdSegment("v1")).toBe(false);
+    expect(isIdSegment("orders")).toBe(false);
+    expect(isIdSegment("beef")).toBe(false);
+    expect(
+      pathSegments("/api/v1/orders/42/items/5f2b9c0e1d3a4f6b").map(
+        (segment) => segmentKeyOf(segment).key,
+      ),
+    ).toEqual(["/api", "/v1", "/orders", "/{id}", "/items", "/{id}"]);
+    // `/` is one empty segment, and a trailing slash is one more.
+    expect(pathSegments("/")).toEqual([""]);
+    expect(pathSegments("/a/")).toEqual(["a", ""]);
+  });
+});
+
+describe("nodes from recorded assets", () => {
+  test("REST: path segments are namespaces, a numeric and a UUID id share one inferred template, each asset hangs on its method node, and a trailing slash is its own node", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/api/orders/17");
+        yield* endpoint(
+          store,
+          "get",
+          "/api/orders/0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e?expand=items",
+        );
+        yield* endpoint(store, "DELETE", "/api/orders/17");
+        yield* endpoint(store, "GET", "/api/orders");
+        yield* endpoint(store, "GET", "/api/orders/");
+        yield* endpoint(store, "GET", "/");
+        yield* endpoint(store, "GET", "/api/orders/17/items/5f2b9c0e1d3a4f6b");
+        // The host itself, recorded as a host asset.
+        yield* store.recordAsset(CALLER, {
+          operationId: nextOperation(),
+          kind: "host",
+          url: BASE,
+          method: null,
+          note: "the shop's API host",
+        });
+        const tree = yield* store.surfaceTree(TARGET);
+        return {
+          tree,
+          assets: yield* count(sql, "assets"),
+          placed: yield* count(sql, "surface_node_assets"),
+        };
+      }),
+    );
+    expect(lines(read.tree)).toEqual([
+      "shop.test:8080 [host] 1/0",
+      "shop.test:8080/ [namespace] 0/0",
+      "GET shop.test:8080/ [operation] 1/0",
+      "shop.test:8080/api [namespace] 0/0",
+      "shop.test:8080/api/orders [namespace] 0/0",
+      "GET shop.test:8080/api/orders [operation] 1/0",
+      "shop.test:8080/api/orders/ [namespace] 0/0",
+      "GET shop.test:8080/api/orders/ [operation] 1/0",
+      "shop.test:8080/api/orders/{id} [namespace] 0/0",
+      "DELETE shop.test:8080/api/orders/{id} [operation] 1/0",
+      "GET shop.test:8080/api/orders/{id} [operation] 2/0",
+      "shop.test:8080/api/orders/{id}/items [namespace] 0/0",
+      "shop.test:8080/api/orders/{id}/items/{id} [namespace] 0/0",
+      "GET shop.test:8080/api/orders/{id}/items/{id} [operation] 1/0",
+    ]);
+    // Every asset hangs on exactly one node.
+    expect(read.placed).toBe(read.assets);
+    const template = read.tree.find(
+      (node) => node.path === "shop.test:8080/api/orders/{id}",
+    );
+    expect(template).toMatchObject({
+      level: "namespace",
+      protocol: "rest",
+      key: "/{id}",
+      template: true,
+      inferredTemplate: true,
+      depth: 3,
+      assetsBelow: 4,
+      // The raw segments under it: what a split names.
+      members: [
+        { segment: "0b8f2d3c-1e2a-4b5c-9d8e-7f6a5b4c3d2e", assets: 1 },
+        { segment: "17", assets: 3 },
+      ],
+    });
+    const host = read.tree[0];
+    expect(host).toMatchObject({
+      parentId: null,
+      protocol: null,
+      depth: 0,
+      template: false,
+      assetsBelow: 8,
+    });
+    expect(
+      read.tree.find((node) => node.path === "shop.test:8080/api")?.members,
+    ).toEqual([]);
+  });
+
+  test("GraphQL, JSON-RPC and MCP: the endpoint becomes a transport and each declared operation a node below it; one endpoint can carry two protocols", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        // First seen as a plain endpoint: an operation like any other.
+        yield* endpoint(store, "POST", "/graphql");
+        const before = yield* treeLines(store);
+        yield* endpoint(store, "POST", "/graphql", {
+          protocol: "graphql",
+          key: "Mutation.refundOrder",
+        });
+        yield* endpoint(store, "POST", "/graphql", {
+          protocol: "graphql",
+          key: "Query.orders",
+        });
+        // Declared again: nothing new.
+        yield* endpoint(store, "POST", "/graphql", {
+          protocol: "graphql",
+          key: "Query.orders",
+        });
+        yield* endpoint(store, "POST", "/rpc", {
+          protocol: "jsonrpc",
+          key: "orders.refund",
+        });
+        // A method that is also a prefix of another: one node, an operation with a child.
+        yield* endpoint(store, "POST", "/rpc", {
+          protocol: "jsonrpc",
+          key: "orders",
+        });
+        yield* endpoint(store, "POST", "/rpc", {
+          protocol: "mcp",
+          key: "tools/call search_orders",
+        });
+        // `rest` names nothing the URL does not: no node is added.
+        yield* endpoint(store, "GET", "/health", {
+          protocol: "rest",
+          key: "GET /health",
+        });
+        return {
+          before,
+          after: yield* treeLines(store),
+          assets: yield* count(sql, "assets"),
+        };
+      }),
+    );
+    expect(read.before).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/graphql [namespace] 0/0",
+      "POST shop.test:8080/graphql [operation] 1/0",
+    ]);
+    expect(read.after).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/graphql [namespace] 0/0",
+      "POST shop.test:8080/graphql [transport] 1/0",
+      "POST shop.test:8080/graphql graphql:Mutation [namespace] 0/0",
+      "POST shop.test:8080/graphql graphql:Mutation.refundOrder [operation] 0/0",
+      "POST shop.test:8080/graphql graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/graphql graphql:Query.orders [operation] 0/0",
+      "shop.test:8080/health [namespace] 0/0",
+      "GET shop.test:8080/health [operation] 1/0",
+      "shop.test:8080/rpc [namespace] 0/0",
+      "POST shop.test:8080/rpc [transport] 1/0",
+      "POST shop.test:8080/rpc jsonrpc:orders [operation] 0/0",
+      "POST shop.test:8080/rpc jsonrpc:orders.refund [operation] 0/0",
+      "POST shop.test:8080/rpc mcp:tools/call [namespace] 0/0",
+      "POST shop.test:8080/rpc mcp:tools/call search_orders [operation] 0/0",
+    ]);
+    // Raw assets stay the leaves: three endpoints, however many operations.
+    expect(read.assets).toBe(3);
+  });
+
+  test("gRPC: the asset hangs on its method under the host's grpc:/ transport, gRPC-web is the same method, and an asset first recorded plain is re-hung with its observation and its old REST nodes are gone", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const plain = yield* endpoint(store, "POST", "/acme.v1.Orders/Get");
+        const observed = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: nextOperation(),
+            assets: [
+              {
+                url: `${BASE}/acme.v1.Orders/Get`,
+                method: "POST",
+                relation: "tested",
+              },
+            ],
+          }),
+        );
+        const before = yield* treeLines(store);
+        const declared = yield* endpoint(store, "POST", "/acme.v1.Orders/Get", {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/Get",
+        });
+        yield* endpoint(store, "POST", "/grpc-web/acme.v1.Orders/Get", {
+          protocol: "grpc",
+          key: "acme.v1.Orders/Get",
+        });
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Cancel", {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/Cancel",
+        });
+        // Linked later with nothing declared: still its gRPC method.
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: nextOperation(),
+            assets: [
+              {
+                url: `${BASE}/acme.v1.Orders/Get`,
+                method: "POST",
+                relation: "used",
+              },
+            ],
+          }),
+        );
+        const mismatch = yield* refused(
+          endpoint(store, "POST", "/graphql", {
+            protocol: "grpc",
+            key: "/acme.v1.Orders/Get",
+          }),
+        );
+        return {
+          same: plain.assetId === declared.assetId,
+          observed: observed.observationId,
+          before,
+          after: yield* treeLines(store),
+          rows: yield* sql<{
+            observation_id: string;
+            relation: string;
+            path: string;
+          }>`SELECT n.observation_id, n.relation, s.key AS path
+               FROM observation_nodes n JOIN surface_nodes s ON s.id = n.node_id
+              ORDER BY n.observation_id`,
+          mismatch,
+          assets: yield* count(sql, "assets"),
+        };
+      }),
+    );
+    expect(read.same).toBe(true);
+    expect(read.before).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/acme.v1.Orders [namespace] 0/0",
+      "shop.test:8080/acme.v1.Orders/Get [namespace] 0/0",
+      "POST shop.test:8080/acme.v1.Orders/Get [operation] 1/1",
+    ]);
+    expect(read.after).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080 grpc:/ [transport] 0/0",
+      "shop.test:8080 grpc:/acme [namespace] 0/0",
+      "shop.test:8080 grpc:/acme.v1 [namespace] 0/0",
+      "shop.test:8080 grpc:/acme.v1.Orders [namespace] 0/0",
+      "shop.test:8080 grpc:/acme.v1.Orders/Cancel [operation] 1/0",
+      // The plain asset and its gRPC-web alias, and both observations.
+      "shop.test:8080 grpc:/acme.v1.Orders/Get [operation] 2/2",
+    ]);
+    expect(read.rows.map((row) => [row.relation, row.path])).toEqual([
+      ["tested", "/Get"],
+      ["used", "/Get"],
+    ]);
+    expect(read.mismatch.reason).toBe("invalid");
+    expect(read.mismatch.detail).toContain(
+      "operation: the grpc key /acme.v1.Orders/Get is not the path of this URL (/graphql)",
+    );
+    // The refused call recorded nothing, not even the asset.
+    expect(read.assets).toBe(3);
+  });
+
+  test("the importer's assets get nodes too, in its own transaction", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.importAsset(OPERATOR, {
+          operationId: "import-1",
+          kind: "host",
+          url: "https://api.shop.test",
+          method: null,
+          sourceUrl: "https://bounty.test/shop",
+          note: "the in-scope table's first row",
+        });
+        yield* store.importAsset(OPERATOR, {
+          operationId: "import-2",
+          kind: "endpoint",
+          url: "https://api.shop.test/v2/orders/9",
+          method: "GET",
+          sourceUrl: "https://bounty.test/shop",
+          note: "named in the policy text",
+        });
+        // A worker finding the same endpoint merges onto the asset and its node.
+        yield* store.recordAsset(CALLER, {
+          operationId: nextOperation(),
+          kind: "endpoint",
+          url: "https://API.shop.test:443/v2/orders/9?x=1",
+          method: "get",
+          note: "seen in the app",
+        });
+        return yield* treeLines(store);
+      }),
+    );
+    expect(read).toEqual([
+      "api.shop.test:443 [host] 1/0",
+      "api.shop.test:443/v2 [namespace] 0/0",
+      "api.shop.test:443/v2/orders [namespace] 0/0",
+      "api.shop.test:443/v2/orders/{id} [namespace] 0/0",
+      "GET api.shop.test:443/v2/orders/{id} [operation] 1/0",
+    ]);
+  });
+});
+
+describe("the nodes an observation is recorded on", () => {
+  const GRAPHQL = `${BASE}/graphql`;
+
+  test("one POST /graphql asset carries a query and a mutation in one observation: one asset link, two nodes; a plain link is recorded on the asset's own node; a replay writes nothing more", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const input = multiCaseInput({
+          operationId: "obs-graphql",
+          assets: [
+            { url: `${BASE}/login`, method: "POST", relation: "used" },
+            {
+              url: GRAPHQL,
+              method: "POST",
+              relation: "tested",
+              operation: { protocol: "graphql", key: "Query.orders" },
+            },
+            {
+              url: `${GRAPHQL}?op=refund`,
+              method: "post",
+              relation: "tested",
+              operation: { protocol: "graphql", key: "Mutation.refundOrder" },
+            },
+            // The same operation again: one row.
+            {
+              url: GRAPHQL,
+              method: "POST",
+              relation: "tested",
+              operation: { protocol: "graphql", key: "Query.orders" },
+            },
+            {
+              url: `${BASE}/api/orders/17`,
+              method: "GET",
+              relation: "tested",
+            },
+            { url: BASE, relation: "used" },
+          ],
+        });
+        const recorded = yield* store.recordObservation(CALLER, input);
+        const replayed = yield* store.recordObservation(CALLER, input);
+        // The transport itself, with nothing declared: recorded on the transport.
+        const plain = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-plain",
+            assets: [{ url: GRAPHQL, method: "POST", relation: "tested" }],
+          }),
+        );
+        const tree = yield* store.surfaceTree(TARGET);
+        const byId = new Map(tree.map((node) => [node.nodeId, node.path]));
+        const rows = yield* sql<{
+          observation_id: string;
+          node_id: string;
+          relation: string;
+          position: number;
+        }>`SELECT observation_id, node_id, relation, position
+             FROM observation_nodes ORDER BY observation_id, position`;
+        return {
+          recorded,
+          replayed: replayed.replayed,
+          plain: plain.observationId,
+          tree,
+          rows: rows.map((row) => [
+            row.observation_id,
+            row.position,
+            row.relation,
+            byId.get(row.node_id),
+          ]),
+          links: yield* count(sql, "observation_assets"),
+          surface: yield* store.surfaceLinksForGoal("goal-1"),
+        };
+      }),
+    );
+    const id = read.recorded.observationId;
+    expect(read.replayed).toBe(true);
+    // Four assets linked by the first observation — the endpoint once — and one by the second.
+    expect(read.recorded.assets?.map((asset) => asset.identity)).toEqual([
+      "POST http://shop.test:8080/login",
+      "POST http://shop.test:8080/graphql",
+      "GET http://shop.test:8080/api/orders/17",
+      "shop.test:8080",
+    ]);
+    expect(read.links).toBe(5);
+    expect(read.rows).toEqual([
+      [id, 0, "used", "POST shop.test:8080/login"],
+      [id, 1, "tested", "POST shop.test:8080/graphql graphql:Query.orders"],
+      [
+        id,
+        2,
+        "tested",
+        "POST shop.test:8080/graphql graphql:Mutation.refundOrder",
+      ],
+      [id, 3, "tested", "GET shop.test:8080/api/orders/{id}"],
+      [id, 4, "used", "shop.test:8080"],
+      [read.plain, 0, "tested", "POST shop.test:8080/graphql"],
+    ]);
+    expect(lines(read.tree)).toEqual([
+      "shop.test:8080 [host] 1/1",
+      "shop.test:8080/api [namespace] 0/0",
+      "shop.test:8080/api/orders [namespace] 0/0",
+      "shop.test:8080/api/orders/{id} [namespace] 0/0",
+      "GET shop.test:8080/api/orders/{id} [operation] 1/1",
+      "shop.test:8080/graphql [namespace] 0/0",
+      "POST shop.test:8080/graphql [transport] 1/1",
+      "POST shop.test:8080/graphql graphql:Mutation [namespace] 0/0",
+      "POST shop.test:8080/graphql graphql:Mutation.refundOrder [operation] 0/1",
+      "POST shop.test:8080/graphql graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/graphql graphql:Query.orders [operation] 0/1",
+      "shop.test:8080/login [namespace] 0/0",
+      "POST shop.test:8080/login [operation] 1/1",
+    ]);
+    // Below a node an observation counts once, however many of its nodes are there.
+    expect(
+      read.tree.find((node) => node.path === "POST shop.test:8080/graphql"),
+    ).toMatchObject({ observations: 1, observationsBelow: 2 });
+    expect(read.tree[0]).toMatchObject({
+      observationsBelow: 2,
+      assetsBelow: 4,
+    });
+
+    // What the goal briefing reads: where each endpoint hangs, and what was declared.
+    const graphql = read.recorded.assets?.[1]?.assetId ?? "";
+    const order = read.recorded.assets?.[2]?.assetId ?? "";
+    expect(read.surface.assets.get(graphql)).toMatchObject({
+      method: "POST",
+      location: "/graphql",
+    });
+    expect(read.surface.assets.get(order)).toMatchObject({
+      method: "GET",
+      location: "/api/orders/{id}",
+    });
+    expect(
+      read.surface.operations.get(surfaceLinkKey(id, graphql, "tested")),
+    ).toEqual(["graphql:Query.orders", "graphql:Mutation.refundOrder"]);
+    expect(
+      read.surface.operations.get(
+        surfaceLinkKey(read.plain, graphql, "tested"),
+      ),
+    ).toBeUndefined();
+    // A host asset has no placement: the briefing names a host by its identity.
+    expect(read.surface.assets.size).toBe(3);
+  });
+
+  test("a bad operation key refuses the whole observation, naming the entry, and nothing is written; an operation on a host is refused too", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const bad = yield* refused(
+          store.recordObservation(
+            CALLER,
+            multiCaseInput({
+              operationId: "obs-bad",
+              assets: [
+                { url: `${BASE}/login`, method: "POST", relation: "used" },
+                {
+                  url: GRAPHQL,
+                  method: "POST",
+                  relation: "tested",
+                  operation: { protocol: "graphql", key: "refundOrder" },
+                },
+              ],
+            }),
+          ),
+        );
+        const onHost = yield* refused(
+          store.recordObservation(
+            CALLER,
+            multiCaseInput({
+              operationId: "obs-host",
+              assets: [
+                {
+                  url: BASE,
+                  relation: "tested",
+                  operation: { protocol: "jsonrpc", key: "ping" },
+                },
+              ],
+            }),
+          ),
+        );
+        return {
+          bad,
+          onHost,
+          observations: yield* count(sql, "observations"),
+          assets: yield* count(sql, "assets"),
+          nodes: yield* count(sql, "surface_nodes"),
+          rows: yield* count(sql, "observation_nodes"),
+          receipts: yield* count(sql, "command_receipts"),
+        };
+      }),
+    );
+    expect(read.bad.reason).toBe("invalid");
+    expect(read.bad.detail).toContain(
+      "assets[1].operation: 'refundOrder' is not a GraphQL schema coordinate",
+    );
+    expect(read.bad.detail).toContain("Nothing was recorded");
+    expect(read.onHost.detail).toContain(
+      "assets[0].operation: a host carries no operation",
+    );
+    expect(read).toMatchObject({
+      observations: 0,
+      assets: 0,
+      nodes: 0,
+      rows: 0,
+      receipts: 0,
+    });
+  });
+});
+
+describe("resolving a node path", () => {
+  test("a path resolves by exact match, whitespace aside; an unknown one is refused naming the nearest paths that exist", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        const empty = yield* surfaceRefused(
+          store.resolveSurfacePath(TARGET, "GET shop.test:8080/api/orders"),
+        );
+        yield* endpoint(store, "GET", "/api/orders/17");
+        yield* endpoint(store, "GET", "/api/orders");
+        yield* endpoint(store, "POST", "/api/cart");
+        yield* endpoint(store, "POST", "/graphql", {
+          protocol: "graphql",
+          key: "Mutation.refundOrder",
+        });
+        return {
+          empty,
+          exact: yield* store.resolveSurfacePath(
+            TARGET,
+            "  GET   shop.test:8080/api/orders/{id} ",
+          ),
+          namespace: yield* store.resolveSurfacePath(
+            TARGET,
+            "shop.test:8080/api/orders",
+          ),
+          declared: yield* store.resolveSurfacePath(
+            TARGET,
+            "POST shop.test:8080/graphql graphql:Mutation.refundOrder",
+          ),
+          // The raw asset, not its node: refused, and the template is the nearest.
+          raw: yield* surfaceRefused(
+            store.resolveSurfacePath(
+              TARGET,
+              "GET shop.test:8080/api/orders/17",
+            ),
+          ),
+          // No host: the words still find it.
+          bare: yield* surfaceRefused(
+            store.resolveSurfacePath(TARGET, "Mutation.refundOrder"),
+          ),
+          // Case matters in a path.
+          cased: yield* surfaceRefused(
+            store.resolveSurfacePath(TARGET, "get shop.test:8080/api/orders"),
+          ),
+          other: yield* surfaceRefused(
+            store.resolveSurfacePath("target-2", "shop.test:8080"),
+          ),
+        };
+      }),
+    );
+    expect(read.empty).toMatchObject({ reason: "unknown_path", nearest: [] });
+    expect(read.empty.detail).toContain("this target's tree has no node yet");
+    expect(read.exact).toMatchObject({
+      path: "GET shop.test:8080/api/orders/{id}",
+      level: "operation",
+      assets: 1,
+    });
+    expect(read.namespace.level).toBe("namespace");
+    expect(read.declared).toMatchObject({
+      level: "operation",
+      key: "refundOrder",
+    });
+    expect(read.raw.reason).toBe("unknown_path");
+    expect(read.raw.nearest[0]).toBe("GET shop.test:8080/api/orders");
+    expect(read.raw.nearest).toContain("GET shop.test:8080/api/orders/{id}");
+    expect(read.raw.nearest).toHaveLength(3);
+    expect(read.raw.detail).toBe(
+      `No node has the path 'GET shop.test:8080/api/orders/17'. The nearest that exist: ${read.raw.nearest.join("; ")}. Pass a path exactly as bit printed it.`,
+    );
+    expect(read.bare.nearest[0]).toBe(
+      "POST shop.test:8080/graphql graphql:Mutation.refundOrder",
+    );
+    expect(read.cased.nearest[0]).toBe("GET shop.test:8080/api/orders");
+    // Another target's tree is not this one's.
+    expect(read.other.nearest).toEqual([]);
+  });
+
+  test("nearest paths: most shared words, then fewest extra, then the longest shared start", () => {
+    const existing = [
+      "shop.test:8080",
+      "shop.test:8080/api",
+      "shop.test:8080/api/orders",
+      "GET shop.test:8080/api/orders",
+      "GET shop.test:8080/api/orders/{id}",
+      "POST shop.test:8080/api/cart",
+    ];
+    expect(nearestPaths("GET shop.test:8080/api/orders/17", existing)).toEqual([
+      "GET shop.test:8080/api/orders",
+      "GET shop.test:8080/api/orders/{id}",
+      "shop.test:8080/api/orders",
+    ]);
+    expect(nearestPaths("/api/cart", existing, 1)).toEqual([
+      "POST shop.test:8080/api/cart",
+    ]);
+    expect(nearestPaths("anything", [])).toEqual([]);
+  });
+});
+
+describe("the operator merges path segments into a template", () => {
+  test("two literal segments become one named template: their subtrees merge, assets and observation rows move, an event is logged, and a later asset under a merged segment lands in the template while another literal stays its own node", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/users/alice");
+        yield* endpoint(store, "GET", "/users/bob");
+        yield* endpoint(store, "GET", "/users/alice/orders/3");
+        yield* endpoint(store, "PUT", "/users/bob/avatar");
+        yield* endpoint(store, "GET", "/users/search");
+        const observed = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-users",
+            assets: [
+              { url: `${BASE}/users/alice`, method: "GET", relation: "tested" },
+              { url: `${BASE}/users/bob`, method: "GET", relation: "tested" },
+            ],
+          }),
+        );
+        const before = yield* treeLines(store);
+        const merged = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+          name: "user",
+        });
+        const after = yield* store.surfaceTree(TARGET);
+        // Recorded later: `alice` belongs to the template now, `carol` was never merged.
+        yield* endpoint(store, "DELETE", "/users/alice");
+        yield* endpoint(store, "GET", "/users/carol");
+        const later = yield* treeLines(store);
+        const events = yield* sql<{
+          kind: string;
+          caller_scope: string;
+          payload: string;
+        }>`SELECT kind, caller_scope, payload FROM events
+            WHERE kind LIKE 'surface.%'`;
+        return {
+          observed: observed.observationId,
+          before,
+          merged,
+          after,
+          later,
+          events,
+          rules: yield* sql<{
+            segment: string;
+          }>`SELECT segment FROM surface_segment_rules ORDER BY segment`,
+          rows: yield* count(sql, "observation_nodes"),
+          orphans: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA foreign_key_check",
+          ),
+        };
+      }),
+    );
+    expect(read.before).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/users [namespace] 0/0",
+      "shop.test:8080/users/alice [namespace] 0/0",
+      "GET shop.test:8080/users/alice [operation] 1/1",
+      "shop.test:8080/users/alice/orders [namespace] 0/0",
+      "shop.test:8080/users/alice/orders/{id} [namespace] 0/0",
+      "GET shop.test:8080/users/alice/orders/{id} [operation] 1/0",
+      "shop.test:8080/users/bob [namespace] 0/0",
+      "GET shop.test:8080/users/bob [operation] 1/1",
+      "shop.test:8080/users/bob/avatar [namespace] 0/0",
+      "PUT shop.test:8080/users/bob/avatar [operation] 1/0",
+      "shop.test:8080/users/search [namespace] 0/0",
+      "GET shop.test:8080/users/search [operation] 1/0",
+    ]);
+    expect(read.merged).toBe("shop.test:8080/users/{user}");
+    expect(lines(read.after)).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/users [namespace] 0/0",
+      "shop.test:8080/users/search [namespace] 0/0",
+      "GET shop.test:8080/users/search [operation] 1/0",
+      "shop.test:8080/users/{user} [namespace] 0/0",
+      // Both GET nodes are one, with both assets; the observation counts once.
+      "GET shop.test:8080/users/{user} [operation] 2/1",
+      "shop.test:8080/users/{user}/avatar [namespace] 0/0",
+      "PUT shop.test:8080/users/{user}/avatar [operation] 1/0",
+      "shop.test:8080/users/{user}/orders [namespace] 0/0",
+      "shop.test:8080/users/{user}/orders/{id} [namespace] 0/0",
+      "GET shop.test:8080/users/{user}/orders/{id} [operation] 1/0",
+    ]);
+    const template = read.after.find(
+      (node) => node.path === "shop.test:8080/users/{user}",
+    );
+    expect(template).toMatchObject({
+      template: true,
+      // The operator made it: inference does not send id-like segments here.
+      inferredTemplate: false,
+      members: [
+        { segment: "alice", assets: 2 },
+        { segment: "bob", assets: 2 },
+      ],
+    });
+    // One row per asset link, as before: the observation's two rows are on one node now.
+    expect(read.rows).toBe(2);
+    expect(read.later).toContain(
+      "DELETE shop.test:8080/users/{user} [operation] 1/0",
+    );
+    expect(read.later).toContain(
+      "GET shop.test:8080/users/carol [operation] 1/0",
+    );
+    expect(read.later.some((line) => line.includes("/users/alice"))).toBe(
+      false,
+    );
+    expect(read.rules.map((rule) => rule.segment)).toEqual(["alice", "bob"]);
+    expect(read.events).toHaveLength(1);
+    expect(read.events[0]).toMatchObject({
+      kind: "surface.merged",
+      caller_scope: `${TARGET}/operator`,
+    });
+    expect(JSON.parse(read.events[0]?.payload ?? "{}")).toMatchObject({
+      merged: ["shop.test:8080/users/alice", "shop.test:8080/users/bob"],
+      into: "shop.test:8080/users/{user}",
+    });
+    expect(read.orphans).toEqual([]);
+  });
+
+  test("merging into the inferred template keeps its name and its inference; one literal alone becomes a template; a template can be renamed, and id-like segments still land in it", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/orders/1");
+        yield* endpoint(store, "GET", "/orders/latest");
+        yield* endpoint(store, "GET", "/reports/q3");
+        // A literal into the inferred `{id}`: no name given, so the template keeps its own.
+        const first = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/orders/latest`, `${HOST}/orders/{id}`],
+        });
+        // One literal alone, no name: it becomes `{id}`.
+        const alone = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/reports/q3`],
+        });
+        // Renaming a template is a merge of it alone under a new name.
+        const renamed = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/orders/{id}`],
+          name: "order",
+        });
+        yield* endpoint(store, "GET", "/orders/2");
+        yield* endpoint(store, "GET", "/reports/9");
+        const tree = yield* store.surfaceTree(TARGET);
+        return { first, alone, renamed, tree };
+      }),
+    );
+    expect(read.first).toBe("shop.test:8080/orders/{id}");
+    expect(read.alone).toBe("shop.test:8080/reports/{id}");
+    expect(read.renamed).toBe("shop.test:8080/orders/{order}");
+    expect(lines(read.tree)).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/orders [namespace] 0/0",
+      "shop.test:8080/orders/{order} [namespace] 0/0",
+      "GET shop.test:8080/orders/{order} [operation] 3/0",
+      "shop.test:8080/reports [namespace] 0/0",
+      "shop.test:8080/reports/{id} [namespace] 0/0",
+      "GET shop.test:8080/reports/{id} [operation] 2/0",
+    ]);
+    expect(
+      read.tree
+        .filter((node) => node.template)
+        .map((node) => [node.key, node.inferredTemplate, node.members]),
+    ).toEqual([
+      [
+        "/{order}",
+        true,
+        [
+          { segment: "1", assets: 1 },
+          { segment: "2", assets: 1 },
+          { segment: "latest", assets: 1 },
+        ],
+      ],
+      [
+        "/{id}",
+        false,
+        [
+          { segment: "9", assets: 1 },
+          { segment: "q3", assets: 1 },
+        ],
+      ],
+    ]);
+  });
+
+  test("a merge the tree cannot do is refused in a sentence and changes nothing", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/users/alice");
+        yield* endpoint(store, "GET", "/teams/red");
+        yield* endpoint(store, "GET", "/users/");
+        yield* endpoint(store, "GET", "/orders/1");
+        const before = yield* treeLines(store);
+        const refusals = {
+          none: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, { paths: [] }),
+          ),
+          unknown: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, {
+              paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+            }),
+          ),
+          operation: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, {
+              paths: [`GET ${HOST}/users/alice`],
+            }),
+          ),
+          host: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, { paths: [HOST] }),
+          ),
+          emptySegment: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, { paths: [`${HOST}/users/`] }),
+          ),
+          apart: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, {
+              paths: [`${HOST}/users/alice`, `${HOST}/teams/red`],
+            }),
+          ),
+          name: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, {
+              paths: [`${HOST}/users/alice`],
+              name: "user id",
+            }),
+          ),
+          already: yield* surfaceRefused(
+            store.mergeSurfaceNodes(TARGET, { paths: [`${HOST}/orders/{id}`] }),
+          ),
+        };
+        return {
+          before,
+          after: yield* treeLines(store),
+          refusals,
+          rules: yield* count(sql, "surface_segment_rules"),
+          events: yield* sql<{
+            n: number;
+          }>`SELECT COUNT(*) AS n FROM events WHERE kind LIKE 'surface.%'`,
+        };
+      }),
+    );
+    expect(read.after).toEqual(read.before);
+    expect(read.rules).toBe(0);
+    expect(read.events[0]?.n).toBe(0);
+    expect(read.refusals.none.detail).toContain(
+      "A merge needs at least one node path",
+    );
+    expect(read.refusals.unknown).toMatchObject({
+      reason: "unknown_path",
+      path: "shop.test:8080/users/bob",
+    });
+    // The node above comes first — every word of it is in the path — then its neighbours.
+    expect(read.refusals.unknown.nearest).toEqual([
+      "shop.test:8080/users/",
+      "shop.test:8080/users",
+      "shop.test:8080/users/alice",
+    ]);
+    expect(read.refusals.operation.detail).toContain(
+      "GET shop.test:8080/users/alice is not a path segment",
+    );
+    expect(read.refusals.host.detail).toContain("is not a path segment");
+    expect(read.refusals.emptySegment.detail).toContain(
+      "is not a path segment",
+    );
+    expect(read.refusals.apart.detail).toContain(
+      "shop.test:8080/users/alice and shop.test:8080/teams/red are not under the same node",
+    );
+    expect(read.refusals.name.detail).toContain(
+      "'user id' cannot name a template",
+    );
+    expect(read.refusals.already.detail).toContain(
+      "shop.test:8080/orders/{id} is already that template",
+    );
+    for (const refusal of Object.values(read.refusals)) {
+      if (refusal.reason === "invalid")
+        expect(refusal.detail).toContain("Nothing was changed.");
+    }
+  });
+});
+
+describe("the operator splits segments out of a template", () => {
+  test("a raw segment becomes its own literal node with the assets and observation rows recorded under it, operations declared below its endpoint go with it, the rest stays, and it stays literal for what is recorded later", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/orders/1");
+        yield* endpoint(store, "GET", "/orders/2");
+        yield* endpoint(store, "GET", "/orders/2024");
+        yield* endpoint(store, "GET", "/orders/2024/lines/7");
+        yield* endpoint(store, "POST", "/orders/1/graphql", {
+          protocol: "graphql",
+          key: "Query.lines",
+        });
+        const observed = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-orders",
+            assets: [
+              { url: `${BASE}/orders/1`, method: "GET", relation: "tested" },
+              { url: `${BASE}/orders/2024`, method: "GET", relation: "tested" },
+              {
+                url: `${BASE}/orders/2024/graphql`,
+                method: "POST",
+                relation: "tested",
+                operation: { protocol: "graphql", key: "Query.lines" },
+              },
+              {
+                url: `${BASE}/orders/2024/graphql`,
+                method: "POST",
+                relation: "tested",
+                operation: { protocol: "graphql", key: "Mutation.close" },
+              },
+            ],
+          }),
+        );
+        const before = yield* treeLines(store);
+        const split = yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/orders/{id}`,
+          segments: ["2024", "2024"],
+        });
+        const after = yield* store.surfaceTree(TARGET);
+        // Recorded later under the split segment: literal, and its own ids still template.
+        yield* endpoint(store, "DELETE", "/orders/2024/lines/8");
+        // Another id-like segment still goes to the template.
+        yield* endpoint(store, "GET", "/orders/3");
+        const later = yield* treeLines(store);
+        const byId = new Map(
+          (yield* store.surfaceTree(TARGET)).map((node) => [
+            node.nodeId,
+            node.path,
+          ]),
+        );
+        const rows = yield* sql<{
+          node_id: string;
+        }>`SELECT node_id FROM observation_nodes ORDER BY position`;
+        return {
+          observed: observed.observationId,
+          before,
+          split,
+          after,
+          later,
+          rows: rows.map((row) => byId.get(row.node_id)),
+          events: yield* sql<{
+            kind: string;
+            payload: string;
+          }>`SELECT kind, payload FROM events WHERE kind LIKE 'surface.%'`,
+          rules: yield* sql<{
+            segment: string;
+          }>`SELECT segment FROM surface_segment_rules ORDER BY segment`,
+          orphans: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA foreign_key_check",
+          ),
+        };
+      }),
+    );
+    expect(read.before).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/orders [namespace] 0/0",
+      "shop.test:8080/orders/{id} [namespace] 0/0",
+      "GET shop.test:8080/orders/{id} [operation] 3/1",
+      "shop.test:8080/orders/{id}/graphql [namespace] 0/0",
+      "POST shop.test:8080/orders/{id}/graphql [transport] 2/0",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Mutation [namespace] 0/0",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Mutation.close [operation] 0/1",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Query.lines [operation] 0/1",
+      "shop.test:8080/orders/{id}/lines [namespace] 0/0",
+      "shop.test:8080/orders/{id}/lines/{id} [namespace] 0/0",
+      "GET shop.test:8080/orders/{id}/lines/{id} [operation] 1/0",
+    ]);
+    expect(read.split).toEqual(["shop.test:8080/orders/2024"]);
+    expect(lines(read.after)).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/orders [namespace] 0/0",
+      "shop.test:8080/orders/2024 [namespace] 0/0",
+      "GET shop.test:8080/orders/2024 [operation] 1/1",
+      "shop.test:8080/orders/2024/graphql [namespace] 0/0",
+      "POST shop.test:8080/orders/2024/graphql [transport] 1/0",
+      "POST shop.test:8080/orders/2024/graphql graphql:Mutation [namespace] 0/0",
+      "POST shop.test:8080/orders/2024/graphql graphql:Mutation.close [operation] 0/1",
+      "POST shop.test:8080/orders/2024/graphql graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/orders/2024/graphql graphql:Query.lines [operation] 0/1",
+      "shop.test:8080/orders/2024/lines [namespace] 0/0",
+      "shop.test:8080/orders/2024/lines/{id} [namespace] 0/0",
+      "GET shop.test:8080/orders/2024/lines/{id} [operation] 1/0",
+      "shop.test:8080/orders/{id} [namespace] 0/0",
+      "GET shop.test:8080/orders/{id} [operation] 2/1",
+      "shop.test:8080/orders/{id}/graphql [namespace] 0/0",
+      // The other order's endpoint keeps the operation that was declared on it alone.
+      "POST shop.test:8080/orders/{id}/graphql [transport] 1/0",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Mutation [namespace] 0/0",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Mutation.close [operation] 0/0",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/orders/{id}/graphql graphql:Query.lines [operation] 0/0",
+    ]);
+    expect(
+      read.after.find((node) => node.path === "shop.test:8080/orders/{id}")
+        ?.members,
+    ).toEqual([
+      { segment: "1", assets: 2 },
+      { segment: "2", assets: 1 },
+    ]);
+    // The observation's rows followed their assets: one stayed, three moved.
+    expect(read.rows).toEqual([
+      "GET shop.test:8080/orders/{id}",
+      "GET shop.test:8080/orders/2024",
+      "POST shop.test:8080/orders/2024/graphql graphql:Query.lines",
+      "POST shop.test:8080/orders/2024/graphql graphql:Mutation.close",
+    ]);
+    expect(read.later).toContain(
+      "DELETE shop.test:8080/orders/2024/lines/{id} [operation] 1/0",
+    );
+    expect(read.later).toContain(
+      "GET shop.test:8080/orders/{id} [operation] 3/1",
+    );
+    expect(read.rules.map((rule) => rule.segment)).toEqual(["2024"]);
+    expect(read.events).toHaveLength(1);
+    expect(JSON.parse(read.events[0]?.payload ?? "{}")).toMatchObject({
+      template: "shop.test:8080/orders/{id}",
+      segments: ["2024"],
+      into: ["shop.test:8080/orders/2024"],
+    });
+    expect(read.orphans).toEqual([]);
+  });
+
+  test("splitting every segment out leaves no template; a merge then a split gives the literals back; a split the tree cannot do is refused and changes nothing", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/users/alice");
+        yield* endpoint(store, "GET", "/users/bob");
+        const literal = yield* treeLines(store);
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+          name: "user",
+        });
+        const refusals = {
+          unknownSegment: yield* surfaceRefused(
+            store.splitSurfaceTemplate(TARGET, {
+              path: `${HOST}/users/{user}`,
+              segments: ["alice", "carol"],
+            }),
+          ),
+          none: yield* surfaceRefused(
+            store.splitSurfaceTemplate(TARGET, {
+              path: `${HOST}/users/{user}`,
+              segments: [],
+            }),
+          ),
+          notTemplate: yield* surfaceRefused(
+            store.splitSurfaceTemplate(TARGET, {
+              path: `${HOST}/users`,
+              segments: ["alice"],
+            }),
+          ),
+          operation: yield* surfaceRefused(
+            store.splitSurfaceTemplate(TARGET, {
+              path: `GET ${HOST}/users/{user}`,
+              segments: ["alice"],
+            }),
+          ),
+          unknownPath: yield* surfaceRefused(
+            store.splitSurfaceTemplate(TARGET, {
+              path: `${HOST}/users/{id}`,
+              segments: ["alice"],
+            }),
+          ),
+        };
+        const merged = yield* treeLines(store);
+        const split = yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/users/{user}`,
+          segments: ["bob", "alice"],
+        });
+        return {
+          literal,
+          refusals,
+          merged,
+          split,
+          after: yield* treeLines(store),
+          nodes: yield* count(sql, "surface_nodes"),
+          rules: yield* sql<{
+            segment: string;
+            key: string;
+          }>`SELECT r.segment, n.key FROM surface_segment_rules r
+               JOIN surface_nodes n ON n.id = r.node_id ORDER BY r.segment`,
+        };
+      }),
+    );
+    expect(read.merged).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/users [namespace] 0/0",
+      "shop.test:8080/users/{user} [namespace] 0/0",
+      "GET shop.test:8080/users/{user} [operation] 2/0",
+    ]);
+    expect(read.refusals.unknownSegment.detail).toBe(
+      "No asset under shop.test:8080/users/{user} has the segment 'carol'. Its segments: alice, bob. Nothing was changed.",
+    );
+    expect(read.refusals.none.detail).toContain(
+      "A split names the raw segments to take out. Its segments: alice, bob.",
+    );
+    expect(read.refusals.notTemplate.detail).toContain(
+      "shop.test:8080/users is not a template",
+    );
+    expect(read.refusals.operation.detail).toContain("is not a template");
+    expect(read.refusals.unknownPath).toMatchObject({
+      reason: "unknown_path",
+      nearest: expect.arrayContaining(["shop.test:8080/users/{user}"]),
+    });
+    expect(read.split).toEqual([
+      "shop.test:8080/users/bob",
+      "shop.test:8080/users/alice",
+    ]);
+    // The template is gone with its last segment, and the tree is the literal one again.
+    expect(read.after).toEqual(read.literal);
+    expect(read.nodes).toBe(6);
+    // Each segment is pinned to its literal node now.
+    expect(read.rules).toEqual([
+      { segment: "alice", key: "/alice" },
+      { segment: "bob", key: "/bob" },
+    ]);
+  });
+});
