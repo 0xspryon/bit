@@ -816,6 +816,21 @@ const observationsWord = (count: number): string =>
 /**
  * How many lines the API structure prints before it stops, in the briefing and in
  * `read_surface` alike (ST2 review 1, L1; review 2, F2).
+ *
+ * **Known limitations of the cut (ST2 review 3, R1 and R4).**
+ *
+ * - **A level wider than the cap cannot be listed whole.** `read_surface(path, depth 1)` on a
+ *   node with more than 149 children prints 149 of them and the closing line; the rest are
+ *   reachable only by a path the agent already has (an observation's flow, an intent's
+ *   nodes). This is the case that bites GraphQL, JSON-RPC and MCP, whose trees are shallow
+ *   but wide — a schema's `Mutation` type with hundreds of fields. An `after` cursor on
+ *   `read_surface` is planned for ST3; until then nothing tells the operator a listing was
+ *   cut.
+ * - **The "always" lines sit outside the cap.** Hosts and the nodes unfinished intents name
+ *   (with their ancestors) are never dropped, so a target with hundreds of hosts (a wildcard
+ *   scope) or hundreds of open intents gives a section of that many lines in every briefing
+ *   and in `read_surface({})`. The tree was designed around one host; left as is by the
+ *   operator (2026-12-02) and deferred to v2 — see `docs/v2-roadmap.md` §7.
  */
 export const STRUCTURE_MAX_LINES = 150;
 

@@ -9,7 +9,10 @@
  * - `read_surface(path?, depth?)` — the skeleton: one line per node with its counts. The
  *   goal agent's and every planner stage's: a briefing's API structure prints only the part
  *   of the tree its goal has something on (ST2 review 1, L1), and this lists the rest —
- *   150 lines of it a call, by the briefing's own cut (ST2 review 2, F2, F3).
+ *   150 lines of it a call, by the briefing's own cut (ST2 review 2, F2, F3). It has no
+ *   cursor yet, so a level wider than the cut cannot be paged, and hosts and open intents'
+ *   nodes are kept past the cut: both are known limitations, written up at
+ *   `STRUCTURE_MAX_LINES` in `briefing/goalBriefing.ts`.
  *
  * One implementation for every role that has them — a worker, a planner stage of either
  * kind, the goal agent — because what a node holds does not depend on who asks. What does
