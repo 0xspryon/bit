@@ -250,6 +250,10 @@ export const intentSkillsLine = (skills: readonly string[]): string =>
  * Its instruction to read is in its system prompt, which a compaction does not touch; what
  * the reads returned and the cursors it kept are not, and a cursor kept from a summary
  * would hide what the summary dropped.
+ *
+ * Not said to a worker that is being asked to stop (ST2 review 1, N5): one winding down,
+ * or one whose message carries the hand-off request (`afterCompactionMessage`), is told
+ * "Start nothing new", and a round of reads is something new.
  */
 export const PULLED_READS_LINE =
   "Your earlier reads may be gone; read your intent's nodes again without a cursor.";
@@ -352,7 +356,9 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
     id: "reads",
     at: ["after-compaction"],
     lines: (session) =>
-      session.role === "worker" && session.pulledReads === true
+      session.role === "worker" &&
+      session.pulledReads === true &&
+      session.windDown === undefined
         ? [PULLED_READS_LINE]
         : [],
   },

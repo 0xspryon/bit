@@ -202,6 +202,48 @@ describe("what a worker is told after a compaction", () => {
     ).toEqual(["after-compaction"]);
   });
 
+  test("a worker that is being asked to stop is not sent back to its reads: not while a wind-down is in progress, and not in the message that carries the hand-off request (ST2 review 1, N5)", () => {
+    const pulled: SessionState = {
+      role: "worker",
+      attemptId: "att-1",
+      pulledReads: true,
+    };
+    // Winding down: told to start nothing new, and nothing about reads.
+    const winding = sessionStateText(
+      { ...pulled, windDown: { why: "compactions" } },
+      "after-compaction",
+    );
+    expect(winding).toContain("A WIND-DOWN IS IN PROGRESS.");
+    expect(winding).toContain("Start nothing new.");
+    expect(winding).not.toContain(PULLED_READS_LINE);
+
+    // An ordinary compaction says it; the one that asks for the hand-off does not, and
+    // keeps everything else the state says.
+    const ordinary = afterCompactionMessage(TEMPLATE, {
+      session: { ...FINDING, pulledReads: true },
+      count: 2,
+      resendState: true,
+    });
+    expect(ordinary.split(PULLED_READS_LINE)).toHaveLength(2);
+    const handOff = afterCompactionMessage(TEMPLATE, {
+      session: { ...FINDING, pulledReads: true },
+      count: 3,
+      resendState: true,
+      handOff: true,
+    });
+    expect(handOff).not.toContain(PULLED_READS_LINE);
+    expect(handOff).toContain(HAND_OFF_HEADING);
+    expect(handOff).toContain("Start nothing new.");
+    expect(handOff).toContain("YOUR INTENT (int-8)");
+    expect(handOff).toContain(TASK_UNCHANGED_LINE);
+    // Apart from the header's count, the request and that one line, the two are the same.
+    expect(
+      handOff
+        .replace(`\n\n${handOffRequest({ count: 3, kind: "finding" })}`, "")
+        .replace("(compaction 3 of", "(compaction 2 of"),
+    ).toBe(ordinary.replace(`${PULLED_READS_LINE}\n\n`, ""));
+  });
+
   test("an exploration intent has no kind section, so how it ends is said in a line of its own — after a compaction only", () => {
     const session: SessionState = {
       role: "worker",

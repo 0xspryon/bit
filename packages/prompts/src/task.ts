@@ -72,10 +72,12 @@ export interface TaskIntent {
  * ST2): the reads to make before the task's first step. Its system prompt says the same in
  * full (`workerPulledReads`); it is said again here because a weak model that has just read
  * its task works from the task — measured live, Haiku read its task and started on its first
- * step without the reads its instructions asked for.
+ * step without the reads its instructions asked for. It says to read without `since` this
+ * first time (ST2 review 1, L3): a cursor carried over from anywhere would hide what is
+ * already there.
  */
 export const WORKER_READ_FIRST =
-  "bit hands you no earlier observations of this goal: you read them yourself. Before the first step of the task below, for each path in nodes, call read_node_observations(path), then read_ancestor_observations(path). Your instructions say the rest, under READ WHAT IS ALREADY RECORDED.";
+  "bit hands you no earlier observations of this goal: you read them yourself. Before the first step of the task below, for each path in nodes, call read_node_observations(path), then read_ancestor_observations(path) — this first time without since, so you get everything a node holds: a read with a cursor returns only what is new. Your instructions say the rest, under READ WHAT IS ALREADY RECORDED.";
 
 /** A worker's task: its intent, its neighbours and its briefing. */
 export const workerTaskBody = (input: {
