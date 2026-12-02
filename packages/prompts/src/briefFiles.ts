@@ -367,18 +367,62 @@ export const briefTemplate = (
   const spec = builtInBrief(moment);
   if (spec === undefined) throw new Error(`bit defines no brief ${moment}`);
   if (body === undefined || body.trim() === "") return spec.builtIn;
+  const stored = storedBrief(spec, body);
+  return "problem" in stored ? spec.builtIn : stored.template;
+};
+
+/**
+ * A stored body as bit would send it, or why it does not. One function for what is sent
+ * ({@link briefTemplate}) and for what the Briefs page says is sent
+ * ({@link storedBriefProblem}), so the two cannot disagree.
+ *
+ * A stored body today's rules would not offer is not sent (F5 review 3, L1): a body loaded
+ * before a rule existed — a required placeholder wrapped over two lines — would otherwise
+ * stay "the text bit last loaded" after its file was refused.
+ */
+const storedBrief = (
+  spec: BriefSpec,
+  body: string,
+): { readonly template: PromptTemplate } | { readonly problem: string } => {
   const parsed = parseBriefBody(body);
-  if (parsed.inline.length > 0 || parsed.unknown.length > 0)
-    return spec.builtIn;
+  const blocks = [
+    ...[...new Set(parsed.inline)].map(
+      (name) =>
+        `locked block {{ B.${name} }} stands inside a line: a block is alone on its line`,
+    ),
+    ...[...new Set(parsed.unknown)].map(
+      (name) =>
+        `unknown locked block {{ B.${name} }}: ${spec.id}'s blocks are ${blocksWords(spec)}`,
+    ),
+  ];
+  if (blocks.length > 0) return { problem: blocks.join("; ") };
   const template = withLockedBlocks(
     normalise(parsed.template),
     spec,
     spec.builtIn,
   );
-  // A stored body today's rules would not offer is not sent either (F5 review 3, L1): a
-  // body loaded before a rule existed — a required placeholder wrapped over two lines —
-  // would otherwise stay "the text bit last loaded" after its file was refused.
-  return validate(template, spec).length > 0 ? spec.builtIn : template;
+  const problems = validate(template, spec).map((problem) =>
+    problemWords(problem, spec),
+  );
+  return problems.length > 0 ? { problem: problems.join("; ") } : { template };
+};
+
+/**
+ * Why the body bit stores for a moment is **not sent** — it breaks a rule a file is checked
+ * against now, in the words a scan uses for a file — or `undefined` when it is sent, or
+ * when nothing is stored. bit sends its built-in text for the moment instead, and the
+ * Briefs page says so with this reason (PC review 1, PC-5): it used to say the stored text
+ * was being sent.
+ */
+export const storedBriefProblem = (
+  moment: PromptBriefId,
+  body: string | undefined,
+): string | undefined => {
+  const spec = builtInBrief(moment);
+  if (spec === undefined) throw new Error(`bit defines no brief ${moment}`);
+  if (body === undefined || body.trim() === "") return undefined;
+  const stored = storedBrief(spec, body);
+  return "problem" in stored ? stored.problem : undefined;
 };
 
 /* ── What bit sends, with mock data (A10 B5) ────────────────────────────────── */

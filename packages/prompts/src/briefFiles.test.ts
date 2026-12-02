@@ -10,6 +10,7 @@ import {
   briefPreview,
   briefScenarios,
   briefTemplate,
+  storedBriefProblem,
   briefTextHash,
   builtInBrief,
   defaultBriefRevision,
@@ -219,6 +220,30 @@ describe("a file bit cannot use is not offered, with the reason (A10 B6)", () =>
     );
     // What "the text bit last loaded" could hold from before the check: never sent now.
     expect(briefTemplate("next-worker-handoff", wrapped)).toEqual(spec.builtIn);
+    // And bit can say why, in a scan's words (PC review 1, PC-5): the Briefs row reads
+    // this, so what it says is sent is what is sent.
+    expect(storedBriefProblem("next-worker-handoff", wrapped)).toContain(
+      "{{ V.intent_thesis }}",
+    );
+    expect(
+      storedBriefProblem(
+        "next-worker-handoff",
+        briefBodyText(spec.builtIn).replace(
+          "{{ B.scope }}",
+          "see {{ B.scope }}",
+        ),
+      ),
+    ).toBe(
+      "locked block {{ B.scope }} stands inside a line: a block is alone on its line",
+    );
+    // Nothing stored, or a body that passes: no problem, and that body is what is sent.
+    expect(
+      storedBriefProblem("next-worker-handoff", undefined),
+    ).toBeUndefined();
+    expect(storedBriefProblem("next-worker-handoff", "  ")).toBeUndefined();
+    expect(
+      storedBriefProblem("next-worker-handoff", briefBodyText(spec.builtIn)),
+    ).toBeUndefined();
     // A body the rules accept is still the one sent.
     const reworded = briefBodyText(spec.builtIn).replace(
       "You are the next",

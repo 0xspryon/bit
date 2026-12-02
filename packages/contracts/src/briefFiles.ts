@@ -62,8 +62,17 @@ export const BriefRowView = Schema.Struct({
   unknownVariables: Schema.Array(Schema.String),
   /** Files in the folder naming this moment that are not offered (and are not its own). */
   notOffered: Schema.Array(BriefFileProblem),
-  /** What bit sends for it now: its stored text, or its own. */
+  /**
+   * What bit sends for it now: its stored text, or its own — `builtin` also when a stored
+   * text is there and is not sent ({@link BriefRowView.fields.storedProblem}).
+   */
   sending: Schema.Literals(["stored", "builtin"]),
+  /**
+   * Why its stored text is **not sent**: it breaks a rule a brief is checked against now —
+   * loaded before the rule existed, say — so bit sends its built-in text instead (PC review
+   * 1, PC-5). Null when the stored text is sent, and when none is stored.
+   */
+  storedProblem: Schema.NullOr(Schema.String),
 });
 export type BriefRowView = typeof BriefRowView.Type;
 

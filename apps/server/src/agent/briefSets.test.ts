@@ -347,6 +347,79 @@ describe("files bit cannot use (A10 B6)", () => {
     expect(plan.deletable).toBe(false);
   });
 
+  test("a stored text that no longer passes bit's rules is not sent, and its row says so: bit's text, with why — before the file is read again and after it is refused (PC review 1, PC-5)", async () => {
+    const w = await world();
+    await w.refresh();
+    const moment = "next-worker-handoff";
+    const row = async () =>
+      (
+        await w.run((fleet, stores) => briefFolderView(fleet, stores, "acme"))
+      ).briefs.find((each) => each.moment === moment)!;
+    /** Where its file stands and what is sent, whatever a scan marked new or changed. */
+    const shown = (each: { state: string | null; sending: string }) =>
+      `${each.state ?? "-"}:${each.sending}`;
+    // Loaded and sent: nothing to say.
+    expect(shown(await row())).toBe("loaded:stored");
+    expect((await row()).storedProblem).toBeNull();
+
+    // A body as a database from before the rule can hold it: a required placeholder
+    // wrapped over two lines, which the renderer would send as typed.
+    const wrapped = bitsBody(moment).replace(
+      "{{ V.intent_thesis }}",
+      "{{ V.intent_thesis\n}}",
+    );
+    const db = new Database(
+      join(w.root, "fleet", "targets", "acme", "hunt.sqlite"),
+    );
+    try {
+      db.run("UPDATE brief_records SET body = ? WHERE moment = ?", [
+        wrapped,
+        moment,
+      ]);
+    } finally {
+      db.close();
+    }
+    const PROBLEM = "missing required variable {{ V.intent_thesis }}";
+    // Its file's state has not moved — still "loaded" — and the row no longer says the
+    // stored text is sent.
+    const stale = await row();
+    expect(shown(stale)).toBe("loaded:builtin");
+    expect(stale.storedProblem).toBe(PROBLEM);
+    expect(stale.notOffered).toEqual([]);
+    // What the row says is what is sent: bit's own text.
+    expect(
+      sameTemplate(await w.sent(moment), builtInBrief(moment)!.builtIn),
+    ).toBe(true);
+    const detail = await w.run((fleet, stores) =>
+      briefDetail(fleet, stores, "acme", moment),
+    );
+    expect(detail.brief.sending).toBe("builtin");
+    expect(detail.brief.storedProblem).toBe(PROBLEM);
+    // The File tab still shows the stored body, as loaded.
+    expect(detail.body).toBe(wrapped);
+
+    // The file itself now says the same and is refused: the row still does not claim the
+    // last loaded text is sent.
+    writeFileSync(join(w.briefs, `${moment}.md`), brief(moment, wrapped));
+    const refused = (await w.refresh()).briefs.find(
+      (each) => each.moment === moment,
+    )!;
+    expect(shown(refused)).toBe("file_not_offered:builtin");
+    expect(refused.storedProblem).toBe(PROBLEM);
+    expect(refused.notOffered.map((each) => each.problem)).toEqual([PROBLEM]);
+
+    // A file that passes is read: sent again, and the row says so.
+    writeFileSync(
+      join(w.briefs, `${moment}.md`),
+      brief(moment, bitsBody(moment).replace("You are", "You are now")),
+    );
+    const fixed = (await w.refresh()).briefs.find(
+      (each) => each.moment === moment,
+    )!;
+    expect(fixed.sending).toBe("stored");
+    expect(fixed.storedProblem).toBeNull();
+  });
+
   test("an unreadable file is not offered and never counts as missing", async () => {
     if (process.getuid?.() === 0) return;
     const w = await world();
