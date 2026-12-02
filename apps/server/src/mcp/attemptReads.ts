@@ -240,19 +240,25 @@ export const attemptCompactionWire = (
 };
 
 /**
- * bit wound this attempt down for its own compactions (findings loop PC), and it is over:
- * the one stop that is neither the operator's nor a planner's (PC fix 1, PC-4).
+ * bit ended this attempt for its own compactions (findings loop PC): the one stop that is
+ * neither the operator's nor a planner's (PC fix 1, PC-4). Three things have to hold. It
+ * was wound down for its compactions. It is **over** — one still running inside that
+ * wind-down has not been stopped by anyone yet. And it did **not end with its worker's own
+ * verdict** (PC fix 2, R2-7): a worker that settled its intent inside the wind-down ended
+ * its attempt itself, and its verdict is what the attempt came to — bit ended only the one
+ * that ended without a verdict, or that it stopped by force.
  */
 export const endedForCompactions = (
   row: Pick<
     AttemptRow,
-    "status" | "stopped_at" | "wind_down_at" | "wind_down_why"
+    "status" | "stopped_at" | "wind_down_at" | "wind_down_why" | "end_verdict"
   >,
 ): boolean =>
   row.stopped_at === null &&
   row.wind_down_at !== null &&
   row.wind_down_why === "compactions" &&
-  row.status !== "running";
+  row.status !== "running" &&
+  row.end_verdict === null;
 
 export const ListAttemptsOutcome = Schema.Struct({
   intent_id: Schema.String,

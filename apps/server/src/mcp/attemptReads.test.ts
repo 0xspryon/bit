@@ -128,6 +128,51 @@ describe("an attempt's folder (thin briefing 5)", () => {
     expect("uncertain_calls" in (await seedAndRead(undefined))).toBe(false);
   });
 
+  test("stopped_by is bit only for an attempt bit ended for its compactions: over, wound down for them, and not ended with its worker's own verdict (PC fix 2, R2-7)", async () => {
+    const seeded = await seedRow();
+    const woundDown = {
+      ...seeded,
+      wind_down_at: 1_800_000_000_000,
+      wind_down_why: "compactions",
+    };
+    const stop = (row: typeof seeded) => {
+      const wire = attemptWire(row, 1, []);
+      return [wire.stopped_by, wire.stop_reason, wire.stopped_by_operator];
+    };
+    // Still running inside that wind-down: nobody has stopped it yet.
+    expect(woundDown.status).toBe("running");
+    expect(stop(woundDown)).toEqual([null, null, false]);
+    // Over without a verdict — its handoff answer, or bit's force-stop: bit ended it.
+    expect(stop({ ...woundDown, status: "interrupted" })).toEqual([
+      "bit",
+      "compactions",
+      false,
+    ]);
+    // Over with its worker's own verdict, given inside the wind-down: the worker ended it.
+    expect(
+      stop({
+        ...woundDown,
+        status: "succeeded",
+        end_verdict: "negative",
+        end_at: 1_800_000_060_000,
+        end_reason: "Every redemption after the first was refused.",
+      }),
+    ).toEqual([null, null, false]);
+    // Wound down for the goal's pause, not for its compactions: not bit's stop either.
+    expect(
+      stop({ ...woundDown, wind_down_why: "paused", status: "interrupted" }),
+    ).toEqual([null, null, false]);
+    // The operator's Stop inside the wind-down stays the operator's.
+    expect(
+      stop({
+        ...woundDown,
+        status: "interrupted",
+        stopped_at: 1_800_000_030_000,
+        stop_reason: "Enough.",
+      }),
+    ).toEqual(["operator", "Enough.", true]);
+  });
+
   test("a Positive verdict whose positive was dismissed is not the attempt's result; one with a positive left standing is (F4 review 1, L1)", async () => {
     const row = {
       ...(await seedRow()),
