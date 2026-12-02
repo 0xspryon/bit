@@ -16,7 +16,9 @@
  * or a literal node, in that order — and after that the asset stays where it hangs, which is
  * what lets a merge or split move it without the next write moving it back. The one move a
  * write makes is a gRPC declaration: an asset first recorded as a plain endpoint hangs on
- * its method node, and is re-hung on its gRPC method when one is declared.
+ * its method node, and is re-hung on its gRPC method when one is declared. An endpoint is
+ * a gRPC method or it carries operations of other protocols, never both: the declaration
+ * that would make it both is refused ({@link SurfaceOperations.declarationConflict}).
  *
  * ## The operator's corrections
  *
@@ -566,6 +568,70 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     );
   });
 
+  /** A node's path, read up its parents: for a write, which has no tree loaded. */
+  const nodePath = Effect.fnUntraced(function* (nodeId: string) {
+    const chain: NodeRow[] = [];
+    let next: string | null = nodeId;
+    while (next !== null) {
+      const node: Option.Option<NodeRow> = yield* inTx(selectNode(next));
+      if (Option.isNone(node)) break;
+      chain.unshift(node.value);
+      next = node.value.parent_id;
+    }
+    return surfaceNodePath(chain);
+  });
+
+  /**
+   * Why one declared operation contradicts where its asset already hangs, or undefined.
+   *
+   * gRPC is the one protocol that moves an asset: a gRPC method **is** the endpoint, and the
+   * asset hangs on it under the host. So an endpoint is a gRPC method or it carries
+   * operations of other protocols, never both (ST1 review 1, L1) — re-hanging an asset that
+   * carries `graphql` operations would leave the observation rows on them off its chain,
+   * and a `graphql` operation below a gRPC method has no path the grammar describes.
+   * `graphql` beside `jsonrpc` or `mcp` on one endpoint is no contradiction: a gateway
+   * carries both, under one transport.
+   */
+  const contradictionOf = Effect.fnUntraced(function* (
+    placed: NodeRow,
+    operation: OperationIdentity,
+  ) {
+    if (operation.steps.length === 0) return undefined;
+    if (operation.protocol === "grpc") {
+      if (placed.protocol !== "rest") return undefined;
+      const carried = [
+        ...new Set(
+          (yield* inTx(selectChildren(placed.id)))
+            .map((child) => child.protocol)
+            .filter((protocol) => protocol !== null && protocol !== "rest"),
+        ),
+      ];
+      return carried.length === 0
+        ? undefined
+        : `this endpoint already carries ${carried.join(" and ")} operations, so it cannot also be the gRPC method ${operation.key}: a gRPC method is the whole endpoint and carries nothing else. Declare what it carries as ${carried.join(" or ")}, or leave operation out`;
+    }
+    if (placed.protocol !== "grpc") return undefined;
+    const path = yield* nodePath(placed.id);
+    const method = path.slice(path.indexOf(" grpc:") + " grpc:".length);
+    return `this endpoint is recorded as the gRPC method ${method}, which is the whole endpoint: it carries no ${operation.protocol} operation. Send protocol grpc with key ${method}, or leave operation out`;
+  });
+
+  /**
+   * Why declaring one operation on an asset would contradict what is recorded of it (see
+   * {@link contradictionOf}), or undefined — an asset not placed yet contradicts nothing.
+   * Read by `record_asset` and `record_observation` before they write, so the call is
+   * refused with the sentence and nothing is written.
+   */
+  const declarationConflict = Effect.fnUntraced(function* (input: {
+    readonly assetId: string;
+    readonly operation: OperationIdentity;
+  }) {
+    const placed = yield* inTx(selectPlacement(input.assetId));
+    return Option.isNone(placed)
+      ? undefined
+      : yield* contradictionOf(placed.value, input.operation);
+  });
+
   /**
    * Places one asset in the tree, in the caller's transaction, and answers the node an
    * observation link to it is recorded on: the declared operation's node, or — with none
@@ -579,8 +645,11 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * - A declared `grpc` operation is the host's own (`grpc:/…`), and the asset hangs on it:
    *   one first recorded as a plain endpoint is re-hung, with the observation rows it had.
    *
-   * Nothing here refuses: a key's grammar was checked by `operationIdentityOf` before
-   * anything was written.
+   * Nothing here refuses: a key's grammar was checked by `operationIdentityOf` and a
+   * contradicting declaration by {@link declarationConflict}, both before anything was
+   * written. A contradiction that still arrives — an observation whose triage outlasted
+   * another worker's declaration on the same endpoint — is recorded on the asset's own
+   * node, where it hangs, and adds nothing.
    */
   const placeAsset = Effect.fnUntraced(function* (input: {
     readonly targetId: string;
@@ -602,9 +671,13 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const placed = yield* inTx(selectPlacement(assetId));
     let own: { readonly id: string; readonly level: SurfaceLevel };
     let protocol: OperationProtocol | null;
+    let contradicted = false;
     if (Option.isSome(placed)) {
       own = placed.value;
       protocol = placed.value.protocol;
+      contradicted =
+        input.operation !== undefined &&
+        (yield* contradictionOf(placed.value, input.operation)) !== undefined;
     } else {
       const nodeId =
         identity.kind === "host" ||
@@ -633,7 +706,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     if (
       operation === undefined ||
       operation.steps.length === 0 ||
-      identity.kind === "host"
+      identity.kind === "host" ||
+      contradicted
     ) {
       return { nodeId: own.id, recordedOn: own.id };
     }
@@ -1346,6 +1420,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   return {
     /** Places one asset in the tree; inside the caller's transaction. */
     placeAsset,
+    /** Why a declared operation contradicts its asset's place; inside the caller's. */
+    declarationConflict,
+    /** One node's path; inside the caller's transaction. */
+    nodePath,
     /** Writes the nodes one observation is recorded on; inside the caller's transaction. */
     linkObservationNodes,
     surfaceTree,

@@ -796,6 +796,250 @@ describe("nodes from recorded assets", () => {
     expect(read.assets).toBe(3);
   });
 
+  test("an endpoint is a gRPC method or it carries other protocols' operations, never both: the declaration that would make it both is refused with why and what to send, and nothing is written", async () => {
+    const GRPC = { protocol: "grpc", key: "/a.B/M" } as const;
+    const GRAPHQL = { protocol: "graphql", key: "Query.orders" } as const;
+    const link = (
+      path: string,
+      declared?: {
+        readonly protocol: "grpc" | "graphql";
+        readonly key: string;
+      },
+    ) => ({
+      url: `${BASE}${path}`,
+      method: "POST",
+      relation: "tested" as const,
+      ...(declared === undefined ? {} : { operation: declared }),
+    });
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const counts = Effect.gen(function* () {
+          return {
+            assets: yield* count(sql, "assets"),
+            discoveries: yield* count(sql, "asset_discoveries"),
+            nodes: yield* count(sql, "surface_nodes"),
+            rows: yield* count(sql, "observation_nodes"),
+            observations: yield* count(sql, "observations"),
+            receipts: yield* count(sql, "command_receipts"),
+            events: yield* count(sql, "events"),
+          };
+        });
+        // One endpoint carries GraphQL and JSON-RPC: a gateway does, and that is no
+        // contradiction. An observation is recorded on its GraphQL operation.
+        yield* endpoint(store, "POST", "/a.B/M", GRAPHQL);
+        yield* endpoint(store, "POST", "/a.B/M", {
+          protocol: "jsonrpc",
+          key: "orders.list",
+        });
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: nextOperation(),
+            assets: [link("/a.B/M", GRAPHQL)],
+          }),
+        );
+        // Another endpoint is a gRPC method.
+        yield* endpoint(store, "POST", "/c.D/N", {
+          protocol: "grpc",
+          key: "/c.D/N",
+        });
+        const before = { tree: yield* treeLines(store), counts: yield* counts };
+        const refusals = {
+          // gRPC on the endpoint that carries GraphQL and JSON-RPC.
+          grpcAsset: yield* refused(endpoint(store, "POST", "/a.B/M", GRPC)),
+          grpcObservation: yield* refused(
+            store.recordObservation(
+              CALLER,
+              multiCaseInput({
+                operationId: nextOperation(),
+                assets: [link("/login"), link("/a.B/M", GRPC)],
+              }),
+            ),
+          ),
+          // GraphQL on the endpoint that is a gRPC method.
+          graphqlAsset: yield* refused(
+            endpoint(store, "POST", "/c.D/N", GRAPHQL),
+          ),
+          graphqlObservation: yield* refused(
+            store.recordObservation(
+              CALLER,
+              multiCaseInput({
+                operationId: nextOperation(),
+                assets: [link("/c.D/N", GRAPHQL)],
+              }),
+            ),
+          ),
+          // One observation listing a new endpoint both ways, in either order.
+          bothWays: yield* refused(
+            store.recordObservation(
+              CALLER,
+              multiCaseInput({
+                operationId: nextOperation(),
+                assets: [
+                  link("/e.F/O", { protocol: "grpc", key: "/e.F/O" }),
+                  { ...link("/e.F/O", GRAPHQL), relation: "used" },
+                ],
+              }),
+            ),
+          ),
+          bothWaysReversed: yield* refused(
+            store.recordObservation(
+              CALLER,
+              multiCaseInput({
+                operationId: nextOperation(),
+                assets: [
+                  link("/e.F/O", GRAPHQL),
+                  link("/e.F/O", { protocol: "grpc", key: "/e.F/O" }),
+                ],
+              }),
+            ),
+          ),
+        };
+        const after = { tree: yield* treeLines(store), counts: yield* counts };
+        // What is no contradiction still goes through: the same declaration again, `rest`
+        // on a gRPC method, and a plain link to one.
+        yield* endpoint(store, "POST", "/c.D/N", {
+          protocol: "grpc",
+          key: "c.D/N",
+        });
+        yield* endpoint(store, "POST", "/c.D/N", {
+          protocol: "rest",
+          key: "POST /c.D/N",
+        });
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: nextOperation(),
+            assets: [link("/c.D/N"), link("/a.B/M", GRAPHQL)],
+          }),
+        );
+        return { before, refusals, after, later: yield* treeLines(store) };
+      }),
+    );
+    expect(read.before.tree).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080 grpc:/ [transport] 0/0",
+      "shop.test:8080 grpc:/c [namespace] 0/0",
+      "shop.test:8080 grpc:/c.D [namespace] 0/0",
+      "shop.test:8080 grpc:/c.D/N [operation] 1/0",
+      "shop.test:8080/a.B [namespace] 0/0",
+      "shop.test:8080/a.B/M [namespace] 0/0",
+      "POST shop.test:8080/a.B/M [transport] 1/0",
+      "POST shop.test:8080/a.B/M graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/a.B/M graphql:Query.orders [operation] 0/1",
+      "POST shop.test:8080/a.B/M jsonrpc:orders [namespace] 0/0",
+      "POST shop.test:8080/a.B/M jsonrpc:orders.list [operation] 0/0",
+    ]);
+    // Six refusals, and the file is what it was: no asset, discovery, node, row,
+    // observation, receipt or event.
+    expect(read.after).toEqual(read.before);
+    expect(read.refusals.grpcAsset.reason).toBe("invalid");
+    expect(read.refusals.grpcAsset.detail).toBe(
+      "operation: this endpoint already carries graphql and jsonrpc operations, so it cannot also be the gRPC method /a.B/M: a gRPC method is the whole endpoint and carries nothing else. Declare what it carries as graphql or jsonrpc, or leave operation out. Nothing was recorded",
+    );
+    expect(read.refusals.grpcObservation.detail).toBe(
+      "assets[1].operation: this endpoint already carries graphql and jsonrpc operations, so it cannot also be the gRPC method /a.B/M: a gRPC method is the whole endpoint and carries nothing else. Declare what it carries as graphql or jsonrpc, or leave operation out. Nothing was recorded: fix that entry's operation or leave it out, and send the observation again",
+    );
+    expect(read.refusals.graphqlAsset.detail).toBe(
+      "operation: this endpoint is recorded as the gRPC method /c.D/N, which is the whole endpoint: it carries no graphql operation. Send protocol grpc with key /c.D/N, or leave operation out. Nothing was recorded",
+    );
+    expect(read.refusals.graphqlObservation.detail).toContain(
+      "assets[0].operation: this endpoint is recorded as the gRPC method /c.D/N",
+    );
+    for (const refusal of [
+      read.refusals.bothWays,
+      read.refusals.bothWaysReversed,
+    ]) {
+      expect(refusal.detail).toBe(
+        "assets[1].operation: this observation lists POST http://shop.test:8080/e.F/O as the gRPC method /e.F/O and with a graphql operation; a gRPC method is the whole endpoint and carries nothing else, so it is one or the other. Nothing was recorded: fix that entry's operation or leave it out, and send the observation again",
+      );
+    }
+    // The gRPC method took the plain link, and the gateway its GraphQL operation again.
+    expect(read.later).toContain("shop.test:8080 grpc:/c.D/N [operation] 1/1");
+    expect(read.later).toContain(
+      "POST shop.test:8080/a.B/M graphql:Query.orders [operation] 0/2",
+    );
+    expect(read.later).toHaveLength(read.before.tree.length);
+  });
+
+  test("a triaged positive: a contradicting declaration is refused before a triage run is spent; one that only arises while the triager runs does not fail the settle, and is recorded on the asset's own node", async () => {
+    const positive = (operationId: string, path: string) =>
+      multiCaseInput({
+        operationId,
+        outcome: "positive",
+        assets: [
+          {
+            url: `${BASE}${path}`,
+            method: "POST",
+            relation: "tested",
+            operation: { protocol: "graphql", key: "Query.orders" },
+          },
+        ],
+      });
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "POST", "/c.D/N", {
+          protocol: "grpc",
+          key: "/c.D/N",
+        });
+        // Known before the triage: refused, and no claim is persisted.
+        const known = yield* refused(
+          store.beginTriage(CALLER, positive("tri-known", "/c.D/N")),
+        );
+        const claims = yield* count(sql, "observation_triage");
+        // Not known yet: the endpoint is new when the claim is accepted …
+        const begun = yield* store.beginTriage(
+          CALLER,
+          positive("tri-late", "/e.F/O"),
+        );
+        if (begun._tag !== "started")
+          return yield* Effect.die(new Error(`not started: ${begun._tag}`));
+        // … and another call declares it a gRPC method while the triager runs.
+        yield* endpoint(store, "POST", "/e.F/O", {
+          protocol: "grpc",
+          key: "/e.F/O",
+        });
+        const settled = yield* store.settleTriage(begun.triageId, {
+          status: "valid",
+          reason: "holds",
+        });
+        const byId = new Map(
+          (yield* store.surfaceTree(TARGET)).map((node) => [
+            node.nodeId,
+            node.path,
+          ]),
+        );
+        const rows = yield* sql<{
+          node_id: string;
+        }>`SELECT node_id FROM observation_nodes`;
+        return {
+          known,
+          claims,
+          settled: settled._tag,
+          tree: yield* treeLines(store),
+          rows: rows.map((row) => byId.get(row.node_id)),
+        };
+      }),
+    );
+    expect(read.known.detail).toContain(
+      "assets[0].operation: this endpoint is recorded as the gRPC method /c.D/N",
+    );
+    expect(read.claims).toBe(0);
+    expect(read.settled).toBe("recorded");
+    // No `grpc:/e.F/O.graphql:…` node: the row is on the method the asset hangs on.
+    expect(read.tree).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080 grpc:/ [transport] 0/0",
+      "shop.test:8080 grpc:/c [namespace] 0/0",
+      "shop.test:8080 grpc:/c.D [namespace] 0/0",
+      "shop.test:8080 grpc:/c.D/N [operation] 1/0",
+      "shop.test:8080 grpc:/e [namespace] 0/0",
+      "shop.test:8080 grpc:/e.F [namespace] 0/0",
+      "shop.test:8080 grpc:/e.F/O [operation] 1/1",
+    ]);
+    expect(read.rows).toEqual(["shop.test:8080 grpc:/e.F/O"]);
+  });
+
   test("the importer's assets get nodes too, in its own transaction", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
