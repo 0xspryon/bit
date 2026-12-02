@@ -481,6 +481,27 @@ describe("flows, as the surface tree names their steps (surface tree ST1)", () =
       "shop.test:80 grpc:/acme.v1.Orders/Get",
       "POST sso.test:443/token",
     ]);
+    // Served under a gateway's prefix (surface tree ST3a): the step is the node's own
+    // path, the prefix straight after the host and no space between them.
+    const gateway = observation("Flow", "positive", [
+      link("a-web", "POST http://shop.test:80/api/grpc/acme.v1.Orders/Get"),
+      link("a-sso", "POST http://sso.test:443/token", "used"),
+    ]);
+    const under = surfaceOf({
+      "a-web": { method: null, location: "/api/grpc grpc:/acme.v1.Orders/Get" },
+    });
+    expect(flowOf(gateway, under)).toEqual([
+      "shop.test:80/api/grpc grpc:/acme.v1.Orders/Get",
+      "POST sso.test:443/token",
+    ]);
+    expect(
+      flowOf(
+        observation("Flow", "positive", [
+          link("a-web", "POST http://shop.test:80/api/grpc/acme.v1.Orders/Get"),
+        ]),
+        under,
+      ),
+    ).toEqual(["/api/grpc grpc:/acme.v1.Orders/Get"]);
   });
 });
 

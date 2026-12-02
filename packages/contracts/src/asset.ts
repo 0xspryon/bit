@@ -313,15 +313,24 @@ export interface OperationStep {
  * the nodes it is in the surface tree.
  *
  * `steps` hang below the endpoint that carries the operation — the transport — for
- * `graphql`, `jsonrpc` and `mcp`, and below the host for `grpc`, whose first step is the
- * host's `grpc:/` transport. The first step's key carries the protocol (`graphql:Mutation`),
- * which is what lets one endpoint carry two protocols without their keys colliding. `rest`
- * has no steps: the endpoint's own method and path are its operation.
+ * `graphql`, `jsonrpc` and `mcp`. For `grpc` they hang below the REST namespace of
+ * {@link OperationIdentity.prefix} — the host itself when the path has none — and their
+ * first step is the `grpc:/` transport there. The first step's key carries the protocol
+ * (`graphql:Mutation`), which is what lets one endpoint carry two protocols without their
+ * keys colliding. `rest` has no steps: the endpoint's own method and path are its operation.
  */
 export interface OperationIdentity {
   readonly protocol: OperationProtocol;
   /** The key as bit prints it: trimmed, a gRPC key with its leading slash. */
   readonly key: string;
+  /**
+   * For `grpc`: the URL path before the key, which a gateway serves the method under —
+   * `/api/grpc` of `/api/grpc/acme.Orders/Get`. Its segments are REST namespaces, the same
+   * nodes a plain endpoint under `/api/grpc` hangs below, and the steps hang under the last
+   * of them (surface tree ST3a). Empty for native gRPC, whose path is the key; for a caller
+   * that passed no path; and for every other protocol, whose steps hang below the endpoint.
+   */
+  readonly prefix: string;
   readonly steps: readonly OperationStep[];
 }
 
@@ -332,6 +341,9 @@ const GRAPHQL_COORDINATE =
   /^([_A-Za-z][_0-9A-Za-z]*)\.([_A-Za-z][_0-9A-Za-z]*)$/u;
 const GRPC_KEY =
   /^\/?((?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*)\/([A-Za-z_][A-Za-z0-9_]*)$/u;
+/** A gRPC key sent with a gateway's path prefix before it: the prefix, then the key. */
+const GRPC_KEY_AFTER_PREFIX =
+  /^(\/\S*?)(\/(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\/[A-Za-z_][A-Za-z0-9_]*)$/u;
 const JSONRPC_METHOD = /^[^\s.]+(?:\.[^\s.]+)*$/u;
 /** What a method name never holds, and a JSON body or a call with its arguments does. */
 const JSONRPC_NOT_A_NAME = /[(){}[\]"]/u;
@@ -367,9 +379,14 @@ const refusedOperation = (detail: string): AssetIdentityRefusal => ({
  *   client chooses. The endpoint that carried it is its transport. A root type is taken in
  *   any case and kept as `Query`, `Mutation` or `Subscription` — `query.orders` is the
  *   request's own keyword, and it is `Query.orders`; any other type name is kept as sent.
- * - **`grpc`** — the request path, `/package.Service/Method`. gRPC-web and Connect reach
- *   the same method and take the same key. The endpoint's path must end with it, which is
- *   the one check against the asset this makes: `path` is that path, when the caller has it.
+ * - **`grpc`** — the method's own path, `/package.Service/Method`. gRPC-web and Connect
+ *   reach the same method and take the same key. The endpoint's path must end with it,
+ *   which is the one check against the asset this makes: `path` is that path, when the
+ *   caller has it. What the path holds before the key is the {@link OperationIdentity.prefix}
+ *   a gateway serves the method under, and is kept: the method hangs under that prefix's
+ *   REST namespace, so two gateways at two prefixes of one `host:port` are two subtrees and
+ *   what holds for `/api` holds for `/api/grpc/acme.Orders/Get`. A key sent with the prefix
+ *   in it is refused with the key it should have been.
  * - **`jsonrpc`** — the body's `method`, and only that: the bare name, not the JSON
  *   around it and not a call with its arguments. Its dotted prefixes become namespaces:
  *   `orders.refund` is `refund` under `orders`.
@@ -414,6 +431,7 @@ export const operationIdentityOf = (
       return {
         protocol: "graphql",
         key: `${type}.${field}`,
+        prefix: "",
         steps: [
           { level: "namespace", key: `graphql:${type}` },
           { level: "operation", key: field },
@@ -423,13 +441,16 @@ export const operationIdentityOf = (
     case "grpc": {
       const match = GRPC_KEY.exec(key);
       if (match === null) {
+        // The whole request path of a gateway, prefix and all: say which part is the key.
+        const tail = GRPC_KEY_AFTER_PREFIX.exec(key);
         return refusedOperation(
-          `'${key}' is not a gRPC method path; a grpc key is /package.Service/Method, like /acme.orders.v1.OrderService/GetOrder`,
+          tail === null
+            ? `'${key}' is not a gRPC method path; a grpc key is /package.Service/Method, like /acme.orders.v1.OrderService/GetOrder`
+            : `'${key}' is more than a gRPC method path; a grpc key is /package.Service/Method alone, here ${tail[2] ?? ""} — leave ${tail[1] ?? ""} out of the key: bit reads the path a gateway serves the method under from the url`,
         );
       }
-      // Only the path's tail is checked, so a gateway prefix before it is accepted — and then
-      // dropped: the chain starts at `grpc:/` under the host, not under the URL path. Two
-      // gateways at different prefixes on one host:port merge (v2, see surface.ts).
+      // Only the path's tail is checked: what stands before it is the prefix a gateway
+      // serves the method under, and the method hangs under that prefix's REST namespace.
       const canonical = `/${match[1] ?? ""}/${match[2] ?? ""}`;
       if (path !== undefined && path !== null && !path.endsWith(canonical)) {
         return refusedOperation(
@@ -439,6 +460,10 @@ export const operationIdentityOf = (
       return {
         protocol: "grpc",
         key: canonical,
+        prefix:
+          path === undefined || path === null
+            ? ""
+            : path.slice(0, path.length - canonical.length),
         steps: [
           { level: "transport", key: "grpc:/" },
           ...(match[1] ?? "")
@@ -463,6 +488,7 @@ export const operationIdentityOf = (
       return {
         protocol: "jsonrpc",
         key,
+        prefix: "",
         steps: parts.map((part, index): OperationStep => ({
           level: index === parts.length - 1 ? "operation" : "namespace",
           key: index === 0 ? `jsonrpc:${part}` : part,
@@ -485,6 +511,7 @@ export const operationIdentityOf = (
       return {
         protocol: "mcp",
         key: `${method} ${named}`,
+        prefix: "",
         steps: [
           { level: "namespace", key: `mcp:${method}` },
           { level: "operation", key: named },
@@ -501,6 +528,7 @@ export const operationIdentityOf = (
       return {
         protocol: "rest",
         key: `${(match[1] ?? "").toUpperCase()} ${match[2] ?? ""}`,
+        prefix: "",
         steps: [],
       };
     }
@@ -547,7 +575,8 @@ export const RecordAssetResult = Schema.Struct({
   /**
    * The surface node the asset hangs on, by its path (surface tree ST1; review 1, N5): its
    * method on its path with the tree's templates (`GET 127.0.0.1:8080/api/orders/{id}`),
-   * its gRPC method (`127.0.0.1:8443 grpc:/acme.v1.Orders/Get`), or its host. It is what
+   * its gRPC method (`127.0.0.1:8443 grpc:/acme.v1.Orders/Get`, or under the prefix a
+   * gateway serves it at, `127.0.0.1:8080/api/grpc grpc:/acme.v1.Orders/Get`), or its host. It is what
    * names the place the asset has in the tree.
    *
    * Optional only for a receipt stored before the field existed, which replays without it.

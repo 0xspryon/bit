@@ -358,6 +358,41 @@ describe("an operation key's grammar (operationIdentityOf)", () => {
       "is not the path of this URL (/graphql)",
     );
   });
+
+  test("a grpc key's prefix is what the path holds before it: none for native gRPC, the gateway's path otherwise; a key sent with the prefix in it is refused with the key it should have been (surface tree ST3a)", () => {
+    const prefixOf = (key: string, path?: string) => {
+      const identity = operationIdentityOf({ protocol: "grpc", key }, path);
+      return isOperationRefusal(identity) ? identity.detail : identity.prefix;
+    };
+    expect(prefixOf("/acme.v1.Orders/Get", "/acme.v1.Orders/Get")).toBe("");
+    expect(prefixOf("acme.v1.Orders/Get", "/api/grpc/acme.v1.Orders/Get")).toBe(
+      "/api/grpc",
+    );
+    expect(prefixOf("/acme.v1.Orders/Get", "/t/17/acme.v1.Orders/Get")).toBe(
+      "/t/17",
+    );
+    // No path to read it from: none.
+    expect(prefixOf("/acme.v1.Orders/Get")).toBe("");
+    // The steps are the same wherever the method is served.
+    expect(
+      steps("grpc", "/acme.v1.Orders/Get", "/api/grpc/acme.v1.Orders/Get"),
+    ).toEqual(steps("grpc", "/acme.v1.Orders/Get", "/acme.v1.Orders/Get"));
+    // Every other protocol hangs below its endpoint: no prefix.
+    for (const [protocol, key] of [
+      ["graphql", "Query.orders"],
+      ["jsonrpc", "orders.refund"],
+      ["mcp", "tools/call search_orders"],
+      ["rest", "GET /orders"],
+    ] as const) {
+      const identity = operationIdentityOf({ protocol, key }, "/api/x");
+      expect(isOperationRefusal(identity) ? "refused" : identity.prefix).toBe(
+        "",
+      );
+    }
+    expect(prefixOf("/api/grpc/acme.v1.Orders/Get")).toBe(
+      "'/api/grpc/acme.v1.Orders/Get' is more than a gRPC method path; a grpc key is /package.Service/Method alone, here /acme.v1.Orders/Get — leave /api/grpc out of the key: bit reads the path a gateway serves the method under from the url",
+    );
+  });
 });
 
 describe("a node's path (surfaceNodePath)", () => {
@@ -700,7 +735,7 @@ describe("nodes from recorded assets", () => {
     expect(read.rows).toBe(1);
   });
 
-  test("gRPC: the asset hangs on its method under the host's grpc:/ transport, gRPC-web is the same method, and an asset first recorded plain is re-hung with its observation and its old REST nodes are gone", async () => {
+  test("gRPC: the asset hangs on its method under the host's grpc:/ transport, a gateway at a path prefix is the same method under that prefix, and an asset first recorded plain is re-hung with its observation and its old REST nodes are gone", async () => {
     const read = await withSeeded((store, sql) =>
       Effect.gen(function* () {
         const plain = yield* endpoint(store, "POST", "/acme.v1.Orders/Get");
@@ -781,8 +816,16 @@ describe("nodes from recorded assets", () => {
       "shop.test:8080 grpc:/acme.v1 [namespace] 0/0",
       "shop.test:8080 grpc:/acme.v1.Orders [namespace] 0/0",
       "shop.test:8080 grpc:/acme.v1.Orders/Cancel [operation] 1/0",
-      // The plain asset and its gRPC-web alias, and both observations.
-      "shop.test:8080 grpc:/acme.v1.Orders/Get [operation] 2/2",
+      // The asset first recorded plain, and both observations.
+      "shop.test:8080 grpc:/acme.v1.Orders/Get [operation] 1/2",
+      // The gRPC-web gateway serves the same method under /grpc-web: its own transport,
+      // under that path's namespace (surface tree ST3a).
+      "shop.test:8080/grpc-web [namespace] 0/0",
+      "shop.test:8080/grpc-web grpc:/ [transport] 0/0",
+      "shop.test:8080/grpc-web grpc:/acme [namespace] 0/0",
+      "shop.test:8080/grpc-web grpc:/acme.v1 [namespace] 0/0",
+      "shop.test:8080/grpc-web grpc:/acme.v1.Orders [namespace] 0/0",
+      "shop.test:8080/grpc-web grpc:/acme.v1.Orders/Get [operation] 1/0",
     ]);
     expect(read.rows.map((row) => [row.relation, row.path])).toEqual([
       ["tested", "/Get"],
@@ -794,6 +837,254 @@ describe("nodes from recorded assets", () => {
     );
     // The refused call recorded nothing, not even the asset.
     expect(read.assets).toBe(3);
+  });
+
+  test("gRPC behind a path prefix hangs under that prefix's REST namespace: two gateways at two prefixes are two subtrees, the prefix's nodes are the ones a plain endpoint there hangs below, an id-like prefix segment is the parent's template, and what is recorded on /api is above the method (surface tree ST3a)", async () => {
+    const GET = { protocol: "grpc", key: "/acme.Orders/Get" } as const;
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        // A plain endpoint first: /api is made by it, and the gateway below reuses it.
+        yield* endpoint(store, "GET", "/api/orders");
+        const api = yield* endpoint(
+          store,
+          "POST",
+          "/api/grpc/acme.Orders/Get",
+          GET,
+        );
+        const admin = yield* endpoint(
+          store,
+          "POST",
+          "/admin/grpc/acme.Orders/Get",
+          GET,
+        );
+        // Recorded plain first, then declared: re-hung under its prefix, and the REST
+        // nodes it leaves are deleted up to the prefix, which the transport now hangs on.
+        const plain = yield* endpoint(
+          store,
+          "POST",
+          "/api/grpc/acme.Orders/List",
+        );
+        const before = yield* treeLines(store);
+        const declared = yield* endpoint(
+          store,
+          "POST",
+          "/api/grpc/acme.Orders/List",
+          { protocol: "grpc", key: "acme.Orders/List" },
+        );
+        // An id-like segment in the prefix: the template, as for any path.
+        yield* endpoint(store, "POST", "/tenants/17/rpc/acme.Orders/Get", GET);
+        yield* endpoint(store, "POST", "/tenants/18/rpc/acme.Orders/Get", GET);
+        // What holds for /api: an observation on the host's /api endpoint itself.
+        const onApi = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: nextOperation(),
+            assets: [
+              { url: `${BASE}/api`, method: "GET", relation: "tested" },
+              {
+                url: `${BASE}/api/grpc/acme.Orders/Get`,
+                method: "POST",
+                relation: "tested",
+                operation: GET,
+              },
+            ],
+          }),
+        );
+        const above = yield* store.nodeObservations({
+          goalId: "goal-1",
+          path: `${HOST}/api/grpc grpc:/acme.Orders/Get`,
+          ancestors: true,
+        });
+        const own = yield* store.nodeObservations({
+          goalId: "goal-1",
+          path: `${HOST}/api/grpc grpc:/acme.Orders/Get`,
+          ancestors: false,
+        });
+        // The asset's raw path names the method it hangs on.
+        const raw = yield* store.resolveSurfacePath(
+          TARGET,
+          `POST ${HOST}/admin/grpc/acme.Orders/Get`,
+        );
+        return {
+          nodes: [api.node, admin.node, declared.node],
+          same: plain.assetId === declared.assetId,
+          before,
+          after: yield* treeLines(store),
+          above: above.read.map((each) => each.path),
+          onApi: onApi.observationId,
+          own: own.rows.map((row) => row.observationId),
+          raw: raw.path,
+          links: yield* store.surfaceLinksForGoal("goal-1"),
+          apiAsset: api.assetId,
+          orphans: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA foreign_key_check",
+          ),
+        };
+      }),
+    );
+    expect(read.nodes).toEqual([
+      "shop.test:8080/api/grpc grpc:/acme.Orders/Get",
+      "shop.test:8080/admin/grpc grpc:/acme.Orders/Get",
+      "shop.test:8080/api/grpc grpc:/acme.Orders/List",
+    ]);
+    expect(read.same).toBe(true);
+    // Before the declaration: a plain endpoint, its path's segments as namespaces.
+    expect(read.before).toContain(
+      "POST shop.test:8080/api/grpc/acme.Orders/List [operation] 1/0",
+    );
+    expect(read.after).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/admin [namespace] 0/0",
+      "shop.test:8080/admin/grpc [namespace] 0/0",
+      "shop.test:8080/admin/grpc grpc:/ [transport] 0/0",
+      "shop.test:8080/admin/grpc grpc:/acme [namespace] 0/0",
+      "shop.test:8080/admin/grpc grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:8080/admin/grpc grpc:/acme.Orders/Get [operation] 1/0",
+      "shop.test:8080/api [namespace] 0/0",
+      "GET shop.test:8080/api [operation] 1/1",
+      "shop.test:8080/api/grpc [namespace] 0/0",
+      "shop.test:8080/api/grpc grpc:/ [transport] 0/0",
+      "shop.test:8080/api/grpc grpc:/acme [namespace] 0/0",
+      "shop.test:8080/api/grpc grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:8080/api/grpc grpc:/acme.Orders/Get [operation] 1/1",
+      // Re-hung: no /api/grpc/acme.Orders namespace is left.
+      "shop.test:8080/api/grpc grpc:/acme.Orders/List [operation] 1/0",
+      "shop.test:8080/api/orders [namespace] 0/0",
+      "GET shop.test:8080/api/orders [operation] 1/0",
+      "shop.test:8080/tenants [namespace] 0/0",
+      "shop.test:8080/tenants/{id} [namespace] 0/0",
+      "shop.test:8080/tenants/{id}/rpc [namespace] 0/0",
+      "shop.test:8080/tenants/{id}/rpc grpc:/ [transport] 0/0",
+      "shop.test:8080/tenants/{id}/rpc grpc:/acme [namespace] 0/0",
+      "shop.test:8080/tenants/{id}/rpc grpc:/acme.Orders [namespace] 0/0",
+      // Tenants 17 and 18: one method node, two assets.
+      "shop.test:8080/tenants/{id}/rpc grpc:/acme.Orders/Get [operation] 2/0",
+    ]);
+    // The method's ancestors run through the prefix: /api is one of them.
+    expect(read.above).toEqual([
+      "shop.test:8080/api/grpc grpc:/acme.Orders",
+      "shop.test:8080/api/grpc grpc:/acme",
+      "shop.test:8080/api/grpc grpc:/",
+      "shop.test:8080/api/grpc",
+      "shop.test:8080/api",
+      "shop.test:8080",
+    ]);
+    expect(read.own).toEqual([read.onApi]);
+    expect(read.raw).toBe("shop.test:8080/admin/grpc grpc:/acme.Orders/Get");
+    // The briefing's label: no HTTP method, the prefix, then the gRPC method.
+    expect(read.links.assets.get(read.apiAsset)).toMatchObject({
+      method: null,
+      location: "/api/grpc grpc:/acme.Orders/Get",
+    });
+    expect(read.orphans).toEqual([]);
+  });
+
+  test("a gRPC method under a template goes with a split and a merge of its prefix's segment, like any endpoint there: its segment is the template's member, and a later declaration leaves it where the operator put it", async () => {
+    const GET = { protocol: "grpc", key: "/acme.Orders/Get" } as const;
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "POST", "/tenants/17/rpc/acme.Orders/Get", GET);
+        yield* endpoint(store, "POST", "/tenants/18/rpc/acme.Orders/Get", GET);
+        const observed = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: nextOperation(),
+            assets: [
+              {
+                url: `${BASE}/tenants/18/rpc/acme.Orders/Get`,
+                method: "POST",
+                relation: "tested",
+                operation: GET,
+              },
+            ],
+          }),
+        );
+        const members = (yield* store.surfaceTree(TARGET)).find(
+          (node) => node.path === `${HOST}/tenants/{id}`,
+        )?.members;
+        const split = yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/tenants/{id}`,
+          segments: ["18"],
+        });
+        const afterSplit = yield* treeLines(store);
+        // Declared again: it stays under the literal the operator made.
+        const again = yield* endpoint(
+          store,
+          "POST",
+          "/tenants/18/rpc/acme.Orders/Get",
+          GET,
+        );
+        const merged = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/tenants/18`, `${HOST}/tenants/{id}`],
+          name: "tenant",
+        });
+        const byId = new Map(
+          (yield* store.surfaceTree(TARGET)).map((node) => [
+            node.nodeId,
+            node.path,
+          ]),
+        );
+        const rows = yield* sql<{
+          observation_id: string;
+          node_id: string;
+        }>`SELECT observation_id, node_id FROM observation_nodes`;
+        return {
+          members,
+          split,
+          afterSplit,
+          again: again.node,
+          merged,
+          afterMerge: yield* treeLines(store),
+          rows: rows.map((row) => [row.observation_id, byId.get(row.node_id)]),
+          observed: observed.observationId,
+          orphans: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA foreign_key_check",
+          ),
+        };
+      }),
+    );
+    expect(read.members).toEqual([
+      { segment: "17", assets: 1 },
+      { segment: "18", assets: 1 },
+    ]);
+    expect(read.split).toEqual(["shop.test:8080/tenants/18"]);
+    expect(read.afterSplit).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/tenants [namespace] 0/0",
+      "shop.test:8080/tenants/18 [namespace] 0/0",
+      "shop.test:8080/tenants/18/rpc [namespace] 0/0",
+      "shop.test:8080/tenants/18/rpc grpc:/ [transport] 0/0",
+      "shop.test:8080/tenants/18/rpc grpc:/acme [namespace] 0/0",
+      "shop.test:8080/tenants/18/rpc grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:8080/tenants/18/rpc grpc:/acme.Orders/Get [operation] 1/1",
+      "shop.test:8080/tenants/{id} [namespace] 0/0",
+      "shop.test:8080/tenants/{id}/rpc [namespace] 0/0",
+      "shop.test:8080/tenants/{id}/rpc grpc:/ [transport] 0/0",
+      "shop.test:8080/tenants/{id}/rpc grpc:/acme [namespace] 0/0",
+      "shop.test:8080/tenants/{id}/rpc grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:8080/tenants/{id}/rpc grpc:/acme.Orders/Get [operation] 1/0",
+    ]);
+    expect(read.again).toBe(
+      "shop.test:8080/tenants/18/rpc grpc:/acme.Orders/Get",
+    );
+    expect(read.merged).toBe("shop.test:8080/tenants/{tenant}");
+    expect(read.afterMerge).toEqual([
+      "shop.test:8080 [host] 0/0",
+      "shop.test:8080/tenants [namespace] 0/0",
+      "shop.test:8080/tenants/{tenant} [namespace] 0/0",
+      "shop.test:8080/tenants/{tenant}/rpc [namespace] 0/0",
+      "shop.test:8080/tenants/{tenant}/rpc grpc:/ [transport] 0/0",
+      "shop.test:8080/tenants/{tenant}/rpc grpc:/acme [namespace] 0/0",
+      "shop.test:8080/tenants/{tenant}/rpc grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:8080/tenants/{tenant}/rpc grpc:/acme.Orders/Get [operation] 2/1",
+    ]);
+    expect(read.rows).toEqual([
+      [
+        read.observed,
+        "shop.test:8080/tenants/{tenant}/rpc grpc:/acme.Orders/Get",
+      ],
+    ]);
+    expect(read.orphans).toEqual([]);
   });
 
   test("record_asset says where the asset went: the result names its node by path and the node of the operation it declared, as bit keeps the key; the event carries both; a replay answers the same", async () => {
