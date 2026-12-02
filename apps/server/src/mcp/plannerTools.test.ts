@@ -4880,14 +4880,16 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     );
     // The rule is in the tool's own description, and after is an argument it offers.
     const offered = (
-      (await rpc(plannerUrl, "tools/list", {}, token)).body?.["result"] as {
-        readonly tools: ReadonlyArray<{
-          readonly name: string;
-          readonly description: string;
-          readonly inputSchema: { readonly properties: object };
-        }>;
-      }
-    ).tools.find((tool) => tool.name === "read_surface");
+      (await rpc(plannerUrl, "tools/list", {}, token)).body?.["result"] as
+        | {
+            readonly tools?: ReadonlyArray<{
+              readonly name: string;
+              readonly description: string;
+              readonly inputSchema: { readonly properties: object };
+            }>;
+          }
+        | undefined
+    )?.tools?.find((tool) => tool.name === "read_surface");
     expect(Object.keys(offered?.inputSchema.properties ?? {})).toEqual([
       "path",
       "depth",
