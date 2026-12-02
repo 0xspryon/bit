@@ -2995,6 +2995,228 @@ const intentNodes = statements(
 );
 
 /**
+ * ## `0040` — gRPC under the path it is served at (surface tree ST3a)
+ *
+ * Until now a gRPC method hung under its host's own `grpc:/` transport whatever its URL
+ * path was, so a gRPC-web or Connect gateway mounted at a prefix lost the prefix
+ * (`contracts/surface.ts`). From here on the transport of `/api/grpc/acme.Orders/Get` hangs
+ * under the REST namespace `/api/grpc`, and this re-hangs what is already recorded.
+ *
+ * For every asset on a gRPC method whose path has something before
+ * `/package.Service/Method`:
+ *
+ * - the prefix's namespaces are found or made under the host, segment by segment as a
+ *   write places them: the node an operator's rule names, else the parent's inferred
+ *   template for an id-like segment, else a literal node;
+ * - the `grpc:/` transport, the package parts, the service and the method are copied under
+ *   the last of them, and the asset hangs on the copy;
+ * - the asset's own rows of `observation_nodes` move to the copy. A row another asset on
+ *   the same old method left — a native method and a gateway's shared one node — stays.
+ *
+ * Then the intents, by ST2's re-hang rule: an intent that named an old gRPC node moves to
+ * its copies when no asset is left on that node or below it, and otherwise keeps it and
+ * names the copies as well — it was about the native method too. That holds for the method
+ * and for every gRPC node above it (a service, a package, the transport), each of which has
+ * a copy. Last, the old nodes that hold nothing any more are deleted, methods first.
+ *
+ * A native gRPC asset (no prefix) is not touched, and a database with no gRPC asset is
+ * left exactly as it was. The id inference is a frozen copy, as in `0038`.
+ */
+const grpcUnderPrefix = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  interface Node {
+    readonly id: string;
+    readonly target_id: string;
+    readonly parent_id: string | null;
+    readonly level: string;
+    readonly key: string;
+    readonly protocol: string | null;
+    readonly created_at: number;
+  }
+  const nodeOf = (id: string) =>
+    Effect.map(
+      sql<Node>`SELECT id, target_id, parent_id, level, key, protocol, created_at
+                  FROM surface_nodes WHERE id = ${id}`,
+      (rows) => rows[0],
+    );
+  const idSegment = (segment: string): boolean =>
+    /^\d+$/u.test(segment) ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+      segment,
+    ) ||
+    /^[0-9a-f]{16,}$/iu.test(segment);
+  let count = 0;
+  /** One node under a parent, by key: the one that is there, or a new one. */
+  const ensure = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly parentId: string;
+    readonly level: string;
+    readonly key: string;
+    readonly protocol: string;
+    readonly inferred: boolean;
+    readonly at: number;
+  }) {
+    const found = yield* sql<{
+      readonly id: string;
+    }>`SELECT id FROM surface_nodes
+       WHERE target_id = ${input.targetId} AND parent_id = ${input.parentId}
+         AND key = ${input.key}`;
+    if (found[0] !== undefined) return found[0].id;
+    count += 1;
+    const id = `nod_0040_${String(count).padStart(6, "0")}`;
+    yield* sql`INSERT INTO surface_nodes
+        (id, target_id, parent_id, level, key, protocol, inferred_template, created_at)
+      VALUES (${id}, ${input.targetId}, ${input.parentId}, ${input.level}, ${input.key},
+              ${input.protocol}, ${input.inferred ? 1 : 0}, ${input.at})`;
+    return id;
+  });
+
+  const placed = yield* sql<{
+    readonly asset_id: string;
+    readonly node_id: string;
+    readonly target_id: string;
+    readonly path: string;
+    readonly first_seen_at: number;
+  }>`SELECT p.asset_id AS asset_id, p.node_id AS node_id, a.target_id AS target_id,
+            a.path AS path, a.first_seen_at AS first_seen_at
+       FROM surface_node_assets p
+       JOIN surface_nodes n ON n.id = p.node_id
+       JOIN assets a ON a.id = p.asset_id
+      WHERE n.protocol = 'grpc' AND n.level = 'operation' AND a.path IS NOT NULL
+      ORDER BY a.first_seen_at, a.id`;
+
+  /** Each old gRPC node that lost an asset from on or below it, with its copies. */
+  const copies = new Map<string, { depth: number; ids: string[] }>();
+  for (const asset of placed) {
+    // The method's chain up to what carries it: the transport first, the method last.
+    const chain: Node[] = [];
+    let carrier: Node | undefined;
+    let next: string | null = asset.node_id;
+    while (next !== null) {
+      const node: Node | undefined = yield* nodeOf(next);
+      if (node === undefined) break;
+      if (node.protocol !== "grpc") {
+        carrier = node;
+        break;
+      }
+      chain.unshift(node);
+      next = node.parent_id;
+    }
+    const method = chain.at(-1);
+    // Only a method under its host's own transport: that is all there was before this.
+    if (
+      carrier === undefined ||
+      carrier.parent_id !== null ||
+      method === undefined ||
+      chain[0]?.level !== "transport"
+    )
+      continue;
+    const key = `/${chain
+      .slice(1, -1)
+      .map((node) => node.key)
+      .join(".")}${method.key}`;
+    if (!asset.path.endsWith(key)) continue;
+    const prefix = asset.path.slice(0, asset.path.length - key.length);
+    if (prefix === "") continue;
+
+    let parentId = carrier.id;
+    for (const segment of prefix.slice(1).split("/")) {
+      const rule = yield* sql<{
+        readonly node_id: string;
+      }>`SELECT node_id FROM surface_segment_rules
+          WHERE parent_id = ${parentId} AND segment = ${segment}`;
+      if (rule[0] !== undefined) {
+        parentId = rule[0].node_id;
+        continue;
+      }
+      const inferred = idSegment(segment);
+      if (inferred) {
+        const template = yield* sql<{
+          readonly id: string;
+        }>`SELECT id FROM surface_nodes
+            WHERE parent_id = ${parentId} AND inferred_template = 1
+            ORDER BY created_at, id LIMIT 1`;
+        if (template[0] !== undefined) {
+          parentId = template[0].id;
+          continue;
+        }
+      }
+      parentId = yield* ensure({
+        targetId: asset.target_id,
+        parentId,
+        level: "namespace",
+        key: inferred ? "/{id}" : `/${segment}`,
+        protocol: "rest",
+        inferred,
+        at: asset.first_seen_at,
+      });
+    }
+    for (const [depth, node] of chain.entries()) {
+      parentId = yield* ensure({
+        targetId: asset.target_id,
+        parentId,
+        level: node.level,
+        key: node.key,
+        protocol: "grpc",
+        inferred: false,
+        at: node.created_at,
+      });
+      const known = copies.get(node.id) ?? { depth, ids: [] };
+      if (!known.ids.includes(parentId)) known.ids.push(parentId);
+      copies.set(node.id, known);
+    }
+    yield* sql`UPDATE surface_node_assets SET node_id = ${parentId}
+                WHERE asset_id = ${asset.asset_id}`;
+    // `OR IGNORE`, then the leftovers: a row already on the copy stays one row.
+    yield* sql`UPDATE OR IGNORE observation_nodes SET node_id = ${parentId}
+                WHERE asset_id = ${asset.asset_id} AND node_id = ${method.id}`;
+    yield* sql`DELETE FROM observation_nodes
+                WHERE asset_id = ${asset.asset_id} AND node_id = ${method.id}`;
+  }
+
+  // The intents, then what is empty: methods before the nodes above them.
+  const old = [...copies].sort((a, b) => b[1].depth - a[1].depth);
+  for (const [nodeId, { ids }] of old) {
+    const left = yield* sql<{ readonly assets: number }>`
+      WITH RECURSIVE below(id) AS (
+        SELECT ${nodeId}
+        UNION ALL
+        SELECT child.id FROM surface_nodes child JOIN below ON child.parent_id = below.id
+      )
+      SELECT COUNT(*) AS assets FROM surface_node_assets
+       WHERE node_id IN (SELECT id FROM below)`;
+    const [first, ...others] = ids;
+    if (first === undefined) continue;
+    // Nothing left on it or below it: its intents go to its first copy and name the
+    // others beside that. Something left: they keep it, and name every copy beside it.
+    const emptied = (left[0]?.assets ?? 0) === 0;
+    if (emptied) {
+      yield* sql`UPDATE OR IGNORE intent_nodes SET node_id = ${first}
+                  WHERE node_id = ${nodeId}`;
+      yield* sql`DELETE FROM intent_nodes WHERE node_id = ${nodeId}`;
+    }
+    const kept = emptied ? first : nodeId;
+    for (const added of emptied ? others : ids) {
+      yield* sql`INSERT OR IGNORE INTO intent_nodes (intent_id, node_id, position)
+        SELECT named.intent_id, ${added},
+               (SELECT MAX(own.position) + 1 FROM intent_nodes own
+                 WHERE own.intent_id = named.intent_id)
+          FROM intent_nodes named WHERE named.node_id = ${kept}`;
+    }
+    yield* sql`DELETE FROM surface_nodes
+                WHERE id = ${nodeId}
+                  AND NOT EXISTS (SELECT 1 FROM surface_nodes child
+                                   WHERE child.parent_id = ${nodeId})
+                  AND NOT EXISTS (SELECT 1 FROM surface_node_assets held
+                                   WHERE held.node_id = ${nodeId})
+                  AND NOT EXISTS (SELECT 1 FROM observation_nodes recorded
+                                   WHERE recorded.node_id = ${nodeId})
+                  AND NOT EXISTS (SELECT 1 FROM intent_nodes named
+                                   WHERE named.node_id = ${nodeId})`;
+  }
+});
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3052,6 +3274,7 @@ export const MIGRATIONS: Record<
   "0037_session_compactions": sessionCompactions,
   "0038_surface_tree": surfaceTree,
   "0039_intent_nodes": intentNodes,
+  "0040_grpc_under_prefix": grpcUnderPrefix,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
