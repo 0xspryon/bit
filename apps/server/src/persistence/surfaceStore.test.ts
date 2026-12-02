@@ -3058,7 +3058,7 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
     expect(read.noGoal.reason).toBe("invalid");
   });
 
-  test("the structure is the whole tree as one goal sees it, parents before children: what the goal recorded on each node and on or below it, and how many of its unfinished intents name it; a path and a depth cut it", async () => {
+  test("the structure is the whole tree as one goal sees it, parents before children: what the goal recorded on each node and on or below it, and how many of its unfinished intents name it, and it or a node below it; a path and a depth cut it, and a node keeps what it has below it", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
         yield* recorded(store);
@@ -3069,8 +3069,9 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
           readonly observations: number;
           readonly observationsBelow: number;
           readonly intents: number;
+          readonly intentsBelow: number;
         }) =>
-          `${String(node.depth)} ${node.path} ${String(node.observations)}/${String(node.observationsBelow)} i${String(node.intents)}`;
+          `${String(node.depth)} ${node.path} ${String(node.observations)}/${String(node.observationsBelow)} i${String(node.intents)}/${String(node.intentsBelow)}`;
         return {
           whole: (yield* store.surfaceStructure("goal-1")).map(line),
           theirs: (yield* store.surfaceStructure("goal-9"))
@@ -3093,30 +3094,34 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
     // The host is named by i-orders and by the seeded intent, which was made before the
     // tree had a node and so was given its first host (M1).
     expect(read.whole).toEqual([
-      `0 ${HOST} 1/3 i2`,
-      `1 ${HOST}/api 0/2 i0`,
-      `2 ${HOST}/api/cart 0/1 i0`,
-      `3 POST ${HOST}/api/cart 1/1 i0`,
-      `2 ${HOST}/api/orders 0/2 i0`,
-      `3 ${HOST}/api/orders/{id} 0/2 i0`,
-      `4 ${ORDERS} 2/2 i1`,
-      `1 ${HOST}/login 0/0 i0`,
-      `2 POST ${HOST}/login 0/0 i0`,
+      // Two intents name the host; one of them names the operation too, so every node
+      // above it has one intent below it.
+      `0 ${HOST} 1/3 i2/2`,
+      `1 ${HOST}/api 0/2 i0/1`,
+      `2 ${HOST}/api/cart 0/1 i0/0`,
+      `3 POST ${HOST}/api/cart 1/1 i0/0`,
+      `2 ${HOST}/api/orders 0/2 i0/1`,
+      `3 ${HOST}/api/orders/{id} 0/2 i0/1`,
+      `4 ${ORDERS} 2/2 i1/1`,
+      `1 ${HOST}/login 0/0 i0/0`,
+      `2 POST ${HOST}/login 0/0 i0/0`,
     ]);
     // Another goal sees its own one observation and none of this goal's intents.
     expect(read.theirs).toEqual([
-      `0 ${HOST} 0/1 i1`,
-      `1 ${HOST}/api 0/1 i0`,
-      `2 ${HOST}/api/orders 0/1 i0`,
-      `3 ${HOST}/api/orders/{id} 0/1 i0`,
-      `4 ${ORDERS} 1/1 i0`,
+      `0 ${HOST} 0/1 i1/1`,
+      `1 ${HOST}/api 0/1 i0/0`,
+      `2 ${HOST}/api/orders 0/1 i0/0`,
+      `3 ${HOST}/api/orders/{id} 0/1 i0/0`,
+      `4 ${ORDERS} 1/1 i0/0`,
     ]);
+    // The intent's own node is two levels below what depth 1 lists: /api/orders still
+    // says it leads to one (ST2 review 2, F3).
     expect(read.api).toEqual([
-      `1 ${HOST}/api 0/2 i0`,
-      `2 ${HOST}/api/cart 0/1 i0`,
-      `2 ${HOST}/api/orders 0/2 i0`,
+      `1 ${HOST}/api 0/2 i0/1`,
+      `2 ${HOST}/api/cart 0/1 i0/0`,
+      `2 ${HOST}/api/orders 0/2 i0/1`,
     ]);
-    expect(read.top).toEqual([`0 ${HOST} 1/3 i2`]);
+    expect(read.top).toEqual([`0 ${HOST} 1/3 i2/2`]);
     expect(read.unknown.reason).toBe("unknown_path");
     expect(read.noGoal).toEqual([]);
   });
