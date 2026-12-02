@@ -33,6 +33,7 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 - [open] intent-cart — nothing is working it; the operator may run it
   Does the cart trust a client-sent total?
   anchored to: obs_000004_attempt-intent-orders
+  nodes: POST shop.test:8080/cart
 
 ## Observations (9)
 
@@ -46,22 +47,19 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 - obs_000008_attempt-intent-orders · negative · as alice/end-user+anonymous · result: result of o8 · new
 - obs_000009_attempt-intent-coupon · inconclusive (tooling failure) · as alice/end-user+anonymous · result: result of o9 · new
 
-## Coverage by asset
+## API structure
 
-### shop.test:8080 [asset_<1>]
-- obs_000009_attempt-intent-coupon inconclusive (tooling failure)
-#### GET /api/orders/{id} — 3 endpoints: /api/orders/1 [asset_<2>], /api/orders/2 [asset_<3>], /api/orders/7 [asset_<4>]
-- obs_000003_attempt-intent-orders positive [/api/orders/1, /api/orders/2], obs_000007_attempt-intent-orders positive [/api/orders/7]
-#### POST /cart [asset_<5>]
-- obs_000004_attempt-intent-orders negative (superseded by obs_000005_attempt-intent-orders), obs_000005_attempt-intent-orders positive, obs_000007_attempt-intent-orders positive
-#### POST /cart/coupon [asset_<6>]
-- obs_000001_attempt-intent-coupon negative (superseded by obs_000002_attempt-intent-coupon), obs_000002_attempt-intent-coupon positive, obs_000006_attempt-intent-coupon inconclusive (rate-limited)
-#### POST /checkout [asset_<7>]
-- obs_000007_attempt-intent-orders positive
+- shop.test:8080 · 1 observation here, 8 with those below
+- GET shop.test:8080/api/orders/{id} · 2 observations
+- shop.test:8080/cart · no observations here, 6 below
+- POST shop.test:8080/cart · 3 observations · 1 intent
+- POST shop.test:8080/cart/coupon · 3 observations
+- POST shop.test:8080/checkout · 1 observation
+- POST shop.test:8080/login · no observations
 
 ## Untested known endpoints (1 of 7 in scope) — a hint
 
-- POST http://shop.test:8080/login [asset_<8>]
+- POST http://shop.test:8080/login [asset_<1>]
 
 ## Preparation status
 Prepared from control-plane state at graph sequence 9.

@@ -74,6 +74,11 @@ export const ReadIntentOutcome = Schema.Struct({
   result: Schema.optionalKey(Schema.String),
   /** What a fact-check intent checks; absent for any other kind. */
   statement: Schema.optionalKey(Schema.String),
+  /**
+   * The nodes of the surface tree it is about, by path, as the tree stands now (surface
+   * tree ST2); empty for an intent made while the target's tree had no node.
+   */
+  nodes: Schema.Array(Schema.String),
   /** A finding intent's declared markers; empty for any other kind. */
   markers: Schema.Array(IntentMarker),
   /** The exploration intents a finding intent builds on; empty for any other kind. */
@@ -184,6 +189,7 @@ export const readIntent = (
     );
     const usedBy =
       (yield* store.findingLinksForGoal(intent.goalId)).get(intentId) ?? [];
+    const nodes = yield* store.intentNodePaths(intentId);
     const result = intentResultOf({
       kind: intent.kind,
       status: intent.status,
@@ -226,6 +232,7 @@ export const readIntent = (
       status: intent.status,
       ...(phrase === undefined ? {} : { result: phrase }),
       ...(intent.statement === null ? {} : { statement: intent.statement }),
+      nodes,
       markers: intent.markers,
       linked_intent_ids: intent.linkedIntentIds,
       used_by_intent_ids: usedBy,
@@ -235,6 +242,7 @@ export const readIntent = (
       ),
       record: intentRecord({
         intent,
+        nodes,
         phrase,
         usedBy,
         attempts,
@@ -247,6 +255,7 @@ export const readIntent = (
 /** The intent as text: what {@link ReadIntentOutcome.record} holds. */
 const intentRecord = (input: {
   readonly intent: StoredIntent;
+  readonly nodes: readonly string[];
   readonly phrase: string | undefined;
   readonly usedBy: readonly string[];
   readonly attempts: ReadIntentOutcome["attempts"];
@@ -261,6 +270,10 @@ const intentRecord = (input: {
   ];
   if (intent.statement !== null)
     lines.push(`Statement checked: ${oneLine(intent.statement)}`);
+  if (input.nodes.length > 0)
+    lines.push(
+      `Nodes of the surface tree it is about: ${input.nodes.join("; ")}`,
+    );
   if (intent.markers.length > 0)
     lines.push(
       ``,

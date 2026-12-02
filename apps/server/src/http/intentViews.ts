@@ -1083,6 +1083,8 @@ const intentViewOf = (
       status: intent.status,
       anchoredTo: intent.anchoredTo,
       addressesDimension: intent.addressesDimension,
+      // The nodes it is about, by path as the tree stands now (surface tree ST2).
+      nodes: yield* store.intentNodePaths(intent.intentId),
       createdAt: intent.createdAt,
       claimedByAttemptId: intent.claimedByAttemptId,
       suggestion: {

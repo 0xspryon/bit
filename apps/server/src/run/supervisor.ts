@@ -85,6 +85,7 @@
  * that turns silence into `uncertain`. Nothing about them changed in the move.
  */
 import {
+  DEFAULT_WORKER_OBSERVATIONS,
   RunRefused,
   bitMcpServerName,
   defaultPillInstance,
@@ -96,6 +97,7 @@ import {
   type RunStarted,
   type RunningAttempt,
   type RunStopped,
+  type WorkerObservations,
   shownToolName,
 } from "@bit/contracts";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -574,6 +576,8 @@ interface SessionStateBase {
   readonly question: string;
   readonly kind: IntentKindBrief;
   readonly skills: readonly string[];
+  /** It reads the surface tree itself (*Workers' observations: pulled*, surface tree ST2). */
+  readonly pulledReads: boolean;
 }
 
 interface Dispatch extends RunInput {
@@ -616,6 +620,11 @@ interface Dispatch extends RunInput {
   readonly systemPrompt?: string | undefined;
   /** The facts revision `systemPrompt` was rendered from, stamped on the attempt (F2). */
   readonly factsRevision?: number | undefined;
+  /**
+   * Whether `systemPrompt` tells it to read the surface tree itself, stamped on the attempt
+   * (surface tree ST2).
+   */
+  readonly workerObservations?: WorkerObservations | undefined;
   /** What its brief says of its intent, kept to say again after a compaction (PC). */
   readonly stateBase?: SessionStateBase | undefined;
   readonly fallback: HarnessChoice["fallback"];
@@ -1761,6 +1770,7 @@ const make = Effect.fnUntraced(function* (options?: {
             continuesAttemptId: input.reopen?.fromAttemptId,
             reopenRefused: input.reopenRefused,
             factsRevision: input.factsRevision,
+            workerObservations: input.workerObservations,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1779,6 +1789,7 @@ const make = Effect.fnUntraced(function* (options?: {
             definitionId: input.definitionId,
             folder: input.folder,
             factsRevision: input.factsRevision,
+            workerObservations: input.workerObservations,
           });
 
     /*
@@ -1871,6 +1882,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 goalId: ids.goalId,
                 intentId: ids.intentId,
                 briefing,
+                pulled: input.workerObservations === "pulled",
               }),
             ),
           ),
@@ -2355,6 +2367,7 @@ const make = Effect.fnUntraced(function* (options?: {
       question: held.stateBase?.question,
       kind: held.stateBase?.kind,
       skills: held.stateBase?.skills,
+      pulledReads: held.stateBase?.pulledReads,
       contested: { lines: read.contested, heading: CONTESTED_NOW_HEADING },
       dismissed: read.dismissed,
       windDown:
@@ -4551,11 +4564,34 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         );
         if (facts._tag === "Failure") return yield* refuse(facts.failure);
+        /*
+         * Whether this worker reads the goal's observations itself (surface tree ST2): its
+         * goal's setting now, stamped on the attempt. A reopened session keeps the mode it
+         * was opened under, because a harness keeps the system prompt it was first given.
+         * Pulled, its prompt names its intent's nodes as the tree stands.
+         */
+        const workerObservations: WorkerObservations =
+          reopen !== undefined && from !== undefined
+            ? (from.worker_observations ?? DEFAULT_WORKER_OBSERVATIONS)
+            : settings.settings.workerObservations;
+        const pulledNodes =
+          workerObservations === "pulled"
+            ? yield* Effect.result(
+                Effect.scoped(
+                  Effect.flatMap(stores.open(input.targetId), (store) =>
+                    store.intentNodePaths(claim.intentId),
+                  ),
+                ),
+              )
+            : undefined;
+        if (pulledNodes?._tag === "Failure")
+          return yield* refuse(pulledNodes.failure);
         // The task protocol, then what a worker's observations link (goal port G1): the
         // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
         const systemPrompt = roleSystemPrompt(agent.success.persona, {
           role: "worker",
           facts: facts.success?.facts.map((fact) => fact.body) ?? null,
+          pulledNodes: pulledNodes?.success,
         });
 
         const dispatch: Dispatch = {
@@ -4583,9 +4619,11 @@ const make = Effect.fnUntraced(function* (options?: {
             question: claim.question,
             kind: kindBrief,
             skills: briefSkills,
+            pulledReads: workerObservations === "pulled",
           },
           systemPrompt,
           factsRevision: facts.success?.revision,
+          workerObservations,
           fallback: choice.fallback,
           chain: {
             run: claim.chainRun,

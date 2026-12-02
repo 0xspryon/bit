@@ -227,6 +227,7 @@ const fixture = (store: Store) =>
       question: "Does the cart trust a client-sent total?",
       anchorObservationIds: [o4],
       addressesDimension: null,
+      nodes: ["POST shop.test:8080/cart"],
     });
     const o5 = yield* observe(
       store,
@@ -300,9 +301,9 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     const from = rendered.indexOf("## Observations (");
     return rendered.slice(from, rendered.indexOf("\n## ", from + 1));
   };
-  /** The `## Coverage by asset` section, up to the next `## ` heading. */
-  const coverageSection = (rendered: string): string => {
-    const from = rendered.indexOf("## Coverage by asset");
+  /** The `## API structure` section, up to the next `## ` heading. */
+  const structureSection = (rendered: string): string => {
+    const from = rendered.indexOf("## API structure");
     return rendered.slice(from, rendered.indexOf("\n## ", from + 1));
   };
 
@@ -395,47 +396,45 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     expect(by.get(ids.o8)).toBeNull();
   });
 
-  test("coverage by asset names, under each tested asset, the ids and outcomes that tested it — once per observation, no used links, no asset nothing tested (thin briefing 2)", async () => {
+  test("the API structure is the tree's skeleton: one line per node with what this goal recorded on it and below it and how many live intents name it — no id, no outcome, no body (surface tree ST2)", async () => {
     const { ids, prepared } = await built();
     const { rendered, briefing } = prepared;
-    const coverage = coverageSection(rendered);
-    const cart = coverage.split("\n");
-    const at = cart.findIndex((line) => line.startsWith("#### POST /cart ["));
-    expect(at).toBeGreaterThan(0);
-    expect(cart[at + 1]).toBe(
-      `- ${ids.o4} negative (superseded by ${ids.o5}), ${ids.o5} positive, ${ids.o7} positive`,
-    );
-    // /login was only ever used, never tested: no heading.
-    expect(coverage).not.toContain("POST /login");
-    // No claim and no flow is repeated here: the observation's line has them.
-    expect(coverage).not.toContain("[flow:");
-    expect(coverage).not.toContain("A used coupon");
-    // /api/orders/1, /2 and /7 are three assets under one display line.
-    const orders = briefing.coverage[0]?.endpoints.find((endpoint) =>
-      endpoint.label.startsWith("GET /api/orders"),
-    );
-    expect(orders?.label).toBe("GET /api/orders/{id}");
-    expect(orders?.members.map((member) => member.path)).toEqual([
-      "/api/orders/1",
-      "/api/orders/2",
-      "/api/orders/7",
-    ]);
-    expect(coverage).toMatch(
-      /^#### GET \/api\/orders\/\{id\} — 3 endpoints: \/api\/orders\/1 \[[^\]]+\], \/api\/orders\/2 \[[^\]]+\], \/api\/orders\/7 \[[^\]]+\]$/m,
-    );
-    expect(coverage).toContain(
-      `- ${ids.o3} positive [/api/orders/1, /api/orders/2], ${ids.o7} positive [/api/orders/7]`,
-    );
-    // The host link is a line under the host itself.
     expect(
-      briefing.coverage[0]?.lines.map((line) => line.observationId),
-    ).toEqual([ids.o9]);
-    expect(coverage).toMatch(
-      new RegExp(
-        `^### shop\\.test:8080 \\[asset_[^\\]]+\\]\\n- ${ids.o9} inconclusive \\(tooling failure\\)$`,
-        "m",
+      structureSection(rendered)
+        .split("\n")
+        .filter((line) => line.startsWith("- ")),
+    ).toEqual([
+      // The host: o9 tested it, and eight of the nine tested something on or below it
+      // (o8 links nothing).
+      "- shop.test:8080 · 1 observation here, 8 with those below",
+      "- GET shop.test:8080/api/orders/{id} · 2 observations",
+      "- shop.test:8080/cart · no observations here, 6 below",
+      // The open intent names this node.
+      "- POST shop.test:8080/cart · 3 observations · 1 intent",
+      "- POST shop.test:8080/cart/coupon · 3 observations",
+      "- POST shop.test:8080/checkout · 1 observation",
+      // /login was only ever used, never tested: a node, and nothing recorded on it.
+      "- POST shop.test:8080/login · no observations",
+    ]);
+    // Counts only: which observation, and what it found, is one read of the node away.
+    for (const id of Object.values(ids))
+      expect(structureSection(rendered)).not.toContain(id);
+    expect(structureSection(rendered)).not.toContain("positive");
+    expect(structureSection(rendered)).not.toContain("[flow:");
+    expect(structureSection(rendered)).not.toContain("A used coupon");
+    // /api/orders/1, /2 and /7 are three assets on one node, which the tree named.
+    expect(
+      briefing.structure.find(
+        (node) => node.path === "GET shop.test:8080/api/orders/{id}",
       ),
-    );
+    ).toEqual({
+      path: "GET shop.test:8080/api/orders/{id}",
+      depth: 4,
+      level: "operation",
+      observations: 2,
+      observationsBelow: 2,
+      intents: 0,
+    });
     // Each observation's flow is named once, on its own line.
     expect(
       briefing.index.find((entry) => entry.observationId === ids.o3)?.flow,
@@ -457,7 +456,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     expect(observationSection(rendered)).toContain(
       `- ${ids.o8} · negative · as alice/end-user+anonymous · result: result of o8 · new`,
     );
-    expect(coverageSection(rendered)).not.toContain(ids.o8);
+    expect(structureSection(rendered)).not.toContain(ids.o8);
   });
 
   test("intents say what they are anchored to and address only when they are (thin briefing 2)", async () => {
@@ -468,7 +467,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     expect(rendered).toContain(`  anchored to: ${ids.o4}`);
   });
 
-  test("the order sets the emphasis: goal, why and what changed; open questions and intents; the observations; coverage and its hint; the preparation status", async () => {
+  test("the order sets the emphasis: goal, why and what changed; open questions and intents; the observations; the API structure and the untested hint; the preparation status", async () => {
     const { prepared } = await built();
     const { rendered } = prepared;
     const order = [
@@ -478,14 +477,14 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
       "## Open questions carried forward",
       "## Intents already under this goal",
       "## Observations (9)",
-      "## Coverage by asset",
+      "## API structure",
       "## Untested known endpoints",
       "## Preparation status",
     ].map((needle) => rendered.indexOf(needle));
     expect(order.every((at) => at >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     // Dimensions stay with the observation that raised them, never under an endpoint.
-    expect(coverageSection(rendered)).not.toContain(
+    expect(structureSection(rendered)).not.toContain(
       "The same with an admin session.",
     );
     expect(rendered).not.toMatch(/next endpoint/i);
@@ -810,7 +809,12 @@ describe("the untested-endpoints hint waits for the goal's first observation (go
     );
     expect(read.before.briefing.untestedEndpoints).toBeUndefined();
     expect(read.before.rendered).not.toContain("Untested known endpoints");
-    expect(read.before.rendered).not.toContain("/login");
+    // The node is in the API structure all the same (surface tree ST2): an intent has to
+    // name one, and a count of nothing is not a list of things to do.
+    expect(read.before.rendered).toContain(
+      "- POST shop.test:8080/login · no observations",
+    );
+    expect(read.before.rendered.split("/login")).toHaveLength(2);
     expect(read.after.briefing.untestedEndpoints?.inScope).toBe(1);
   });
 });
@@ -825,7 +829,7 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
       (match) => match[1] ?? "",
     );
 
-  test("an observation that declared operations is named by them in its flow and listed per operation under the endpoint; one that declared none is the endpoint's own line", async () => {
+  test("an observation that declared operations is named by them in its flow and counted on each operation's node; one that declared none is counted on the endpoint's own", async () => {
     const read = await withGoal((store) =>
       Effect.gen(function* () {
         const worker = yield* seedIntent(store, "intent-1", "Refunds?");
@@ -873,18 +877,23 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
     expect(flowsOf(rendered)).toEqual([
       "POST /login → POST /graphql graphql:Query.orders → POST /graphql graphql:Mutation.refundOrder",
     ]);
-    const coverage = sectionOf(rendered, "## Coverage by asset").split("\n");
-    const at = coverage.findIndex((line) =>
-      line.startsWith("#### POST /graphql ["),
-    );
-    expect(coverage.slice(at + 1, at + 4)).toEqual([
-      `- ${read.plain} negative`,
-      `- graphql:Mutation.refundOrder: ${read.both} positive`,
-      `- graphql:Query.orders: ${read.both} positive, ${read.query} negative`,
+    expect(
+      sectionOf(rendered, "## API structure")
+        .split("\n")
+        .filter((line) => line.startsWith("- ")),
+    ).toEqual([
+      "- shop.test:8080 · no observations here, 3 below",
+      // `plain` declared no operation: it is on the endpoint itself.
+      "- POST shop.test:8080/graphql · 1 observation here, 3 with those below",
+      "- POST shop.test:8080/graphql graphql:Mutation.refundOrder · 1 observation",
+      // `both` and `query`.
+      "- POST shop.test:8080/graphql graphql:Query.orders · 2 observations",
+      "- POST shop.test:8080/login · no observations",
     ]);
+    expect(new Set([read.both, read.query, read.plain]).size).toBe(3);
   });
 
-  test("an operator's split shows: two order ids the inference put under one {id} are two lines once one is split out", async () => {
+  test("an operator's split shows: two order ids the inference put under one {id} are two nodes once one is split out, and one again once merged", async () => {
     const read = await withGoal((store) =>
       Effect.gen(function* () {
         const worker = yield* seedIntent(store, "intent-1", "Orders?");
@@ -908,24 +917,25 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
         return { before, split, merged: yield* buildGoalBriefing(GOAL) };
       }),
     );
-    const headings = (rendered: string) =>
-      sectionOf(rendered, "## Coverage by asset")
+    const paths = (rendered: string) =>
+      sectionOf(rendered, "## API structure")
         .split("\n")
-        .filter((line) => line.startsWith("#### "))
-        // Without the asset ids and scope each endpoint carries in brackets.
-        .map((line) => line.slice(5).replace(/ \[[^\]]*\]/gu, ""));
-    expect(headings(read.before.rendered)).toEqual([
-      "GET /api/orders/{id} — 2 endpoints: /api/orders/1, /api/orders/2024",
+        .filter((line) => line.startsWith("- "));
+    expect(paths(read.before.rendered)).toEqual([
+      "- shop.test:8080 · no observations here, 1 below",
+      "- GET shop.test:8080/api/orders/{id} · 1 observation",
     ]);
     expect(flowsOf(read.before.rendered)).toEqual([]);
-    // Split: the literal is an endpoint of its own, and the template has one member left,
-    // which a line names as the request it was.
-    expect(headings(read.split.rendered)).toEqual([
-      "GET /api/orders/1",
-      "GET /api/orders/2024",
+    // Split: the literal is a node of its own beside the template.
+    expect(paths(read.split.rendered)).toEqual([
+      "- shop.test:8080 · no observations here, 1 below",
+      "- shop.test:8080/api/orders · no observations here, 1 below",
+      "- GET shop.test:8080/api/orders/2024 · 1 observation",
+      "- GET shop.test:8080/api/orders/{id} · 1 observation",
     ]);
-    expect(headings(read.merged.rendered)).toEqual([
-      "GET /api/orders/{order} — 2 endpoints: /api/orders/1, /api/orders/2024",
+    expect(paths(read.merged.rendered)).toEqual([
+      "- shop.test:8080 · no observations here, 1 below",
+      "- GET shop.test:8080/api/orders/{order} · 1 observation",
     ]);
   });
 });

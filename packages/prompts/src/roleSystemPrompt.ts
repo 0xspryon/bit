@@ -22,6 +22,7 @@ import {
   WORKER_ASSET_LINKS_PROTOCOL,
   WORKER_CITATIONS_PROTOCOL,
   WORKER_END_PROTOCOL,
+  workerPulledReads,
 } from "./worker";
 
 /** What a role's protocol is rendered from. */
@@ -36,6 +37,12 @@ export type RoleProtocolInput =
        * which was never told any (F2 review 1, L3).
        */
       readonly facts: readonly string[] | null;
+      /**
+       * Its intent's node paths when its goal's *Workers' observations* is **pulled**
+       * (surface tree ST2): the worker is told to read them itself. Absent — pushed, the
+       * default — and nothing is added.
+       */
+      readonly pulledNodes?: readonly string[] | undefined;
     }
   | {
       readonly role: "main" | "challenger";
@@ -68,6 +75,9 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
     case "worker":
       return joined([
         TASK_PROTOCOL,
+        input.pulledNodes === undefined
+          ? ""
+          : workerPulledReads(input.pulledNodes),
         WORKER_ASSET_LINKS_PROTOCOL,
         WORKER_CITATIONS_PROTOCOL,
         WORKER_END_PROTOCOL,

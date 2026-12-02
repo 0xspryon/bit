@@ -15,6 +15,7 @@ import {
   CONTESTED_HEADING,
   CONTESTED_NOW_HEADING,
   HAND_OFF_HEADING,
+  PULLED_READS_LINE,
   SESSION_STATE_CONTRIBUTORS,
   TASK_UNCHANGED_LINE,
   afterCompactionCountOf,
@@ -65,6 +66,8 @@ describe("the registry", () => {
       ["contested", "brief+after-compaction"],
       ["dismissed", "after-compaction"],
       ["skills", "after-compaction"],
+      // A worker that pulls its observations (surface tree ST2).
+      ["reads", "after-compaction"],
       ["task", "after-compaction"],
       ["facts", "after-compaction"],
     ]);
@@ -165,6 +168,38 @@ describe("what a worker is told after a compaction", () => {
         "after-compaction",
       ),
     ).toBe(TASK_UNCHANGED_LINE);
+  });
+
+  test("a worker that pulls its observations is told its reads may be gone, in one line before the task line, after a compaction only; one that does not is told nothing of reads (surface tree ST2)", () => {
+    expect(PULLED_READS_LINE).toBe(
+      "Your earlier reads may be gone; read your intent's nodes again without a cursor.",
+    );
+    expect(
+      sessionStateText(
+        { role: "worker", attemptId: "att-1", pulledReads: true },
+        "after-compaction",
+      ),
+    ).toBe(`${PULLED_READS_LINE}\n\n${TASK_UNCHANGED_LINE}`);
+    for (const pulledReads of [false, undefined])
+      expect(
+        sessionStateText(
+          { role: "worker", attemptId: "att-1", pulledReads },
+          "after-compaction",
+        ),
+      ).toBe(TASK_UNCHANGED_LINE);
+    // Not a brief's, and not a goal agent's.
+    expect(
+      sessionStateText({ ...FINDING, pulledReads: true }, "brief"),
+    ).not.toContain(PULLED_READS_LINE);
+    expect(
+      sessionStateText(
+        { role: "goal-agent", pulledReads: true },
+        "after-compaction",
+      ),
+    ).toBe("");
+    expect(
+      SESSION_STATE_CONTRIBUTORS.find((each) => each.id === "reads")?.at,
+    ).toEqual(["after-compaction"]);
   });
 
   test("an exploration intent has no kind section, so how it ends is said in a line of its own — after a compaction only", () => {

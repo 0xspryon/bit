@@ -1,0 +1,494 @@
+/**
+ * The surface tree's reads (surface tree ST2): what is recorded on a node, what is recorded
+ * on its ancestors, and the tree's skeleton.
+ *
+ * - `read_node_observations(path, since?)` — the observations recorded on that node only.
+ * - `read_ancestor_observations(path, depth?, since?)` — the observations recorded on the
+ *   node's ancestors themselves, to the host or `depth` nodes up; never on an ancestor's
+ *   other descendants.
+ * - `read_surface(path?, depth?)` — the skeleton: one line per node with its counts.
+ *
+ * One implementation for every role that has them — a worker, a planner stage of either
+ * kind, the goal agent — because what a node holds does not depend on who asks. What does
+ * is the **goal**: a read answers with the caller's own goal's observations (a worker's is
+ * its intent's), and with no other goal's.
+ *
+ * ## The cursor is the reader's
+ *
+ * Each read answers `total` (what the nodes read hold), `new_since_cursor` (how many of
+ * those are newer than `since`), `returned` (how many lines this answer carries) and
+ * `cursor` — the newest returned observation's `sequence`. The agent passes that back as
+ * `since` and gets only what was recorded after it. **The server keeps nothing per
+ * reader**: an agent that lost its cursor (a compaction) reads without one and gets the
+ * whole node, which is correct.
+ *
+ * ## Lines, not records
+ *
+ * An observation is returned as the one line the planner's briefing names it by
+ * (`goalObservationLines`): outcome, actors, the worker's result line, its flow, what
+ * supersedes it. `read_observation(observation_id)` gives one in full.
+ *
+ * ## The tree, never an event
+ *
+ * A path resolves against the tree as it stands (`surface_nodes`), an asset's raw path to
+ * the node the asset hangs on. An `asset.recorded` event's `node` is where the asset went
+ * when it was recorded, which a merge, a split or a gRPC declaration has since changed.
+ */
+import { isNullWord, optionalNone } from "@bit/contracts";
+import { Effect, Schema } from "effect";
+import { Tool } from "effect/ai";
+
+import { goalObservationLines, structureLines } from "../briefing/goalBriefing";
+import type { CallerContext, ObservationStore } from "../persistence/store";
+import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { McpInvocation } from "./invocation";
+
+/** How many lines one read returns at most; the rest come with the next cursor. */
+export const NODE_READ_MAX = 100;
+
+/**
+ * Why a surface read was refused. `unknown_path` carries the nearest paths that exist;
+ * nothing was read in any case.
+ */
+export class SurfaceReadRefused extends Schema.TaggedError<SurfaceReadRefused>()(
+  "SurfaceReadRefused",
+  {
+    reason: Schema.Literals([
+      "unknown_path",
+      "invalid",
+      "unauthorized",
+      "unavailable",
+    ]),
+    detail: Schema.String,
+    /** The nearest node paths that exist, for `unknown_path`; empty otherwise. */
+    nearest: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `${this.reason}: ${this.detail}`;
+  }
+}
+
+const refused = (
+  reason: SurfaceReadRefused["reason"],
+  detail: string,
+  nearest: readonly string[] = [],
+) => new SurfaceReadRefused({ reason, detail, nearest: [...nearest] });
+
+/* ── The tools ───────────────────────────────────────────────────────────────── */
+
+const PATH_DESCRIPTION =
+  "A node's path, exactly as bit prints it: a host (shop.test:8080), a path under it (shop.test:8080/api/orders), an operation (GET shop.test:8080/api/orders/{id}). An asset's own raw path (GET shop.test:8080/api/orders/101) names the node it hangs on.";
+
+/**
+ * A number an agent may send as a number, as digits in a string, or not at all: absent,
+ * null and the word "null" are none (the optional-nulls rule). Anything else is refused by
+ * the handler in a sentence, where a decoder refusal could not say what to send.
+ */
+const optionalCount = (description: string) =>
+  optionalNone(Schema.Union([Schema.Int, Schema.String]), { description });
+
+const SINCE_DESCRIPTION =
+  "The cursor an earlier read of this same path returned. Only observations recorded after it are returned. Omit it (or null) to read everything.";
+
+export const ReadNodeObservationsArgs = Schema.Struct({
+  path: Schema.NonEmptyString.annotate({ description: PATH_DESCRIPTION }),
+  since: optionalCount(SINCE_DESCRIPTION),
+});
+
+export const ReadAncestorObservationsArgs = Schema.Struct({
+  path: Schema.NonEmptyString.annotate({ description: PATH_DESCRIPTION }),
+  depth: optionalCount(
+    "How many ancestors to read, nearest first: 1 is the parent alone. Omit it (or null) to read every ancestor up to the host.",
+  ),
+  since: optionalCount(SINCE_DESCRIPTION),
+});
+
+export const NodeObservationLine = Schema.Struct({
+  observation_id: Schema.String,
+  /** Its place in the target's record; a cursor is one of these. */
+  sequence: Schema.Int,
+  /** The node it is recorded on, by path: one of `nodes_read`. */
+  node: Schema.String,
+  /** The observation in one line, as the planner's briefing names it. */
+  line: Schema.String,
+});
+
+export const NodeObservationsOutcome = Schema.Struct({
+  goal_id: Schema.String,
+  /** The node the path named, as the tree prints it. */
+  path: Schema.String,
+  /** The nodes whose observations these are: the node itself, or its ancestors nearest first. */
+  nodes_read: Schema.Array(Schema.String),
+  /** How many observations of this goal those nodes hold. */
+  total: Schema.Int,
+  /** How many of them are newer than `since`; all of them when no cursor was passed. */
+  new_since_cursor: Schema.Int,
+  /** How many lines this answer carries: the oldest of the new ones, at most 100. */
+  returned: Schema.Int,
+  /**
+   * The newest returned observation's sequence: pass it as `since` next time. When nothing
+   * was returned it is the cursor that was passed, or 0.
+   */
+  cursor: Schema.Int,
+  observations: Schema.Array(NodeObservationLine),
+  /**
+   * A node read only: the nodes directly under this one that hold observations, on them or
+   * below, with how many. Read one of them for what it holds.
+   */
+  below: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ path: Schema.String, observations: Schema.Int }),
+    ),
+  ),
+});
+
+const READ_NODE_LINES = [
+  "What this goal has recorded on ONE node of the target's surface tree: the",
+  "observations that tested that node itself, oldest first, one line each. Not what is",
+  "recorded on the nodes under it — below names those that hold something, each with",
+  "how many — and not what is recorded above it: read_ancestor_observations gives that.",
+  "",
+  "path is a node's path exactly as bit prints it. A path that names no node is refused",
+  "with the nearest paths that exist.",
+  "",
+  "The answer gives total (how many the node holds), new_since_cursor, returned, and",
+  "cursor. Keep the cursor: pass it as since on your next read of the same path and you",
+  "get only what was recorded after it. Without since you get everything, which is also",
+  "what to do when you no longer have the cursor. When returned is less than",
+  "new_since_cursor, read again with since set to the cursor for the next ones.",
+  "",
+  "Each line is a summary. read_observation(observation_id) gives one in full: read it",
+  "before you build on it or contradict it.",
+];
+
+const READ_ANCESTOR_LINES = [
+  "What this goal has recorded on the ANCESTORS of one node: the observations that",
+  "tested the node's parent, its parent, and so on up to the host — on those nodes",
+  "themselves, never on their other descendants. What holds for /api/orders as a whole,",
+  "or for the host, holds for every node under it, so read this before you test a node.",
+  "",
+  "depth is how many ancestors to read, nearest first: 1 is the parent alone. Leave it",
+  "out to read every ancestor up to the host. nodes_read names the ancestors that were",
+  "read; each line names the one it is recorded on. A host has no ancestor: nothing is",
+  "returned.",
+  "",
+  "total, new_since_cursor, returned and cursor work as in read_node_observations, and",
+  "this read has its own cursor: keep it apart from the node's.",
+];
+
+/** The line a planner's main agent reads on both tools: the read is what an intent needs. */
+export const READ_NODE_BEFORE_INTENT_RULE =
+  "An intent can name a node only after one of read_node_observations and read_ancestor_observations returned for that node's path to you in this round.";
+
+const nodeRead = <Name extends string, Args extends Schema.Top>(
+  name: Name,
+  lines: readonly string[],
+  parameters: Args,
+) =>
+  Tool.make(name, {
+    description: lines.join("\n"),
+    parameters,
+    success: NodeObservationsOutcome,
+    failure: SurfaceReadRefused,
+    failureMode: "return",
+  }).addDependency(McpInvocation);
+
+export const ReadNodeObservations = nodeRead(
+  "read_node_observations",
+  READ_NODE_LINES,
+  ReadNodeObservationsArgs,
+);
+export const ReadAncestorObservations = nodeRead(
+  "read_ancestor_observations",
+  READ_ANCESTOR_LINES,
+  ReadAncestorObservationsArgs,
+);
+/** The main agent's two reads: the same, with the rule its creation tools enforce. */
+export const PlannerReadNodeObservations = nodeRead(
+  "read_node_observations",
+  [...READ_NODE_LINES, "", READ_NODE_BEFORE_INTENT_RULE],
+  ReadNodeObservationsArgs,
+);
+export const PlannerReadAncestorObservations = nodeRead(
+  "read_ancestor_observations",
+  [...READ_ANCESTOR_LINES, "", READ_NODE_BEFORE_INTENT_RULE],
+  ReadAncestorObservationsArgs,
+);
+
+export const ReadSurfaceArgs = Schema.Struct({
+  path: optionalNone(Schema.String, {
+    description:
+      "The node to start from, by its path as bit prints it. Omit it (or null) for the whole target, every host.",
+  }),
+  depth: optionalCount(
+    "How many levels below the starting node to list: 0 is that node alone, 1 adds what is directly under it. Omit it (or null) for everything below.",
+  ),
+});
+
+export const ReadSurfaceOutcome = Schema.Struct({
+  goal_id: Schema.String,
+  /** The node the listing starts from, or null for the whole target. */
+  path: Schema.NullOr(Schema.String),
+  /** How many nodes are listed. */
+  nodes: Schema.Int,
+  /** One line per node, parents before children: its path, then its counts. */
+  structure: Schema.Array(Schema.String),
+});
+
+export const ReadSurface = Tool.make("read_surface", {
+  description: [
+    "The target's surface tree as this goal sees it: one line per node, parents before",
+    "their children. Each line is the node's path, then how many of this goal's",
+    "observations are recorded on it (and, where that differs, on it or anything below",
+    "it), then how many unfinished intents name it. No observation is printed:",
+    "read_node_observations(path) gives what a node holds.",
+    "",
+    "path starts the listing at one node; depth limits how far below it the listing",
+    "goes. Leave both out for the whole tree. On a large target read the hosts first",
+    "(depth 0 or 1) and then the branch you care about.",
+  ].join("\n"),
+  parameters: ReadSurfaceArgs,
+  success: ReadSurfaceOutcome,
+  failure: SurfaceReadRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
+/* ── The handlers ────────────────────────────────────────────────────────────── */
+
+/**
+ * `since` and `depth` as a number: `undefined` for none, or a refusal that says what the
+ * parameter takes.
+ */
+const countOf = (
+  name: string,
+  value: number | string | undefined,
+  least: number,
+): Effect.Effect<number | undefined, SurfaceReadRefused> => {
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value === "string" && (value.trim() === "" || isNullWord(value)))
+    return Effect.succeed(undefined);
+  const parsed =
+    typeof value === "number"
+      ? value
+      : /^\d+$/u.test(value.trim())
+        ? Number(value.trim())
+        : Number.NaN;
+  return Number.isSafeInteger(parsed) && parsed >= least
+    ? Effect.succeed(parsed)
+    : Effect.fail(
+        refused(
+          "invalid",
+          `${name} is a whole number, ${String(least)} or more, and ${JSON.stringify(value)} is not one; leave ${name} out for none. Nothing was read.`,
+        ),
+      );
+};
+
+/** The store's failures as a refusal the reader can act on. */
+const asRefusal = (error: {
+  readonly _tag: string;
+  readonly reason?: string;
+  readonly detail?: string;
+  readonly message?: string;
+  readonly nearest?: readonly string[];
+}): SurfaceReadRefused =>
+  error._tag === "SurfaceRefused"
+    ? refused(
+        error.reason === "unknown_path" ? "unknown_path" : "invalid",
+        `${error.detail ?? error.message ?? "that path could not be read"} Nothing was read.`,
+        error.nearest ?? [],
+      )
+    : refused(
+        "unavailable",
+        "this target's record could not be reached, so nothing was read; the same call can be sent again",
+      );
+
+const onStore = <A>(
+  stores: TargetStores["Service"],
+  targetId: string,
+  body: (store: ObservationStore["Service"]) => Effect.Effect<
+    A,
+    {
+      readonly _tag: string;
+      readonly reason?: string;
+      readonly detail?: string;
+      readonly message?: string;
+      readonly nearest?: readonly string[];
+    }
+  >,
+): Effect.Effect<A, SurfaceReadRefused> =>
+  withTargetStore(stores, targetId, body).pipe(
+    Effect.catch((error) => {
+      const refusal = asRefusal(error);
+      return refusal.reason === "unavailable"
+        ? Effect.andThen(
+            Effect.logError("a surface read could not reach the store", {
+              targetId,
+              failure: error._tag,
+            }),
+            Effect.fail(refusal),
+          )
+        : Effect.fail(refusal);
+    }),
+  );
+
+/** The target and goal a caller reads: its own, by its credential. */
+const scopeOf = (stores: TargetStores["Service"], caller: CallerContext) =>
+  Effect.gen(function* () {
+    switch (caller._tag) {
+      case "round":
+      case "challenger":
+      case "goal":
+        return { targetId: caller.targetId, goalId: caller.goalId };
+      case "attempt": {
+        const intent = yield* onStore(stores, caller.targetId, (store) =>
+          store.intent(caller.intentId),
+        );
+        if (intent === undefined)
+          return yield* refused(
+            "invalid",
+            `intent ${caller.intentId} is not recorded, so there is no goal to read under; nothing was read`,
+          );
+        return { targetId: caller.targetId, goalId: intent.goalId };
+      }
+      default:
+        return yield* refused(
+          "unauthorized",
+          "the surface reads are a worker's, a planner stage's and the goal agent's, and this credential is none of those; nothing was read",
+        );
+    }
+  });
+
+/**
+ * The three reads' handlers. `onNodesRead` is told the nodes a read returned for — the node
+ * a path named, and for an ancestor read the ancestors too — which is how the planner's
+ * endpoint knows what its main agent has read this round (`roundReads.ts`).
+ */
+export const surfaceReads = (
+  stores: TargetStores["Service"],
+  options: {
+    readonly onNodesRead?: (
+      caller: CallerContext,
+      nodeIds: readonly string[],
+    ) => void;
+  } = {},
+) => {
+  const read = (input: {
+    readonly path: string;
+    readonly ancestors: boolean;
+    readonly since: number | string | undefined;
+    readonly depth: number | string | undefined;
+  }) =>
+    Effect.gen(function* () {
+      const caller = yield* McpInvocation;
+      const since = yield* countOf("since", input.since, 0);
+      const depth = yield* countOf("depth", input.depth, 1);
+      const scope = yield* scopeOf(stores, caller);
+      const { found, lines } = yield* onStore(stores, scope.targetId, (store) =>
+        Effect.gen(function* () {
+          const found = yield* store.nodeObservations({
+            goalId: scope.goalId,
+            path: input.path,
+            ancestors: input.ancestors,
+            depth,
+          });
+          return {
+            found,
+            lines:
+              found.rows.length === 0
+                ? new Map<string, string>()
+                : yield* goalObservationLines(store, scope.goalId),
+          };
+        }),
+      );
+      options.onNodesRead?.(caller, [
+        found.node.nodeId,
+        ...found.read.map((node) => node.nodeId),
+      ]);
+      const pathOf = new Map(
+        found.read.map((node) => [node.nodeId, node.path]),
+      );
+      // One line per observation, on the nearest node read that holds it.
+      const nearest = new Map(
+        found.read.map((node, index) => [node.nodeId, index]),
+      );
+      const byObservation = new Map<string, (typeof found.rows)[number]>();
+      for (const row of found.rows) {
+        const held = byObservation.get(row.observationId);
+        if (
+          held === undefined ||
+          (nearest.get(row.nodeId) ?? 0) < (nearest.get(held.nodeId) ?? 0)
+        )
+          byObservation.set(row.observationId, row);
+      }
+      const all = [...byObservation.values()].sort(
+        (a, b) => a.sequence - b.sequence,
+      );
+      const fresh =
+        since === undefined ? all : all.filter((row) => row.sequence > since);
+      const returned = fresh.slice(0, NODE_READ_MAX);
+      return {
+        goal_id: scope.goalId,
+        path: found.node.path,
+        nodes_read: found.read.map((node) => node.path),
+        total: all.length,
+        new_since_cursor: fresh.length,
+        returned: returned.length,
+        cursor: returned.at(-1)?.sequence ?? since ?? 0,
+        observations: returned.map((row) => ({
+          observation_id: row.observationId,
+          sequence: row.sequence,
+          node: pathOf.get(row.nodeId) ?? found.node.path,
+          line: lines.get(row.observationId) ?? row.observationId,
+        })),
+        ...(input.ancestors ? {} : { below: found.below }),
+      };
+    });
+
+  return {
+    read_node_observations: Effect.fn("read_node_observations")(function* (
+      input: typeof ReadNodeObservationsArgs.Type,
+    ) {
+      return yield* read({
+        path: input.path,
+        ancestors: false,
+        since: input.since,
+        depth: undefined,
+      });
+    }),
+
+    read_ancestor_observations: Effect.fn("read_ancestor_observations")(
+      function* (input: typeof ReadAncestorObservationsArgs.Type) {
+        return yield* read({
+          path: input.path,
+          ancestors: true,
+          since: input.since,
+          depth: input.depth,
+        });
+      },
+    ),
+
+    read_surface: Effect.fn("read_surface")(function* (
+      input: typeof ReadSurfaceArgs.Type,
+    ) {
+      const caller = yield* McpInvocation;
+      const depth = yield* countOf("depth", input.depth, 0);
+      const path =
+        input.path === undefined ||
+        input.path.trim() === "" ||
+        isNullWord(input.path)
+          ? undefined
+          : input.path;
+      const scope = yield* scopeOf(stores, caller);
+      const structure = yield* onStore(stores, scope.targetId, (store) =>
+        store.surfaceStructure(scope.goalId, { path, depth }),
+      );
+      return {
+        goal_id: scope.goalId,
+        path: path === undefined ? null : (structure[0]?.path ?? path),
+        nodes: structure.length,
+        structure: structureLines(structure).map((line) => line.slice(2)),
+      };
+    }),
+  };
+};

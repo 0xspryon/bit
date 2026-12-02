@@ -91,6 +91,12 @@ import {
   evidenceLines,
 } from "./attemptReads";
 import { makeRoundReads, type RoundReads } from "./roundReads";
+import {
+  PlannerReadAncestorObservations,
+  PlannerReadNodeObservations,
+  READ_NODE_BEFORE_INTENT_RULE,
+  surfaceReads,
+} from "./surfaceReads";
 import { derivedMessageId } from "../harness/messageId";
 import {
   LoopSignals,
@@ -184,9 +190,13 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "notes_unresolved",
       /**
        * `create_exploration_intent` anchored to, or `close_draft` cited, a record this session has not
-       * read this round (thin briefing fix 1, M2): the detail names the ids to read.
+       * read this round (thin briefing fix 1, M2): the detail names the ids to read. And a
+       * creation tool named a node this session has not read this round (surface tree
+       * ST2): the detail names the paths and the read to make.
        */
       "unread",
+      /** A creation tool's `nodes` names a path that is no node, or names none (ST2). */
+      "unknown_node",
     ]),
     detail: Schema.String,
     /**
@@ -377,6 +387,27 @@ export const CLOSING_A_DRAFT_SKILL_HINT =
 export const READ_BEFORE_CITE_RULE =
   "Every cited attempt must be one read_attempt returned to you in this round; an unread one refuses the whole call.";
 
+/**
+ * What every creation tool says about `nodes` (surface tree ST2): the same words on all
+ * three, since the rule is the same whatever the kind.
+ */
+export const INTENT_NODES_LINES = [
+  "NODES. nodes names the nodes of the target's surface tree this intent is about, each",
+  "by its path exactly as the API structure in your briefing prints it: an operation",
+  "(GET shop.test:8080/api/orders/{id}), a path above it, or a host for work on the host",
+  "as a whole. At least one. A path that names no node is refused with reason",
+  "'unknown_node', naming the nearest paths that exist.",
+  READ_NODE_BEFORE_INTENT_RULE,
+  "An unread node refuses the whole call with reason 'unread', naming the paths to read;",
+  "read them and send the same call again. While the API structure says the tree has no",
+  "node yet, pass an empty list: such an intent is about the target as a whole.",
+];
+
+const NODES_PARAMETER = Schema.Array(Schema.String).annotate({
+  description:
+    "The surface-tree nodes this intent is about, by path as the API structure prints them (a host is a node). At least one; each read in this round. Empty only while the tree has no node yet.",
+});
+
 export const CREATE_EXPLORATION_INTENT_DESCRIPTION = [
   "Create one EXPLORATION intent: a specific direction to investigate under the goal",
   "you are planning. An intent is a question a bounded test could speak to, not a task",
@@ -392,6 +423,8 @@ export const CREATE_EXPLORATION_INTENT_DESCRIPTION = [
   "top-level direction, which is legitimate and is how a goal with no evidence yet",
   "starts.",
   READ_BEFORE_ANCHOR_RULE,
+  "",
+  ...INTENT_NODES_LINES,
   "",
   "addresses_dimension takes the exact address of an untested dimension, as",
   "list_open_questions and your briefing print it (for example",
@@ -456,6 +489,7 @@ export const CreateExplorationIntentArgs = Schema.Struct({
     description:
       "Observations under this goal that this direction came out of, in order. Empty means a new top-level direction.",
   }),
+  nodes: NODES_PARAMETER,
   // How each "none" is read is shared (`optionalNone`, `@bit/contracts`): absent and null
   // mean the same, and an address also takes z.ai's "null" (optional nulls, 2026-11-27).
   addresses_dimension: optionalNoneId(Schema.String, {
@@ -539,6 +573,8 @@ export const CreateIntentOutcome = Schema.Struct({
   status: Schema.String,
   /** What it was created as: the tool's own kind. */
   kind: IntentKind,
+  /** The nodes it names, by the path each resolved to, in order (surface tree ST2). */
+  nodes: Schema.Array(Schema.String),
 });
 
 export const CreateExplorationIntent = Tool.make("create_exploration_intent", {
@@ -555,6 +591,7 @@ const createdIntentFields = {
     description:
       "Stable operation identity. An exact retry replays and spends no budget; the same id with different arguments is refused as a conflict.",
   }),
+  nodes: NODES_PARAMETER,
   worker_skills: optionalNone(
     Schema.Union([Schema.Array(Schema.NonEmptyString), Schema.Unknown]),
     {
@@ -604,6 +641,8 @@ export const CREATE_FINDING_INTENT_DESCRIPTION = [
   "the intent re-runs them: one worker's no is a weak no. The briefing then names the",
   "intent on one line with how many workers reached that result; read_intent gives",
   "the rest.",
+  "",
+  ...INTENT_NODES_LINES,
   "",
   "It counts against this round's intent budget like any intent. worker_skills,",
   "worker_definition, needs_approval and operation_id mean what they mean on",
@@ -674,6 +713,8 @@ export const CREATE_FACT_CHECK_INTENT_DESCRIPTION = [
   "read_intent gives the rest. A confirmed check changes nothing by itself: if the",
   "statement should be told to every agent, save it with register_fact, naming the",
   "observation it rests on, for the operator's approval.",
+  "",
+  ...INTENT_NODES_LINES,
   "",
   "It counts against this round's intent budget like any intent. worker_skills,",
   "worker_definition, needs_approval and operation_id mean what they mean on",
@@ -780,6 +821,8 @@ export const PlannerIntentWire = Schema.Struct({
   worker_skills: Schema.Array(Schema.String),
   /** What it is for (findings loop F5); read_intent gives a non-exploration one in full. */
   kind: IntentKind,
+  /** The surface-tree nodes it names, by path as the tree stands now (surface tree ST2). */
+  nodes: Schema.Array(Schema.String),
 });
 
 export const ListIntentsArgs = Schema.Struct({
@@ -1503,6 +1546,10 @@ export const PlannerToolkit = roleToolkit("main", {
   read_intent: ReadIntent,
   list_observations: ListObservations,
   read_observation: PlannerReadObservation,
+  // What the goal recorded on a node and on its ancestors (surface tree ST2): the reads an
+  // intent's nodes wait for.
+  read_node_observations: PlannerReadNodeObservations,
+  read_ancestor_observations: PlannerReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
   list_harnesses: ListHarnesses,
   steer_attempt: SteerAttempt,
@@ -1829,8 +1876,14 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
     input: typeof ListIntentsArgs.Type,
   ) {
     const caller = yield* planningCaller();
-    const all = yield* onCallersStore(stores, caller.targetId, (store) =>
-      store.intentsForGoal(caller.goalId),
+    const { all, nodes } = yield* onCallersStore(
+      stores,
+      caller.targetId,
+      (store) =>
+        Effect.all({
+          all: store.intentsForGoal(caller.goalId),
+          nodes: store.intentNodesForGoal(caller.goalId),
+        }),
     );
     const wanted =
       input.include_finished === true
@@ -1847,6 +1900,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
         attempts: intent.attemptCount,
         worker_skills: intent.workerSkills,
         kind: intent.kind,
+        nodes: nodes.get(intent.intentId) ?? [],
       })),
       finished_omitted: all.length - wanted.length,
     };
@@ -1951,6 +2005,49 @@ const refuseUnreadAnchors = (
   });
 
 /**
+ * Refuses a creation tool whose `nodes` this session has not read this round (surface tree
+ * ST2), naming the paths and the read to make; and before that, one whose `nodes` do not
+ * resolve — a path that is no node, or none where the tree has nodes — with the resolver's
+ * own sentence. Nothing is written either way.
+ *
+ * A node is read when either read tool returned for its path in this round: the ancestor
+ * read of a path is a read of that path's node too, and of the ancestors it returned.
+ */
+const refuseUnreadNodes = (
+  stores: TargetStores["Service"],
+  reads: RoundReads,
+  caller: RoundCaller,
+  nodes: readonly string[],
+) =>
+  Effect.gen(function* () {
+    const named = yield* withTargetStore(stores, caller.targetId, (store) =>
+      store.resolveSurfaceNodes(caller.targetId, nodes),
+    ).pipe(
+      Effect.mapError((error) =>
+        error._tag === "SurfaceRefused"
+          ? refused(
+              error.reason === "unknown_path" ? "unknown_node" : "invalid",
+              `${error.detail} Nothing was added.`,
+            )
+          : asRefusal(error),
+      ),
+    );
+    const unread = reads.unread(
+      caller,
+      "node",
+      named.map((node) => node.nodeId),
+    );
+    if (unread.length === 0) return;
+    const paths = named
+      .filter((node) => unread.includes(node.nodeId))
+      .map((node) => node.path);
+    return yield* refused(
+      "unread",
+      `Read ${paths.join("; ")} first: call read_node_observations (or read_ancestor_observations) with ${paths.length === 1 ? "that path" : "each of those paths"} in this round, then send this call again. An intent is planned from what its nodes already hold. Nothing was added.`,
+    );
+  });
+
+/**
  * Refuses a `close_draft` citing attempts this session has not read this round (thin
  * briefing fix 1, M2), naming them. As for anchors, only this goal's attempts are held to
  * it; any other id goes on to the store's citation refusal.
@@ -2002,6 +2099,14 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
     // for this endpoint, in memory. A restart empties it, so the planner reads again.
     const reads = makeRoundReads();
     const graph = graphReads(stores);
+    // The surface reads (surface tree ST2). A read by the round's main agent marks the
+    // nodes it returned for, which is what lets an intent name them this round.
+    const surface = surfaceReads(stores, {
+      onNodesRead: (caller, nodeIds) => {
+        if (caller._tag !== "round") return;
+        for (const nodeId of nodeIds) reads.mark(caller, "node", nodeId);
+      },
+    });
     const attempts = attemptReads(stores, Option.getOrUndefined(resolver));
 
     /**
@@ -2017,6 +2122,8 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
         readonly kind: IntentKind;
         readonly operationId: string;
         readonly question: string;
+        /** The surface nodes it names, by path (surface tree ST2). */
+        readonly nodes: readonly string[];
         readonly anchorObservationIds?: readonly string[];
         readonly addressesDimension?: string | null;
         readonly suggestedInstanceId?: string | undefined;
@@ -2039,6 +2146,9 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
       },
     ) =>
       Effect.gen(function* () {
+        // Its nodes resolve, and each was read this round (surface tree ST2): before
+        // anything else, so an unread node refuses the whole call and nothing is written.
+        yield* refuseUnreadNodes(stores, reads, caller, input.nodes);
         // A worker the main agent names must be one of the target's loaded workers
         // (goal port slice F), refused by name otherwise.
         if (input.workerDefinition !== undefined) {
@@ -2094,6 +2204,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 question: input.question,
                 anchorObservationIds: input.anchorObservationIds ?? [],
                 addressesDimension: input.addressesDimension ?? null,
+                nodes: input.nodes,
                 // Forwarded only when present, so an absent suggestion stays absent in the
                 // store rather than becoming an empty opinion.
                 ...(input.suggestedInstanceId === undefined
@@ -2158,6 +2269,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           intents_remaining: Math.max(0, added.budget - added.intentsAdded),
           status: added.status,
           kind: added.kind,
+          nodes: added.nodes ?? [],
         };
       });
 
@@ -2190,6 +2302,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                     kind: "exploration",
                     operationId: input.operation_id,
                     question: input.question,
+                    nodes: input.nodes,
                     anchorObservationIds: input.anchor_observation_ids,
                     addressesDimension: input.addresses_dimension ?? null,
                     suggestedInstanceId: input.suggested_instance_id,
@@ -2216,6 +2329,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                     kind: "finding",
                     operationId: input.operation_id,
                     question: input.question,
+                    nodes: input.nodes,
                     markers: [
                       ...input.present_markers.map((text) => ({
                         kind: "present" as const,
@@ -2247,6 +2361,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                     kind: "fact_check",
                     operationId: input.operation_id,
                     question: input.question,
+                    nodes: input.nodes,
                     statement: input.statement,
                     needsApproval: input.needs_approval ?? false,
                     approvalReason: input.approval_reason ?? null,
@@ -2412,6 +2527,9 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                   return found;
                 },
               ),
+
+              read_node_observations: surface.read_node_observations,
+              read_ancestor_observations: surface.read_ancestor_observations,
 
               list_harnesses: Effect.fn("list_harnesses")(function* () {
                 // Narrowed first: a tool a round may call is a tool only a round may call, and the

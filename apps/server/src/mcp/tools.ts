@@ -70,6 +70,17 @@ import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
 import { ReadIntentRefused, WorkerReadIntent, readIntent } from "./intentRead";
+import {
+  ReadObservationArgs,
+  ReadObservationOutcome,
+  readGoalObservation,
+} from "./plannerTools";
+import {
+  ReadAncestorObservations,
+  ReadNodeObservations,
+  SurfaceReadRefused,
+  surfaceReads,
+} from "./surfaceReads";
 import { HarnessResolver } from "../harness/resolver";
 import { Triage } from "../run/triageApi";
 
@@ -467,6 +478,27 @@ export const ListAssets = Tool.make("list_assets", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/**
+ * A worker's `read_observation` (surface tree ST2): one observation of its goal in full.
+ * The node reads return a line per observation; this is the record behind a line. Scoped
+ * to the goal the worker's intent is under: another goal's id reads as an unknown one.
+ */
+export const WorkerReadObservation = Tool.make("read_observation", {
+  description: [
+    "One observation of the goal you are working under, in full: its claim, outcome, the",
+    "assets it linked, every case with its actors and ordered actions, the worker's",
+    "interpretation and its limitations, and the untested dimensions it raised.",
+    "",
+    "read_node_observations and read_ancestor_observations return one line per",
+    "observation. Read one here before you repeat its test, build on it or contradict",
+    "it. Only this goal's observations can be read.",
+  ].join("\n"),
+  parameters: ReadObservationArgs,
+  success: ReadObservationOutcome,
+  failure: SurfaceReadRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 export const END_ATTEMPT_DESCRIPTION = [
   "End your attempt yourself, once: the last thing you do in it.",
   "",
@@ -565,6 +597,11 @@ export const WorkerToolkit = roleToolkit("worker", {
   // Read-only, and scoped in code to the worker's own intent (goal-loop slice 5a).
   list_attempts: ListAttempts,
   read_attempt: ReadAttempt,
+  // What its goal recorded on a node and on its ancestors, and one observation in full
+  // (surface tree ST2): how a worker gets what is already known, by cursor.
+  read_node_observations: ReadNodeObservations,
+  read_ancestor_observations: ReadAncestorObservations,
+  read_observation: WorkerReadObservation,
   // Its own end (bug-forge C3, A12 W4): verdict, reason, handoff summary.
   end_attempt: EndAttempt,
 });
@@ -733,6 +770,7 @@ const onWorkersStore = <A, E>(
 export const WorkerToolkitLayer = WorkerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
+    const surface = surfaceReads(stores);
     // The resolver, when this process has one, for read_attempt's transcript.
     const resolver = yield* Effect.serviceOption(HarnessResolver);
     // Every live session's task and write gate (goal port slice F), when this process has it.
@@ -880,6 +918,57 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
          * intent builds on — whose read is recorded for the read gate. Any other id is
          * refused the same way whether or not it exists.
          */
+        read_node_observations: surface.read_node_observations,
+        read_ancestor_observations: surface.read_ancestor_observations,
+        // One observation of the worker's own goal in full (surface tree ST2).
+        read_observation: Effect.fn("read_observation")(function* (input) {
+          const caller = yield* McpInvocation;
+          const unreadable = (
+            reason: SurfaceReadRefused["reason"],
+            detail: string,
+          ) => new SurfaceReadRefused({ reason, detail, nearest: [] });
+          if (caller._tag !== "attempt")
+            return yield* unreadable(
+              "unauthorized",
+              "this read is a worker attempt's and this credential is not one; nothing was read",
+            );
+          const found = yield* withTargetStore(
+            stores,
+            caller.targetId,
+            (store) =>
+              Effect.gen(function* () {
+                const own = yield* store.intent(caller.intentId);
+                return own === undefined
+                  ? undefined
+                  : yield* readGoalObservation(
+                      store,
+                      own.goalId,
+                      input.observation_id,
+                    );
+              }),
+          ).pipe(
+            Effect.catch((failure) =>
+              Effect.andThen(
+                Effect.logError("read_observation could not reach the store", {
+                  targetId: caller.targetId,
+                  failure: failure._tag,
+                }),
+                Effect.fail(
+                  unreadable(
+                    "unavailable",
+                    "this target's record could not be reached, so nothing was read; the same call can be sent again",
+                  ),
+                ),
+              ),
+            ),
+          );
+          if (found === undefined)
+            return yield* unreadable(
+              "invalid",
+              `'${input.observation_id}' is not an observation of your goal; nothing was read. read_node_observations names the observations recorded on a node.`,
+            );
+          return found;
+        }),
         read_intent: Effect.fn("read_intent")(function* (input) {
           const caller = yield* McpInvocation;
           if (caller._tag !== "attempt")

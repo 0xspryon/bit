@@ -480,6 +480,39 @@
         {@render fieldProblems("defaultWorker")}
       </div>
     </div>
+    <!-- Whether a worker is handed the goal's observations or reads them (surface tree ST2). -->
+    <div class="field">
+      <div class="about">
+        <h3 id="settings-worker-observations-name">Workers' observations</h3>
+        <p>
+          Pushed: a worker starts from its brief alone, as before. Pulled: its
+          instructions tell it to read what the goal has recorded on its
+          intent's nodes of the surface tree, and above them, before it tests —
+          and again after a compaction.
+        </p>
+        <p class="applies">An attempt keeps the setting it started with.</p>
+      </div>
+      <div
+        class="control stack"
+        role="radiogroup"
+        aria-labelledby="settings-worker-observations-name"
+      >
+        {#each [["pushed", "Pushed"], ["pulled", "Pulled"]] as const as [value, label] (value)}
+          <label class="choice" for="settings-worker-observations-{value}">
+            <input
+              id="settings-worker-observations-{value}"
+              type="radio"
+              name="settings-worker-observations"
+              {value}
+              checked={draft.workerObservations === value}
+              disabled={!editable}
+              onchange={() => edit({ workerObservations: value })}
+            />
+            <span>{label}</span>
+          </label>
+        {/each}
+      </div>
+    </div>
     <!-- What bit does when a harness compacts a session (findings loop PC). -->
     <div class="field">
       <div class="about">
@@ -811,6 +844,18 @@
   }
   .control.inline {
     flex-wrap: wrap;
+  }
+  .choice {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-base);
+    font: 400 13px/18px var(--font-sans);
+    cursor: pointer;
+  }
+  .choice input {
+    margin: 0;
+    accent-color: var(--text-base);
   }
   .control.pills {
     flex-wrap: wrap;

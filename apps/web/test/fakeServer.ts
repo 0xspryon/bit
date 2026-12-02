@@ -862,6 +862,7 @@ export const intentView = (over: Partial<IntentView> = {}): IntentView => ({
   status: "open",
   anchoredTo: [],
   addressesDimension: null,
+  nodes: [],
   createdAt: AT,
   claimedByAttemptId: null,
   suggestion: { instanceId: null, model: null, modelOptions: null },

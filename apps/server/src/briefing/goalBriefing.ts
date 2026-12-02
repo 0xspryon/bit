@@ -23,8 +23,9 @@
  * 3. **Observations**: one line per observation, ascending — id, outcome, actors, the
  *    worker's result line (or its tested claim, labelled as the claim, when it has none),
  *    its flow, what supersedes it, and whether it is new since the previous round;
- * 4. **Coverage by asset**: host → endpoint, the ids and outcomes of the observations that
- *    tested each, then the "untested known endpoints" hint.
+ * 4. **API structure** (surface tree ST2): the target's surface tree as this goal sees it,
+ *    one line per node with counts and no observation — `read_node_observations(path)`
+ *    returns what is recorded on one — then the "untested known endpoints" hint.
  *
  * `read_observation(observation_id)` returns any observation's full record. Nothing is
  * omitted. Above the configured ceiling the build still **refuses** rather than shortening.
@@ -45,12 +46,12 @@ import {
   type IntentResultView,
   type AttemptEndForReason,
   type BriefedObservation,
-  type CoverageLine,
   type GoalBriefing,
   type GoalBriefingIntent,
   type InconclusiveReason,
   type Observation,
   type RunningAttemptBrief,
+  type SurfaceStructureNode,
 } from "@bit/contracts";
 import { literalDefault } from "@bit/env";
 import { Effect, Option, Schema } from "effect";
@@ -72,12 +73,7 @@ import { WorkerActivity } from "../run/workerActivity";
 import { attemptPill, pillText } from "../run/workerChain";
 import { briefingTime, plannerNotesSection } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
-import {
-  actorsText,
-  briefedObservations,
-  coverageIndex,
-  oneLineClaim,
-} from "./coverage";
+import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
 
 /**
  * The default ceiling on a rendered goal briefing, in characters.
@@ -183,8 +179,11 @@ const briefingIntent = (
   triagePending: readonly string[] = [],
   /** Where a non-exploration intent stands (findings loop F5); none for exploration. */
   result?: IntentResultView,
+  /** The surface nodes it names, by path (surface tree ST2). */
+  nodes: readonly string[] = [],
 ): GoalBriefingIntent => ({
   ...(triagePending.length === 0 ? {} : { triagePending }),
+  ...(nodes.length === 0 ? {} : { nodes }),
   // Its kind and what the kind carries, only for one the briefing folds (F5).
   ...(intent.kind === "exploration" ? {} : { kind: intent.kind }),
   ...(result === undefined ? {} : { result }),
@@ -414,6 +413,8 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   const unchecked = (yield* store.triagesForGoal(goalId)).filter(
     (claim) => claim.status === "pending" || claim.status === "running",
   );
+  // The nodes each intent names (surface tree ST2), by path as the tree stands now.
+  const intentNodes = yield* store.intentNodesForGoal(goalId);
   const briefedIntents = intents.map((intent) => {
     const held = unchecked.filter(
       (claim) => claim.intentId === intent.intentId,
@@ -450,6 +451,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
           })),
         triagePending: held.length > 0,
       }),
+      intentNodes.get(intent.intentId),
     );
   });
   const changed = yield* store.whatChangedSince(goalId);
@@ -473,7 +475,8 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     preparedAtSequence: sequence,
     intents: briefedIntents,
     index,
-    coverage: coverageIndex(observations, surface),
+    // The target's tree as this goal sees it (surface tree ST2): counts, no observation.
+    structure: yield* store.surfaceStructure(goalId),
     ...(options.opening === undefined || options.opening === ""
       ? {}
       : { opening: options.opening }),
@@ -515,7 +518,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
 /**
  * Renders a goal briefing as the text a planner round receives, in the operator's order
  * (goal port G2, thin briefing 2): the goal, why and what changed; the work; the
- * observations, one line each; coverage by asset; then the preparation status.
+ * observations, one line each; the API structure; then the preparation status.
  *
  * **`sizeChars` is not read.** A number describing the length of the text it sits inside
  * would be its own fixed point. The size travels beside the text — on the briefing and in
@@ -586,8 +589,13 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   // 3. Every observation, one line each.
   lines.push(...renderObservationIndex(briefing));
 
-  // 4. Coverage by asset, a lookup; then the hint.
-  lines.push(...renderCoverage(briefing));
+  // 4. The API structure, a lookup; then the hint.
+  lines.push(
+    ``,
+    `## API structure`,
+    ``,
+    ...structureLines(briefing.structure, { folded: true }),
+  );
   lines.push(...renderUntestedEndpoints(briefing));
 
   lines.push(
@@ -644,6 +652,37 @@ export const observationLine = (entry: BriefedObservation): string => {
   if (entry.isNew) parts.push("new");
   return `- ${parts.join(" · ")}`;
 };
+
+/**
+ * Every observation of a goal as the briefing names it — one line each, by observation id
+ * (surface tree ST2): what the node reads return, so an observation reads the same on its
+ * node as in the planner's briefing, superseding and flows included. Nothing is `new` here:
+ * a read's own cursor says what is new to its reader. Without the list's leading dash.
+ */
+export const goalObservationLines = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
+  Effect.gen(function* () {
+    const intents = yield* store.intentsForGoal(goalId);
+    const index = briefedObservations({
+      observations: yield* store.observationsForGoal(goalId),
+      intents: intents.map((intent) => ({
+        intentId: intent.intentId,
+        status: intent.status,
+        kind: intent.kind,
+      })),
+      sinceLastRound: new Set(),
+      usedBy: yield* store.findingLinksForGoal(goalId),
+      surface: yield* store.surfaceLinksForGoal(goalId),
+    });
+    return new Map(
+      index.map((entry) => [
+        entry.observationId,
+        observationLine(entry).slice(2),
+      ]),
+    );
+  });
 
 /** Whether an intent is the kind the briefing's own sections are written for. */
 const isExploration = (intent: GoalBriefingIntent): boolean =>
@@ -765,58 +804,62 @@ const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {
   return lines;
 };
 
+/** "1 observation", "3 observations". */
+const observationsWord = (count: number): string =>
+  `${String(count)} observation${count === 1 ? "" : "s"}`;
+
 /**
- * Coverage by asset (thin briefing 2, decision D2): host → endpoint, each with one line
- * naming, by id and outcome, the observations that tested it. A lookup of what was tested
- * where — each observation's own line carries its result and flow.
+ * The API structure (surface tree ST2): the target's surface tree as one goal sees it, one
+ * line per node, parents before their children — the node's path, how many of the goal's
+ * observations are recorded on it and, where that differs, on it or anything below it, and
+ * how many unfinished intents name it. No observation is printed: what is recorded on a
+ * node is `read_node_observations(path)`. What "Coverage by asset" was before the tree.
+ *
+ * The briefing's section and the goal agent's `read_surface` print these same lines. Every
+ * line carries its whole path, never an indented fragment: a path is what an agent copies
+ * into a read or an intent's `nodes`, and it is matched exactly.
+ *
+ * `folded` (the briefing) leaves out a node that only leads somewhere: nothing recorded on
+ * it, no intent naming it, and exactly one node under it — `/api`, then `/api/orders`, on
+ * the way to `GET /api/orders/{id}`. Such a node is still a node and can be read and named;
+ * it would only repeat its child's count. A host is always printed.
  */
-const renderCoverage = (briefing: GoalBriefing): readonly string[] => {
-  const lines: string[] = [``, `## Coverage by asset`];
-  const byId = new Map(
-    briefing.index.map((entry) => [entry.observationId, entry] as const),
-  );
-  const named = (each: CoverageLine): string | undefined => {
-    const entry = byId.get(each.observationId);
-    if (entry === undefined) return undefined;
-    return (
-      `${entry.observationId} ${outcomeOf(entry)}` +
-      (entry.supersededBy === null
-        ? ""
-        : ` (superseded by ${entry.supersededBy})`) +
-      (each.members.length > 0 ? ` [${each.members.join(", ")}]` : "")
-    );
-  };
-  const line = (each: readonly CoverageLine[]): string[] => {
-    const parts = each.flatMap((entry) => named(entry) ?? []);
-    return parts.length === 0 ? [] : [`- ${parts.join(", ")}`];
-  };
-  if (briefing.coverage.length === 0) {
-    lines.push(``, `- none: no observation of this goal tested an asset yet`);
-  }
-  for (const host of briefing.coverage) {
-    lines.push(
-      ``,
-      `### ${host.host}${host.hostAssetId === null ? "" : ` [${host.hostAssetId}]`}`,
-      ...line(host.lines),
-    );
-    for (const endpoint of host.endpoints) {
-      lines.push(
-        endpoint.members.length > 1
-          ? `#### ${endpoint.label} — ${String(endpoint.members.length)} endpoints: ${endpoint.members
-              .map((member) => `${member.path} [${member.assetId}]`)
-              .join(", ")}`
-          : `#### ${endpoint.label} [${endpoint.members[0]?.assetId ?? ""}]`,
-        ...line(endpoint.lines),
-        // The operations declared on it (surface tree ST1), one line each.
-        ...(endpoint.operations ?? []).flatMap((operation) =>
-          line(operation.lines).map(
-            (text) => `- ${operation.label}: ${text.slice(2)}`,
-          ),
-        ),
-      );
+export const structureLines = (
+  structure: readonly SurfaceStructureNode[],
+  options: { readonly folded?: boolean } = {},
+): readonly string[] => {
+  if (structure.length === 0)
+    return [
+      `- none: nothing is recorded of this target's API yet. Nodes appear when an asset or an observation is recorded.`,
+    ];
+  const leadsOnly = (node: SurfaceStructureNode, index: number): boolean => {
+    if (node.depth === 0 || node.observations > 0 || node.intents > 0)
+      return false;
+    let children = 0;
+    for (const below of structure.slice(index + 1)) {
+      if (below.depth <= node.depth) break;
+      if (below.depth === node.depth + 1) children += 1;
     }
-  }
-  return lines;
+    return children === 1;
+  };
+  return structure.flatMap((node, index) => {
+    if (options.folded === true && leadsOnly(node, index)) return [];
+    const parts = [
+      node.path,
+      node.observationsBelow === 0
+        ? "no observations"
+        : node.observationsBelow === node.observations
+          ? observationsWord(node.observations)
+          : node.observations === 0
+            ? `no observations here, ${String(node.observationsBelow)} below`
+            : `${observationsWord(node.observations)} here, ${String(node.observationsBelow)} with those below`,
+    ];
+    if (node.intents > 0)
+      parts.push(
+        `${String(node.intents)} intent${node.intents === 1 ? "" : "s"}`,
+      );
+    return [`- ${parts.join(" · ")}`];
+  });
 };
 
 /**
@@ -834,8 +877,8 @@ export const observationRecord = (
 export const UNTESTED_ENDPOINTS_SHOWN = 15;
 
 /**
- * "Untested known endpoints" (goal port G1): the coverage gap as a hint, after the coverage
- * index (goal port G2) and only once the goal has an observation. Phrased as coverage
+ * "Untested known endpoints" (goal port G1): the coverage gap as a hint, after the API
+ * structure and only once the goal has an observation. Phrased as coverage
  * information, never as the next thing to do: a direction is chosen by claims and flows,
  * and an endpoint without a tested link may still have been exercised by an observation
  * that named it only in text.
@@ -1068,6 +1111,10 @@ const renderIntents = (
       ...(intent.anchoredTo.length === 0
         ? []
         : [`  anchored to: ${intent.anchoredTo.join(", ")}`]),
+      // The surface nodes it names (surface tree ST2); `; ` between, as a path has spaces.
+      ...(intent.nodes === undefined || intent.nodes.length === 0
+        ? []
+        : [`  nodes: ${intent.nodes.join("; ")}`]),
       ...(intent.addressesDimension === null
         ? []
         : [`  addresses: ${intent.addressesDimension}`]),

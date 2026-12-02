@@ -4384,6 +4384,7 @@ const fleetHandlers = HttpApiBuilder.group(
                   question: payload.question,
                   anchorObservationIds: payload.anchorObservationIds,
                   addressesDimension: payload.addressesDimension,
+                  nodes: payload.nodes,
                   ...(payload.suggestedInstanceId === undefined
                     ? {}
                     : { suggestedInstanceId: payload.suggestedInstanceId }),

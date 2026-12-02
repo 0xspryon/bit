@@ -67,14 +67,32 @@ export interface TaskIntent {
   readonly anchored_to: readonly string[];
 }
 
+/**
+ * What a worker that pulls its observations is told at the top of its task (surface tree
+ * ST2): the reads to make before the task's first step. Its system prompt says the same in
+ * full (`workerPulledReads`); it is said again here because a weak model that has just read
+ * its task works from the task — measured live, Haiku read its task and started on its first
+ * step without the reads its instructions asked for.
+ */
+export const WORKER_READ_FIRST =
+  "bit hands you no earlier observations of this goal: you read them yourself. Before the first step of the task below, for each path in nodes, call read_node_observations(path), then read_ancestor_observations(path). Your instructions say the rest, under READ WHAT IS ALREADY RECORDED.";
+
 /** A worker's task: its intent, its neighbours and its briefing. */
 export const workerTaskBody = (input: {
   readonly goal: TaskGoal;
   readonly intent: TaskIntent | null;
   readonly briefing: string;
   readonly neighbours: readonly TaskIntent[];
+  /**
+   * Its intent's node paths, when the attempt pulls its observations and the intent names
+   * any (surface tree ST2). Absent — pushed, the default — and the task is what it was.
+   */
+  readonly readFirst?: readonly string[] | undefined;
 }) => ({
   role: "worker",
+  ...(input.readFirst === undefined || input.readFirst.length === 0
+    ? {}
+    : { read_first: { what: WORKER_READ_FIRST, nodes: input.readFirst } }),
   goal: input.goal,
   intent: input.intent,
   briefing: input.briefing,

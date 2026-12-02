@@ -28,11 +28,23 @@
  * recorded later lands where the operator put it.
  *
  * A node made from a URL that nothing hangs on — no child, no asset, no observation — is
- * deleted when a move empties it. A declared operation node is never deleted for being
+ * deleted when a move empties it; an intent that named it then names its parent (a host an
+ * intent names is kept). A declared operation node is never deleted for being
  * empty: one declared with `record_asset` has no row on it from the start, so "nothing on
  * it" does not mean "nothing declared it". After a split, the operations declared under the
  * template's endpoint therefore stay there, also those that only the moved asset's
  * observations named; they go with the asset only when it was the endpoint's last.
+ *
+ * ## Intents and the reads (surface tree ST2)
+ *
+ * An intent names the nodes it is about (`intent_nodes`, migration `0039`):
+ * {@link SurfaceOperations.writeIntentNodes} resolves the paths and writes the rows in the
+ * transaction that creates the intent, and every move of a node above moves its rows.
+ * {@link SurfaceOperations.nodeObservations} is what the two read tools answer from — the
+ * goal's observations recorded on one node, or on its ancestors — and
+ * {@link SurfaceOperations.surfaceStructure} is the tree as one goal sees it. All three read
+ * the tree: an `asset.recorded` event's `node` is a record of what a write did, not of where
+ * anything is now.
  */
 import {
   INFERRED_TEMPLATE_KEY,
@@ -48,6 +60,7 @@ import {
   type ObservationAssetRelation,
   type OperationIdentity,
   type SurfaceNodeView,
+  type SurfaceStructureNode,
 } from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
@@ -176,6 +189,43 @@ interface LoadedAsset {
   readonly nodeId: string;
   /** The asset's URL path; null for a host asset. */
   readonly path: string | null;
+  /**
+   * The asset by its own raw path, in the two forms an agent has seen it: the tree's
+   * (`GET 127.0.0.1:8080/api/orders/101`) and its identity's, with the scheme. Empty for a
+   * host asset, whose raw path is its node's.
+   */
+  readonly raw: readonly string[];
+}
+
+/** One node a read or an intent names: its id and its path as the tree stands. */
+export interface NamedNode {
+  readonly nodeId: string;
+  readonly path: string;
+}
+
+/** What {@link SurfaceOperations.nodeObservations} answers. */
+export interface NodeObservations {
+  /** The node the path named. */
+  readonly node: NamedNode;
+  /**
+   * The nodes that were read, nearest first: the node itself, or its ancestors from its
+   * parent up — as many as `depth` asked for, to the host when it asked for none.
+   */
+  readonly read: readonly NamedNode[];
+  /** The goal's observations recorded on those nodes, each once per node, by sequence. */
+  readonly rows: readonly {
+    readonly observationId: string;
+    readonly sequence: number;
+    readonly nodeId: string;
+  }[];
+  /**
+   * For a read of the node itself: its children that have observations of the goal on or
+   * below them, with how many, by path. Empty for an ancestor read.
+   */
+  readonly below: readonly {
+    readonly path: string;
+    readonly observations: number;
+  }[];
 }
 
 interface LoadedTree {
@@ -341,20 +391,25 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
            WHERE a.asset_id = ${assetId}`,
   });
 
-  /** How much hangs on one node: a node with none of the three is empty. */
+  /**
+   * How much hangs on one node: a node with none of the first three is empty. `intents` is
+   * how many intents name it, which does not keep a node — see {@link pruneUp}.
+   */
   const selectNodeLoad = SqlSchema.findOne({
     Request: Schema.String,
     Result: Schema.Struct({
       children: Schema.Int,
       assets: Schema.Int,
       observations: Schema.Int,
+      intents: Schema.Int,
     }),
     execute: (nodeId) =>
       sql`SELECT
             (SELECT COUNT(*) FROM surface_nodes WHERE parent_id = ${nodeId}) AS children,
             (SELECT COUNT(*) FROM surface_node_assets WHERE node_id = ${nodeId}) AS assets,
             (SELECT COUNT(*) FROM observation_nodes WHERE node_id = ${nodeId})
-              AS observations`,
+              AS observations,
+            (SELECT COUNT(*) FROM intent_nodes WHERE node_id = ${nodeId}) AS intents`,
   });
 
   const selectTargetNodes = SqlSchema.findAll({
@@ -373,13 +428,87 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       asset_id: Schema.String,
       node_id: Schema.String,
       path: Schema.NullOr(Schema.String),
+      method: Schema.NullOr(Schema.String),
+      host: Schema.String,
+      port: Schema.Int,
+      identity: Schema.String,
     }),
     execute: (targetId) =>
-      sql`SELECT p.asset_id AS asset_id, p.node_id AS node_id, a.path AS path
+      sql`SELECT p.asset_id AS asset_id, p.node_id AS node_id, a.path AS path,
+                 a.method AS method, a.host AS host, a.port AS port,
+                 a.identity AS identity
             FROM surface_node_assets p
             JOIN assets a ON a.id = p.asset_id
            WHERE a.target_id = ${targetId}
            ORDER BY p.asset_id`,
+  });
+
+  /**
+   * A goal's observations on some nodes: one row per (observation, node), by sequence. An
+   * observation is on the nodes it **tested**. One that only passed through a node — every
+   * observation logs in — is not on it, or the login node would hold the whole goal.
+   */
+  const selectGoalObservationsOnNodes = (
+    goalId: string,
+    nodeIds: readonly string[],
+  ) =>
+    sql<{
+      readonly observation_id: string;
+      readonly sequence: number;
+      readonly node_id: string;
+    }>`SELECT DISTINCT o.id AS observation_id, o.sequence AS sequence,
+              n.node_id AS node_id
+         FROM observation_nodes n
+         JOIN counted_observations o ON o.id = n.observation_id
+         JOIN intents i ON i.id = o.intent_id
+        WHERE i.goal_id = ${goalId} AND n.relation = 'tested'
+          AND n.node_id IN ${sql.in(nodeIds)}
+        ORDER BY o.sequence, n.node_id`;
+
+  /** Every (node, observation) pair of one goal: tested links, dismissed observations left out. */
+  const selectGoalNodeObservations = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      node_id: Schema.String,
+      observation_id: Schema.String,
+    }),
+    execute: (goalId) =>
+      sql`SELECT DISTINCT n.node_id AS node_id, n.observation_id AS observation_id
+            FROM observation_nodes n
+            JOIN counted_observations o ON o.id = n.observation_id
+            JOIN intents i ON i.id = o.intent_id
+           WHERE i.goal_id = ${goalId} AND n.relation = 'tested'`,
+  });
+
+  /** The nodes a goal's intents name, with each intent's status, in each intent's order. */
+  const selectGoalIntentNodes = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      intent_id: Schema.String,
+      node_id: Schema.String,
+      status: Schema.String,
+    }),
+    execute: (goalId) =>
+      sql`SELECT n.intent_id AS intent_id, n.node_id AS node_id, i.status AS status
+            FROM intent_nodes n
+            JOIN intents i ON i.id = n.intent_id
+           WHERE i.goal_id = ${goalId}
+           ORDER BY n.intent_id, n.position, n.node_id`,
+  });
+
+  const selectIntentNodeRows = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({ node_id: Schema.String }),
+    execute: (intentId) =>
+      sql`SELECT node_id FROM intent_nodes WHERE intent_id = ${intentId}
+           ORDER BY position, node_id`,
+  });
+
+  const selectIntentTarget = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ target_id: Schema.String }),
+    execute: (intentId) =>
+      sql`SELECT target_id FROM intents WHERE id = ${intentId}`,
   });
 
   /** Every (node, observation) pair of a target, dismissed observations left out. */
@@ -551,10 +680,25 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                            WHERE other.parent_id = ${parentId}
                              AND other.inferred_template = 1)`);
 
+  /** Moves the intents that name one node onto another; one already there stays one row. */
+  const moveIntentRows = Effect.fnUntraced(function* (
+    from: string,
+    to: string,
+  ) {
+    yield* inTx(
+      sql`UPDATE OR IGNORE intent_nodes SET node_id = ${to} WHERE node_id = ${from}`,
+    );
+    yield* inTx(sql`DELETE FROM intent_nodes WHERE node_id = ${from}`);
+  });
+
   /**
    * Deletes a node nothing hangs on, then its parent if that emptied it, and so on up. A
    * rule that named a deleted node goes with it, and where the deleted node was its
    * parent's inferred template, a template named `{id}` beside it takes that over.
+   *
+   * An intent that named a deleted node names its parent from then on (surface tree ST2):
+   * the nearest node that still exists, and one whose reads its worker was told to make
+   * anyway. A host has no parent, so a host an intent names is kept.
    */
   const pruneUp = Effect.fnUntraced(function* (start: string | null) {
     let nodeId = start;
@@ -563,6 +707,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       if (Option.isNone(node)) return;
       const load = yield* inTx(selectNodeLoad(nodeId));
       if (load.children + load.assets + load.observations > 0) return;
+      if (load.intents > 0) {
+        if (node.value.parent_id === null) return;
+        yield* moveIntentRows(nodeId, node.value.parent_id);
+      }
       yield* inTx(
         sql`DELETE FROM surface_segment_rules
              WHERE node_id = ${nodeId} OR parent_id = ${nodeId}`,
@@ -698,9 +846,27 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     if (Option.isSome(placed)) {
       own = placed.value;
       protocol = placed.value.protocol;
-      contradicted =
-        input.operation !== undefined &&
-        (yield* contradictionOf(placed.value, input.operation)) !== undefined;
+      const contradiction =
+        input.operation === undefined
+          ? undefined
+          : yield* contradictionOf(placed.value, input.operation);
+      contradicted = contradiction !== undefined;
+      // Refused before any write wherever it can be (`declarationConflict`); what reaches
+      // here raced another worker's declaration through a triage. The observation is
+      // recorded on the asset's own node, and this line is the only trace of the
+      // declaration that was dropped (ST1 review 2, R2-3).
+      if (contradiction !== undefined && input.operation !== undefined) {
+        yield* Effect.logWarning(
+          "a declared operation contradicted where its asset already hangs and was dropped; the observation is recorded on the asset's own node",
+          {
+            targetId,
+            assetId,
+            node: yield* nodePath(placed.value.id),
+            declared: `${input.operation.protocol}:${input.operation.key}`,
+            why: contradiction,
+          },
+        );
+      }
     } else {
       const nodeId =
         identity.kind === "host" ||
@@ -747,6 +913,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                WHERE asset_id = ${assetId}`,
         );
         yield* moveObservationRows(assetId, own.id, methodNodeId);
+        // An intent on the endpoint follows it to the method it turned out to be.
+        yield* moveIntentRows(own.id, methodNodeId);
         yield* pruneUp(own.id);
       }
       return { nodeId: methodNodeId, recordedOn: methodNodeId };
@@ -847,6 +1015,13 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         assetId: row.asset_id,
         nodeId: row.node_id,
         path: row.path,
+        raw:
+          row.path === null || row.method === null
+            ? []
+            : [
+                `${row.method} ${surfaceHostKeyOf({ host: row.host, port: row.port })}${row.path}`,
+                row.identity,
+              ],
       })),
       chainOf,
       pathOf: (nodeId) => surfaceNodePath(chainOf(nodeId)),
@@ -965,7 +1140,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     return yield* viewsOf(targetId, tree);
   });
 
-  /** The node a path names in a loaded tree, or the refusal that names the nearest paths. */
+  /**
+   * The node a path names in a loaded tree — by its own path, or by the raw path of an asset
+   * that hangs on it — or the refusal that names the nearest paths.
+   */
   const nodeAt = (
     tree: LoadedTree,
     path: string,
@@ -977,6 +1155,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       if (own === wanted) return Effect.succeed(node);
       paths.push(own);
     }
+    // An asset's own raw path names the node the asset hangs on (ST1 review 1, N4): an
+    // agent that has only seen `GET …/api/orders/101` means the node that holds it.
+    const holder = tree.assets.find((asset) => asset.raw.includes(wanted));
+    const held =
+      holder === undefined ? undefined : tree.nodes.get(holder.nodeId);
+    if (held !== undefined) return Effect.succeed(held);
     const nearest = nearestPaths(wanted, paths);
     return Effect.fail(
       new SurfaceRefused({
@@ -1085,6 +1269,289 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /* ── Intents and the reads (surface tree ST2) ──────────────────────────── */
+
+  /**
+   * The nodes a new intent names, in the order given and each once. The first path that
+   * names no node refuses the lot, with the nearest paths that exist ({@link nodeAt}).
+   *
+   * An intent names at least one node, with one exception that is not a choice: a target
+   * whose tree has no node yet. Nothing can be named there, so the list must be empty —
+   * the first intents of a new target are about the target as a whole, and the nodes
+   * appear as their workers record assets. Once the tree has a node an empty list is
+   * refused, with the hosts, which are nodes too.
+   */
+  const resolveSurfaceNodes = Effect.fn("SurfaceStore.resolveSurfaceNodes")(
+    function* (targetId: string, paths: readonly string[]) {
+      const tree = yield* loadTree(targetId);
+      if (tree.nodes.size === 0) {
+        if (paths.length === 0) return [];
+        return yield* new SurfaceRefused({
+          reason: "unknown_path",
+          path: paths[0] ?? "",
+          nearest: [],
+          detail: `This target's tree has no node yet, so there is nothing to name: pass an empty list, nodes: []. Nodes appear when an asset or an observation is recorded.`,
+        });
+      }
+      if (paths.length === 0) {
+        const hosts = tree.hosts.map((host) => tree.pathOf(host.id)).sort();
+        return yield* new SurfaceRefused({
+          reason: "invalid",
+          path: "",
+          nearest: hosts,
+          detail: `An intent names at least one node of the surface tree, by its path. A host is a node too; this target's: ${hosts.join("; ")}.`,
+        });
+      }
+      const named: NamedNode[] = [];
+      for (const path of paths) {
+        const node = yield* nodeAt(tree, path);
+        if (named.some((each) => each.nodeId === node.id)) continue;
+        named.push({ nodeId: node.id, path: tree.pathOf(node.id) });
+      }
+      return named;
+    },
+  );
+
+  /**
+   * Writes the nodes a new intent names, in the transaction that creates it, and answers the
+   * path each resolved to. A path that names no node fails the transaction: no intent, no
+   * row.
+   */
+  const writeIntentNodes = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly intentId: string;
+    readonly paths: readonly string[];
+  }) {
+    const named = yield* resolveSurfaceNodes(input.targetId, input.paths);
+    for (const [position, node] of named.entries()) {
+      yield* inTx(sql`INSERT INTO intent_nodes (intent_id, node_id, position)
+        VALUES (${input.intentId}, ${node.nodeId}, ${position})`);
+    }
+    return named.map((node) => node.path);
+  });
+
+  /**
+   * Gives a new intent the nodes of the intents some attempts ran, in the caller's
+   * transaction: what `close_draft` closes a draft against is what the closed intent is
+   * about. Each node once, in the cited intents' own order.
+   */
+  const copyIntentNodes = Effect.fnUntraced(function* (input: {
+    readonly intentId: string;
+    readonly attemptIds: readonly string[];
+  }) {
+    if (input.attemptIds.length === 0) return;
+    yield* inTx(sql`INSERT OR IGNORE INTO intent_nodes (intent_id, node_id, position)
+      SELECT ${input.intentId}, node_id,
+             ROW_NUMBER() OVER (ORDER BY MIN(position), node_id) - 1
+        FROM intent_nodes
+       WHERE intent_id IN (SELECT intent_id FROM attempts
+                            WHERE id IN ${sql.in(input.attemptIds)})
+       GROUP BY node_id`);
+  });
+
+  /** The paths of the nodes one intent names, in its order, as the tree stands now. */
+  const intentNodePaths = Effect.fn("SurfaceStore.intentNodePaths")(function* (
+    intentId: string,
+  ) {
+    const rows = yield* query(selectIntentNodeRows(intentId));
+    const paths: string[] = [];
+    for (const row of rows) paths.push(yield* nodePath(row.node_id));
+    return paths;
+  });
+
+  /** The same for every intent of a goal, by intent id; an intent with none has no entry. */
+  const intentNodesForGoal = Effect.fn("SurfaceStore.intentNodesForGoal")(
+    function* (goalId: string) {
+      const paths = new Map<string, string[]>();
+      const rows = yield* query(selectGoalIntentNodes(goalId));
+      if (rows.length === 0) return paths;
+      const target = yield* query(selectIntentTarget(rows[0]?.intent_id ?? ""));
+      if (Option.isNone(target)) return paths;
+      const tree = yield* loadTree(target.value.target_id);
+      for (const row of rows) {
+        const list = paths.get(row.intent_id) ?? [];
+        list.push(tree.pathOf(row.node_id));
+        paths.set(row.intent_id, list);
+      }
+      return paths;
+    },
+  );
+
+  /** An intent that is not finished: it still counts on the nodes it names. */
+  const LIVE_INTENT_STATUSES: ReadonlySet<string> = new Set([
+    "proposed",
+    "open",
+    "claimed",
+  ]);
+
+  /**
+   * A loaded tree as one goal sees it: every node with the goal's own counts, parents before
+   * their children and siblings by path, and where each node is in that list.
+   */
+  const structureOf = Effect.fnUntraced(function* (
+    tree: LoadedTree,
+    goalId: string,
+  ) {
+    const observationsOn = new Map<string, Set<string>>();
+    for (const row of yield* query(selectGoalNodeObservations(goalId))) {
+      const set = observationsOn.get(row.node_id) ?? new Set<string>();
+      set.add(row.observation_id);
+      observationsOn.set(row.node_id, set);
+    }
+    const intentsOn = new Map<string, Set<string>>();
+    for (const row of yield* query(selectGoalIntentNodes(goalId))) {
+      if (!LIVE_INTENT_STATUSES.has(row.status)) continue;
+      const set = intentsOn.get(row.node_id) ?? new Set<string>();
+      set.add(row.intent_id);
+      intentsOn.set(row.node_id, set);
+    }
+    const byPath = (a: LoadedNode, b: LoadedNode): number => {
+      const left = tree.pathOf(a.id);
+      const right = tree.pathOf(b.id);
+      return left < right ? -1 : left > right ? 1 : 0;
+    };
+    const lines: SurfaceStructureNode[] = [];
+    const indexOf = new Map<string, number>();
+    const visit = (node: LoadedNode, depth: number): Set<string> => {
+      const index = lines.length;
+      const own = observationsOn.get(node.id) ?? new Set<string>();
+      const below = new Set(own);
+      indexOf.set(node.id, index);
+      lines.push({
+        path: tree.pathOf(node.id),
+        depth,
+        level: node.level,
+        observations: own.size,
+        observationsBelow: 0,
+        intents: intentsOn.get(node.id)?.size ?? 0,
+      });
+      for (const child of [...(tree.children.get(node.id) ?? [])].sort(
+        byPath,
+      )) {
+        for (const id of visit(child, depth + 1)) below.add(id);
+      }
+      const line = lines[index];
+      if (line !== undefined)
+        lines[index] = { ...line, observationsBelow: below.size };
+      return below;
+    };
+    for (const host of [...tree.hosts].sort(byPath)) visit(host, 0);
+    return { lines, indexOf };
+  });
+
+  /** One node's own line and everything below it, out of a pre-ordered structure. */
+  const subtreeOf = (
+    lines: readonly SurfaceStructureNode[],
+    index: number,
+  ): readonly SurfaceStructureNode[] => {
+    const top = lines[index];
+    if (top === undefined) return [];
+    let end = index + 1;
+    while ((lines[end]?.depth ?? -1) > top.depth) end += 1;
+    return lines.slice(index, end);
+  };
+
+  /**
+   * The surface tree as one goal sees it ({@link SurfaceStructureNode}): the whole target's,
+   * or — with a `path` — that node and what is below it. `depth` is how many levels below
+   * the top to go: 0 is the top alone (every host, or the one node), absent is all of it.
+   */
+  const surfaceStructure = Effect.fn("SurfaceStore.surfaceStructure")(
+    function* (
+      goalId: string,
+      options: {
+        readonly path?: string | undefined;
+        readonly depth?: number | undefined;
+      } = {},
+    ) {
+      const goal = yield* query(selectGoalTarget(goalId));
+      if (Option.isNone(goal)) return [];
+      const tree = yield* loadTree(goal.value.target_id);
+      const { lines, indexOf } = yield* structureOf(tree, goalId);
+      let wanted: readonly SurfaceStructureNode[] = lines;
+      let top = 0;
+      if (options.path !== undefined) {
+        const node = yield* nodeAt(tree, options.path);
+        wanted = subtreeOf(lines, indexOf.get(node.id) ?? -1);
+        top = wanted[0]?.depth ?? 0;
+      }
+      const depth = options.depth;
+      return depth === undefined
+        ? wanted
+        : wanted.filter((line) => line.depth - top <= depth);
+    },
+  );
+
+  /**
+   * What one goal has recorded on a node, or on its ancestors (see {@link NodeObservations}):
+   * the two read tools' one query. An observation another goal recorded is not in it, nor is
+   * one that was dismissed. `depth` bounds an ancestor read — 1 is the parent alone.
+   */
+  const nodeObservations = Effect.fn("SurfaceStore.nodeObservations")(
+    function* (input: {
+      readonly goalId: string;
+      readonly path: string;
+      readonly ancestors: boolean;
+      readonly depth?: number | undefined;
+    }) {
+      const goal = yield* query(selectGoalTarget(input.goalId));
+      if (Option.isNone(goal)) {
+        return yield* new SurfaceRefused({
+          reason: "invalid",
+          path: input.path,
+          nearest: [],
+          detail: `goal ${input.goalId} is not recorded, so nothing was read`,
+        });
+      }
+      const tree = yield* loadTree(goal.value.target_id);
+      const node = yield* nodeAt(tree, input.path);
+      const named = (each: LoadedNode): NamedNode => ({
+        nodeId: each.id,
+        path: tree.pathOf(each.id),
+      });
+      const above = tree.chainOf(node.id).slice(0, -1).reverse();
+      const read = input.ancestors
+        ? (input.depth === undefined ? above : above.slice(0, input.depth)).map(
+            named,
+          )
+        : [named(node)];
+      const rows =
+        read.length === 0
+          ? []
+          : yield* query(
+              selectGoalObservationsOnNodes(
+                input.goalId,
+                read.map((each) => each.nodeId),
+              ),
+            );
+      let below: NodeObservations["below"] = [];
+      if (!input.ancestors) {
+        const { lines, indexOf } = yield* structureOf(tree, input.goalId);
+        const own = subtreeOf(lines, indexOf.get(node.id) ?? -1);
+        const top = own[0]?.depth ?? 0;
+        below = own
+          .filter(
+            (line) => line.depth === top + 1 && line.observationsBelow > 0,
+          )
+          .map((line) => ({
+            path: line.path,
+            observations: line.observationsBelow,
+          }));
+      }
+      const result: NodeObservations = {
+        node: named(node),
+        read,
+        rows: rows.map((row) => ({
+          observationId: row.observation_id,
+          sequence: row.sequence,
+          nodeId: row.node_id,
+        })),
+        below,
+      };
+      return result;
+    },
+  );
+
   /* ── The operator's corrections ────────────────────────────────────────── */
 
   const refuse = (path: string, detail: string) =>
@@ -1140,6 +1607,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
              WHERE node_id = ${from}`,
       );
       yield* inTx(sql`DELETE FROM observation_nodes WHERE node_id = ${from}`);
+      yield* moveIntentRows(from, into);
       // The rules under it move with it; where the other has its own, that one stands.
       yield* inTx(
         sql`UPDATE OR IGNORE surface_segment_rules SET parent_id = ${into}
@@ -1211,12 +1679,17 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   };
 
   /**
-   * The corrections two merged subtrees disagree on (ST1 review 1, L3): a raw segment that
-   * is its own literal node under one of the nodes becoming one, and a member of a template
-   * under another. Merging them would leave that segment both — literal for one's assets, in
-   * the template for the other's — so the merge is refused and the operator makes them
-   * agree first. `group` are nodes that become one node; what is below them is paired the
-   * way {@link mergeInto} pairs it, by key and the inferred templates together.
+   * The corrections two merged subtrees disagree on, about one raw segment:
+   *
+   * - it is its own literal node under one of the nodes becoming one, and a member of a
+   *   template under another (ST1 review 1, L3) — `other` is the literal;
+   * - it is a member of two templates that stay two, one under each (ST1 review 2, R2-2):
+   *   differently named, so nothing pairs them — `other` is the second template.
+   *
+   * Merging would leave that segment both — and of two operator rules for it under one
+   * parent, one would be dropped without a word — so the merge is refused and the operator
+   * makes them agree first. `group` are nodes that become one node; what is below them is
+   * paired the way {@link mergeInto} pairs it, by key and the inferred templates together.
    */
   const mergeConflict = (
     tree: LoadedTree,
@@ -1225,8 +1698,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   ):
     | {
         readonly segment: string;
-        readonly literal: LoadedNode;
         readonly template: LoadedNode;
+        readonly other: LoadedNode;
       }
     | undefined => {
     if (group.length < 2) return undefined;
@@ -1242,15 +1715,33 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           node.parentId !== literal.parentId &&
           members.get(node.id)?.has(segment) === true,
       );
-      if (template !== undefined) return { segment, literal, template };
+      if (template !== undefined) return { segment, template, other: literal };
     }
     // The inferred templates are one node, with whatever shares a name with one of them.
     const inferredKeys = new Set(
       children.filter((node) => node.inferred).map((node) => node.key),
     );
+    const pairKey = (child: LoadedNode): string =>
+      inferredKeys.has(child.key) ? "{inferred}" : child.key;
+    // Two templates that stay two, each holding the same raw segment.
+    const templates = children.filter((node) => isTemplateKey(node.key));
+    for (const [index, template] of templates.entries()) {
+      for (const other of templates.slice(index + 1)) {
+        if (
+          other.parentId === template.parentId ||
+          pairKey(other) === pairKey(template)
+        )
+          continue;
+        const theirs = members.get(other.id);
+        const segment = [...(members.get(template.id) ?? [])]
+          .sort()
+          .find((each) => theirs?.has(each) === true);
+        if (segment !== undefined) return { segment, template, other };
+      }
+    }
     const paired = new Map<string, LoadedNode[]>();
     for (const child of children) {
-      const key = inferredKeys.has(child.key) ? "{inferred}" : child.key;
+      const key = pairKey(child);
       paired.set(key, [...(paired.get(key) ?? []), child]);
     }
     for (const nodes of paired.values()) {
@@ -1335,11 +1826,25 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
               : [sibling]),
           ]);
           if (conflict !== undefined) {
-            const literal = tree.pathOf(conflict.literal.id);
             const template = tree.pathOf(conflict.template.id);
+            const other = tree.pathOf(conflict.other.id);
+            if (isTemplateKey(conflict.other.key)) {
+              return yield* refuse(
+                first,
+                `These disagree about the segment '${conflict.segment}': it is inside the template ${template} and inside the template ${other}. Merged, it would be in both, and one of the two would stop taking it. Make them agree first — split '${conflict.segment}' out of one of them — then merge again. Nothing was changed.`,
+              );
+            }
+            // "The template beside it" only when the literal has one (ST1 review 2, R2-5).
+            const beside = (
+              tree.children.get(conflict.other.parentId ?? "") ?? []
+            ).find((node) => isRestNamespace(node) && isTemplateKey(node.key));
             return yield* refuse(
               first,
-              `These disagree about the segment '${conflict.segment}': it is its own node at ${literal} and inside the template ${template}. Merged, it would be both. Make them agree first — split '${conflict.segment}' out of ${template}, or merge ${literal} into the template beside it — then merge again. Nothing was changed.`,
+              `These disagree about the segment '${conflict.segment}': it is its own node at ${other} and inside the template ${template}. Merged, it would be both. Make them agree first — split '${conflict.segment}' out of ${template}, or ${
+                beside === undefined
+                  ? `merge ${other} by itself, which makes it a template`
+                  : `merge ${other} into the template beside it, ${tree.pathOf(beside.id)}`
+              } — then merge again. Nothing was changed.`,
             );
           }
           let templateId: string;
@@ -1562,6 +2067,16 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     surfaceTree,
     resolveSurfacePath,
     surfaceLinksForGoal,
+    /** The nodes some paths name, or the refusal naming the nearest. */
+    resolveSurfaceNodes,
+    /** Writes a new intent's nodes; inside the caller's transaction. */
+    writeIntentNodes,
+    /** Gives a closed draft's intent the nodes of what it was closed against; inside the caller's. */
+    copyIntentNodes,
+    intentNodePaths,
+    intentNodesForGoal,
+    surfaceStructure,
+    nodeObservations,
     mergeSurfaceNodes,
     splitSurfaceTemplate,
   };

@@ -1435,6 +1435,12 @@ export class App {
   intentAnchors = $state<string[]>([]);
   /** The wire alias of the dimension the intent addresses, or `""` for none. */
   intentDimension = $state("");
+  /**
+   * The surface nodes the intent is about (surface tree ST2), as typed: one path a line.
+   * The server resolves them and its refusal names the nearest paths, or the target's
+   * hosts when none was given, so nothing is checked here.
+   */
+  intentNodes = $state("");
   intentCreating = $state(false);
   /**
    * The server's sentence when an intent was refused, shown as written.
@@ -2914,6 +2920,7 @@ export class App {
     this.intentQuestion = "";
     this.intentAnchors = [];
     this.intentDimension = "";
+    this.intentNodes = "";
     this.intentCreating = false;
     this.intentCreateDetail = "";
     this.goalObservations = [];
@@ -5489,6 +5496,7 @@ export class App {
     this.intentQuestion = "";
     this.intentAnchors = [];
     this.intentDimension = "";
+    this.intentNodes = "";
     this.intentCreateDetail = "";
     if (this.openGoalId !== "") void this.loadGoalObservations(this.openGoalId);
   }
@@ -5538,6 +5546,10 @@ export class App {
           anchorObservationIds: [...this.intentAnchors],
           addressesDimension:
             this.intentDimension === "" ? null : this.intentDimension,
+          nodes: this.intentNodes
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line !== ""),
         },
       );
       if (this.viewTargetId !== targetId || this.openGoalId !== goalId) return;
@@ -5563,6 +5575,7 @@ export class App {
       this.intentQuestion = "";
       this.intentAnchors = [];
       this.intentDimension = "";
+      this.intentNodes = "";
       // The goal's intent count moved, and creating wrote an event the header counts.
       void this.refreshGoal(goalId);
       void this.refreshTarget(targetId);

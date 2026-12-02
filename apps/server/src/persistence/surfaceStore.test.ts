@@ -1382,7 +1382,7 @@ describe("the nodes an observation is recorded on", () => {
 });
 
 describe("resolving a node path", () => {
-  test("a path resolves by exact match, whitespace aside; an unknown one is refused naming the nearest paths that exist", async () => {
+  test("a path resolves by exact match, whitespace aside; an asset's own raw path resolves to the node it hangs on; an unknown one is refused naming the nearest paths that exist", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
         const empty = yield* surfaceRefused(
@@ -1409,11 +1409,22 @@ describe("resolving a node path", () => {
             TARGET,
             "POST shop.test:8080/graphql graphql:Mutation.refundOrder",
           ),
-          // The raw asset, not its node: refused, and the template is the nearest.
-          raw: yield* surfaceRefused(
+          // An asset's raw path names the node the asset hangs on (ST1 review 1, N4; ST2):
+          // with the host as a node path prints it, and as the asset's own identity.
+          raw: yield* store.resolveSurfacePath(
+            TARGET,
+            "GET shop.test:8080/api/orders/17",
+          ),
+          identity: yield* store.resolveSurfacePath(
+            TARGET,
+            "GET http://shop.test:8080/api/orders/17",
+          ),
+          // An id nothing was recorded under is no asset's path: refused, the template
+          // among the nearest.
+          unrecorded: yield* surfaceRefused(
             store.resolveSurfacePath(
               TARGET,
-              "GET shop.test:8080/api/orders/17",
+              "GET shop.test:8080/api/orders/18",
             ),
           ),
           // No host: the words still find it.
@@ -1442,12 +1453,16 @@ describe("resolving a node path", () => {
       level: "operation",
       key: "refundOrder",
     });
-    expect(read.raw.reason).toBe("unknown_path");
-    expect(read.raw.nearest[0]).toBe("GET shop.test:8080/api/orders");
-    expect(read.raw.nearest).toContain("GET shop.test:8080/api/orders/{id}");
-    expect(read.raw.nearest).toHaveLength(3);
-    expect(read.raw.detail).toBe(
-      `No node has the path 'GET shop.test:8080/api/orders/17'. The nearest that exist: ${read.raw.nearest.join("; ")}. Pass a path exactly as bit printed it.`,
+    expect(read.raw.path).toBe("GET shop.test:8080/api/orders/{id}");
+    expect(read.identity.path).toBe("GET shop.test:8080/api/orders/{id}");
+    expect(read.unrecorded.reason).toBe("unknown_path");
+    expect(read.unrecorded.nearest[0]).toBe("GET shop.test:8080/api/orders");
+    expect(read.unrecorded.nearest).toContain(
+      "GET shop.test:8080/api/orders/{id}",
+    );
+    expect(read.unrecorded.nearest).toHaveLength(3);
+    expect(read.unrecorded.detail).toBe(
+      `No node has the path 'GET shop.test:8080/api/orders/18'. The nearest that exist: ${read.unrecorded.nearest.join("; ")}. Pass a path exactly as bit printed it.`,
     );
     expect(read.bare.nearest[0]).toBe(
       "POST shop.test:8080/graphql graphql:Mutation.refundOrder",
@@ -1922,7 +1937,7 @@ describe("the operator merges path segments into a template", () => {
     for (const refusal of read.refusals) {
       expect(refusal.reason).toBe("invalid");
       expect(refusal.detail).toBe(
-        "These disagree about the segment '7': it is its own node at shop.test:8080/u/alice/o/7 and inside the template shop.test:8080/u/bob/o/{id}. Merged, it would be both. Make them agree first — split '7' out of shop.test:8080/u/bob/o/{id}, or merge shop.test:8080/u/alice/o/7 into the template beside it — then merge again. Nothing was changed.",
+        "These disagree about the segment '7': it is its own node at shop.test:8080/u/alice/o/7 and inside the template shop.test:8080/u/bob/o/{id}. Merged, it would be both. Make them agree first — split '7' out of shop.test:8080/u/bob/o/{id}, or merge shop.test:8080/u/alice/o/7 into the template beside it, shop.test:8080/u/alice/o/{id} — then merge again. Nothing was changed.",
       );
     }
     expect(read.merged).toBe("shop.test:8080/u/{user}");
@@ -2377,5 +2392,526 @@ describe("the operator splits segments out of a template", () => {
       { segment: "alice", key: "/alice" },
       { segment: "bob", key: "/bob" },
     ]);
+  });
+});
+
+/* ── Surface tree ST2: intents name nodes, and the reads ─────────────────── */
+
+/** Adds an intent under the seeded goal, naming `nodes` — or passing no list at all. */
+const addIntent = (store: Store, intentId: string, nodes?: readonly string[]) =>
+  store.addIntent(OPERATOR, {
+    operationId: nextOperation(),
+    goalId: "goal-1",
+    intentId,
+    question: `What does ${intentId} ask?`,
+    anchorObservationIds: [],
+    addressesDimension: null,
+    ...(nodes === undefined ? {} : { nodes: [...nodes] }),
+  });
+
+describe("the nodes an intent names (surface tree ST2)", () => {
+  test("an intent names at least one node, by path: each resolved, each once, an asset's raw path as its node; an unknown path refuses the whole intent with the nearest paths; none is refused with the hosts — and is the only list a target with no node yet takes", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        // No node yet: nothing can be named, and the empty list is the one that is taken.
+        const early = yield* refused(
+          addIntent(store, "i-early", ["shop.test:8080"]),
+        );
+        const whole = yield* addIntent(store, "i-whole", []);
+        yield* endpoint(store, "GET", "/api/orders/17");
+        yield* endpoint(store, "POST", "/api/cart");
+        const none = yield* refused(addIntent(store, "i-none", []));
+        const unknown = yield* refused(
+          addIntent(store, "i-unknown", [
+            "shop.test:8080",
+            "GET shop.test:8080/api/order",
+          ]),
+        );
+        const made = yield* addIntent(store, "i-made", [
+          "GET shop.test:8080/api/orders/17",
+          "  shop.test:8080 ",
+          "GET shop.test:8080/api/orders/{id}",
+        ]);
+        // A caller that passes no list (a fixture, a seeded run) is not checked.
+        const unchecked = yield* addIntent(store, "i-fixture");
+        const event = yield* sql<{ payload: string }>`
+          SELECT payload FROM events
+           WHERE kind = 'intent.added' AND payload LIKE '%i-made%'`;
+        return {
+          early,
+          whole,
+          none,
+          unknown,
+          made,
+          unchecked,
+          intents: (yield* sql<{
+            id: string;
+          }>`SELECT id FROM intents ORDER BY id`).map((row) => row.id),
+          rows: yield* sql<{
+            intent_id: string;
+            position: number;
+          }>`SELECT intent_id, position FROM intent_nodes ORDER BY intent_id, position`,
+          paths: yield* store.intentNodePaths("i-made"),
+          byGoal: [...(yield* store.intentNodesForGoal("goal-1"))],
+          event: (JSON.parse(event[0]?.payload ?? "{}") as { nodes?: unknown })
+            .nodes,
+        };
+      }),
+    );
+    expect(read.early.reason).toBe("invalid");
+    expect(read.early.detail).toBe(
+      "This target's tree has no node yet, so there is nothing to name: pass an empty list, nodes: []. Nodes appear when an asset or an observation is recorded. Nothing was added.",
+    );
+    expect(read.whole.nodes).toEqual([]);
+    expect(read.none.detail).toBe(
+      "An intent names at least one node of the surface tree, by its path. A host is a node too; this target's: shop.test:8080. Nothing was added.",
+    );
+    expect(read.unknown.reason).toBe("invalid");
+    expect(read.unknown.detail).toContain(
+      "No node has the path 'GET shop.test:8080/api/order'. The nearest that exist: ",
+    );
+    expect(read.unknown.detail).toContain("GET shop.test:8080/api/orders/{id}");
+    expect(read.unknown.detail.endsWith(" Nothing was added.")).toBe(true);
+    // In the order given, the raw path and the template being one node.
+    expect(read.made.nodes).toEqual([
+      "GET shop.test:8080/api/orders/{id}",
+      "shop.test:8080",
+    ]);
+    expect(read.event).toEqual(read.made.nodes);
+    expect("nodes" in read.unchecked).toBe(false);
+    // The refused ones left nothing behind: no intent, no row.
+    expect(read.intents).toEqual([
+      "i-fixture",
+      "i-made",
+      "i-whole",
+      "intent-1",
+    ]);
+    expect(read.rows).toEqual([
+      { intent_id: "i-made", position: 0 },
+      { intent_id: "i-made", position: 1 },
+    ]);
+    const named = [...(read.made.nodes ?? [])];
+    expect(read.paths).toEqual(named);
+    expect(read.byGoal).toEqual([["i-made", named]]);
+  });
+
+  test("an intent follows its nodes through the operator's corrections: a merge moves it to the template, and a node emptied by a split hands its intents to its parent", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/api/orders/1");
+        yield* endpoint(store, "GET", "/api/orders/2024");
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/api/orders/{id}`,
+          segments: ["2024"],
+        });
+        yield* addIntent(store, "i-year", [
+          `GET ${HOST}/api/orders/2024`,
+          `${HOST}/api/orders/{id}`,
+          `${HOST}/api/orders/2024`,
+        ]);
+        const split = yield* store.intentNodePaths("i-year");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/api/orders/2024`, `${HOST}/api/orders/{id}`],
+          name: "order",
+        });
+        const merged = yield* store.intentNodePaths("i-year");
+        // Every segment split out again: the template is gone.
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/api/orders/{order}`,
+          segments: ["1", "2024"],
+        });
+        return {
+          split,
+          merged,
+          emptied: yield* store.intentNodePaths("i-year"),
+          tree: yield* treeLines(store),
+        };
+      }),
+    );
+    expect(read.split).toEqual([
+      "GET shop.test:8080/api/orders/2024",
+      "shop.test:8080/api/orders/{id}",
+      "shop.test:8080/api/orders/2024",
+    ]);
+    // The literal and the template are one node now, so the intent names it once.
+    expect(read.merged).toEqual([
+      "GET shop.test:8080/api/orders/{order}",
+      "shop.test:8080/api/orders/{order}",
+    ]);
+    expect(read.tree).not.toContain(
+      "shop.test:8080/api/orders/{order} [namespace] 0/0",
+    );
+    // The template's operation went with the last order split out of it, and the intent
+    // with it; the template itself is gone, and its intent is on what is left above.
+    expect(read.emptied).toEqual([
+      "GET shop.test:8080/api/orders/2024",
+      "shop.test:8080/api/orders",
+    ]);
+  });
+
+  test("an intent on an asset that turns out to be a gRPC method goes with the asset; one on a REST node that re-hanging empties goes to what is left above it", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Get");
+        yield* addIntent(store, "i-get", [
+          `POST ${HOST}/acme.v1.Orders/Get`,
+          `${HOST}/acme.v1.Orders`,
+        ]);
+        const before = yield* store.intentNodePaths("i-get");
+        yield* endpoint(store, "POST", "/acme.v1.Orders/Get", {
+          protocol: "grpc",
+          key: "/acme.v1.Orders/Get",
+        });
+        return {
+          before,
+          after: yield* store.intentNodePaths("i-get"),
+          tree: yield* treeLines(store),
+        };
+      }),
+    );
+    expect(read.before).toEqual([
+      "POST shop.test:8080/acme.v1.Orders/Get",
+      "shop.test:8080/acme.v1.Orders",
+    ]);
+    expect(read.after).toEqual([
+      "shop.test:8080 grpc:/acme.v1.Orders/Get",
+      "shop.test:8080",
+    ]);
+    // The old REST nodes are gone all the same: no intent row held them.
+    expect(
+      read.tree.filter((line) => line.includes("shop.test:8080/acme")),
+    ).toEqual([]);
+  });
+
+  test("an attempt is stamped with how its worker gets its observations when the caller says; one started without is not", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: "goal-1",
+          goal: "Orders are private.",
+          intentId: "intent-2",
+          question: "And the cart?",
+          attemptId: "attempt-2",
+          workerId: "worker-1",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: null,
+          workerObservations: "pulled",
+        });
+        return {
+          unstamped: (yield* store.loadAttempt("attempt-1", TARGET))
+            ?.worker_observations,
+          pulled: (yield* store.loadAttempt("attempt-2", TARGET))
+            ?.worker_observations,
+        };
+      }),
+    );
+    expect(read).toEqual({ unstamped: null, pulled: "pulled" });
+  });
+});
+
+describe("what is recorded on a node, and the structure (surface tree ST2)", () => {
+  const SECOND: AttemptCaller = {
+    ...CALLER,
+    callerScope: `${TARGET}/attempt-9`,
+    intentId: "intent-9",
+    attemptId: "attempt-9",
+  };
+  const observe = (
+    store: Store,
+    caller: AttemptCaller,
+    assets: readonly {
+      readonly path: string;
+      readonly method?: string;
+      readonly relation: "tested" | "used";
+    }[],
+  ) =>
+    Effect.map(
+      store.recordObservation(
+        caller,
+        multiCaseInput({
+          operationId: nextOperation(),
+          assets: assets.map((asset) => ({
+            url: `${BASE}${asset.path}`,
+            ...(asset.method === undefined ? {} : { method: asset.method }),
+            relation: asset.relation,
+          })),
+        }),
+      ),
+      (recorded) => recorded.observationId,
+    );
+  /** Three observations of the seeded goal and one of another goal on the same order. */
+  const recorded = (store: Store) =>
+    Effect.gen(function* () {
+      yield* store.seedAttempt({
+        targetId: TARGET,
+        goalId: "goal-9",
+        goal: "Another goal on the same shop.",
+        intentId: "intent-9",
+        question: "The same orders, for another reason?",
+        attemptId: "attempt-9",
+        workerId: "worker-1",
+        harnessInstanceId: "pi",
+        providerId: "openai",
+        modelId: "gpt-5.6-luna",
+        modelOptions: null,
+        harnessSessionId: null,
+      });
+      const host = yield* observe(store, CALLER, [
+        { path: "/", relation: "tested" },
+      ]);
+      const first = yield* observe(store, CALLER, [
+        { path: "/login", method: "POST", relation: "used" },
+        { path: "/api/orders/1", method: "GET", relation: "tested" },
+      ]);
+      const second = yield* observe(store, CALLER, [
+        { path: "/api/orders/2", method: "GET", relation: "tested" },
+        { path: "/api/cart", method: "POST", relation: "tested" },
+      ]);
+      const other = yield* observe(store, SECOND, [
+        { path: "/api/orders/1", method: "GET", relation: "tested" },
+      ]);
+      return { host, first, second, other };
+    });
+  const ORDERS = `GET ${HOST}/api/orders/{id}`;
+  const ids = (read: {
+    readonly rows: readonly { readonly observationId: string }[];
+  }) => read.rows.map((row) => row.observationId);
+
+  test("a node read is what the goal recorded on that node alone, oldest first — what tested it, never what only passed through, never another goal's — and names the nodes under it that hold more; an ancestor read is what is on the ancestors themselves, nearest first, to the host or as far as asked", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        const made = yield* recorded(store);
+        const on = (
+          path: string,
+          ancestors = false,
+          depth?: number,
+          goalId = "goal-1",
+        ) => store.nodeObservations({ goalId, path, ancestors, depth });
+        return {
+          made,
+          node: yield* on(ORDERS),
+          // An asset's raw path reads the node it hangs on.
+          raw: yield* on(`GET ${HOST}/api/orders/2`),
+          api: yield* on(`${HOST}/api`),
+          login: yield* on(`POST ${HOST}/login`),
+          above: yield* on(ORDERS, true),
+          parent: yield* on(ORDERS, true, 1),
+          hostAbove: yield* on(HOST, true),
+          theirs: yield* on(ORDERS, false, undefined, "goal-9"),
+          unknown: yield* surfaceRefused(on(`${HOST}/api/order`)),
+          noGoal: yield* surfaceRefused(
+            on(ORDERS, false, undefined, "goal-nowhere"),
+          ),
+        };
+      }),
+    );
+    const { made } = read;
+    expect(read.node.node.path).toBe(ORDERS);
+    expect(read.node.read.map((each) => each.path)).toEqual([ORDERS]);
+    expect(ids(read.node)).toEqual([made.first, made.second]);
+    expect(read.node.rows.map((row) => row.sequence)).toEqual(
+      read.node.rows.map((row) => row.sequence).sort((a, b) => a - b),
+    );
+    expect(read.node.below).toEqual([]);
+    expect(read.raw.node.path).toBe(ORDERS);
+    // Nothing on /api itself; its two branches hold what there is.
+    expect(ids(read.api)).toEqual([]);
+    expect(read.api.below).toEqual([
+      { path: `${HOST}/api/cart`, observations: 1 },
+      { path: `${HOST}/api/orders`, observations: 2 },
+    ]);
+    // Only ever used.
+    expect(ids(read.login)).toEqual([]);
+    expect(read.above.read.map((each) => each.path)).toEqual([
+      `${HOST}/api/orders/{id}`,
+      `${HOST}/api/orders`,
+      `${HOST}/api`,
+      HOST,
+    ]);
+    // Of the four ancestors only the host has anything on it; the cart is a sibling's.
+    expect(ids(read.above)).toEqual([made.host]);
+    expect(read.above.below).toEqual([]);
+    expect(read.parent.read.map((each) => each.path)).toEqual([
+      `${HOST}/api/orders/{id}`,
+    ]);
+    expect(ids(read.parent)).toEqual([]);
+    expect(read.hostAbove.read).toEqual([]);
+    expect(ids(read.hostAbove)).toEqual([]);
+    expect(ids(read.theirs)).toEqual([made.other]);
+    expect(read.unknown.reason).toBe("unknown_path");
+    expect(read.unknown.nearest.length).toBeGreaterThan(0);
+    expect(read.noGoal.reason).toBe("invalid");
+  });
+
+  test("the structure is the whole tree as one goal sees it, parents before children: what the goal recorded on each node and on or below it, and how many of its unfinished intents name it; a path and a depth cut it", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* recorded(store);
+        yield* addIntent(store, "i-orders", [ORDERS, HOST]);
+        const line = (node: {
+          readonly path: string;
+          readonly depth: number;
+          readonly observations: number;
+          readonly observationsBelow: number;
+          readonly intents: number;
+        }) =>
+          `${String(node.depth)} ${node.path} ${String(node.observations)}/${String(node.observationsBelow)} i${String(node.intents)}`;
+        return {
+          whole: (yield* store.surfaceStructure("goal-1")).map(line),
+          theirs: (yield* store.surfaceStructure("goal-9"))
+            .filter((node) => node.observationsBelow > 0 || node.intents > 0)
+            .map(line),
+          api: (yield* store.surfaceStructure("goal-1", {
+            path: `${HOST}/api`,
+            depth: 1,
+          })).map(line),
+          top: (yield* store.surfaceStructure("goal-1", { depth: 0 })).map(
+            line,
+          ),
+          unknown: yield* surfaceRefused(
+            store.surfaceStructure("goal-1", { path: `${HOST}/nowhere` }),
+          ),
+          noGoal: yield* store.surfaceStructure("goal-nowhere"),
+        };
+      }),
+    );
+    expect(read.whole).toEqual([
+      `0 ${HOST} 1/3 i1`,
+      `1 ${HOST}/api 0/2 i0`,
+      `2 ${HOST}/api/cart 0/1 i0`,
+      `3 POST ${HOST}/api/cart 1/1 i0`,
+      `2 ${HOST}/api/orders 0/2 i0`,
+      `3 ${HOST}/api/orders/{id} 0/2 i0`,
+      `4 ${ORDERS} 2/2 i1`,
+      `1 ${HOST}/login 0/0 i0`,
+      `2 POST ${HOST}/login 0/0 i0`,
+    ]);
+    // Another goal sees its own one observation and none of this goal's intents.
+    expect(read.theirs).toEqual([
+      `0 ${HOST} 0/1 i0`,
+      `1 ${HOST}/api 0/1 i0`,
+      `2 ${HOST}/api/orders 0/1 i0`,
+      `3 ${HOST}/api/orders/{id} 0/1 i0`,
+      `4 ${ORDERS} 1/1 i0`,
+    ]);
+    expect(read.api).toEqual([
+      `1 ${HOST}/api 0/2 i0`,
+      `2 ${HOST}/api/cart 0/1 i0`,
+      `2 ${HOST}/api/orders 0/2 i0`,
+    ]);
+    expect(read.top).toEqual([`0 ${HOST} 1/3 i1`]);
+    expect(read.unknown.reason).toBe("unknown_path");
+    expect(read.noGoal).toEqual([]);
+  });
+});
+
+describe("twin templates and the sentence of a merge refusal (ST1 review 2, R2-2 and R2-5)", () => {
+  test("two differently named templates that hold one raw segment are not merged under one parent: the merge is refused naming both, and goes through once the segment is split out of one", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        for (const path of [
+          "/t/alice/o/draft",
+          "/t/alice/o/sent",
+          "/t/bob/o/draft",
+          "/t/bob/o/paid",
+        ])
+          yield* endpoint(store, "GET", path);
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/t/alice/o/draft`, `${HOST}/t/alice/o/sent`],
+          name: "state",
+        });
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/t/bob/o/draft`, `${HOST}/t/bob/o/paid`],
+          name: "status",
+        });
+        const before = {
+          tree: yield* treeLines(store),
+          rules: yield* count(sql, "surface_segment_rules"),
+          events: yield* count(sql, "events"),
+        };
+        const refusal = yield* surfaceRefused(
+          store.mergeSurfaceNodes(TARGET, {
+            paths: [`${HOST}/t/alice`, `${HOST}/t/bob`],
+            name: "user",
+          }),
+        );
+        const after = {
+          tree: yield* treeLines(store),
+          rules: yield* count(sql, "surface_segment_rules"),
+          events: yield* count(sql, "events"),
+        };
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/t/bob/o/{status}`,
+          segments: ["draft"],
+        });
+        // Now it is the first disagreement (a literal against a template), said as that.
+        const literal = yield* surfaceRefused(
+          store.mergeSurfaceNodes(TARGET, {
+            paths: [`${HOST}/t/alice`, `${HOST}/t/bob`],
+            name: "user",
+          }),
+        );
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/t/alice/o/{state}`,
+          segments: ["draft"],
+        });
+        const merged = yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/t/alice`, `${HOST}/t/bob`],
+          name: "user",
+        });
+        return {
+          before,
+          refusal,
+          after,
+          literal,
+          merged,
+          tree: yield* treeLines(store),
+        };
+      }),
+    );
+    expect(read.refusal.reason).toBe("invalid");
+    expect(read.refusal.detail).toBe(
+      "These disagree about the segment 'draft': it is inside the template shop.test:8080/t/alice/o/{state} and inside the template shop.test:8080/t/bob/o/{status}. Merged, it would be in both, and one of the two would stop taking it. Make them agree first — split 'draft' out of one of them — then merge again. Nothing was changed.",
+    );
+    expect(read.after).toEqual(read.before);
+    expect(read.literal.detail).toBe(
+      "These disagree about the segment 'draft': it is its own node at shop.test:8080/t/bob/o/draft and inside the template shop.test:8080/t/alice/o/{state}. Merged, it would be both. Make them agree first — split 'draft' out of shop.test:8080/t/alice/o/{state}, or merge shop.test:8080/t/bob/o/draft into the template beside it, shop.test:8080/t/bob/o/{status} — then merge again. Nothing was changed.",
+    );
+    expect(read.merged).toBe("shop.test:8080/t/{user}");
+    expect(read.tree.filter((line) => line.includes("/o/"))).toEqual([
+      "shop.test:8080/t/{user}/o/draft [namespace] 0/0",
+      "GET shop.test:8080/t/{user}/o/draft [operation] 2/0",
+      "shop.test:8080/t/{user}/o/{state} [namespace] 0/0",
+      "GET shop.test:8080/t/{user}/o/{state} [operation] 1/0",
+      "shop.test:8080/t/{user}/o/{status} [namespace] 0/0",
+      "GET shop.test:8080/t/{user}/o/{status} [operation] 1/0",
+    ]);
+  });
+
+  test("the literal-against-template refusal names a template beside the literal only when there is one: with none, the way out is to make the literal a template", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* endpoint(store, "GET", "/v/alice/o/7");
+        yield* endpoint(store, "GET", "/v/bob/o/7");
+        // Alice's only order split out: no template is left beside it.
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/v/alice/o/{id}`,
+          segments: ["7"],
+        });
+        return yield* surfaceRefused(
+          store.mergeSurfaceNodes(TARGET, {
+            paths: [`${HOST}/v/alice`, `${HOST}/v/bob`],
+            name: "user",
+          }),
+        );
+      }),
+    );
+    expect(read.detail).toBe(
+      "These disagree about the segment '7': it is its own node at shop.test:8080/v/alice/o/7 and inside the template shop.test:8080/v/bob/o/{id}. Merged, it would be both. Make them agree first — split '7' out of shop.test:8080/v/bob/o/{id}, or merge shop.test:8080/v/alice/o/7 by itself, which makes it a template — then merge again. Nothing was changed.",
+    );
   });
 });

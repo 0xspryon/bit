@@ -277,6 +277,27 @@ export const SurfaceNodeView = Schema.Struct({
 export type SurfaceNodeView = typeof SurfaceNodeView.Type;
 
 /**
+ * One node of the surface tree **as one goal sees it** (surface tree ST2): what the API
+ * structure in a planner's briefing and the goal agent's `read_surface` are made of. The
+ * counts are the goal's own — a target's other goals are not in them — and of observations
+ * that still count (a dismissed one does not).
+ */
+export const SurfaceStructureNode = Schema.Struct({
+  /** The node's canonical path: what a read tool and an intent's `nodes` take. */
+  path: Schema.String,
+  /** How many nodes are above it: 0 for a host. */
+  depth: Schema.Int,
+  level: SurfaceLevel,
+  /** The goal's observations recorded on this node itself. */
+  observations: Schema.Int,
+  /** The goal's observations recorded on this node or on any node below it. */
+  observationsBelow: Schema.Int,
+  /** The goal's intents that name this node and are not finished. */
+  intents: Schema.Int,
+});
+export type SurfaceStructureNode = typeof SurfaceStructureNode.Type;
+
+/**
  * A target's surface tree: every node, parents before their children, siblings by path.
  */
 export const SurfaceTreeView = Schema.Struct({

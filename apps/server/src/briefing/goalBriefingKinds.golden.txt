@@ -88,11 +88,10 @@ Each is one statement about the target a worker checked; read_intent(intent_id) 
 - obs_000009_att-int-c-confirmed-1 · positive · as alice/end-user+anonymous · result: Invoice 8790's total 48200 renders as $482.00 on its PDF. · new
 - obs_000010_att-int-v-1 · negative · as alice/end-user+anonymous · result: The summary returned the token's own totals. · new
 
-## Coverage by asset
+## API structure
 
-### shop.test:8080
-#### GET /api/v2/invoices/7 [asset_<1>]
-- obs_000001_att-int-list-1 inconclusive (rate-limited) (superseded by obs_000002_att-int-list-1), obs_000002_att-int-list-1 negative, obs_000003_att-int-export-1 negative, obs_000004_att-int-paging-1 negative, obs_000005_att-int-f-absent-1 negative, obs_000006_att-int-f-absent-2 negative, obs_000007_att-int-f-confirmed-1 positive, obs_000008_att-int-f-pending-1 positive, obs_000009_att-int-c-confirmed-1 positive, obs_000010_att-int-v-1 negative
+- shop.test:8080 · no observations here, 10 below
+- GET shop.test:8080/api/v2/invoices/{id} · 10 observations
 
 ## Preparation status
 Prepared from control-plane state at graph sequence 10.

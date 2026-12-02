@@ -144,7 +144,7 @@ describe("buildGoalBriefing", () => {
       "## Observations (0)\n\n- none recorded yet",
     );
     expect(prepared.rendered).toContain(
-      "## Coverage by asset\n\n- none: no observation of this goal tested an asset yet",
+      "## API structure\n\n- none: nothing is recorded of this target's API yet. Nodes appear when an asset or an observation is recorded.",
     );
     // The objective is the goal's own title, printed above anything that moves.
     expect(prepared.rendered).toContain(OBJECTIVE);
@@ -212,7 +212,7 @@ describe("buildGoalBriefing", () => {
     );
 
     expect(prepared.briefing.index).toHaveLength(9);
-    // Each one named by its line; none of them links an asset, so coverage says so and
+    // Each one named by its line; none of them links an asset, so the API structure says so and
     // every section is still there.
     for (const entry of prepared.briefing.index) {
       expect(prepared.rendered).toContain(`- ${entry.observationId} · `);
@@ -222,7 +222,7 @@ describe("buildGoalBriefing", () => {
     );
     expect(prepared.rendered).toContain("## Observations (9)");
     expect(prepared.rendered).toContain(
-      "## Coverage by asset\n\n- none: no observation of this goal tested an asset yet",
+      "## API structure\n\n- none: nothing is recorded of this target's API yet. Nodes appear when an asset or an observation is recorded.",
     );
     expect(prepared.rendered).not.toContain("## Records");
     // No body: the per-case detail is one read_observation away.
@@ -327,7 +327,7 @@ describe("buildGoalBriefing", () => {
     // And the Observations section follows the structure rather than re-sorting it.
     const section = prepared.rendered.slice(
       prepared.rendered.indexOf("## Observations"),
-      prepared.rendered.indexOf("## Coverage by asset"),
+      prepared.rendered.indexOf("## API structure"),
     );
     const named = [...section.matchAll(/^- (obs_\S+) · /gm)].map(
       (match) => match[1],
@@ -700,11 +700,11 @@ describe("asset links in the goal briefing (goal port G1)", () => {
       }),
     );
     const text = read.first.rendered;
-    // The observation's line names its flow; coverage names the asset it tested, and not
-    // the one it only used (thin briefing 2).
+    // The observation's line names its flow; the API structure counts it on the node it
+    // tested, and not on the one it only used (thin briefing 2, surface tree ST2).
     expect(text).toContain("[flow: POST /cart/coupon → POST /login]");
-    expect(text).toMatch(/^#### POST \/cart\/coupon \[asset_[^\]]+\]$/m);
-    expect(text).not.toMatch(/^#### POST \/login/m);
+    expect(text).toContain("- POST shop.test:8080/cart/coupon · 1 observation");
+    expect(text).toContain("- POST shop.test:8080/login · no observations");
     // Login was only used, checkout never linked: both untested; the out-of-scope admin
     // endpoint and the host asset are not endpoints in scope.
     expect(read.first.briefing.untestedEndpoints?.inScope).toBe(3);
@@ -717,7 +717,11 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(text).toContain(
       "## Untested known endpoints (2 of 3 in scope) — a hint",
     );
-    expect(text).not.toContain("other.test");
+    // The hint never names an out-of-scope endpoint. The API structure does: it is the
+    // target's tree, and the tree does not know scope.
+    expect(
+      text.slice(text.indexOf("## Untested known endpoints")),
+    ).not.toContain("other.test");
     expect(
       read.second.briefing.untestedEndpoints?.shown.map(
         (each) => each.identity,
@@ -726,9 +730,9 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(read.third.rendered).toContain(
       "None: every known in-scope endpoint has a tested link from this goal.",
     );
-    // The hint follows coverage by asset and comes before the preparation status.
+    // The hint follows the API structure and comes before the preparation status.
     const at = (needle: string) => read.first.rendered.indexOf(needle);
-    expect(at("## Coverage by asset")).toBeLessThan(
+    expect(at("## API structure")).toBeLessThan(
       at("## Untested known endpoints"),
     );
     expect(at("## Untested known endpoints")).toBeLessThan(
@@ -840,7 +844,15 @@ describe("the untested-endpoints hint is bounded (goal port G1)", () => {
       "## Untested known endpoints (17 of 17 in scope) — a hint",
     );
     expect(read.rendered).toContain("- … and 2 more");
-    expect(read.rendered).not.toContain("item-16");
+    // The hint is bounded; the API structure above it is the whole tree, one line a node.
+    const hint = read.rendered.slice(
+      read.rendered.indexOf("## Untested known endpoints"),
+    );
+    expect(hint).toContain("item-15");
+    expect(hint).not.toContain("item-16");
+    expect(read.rendered).toContain(
+      "- GET shop.test:8080/api/item-16 · no observations",
+    );
   });
 });
 

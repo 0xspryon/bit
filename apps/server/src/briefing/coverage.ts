@@ -1,9 +1,10 @@
 /**
- * The goal briefing's shape by attack surface (goal port G2, the operator's decisions of
- * 2026-11-21; thin briefing 2, 2026-11-26): which observation supersedes which, each
- * observation's one line, and coverage by asset — ids and outcomes of what tested each
- * asset. Pure functions over the goal's observations and their asset links;
- * `goalBriefing.ts` reads the store and renders. No body is selected for printing: every
+ * The goal briefing's observation lines (goal port G2, the operator's decisions of
+ * 2026-11-21; thin briefing 2, 2026-11-26): which observation supersedes which, and each
+ * observation's one line — the line the briefing prints and the node read tools return
+ * (surface tree ST2). Pure functions over the goal's observations and their asset links;
+ * `goalBriefing.ts` reads the store and renders. What was tested where is the surface
+ * tree's to say (`surfaceStore.ts`, the briefing's API structure), not this module's. No body is selected for printing: every
  * observation is named once, and `read_observation` returns its full record (decision D1).
  *
  * ## Superseded
@@ -44,9 +45,6 @@
  */
 import type {
   BriefedObservation,
-  CoverageEndpoint,
-  CoverageHost,
-  CoverageLine,
   GoalBriefingIntent,
   Observation,
   ObservationAssetLink,
@@ -364,7 +362,11 @@ const isSettled = (status: GoalBriefingIntent["status"]): boolean =>
  */
 export const briefedObservations = (input: {
   readonly observations: readonly Observation[];
-  readonly intents: readonly GoalBriefingIntent[];
+  /** The goal's intents: only their id, status and kind are read. */
+  readonly intents: readonly Pick<
+    GoalBriefingIntent,
+    "intentId" | "status" | "kind"
+  >[];
   /**
    * Observations recorded since the goal's previous round's planner was briefed (G2 fix 2):
    * the "what changed" block's own read. They are {@link BriefedObservation.isNew}.
@@ -439,178 +441,4 @@ export const briefedObservations = (input: {
             }),
       };
     });
-};
-
-/* ── The coverage index ───────────────────────────────────────────────────── */
-
-interface LineDraft {
-  readonly observationId: string;
-  readonly sequence: number;
-  readonly members: Set<string>;
-}
-
-const addLine = (
-  lines: Map<string, LineDraft>,
-  observation: Observation,
-  member: string | undefined,
-): void => {
-  const line = lines.get(observation.observationId) ?? {
-    observationId: observation.observationId,
-    sequence: observation.sequence,
-    members: new Set<string>(),
-  };
-  if (member !== undefined) line.members.add(member);
-  lines.set(observation.observationId, line);
-};
-
-const finishLines = (
-  lines: Map<string, LineDraft>,
-  grouped: boolean,
-): readonly CoverageLine[] =>
-  [...lines.values()]
-    .sort((a, b) => a.sequence - b.sequence)
-    .map((line) => ({
-      observationId: line.observationId,
-      members: grouped ? [...line.members].sort() : [],
-    }));
-
-/**
- * Coverage by asset: the host → endpoint tree of the assets the goal's observations
- * **tested**, each with the observations that tested it (thin briefing 2, decision D2).
- * `used` links are not listed — an observation's own line names them in its flow — and an
- * asset nothing tested has no entry.
- *
- * **The grouping is the surface tree's** (surface tree ST1): endpoints that hang on one node
- * share one entry, named by the node's path with its templates, and list their member
- * assets. So assets whose paths differ only in id-like segments share an `{id}` entry
- * because the tree put them under one template, and what the operator merged or split
- * shows here as it does in the tree. An observation that declared operations on an endpoint
- * is listed under each operation, not on the endpoint's own line. Hosts and endpoints sort
- * by name, lines by sequence.
- */
-export const coverageIndex = (
-  observations: readonly Observation[],
-  surface: SurfaceLinks = NO_SURFACE_LINKS,
-): readonly CoverageHost[] => {
-  interface EndpointDraft {
-    readonly method: string;
-    /** The entry's name when it groups several assets. */
-    readonly label: string;
-    /**
-     * The tree names it by something other than its method and path — a gRPC method,
-     * `grpc:/pkg.Service/Method`. That is then its one name, grouped or not, which is
-     * the name a flow gives it too (ST1 review 1, N7).
-     */
-    readonly named: boolean;
-    readonly members: Map<string, { identity: string; path: string }>;
-    readonly lines: Map<string, LineDraft>;
-    readonly operations: Map<string, Map<string, LineDraft>>;
-  }
-  interface HostDraft {
-    hostAssetId: string | null;
-    readonly lines: Map<string, LineDraft>;
-    readonly endpoints: Map<string, EndpointDraft>;
-  }
-  const hosts = new Map<string, HostDraft>();
-  const hostDraft = (host: string): HostDraft => {
-    const found = hosts.get(host);
-    if (found !== undefined) return found;
-    const made: HostDraft = {
-      hostAssetId: null,
-      lines: new Map(),
-      endpoints: new Map(),
-    };
-    hosts.set(host, made);
-    return made;
-  };
-  for (const observation of observations) {
-    for (const link of observation.assets ?? []) {
-      if (link.relation !== "tested") continue;
-      if (link.kind === "host") {
-        const host = hostDraft(link.identity);
-        host.hostAssetId = link.assetId;
-        addLine(host.lines, observation, undefined);
-        continue;
-      }
-      const parts = endpointParts(link.identity);
-      if (parts === undefined) {
-        // An identity that does not read as an endpoint is its own line under itself.
-        const host = hostDraft(link.identity);
-        addLine(host.lines, observation, undefined);
-        continue;
-      }
-      const host = hostDraft(parts.host);
-      const placed = placedOf(link, parts, surface);
-      // Sorted by path, then method; one entry per node of the tree.
-      const key =
-        placed.method === null
-          ? placed.location
-          : `${placed.location} ${placed.method}`;
-      const endpoint = host.endpoints.get(key) ?? {
-        method: parts.method,
-        label:
-          placed.method === null
-            ? placed.location
-            : `${placed.method} ${placed.location}`,
-        named: placed.method === null,
-        members: new Map(),
-        lines: new Map(),
-        operations: new Map(),
-      };
-      endpoint.members.set(link.assetId, {
-        identity: link.identity,
-        path: parts.path,
-      });
-      const declared =
-        surface.operations.get(
-          surfaceLinkKey(
-            observation.observationId,
-            link.assetId,
-            link.relation,
-          ),
-        ) ?? [];
-      if (declared.length === 0)
-        addLine(endpoint.lines, observation, parts.path);
-      for (const operation of declared) {
-        const lines =
-          endpoint.operations.get(operation) ?? new Map<string, LineDraft>();
-        addLine(lines, observation, parts.path);
-        endpoint.operations.set(operation, lines);
-      }
-      host.endpoints.set(key, endpoint);
-    }
-  }
-  return [...hosts.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([host, draft]): CoverageHost => ({
-      host,
-      hostAssetId: draft.hostAssetId,
-      lines: finishLines(draft.lines, false),
-      endpoints: [...draft.endpoints.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([, endpoint]): CoverageEndpoint => {
-          const members = [...endpoint.members.entries()]
-            .map(([assetId, member]) => ({ assetId, ...member }))
-            .sort((a, b) => a.path.localeCompare(b.path));
-          const grouped = members.length > 1;
-          return {
-            label:
-              grouped || endpoint.named
-                ? endpoint.label
-                : `${endpoint.method} ${members[0]?.path ?? ""}`,
-            members,
-            lines: finishLines(endpoint.lines, grouped),
-            ...(endpoint.operations.size === 0
-              ? {}
-              : {
-                  operations: [...endpoint.operations.entries()]
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([label, lines]) => ({
-                      label,
-                      lines: finishLines(lines, grouped),
-                    })),
-                }),
-          };
-        }),
-    }));
 };

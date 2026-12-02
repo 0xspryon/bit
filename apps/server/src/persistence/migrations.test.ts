@@ -280,12 +280,15 @@ const expectSchemaMatches = async (
  * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
  */
 const BUILT_IN_AT_0005 = (() => {
-  // Without the triager (findings loop F4) and the compaction settings (PC): a record
-  // stored before they existed reads the built-in ones through the schema's decoding
-  // default, not from these bytes.
+  // Without the triager (findings loop F4), the compaction settings (PC) and how workers
+  // get their observations (surface tree ST2): a record stored before they existed reads
+  // the built-in ones through the schema's decoding default, not from these bytes.
   const then = Object.fromEntries(
     Object.entries(builtInGoalSettings()).filter(
-      ([key]) => key !== "triager" && key !== "compaction",
+      ([key]) =>
+        key !== "triager" &&
+        key !== "compaction" &&
+        key !== "workerObservations",
     ),
   );
   return { ...then, planAutomatically: false };
@@ -367,6 +370,7 @@ describe("a fresh database", () => {
       "host_scope_labels",
       "import_sessions",
       "intent_anchors",
+      "intent_nodes",
       "intent_skills",
       "intents",
       "observation_assets",
@@ -1457,6 +1461,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [36, "intent_kinds"],
       [37, "session_compactions"],
       [38, "surface_tree"],
+      [39, "intent_nodes"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3576,6 +3581,8 @@ describe("0033: a target's facts (findings loop F2)", () => {
         // 0037's stamps: an older attempt was started under neither setting.
         compaction_resend: null,
         compaction_handoff_after: null,
+        // 0039's: nor told how it gets its observations.
+        worker_observations: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -3973,6 +3980,8 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         ...row,
         compaction_resend: null,
         compaction_handoff_after: null,
+        // 0039's stamp, which the whole chain adds after this migration.
+        worker_observations: null,
       })),
     );
     expect(after.attempts.map((row) => row["wind_down_why"])).toEqual([
@@ -4326,5 +4335,150 @@ describe("0038: the surface tree (surface tree ST1)", () => {
       "shop.test:80/graphql [namespace] 0/0",
       "POST shop.test:80/graphql [operation] 1/1",
     ]);
+  });
+});
+
+describe("0039: the nodes an intent names, and how an attempt gets its observations (surface tree ST2)", () => {
+  test("upgrading a 0038 database gives every intent the nodes its anchors tested, then the ones its own observations tested, and failing both the target's hosts; an intent of a target with no tree has none; no old attempt is stamped", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 39,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("intent_nodes");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        for (const [id, target] of [
+          ["i-own", "t"],
+          ["i-anchored", "t"],
+          ["i-bare", "t"],
+          ["i-far", "t2"],
+        ] as const)
+          yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+              VALUES (${id}, 'g-1', ${target}, 'Does it hold?', 2, 'open')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+              provider_id, model_id, status, started_at)
+            VALUES ('a-1', 'i-own', 't', 'w', 'p', 'm', 'succeeded', 3)`;
+        for (const [id, sequence] of [
+          ["o-1", 1],
+          ["o-2", 2],
+        ] as const)
+          yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+                intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+                outcome, interpretation, limitations, untested_dimensions, recorded_at,
+                setup, cases)
+              VALUES (${id}, ${sequence}, 'case_based', 't', 'i-own', 'a-1', 's', 'w',
+                'claim', 'negative', 'i', '[]', '[]', 35, 'setup', '[]')`;
+        const node = (
+          id: string,
+          parent: string | null,
+          key: string,
+          at: number,
+        ) =>
+          sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key, protocol,
+                created_at)
+              VALUES (${id}, 't', ${parent}, ${parent === null ? "host" : "namespace"},
+                ${key}, ${parent === null ? null : "http"}, ${at})`;
+        yield* node("n-host", null, "shop.test:80", 10);
+        yield* node("n-host-2", null, "api.shop.test:80", 11);
+        yield* node("n-cart", "n-host", "/cart", 12);
+        yield* node("n-coupon", "n-cart", "/coupon", 13);
+        yield* node("n-login", "n-host", "/login", 14);
+        for (const [id, assetPath] of [
+          ["as-cart", "/cart"],
+          ["as-coupon", "/cart/coupon"],
+          ["as-login", "/login"],
+        ] as const)
+          yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port,
+                scheme, method, path, first_seen_at)
+              VALUES (${id}, 't', 'endpoint', ${`POST http://shop.test:80${assetPath}`},
+                'shop.test', 80, 'http:', 'POST', ${assetPath}, 20)`;
+        for (const [observation, nodeId, relation, position, asset] of [
+          ["o-1", "n-coupon", "tested", 0, "as-coupon"],
+          ["o-1", "n-login", "used", 1, "as-login"],
+          ["o-2", "n-cart", "tested", 0, "as-cart"],
+        ] as const)
+          yield* sql`INSERT INTO observation_nodes (observation_id, node_id, relation,
+                position, asset_id)
+              VALUES (${observation}, ${nodeId}, ${relation}, ${position}, ${asset})`;
+        // Anchored to the later observation first: an anchor's order is the intent's.
+        for (const [observation, position] of [
+          ["o-2", 0],
+          ["o-1", 1],
+        ] as const)
+          yield* sql`INSERT INTO intent_anchors (intent_id, observation_id, position,
+                created_at)
+              VALUES ('i-anchored', ${observation}, ${position}, 30)`;
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<{
+          intent_id: string;
+          node_id: string;
+          position: number;
+        }>`SELECT intent_id, node_id, position FROM intent_nodes
+            ORDER BY intent_id, position`;
+        const stamped = yield* sql<{
+          worker_observations: string | null;
+        }>`SELECT worker_observations FROM attempts`;
+        const stamp = (value: string) =>
+          Effect.map(
+            Effect.result(
+              sql`UPDATE attempts SET worker_observations = ${value}
+                   WHERE id = 'a-1'`,
+            ),
+            (result) => result._tag,
+          );
+        const unknownNode = yield* Effect.map(
+          Effect.result(
+            sql`INSERT INTO intent_nodes (intent_id, node_id, position)
+                VALUES ('i-far', 'n-nowhere', 0)`,
+          ),
+          (result) => result._tag,
+        );
+        // A node an intent names cannot be deleted from under it.
+        const deleted = yield* Effect.map(
+          Effect.result(sql`DELETE FROM surface_nodes WHERE id = 'n-host-2'`),
+          (result) => result._tag,
+        );
+        return {
+          rows: rows.map(
+            (row) => `${row.intent_id} ${String(row.position)} ${row.node_id}`,
+          ),
+          stamped,
+          pulled: yield* stamp("pulled"),
+          other: yield* stamp("streamed"),
+          unknownNode,
+          deleted,
+        };
+      }),
+    );
+    expect(after.rows).toEqual([
+      // Its anchors, in their order: o-2 tested the cart, o-1 the coupon.
+      "i-anchored 0 n-cart",
+      "i-anchored 1 n-coupon",
+      // No anchor and nothing recorded: the target's hosts, oldest first.
+      "i-bare 0 n-host",
+      "i-bare 1 n-host-2",
+      // What its own observations tested, oldest first; never the login they only used.
+      "i-own 0 n-coupon",
+      "i-own 1 n-cart",
+      // i-far: its target has no tree, so it names nothing.
+    ]);
+    expect(after.stamped).toEqual([{ worker_observations: null }]);
+    expect(after.pulled).toBe("Success");
+    expect(after.other).toBe("Failure");
+    expect(after.unknownNode).toBe("Failure");
+    expect(after.deleted).toBe("Failure");
   });
 });
