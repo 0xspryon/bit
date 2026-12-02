@@ -18,9 +18,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  BUTLER_DEFINITION_ID,
   CHALLENGER_DEFINITION_ID,
   GoalSettings,
   builtInGoalSettings,
+  butlerPillFor,
   defaultPillInstance,
   goalSettingsCheck,
   goalSettingsProblems,
@@ -35,6 +37,7 @@ import { BUILT_IN_GOAL_AGENT_DEFINITIONS } from "../agent/registry";
 import { Effect, Layer, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { roundChainOf } from "./chainStore";
 import { SettingsConflict } from "./goalSettingsStore";
 import { sqliteLayer } from "./sql";
 import { ObservationStore, goalAttention } from "./store";
@@ -675,6 +678,139 @@ describe("the one validator", () => {
         catalogue,
       ).map((problem) => problem.path),
     ).toEqual(["goalAgent"]);
+  });
+});
+
+describe("the butler's row (surface tree ST3b-1)", () => {
+  const catalogue: SettingsCatalogue = {
+    definitions: [
+      ...BUILT_IN_GOAL_AGENT_DEFINITIONS,
+      ...BUILT_IN_GOAL_AGENT_DEFINITIONS.filter(
+        (definition) => definition.role === "butler",
+      ).map((definition) => ({ ...definition, id: "night-butler" })),
+    ],
+    instances: [
+      {
+        instanceId: "pi",
+        isDefault: true,
+        defaultModel: "openai/gpt-5.6-sol",
+        models: [
+          {
+            id: "openai/gpt-5.6-sol",
+            optionDescriptors: [
+              { options: [{ id: "default" }, { id: "high" }] },
+            ],
+          },
+          { id: "plain/model" },
+        ],
+      },
+    ],
+  };
+  const pill = (
+    harness: string | null,
+    model: string | null,
+    thinking: string | null,
+  ) => ({ harness, model, thinking });
+  const pathsOf = (settings: unknown) =>
+    goalSettingsProblems(settings as GoalSettingsType, catalogue).map(
+      (problem) => problem.path,
+    );
+
+  test("bit's own butler is among the definitions a settings record may name, and the built-in record names it on no pill of its own", () => {
+    expect(
+      BUILT_IN_GOAL_AGENT_DEFINITIONS.filter(
+        (definition) => definition.role === "butler",
+      ).map((definition) => definition.id),
+    ).toEqual([BUTLER_DEFINITION_ID]);
+    expect(builtInGoalSettings().butler).toEqual({
+      definitionId: BUTLER_DEFINITION_ID,
+      pill: pill(null, null, null),
+    });
+    expect(pathsOf(builtInGoalSettings())).toEqual([]);
+  });
+
+  test("it runs on the main agent's pill unless it names a harness or a model of its own; a thinking level alone is kept on the main agent's model", () => {
+    const base = builtInGoalSettings();
+    const main = {
+      ...base.plannerChain[0],
+      pill: pill("pi", "plain/model", null),
+    };
+    const settings = (butler: ReturnType<typeof pill>) => ({
+      plannerChain: [main] as GoalSettingsType["plannerChain"],
+      butler: { definitionId: BUTLER_DEFINITION_ID, pill: butler },
+    });
+    expect(butlerPillFor(settings(pill(null, null, null)))).toEqual(
+      pill("pi", "plain/model", null),
+    );
+    expect(butlerPillFor(settings(pill(null, null, "high")))).toEqual(
+      pill("pi", "plain/model", "high"),
+    );
+    expect(
+      butlerPillFor(settings(pill("pi", "openai/gpt-5.6-sol", null))),
+    ).toEqual(pill("pi", "openai/gpt-5.6-sol", null));
+    expect(butlerPillFor(settings(pill(null, "plain/model", "x")))).toEqual(
+      pill(null, "plain/model", "x"),
+    );
+    // What a round snapshots is the resolved pill: a later change to the main agent's
+    // pill does not move a round already open.
+    expect(
+      roundChainOf({ ...base, ...settings(pill(null, null, null)) }).butler,
+    ).toEqual({
+      definitionId: BUTLER_DEFINITION_ID,
+      pill: pill("pi", "plain/model", null),
+    });
+  });
+
+  test("its definition must be a loaded butler, and its pill is checked as it will run", () => {
+    const base = builtInGoalSettings();
+    const withButler = (
+      definitionId: string,
+      own: ReturnType<typeof pill>,
+    ) => ({
+      ...base,
+      butler: { definitionId, pill: own },
+    });
+    expect(pathsOf(withButler("night-butler", pill(null, null, null)))).toEqual(
+      [],
+    );
+    expect(pathsOf(withButler("ghost", pill(null, null, null)))).toEqual([
+      "butler.definitionId",
+    ]);
+    // Another role's definition is not a butler.
+    const wrongRole = goalSettingsProblems(
+      withButler("worker", pill(null, null, null)) as GoalSettingsType,
+      catalogue,
+    );
+    expect(wrongRole.map((problem) => problem.path)).toEqual([
+      "butler.definitionId",
+    ]);
+    expect(wrongRole[0]?.message).toContain("a worker agent, not a butler");
+    expect(
+      pathsOf(withButler(BUTLER_DEFINITION_ID, pill("nope", "m", null))),
+    ).toEqual(["butler.pill"]);
+    expect(
+      pathsOf(
+        withButler(BUTLER_DEFINITION_ID, pill("pi", "plain/model", "high")),
+      ),
+    ).toEqual(["butler.pill"]);
+    // A level alone is judged on the model it will run on — the main agent's.
+    expect(
+      pathsOf(withButler(BUTLER_DEFINITION_ID, pill(null, null, "high"))),
+    ).toEqual([]);
+    expect(
+      pathsOf(withButler(BUTLER_DEFINITION_ID, pill(null, null, "ultra"))),
+    ).toEqual(["butler.pill"]);
+  });
+
+  test("a record stored before the butler existed decodes with the built-in one, and saving it keeps the rest", () => {
+    const { butler: dropped, ...older } = builtInGoalSettings();
+    expect(dropped.definitionId).toBe(BUTLER_DEFINITION_ID);
+    const decoded = Schema.decodeUnknownSync(GoalSettings)(older);
+    expect(decoded.butler).toEqual({
+      definitionId: BUTLER_DEFINITION_ID,
+      pill: pill(null, null, null),
+    });
+    expect(decoded.plannerChain).toEqual(older.plannerChain);
   });
 });
 

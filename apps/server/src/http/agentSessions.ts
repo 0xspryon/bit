@@ -559,8 +559,8 @@ export const unionAgentSessions = (
   });
 
   /*
-   * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent and each
-   * challenger run in fresh sessions of their own, so each is a row — its round and role as
+   * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent, each
+   * challenger and its butler (surface tree ST3b-1) run in fresh sessions of their own, so each is a row — its round and role as
    * its name, its goal as the place it lives, and its "full access" mark from the one map
    * (`ROLE_PERMISSIONS`: on Claude Code the main agent is marked and challengers are not; on
    * Pi every role is).
@@ -570,7 +570,7 @@ export const unionAgentSessions = (
     const doing = live
       ? newest([activity({ _tag: "round", roundId: stage.roundId })])
       : null;
-    const role = stage.role === "main" ? "main" : "challenger";
+    const role = stage.role;
     return {
       definition: definitionLabel(stage.definitionId),
       kind: "planner",
@@ -580,7 +580,7 @@ export const unionAgentSessions = (
       // The session is the round's stage, and it lives under its goal: the name says which
       // round and role (shown whole: the web never cuts a stage's name, the crumb's goal gives
       // way first — goal port G1, D1 review L2), the crumb names the goal.
-      subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : `challenger ${String(stage.stage)}`}`,
+      subject: `Round ${String(stage.roundNumber)} · ${stage.role === "main" ? "main agent" : stage.role === "butler" ? "butler" : `challenger ${String(stage.stage)}`}`,
       subjectId: stage.goalId,
       round: stage.roundNumber,
       stageRole: stage.role,

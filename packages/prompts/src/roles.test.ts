@@ -22,6 +22,8 @@ describe("each role's permissions, per harness", () => {
       // Confined to reading here (findings loop F4): it must never be able to send a
       // request. On Pi nothing confines it, which the UI warns of (F4 review 1, M1).
       triager: "preapproved",
+      // Housekeeping through bit's tools only (surface tree ST3b-1).
+      butler: "preapproved",
     });
   });
 
@@ -33,6 +35,7 @@ describe("each role's permissions, per harness", () => {
       worker: "full",
       challenger: "full",
       triager: "full",
+      butler: "full",
     });
   });
 

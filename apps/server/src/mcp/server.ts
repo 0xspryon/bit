@@ -89,8 +89,9 @@
  * the call arrived — which is the layer slice 4 built and the one this does not replace.
  */
 import { SessionTasks } from "../agent/sessionTasks";
-import { apiPath } from "@bit/contracts";
-import { Context, Effect, Layer, type Types } from "effect";
+import { apiPath, type PromptRole } from "@bit/contracts";
+import { RETIRED_ROLE_TOOLS, ROLE_CALLER } from "@bit/prompts";
+import { Context, Effect, Layer, Option, type Types } from "effect";
 import {
   McpProtocol,
   McpSchema,
@@ -115,6 +116,7 @@ import {
 } from "./plannerTools";
 import { ImporterToolkit, ImporterToolkitLayer } from "./importerTools";
 import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
+import { ButlerToolkit, ButlerToolkitLayer } from "./butlerTools";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 import { TriagerToolkit, TriagerToolkitLayer } from "./triagerTools";
 import { ScopeImportProgress } from "../import/progress";
@@ -151,6 +153,11 @@ export const PLANNER_MCP_PATH = apiPath("planner/mcp");
 export const GOAL_MCP_PATH = apiPath("goal/mcp");
 /** A challenger stage's endpoint (goal-loop slice 4a): its own toolkit, its own credential. */
 export const CHALLENGER_MCP_PATH = apiPath("challenger/mcp");
+/**
+ * The butler stage's endpoint (surface tree ST3b-1): `steer_attempt`, `stop_attempt`, the
+ * channel tools and its reads, behind a credential minted for one round's butler.
+ */
+export const BUTLER_MCP_PATH = apiPath("butler/mcp");
 /**
  * Where the **scope importer**'s MCP client connects. Its three tools live here (D13).
  *
@@ -234,6 +241,78 @@ export class McpCallCounter extends Context.Service<
   });
 }
 
+/**
+ * What a call of a tool this endpoint's role once had is answered (surface tree ST3b-1), by
+ * the caller kind the endpoint serves: `@bit/prompts`' {@link RETIRED_ROLE_TOOLS}, keyed
+ * through {@link ROLE_CALLER}.
+ */
+const RETIRED_TOOLS: Readonly<
+  Partial<Record<CallerContext["_tag"], Readonly<Record<string, string>>>>
+> = Object.fromEntries(
+  Object.entries(RETIRED_ROLE_TOOLS).flatMap(([role, tools]) => {
+    const tag = ROLE_CALLER[role as PromptRole];
+    return tag === undefined || tools === undefined ? [] : [[tag, tools]];
+  }),
+);
+
+/**
+ * The answer to a `tools/call` naming a tool the endpoint's role no longer has, or
+ * `undefined` for any other request.
+ *
+ * **Why this is not a tool.** An endpoint serves exactly its role's list, and the registry
+ * answers a name outside it "Tool 'x' not found" — the same lookup lists and calls a tool
+ * (`effect/src/ai/internal/mcpCore.ts`, `isVisible` in both), so a tool cannot be callable
+ * and unlisted. A retired name is answered here instead, after the credential resolved and
+ * before protocol dispatch: an ordinary tool **result** with `isError`, which a model reads
+ * as a refusal with a reason, where "not found" reads as a typo to retry.
+ *
+ * **Who can reach it.** Both harnesses take a session's tool list from this server when the
+ * session loads, and a credential does not outlive the process that minted it — so a
+ * session that listed `steer_attempt` under an older build cannot present a credential this
+ * build accepts. What reaches this is a session that names the tool from memory: a model
+ * that carries the name from its prompt history, or a harness that passes an unlisted name
+ * through. It is the sentence that case reads, not a boundary: nothing is steered or
+ * stopped either way.
+ */
+export const retiredToolAnswer = (
+  retired: Readonly<Record<string, string>>,
+  body: unknown,
+):
+  | {
+      readonly name: string;
+      readonly response: Readonly<Record<string, unknown>>;
+    }
+  | undefined => {
+  if (typeof body !== "object" || body === null || Array.isArray(body))
+    return undefined;
+  const call = body as {
+    readonly method?: unknown;
+    readonly id?: unknown;
+    readonly params?: unknown;
+  };
+  if (call.method !== "tools/call") return undefined;
+  // A notification carries no id and gets no answer; nothing to say to it.
+  if (typeof call.id !== "string" && typeof call.id !== "number")
+    return undefined;
+  const name =
+    typeof call.params === "object" && call.params !== null
+      ? (call.params as { readonly name?: unknown }).name
+      : undefined;
+  if (typeof name !== "string" || !Object.hasOwn(retired, name))
+    return undefined;
+  return {
+    name,
+    response: {
+      jsonrpc: "2.0",
+      id: call.id,
+      result: {
+        content: [{ type: "text", text: retired[name] }],
+        isError: true,
+      },
+    },
+  };
+};
+
 const bearerOf = (header: string | undefined): string =>
   header !== undefined && header.toLowerCase().startsWith("bearer ")
     ? header.slice(7).trim()
@@ -244,6 +323,7 @@ const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
   attempt: "a worker attempt",
   round: "a planner round",
   challenger: "a challenger stage of a planner round",
+  butler: "the butler stage of a planner round",
   goal: "a goal agent",
   importer: "the scope importer",
   triager: "a triager's run",
@@ -318,6 +398,22 @@ const authMiddlewareFor = (serves: CallerContext["_tag"]) =>
         }
         const caller = callerOf(grant);
         yield* counter.increment(caller.callerScope);
+        // A tool this role no longer has is answered here (see `retiredToolAnswer`). The
+        // body read is cached on the request, so the transport reads the same text after.
+        const retired = RETIRED_TOOLS[serves];
+        if (retired !== undefined && request.method === "POST") {
+          const body = yield* Effect.option(request.json);
+          const answer = Option.isSome(body)
+            ? retiredToolAnswer(retired, body.value)
+            : undefined;
+          if (answer !== undefined) {
+            yield* Effect.logWarning(
+              "refused a call of a tool this endpoint's role no longer has",
+              { serves, tool: answer.name, callerScope: caller.callerScope },
+            );
+            return HttpServerResponse.jsonUnsafe(answer.response);
+          }
+        }
         return yield* Effect.provideService(httpEffect, McpInvocation, caller);
       });
     }),
@@ -409,6 +505,13 @@ const challengerRegistered = challengerRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof challengerRegistration>, McpInvocation>
+>;
+
+const butlerRegistration = toolkitRegistration(ButlerToolkit);
+const butlerRegistered = butlerRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof butlerRegistration>, McpInvocation>
 >;
 
 const goalRegistration = toolkitRegistration(GoalToolkit);
@@ -597,6 +700,22 @@ export const mcpApplicationLayer = (options?: {
       serves: "challenger",
       registration: challengerRegistered.pipe(
         Layer.provide(ChallengerToolkitLayer),
+        Layer.provide(options?.tasks ?? SessionTasks.none),
+      ),
+    }),
+    /**
+     * The butler's endpoint (surface tree ST3b-1). Its steer and stop go through the run
+     * supervisor, handed across in `workers` as the planner's did; the planner endpoint
+     * keeps `workers` for `read_attempt`'s resolver and the loop's signals.
+     * `butlerTools.test.ts` reads `tools/list` off this path and drives this credential at
+     * the others.
+     */
+    roleEndpoint({
+      path: BUTLER_MCP_PATH,
+      serves: "butler",
+      registration: butlerRegistered.pipe(
+        Layer.provide(ButlerToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
         Layer.provide(options?.tasks ?? SessionTasks.none),
       ),
     }),

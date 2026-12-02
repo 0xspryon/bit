@@ -64,7 +64,7 @@ export interface TaskContent {
 export interface TaskSession {
   /** {@link taskKey} of its credential's caller. */
   readonly key: string;
-  readonly role: "worker" | "challenger" | "main" | "goal";
+  readonly role: "worker" | "challenger" | "main" | "goal" | "butler";
   readonly read: Effect.Effect<TaskContent, unknown>;
 }
 
@@ -105,6 +105,9 @@ export const taskKey = (caller: CallerContext): string => {
       return `round:${caller.roundId}`;
     case "challenger":
       return `challenger:${caller.roundId}:${String(caller.stage)}`;
+    // One butler per round (surface tree ST3b-1).
+    case "butler":
+      return `butler:${caller.roundId}`;
     case "goal":
       return `goal:${caller.goalSessionId}`;
     case "importer":

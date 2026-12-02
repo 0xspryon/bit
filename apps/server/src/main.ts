@@ -1573,6 +1573,7 @@ const program = Effect.gen(function* () {
     mcp: control.mcpUrl,
     plannerMcp: control.plannerMcpUrl,
     challengerMcp: control.challengerMcpUrl,
+    butlerMcp: control.butlerMcpUrl,
     triagerMcp: control.triagerMcpUrl,
     goalMcp: control.goalMcpUrl,
     importerMcp: control.importerMcpUrl,
@@ -1621,6 +1622,9 @@ const program = Effect.gen(function* () {
   );
   console.log(
     `  mcp, challenger tools (bearer required): ${control.challengerMcpUrl}`,
+  );
+  console.log(
+    `  mcp, butler tools (bearer required):  ${control.butlerMcpUrl}`,
   );
   // V2(chat): the pre-execution policy gate and its unauthenticated decide route were
   // removed on 2026-11-06 at the operator's request; the harnesses run on the operator's

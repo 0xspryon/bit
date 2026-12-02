@@ -25,10 +25,17 @@
  * - `main` — the planner round's main agent, last in the chain: reads every stage's drafts,
  *   promotes intents, closes drafts that attempts already answer, resolves the operator's
  *   notes, may ask the operator a question (slice 4b), and records the round's
- *   disposition. It may steer a running worker attempt of its own goal (`steer_attempt`,
- *   once per attempt per round), read one (`read_attempt`), and stop a stray one
- *   (`stop_attempt`, once per attempt per round, slice 6c — the 2026-11-08 "planner never
- *   stops a worker" was reversed on 2026-11-09). Endpoint `planner/mcp`, credential `round`.
+ *   disposition. It reads a worker attempt (`read_attempt`) and **no longer steers or stops
+ *   one** (surface tree ST3b-1: one owner per duty, and that owner is the butler).
+ *   Endpoint `planner/mcp`, credential `round`.
+ * - `butler` — the planner round's housekeeping stage, before the challengers (surface tree
+ *   ST3b-1): steers a running worker attempt of its own goal that is drifting
+ *   (`steer_attempt`, once per attempt per round) and stops a stray one (`stop_attempt`,
+ *   once per attempt per round), resolves the operator's housekeeping notes and leaves the
+ *   notes that are directions to the main agent, and may ask the operator a question. It
+ *   creates no intent, saves no draft and records no disposition. It runs only when a worker
+ *   of its goal runs or a note waits. Endpoint `butler/mcp`, credential `butler`, one per
+ *   round, revoked when its stage ends.
  * - `worker` — runs one intent and records what it observed; reads its own intent's earlier
  *   attempts (`list_attempts`, `read_attempt`, slice 5a), and no other intent's; ends its
  *   attempt with its own verdict, reason and handoff summary (`end_attempt`, bug-forge C3).
@@ -47,12 +54,12 @@
  *   it can run is the harness's ({@link ROLE_PERMISSIONS}), and Pi limits nothing
  *   ({@link triagerUnconfinedWarning}).
  *
- * Every role but the importer and the triager may also save a fact about the target for the
- * operator's review (`register_fact`, findings loop F2): saved pending, told to no agent
- * until approved.
+ * Every role but the importer, the triager and the butler may also save a fact about the
+ * target for the operator's review (`register_fact`, findings loop F2): saved pending, told
+ * to no agent until approved.
  *
- * The same four read the target's surface tree (surface tree ST2): what their goal recorded
- * on one node (`read_node_observations`) and on its ancestors
+ * Those four and the butler read the target's surface tree (surface tree ST2): what their
+ * goal recorded on one node (`read_node_observations`) and on its ancestors
  * (`read_ancestor_observations`), each with a cursor the agent holds, and one observation
  * in full (`read_observation`). The goal agent and every planner stage also read the tree's
  * skeleton on demand (`read_surface`): a planner's briefing prints only the part its goal
@@ -107,8 +114,6 @@ export const ROLE_TOOLS = {
     "read_ancestor_observations",
     "list_open_questions",
     "list_harnesses",
-    "steer_attempt",
-    "stop_attempt",
     "read_attempt",
   ],
   worker: [
@@ -141,7 +146,37 @@ export const ROLE_TOOLS = {
     "list_open_questions",
   ],
   triager: ["submit_verdict"],
+  butler: [
+    "read_task",
+    "steer_attempt",
+    "stop_attempt",
+    "list_attempts",
+    "read_attempt",
+    "resolve_planner_note",
+    "ask_operator",
+    "read_observation",
+    "read_node_observations",
+    "read_ancestor_observations",
+    "read_surface",
+  ],
 } as const satisfies Record<PromptRole, readonly string[]>;
+
+/**
+ * Tools a role once had and has no more, with what a call of one is answered (surface tree
+ * ST3b-1). A session is offered only its role's list, so a call of one of these comes from a
+ * session that still holds an older list or remembers the name: the endpoint answers it with
+ * this sentence rather than "tool not found", so the agent knows whose duty it now is.
+ */
+export const RETIRED_ROLE_TOOLS: Readonly<
+  Partial<Record<PromptRole, Readonly<Record<string, string>>>>
+> = {
+  main: {
+    steer_attempt:
+      "steer_attempt is no longer the main agent's tool: steering a running worker is the butler's duty, the stage that runs before the challengers in each planner round. Nothing was sent. A worker that drifts now is caught by the next round's butler; carry on with the drafts and the disposition.",
+    stop_attempt:
+      "stop_attempt is no longer the main agent's tool: stopping a stray worker is the butler's duty, the stage that runs before the challengers in each planner round. Nothing was stopped. A worker that strays now is caught by the next round's butler; carry on with the drafts and the disposition.",
+  },
+};
 
 /** One role's tool names, as a type. */
 export type RoleToolName<Role extends PromptRole> =
@@ -158,6 +193,7 @@ export const ROLE_CALLER = {
   worker: "attempt",
   challenger: "challenger",
   triager: "triager",
+  butler: "butler",
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /**
@@ -206,6 +242,9 @@ export const ROLE_PERMISSIONS = {
     // operator's settings pre-approve — the proxy MCP's read tools — and its one bit tool.
     // A rule the operator adds to those settings widens it.
     triager: "preapproved",
+    // Housekeeping needs no shell (surface tree ST3b-1): it steers, stops and resolves
+    // through its bit tools, like a challenger drafts through its own.
+    butler: "preapproved",
   },
   pi: {
     importer: "full",
@@ -216,6 +255,7 @@ export const ROLE_PERMISSIONS = {
     // Not confined at all (F4 review 1, M1): a Pi triager can run commands and reach the
     // target, and the UI says so wherever a triager is chosen or listed.
     triager: "full",
+    butler: "full",
   },
 } as const satisfies Record<
   PermissionDriver,
@@ -319,8 +359,15 @@ export const ROLES: readonly RoleSpec[] = [
     id: "main",
     label: "Planner main agent",
     writes:
-      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, steers into running workers, stops of stray workers, and the round's disposition",
+      "Intents promoted from the round's drafts, drafts it closes, the notes it resolves, questions to you, and the round's disposition",
     tools: ROLE_TOOLS.main,
+  },
+  {
+    id: "butler",
+    label: "Butler",
+    writes:
+      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves, and questions to you; it creates no intent and saves no draft",
+    tools: ROLE_TOOLS.butler,
   },
   {
     id: "challenger",

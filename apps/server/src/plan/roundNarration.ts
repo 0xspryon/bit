@@ -259,7 +259,10 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     (entry) =>
       entry.type === "user" &&
       (operatorWordsOf(entry.text)?.kinds.some(
-        (kind) => kind === "planner-round" || kind === "planner-challenger",
+        (kind) =>
+          kind === "planner-round" ||
+          kind === "planner-challenger" ||
+          kind === "planner-butler",
       ) ??
         false),
   );

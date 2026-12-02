@@ -280,15 +280,17 @@ const expectSchemaMatches = async (
  * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
  */
 const BUILT_IN_AT_0005 = (() => {
-  // Without the triager (findings loop F4), the compaction settings (PC) and how workers
-  // get their observations (surface tree ST2): a record stored before they existed reads
-  // the built-in ones through the schema's decoding default, not from these bytes.
+  // Without the triager (findings loop F4), the compaction settings (PC), how workers get
+  // their observations (surface tree ST2) and the butler (ST3b-1): a record stored before
+  // they existed reads the built-in ones through the schema's decoding default, not from
+  // these bytes.
   const then = Object.fromEntries(
     Object.entries(builtInGoalSettings()).filter(
       ([key]) =>
         key !== "triager" &&
         key !== "compaction" &&
-        key !== "workerObservations",
+        key !== "workerObservations" &&
+        key !== "butler",
     ),
   );
   return { ...then, planAutomatically: false };
@@ -1462,6 +1464,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [37, "session_compactions"],
       [38, "surface_tree"],
       [39, "intent_nodes"],
+      [41, "butler_stage"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -4480,5 +4483,160 @@ describe("0039: the nodes an intent names, and how an attempt gets its observati
     expect(after.other).toBe("Failure");
     expect(after.unknownNode).toBe("Failure");
     expect(after.deleted).toBe("Failure");
+  });
+});
+
+describe("0041: a round's butler stage (surface tree ST3b-1)", () => {
+  test("upgrading a 0039 database keeps every stage row as it was, and then takes a butler at stage 0; a kind it does not know and a stage below 0 are still refused", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 41,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const stageRows = (sql: SqlClient.SqlClient) =>
+      sql<
+        Record<string, unknown>
+      >`SELECT * FROM round_stages ORDER BY round_id, stage`;
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            write_fence, started_at_sequence, budget, started_at)
+          VALUES ('rnd-1', 'g-1', 't', 'settled', 0, 0, 5, 5),
+                 ('rnd-2', 'g-1', 't', 'running', 0, 0, 5, 6)`;
+        yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+            pill_harness, pill_model, pill_thinking, status, failure,
+            harness_session_id, harness_instance_id, provider_id, model_id, thinking,
+            message, given_drafts, given_suggestions, started_at, ended_at)
+          VALUES ('rnd-1', 1, 'challenger', 'challenger', 'Narrow it.', 'pi', 'gpt',
+                  'high', 'skipped', 'it failed', 'ses_1', 'pi', 'openai', 'gpt',
+                  'high', 'THE MESSAGE', 2, 1, 10, 11),
+                 ('rnd-1', 2, 'main', 'main-agent', '', NULL, NULL, NULL, 'done',
+                  NULL, 'ses_2', 'claude', 'anthropic', 'haiku', NULL, 'M2', 0, 0,
+                  12, 13)`;
+        yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief)
+          VALUES ('rnd-2', 1, 'main', 'main-agent', '')`;
+        // What 0007 refuses, which is why the table is rebuilt.
+        const butler = yield* Effect.exit(
+          sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief)
+              VALUES ('rnd-2', 0, 'butler', 'butler', '')`,
+        );
+        return { rows: yield* stageRows(sql), butler: butler._tag };
+      }),
+    );
+    expect(old.butler).toBe("Failure");
+    expect(old.rows.length).toBe(3);
+
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const kept = yield* stageRows(sql);
+        const insert = (stage: number, kind: string) =>
+          Effect.map(
+            Effect.exit(
+              sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief)
+                  VALUES ('rnd-2', ${stage}, ${kind}, 'butler', '')`,
+            ),
+            (exit) => exit._tag,
+          );
+        return {
+          kept,
+          butler: yield* insert(0, "butler"),
+          // The primary key still holds: one row per round and stage.
+          again: yield* insert(0, "butler"),
+          unknownKind: yield* insert(3, "housekeeper"),
+          belowZero: yield* insert(-1, "butler"),
+          // A row of a round that does not exist is still refused.
+          orphan: (yield* Effect.exit(
+            sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief)
+                VALUES ('rnd-none', 0, 'butler', 'butler', '')`,
+          ))._tag,
+          tables: yield* tablesOf(sql),
+          defaults: yield* sql<{
+            status: string;
+            given_drafts: number;
+          }>`SELECT status, given_drafts FROM round_stages
+              WHERE round_id = 'rnd-2' AND stage = 0`,
+        };
+      }),
+    );
+    // Every column of every row, byte for byte.
+    expect(after.kept).toEqual(old.rows);
+    expect(after.butler).toBe("Success");
+    expect(after.again).toBe("Failure");
+    expect(after.unknownKind).toBe("Failure");
+    expect(after.belowZero).toBe("Failure");
+    expect(after.orphan).toBe("Failure");
+    expect(after.tables).toContain("round_stages");
+    expect(after.tables).not.toContain("round_stages_with_butler");
+    expect(after.defaults).toEqual([{ status: "waiting", given_drafts: 0 }]);
+  });
+
+  test("a target's agent records are kept as they were, and a record of role butler is taken where it was refused; a role nobody has is still refused, and so is a second record of one name", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 41,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const records = (sql: SqlClient.SqlClient) =>
+      sql<
+        Record<string, unknown>
+      >`SELECT * FROM agent_records ORDER BY target_id, name`;
+    const insert = (sql: SqlClient.SqlClient, name: string, role: string) =>
+      Effect.map(
+        Effect.exit(
+          sql`INSERT INTO agent_records (target_id, name, role, description, body, file,
+                loaded_at, first_seen_at)
+              VALUES ('t', ${name}, ${role}, 'D', 'B', ${`${name}.md`}, 1, 1)`,
+        ),
+        (exit) => exit._tag,
+      );
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO agent_records (target_id, name, role, description, body,
+              file, file_text, text_hash, loaded_at, first_seen_at, mark, state,
+              claimed_by, seeded_revision)
+            VALUES ('t', 'triager', 'triager', 'Checks a claim', 'BODY', 'triager.md',
+                    'TEXT', 'hash', 5, 4, 'changed', 'file_not_offered', '["a.md"]',
+                    'rev-1'),
+                   ('t', 'main-agent', 'main', 'Plans', 'B2', 'main-agent.md', NULL, '',
+                    6, 6, NULL, 'loaded', '[]', NULL)`;
+        // What 0035 refuses, which is why the table is rebuilt.
+        const butler = yield* insert(sql, "butler", "butler");
+        return { rows: yield* records(sql), butler };
+      }),
+    );
+    expect(old.butler).toBe("Failure");
+    expect(old.rows.length).toBe(2);
+
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const kept = yield* records(sql);
+        return {
+          kept,
+          butler: yield* insert(sql, "butler", "butler"),
+          again: yield* insert(sql, "butler", "butler"),
+          unknownRole: yield* insert(sql, "valet", "valet"),
+          tables: yield* tablesOf(sql),
+        };
+      }),
+    );
+    // Every column of every row, byte for byte.
+    expect(after.kept).toEqual(old.rows);
+    expect(after.butler).toBe("Success");
+    expect(after.again).toBe("Failure");
+    expect(after.unknownRole).toBe("Failure");
+    expect(after.tables).toContain("agent_records");
+    expect(after.tables).not.toContain("agent_records_with_butler");
   });
 });

@@ -43,6 +43,7 @@ import {
 } from "effect";
 import {
   GOAL_OPENING,
+  RETIRED_ROLE_TOOLS,
   ROLE_TOOLS,
   answerQuestionMessage,
   builtInBrief,
@@ -163,6 +164,7 @@ class Seeded extends Context.Service<
     /** The observation that raised it, which is also the only thing worth anchoring to. */
     readonly observationId: string;
     readonly roundToken: string;
+    readonly butlerToken: string;
     readonly metRoundToken: string;
     readonly workerToken: string;
     readonly challengerToken: string;
@@ -287,11 +289,19 @@ class Seeded extends Context.Service<
         workerId: ATTEMPT.workerId,
         attemptFence: 0,
       });
-      // A steer this round already delivered (fix 1 nit), for a retry to find by its
-      // operation: the tool derives the message id from the round's scope and operation_id.
+      // The round's butler (surface tree ST3b-1): the stage that steers and stops.
+      const butler = yield* credentials.issue({
+        _tag: "butler",
+        targetId: TARGET,
+        goalId: GOAL,
+        roundId: ROUND,
+        roundFence: planned.writeFence,
+      });
+      // A steer this round's butler already delivered (fix 1 nit), for a retry to find by
+      // its operation: the tool derives the message id from its scope and operation_id.
       yield* store.recordAttemptSteer({
         messageId: derivedMessageId(
-          `${TARGET}/round/${ROUND}`,
+          `${TARGET}/butler/${ROUND}`,
           "steer_attempt:op-steer-retry",
         ),
         attemptId: ATTEMPT.attemptId,
@@ -299,7 +309,7 @@ class Seeded extends Context.Service<
         roundId: ROUND,
         goalId: GOAL,
         targetId: TARGET,
-        callerScope: `${TARGET}/round/${ROUND}`,
+        callerScope: `${TARGET}/butler/${ROUND}`,
         operationId: "op-steer-retry",
         message: "Stay on /api/v2.",
       });
@@ -326,10 +336,10 @@ class Seeded extends Context.Service<
         goalId: GOAL,
         targetId: TARGET,
         roundId: ROUND,
-        callerScope: `${TARGET}/round/${ROUND}`,
+        callerScope: `${TARGET}/butler/${ROUND}`,
         operationId: "op-stop-retry",
         messageId: derivedMessageId(
-          `${TARGET}/round/${ROUND}`,
+          `${TARGET}/butler/${ROUND}`,
           "stop_attempt:op-stop-retry",
         ),
         reason: "Out of scope",
@@ -412,6 +422,7 @@ class Seeded extends Context.Service<
         dimension: dimensionAddress(recorded.observationId, 0),
         observationId: recorded.observationId,
         roundToken: Redacted.value(round.token),
+        butlerToken: Redacted.value(butler.token),
         metRoundToken: Redacted.value(metRound.token),
         workerToken: Redacted.value(worker.token),
       });
@@ -481,6 +492,8 @@ const testLayer = Layer.mergeAll(
 const runtime = ManagedRuntime.make(testLayer);
 
 let plannerUrl = "";
+let butlerUrl = "";
+let butlerToken = "";
 let challengerUrl = "";
 let challengerToken = "";
 let chainRoundToken = "";
@@ -497,6 +510,8 @@ beforeAll(async () => {
       const endpoint = yield* ControlPlaneEndpoint;
       const seeded = yield* Seeded;
       plannerUrl = endpoint.plannerMcpUrl;
+      butlerUrl = endpoint.butlerMcpUrl;
+      butlerToken = seeded.butlerToken;
       challengerUrl = endpoint.challengerMcpUrl;
       challengerToken = seeded.challengerToken;
       chainRoundToken = seeded.chainRoundToken;
@@ -683,9 +698,10 @@ describe("the tool surface matches the authority", () => {
       "record_round_disposition",
       "register_fact",
       "resolve_planner_note",
-      "steer_attempt",
-      "stop_attempt",
     ]);
+    // Steering and stopping a worker are the butler's (surface tree ST3b-1).
+    expect(names).not.toContain("steer_attempt");
+    expect(names).not.toContain("stop_attempt");
     // The goal agent's channel writes are not the main agent's (slice 4b).
     expect(names).not.toContain("send_planner_note");
     expect(names).not.toContain("answer_planner_question");
@@ -2211,6 +2227,13 @@ describe.skipIf(!hasPi)(
 
 /* ── Reading and steering attempts (goal-loop slice 5a) ─────────────────────── */
 
+/** Calls one of the butler's tools as ROUND's butler (surface tree ST3b-1). */
+const callButler = async (name: string, args: Record<string, unknown>) =>
+  outcomeOf(
+    (await rpc(butlerUrl, "tools/call", { name, arguments: args }, butlerToken))
+      .body,
+  );
+
 const callWorker = async (name: string, args: Record<string, unknown>) =>
   outcomeOf(
     (await rpc(workerUrl, "tools/call", { name, arguments: args }, workerToken))
@@ -2312,9 +2335,9 @@ describe("read_attempt and list_attempts are scoped in code", () => {
   });
 });
 
-describe("steer_attempt is the main agent's, for its own goal's running workers", () => {
+describe("steer_attempt is the butler's, for its own goal's running workers (surface tree ST3b-1)", () => {
   test("another goal's attempt is refused as such", async () => {
-    const steered = await callPlanner("steer_attempt", {
+    const steered = await callButler("steer_attempt", {
       operation_id: "op-steer-other",
       attempt_id: "attempt-other",
       message: "Look elsewhere.",
@@ -2324,14 +2347,14 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
   });
 
   test("an attempt nobody recorded is refused, and one not running here is not_running", async () => {
-    const unknown = await callPlanner("steer_attempt", {
+    const unknown = await callButler("steer_attempt", {
       operation_id: "op-steer-unknown",
       attempt_id: "attempt-nonesuch",
       message: "Hello.",
     });
     expect(unknown.data).toMatchObject({ reason: "unknown_attempt" });
     // This suite runs no worker, so the goal's own attempt is not running here.
-    const idle = await callPlanner("steer_attempt", {
+    const idle = await callButler("steer_attempt", {
       operation_id: "op-steer-idle",
       attempt_id: ATTEMPT.attemptId,
       message: "Hello.",
@@ -2340,7 +2363,7 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
   });
 
   test("a retry with the same operation_id replays the stored answer, not already_steered", async () => {
-    const retried = await callPlanner("steer_attempt", {
+    const retried = await callButler("steer_attempt", {
       operation_id: "op-steer-retry",
       attempt_id: ATTEMPT.attemptId,
       message: "Stay on /api/v2.",
@@ -2354,7 +2377,7 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
     });
     // A new operation in the same round is still the second steer, and refused as such
     // once the attempt runs; here, where nothing runs, it is not_running.
-    const fresh = await callPlanner("steer_attempt", {
+    const fresh = await callButler("steer_attempt", {
       operation_id: "op-steer-new",
       attempt_id: ATTEMPT.attemptId,
       message: "Something else.",
@@ -2362,7 +2385,7 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
     expect(fresh.data).toMatchObject({ reason: "not_running" });
   });
 
-  test("a challenger has no steer_attempt: not on its endpoint, and refused at the planner's", async () => {
+  test("a challenger has no steer_attempt: not on its endpoint, and refused at the planner's and the butler's", async () => {
     const own = await rpc(
       challengerUrl,
       "tools/call",
@@ -2395,13 +2418,48 @@ describe("steer_attempt is the main agent's, for its own goal's running workers"
       challengerToken,
     );
     expect(atPlanner.status).toBe(401);
+    const atButler = await rpc(
+      butlerUrl,
+      "tools/call",
+      {
+        name: "steer_attempt",
+        arguments: {
+          operation_id: "op-c3",
+          attempt_id: ATTEMPT.attemptId,
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    expect(atButler.status).toBe(401);
+  });
+
+  test("a steer waits for the butler to read its task", async () => {
+    const registration = await Effect.runPromise(
+      taskRegistry.register({
+        key: `butler:${ROUND}`,
+        role: "butler",
+        read: Effect.succeed({ task: { round: ROUND }, fingerprint: "b1" }),
+      }),
+    );
+    try {
+      const unread = await callButler("steer_attempt", {
+        operation_id: "op-steer-gated",
+        attempt_id: ATTEMPT.attemptId,
+        message: "Hello.",
+      });
+      expect(unread.isError).toBe(true);
+      expect(unread.data).toMatchObject({ reason: "task_unread" });
+    } finally {
+      await Effect.runPromise(registration.release);
+    }
   });
 });
 
-describe("stop_attempt is the main agent's, for its own goal's running workers (slice 6c)", () => {
+describe("stop_attempt is the butler's, for its own goal's running workers (slice 6c, surface tree ST3b-1)", () => {
   test("another goal's attempt is refused, and nothing is stopped", async () => {
     const before = stopsMade.length;
-    const stopped = await callPlanner("stop_attempt", {
+    const stopped = await callButler("stop_attempt", {
       operation_id: "op-stop-other",
       attempt_id: "attempt-other",
       reason: "Out of scope",
@@ -2413,7 +2471,7 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
   });
 
   test("an attempt nobody recorded is refused", async () => {
-    const unknown = await callPlanner("stop_attempt", {
+    const unknown = await callButler("stop_attempt", {
       operation_id: "op-stop-unknown",
       attempt_id: "attempt-nonesuch",
       reason: "Looping",
@@ -2424,7 +2482,7 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
 
   test("a second stop in the round is refused; a retry of the first replays it", async () => {
     const before = stopsMade.length;
-    const again = await callPlanner("stop_attempt", {
+    const again = await callButler("stop_attempt", {
       operation_id: "op-stop-again",
       attempt_id: "attempt-stopped",
       reason: "Looping",
@@ -2432,7 +2490,7 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
     });
     expect(again.isError).toBe(true);
     expect(again.data).toMatchObject({ reason: "already_stopped" });
-    const retried = await callPlanner("stop_attempt", {
+    const retried = await callButler("stop_attempt", {
       operation_id: "op-stop-retry",
       attempt_id: "attempt-stopped",
       reason: "Out of scope",
@@ -2467,7 +2525,7 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
 
   test("a reason of more than two words is refused, and nothing is stopped", async () => {
     const before = stopsMade.length;
-    const wordy = await callPlanner("stop_attempt", {
+    const wordy = await callButler("stop_attempt", {
       operation_id: "op-stop-wordy",
       attempt_id: ATTEMPT.attemptId,
       reason: "it is clearly out of scope",
@@ -2478,7 +2536,7 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
   });
 
   test("a running attempt of its own goal is handed to the supervisor with the round, the reason on one line, the message whole and a derived message id", async () => {
-    const stopped = await callPlanner("stop_attempt", {
+    const stopped = await callButler("stop_attempt", {
       operation_id: "op-stop-own",
       attempt_id: ATTEMPT.attemptId,
       reason: "Premise\n disproven",
@@ -2499,24 +2557,27 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
       reason: "Premise disproven",
       message: "Line one.\nLine two.",
       operationId: "op-stop-own",
+      // Derived from the butler's own scope: a main agent's old operation id cannot
+      // collide with it.
+      callerScope: `${TARGET}/butler/${ROUND}`,
       messageId: derivedMessageId(
-        `${TARGET}/round/${ROUND}`,
+        `${TARGET}/butler/${ROUND}`,
         "stop_attempt:op-stop-own",
       ),
     });
   });
 
-  test("it waits for the main agent to read its task, like every bit write tool (goal port B1)", async () => {
+  test("it waits for the butler to read its task, like every bit write tool (goal port B1)", async () => {
     const before = stopsMade.length;
     const registration = await Effect.runPromise(
       taskRegistry.register({
-        key: `round:${ROUND}`,
-        role: "main",
+        key: `butler:${ROUND}`,
+        role: "butler",
         read: Effect.succeed({ task: { round: ROUND }, fingerprint: "r1" }),
       }),
     );
     try {
-      const unread = await callPlanner("stop_attempt", {
+      const unread = await callButler("stop_attempt", {
         operation_id: "op-stop-gated",
         attempt_id: ATTEMPT.attemptId,
         reason: "Looping",
@@ -2526,9 +2587,9 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
       expect(unread.data).toMatchObject({ reason: "task_unread" });
       expect(stopsMade).toHaveLength(before);
       await Effect.runPromise(
-        Effect.ignore(taskRegistry.read(`round:${ROUND}`)),
+        Effect.ignore(taskRegistry.read(`butler:${ROUND}`)),
       );
-      const read = await callPlanner("stop_attempt", {
+      const read = await callButler("stop_attempt", {
         operation_id: "op-stop-gated-2",
         attempt_id: ATTEMPT.attemptId,
         reason: "Looping",
@@ -2577,6 +2638,213 @@ describe("stop_attempt is the main agent's, for its own goal's running workers (
     expect(atPlanner.status).toBe(401);
     const offered = await toolNames(challengerUrl, challengerToken);
     expect(offered).not.toContain("stop_attempt");
+  });
+});
+
+/* ── The butler's endpoint, and what the main agent lost (surface tree ST3b-1) ── */
+
+describe("the butler's grant is its tool list (surface tree ST3b-1)", () => {
+  test("it is offered exactly the butler's tools: nothing that creates an intent, saves a draft or concludes the round", async () => {
+    const names = await toolNames(butlerUrl, butlerToken);
+    expect(names).toEqual([
+      "ask_operator",
+      "list_attempts",
+      "read_ancestor_observations",
+      "read_attempt",
+      "read_node_observations",
+      "read_observation",
+      "read_surface",
+      "read_task",
+      "resolve_planner_note",
+      "steer_attempt",
+      "stop_attempt",
+    ]);
+    expect(names).toEqual([...ROLE_TOOLS.butler].sort());
+  });
+
+  test("its credential opens no other endpoint, and no other credential opens its own", async () => {
+    for (const url of [plannerUrl, challengerUrl, workerUrl]) {
+      const listed = await rpc(url, "tools/list", {}, butlerToken);
+      expect([url, listed.status]).toEqual([url, 401]);
+      expect(listed.body?.["result"]).toBeUndefined();
+    }
+    for (const token of [roundToken, challengerToken, workerToken]) {
+      expect((await rpc(butlerUrl, "tools/list", {}, token)).status).toBe(401);
+      const called = await rpc(
+        butlerUrl,
+        "tools/call",
+        {
+          name: "stop_attempt",
+          arguments: {
+            operation_id: "op-foreign",
+            attempt_id: ATTEMPT.attemptId,
+            reason: "Looping",
+            message: "x",
+          },
+        },
+        token,
+      );
+      expect(called.status).toBe(401);
+    }
+    expect((await rpc(butlerUrl, "tools/list", {}, null)).status).toBe(401);
+  });
+
+  test("naming the main agent's tools on its own endpoint reaches no such tool and creates nothing", async () => {
+    const before = await callPlanner("list_intents", {});
+    for (const name of [
+      "create_exploration_intent",
+      "record_round_disposition",
+      "close_draft",
+    ]) {
+      const called = await rpc(
+        butlerUrl,
+        "tools/call",
+        {
+          name,
+          arguments: {
+            operation_id: `op-butler-${name}`,
+            question: "Can a butler plan?",
+            rationale: "It cannot.",
+            disposition: "waiting",
+            nodes: [],
+          },
+        },
+        butlerToken,
+      );
+      const result = called.body?.["result"] as
+        { isError?: boolean } | undefined;
+      expect([
+        name,
+        called.body?.["error"] !== undefined || result?.isError === true,
+      ]).toEqual([name, true]);
+    }
+    const after = await callPlanner("list_intents", {});
+    expect(JSON.stringify(after.data)).toBe(JSON.stringify(before.data));
+  });
+
+  test("it lists every attempt of its goal and no other goal's, reads one with the steers' words, and is refused another goal's", async () => {
+    const listed = await callButler("list_attempts", {});
+    expect(listed.isError).toBe(false);
+    const ids = (
+      listed.data["attempts"] as ReadonlyArray<{ attempt_id: string }>
+    ).map((attempt) => attempt.attempt_id);
+    expect(ids).toContain(ATTEMPT.attemptId);
+    expect(ids).toContain("attempt-stopped");
+    expect(ids).not.toContain("attempt-other");
+    const read = await callButler("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(read.isError).toBe(false);
+    expect(
+      (read.data["steers"] as readonly Record<string, unknown>[]).map(
+        (steer) => steer["message"],
+      ),
+    ).toContain("Stay on /api/v2.");
+    const other = await callButler("read_attempt", {
+      attempt_id: "attempt-other",
+    });
+    expect(other.isError).toBe(true);
+    expect(other.data).toMatchObject({ reason: "not_yours" });
+  });
+
+  test("it reads one of its goal's observations in full, the node reads and the tree", async () => {
+    const one = await callButler("read_observation", {
+      observation_id: observationId,
+    });
+    expect(one.isError).toBe(false);
+    expect(JSON.stringify(one.data)).toContain(observationId);
+    const unknown = await callButler("read_observation", {
+      observation_id: "obs-nonesuch",
+    });
+    expect(unknown.isError).toBe(true);
+    const tree = await callButler("read_surface", { depth: 0 });
+    expect(tree.isError).toBe(false);
+  });
+});
+
+describe("the main agent no longer steers or stops (surface tree ST3b-1)", () => {
+  test("a main agent that names steer_attempt or stop_attempt from an older conversation is told it is the butler's, and nothing is sent or stopped", async () => {
+    const before = stopsMade.length;
+    for (const [name, args] of [
+      [
+        "steer_attempt",
+        {
+          operation_id: "op-stale-steer",
+          attempt_id: ATTEMPT.attemptId,
+          message: "Stay on /api/v2.",
+        },
+      ],
+      [
+        "stop_attempt",
+        {
+          operation_id: "op-stale-stop",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Looping",
+          message: "Stop.",
+        },
+      ],
+    ] as const) {
+      const called = await rpc(
+        plannerUrl,
+        "tools/call",
+        { name, arguments: args },
+        roundToken,
+      );
+      // A tool error the model reads, not a transport failure and not "tool not found".
+      expect([name, called.status]).toEqual([name, 200]);
+      expect(called.body?.["error"]).toBeUndefined();
+      const outcome = outcomeOf(called.body);
+      expect(outcome.isError).toBe(true);
+      expect(outcome.text).toBe(RETIRED_ROLE_TOOLS.main?.[name] ?? "");
+      expect(outcome.text).toContain("butler");
+      expect(outcome.text).toContain(name);
+    }
+    expect(stopsMade).toHaveLength(before);
+    // Nothing was recorded for the attempt either: its steers are what they were.
+    const read = await callPlanner("read_attempt", {
+      attempt_id: ATTEMPT.attemptId,
+    });
+    expect(
+      (read.data["steers"] as readonly Record<string, unknown>[]).map(
+        (steer) => steer["message"],
+      ),
+    ).toEqual(["Stay on /api/v2."]);
+  });
+
+  test("the answer is the main agent's alone: a challenger naming stop_attempt reaches no such tool, and the planner's other tools are untouched", async () => {
+    const own = await rpc(
+      challengerUrl,
+      "tools/call",
+      {
+        name: "stop_attempt",
+        arguments: {
+          operation_id: "op-cs-stale",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Looping",
+          message: "x",
+        },
+      },
+      challengerToken,
+    );
+    expect(outcomeOf(own.body).text).not.toContain("butler");
+    const listed = await callPlanner("list_intents", {});
+    expect(listed.isError).toBe(false);
+    // A credential of another role is still refused before any answer.
+    const foreign = await rpc(
+      plannerUrl,
+      "tools/call",
+      {
+        name: "stop_attempt",
+        arguments: {
+          operation_id: "op-foreign-stale",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Looping",
+          message: "x",
+        },
+      },
+      butlerToken,
+    );
+    expect(foreign.status).toBe(401);
   });
 });
 

@@ -179,6 +179,8 @@ const SETTINGS_ROLE_ORDER = [
   "goal",
   // The triager a goal's settings name (findings loop F4).
   "triager",
+  // The butler a goal's settings name (surface tree ST3b-1).
+  "butler",
 ] as const;
 
 /**

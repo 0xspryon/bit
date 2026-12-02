@@ -8,12 +8,13 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { ROLE_TOOLS } from "@bit/prompts";
+import { RETIRED_ROLE_TOOLS, ROLE_TOOLS } from "@bit/prompts";
 import { Effect, Layer } from "effect";
 
 import { IMPORTER_AGENT } from "../agent/registry";
 import { ScopeImportProgress } from "../import/progress";
 import { TargetStores } from "../persistence/targetStores";
+import { ButlerToolkit, ButlerToolkitLayer } from "./butlerTools";
 import {
   GoalBriefingCeiling,
   GoalPlanning,
@@ -27,6 +28,7 @@ import {
   PlannerToolkitLayer,
 } from "./plannerTools";
 import { handlerMismatch } from "./roleToolkit";
+import { retiredToolAnswer } from "./server";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 
 /** Services the layers only take hold of while being built; no handler runs here. */
@@ -41,6 +43,7 @@ const unused = Layer.mergeAll(
 const endpoints = [
   { role: "worker", toolkit: WorkerToolkit, layer: WorkerToolkitLayer },
   { role: "main", toolkit: PlannerToolkit, layer: PlannerToolkitLayer },
+  { role: "butler", toolkit: ButlerToolkit, layer: ButlerToolkitLayer },
   { role: "goal", toolkit: GoalToolkit, layer: GoalToolkitLayer },
   { role: "importer", toolkit: ImporterToolkit, layer: ImporterToolkitLayer },
 ] as const;
@@ -98,6 +101,120 @@ describe("a handler set that is not the list is refused", () => {
   test("exactly the list is accepted, in any order", () => {
     expect(
       handlerMismatch("main", [...ROLE_TOOLS.main].reverse()),
+    ).toBeUndefined();
+  });
+});
+
+describe("steering and stopping a worker are the butler's alone (surface tree ST3b-1)", () => {
+  test("of the planner's roles only the butler lists steer_attempt and stop_attempt; the main agent keeps the drafts, the disposition and the notes", () => {
+    for (const tool of ["steer_attempt", "stop_attempt"] as const) {
+      expect((ROLE_TOOLS.butler as readonly string[]).includes(tool)).toBe(
+        true,
+      );
+      for (const role of ["main", "challenger", "worker", "triager"] as const)
+        expect([
+          role,
+          tool,
+          (ROLE_TOOLS[role] as readonly string[]).includes(tool),
+        ]).toEqual([role, tool, false]);
+      expect(Object.keys(PlannerToolkit.tools)).not.toContain(tool);
+    }
+    for (const kept of [
+      "close_draft",
+      "read_drafts",
+      "record_round_disposition",
+      "resolve_planner_note",
+      "ask_operator",
+      "read_attempt",
+    ])
+      expect((ROLE_TOOLS.main as readonly string[]).includes(kept)).toBe(true);
+    // The butler creates nothing and concludes nothing.
+    for (const never of [
+      "create_exploration_intent",
+      "create_finding_intent",
+      "create_fact_check_intent",
+      "close_draft",
+      "record_round_disposition",
+      "register_fact",
+      "record_observation",
+    ])
+      expect((ROLE_TOOLS.butler as readonly string[]).includes(never)).toBe(
+        false,
+      );
+  });
+
+  test("each retired tool's sentence is for a tool its role no longer lists, and names the butler", () => {
+    for (const [role, tools] of Object.entries(RETIRED_ROLE_TOOLS)) {
+      for (const [tool, sentence] of Object.entries(tools ?? {})) {
+        expect(
+          (
+            ROLE_TOOLS[role as keyof typeof ROLE_TOOLS] as readonly string[]
+          ).includes(tool),
+        ).toBe(false);
+        expect(sentence).toContain(tool);
+        expect(sentence).toContain("butler");
+      }
+    }
+    expect(Object.keys(RETIRED_ROLE_TOOLS.main ?? {}).sort()).toEqual([
+      "steer_attempt",
+      "stop_attempt",
+    ]);
+  });
+
+  test("the answer to a stale call: only a tools/call with an id naming a retired tool gets one", () => {
+    const retired = RETIRED_ROLE_TOOLS.main ?? {};
+    const call = (body: unknown) => retiredToolAnswer(retired, body);
+    expect(
+      call({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "stop_attempt", arguments: {} },
+      }),
+    ).toEqual({
+      name: "stop_attempt",
+      response: {
+        jsonrpc: "2.0",
+        id: 7,
+        result: {
+          content: [{ type: "text", text: retired["stop_attempt"] ?? "" }],
+          isError: true,
+        },
+      },
+    });
+    // Everything else goes on to the protocol untouched.
+    for (const body of [
+      { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "read_attempt", arguments: {} },
+      },
+      // A notification has no id to answer.
+      {
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { name: "stop_attempt" },
+      },
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: 7 } },
+      { jsonrpc: "2.0", id: 1, method: "tools/call" },
+      [{ jsonrpc: "2.0", id: 1, method: "tools/call" }],
+      "stop_attempt",
+      null,
+    ])
+      expect(call(body)).toBeUndefined();
+    // A role with nothing retired answers nothing.
+    expect(
+      retiredToolAnswer(
+        {},
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "stop_attempt" },
+        },
+      ),
     ).toBeUndefined();
   });
 });

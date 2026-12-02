@@ -103,7 +103,7 @@ export const workerTaskBody = (input: {
 
 /** A planner stage's task: the whole graph's intents and the stage's briefing. */
 export const plannerTaskBody = (input: {
-  readonly role: "main" | "challenger";
+  readonly role: "main" | "challenger" | "butler";
   readonly goal: TaskGoal;
   readonly roundId: string;
   readonly stage: number;

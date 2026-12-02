@@ -76,7 +76,11 @@ import {
 import { ObservationStore, type StoredIntent } from "../persistence/store";
 import { WorkerActivity } from "../run/workerActivity";
 import { attemptPill, pillText } from "../run/workerChain";
-import { briefingTime, plannerNotesSection } from "@bit/prompts";
+import {
+  briefingTime,
+  plannerNotesSection,
+  renderPlannerNotes,
+} from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
 import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
 
@@ -278,6 +282,18 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
      * too, as `challengerRendered`, and the ceiling refuses when either text is over it.
      */
     readonly challengerOpening?: string | undefined;
+    /**
+     * How "Running now" is printed (surface tree ST3b-1): `lines` for a round's creative
+     * stages — one line a running intent, the control detail being the butler's — and
+     * `detail`, the default, for everybody else.
+     */
+    readonly running?: RunningForm | undefined;
+    /**
+     * List only these waiting notes: a round's own set, fixed when it opened, when its
+     * briefing is built again after its butler ran — a note sent since is the next
+     * round's, and this round cannot resolve it. Absent: every waiting note.
+     */
+    readonly noteIds?: ReadonlySet<string> | undefined;
   } = {},
 ) {
   const store = yield* ObservationStore;
@@ -295,7 +311,12 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   // waiting — the set a round started on this briefing takes. The notes are printed through
   // the target's own "Planner notes" brief.
   const operatorQuestions = yield* store.briefingQuestions(goalId);
-  const operatorNotes = yield* store.waitingNotes(goalId);
+  const waitingNotes = yield* store.waitingNotes(goalId);
+  const noteIds = options.noteIds;
+  const operatorNotes =
+    noteIds === undefined
+      ? waitingNotes
+      : waitingNotes.filter((note) => noteIds.has(note.noteId));
   const notesSection =
     operatorNotes.length === 0
       ? ""
@@ -497,14 +518,18 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     ...(untestedEndpoints === undefined ? {} : { untestedEndpoints }),
   };
 
-  const rendered = renderGoalBriefing(draft);
+  const form = { running: options.running ?? "detail" } as const;
+  const rendered = renderGoalBriefing(draft, form);
   const sizeChars = rendered.length;
   // The challengers' text is the same briefing under another opening; a round sends both,
   // so both are measured (the G2 review: it was rendered after the check, unmeasured).
   const challengerRendered =
     options.challengerOpening === undefined
       ? undefined
-      : renderGoalBriefing({ ...draft, opening: options.challengerOpening });
+      : renderGoalBriefing(
+          { ...draft, opening: options.challengerOpening },
+          form,
+        );
   const largest = Math.max(sizeChars, challengerRendered?.length ?? 0);
   if (largest > maxChars) {
     return yield* new GoalBriefingTooLarge({
@@ -532,7 +557,10 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
  * Counts are not summarised into a verdict, for `renderBriefing`'s reason: one negative
  * observation must not read as "this goal is settled" (DECISIONS.md §4).
  */
-export const renderGoalBriefing = (briefing: GoalBriefing): string => {
+export const renderGoalBriefing = (
+  briefing: GoalBriefing,
+  options: { readonly running?: RunningForm | undefined } = {},
+): string => {
   const lines: string[] = [
     `# Planner briefing`,
     ``,
@@ -587,7 +615,11 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
   lines.push(...renderFactChecks(briefing.intents));
   lines.push(...renderCompleted({ ...briefing, intents: exploration }));
   lines.push(...renderClosed(exploration));
-  lines.push(...renderRunningNow(briefing));
+  lines.push(
+    ...(options.running === "lines"
+      ? renderRunningLines(briefing)
+      : renderRunningNow(briefing)),
+  );
   lines.push(...renderOperatorQuestions(briefing));
   lines.push(...renderOperatorNotes(briefing));
 
@@ -1199,8 +1231,9 @@ const renderCompleted = (briefing: GoalBriefing): readonly string[] => {
 };
 
 /**
- * The goal's worker attempts running now (goal-loop slice 5a, decision 4): what the main
- * agent may steer with `steer_attempt` or stop with `stop_attempt`, once per attempt per round.
+ * The goal's worker attempts running now (goal-loop slice 5a, decision 4): what the
+ * butler may steer with `steer_attempt` or stop with `stop_attempt`, once per attempt per round
+ * (surface tree ST3b-1: the butler's inbox and the goal agent's briefing carry this form).
  * Absent when none runs.
  */
 const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
@@ -1233,6 +1266,94 @@ const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
   });
   return lines;
 };
+
+/** How "Running now" is printed: every attempt's control detail, or one line an intent. */
+export type RunningForm = "detail" | "lines";
+
+/** Minutes since a moment, as "Running now" says them. */
+const runningMinutes = (startedAt: number): number =>
+  Math.max(0, Math.round((briefingNow() - startedAt) / 60_000));
+
+/**
+ * "Running now" for a round's creative stages (surface tree ST3b-1): **one line per running
+ * intent** — its id, its attempt, how long it has run and its question — and none of the
+ * control detail (tool calls, last actions, steers). That detail is what a stage steers and
+ * stops by, and steering and stopping are the butler's: a challenger and the main agent
+ * need to know only what is being worked, so they do not plan it twice. Absent when none
+ * runs.
+ */
+const renderRunningLines = (briefing: GoalBriefing): readonly string[] => {
+  const running = briefing.runningNow ?? [];
+  if (running.length === 0) return [];
+  // By intent, in the order its first running attempt is listed.
+  const byIntent = new Map<string, RunningAttemptBrief[]>();
+  for (const attempt of running) {
+    const list = byIntent.get(attempt.intentId) ?? [];
+    list.push(attempt);
+    byIntent.set(attempt.intentId, list);
+  }
+  const lines: string[] = [
+    ``,
+    `## Running now (${String(byIntent.size)})`,
+    ``,
+    `Workers are testing these intents now, one line an intent: do not plan the same work again. read_attempt(attempt_id) reads one.`,
+    ``,
+  ];
+  for (const [intentId, attempts] of byIntent) {
+    const first = attempts[0];
+    if (first === undefined) continue;
+    const longest = Math.max(
+      ...attempts.map((attempt) => runningMinutes(attempt.startedAt)),
+    );
+    lines.push(
+      `- ${intentId} · ${attempts.map((attempt) => attempt.attemptId).join(", ")} · running ${String(longest)} min — ${oneLineClaim(first.question, 300)}`,
+    );
+  }
+  return lines;
+};
+
+/**
+ * The butler's inbox (surface tree ST3b-1): what a round's housekeeping stage is handed in
+ * place of the goal's record — the goal, its workers running now with their control detail
+ * ({@link renderRunningNow}, as the main agent was handed them before this role existed),
+ * and the operator's notes not yet resolved.
+ *
+ * The notes are printed as their lines alone ({@link renderPlannerNotes}), not through the
+ * target's "Planner notes" brief: that brief tells its reader to resolve every note, which
+ * is the main agent's rule and the opposite of the butler's.
+ *
+ * Small by construction — no observation, no intent list, no tree — so it is not measured
+ * against the briefing's ceiling: the record is one read away, and the butler has the reads.
+ */
+export const renderButlerInbox = (briefing: GoalBriefing): string => {
+  const running = renderRunningNow(briefing);
+  const notes = briefing.operatorNotes ?? [];
+  return [
+    `# Butler inbox`,
+    ``,
+    `This is one goal's housekeeping, not its record: the workers of the goal running`,
+    `now, and the operator's notes not yet resolved. The record is one read away:`,
+    `read_node_observations, read_ancestor_observations, read_observation and`,
+    `read_surface. There is no prior conversation to consult.`,
+    ``,
+    `Target: ${briefing.targetId}`,
+    `Goal: ${briefing.goalId}`,
+    `Objective (the broad aim):`,
+    `  ${briefing.title}`,
+    ...(running.length === 0
+      ? [``, `## Running now (0)`, ``, `No worker of this goal is running.`]
+      : running),
+    ``,
+    `## Notes from the operator (${String(notes.length)})`,
+    ``,
+    notes.length === 0 ? `No note is waiting.` : renderPlannerNotes(notes),
+  ].join("\n");
+};
+
+/** Whether a round's butler has anything to do: a worker running, or a note waiting. */
+export const butlerHasWork = (briefing: GoalBriefing): boolean =>
+  (briefing.runningNow?.length ?? 0) > 0 ||
+  (briefing.operatorNotes?.length ?? 0) > 0;
 
 /** The clock "Running now" measures against; a seam for the tests. */
 let briefingNow = (): number => Date.now();

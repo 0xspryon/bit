@@ -301,6 +301,8 @@ export interface WorkerUrls {
   readonly plannerMcp: string;
   /** Where a challenger stage's MCP client connects (goal-loop slice 4a). */
   readonly challengerMcp: string;
+  /** Where a round's butler stage's MCP client connects (surface tree ST3b-1). */
+  readonly butlerMcp: string;
   /** Where a triager's MCP client connects (findings loop F4). */
   readonly triagerMcp: string;
   /**
@@ -342,6 +344,7 @@ export class WorkerEndpoints extends Context.Service<
           mcp: endpoint.mcpUrl,
           plannerMcp: endpoint.plannerMcpUrl,
           challengerMcp: endpoint.challengerMcpUrl,
+          butlerMcp: endpoint.butlerMcpUrl,
           triagerMcp: endpoint.triagerMcpUrl,
           goalMcp: endpoint.goalMcpUrl,
           importerMcp: endpoint.importerMcpUrl,

@@ -5,7 +5,7 @@
  * | ------------------------------- | ------------------ | -------------------------------------- |
  * | a planner round's main agent    | yes                | every planner skill the target offers  |
  * | a worker                        | yes                | the worker skills chosen for its intent |
- * | challenger, goal agent, importer | yes               | none                                   |
+ * | challenger, butler, goal agent, importer | yes       | none                                   |
  *
  * **Names, not copies.** An intent's skills are fixed, by name, when it is created
  * (`intent_skills`), so a resumed or reopened attempt is handed the same names. The text is

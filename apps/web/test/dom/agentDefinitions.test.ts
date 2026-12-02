@@ -105,7 +105,7 @@ const folderWith = (targetId: string) =>
       {
         file: "scanner.md",
         problem:
-          "role 'scanner': a role is importer, goal, main, challenger, worker or triager",
+          "role 'scanner': a role is importer, goal, main, challenger, worker, triager or butler",
       },
     ],
   });
@@ -139,7 +139,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       "1 file not offered · pickers don't list them. Fix the file, then Refresh.",
     );
     expect(page).toContain(
-      "scanner.md role 'scanner': a role is importer, goal, main, challenger, worker or triager",
+      "scanner.md role 'scanner': a role is importer, goal, main, challenger, worker, triager or butler",
     );
     expect(
       [...document.querySelectorAll(".group-head")].map((head) => text(head)),

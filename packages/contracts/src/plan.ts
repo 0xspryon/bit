@@ -257,7 +257,11 @@ export const StageStatus = Schema.Literals([
 ]);
 export type StageStatus = typeof StageStatus.Type;
 
-export const StageKind = Schema.Literals(["challenger", "main"]);
+/**
+ * `butler` is the round's housekeeping stage (surface tree ST3b-1): stage `0`, before the
+ * challengers. A round opened before it existed has no such stage.
+ */
+export const StageKind = Schema.Literals(["butler", "challenger", "main"]);
 export type StageKind = typeof StageKind.Type;
 
 /** What a stage asked to run on: its chain row's pill, as stored when the round began. */
@@ -293,6 +297,21 @@ export const STAGE_FORCE_STOPPED =
   "force-stopped: its goal's wind-down ran out before it finished";
 
 /**
+ * Why a butler stage is `skipped` when nothing failed (surface tree ST3b-1): its inbox was
+ * empty when the round opened, so no session was started. Its `failure`, by the pattern of
+ * {@link STAGE_STOPPED_BY_OPERATOR}: the stage list says "skipped · nothing to do", and a
+ * round's "N skipped" count leaves it out.
+ */
+export const STAGE_NOT_NEEDED =
+  "nothing to do: no worker of this goal was running and no operator note was waiting";
+
+/** Whether a stage was skipped because it had nothing to do, not because it failed. */
+export const stageNotNeeded = (stage: {
+  readonly status: StageStatus;
+  readonly failure: string | null;
+}): boolean => stage.status === "skipped" && stage.failure === STAGE_NOT_NEEDED;
+
+/**
  * Whether an `interrupted` round was cut by this server stopping rather than by Stop round:
  * a stage says so. A round stopped between stages has no stage to say it, and reads as
  * stopped.
@@ -305,7 +324,10 @@ export const roundStoppedByServer = (round: {
   round.stages.some((stage) => stage.failure === STAGE_STOPPED_BY_SERVER);
 
 export const RoundStageView = Schema.Struct({
-  /** 1-based, in chain order; the main agent is always last. */
+  /**
+   * In chain order: the butler is `0` (surface tree ST3b-1), the challengers from `1`, and
+   * the main agent always last.
+   */
   stage: Schema.Int,
   kind: StageKind,
   definitionId: Schema.String,

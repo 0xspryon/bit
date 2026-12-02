@@ -84,7 +84,7 @@ export const workerTask = (
 export const plannerTask = (
   store: Store,
   input: {
-    readonly role: "main" | "challenger";
+    readonly role: "main" | "challenger" | "butler";
     readonly goalId: string;
     readonly roundId: string;
     readonly stage: number;

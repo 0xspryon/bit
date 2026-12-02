@@ -164,7 +164,7 @@ describe("seeding briefs/", () => {
     expect(readdirSync(w.briefs).sort()).toEqual(
       BUILT_IN_BRIEFS.map((spec) => `${spec.id}.md`).sort(),
     );
-    expect(readdirSync(join(w.folder, "agents"))).toHaveLength(6);
+    expect(readdirSync(join(w.folder, "agents"))).toHaveLength(7);
     expect(view.seeded?.count).toBe(BUILT_IN_BRIEFS.length);
     expect(view.briefs.map(line)).toEqual(
       view.briefs.map((row) => `${row.moment}:default:new:loaded:stored`),
@@ -210,7 +210,7 @@ describe("seeding briefs/", () => {
     );
     // agents/ empty, briefs/ holds one file: agents seeded, briefs not.
     await w.refresh();
-    expect(readdirSync(join(w.folder, "agents"))).toHaveLength(6);
+    expect(readdirSync(join(w.folder, "agents"))).toHaveLength(7);
     expect(readdirSync(w.briefs)).toEqual(["mine.md"]);
     // Every brief file gone (agents still there): the next scan seeds briefs/ only.
     renameSync(join(w.briefs, "mine.md"), join(w.root, "mine.md"));

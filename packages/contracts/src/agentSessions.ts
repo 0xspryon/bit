@@ -190,10 +190,13 @@ export const AgentSessionView = Schema.Struct({
   intentId: Schema.optionalKey(Schema.String),
   /**
    * For a planner stage session (slice 6c §7, goal port D1): its round's number within its
-   * goal, and whether it is the round's main agent or a challenger. Absent on every other row.
+   * goal, and whether it is the round's main agent, a challenger or its butler. Absent on
+   * every other row.
    */
   round: Schema.optionalKey(Schema.Int),
-  stageRole: Schema.optionalKey(Schema.Literals(["main", "challenger"])),
+  stageRole: Schema.optionalKey(
+    Schema.Literals(["main", "challenger", "butler"]),
+  ),
   /**
    * The harness instance that minted the session, or null where none was recorded. Resolved
    * to a name — and compared against the instances this server runs, to mark a session whose

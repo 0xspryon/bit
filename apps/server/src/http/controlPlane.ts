@@ -60,6 +60,7 @@ import {
   IMPORTER_MCP_PATH,
   MCP_PATH,
   PLANNER_MCP_PATH,
+  BUTLER_MCP_PATH,
   CHALLENGER_MCP_PATH,
   TRIAGER_MCP_PATH,
   McpCallCounter,
@@ -165,6 +166,8 @@ export interface ControlPlaneHandle {
   readonly plannerMcpUrl: string;
   /** Where a **challenger stage**'s MCP client connects (goal-loop slice 4a). */
   readonly challengerMcpUrl: string;
+  /** Where a round's **butler stage**'s MCP client connects (surface tree ST3b-1). */
+  readonly butlerMcpUrl: string;
   /** Where a **triager**'s MCP client connects (findings loop F4): `submit_verdict`. */
   readonly triagerMcpUrl: string;
   /**
@@ -346,6 +349,7 @@ export class ControlPlaneEndpoint extends Context.Service<
           mcpUrl: `${origin}${MCP_PATH}`,
           plannerMcpUrl: `${origin}${PLANNER_MCP_PATH}`,
           challengerMcpUrl: `${origin}${CHALLENGER_MCP_PATH}`,
+          butlerMcpUrl: `${origin}${BUTLER_MCP_PATH}`,
           triagerMcpUrl: `${origin}${TRIAGER_MCP_PATH}`,
           goalMcpUrl: `${origin}${GOAL_MCP_PATH}`,
           importerMcpUrl: `${origin}${IMPORTER_MCP_PATH}`,

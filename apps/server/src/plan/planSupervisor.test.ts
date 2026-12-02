@@ -35,7 +35,7 @@
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,7 +50,11 @@ import {
   Stream,
   type Duration,
 } from "effect";
-import { MAIN_AGENT_DEFINITION_ID, STAGE_FORCE_STOPPED } from "@bit/contracts";
+import {
+  MAIN_AGENT_DEFINITION_ID,
+  STAGE_FORCE_STOPPED,
+  STAGE_NOT_NEEDED,
+} from "@bit/contracts";
 
 import {
   AgentHarness,
@@ -93,6 +97,7 @@ import {
   factsBlock,
   renderScopeBlock,
   roundOpeningSection,
+  sessionPermissions,
   taskReadyMessage,
 } from "@bit/prompts";
 import { openStartedGoal } from "../persistence/fixtures";
@@ -609,6 +614,7 @@ const world = (
               mcp: "http://127.0.0.1:9/api/v1/mcp",
               plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
               challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
+              butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
               triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
               goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
               importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
@@ -710,7 +716,13 @@ const readAfterShutdown = (root: string) => {
         .all(),
       stages: database
         .query<{ status: string; failure: string | null }, []>(
-          "SELECT status, failure FROM round_stages ORDER BY round_id, stage",
+          "SELECT status, failure FROM round_stages WHERE kind <> 'butler' ORDER BY round_id, stage",
+        )
+        .all(),
+      /** Each round's butler row (surface tree ST3b-1), which the chain's rows leave out. */
+      butlers: database
+        .query<{ status: string; failure: string | null }, []>(
+          "SELECT status, failure FROM round_stages WHERE kind = 'butler' ORDER BY round_id",
         )
         .all(),
       steers: database
@@ -733,6 +745,54 @@ const readAfterShutdown = (root: string) => {
 };
 
 /* ── The steer queue (slice 4a, fix 2) ──────────────────────────────────────── */
+
+/**
+ * A round's **chain** stages: its challengers and its main agent. The butler's row — stage
+ * 0, which a round with nothing running and no note waiting skips as it opens (surface tree
+ * ST3b-1) — is left out, so the chain's tests read the chain; the butler's own tests read
+ * `store.roundStages`.
+ */
+const chainStagesOf = (store: ObservationStore["Service"], roundId: string) =>
+  Effect.map(store["roundStages"](roundId), (stages) =>
+    stages.filter((stage) => stage.kind !== "butler"),
+  );
+
+/**
+ * One worker running on a goal, as the registry and the record hold it: what makes a
+ * round's butler run, and what its inbox lists.
+ */
+const seedRunningWorker = (
+  activity: WorkerActivity["Service"],
+  goalId: string,
+  suffix = "running",
+) =>
+  Effect.gen(function* () {
+    const stores = yield* TargetStores;
+    yield* withTargetStore(stores, TARGET, (store) =>
+      store.seedAttempt({
+        targetId: TARGET,
+        goalId,
+        goal: "Work out whether the login limiter can be bypassed.",
+        intentId: `int_${suffix}`,
+        question: "Does the limiter reset on a new window?",
+        attemptId: `att_${suffix}`,
+        workerId: "wk",
+        harnessInstanceId: "claude-code",
+        providerId: "openai",
+        modelId: "gpt-5.6-sol",
+        modelOptions: null,
+        harnessSessionId: `ses_${suffix}`,
+      }),
+    );
+    yield* activity.begin({
+      attemptId: `att_${suffix}`,
+      targetId: TARGET,
+      goalId,
+      intentId: `int_${suffix}`,
+      startedAt: Date.now(),
+    });
+    yield* activity.toolCall(`att_${suffix}`, "http_request: GET /login");
+  }).pipe(Effect.orDie);
 
 /** Runs one read or write on the test target's store. */
 const onStore = <A, E>(
@@ -1951,7 +2011,7 @@ describe("a refused round", () => {
             first._tag === "Success"
               ? yield* Effect.flatMap(TargetStores, (stores) =>
                   withTargetStore(stores, TARGET, (store) =>
-                    store.roundStages(first.success.roundId),
+                    chainStagesOf(store, first.success.roundId),
                   ),
                 ).pipe(Effect.orDie)
               : [];
@@ -2903,16 +2963,18 @@ describe("steering the round that is live on a goal", () => {
     await runtime.dispose();
   });
 
-  test("Running now reaches a round started from a fiber that does not carry the registry (slice 5a)", async () => {
+  test("Running now reaches a round started from a fiber that does not carry the registry (slice 5a): its butler gets the control detail, its main agent one line", async () => {
     /*
      * Found live: the browser's Plan next calls `start` from an HTTP request's fiber, whose
      * context has no `WorkerActivity`, and the briefing was built there — so "Running now"
      * never appeared. The supervisor takes the registry from its own layer.
+     *
+     * Since surface tree ST3b-1 the detail is the butler's: the round's first session.
      */
     const recorder = emptyRecorder();
-    const { scriptFor, releaseAll } = scripts({
+    const { scriptFor, release, releaseAll } = scripts({
       narration: [],
-      status: undefined,
+      status: "succeeded",
     });
     const activity = makeWorkerActivity();
     const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
@@ -2920,46 +2982,45 @@ describe("steering the round that is live on a goal", () => {
     });
     await ready;
 
-    await runtime.runPromise(
+    const messages = await runtime.runPromise(
       Effect.gen(function* () {
         const input = yield* goal(root, workspace, "goal_running");
-        const stores = yield* TargetStores;
-        yield* withTargetStore(stores, TARGET, (store) =>
-          store.seedAttempt({
-            targetId: TARGET,
-            goalId: "goal_running",
-            goal: "Work out whether the login limiter can be bypassed.",
-            intentId: "int_running",
-            question: "Does the limiter reset on a new window?",
-            attemptId: "att_running",
-            workerId: "wk",
-            harnessInstanceId: "claude-code",
-            providerId: "openai",
-            modelId: "gpt-5.6-sol",
-            modelOptions: null,
-            harnessSessionId: "ses_running",
+        yield* seedRunningWorker(activity, "goal_running");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* release(started.harnessSessionId);
+        yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        return yield* onStore((store) =>
+          Effect.all({
+            butler: store.stageMessage(started.roundId, 0),
+            main: store.stageMessage(started.roundId, 1),
           }),
         );
-        yield* activity.begin({
-          attemptId: "att_running",
-          targetId: TARGET,
-          goalId: "goal_running",
-          intentId: "int_running",
-          startedAt: Date.now(),
-        });
-        yield* activity.toolCall("att_running", "http_request: GET /login");
-        const planner = yield* PlanSupervisor;
-        return yield* planner.start(input);
       }).pipe(Effect.orDie),
     );
 
     // The trigger is its first message; what it was given is its stage's message.
-    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-round"));
-    const prompt = await stagePromptOf(runtime, "goal_running");
+    expect(recorder.prompts[0]).toBe(taskReadyMessage("planner-butler"));
+    const inbox = messages.butler ?? "";
+    expect(inbox).toContain("# Butler inbox");
+    expect(inbox).toContain("## Running now (1)");
+    expect(inbox).toContain("attempt_id: att_running");
+    expect(inbox).toContain("- http_request: GET /login");
+    expect(inbox).toContain("steer_attempt");
+    // The main agent's briefing: the intent in one line, none of the control detail.
+    expect(recorder.prompts[1]).toBe(taskReadyMessage("planner-round"));
+    const prompt = messages.main ?? "";
     expect(prompt).toContain("## Running now (1)");
-    expect(prompt).toContain("attempt_id: att_running");
-    expect(prompt).toContain("- http_request: GET /login");
-    expect(prompt).toContain("steer_attempt");
+    expect(prompt).toContain(
+      "- int_running · att_running · running 0 min — Does the limiter reset on a new window?",
+    );
+    expect(prompt).not.toContain("http_request: GET /login");
+    expect(prompt).not.toContain("attempt_id: att_running");
+    expect(prompt).not.toContain("steer_attempt");
+    expect(prompt).not.toContain("stop_attempt");
 
     await runtime.runPromise(releaseAll());
     await runtime.dispose();
@@ -3036,7 +3097,9 @@ describe("a round runs its chain", () => {
     });
     const stagesOf = (roundId: string) =>
       Effect.flatMap(TargetStores, (stores) =>
-        withTargetStore(stores, TARGET, (store) => store.roundStages(roundId)),
+        withTargetStore(stores, TARGET, (store) =>
+          chainStagesOf(store, roundId),
+        ),
       ).pipe(Effect.orDie);
     const runningStage = (roundId: string, stage: number) =>
       waitFor(stagesOf(roundId), (stages) =>
@@ -3278,7 +3341,7 @@ describe("a round runs its chain", () => {
         const stages = yield* waitFor(
           Effect.flatMap(TargetStores, (stores) =>
             withTargetStore(stores, TARGET, (store) =>
-              store.roundStages(started.roundId),
+              chainStagesOf(store, started.roundId),
             ),
           ).pipe(Effect.orDie),
           (rows) => rows[1]?.status === "running",
@@ -3290,7 +3353,7 @@ describe("a round runs its chain", () => {
         yield* awaitSettled(started.roundId);
         return yield* Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, TARGET, (store) =>
-            store.roundStages(started.roundId),
+            chainStagesOf(store, started.roundId),
           ),
         ).pipe(Effect.orDie);
       }).pipe(Effect.orDie),
@@ -3349,7 +3412,7 @@ describe("a round runs its chain", () => {
         const second = yield* waitFor(
           Effect.flatMap(TargetStores, (stores) =>
             withTargetStore(stores, TARGET, (store) =>
-              store.roundStages(started.roundId),
+              chainStagesOf(store, started.roundId),
             ),
           ).pipe(Effect.orDie),
           (stages) => stages[1]?.status === "running",
@@ -3361,7 +3424,7 @@ describe("a round runs its chain", () => {
         yield* awaitSettled(started.roundId);
         return yield* Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, TARGET, (store) =>
-            store.roundStages(started.roundId),
+            chainStagesOf(store, started.roundId),
           ),
         ).pipe(Effect.orDie);
       }).pipe(Effect.orDie),
@@ -3423,7 +3486,7 @@ describe("a round runs its chain", () => {
         yield* awaitSettled(started.roundId);
         return yield* Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, TARGET, (store) =>
-            store.roundStages(started.roundId),
+            chainStagesOf(store, started.roundId),
           ),
         ).pipe(Effect.orDie);
       }).pipe(Effect.orDie),
@@ -3465,7 +3528,7 @@ describe("a round runs its chain", () => {
         const whileQueued = yield* steerRecord(started.roundId);
         yield* release(started.harnessSessionId);
         const stages = yield* waitFor(
-          onStore((store) => store.roundStages(started.roundId)),
+          onStore((store) => chainStagesOf(store, started.roundId)),
           (each) => each[1]?.status === "running",
         );
         const steered = yield* waitFor(
@@ -3626,7 +3689,9 @@ describe("a round runs its chain", () => {
         yield* awaitSettled(started.roundId);
         return {
           record: yield* steerRecord(started.roundId),
-          stages: yield* onStore((store) => store.roundStages(started.roundId)),
+          stages: yield* onStore((store) =>
+            chainStagesOf(store, started.roundId),
+          ),
           message: yield* onStore((store) =>
             store.stageMessage(started.roundId, 2),
           ),
@@ -3689,7 +3754,7 @@ describe("a round runs its chain", () => {
           read.rows.every((row) => row.includes(":delivered:")),
         );
         const stages = yield* onStore((store) =>
-          store.roundStages(started.roundId),
+          chainStagesOf(store, started.roundId),
         );
         const message = yield* onStore((store) =>
           store.stageMessage(started.roundId, 2),
@@ -3818,7 +3883,7 @@ describe("a round runs its chain", () => {
         yield* awaitSettled(started.roundId);
         return yield* Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, TARGET, (store) =>
-            store.roundStages(started.roundId),
+            chainStagesOf(store, started.roundId),
           ),
         ).pipe(Effect.orDie);
       }).pipe(Effect.orDie),
@@ -3885,7 +3950,7 @@ describe("a round runs its chain", () => {
         const read = yield* Effect.flatMap(TargetStores, (stores) =>
           withTargetStore(stores, TARGET, (store) =>
             Effect.all({
-              stages: store.roundStages(started.roundId),
+              stages: chainStagesOf(store, started.roundId),
               drafts: store.roundDrafts(started.roundId),
               round: store.loadRound(started.roundId),
             }),
@@ -3944,15 +4009,22 @@ describe("a round's planner notes", () => {
         yield* sendNote("goal_notes", "op-n1", "BEFORE: try the export route.");
         const planner = yield* PlanSupervisor;
         const started = yield* planner.start(input);
-        // The challenger runs: this note waits for the next round.
+        // A note waits, so the round's butler runs first (surface tree ST3b-1): this
+        // second note is sent while it does, and waits for the next round.
         yield* sendNote("goal_notes", "op-n2", "DURING: try the admin page.");
         yield* release(started.harnessSessionId);
+        const challenger = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        yield* release(challenger[0]?.harnessSessionId ?? null);
         const stages = yield* waitFor(
-          onStore((store) => store.roundStages(started.roundId)),
+          onStore((store) => chainStagesOf(store, started.roundId)),
           (rows) => rows[1]?.harnessSessionId != null,
         );
         const messages = yield* onStore((store) =>
           Effect.all([
+            store.stageMessage(started.roundId, 0),
             store.stageMessage(started.roundId, 1),
             store.stageMessage(started.roundId, 2),
           ]),
@@ -3971,13 +4043,15 @@ describe("a round's planner notes", () => {
         const nextTaken = yield* onStore((store) =>
           store.roundNotes(next.roundId),
         );
+        // The next round's first stage is its butler again: both notes are in its inbox.
         const nextMessage = yield* onStore((store) =>
-          store.stageMessage(next.roundId, 1),
+          store.stageMessage(next.roundId, 0),
         );
         yield* planner.stop(next.roundId);
         return { messages, taken, notes, nextTaken, nextMessage };
       }).pipe(Effect.orDie),
     );
+    expect(outcome.messages).toHaveLength(3);
     for (const message of outcome.messages) {
       expect(message).toContain("## Notes from the operator (1)");
       expect(message).toContain("BEFORE: try the export route.");
@@ -3992,6 +4066,535 @@ describe("a round's planner notes", () => {
     ]);
     expect(outcome.nextTaken.map((note) => note.number)).toEqual([1, 2]);
     expect(outcome.nextMessage).toContain("DURING: try the admin page.");
+    await runtime.dispose();
+  });
+});
+
+/* ── The butler's stage (surface tree ST3b-1) ───────────────────────────────── */
+
+describe("a round's butler (surface tree ST3b-1)", () => {
+  const goalAgent = (goalId: string) => ({
+    _tag: "goal" as const,
+    callerScope: `${TARGET}/goal/${goalId}`,
+    targetId: TARGET,
+    goalId,
+  });
+  const sendNote = (goalId: string, operationId: string, text: string) =>
+    onStore((store) =>
+      store.sendNote(goalAgent(goalId), { operationId, text, intentIds: [] }),
+    );
+  const allStages = (roundId: string) =>
+    onStore((store) => store["roundStages"](roundId));
+
+  test("a quiet round — no worker running, no note waiting — opens no butler session: its row is skipped as not needed, and the round is the main agent's as before", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder);
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_quiet");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const during = yield* allStages(started.roundId);
+        yield* release(started.harnessSessionId);
+        yield* awaitSettled(started.roundId);
+        return {
+          started,
+          during,
+          after: yield* allStages(started.roundId),
+          round: yield* onStore((store) => store.loadRound(started.roundId)),
+        };
+      }).pipe(Effect.orDie),
+    );
+    // One session, the main agent's: nothing was created, registered or prompted for a
+    // butler, and no directory was made for its stage.
+    expect(recorder.prompts).toEqual([taskReadyMessage("planner-round")]);
+    expect(recorder.registrations.map((each) => each.url)).toEqual([
+      "http://127.0.0.1:9/api/v1/planner/mcp",
+    ]);
+    expect(recorder.order.filter((each) => each.startsWith("create:"))).toEqual(
+      [
+        `create:${join(root, "targets", TARGET, "planning", `${outcome.started.roundId}-s1`)}`,
+      ],
+    );
+    expect(
+      existsSync(
+        join(
+          root,
+          "targets",
+          TARGET,
+          "planning",
+          `${outcome.started.roundId}-s0`,
+        ),
+      ),
+    ).toBe(false);
+    // Skipped before the main agent's stage began, and said to be not needed — not a failure.
+    expect(
+      outcome.during.map((stage) => [stage.kind, stage.status, stage.failure]),
+    ).toEqual([
+      ["butler", "skipped", STAGE_NOT_NEEDED],
+      ["main", "running", null],
+    ]);
+    expect(outcome.during[0]?.harnessSessionId).toBeNull();
+    expect(outcome.after.map((stage) => stage.status)).toEqual([
+      "skipped",
+      "done",
+    ]);
+    // The round began in its main agent's session, as a round without a butler does.
+    expect(outcome.started.harnessSessionId).toBe(
+      outcome.during[1]?.harnessSessionId ?? "",
+    );
+    expect(outcome.started.stages).toBe(1);
+    expect(outcome.round?.status).toBe("settled");
+    await runtime.dispose();
+  });
+
+  test("with a worker running it runs first, in its own session with its own credential at its own endpoint; the credential is dead before the main agent is prompted", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready, registry } = world(
+      scriptFor,
+      recorder,
+      { activity, skills: skillsByRole },
+    );
+    await ready;
+    const credentials = await registry;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_butler");
+        yield* seedRunningWorker(activity, "goal_butler");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const during = yield* allStages(started.roundId);
+        const bearer = (recorder.registrations[0]?.bearer ?? "").replace(
+          "Bearer ",
+          "",
+        );
+        const live = yield* credentials.resolve(bearer);
+        // The butler makes two tool calls of its own.
+        const calls = yield* McpCallCounter;
+        yield* calls.increment(`${TARGET}/butler/${started.roundId}`);
+        yield* calls.increment(`${TARGET}/butler/${started.roundId}`);
+        yield* release(started.harnessSessionId);
+        const chain = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        // The main agent is prompted: by now the butler's stage has closed.
+        const afterButler = yield* credentials.resolve(bearer);
+        const mainBearer = (recorder.registrations[1]?.bearer ?? "").replace(
+          "Bearer ",
+          "",
+        );
+        const mainGrant = yield* credentials.resolve(mainBearer);
+        const middle = yield* allStages(started.roundId);
+        yield* release(chain[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        const stopped = yield* Effect.result(planner.stop(started.roundId));
+        return {
+          started,
+          during,
+          live,
+          afterButler,
+          mainGrant,
+          middle,
+          stopped: stopped._tag,
+          after: yield* allStages(started.roundId),
+          round: yield* onStore((store) => store.loadRound(started.roundId)),
+        };
+      }).pipe(Effect.orDie),
+    );
+    const roundId = outcome.started.roundId;
+    // Its own session, in its own directory, before anything of the chain's.
+    expect(
+      recorder.order.filter((each) => !each.startsWith("register:")),
+    ).toEqual([
+      `create:${join(root, "targets", TARGET, "planning", `${roundId}-s0`)}`,
+      "prompt",
+      `create:${join(root, "targets", TARGET, "planning", `${roundId}-s1`)}`,
+      "prompt",
+    ]);
+    expect(recorder.prompts).toEqual([
+      taskReadyMessage("planner-butler"),
+      taskReadyMessage("planner-round"),
+    ]);
+    // Its own endpoint and its own grant: a butler's, bound to this round.
+    expect(recorder.registrations.map((each) => [each.name, each.url])).toEqual(
+      [
+        [`bit-${roundId}-s0`, "http://127.0.0.1:9/api/v1/butler/mcp"],
+        [`bit-${roundId}-s1`, "http://127.0.0.1:9/api/v1/planner/mcp"],
+      ],
+    );
+    expect(outcome.live).toMatchObject({
+      _tag: "butler",
+      targetId: TARGET,
+      goalId: "goal_butler",
+      roundId,
+      roundFence: 0,
+      callerScope: `${TARGET}/butler/${roundId}`,
+    });
+    expect(typeof (outcome.live?.expiresAt ?? null)).toBe("number");
+    // Revoked when its stage ended, while the round and its main agent still run; the
+    // main agent's grant is a different one, a round's.
+    expect(outcome.afterButler).toBeUndefined();
+    expect(outcome.mainGrant?._tag).toBe("round");
+    expect(recorder.unregistrations[0]).toEqual({
+      sessionId: outcome.started.harnessSessionId ?? "",
+      name: `bit-${roundId}-s0`,
+    });
+    expect(recorder.ended[0]).toBe(outcome.started.harnessSessionId ?? "");
+    // Its role's permissions, skills and protocol, like every stage's.
+    expect(recorder.permissions).toEqual([
+      sessionPermissions("butler"),
+      sessionPermissions("main"),
+    ]);
+    expect(recorder.skills[0]).toEqual(["for-butler"]);
+    expect(recorder.systemPrompts[0]).toContain(
+      "You are the planner's housekeeper",
+    );
+    expect(recorder.systemPrompts[0]).toContain("WORKERS RUNNING NOW");
+    expect(recorder.systemPrompts[0]).not.toContain(
+      "create_exploration_intent",
+    );
+    // The rows: the butler's, running first, then done; the round began in its session.
+    expect(
+      outcome.during.map((stage) => [stage.stage, stage.kind, stage.status]),
+    ).toEqual([
+      [0, "butler", "running"],
+      [1, "main", "waiting"],
+    ]);
+    expect(outcome.during[0]?.harnessSessionId).toBe(
+      outcome.started.harnessSessionId,
+    );
+    expect(outcome.middle.map((stage) => stage.status)).toEqual([
+      "done",
+      "running",
+    ]);
+    expect(outcome.after.map((stage) => stage.status)).toEqual([
+      "done",
+      "done",
+    ]);
+    expect(outcome.round?.status).toBe("settled");
+    // The chain is still one stage long: the butler is before it, not in it.
+    expect(outcome.started.stages).toBe(1);
+    // Nothing is left to stop, and the settlement counted the butler's calls.
+    expect(outcome.stopped).toBe("Failure");
+    await runtime.dispose();
+  });
+
+  test("the notes: its inbox lists them without the main agent's instruction to resolve every one; the main agent is briefed after it — a note it resolved is gone, the one it left is listed, and a note sent meanwhile is not", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_inbox");
+        const intent = yield* onStore((store) =>
+          store.addIntent(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            {
+              operationId: "op-int-inbox",
+              goalId: "goal_inbox",
+              intentId: "int_inbox",
+              question: "Does the export route trust the account header?",
+              anchorObservationIds: [],
+              addressesDimension: null,
+            },
+          ),
+        );
+        const housekeeping = yield* sendNote(
+          "goal_inbox",
+          "op-h",
+          "HOUSEKEEPING: tell the worker to use account B.",
+        );
+        yield* sendNote(
+          "goal_inbox",
+          "op-d",
+          "DIRECTION: test the export route next.",
+        );
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const inbox = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 0),
+        );
+        // The butler resolves the housekeeping note with its own authority, and the
+        // operator sends another note while it runs.
+        yield* onStore((store) =>
+          store.resolveNote(
+            {
+              callerScope: `${TARGET}/butler/${started.roundId}`,
+              targetId: TARGET,
+              goalId: "goal_inbox",
+              roundId: started.roundId,
+              roundFence: 0,
+            },
+            {
+              operationId: "op-resolve-h",
+              noteId: housekeeping.noteId,
+              outcome: "adopted",
+              reason: "Steered the worker onto account B.",
+              intentIds: [intent.intentId],
+            },
+          ),
+        );
+        yield* sendNote("goal_inbox", "op-late", "LATE: and the admin page.");
+        yield* release(started.harnessSessionId);
+        const chain = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* release(chain[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return {
+          inbox: inbox ?? "",
+          main: main ?? "",
+          taken: yield* onStore((store) => store.roundNotes(started.roundId)),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.inbox).toContain("# Butler inbox");
+    expect(outcome.inbox).toContain("## Running now (0)");
+    expect(outcome.inbox).toContain("No worker of this goal is running.");
+    expect(outcome.inbox).toContain("## Notes from the operator (2)");
+    expect(outcome.inbox).toContain(
+      "HOUSEKEEPING: tell the worker to use account B.",
+    );
+    expect(outcome.inbox).toContain("DIRECTION: test the export route next.");
+    // The "Planner notes" brief is the main agent's: it says to resolve every note.
+    expect(outcome.inbox).not.toContain("Resolve every note");
+    // The butler's own rule, from its opening.
+    expect(outcome.inbox).toContain("NOTES FROM THE OPERATOR");
+    // The main agent's briefing, built after the butler's stage ended.
+    expect(outcome.main).toContain("## Notes from the operator (1)");
+    expect(outcome.main).toContain("DIRECTION: test the export route next.");
+    expect(outcome.main).not.toContain("HOUSEKEEPING");
+    expect(outcome.main).not.toContain("LATE: and the admin page.");
+    expect(outcome.main).toContain("Resolve every note");
+    // The round's own set is what it took when it opened; the late note is not in it.
+    expect(outcome.taken.map((note) => [note.number, note.state])).toEqual([
+      [1, "adopted"],
+      [2, "waiting"],
+    ]);
+    await runtime.dispose();
+  });
+
+  /** What a fail-safe case arranges: the stub's script, and the settle to fail if it kills. */
+  type Arranged = {
+    readonly kill?: Deferred.Deferred<void, HarnessTransportError>;
+  };
+  for (const [how, arrange, reason] of [
+    [
+      "its session fails",
+      (held: Map<string, Script>): Arranged => {
+        held.set("ses_stub_1", {
+          narration: [],
+          status: "failed",
+          settle: Deferred.makeUnsafe<void, HarnessTransportError>(),
+        });
+        return {};
+      },
+      /^its session on .* failed/,
+    ],
+    [
+      "its process dies mid-run and the harness can no longer be asked",
+      (held: Map<string, Script>): Arranged => {
+        const settle = Deferred.makeUnsafe<void, HarnessTransportError>();
+        held.set("ses_stub_1", {
+          narration: [],
+          status: undefined,
+          statusUnreachable: true,
+          settle,
+        });
+        return { kill: settle };
+      },
+      /^its session on .* ended .*the process is gone/,
+    ],
+    [
+      "the harness refuses its prompt",
+      (held: Map<string, Script>): Arranged => {
+        held.set("ses_stub_1", {
+          narration: [],
+          status: "succeeded",
+          promptFails: true,
+          settle: Deferred.makeUnsafe<void, HarnessTransportError>(),
+        });
+        return {};
+      },
+      /would not take its message/,
+    ],
+  ] as const) {
+    test(`it fails safe: when ${how}, its stage is skipped with why, its credential is revoked, and the round still runs its main agent and settles`, async () => {
+      const recorder = emptyRecorder();
+      const { scriptFor, held, release } = scripts({
+        narration: [],
+        status: "succeeded",
+      });
+      const arranged = arrange(held);
+      const activity = makeWorkerActivity();
+      const { root, workspace, runtime, ready, registry } = world(
+        scriptFor,
+        recorder,
+        { activity, askTimeout: "10 millis" },
+      );
+      await ready;
+      const credentials = await registry;
+      const outcome = await runtime.runPromise(
+        Effect.gen(function* () {
+          const input = yield* goal(root, workspace, "goal_failsafe");
+          yield* seedRunningWorker(activity, "goal_failsafe");
+          const planner = yield* PlanSupervisor;
+          const started = yield* planner.start(input);
+          if (arranged.kill !== undefined)
+            yield* Deferred.fail(
+              arranged.kill,
+              transport("session.wait", "the process is gone"),
+            );
+          else yield* release("ses_stub_1");
+          const chain = yield* waitFor(
+            onStore((store) => chainStagesOf(store, started.roundId)),
+            (rows) => rows[0]?.harnessSessionId != null,
+          );
+          const butlerBearer = (
+            recorder.registrations[0]?.bearer ?? ""
+          ).replace("Bearer ", "");
+          const butlerGrant = yield* credentials.resolve(butlerBearer);
+          const main = yield* onStore((store) =>
+            store.stageMessage(started.roundId, 1),
+          );
+          yield* release(chain[0]?.harnessSessionId ?? null);
+          yield* awaitSettled(started.roundId);
+          return {
+            butlerGrant,
+            main: main ?? "",
+            stages: yield* allStages(started.roundId),
+            round: yield* onStore((store) => store.loadRound(started.roundId)),
+            // The next round's butler finds the same worker: nothing was lost.
+            next: yield* Effect.gen(function* () {
+              const again = yield* planner.start(input);
+              const inbox = yield* onStore((store) =>
+                store.stageMessage(again.roundId, 0),
+              );
+              yield* planner.stop(again.roundId);
+              return inbox ?? "";
+            }),
+          };
+        }).pipe(Effect.orDie),
+      );
+      expect(outcome.stages.map((stage) => [stage.kind, stage.status])).toEqual(
+        [
+          ["butler", "skipped"],
+          ["main", "done"],
+        ],
+      );
+      expect(outcome.stages[0]?.failure ?? "").toMatch(reason);
+      expect(outcome.stages[0]?.failure).not.toBe(STAGE_NOT_NEEDED);
+      expect(outcome.butlerGrant).toBeUndefined();
+      expect(outcome.round?.status).toBe("settled");
+      // The main agent was still briefed, with the worker in one line.
+      expect(outcome.main).toContain("## Running now (1)");
+      expect(outcome.main).toContain("- int_running · att_running · running");
+      expect(outcome.next).toContain("attempt_id: att_running");
+      await runtime.dispose();
+    });
+  }
+
+  test("Stop round while it runs interrupts its session and settles the round interrupted; the chain never starts", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor } = scripts({ narration: [], status: "succeeded" });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_butler_stop");
+        yield* seedRunningWorker(activity, "goal_butler_stop");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        const stopped = yield* planner.stop(started.roundId);
+        return {
+          started,
+          stopped,
+          stages: yield* allStages(started.roundId),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(recorder.interrupts).toEqual([
+      outcome.started.harnessSessionId ?? "",
+    ]);
+    expect(outcome.stopped.status).toBe("interrupted");
+    expect(outcome.stages.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["butler", "interrupted"],
+      ["main", "not_run"],
+    ]);
+    expect(recorder.prompts).toEqual([taskReadyMessage("planner-butler")]);
+    await runtime.dispose();
+  });
+
+  test("a challenger is not handed the butler as an earlier stage: its message names no stage before it, and its Running now is the same one line", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release, releaseAll } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_ch");
+        yield* withOneChallenger("goal_ch");
+        yield* seedRunningWorker(activity, "goal_ch");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* release(started.harnessSessionId);
+        const chain = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const challenger = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        return {
+          challenger: challenger ?? "",
+          given: [chain[0]?.givenDrafts, chain[0]?.givenSuggestions],
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(recorder.prompts).toEqual([
+      taskReadyMessage("planner-butler"),
+      taskReadyMessage("planner-challenger"),
+    ]);
+    expect(outcome.challenger).toContain("## Running now (1)");
+    expect(outcome.challenger).toContain(
+      "- int_running · att_running · running",
+    );
+    expect(outcome.challenger).not.toContain("http_request: GET /login");
+    expect(outcome.challenger).not.toContain("butler");
+    expect(outcome.challenger).not.toContain("Stage 0");
+    expect(outcome.given).toEqual([0, 0]);
+    await runtime.runPromise(releaseAll());
     await runtime.dispose();
   });
 });
@@ -4031,7 +4634,7 @@ describe("a round in flight winds down with its goal", () => {
         yield* awaitSettled(started.roundId);
         const read = yield* onStore((store) =>
           Effect.all({
-            stages: store.roundStages(started.roundId),
+            stages: chainStagesOf(store, started.roundId),
             round: store.loadRound(started.roundId),
             wind: store.roundWindDown(started.roundId),
           }),
@@ -4117,7 +4720,7 @@ describe("a round in flight winds down with its goal", () => {
         yield* planner.forceStop(started.roundId);
         return yield* onStore((store) =>
           Effect.all({
-            stages: store.roundStages(started.roundId),
+            stages: chainStagesOf(store, started.roundId),
             round: store.loadRound(started.roundId),
             wind: store.roundWindDown(started.roundId),
           }),

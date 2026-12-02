@@ -18,7 +18,7 @@ import { Toolkit, type Tool } from "effect/ai";
 
 /** The roles that have an MCP endpoint. */
 export type EndpointRole =
-  "importer" | "goal" | "main" | "worker" | "challenger" | "triager";
+  "importer" | "goal" | "main" | "worker" | "challenger" | "triager" | "butler";
 
 type RoleNames<Role extends EndpointRole> = (typeof ROLE_TOOLS)[Role][number];
 
