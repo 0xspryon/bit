@@ -127,6 +127,12 @@ const FINDING_ABSENT = intentView({
   question: "PATCH /invoices/{id} edits another account's draft.",
   status: "completed_negative",
   kind: "finding",
+  // A path, then two operations: the second and third start with a method (N8).
+  nodes: [
+    "shop.test:8080/invoices",
+    "PATCH shop.test:8080/invoices/{id}",
+    "GET shop.test:8080/invoices/{id}",
+  ],
   attempts: 2,
   attemptList: [
     attempt({ attemptId: "att_a1", number: 1, end: absentEnd(AT + 1) }),
@@ -318,6 +324,41 @@ describe("the Intents list shows the kind at a glance (A9b K1)", () => {
     expect(text(row("int_lead")?.querySelector("[data-used-by]") ?? null)).toBe(
       "→ 2 finding intents",
     );
+  });
+
+  test("the second line keeps the first node an intent names in a slot of its own beside the words, with how many more; the expanded Nodes line marks where one path ends and the next begins (ST2 review 1, L4 and N8)", async () => {
+    await open();
+    const line = row("int_absent")?.querySelector(".anchor") ?? null;
+    // Two children: the words, which an ellipsis may cut, and the node, which it may not.
+    expect(
+      [...(line?.children ?? [])].map((each) => each.classList.item(0)),
+    ).toEqual(["anchor-words", "anchor-node"]);
+    const node = line?.querySelector("[data-intent-nodes]") ?? null;
+    expect(node?.parentElement === line).toBe(true);
+    expect(text(node?.querySelector(".node-first") ?? null)).toBe(
+      "shop.test:8080/invoices",
+    );
+    expect(text(node?.querySelector(".node-more") ?? null)).toBe("+2");
+    expect(node?.getAttribute("title")).toBe(FINDING_ABSENT.nodes.join("\n"));
+    expect(text(line?.querySelector(".anchor-words") ?? null)).toBe(
+      "Finding built on 0 intents",
+    );
+    // An intent that names no node has the words alone.
+    expect(row("int_lead")?.querySelector("[data-intent-nodes]")).toBeNull();
+
+    await expand("int_absent");
+    const nodes =
+      details("int_absent")?.querySelector("[data-intent-nodes]") ?? null;
+    expect(
+      [...(nodes?.querySelectorAll(".node-path") ?? [])].map((each) =>
+        text(each),
+      ),
+    ).toEqual([...FINDING_ABSENT.nodes]);
+    // One mark between each two paths, none before the first or after the last.
+    expect(text(nodes)).toBe(
+      "Nodes shop.test:8080/invoices · PATCH shop.test:8080/invoices/{id} · GET shop.test:8080/invoices/{id}",
+    );
+    expect(nodes?.querySelectorAll(".node-mark").length).toBe(2);
   });
 
   test("the status cell speaks the kind's words: Not confirmed with ∅ and its worker count", async () => {

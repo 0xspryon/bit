@@ -600,43 +600,52 @@
                       >{intent.question}</span
                     >
                     <span class="anchor">
-                      <!-- Its kind at a glance (findings loop F5, A9b K1): a word chip on
+                      <!-- Two parts side by side (ST2 review 1, L4): what the line says of
+                           the intent, cut by an ellipsis where it does not fit, and the
+                           first node it names in a slot of its own that the cut never
+                           takes. As the last words of one cut line it was never visible at
+                           768 px. -->
+                      <span class="anchor-words">
+                        <!-- Its kind at a glance (findings loop F5, A9b K1): a word chip on
                            the second line; an exploration intent, the default, has none. -->
-                      {#if intentKindChip(intent) !== undefined}<span
-                          class="kind-chip"
-                          data-kind={intent.kind}>{intentKindChip(intent)}</span
-                        >{" "}{/if}<!-- A lead a finding intent took up comes first: at tablet
+                        {#if intentKindChip(intent) !== undefined}<span
+                            class="kind-chip"
+                            data-kind={intent.kind}
+                            >{intentKindChip(intent)}</span
+                          >{" "}{/if}<!-- A lead a finding intent took up comes first: at tablet
                            width the line is cut, and this must not be what is lost. -->{#if (intent.usedBy ?? []).length > 0}<span
-                          class="used-by mono"
-                          data-used-by
-                          title={`A finding intent builds on it: ${(intent.usedBy ?? []).join(", ")}`}
-                          >→ {(intent.usedBy ?? []).length === 1
-                            ? "1 finding intent"
-                            : `${String((intent.usedBy ?? []).length)} finding intents`}</span
-                        >{" · "}{/if}{#if intent.kind === "finding"}built on {(
-                          intent.linkedIntents ?? []
-                        ).length === 1
-                          ? "1 intent"
-                          : `${String((intent.linkedIntents ?? []).length)} intents`}{:else if intent.kind === "fact_check" && intent.statement !== undefined}<span
-                          title={intent.statement}>{intent.statement}</span
-                        >{:else if intent.anchoredTo.length === 0}top-level
-                        direction{:else}<span
-                          class="mono"
-                          title={intent.anchoredTo.join(", ")}
-                          >{[
-                            ...new Set(intent.anchoredTo.map(anchorShort)),
-                          ].join(", ")}</span
-                        >{/if}{#if intent.addressesDimension !== null}{" · "}<span
-                          class="dimension"
-                          title={intent.addressesDimension}
-                          >{dimensionWords(intent.addressesDimension)}</span
-                        >{/if}{#if intent.nodes.length > 0}{" · "}<span
-                          class="mono"
+                            class="used-by mono"
+                            data-used-by
+                            title={`A finding intent builds on it: ${(intent.usedBy ?? []).join(", ")}`}
+                            >→ {(intent.usedBy ?? []).length === 1
+                              ? "1 finding intent"
+                              : `${String((intent.usedBy ?? []).length)} finding intents`}</span
+                          >{" · "}{/if}{#if intent.kind === "finding"}built on {(
+                            intent.linkedIntents ?? []
+                          ).length === 1
+                            ? "1 intent"
+                            : `${String((intent.linkedIntents ?? []).length)} intents`}{:else if intent.kind === "fact_check" && intent.statement !== undefined}<span
+                            title={intent.statement}>{intent.statement}</span
+                          >{:else if intent.anchoredTo.length === 0}top-level
+                          direction{:else}<span
+                            class="mono"
+                            title={intent.anchoredTo.join(", ")}
+                            >{[
+                              ...new Set(intent.anchoredTo.map(anchorShort)),
+                            ].join(", ")}</span
+                          >{/if}{#if intent.addressesDimension !== null}{" · "}<span
+                            class="dimension"
+                            title={intent.addressesDimension}
+                            >{dimensionWords(intent.addressesDimension)}</span
+                          >{/if}</span
+                      >{#if intent.nodes.length > 0}<span
+                          class="anchor-node mono"
                           data-intent-nodes
                           title={intent.nodes.join("\n")}
-                          >{intent.nodes[0]}{intent.nodes.length > 1
-                            ? ` +${String(intent.nodes.length - 1)}`
-                            : ""}</span
+                          ><span class="node-first">{intent.nodes[0]}</span
+                          >{#if intent.nodes.length > 1}<span class="node-more"
+                              >{` +${String(intent.nodes.length - 1)}`}</span
+                            >{/if}</span
                         >{/if}
                     </span>
                   </span>
@@ -1123,11 +1132,41 @@
     white-space: nowrap;
   }
   .anchor {
-    overflow: hidden;
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
     color: var(--text-faint);
     font: 400 11px/16px var(--font-sans);
-    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* What is said of the intent gives way first: it shrinks to nothing before the node does. */
+  .anchor-words {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* The first node it names (ST2 review 1, L4): at most two thirds of the line, never
+     shrunk away, and its "+N" outside the path's own ellipsis. */
+  .anchor-node {
+    display: flex;
+    flex: 0 0 auto;
+    max-width: 66%;
+    min-width: 0;
+  }
+  .anchor-node::before {
+    flex: none;
+    margin: 0 0.45em;
+    content: "·";
+  }
+  .node-first {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .node-more {
+    flex: none;
+    white-space: pre;
   }
   /* The kind as a word chip on the second line (A9b K1): quiet, and never colour alone. */
   .kind-chip {

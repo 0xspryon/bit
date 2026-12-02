@@ -437,10 +437,15 @@
     {/if}
   </p>
   {#if intent.nodes.length > 0}
-    <!-- The surface nodes it is about (surface tree ST2), as plain paths. -->
+    <!-- The surface nodes it is about (surface tree ST2), as plain paths, with a mark
+         between two: an operation's path starts with its method, so with a gap alone
+         "…/orders GET shop…" read as one path (ST2 review 1, N8). -->
     <p class="generated" data-intent-nodes>
       <span class="faint">{intent.nodes.length === 1 ? "Node" : "Nodes"}</span>
-      {#each intent.nodes as path (path)}
+      {#each intent.nodes as path, index (path)}
+        {#if index > 0}{" "}<span class="faint node-mark" aria-hidden="true"
+            >·</span
+          >{" "}{/if}
         <span class="mono node-path">{path}</span>
       {/each}
     </p>

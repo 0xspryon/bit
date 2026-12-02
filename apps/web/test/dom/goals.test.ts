@@ -1317,7 +1317,7 @@ describe("a goal's Settings tab (H6)", () => {
       text(pushed.closest("section")?.querySelector("h2") ?? document),
     ).toBe("Workers");
     expect(text(field?.querySelector(".about") ?? document)).toBe(
-      "Workers' observations Pushed: a worker starts from its brief alone, as before. Pulled: its instructions tell it to read what the goal has recorded on its intent's nodes of the surface tree, and above them, before it tests — and again after a compaction. An attempt keeps the setting it started with.",
+      "Workers' observations Pushed: a worker starts from its brief alone, as before. Pulled: its instructions tell it to read what the goal has recorded on its intent's nodes of the surface tree, and above them, before it tests. After a compaction bit tells it to read them again, but only while Re-send state after a compaction, below, is on. An attempt keeps the setting it started with.",
     );
     // One group, named by the row's heading.
     expect(
