@@ -512,10 +512,9 @@ describe("PiNarrator", () => {
     });
     expect(
       (
-        retried.find((each) => each.detail._tag === "marker")?.detail as {
-          compaction?: { idle?: boolean };
-        }
-      ).compaction?.idle,
+        retried.find((each) => each.detail._tag === "marker")?.detail as
+          { compaction?: { idle?: boolean } } | undefined
+      )?.compaction?.idle,
     ).toBeUndefined();
   });
 
