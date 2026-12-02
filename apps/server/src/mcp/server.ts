@@ -348,7 +348,10 @@ const structuredOnly = <A>(result: A): A | McpSchema.CallToolResult =>
   result instanceof McpSchema.CallToolResult &&
   result.isError !== true &&
   result.structuredContent !== undefined
-    ? new McpSchema.CallToolResult({ ...result, content: [] })
+    ? // The spread is meant: it takes the result's own fields, and the constructor it is
+      // handed to makes a CallToolResult of them again — a copy with `content` emptied.
+      // oxlint-disable-next-line typescript/no-misused-spread
+      new McpSchema.CallToolResult({ ...result, content: [] })
     : result;
 
 /**
