@@ -91,7 +91,13 @@
 import { SessionTasks } from "../agent/sessionTasks";
 import { apiPath } from "@bit/contracts";
 import { Context, Effect, Layer, type Types } from "effect";
-import { McpProtocol, McpServer } from "effect/ai";
+import {
+  McpProtocol,
+  McpSchema,
+  McpServer,
+  type Tool,
+  type Toolkit,
+} from "effect/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { McpCredentials, callerOf } from "./credentials";
@@ -318,48 +324,108 @@ const authMiddlewareFor = (serves: CallerContext["_tag"]) =>
   ).layer;
 
 /**
+ * The tools whose answer goes out **once** (ST2 review 2, F2).
+ *
+ * `McpServer.registerToolkit` writes every successful result twice into one MCP result: as
+ * `structuredContent`, and again as its JSON in `content[0].text`
+ * (`effect/src/ai/McpServer.ts`, `toolResultContent`). That is every bit tool's form, and
+ * each harness reads one half of it — Claude Code `structuredContent`, which its MCP client
+ * also requires of a tool that declares an output schema, and Pi's bit extension the text —
+ * so a model never saw an answer twice, but the wire carried it twice: `read_surface` on
+ * 3,611 nodes was 243 KB of JSON in a 493 KB answer.
+ *
+ * For a tool named here the text copy is dropped and `structuredContent` is the answer.
+ * Claude Code reads that as before; `piBitTools.extension.ts` prints the same JSON from it
+ * when `content` is empty. A refusal is untouched: it has only ever been sent as text.
+ *
+ * Only `read_surface`, the one answer that was large enough to measure. Every other tool
+ * keeps both halves until the same change has been watched on each harness's worker,
+ * triager and importer too.
+ */
+export const SENT_ONCE: ReadonlySet<string> = new Set(["read_surface"]);
+
+const structuredOnly = <A>(result: A): A | McpSchema.CallToolResult =>
+  result instanceof McpSchema.CallToolResult &&
+  result.isError !== true &&
+  result.structuredContent !== undefined
+    ? new McpSchema.CallToolResult({ ...result, content: [] })
+    : result;
+
+/**
+ * `McpServer.toolkit`, with {@link SENT_ONCE} applied where a tool is added to the
+ * registry. The same shared `McpServer.layer` value underneath, which is what
+ * {@link roleEndpoint}'s `Layer.fresh` relies on.
+ */
+const toolkitRegistration = <Tools extends Record<string, Tool.Any>>(
+  toolkit: Toolkit.Toolkit<Tools>,
+) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const registry = yield* McpServer.McpServer;
+      return yield* McpServer.registerToolkit(toolkit).pipe(
+        Effect.provideService(
+          McpServer.McpServer,
+          McpServer.McpServer.of({
+            ...registry,
+            addTool: (options) =>
+              registry.addTool(
+                SENT_ONCE.has(options.tool.name)
+                  ? {
+                      ...options,
+                      handle: (payload) =>
+                        Effect.map(options.handle(payload), structuredOnly),
+                    }
+                  : options,
+              ),
+          }),
+        ),
+      );
+    }),
+  ).pipe(Layer.provide(McpServer.McpServer.layer));
+
+/**
  * `McpInvocation` is a per-request service, so it cannot be in a registration layer's
  * requirements — the auth middleware provides it on each request instead. Same
  * assertion, and the same reason, as T3Code's `toolkitRegistration`
  * (`apps/server/src/mcp/McpHttpServer.ts:777-782`), now made four times because there are
  * four toolkits.
  */
-const workerRegistration = McpServer.toolkit(WorkerToolkit);
+const workerRegistration = toolkitRegistration(WorkerToolkit);
 const workerRegistered = workerRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof workerRegistration>, McpInvocation>
 >;
 
-const plannerRegistration = McpServer.toolkit(PlannerToolkit);
+const plannerRegistration = toolkitRegistration(PlannerToolkit);
 const plannerRegistered = plannerRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof plannerRegistration>, McpInvocation>
 >;
 
-const challengerRegistration = McpServer.toolkit(ChallengerToolkit);
+const challengerRegistration = toolkitRegistration(ChallengerToolkit);
 const challengerRegistered = challengerRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof challengerRegistration>, McpInvocation>
 >;
 
-const goalRegistration = McpServer.toolkit(GoalToolkit);
+const goalRegistration = toolkitRegistration(GoalToolkit);
 const goalRegistered = goalRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof goalRegistration>, McpInvocation>
 >;
 
-const triagerRegistration = McpServer.toolkit(TriagerToolkit);
+const triagerRegistration = toolkitRegistration(TriagerToolkit);
 const triagerRegistered = triagerRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof triagerRegistration>, McpInvocation>
 >;
 
-const importerRegistration = McpServer.toolkit(ImporterToolkit);
+const importerRegistration = toolkitRegistration(ImporterToolkit);
 const importerRegistered = importerRegistration as Layer.Layer<
   never,
   never,

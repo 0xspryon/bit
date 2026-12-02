@@ -427,12 +427,17 @@ export default async function bitTools(pi: PiExtensionApi): Promise<void> {
           { name: tool.name, arguments: params ?? {} },
           signal,
         )) as CallResult;
-        const content = result.content ?? [
-          {
-            type: "text",
-            text: JSON.stringify(result.structuredContent ?? {}),
-          },
-        ];
+        // An answer bit sends once arrives as structuredContent with no text beside it
+        // (`SENT_ONCE`, mcp/server.ts): the model is given its JSON, as it was before.
+        const content =
+          result.content !== undefined && result.content.length > 0
+            ? result.content
+            : [
+                {
+                  type: "text",
+                  text: JSON.stringify(result.structuredContent ?? {}),
+                },
+              ];
         if (result.isError === true) {
           throw new Error(content.map((part) => part.text ?? "").join("\n"));
         }
