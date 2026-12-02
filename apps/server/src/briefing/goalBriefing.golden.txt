@@ -57,7 +57,7 @@ WHAT CHANGED SINCE ROUND 1 BEGAN
 - POST shop.test:8080/cart · 3 observations · 1 intent
 - POST shop.test:8080/cart/coupon · 3 observations
 - POST shop.test:8080/checkout · 1 observation
-- POST shop.test:8080/login · no observations
+- … 2 more nodes under shop.test:8080, no observations of this goal
 
 ## Untested known endpoints (1 of 7 in scope) — a hint
 

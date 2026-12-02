@@ -396,7 +396,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
     expect(by.get(ids.o8)).toBeNull();
   });
 
-  test("the API structure is the tree's skeleton: one line per node with what this goal recorded on it and below it and how many live intents name it — no id, no outcome, no body (surface tree ST2)", async () => {
+  test("the API structure is the tree's skeleton: one line per node this goal has something on, with what it recorded on it and below it and how many live intents name it, and the rest counted — no id, no outcome, no body (surface tree ST2)", async () => {
     const { ids, prepared } = await built();
     const { rendered, briefing } = prepared;
     expect(
@@ -414,8 +414,9 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
       "- POST shop.test:8080/cart · 3 observations · 1 intent",
       "- POST shop.test:8080/cart/coupon · 3 observations",
       "- POST shop.test:8080/checkout · 1 observation",
-      // /login was only ever used, never tested: a node, and nothing recorded on it.
-      "- POST shop.test:8080/login · no observations",
+      // /login was only ever used, never tested: the goal has nothing on it or on the
+      // path node above it, so the two are counted, not printed (ST2 review 1, L1).
+      "- … 2 more nodes under shop.test:8080, no observations of this goal",
     ]);
     // Counts only: which observation, and what it found, is one read of the node away.
     for (const id of Object.values(ids))
@@ -810,12 +811,13 @@ describe("the untested-endpoints hint waits for the goal's first observation (go
     );
     expect(read.before.briefing.untestedEndpoints).toBeUndefined();
     expect(read.before.rendered).not.toContain("Untested known endpoints");
-    // The node is in the API structure all the same (surface tree ST2): an intent has to
-    // name one, and a count of nothing is not a list of things to do.
+    // The API structure has the host an intent names and counts what the goal has nothing
+    // on (ST2 review 1, L1): the endpoint is not printed anywhere, and read_surface lists it.
     expect(read.before.rendered).toContain(
-      "- POST shop.test:8080/login · no observations",
+      "- shop.test:8080 · no observations · 1 intent\n" +
+        "- … 2 more nodes under shop.test:8080, no observations of this goal",
     );
-    expect(read.before.rendered.split("/login")).toHaveLength(2);
+    expect(read.before.rendered).not.toContain("/login");
     expect(read.after.briefing.untestedEndpoints?.inScope).toBe(1);
   });
 });
@@ -889,7 +891,8 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
       "- POST shop.test:8080/graphql graphql:Mutation.refundOrder · 1 observation",
       // `both` and `query`.
       "- POST shop.test:8080/graphql graphql:Query.orders · 2 observations",
-      "- POST shop.test:8080/login · no observations",
+      // /login was only used: it and its operation are counted, not printed.
+      "- … 2 more nodes under shop.test:8080, no observations of this goal",
     ]);
     expect(new Set([read.both, read.query, read.plain]).size).toBe(3);
   });

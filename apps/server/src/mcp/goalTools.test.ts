@@ -1593,7 +1593,8 @@ describe("the goal agent saves a fact for the operator's review (findings loop F
  * suite's goal and the blocks above count what that goal holds. What a node holds and how
  * the tree is cut are the store's (`surfaceStore.test.ts`), and the two observation reads'
  * answers are held in `plannerTools.test.ts`; here it is that this role is served them, and
- * `read_surface`, which only this role has.
+ * what `read_surface` answers (a round and a challenger stage have it too since ST2 review
+ * 1, L1).
  */
 describe("the goal agent reads the surface tree (surface tree ST2)", () => {
   const NODE_HOST = "tree.test:8080";

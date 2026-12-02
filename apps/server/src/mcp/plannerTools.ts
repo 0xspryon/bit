@@ -95,6 +95,7 @@ import {
   PlannerReadAncestorObservations,
   PlannerReadNodeObservations,
   READ_NODE_BEFORE_INTENT_RULE,
+  ReadSurface,
   surfaceReads,
 } from "./surfaceReads";
 import { derivedMessageId } from "../harness/messageId";
@@ -393,10 +394,10 @@ export const READ_BEFORE_CITE_RULE =
  */
 export const INTENT_NODES_LINES = [
   "NODES. nodes names the nodes of the target's surface tree this intent is about, each",
-  "by its path exactly as the API structure in your briefing prints it: an operation",
-  "(GET shop.test:8080/api/orders/{id}), a path above it, or a host for work on the host",
-  "as a whole. At least one. A path that names no node is refused with reason",
-  "'unknown_node', naming the nearest paths that exist.",
+  "by its path exactly as the API structure in your briefing, or read_surface, prints",
+  "it: an operation (GET shop.test:8080/api/orders/{id}), a path above it, or a host for",
+  "work on the host as a whole. At least one. A path that names no node is refused with",
+  "reason 'unknown_node', naming the nearest paths that exist.",
   READ_NODE_BEFORE_INTENT_RULE,
   "An unread node refuses the whole call with reason 'unread', naming the paths to read;",
   "read them and send the same call again. While the API structure says the tree has no",
@@ -1546,8 +1547,10 @@ export const PlannerToolkit = roleToolkit("main", {
   read_intent: ReadIntent,
   list_observations: ListObservations,
   read_observation: PlannerReadObservation,
-  // What the goal recorded on a node and on its ancestors (surface tree ST2): the reads an
-  // intent's nodes wait for.
+  // The surface tree (surface tree ST2): its skeleton on demand — the briefing prints only
+  // the part this goal has something on (ST2 review 1, L1) — and what the goal recorded
+  // on a node and on its ancestors, the reads an intent's nodes wait for.
+  read_surface: ReadSurface,
   read_node_observations: PlannerReadNodeObservations,
   read_ancestor_observations: PlannerReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -2528,6 +2531,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 },
               ),
 
+              read_surface: surface.read_surface,
               read_node_observations: surface.read_node_observations,
               read_ancestor_observations: surface.read_ancestor_observations,
 

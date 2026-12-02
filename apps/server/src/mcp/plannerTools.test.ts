@@ -676,6 +676,8 @@ describe("the tool surface matches the authority", () => {
       "read_intent",
       "read_node_observations",
       "read_observation",
+      // The tree itself, any part of it (ST2 review 1, L1): the briefing's section is bounded.
+      "read_surface",
       "read_task",
       "record_round_disposition",
       "register_fact",
@@ -1251,6 +1253,7 @@ describe("a challenger stage's grant is its tool list", () => {
       "read_intent",
       "read_node_observations",
       "read_observation",
+      "read_surface",
       "read_task",
       "register_fact",
       "save_draft",
@@ -4428,6 +4431,41 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       depth: null,
     });
     expect((above.data["nodes_read"] as unknown[]).length).toBe(4);
+  });
+
+  test("a round and a challenger stage read the tree itself with read_surface, under their own goal, and a worker has no such tool (ST2 review 1, L1)", async () => {
+    const under = await callPlanner(
+      "read_surface",
+      { path: `${NODE_HOST}/api`, depth: 1 },
+      token,
+    );
+    expect(under.isError ? under.text : "read").toBe("read");
+    expect(under.data["goal_id"]).toBe(GOAL_NODES);
+    const lines = under.data["structure"] as string[];
+    expect(lines[0]?.startsWith(`${NODE_HOST}/api · `)).toBe(true);
+    expect(lines.some((line) => line.startsWith(`${NODE_HOST}/api/cart`))).toBe(
+      true,
+    );
+    expect(under.data["nodes"]).toBe(lines.length);
+
+    const whole = await callChallenger("read_surface", {});
+    expect(whole.isError ? whole.text : "read").toBe("read");
+    expect(whole.data["goal_id"]).toBe(GOAL_CHAIN);
+    expect(
+      (whole.data["structure"] as string[]).some((line) =>
+        line.startsWith(`${NODE_HOST} · `),
+      ),
+    ).toBe(true);
+
+    // A worker's intent names its nodes; the tree is not its to walk.
+    const worker = await rpc(
+      workerUrl,
+      "tools/call",
+      { name: "read_surface", arguments: {} },
+      nodesWorkerToken,
+    );
+    expect(worker.body?.["result"]).toBeUndefined();
+    expect(worker.body?.["error"]).toBeDefined();
   });
 
   test("the reads advertise since and depth as optional, null named once, and the main agent's two say what an intent needs", async () => {

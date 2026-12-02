@@ -6,7 +6,9 @@
  * - `read_ancestor_observations(path, depth?, since?)` — the observations recorded on the
  *   node's ancestors themselves, to the host or `depth` nodes up; never on an ancestor's
  *   other descendants.
- * - `read_surface(path?, depth?)` — the skeleton: one line per node with its counts.
+ * - `read_surface(path?, depth?)` — the skeleton: one line per node with its counts. The
+ *   goal agent's and every planner stage's: a briefing's API structure prints only the part
+ *   of the tree its goal has something on (ST2 review 1, L1), and this lists the rest.
  *
  * One implementation for every role that has them — a worker, a planner stage of either
  * kind, the goal agent — because what a node holds does not depend on who asks. What does
@@ -247,6 +249,10 @@ export const ReadSurface = Tool.make("read_surface", {
     "path starts the listing at one node; depth limits how far below it the listing",
     "goes. Leave both out for the whole tree. On a large target read the hosts first",
     "(depth 0 or 1) and then the branch you care about.",
+    "",
+    "A briefing's API structure prints only the nodes this goal has an observation or an",
+    "unfinished intent on, and those above them. Where it says '… N more nodes under",
+    "<path>', read_surface(path, depth 1) lists what is directly under that path.",
   ].join("\n"),
   parameters: ReadSurfaceArgs,
   success: ReadSurfaceOutcome,

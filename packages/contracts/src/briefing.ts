@@ -379,8 +379,10 @@ export type BriefedObservation = typeof BriefedObservation.Type;
  * {@link structure} is the target's surface tree with counts and no observation at all:
  * what is recorded on a node is `read_node_observations(path)` (surface tree ST2).
  *
- * Nothing is omitted and nothing is truncated: above the configured ceiling the server
- * still refuses rather than shortening.
+ * No intent and no observation is omitted or truncated: above the configured ceiling the
+ * server still refuses rather than shortening. The one part that is bounded is the rendered
+ * API structure, which prints the nodes this goal has something on and counts the rest
+ * (ST2 review 1, L1); {@link structure} itself holds every node.
  */
 export const GoalBriefing = Schema.Struct({
   targetId: Schema.String,

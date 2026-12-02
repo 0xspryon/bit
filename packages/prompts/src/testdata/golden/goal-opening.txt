@@ -139,7 +139,10 @@ HOW TO READ THE RECORD
    path under it, an operation (a method on a path, or one operation of a GraphQL,
    gRPC, JSON-RPC or MCP endpoint). Each line gives how many of this goal's
    observations are recorded on that node, and how many unfinished intents name it.
-   A path between two listed lines is a node too. No observation is printed there:
+   A path between two listed lines is a node too. The section lists the hosts, the
+   nodes this goal has an observation or an unfinished intent on, and the nodes above
+   those; a line "… N more nodes under <path>" counts the rest, and
+   read_surface(path, depth) lists them. No observation is printed there:
    read_node_observations(path) returns what is recorded on one node, and
    read_ancestor_observations(path) what is recorded above it, each one line an
    observation. Plan from claims, flows and open questions.

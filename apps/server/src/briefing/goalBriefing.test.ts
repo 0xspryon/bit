@@ -704,7 +704,21 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     // tested, and not on the one it only used (thin briefing 2, surface tree ST2).
     expect(text).toContain("[flow: POST /cart/coupon → POST /login]");
     expect(text).toContain("- POST shop.test:8080/cart/coupon · 1 observation");
-    expect(text).toContain("- POST shop.test:8080/login · no observations");
+    // What the goal has nothing on is counted under its parent, not printed (ST2 review 1,
+    // L1): /login with its operation under the host, the checkout under /cart, and the
+    // whole of the other host under that host.
+    expect(text).not.toContain("- POST shop.test:8080/login");
+    expect(text).toContain(
+      [
+        "- other.test:8080 · no observations",
+        "- … 2 more nodes under other.test:8080, no observations of this goal",
+        "- shop.test:8080 · no observations here, 1 below · 1 intent",
+        "- shop.test:8080/cart · no observations here, 1 below",
+        "- POST shop.test:8080/cart/coupon · 1 observation",
+        "- … 2 more nodes under shop.test:8080/cart, no observations of this goal",
+        "- … 2 more nodes under shop.test:8080, no observations of this goal",
+      ].join("\n"),
+    );
     // Login was only used, checkout never linked: both untested; the out-of-scope admin
     // endpoint and the host asset are not endpoints in scope.
     expect(read.first.briefing.untestedEndpoints?.inScope).toBe(3);
@@ -844,14 +858,16 @@ describe("the untested-endpoints hint is bounded (goal port G1)", () => {
       "## Untested known endpoints (17 of 17 in scope) — a hint",
     );
     expect(read.rendered).toContain("- … and 2 more");
-    // The hint is bounded; the API structure above it is the whole tree, one line a node.
+    // The hint is bounded, and so is the API structure above it: an endpoint this goal
+    // has nothing on is counted there, not printed (ST2 review 1, L1).
     const hint = read.rendered.slice(
       read.rendered.indexOf("## Untested known endpoints"),
     );
     expect(hint).toContain("item-15");
     expect(hint).not.toContain("item-16");
-    expect(read.rendered).toContain(
-      "- GET shop.test:8080/api/item-16 · no observations",
+    expect(read.rendered).not.toContain("item-16");
+    expect(read.rendered).toMatch(
+      /^- … \d+ more nodes under shop\.test:8080, no observations of this goal$/mu,
     );
   });
 });

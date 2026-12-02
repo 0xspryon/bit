@@ -25,10 +25,13 @@
  *    its flow, what supersedes it, and whether it is new since the previous round;
  * 4. **API structure** (surface tree ST2): the target's surface tree as this goal sees it,
  *    one line per node with counts and no observation — `read_node_observations(path)`
- *    returns what is recorded on one — then the "untested known endpoints" hint.
+ *    returns what is recorded on one — then the "untested known endpoints" hint. The one
+ *    section with a bound (ST2 review 1, L1; {@link structureLines}): the nodes this goal
+ *    has something on and those above them, the rest counted, 150 lines at most.
  *
- * `read_observation(observation_id)` returns any observation's full record. Nothing is
- * omitted. Above the configured ceiling the build still **refuses** rather than shortening.
+ * `read_observation(observation_id)` returns any observation's full record. No intent and
+ * no observation is omitted. Above the configured ceiling the build still **refuses** rather
+ * than shortening.
  *
  * **What G2 gave up: the stable prefix.** The old order put every observation first and
  * every moving part after {@link PREPARATION_HEADING}, so a briefing extended the previous
@@ -594,7 +597,7 @@ export const renderGoalBriefing = (briefing: GoalBriefing): string => {
     ``,
     `## API structure`,
     ``,
-    ...structureLines(briefing.structure, { folded: true }),
+    ...structureLines(briefing.structure, { briefing: true }),
   );
   lines.push(...renderUntestedEndpoints(briefing));
 
@@ -808,6 +811,9 @@ const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {
 const observationsWord = (count: number): string =>
   `${String(count)} observation${count === 1 ? "" : "s"}`;
 
+/** How many lines the briefing's API structure prints before it is cut (ST2 review 1, L1). */
+export const STRUCTURE_MAX_LINES = 150;
+
 /**
  * The API structure (surface tree ST2): the target's surface tree as one goal sees it, one
  * line per node, parents before their children — the node's path, how many of the goal's
@@ -815,35 +821,39 @@ const observationsWord = (count: number): string =>
  * how many unfinished intents name it. No observation is printed: what is recorded on a
  * node is `read_node_observations(path)`. What "Coverage by asset" was before the tree.
  *
- * The briefing's section and the goal agent's `read_surface` print these same lines. Every
- * line carries its whole path, never an indented fragment: a path is what an agent copies
- * into a read or an intent's `nodes`, and it is matched exactly.
+ * The briefing's section and `read_surface` print these same lines. Every line carries its
+ * whole path, never an indented fragment: a path is what an agent copies into a read or an
+ * intent's `nodes`, and it is matched exactly.
  *
- * `folded` (the briefing) leaves out a node that only leads somewhere: nothing recorded on
- * it, no intent naming it, and exactly one node under it — `/api`, then `/api/orders`, on
- * the way to `GET /api/orders/{id}`. Such a node is still a node and can be read and named;
- * it would only repeat its child's count. A host is always printed.
+ * ## The briefing's form is bounded (ST2 review 1, L1)
+ *
+ * `read_surface` prints every node it was asked for. The briefing (`briefing: true`) is
+ * pushed into every round of every goal of the target, so it prints what this goal has to
+ * do with the tree and counts the rest:
+ *
+ * - **Lines only for** the hosts, the nodes the goal has an observation or an unfinished
+ *   intent on, and the nodes above those.
+ * - **Every other node is counted**, in one line after what is printed under its parent:
+ *   `… N more nodes under <parent>, no observations of this goal`. A whole target another
+ *   goal mapped is then one line a host. `read_surface(path, depth)` lists them.
+ * - **A node that only leads somewhere is left out**, as before: nothing recorded on it,
+ *   no intent naming it, and exactly one node under it — `/api`, then `/api/orders`, on
+ *   the way to `GET /api/orders/{id}`. Such a node is still a node and can be read and
+ *   named; it would only repeat its child's count. A host is always printed.
+ * - **At most {@link STRUCTURE_MAX_LINES} lines.** Past that the section is cut, in tree
+ *   order, and its last line says how many lines were left out and names `read_surface`.
+ *   Unbounded, a target of some thousand nodes took the briefing past its ceiling and
+ *   every goal of that target lost its rounds.
  */
 export const structureLines = (
   structure: readonly SurfaceStructureNode[],
-  options: { readonly folded?: boolean } = {},
+  options: { readonly briefing?: boolean } = {},
 ): readonly string[] => {
   if (structure.length === 0)
     return [
       `- none: nothing is recorded of this target's API yet. Nodes appear when an asset or an observation is recorded.`,
     ];
-  const leadsOnly = (node: SurfaceStructureNode, index: number): boolean => {
-    if (node.depth === 0 || node.observations > 0 || node.intents > 0)
-      return false;
-    let children = 0;
-    for (const below of structure.slice(index + 1)) {
-      if (below.depth <= node.depth) break;
-      if (below.depth === node.depth + 1) children += 1;
-    }
-    return children === 1;
-  };
-  return structure.flatMap((node, index) => {
-    if (options.folded === true && leadsOnly(node, index)) return [];
+  const lineOf = (node: SurfaceStructureNode): string => {
     const parts = [
       node.path,
       node.observationsBelow === 0
@@ -858,8 +868,79 @@ export const structureLines = (
       parts.push(
         `${String(node.intents)} intent${node.intents === 1 ? "" : "s"}`,
       );
-    return [`- ${parts.join(" · ")}`];
-  });
+    return `- ${parts.join(" · ")}`;
+  };
+  if (options.briefing !== true) return structure.map(lineOf);
+
+  // Each node's parent, by index: the list is parents before their children.
+  const parentOf: number[] = [];
+  const open: number[] = [];
+  for (const [index, node] of structure.entries()) {
+    while ((structure[open.at(-1) ?? -1]?.depth ?? -1) >= node.depth)
+      open.pop();
+    parentOf.push(open.at(-1) ?? -1);
+    open.push(index);
+  }
+  // From the last node up, so a node's own totals are whole before its parent's take them:
+  // how many nodes it is with those below it, how many intents name it or one below it,
+  // and how many nodes are directly under it.
+  const size = structure.map(() => 1);
+  const intentsBelow = structure.map((node) => node.intents);
+  const children = structure.map(() => 0);
+  for (let index = structure.length - 1; index >= 0; index -= 1) {
+    const parent = parentOf[index] ?? -1;
+    if (parent < 0) continue;
+    size[parent] = (size[parent] ?? 0) + (size[index] ?? 0);
+    intentsBelow[parent] =
+      (intentsBelow[parent] ?? 0) + (intentsBelow[index] ?? 0);
+    children[parent] = (children[parent] ?? 0) + 1;
+  }
+  // What the goal has to do with: a host, or anything of its own on the node or below it.
+  const kept = structure.map(
+    (node, index) =>
+      node.depth === 0 ||
+      node.observationsBelow > 0 ||
+      (intentsBelow[index] ?? 0) > 0,
+  );
+  // The rest, counted on the nearest printed node above: a node that is not kept has
+  // nothing kept under it, so its whole subtree goes into one number.
+  const more = structure.map(() => 0);
+  for (const [index] of structure.entries()) {
+    const parent = parentOf[index] ?? -1;
+    if (parent < 0 || kept[index] === true || kept[parent] !== true) continue;
+    more[parent] = (more[parent] ?? 0) + (size[index] ?? 0);
+  }
+  const lines: string[] = [];
+  /** The printed nodes whose own lines are not all out yet, outermost first. */
+  const pending: number[] = [];
+  const closeTo = (depth: number): void => {
+    while ((structure[pending.at(-1) ?? -1]?.depth ?? -1) >= depth) {
+      const index = pending.pop() ?? -1;
+      const count = more[index] ?? 0;
+      if (count > 0)
+        lines.push(
+          `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${structure[index]?.path ?? ""}, no observations of this goal`,
+        );
+    }
+  };
+  for (const [index, node] of structure.entries()) {
+    if (kept[index] !== true) continue;
+    closeTo(node.depth);
+    pending.push(index);
+    const leadsOnly =
+      node.depth > 0 &&
+      node.observations === 0 &&
+      node.intents === 0 &&
+      children[index] === 1;
+    if (!leadsOnly) lines.push(lineOf(node));
+  }
+  closeTo(0);
+  if (lines.length <= STRUCTURE_MAX_LINES) return lines;
+  const left = lines.length - STRUCTURE_MAX_LINES;
+  return [
+    ...lines.slice(0, STRUCTURE_MAX_LINES),
+    `- … ${String(left)} more line${left === 1 ? "" : "s"} left out: this section stops at ${String(STRUCTURE_MAX_LINES)}. read_surface(path, depth) lists any part of the tree.`,
+  ];
 };
 
 /**

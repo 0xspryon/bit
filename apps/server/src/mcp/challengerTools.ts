@@ -39,6 +39,7 @@ import { ReadIntent } from "./intentRead";
 import {
   ReadAncestorObservations,
   ReadNodeObservations,
+  ReadSurface,
   surfaceReads,
 } from "./surfaceReads";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
@@ -135,7 +136,10 @@ export const ChallengerToolkit = roleToolkit("challenger", {
   read_intent: ReadIntent,
   list_observations: ListObservations,
   read_observation: ReadObservation,
-  // What the goal recorded on a node and on its ancestors (surface tree ST2).
+  // The surface tree (surface tree ST2): its skeleton on demand (the briefing prints only
+  // the part this goal has something on — ST2 review 1, L1), and what the goal recorded
+  // on a node and on its ancestors.
+  read_surface: ReadSurface,
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -246,6 +250,7 @@ export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
             );
           }),
           ...graphReads(stores),
+          read_surface: surface.read_surface,
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
         }),

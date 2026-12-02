@@ -54,8 +54,9 @@
  * The same four read the target's surface tree (surface tree ST2): what their goal recorded
  * on one node (`read_node_observations`) and on its ancestors
  * (`read_ancestor_observations`), each with a cursor the agent holds, and one observation
- * in full (`read_observation`). The goal agent also reads the tree's skeleton on demand
- * (`read_surface`); a planner stage has it in its briefing.
+ * in full (`read_observation`). The goal agent and every planner stage also read the tree's
+ * skeleton on demand (`read_surface`): a planner's briefing prints only the part its goal
+ * has something on and counts the rest (ST2 review 1, L1), so the rest must be readable.
  *
  * Browser-safe: no imports beyond the contracts.
  */
@@ -101,6 +102,7 @@ export const ROLE_TOOLS = {
     "read_intent",
     "list_observations",
     "read_observation",
+    "read_surface",
     "read_node_observations",
     "read_ancestor_observations",
     "list_open_questions",
@@ -133,6 +135,7 @@ export const ROLE_TOOLS = {
     "read_intent",
     "list_observations",
     "read_observation",
+    "read_surface",
     "read_node_observations",
     "read_ancestor_observations",
     "list_open_questions",
