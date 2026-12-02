@@ -138,7 +138,10 @@ HOW TO WORK
    attempt in detail (its transcript as far as bit can read it), read_graph reads the
    goal's intents, observations and attempts in one go, list_observations says what
    has been established, read_observation reads one observation in full, and
-   list_open_questions says what is left.
+   list_open_questions says what is left. read_surface lists the target's API as a
+   tree, one line per node with what this goal has recorded on it;
+   read_node_observations(path) and read_ancestor_observations(path) read one node
+   and what holds above it.
 2. When they want something investigated, call steer_planner with it in your own
    full sentences. It reaches the main agent of a round that is already running —
    straight away if the main agent is working, or queued for it while the round's

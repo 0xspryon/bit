@@ -36,7 +36,10 @@ HOW TO WORK
    attempt in detail (its transcript as far as bit can read it), read_graph reads the
    goal's intents, observations and attempts in one go, list_observations says what
    has been established, read_observation reads one observation in full, and
-   list_open_questions says what is left.
+   list_open_questions says what is left. read_surface lists the target's API as a
+   tree, one line per node with what this goal has recorded on it;
+   read_node_observations(path) and read_ancestor_observations(path) read one node
+   and what holds above it.
 2. When they want something investigated, call steer_planner with it in your own
    full sentences. It reaches the main agent of a round that is already running —
    straight away if the main agent is working, or queued for it while the round's
@@ -132,8 +135,14 @@ HOW TO READ THE RECORD
 2. The full record — setup, cases, actors, ordered actions, interpretation,
    limitations — is read_observation(observation_id). Read it before you build on an
    observation, close against it or contradict it.
-3. "Coverage by asset" is a lookup of what was tested where and how it came out.
-   Plan from claims, flows and open questions.
+3. "API structure" is the target's surface as a tree, one line per node: a host, a
+   path under it, an operation (a method on a path, or one operation of a GraphQL,
+   gRPC, JSON-RPC or MCP endpoint). Each line gives how many of this goal's
+   observations are recorded on that node, and how many unfinished intents name it.
+   A path between two listed lines is a node too. No observation is printed there:
+   read_node_observations(path) returns what is recorded on one node, and
+   read_ancestor_observations(path) what is recorded above it, each one line an
+   observation. Plan from claims, flows and open questions.
 4. Open questions: uninvestigated open questions are the first candidates for new
    directions: each is a gap a worker named and nobody has tested. To take one on, put
    its exact address (obs_…#uN) in addresses_dimensions — create_exploration_intent's

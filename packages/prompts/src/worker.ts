@@ -58,7 +58,9 @@ When one URL carries many operations — a GraphQL endpoint, a JSON-RPC or gRPC 
 MCP server — say which operation an entry is about, in its operation field:
 { url, method, relation, operation: { protocol: "graphql", key: "Mutation.refundOrder" } }.
 The key is the operation in its protocol's own form: graphql Query.orders; grpc
-/package.Service/Method; jsonrpc the body's method, orders.refund; mcp tools/call <tool name>.
+/package.Service/Method; jsonrpc the body's method, orders.refund; mcp tools/call <tool name>,
+resources/read <uri template> (order://{id}, never the one order you read) or
+prompts/get <prompt name>.
 List that endpoint once per operation you tested or used. Leave operation out for a plain
 HTTP endpoint. A key bit cannot read refuses the whole observation, like a URL it cannot read.`;
 

@@ -99,11 +99,11 @@ export const SAMPLE_BRIEFING = [
   "- obs_000009_att-2 · negative · as buyer-a · result: The second SAVE10 on order 41 was refused. · [flow: POST /login → POST /cart/{id}/coupon] · superseded by obs_000012_att-3",
   "- obs_000012_att-3 · negative · as buyer-a · result: A second order was refused SAVE10 at checkout. · [flow: POST /login → POST /cart/{id}/coupon → POST /checkout] · new",
   "",
-  "## Coverage by asset",
+  "## API structure",
   "",
-  "### shop.bit-demo.test:443",
-  "#### POST /cart/{id}/coupon — 2 endpoints: /cart/41/coupon, /cart/42/coupon",
-  "- obs_000009_att-2 negative (superseded by obs_000012_att-3) [/cart/41/coupon], obs_000012_att-3 negative [/cart/42/coupon]",
+  "- shop.bit-demo.test:443 · no observations here, 2 below",
+  "- POST shop.bit-demo.test:443/cart/{id}/coupon · 2 observations · 1 intent",
+  "- POST shop.bit-demo.test:443/checkout · no observations",
 ].join("\n");
 
 /** Two earlier stages' drafts, in `renderDrafts`' own shape. */

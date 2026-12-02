@@ -198,12 +198,14 @@ describe("the rules for reading the record live in the role protocol (thin brief
     }
   });
 
-  test("they say what a line is, where the full record is, that coverage is a lookup, how to take a question on, what a rejection closes, and that the hint is a hint", () => {
+  test("they say what a line is, where the full record is, what the API structure is and how a node is read, how to take a question on, what a rejection closes, and that the hint is a hint", () => {
     for (const needle of [
       "result:",
       "tested claim:",
       "read_observation",
-      "Coverage by asset",
+      "API structure",
+      "read_node_observations(path)",
+      "read_ancestor_observations(path)",
       "addresses_dimensions",
       "rejected",
       "that exact question",
