@@ -164,7 +164,7 @@ import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
 import { intentResultOf } from "../briefing/intentResult";
 import type { WindDownWhy } from "../persistence/windDownStore";
 import { SessionTasks } from "../agent/sessionTasks";
-import { plannerTask } from "../agent/taskContent";
+import { butlerTask, plannerTask } from "../agent/taskContent";
 import { WorkerActivity } from "../run/workerActivity";
 import { thinkingOptions } from "../harness/modelOptions";
 import { HarnessResolver, type ResolvedHarness } from "../harness/resolver";
@@ -1437,13 +1437,22 @@ const make = Effect.fnUntraced(function* (options?: {
           tasks.register({
             key,
             role: plan.kind,
-            read: plannerTask(store, {
-              role: plan.kind,
-              goalId: input.goalId,
-              roundId,
-              stage: plan.stage,
-              briefing,
-            }),
+            // The butler's task is its inbox alone, at one revision (`taskContent.ts`).
+            read:
+              plan.kind === "butler"
+                ? butlerTask(store, {
+                    goalId: input.goalId,
+                    roundId,
+                    stage: plan.stage,
+                    briefing,
+                  })
+                : plannerTask(store, {
+                    role: plan.kind,
+                    goalId: input.goalId,
+                    roundId,
+                    stage: plan.stage,
+                    briefing,
+                  }),
           }),
           (registration) => registration.release,
         );

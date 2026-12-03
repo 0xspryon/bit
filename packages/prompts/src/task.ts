@@ -101,9 +101,28 @@ export const workerTaskBody = (input: {
   graph: { neighbours: input.neighbours },
 });
 
+/**
+ * The butler's task (surface tree ST3b-1): its goal and its inbox, and **no intent list**. It
+ * plans nothing, and the workers it may steer or stop are in the inbox with their intents.
+ * Leaving the graph out is also what keeps its task at one revision: stopping a worker puts
+ * that worker's intent back to open, and a task that listed the intents would then be a new
+ * revision the butler had to read before its next call — a round trip its own work caused.
+ */
+export const butlerTaskBody = (input: {
+  readonly goal: TaskGoal;
+  readonly roundId: string;
+  readonly stage: number;
+  readonly briefing: string;
+}) => ({
+  role: "butler",
+  goal: input.goal,
+  round: { id: input.roundId, stage: input.stage },
+  briefing: input.briefing,
+});
+
 /** A planner stage's task: the whole graph's intents and the stage's briefing. */
 export const plannerTaskBody = (input: {
-  readonly role: "main" | "challenger" | "butler";
+  readonly role: "main" | "challenger";
   readonly goal: TaskGoal;
   readonly roundId: string;
   readonly stage: number;

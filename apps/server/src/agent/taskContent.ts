@@ -10,12 +10,21 @@
  *   and the stage's briefing (the round brief, or the challenger stage brief with earlier
  *   drafts). A new revision when an intent is added, reworded or changes status — the
  *   session's own writes excepted (`sessionTasks.ts`).
+ * - **Butler** (surface tree ST3b-1): the goal and its inbox, built once when the round
+ *   opened. **One revision for the whole stage**: nothing in it follows the graph, so the
+ *   butler's own stop — which puts a worker's intent back to open a moment after the tool
+ *   answered — does not close its gate again.
  * - **Goal agent**: its goal, and the goal's intents for orientation. A new revision when the
  *   goal itself changes: its objective or its status.
  *
  * Every read is bit's state now, read outside any transaction.
  */
-import { goalTaskBody, plannerTaskBody, workerTaskBody } from "@bit/prompts";
+import {
+  butlerTaskBody,
+  goalTaskBody,
+  plannerTaskBody,
+  workerTaskBody,
+} from "@bit/prompts";
 import type { StoredGoal, StoredIntent } from "../persistence/store";
 import type { ObservationStore } from "../persistence/store";
 import { Effect } from "effect";
@@ -80,11 +89,34 @@ export const workerTask = (
     };
   });
 
+/** The butler's task: its goal and its inbox; one revision (this module's header). */
+export const butlerTask = (
+  store: Store,
+  input: {
+    readonly goalId: string;
+    readonly roundId: string;
+    readonly stage: number;
+    readonly briefing: string;
+  },
+): Effect.Effect<TaskContent, unknown> =>
+  Effect.gen(function* () {
+    const goal = yield* store.loadGoal(input.goalId);
+    return {
+      task: butlerTaskBody({
+        goal: goalView(goal, input.goalId),
+        roundId: input.roundId,
+        stage: input.stage,
+        briefing: input.briefing,
+      }),
+      fingerprint: fingerprintOf(["butler", input.roundId]),
+    };
+  });
+
 /** A planner stage's task: the whole graph's intents and the stage's briefing. */
 export const plannerTask = (
   store: Store,
   input: {
-    readonly role: "main" | "challenger" | "butler";
+    readonly role: "main" | "challenger";
     readonly goalId: string;
     readonly roundId: string;
     readonly stage: number;

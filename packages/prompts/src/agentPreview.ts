@@ -52,6 +52,7 @@ import {
 } from "./roleSystemPrompt";
 import {
   goalTaskBody,
+  butlerTaskBody,
   plannerTaskBody,
   readTaskText,
   taskReadyMessage,
@@ -158,13 +159,11 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
       task: {
         text: readTaskText(
           1,
-          plannerTaskBody({
-            role,
+          butlerTaskBody({
             goal: SAMPLE_TASK_GOAL,
             roundId: "rnd_sample4",
             stage: 0,
             briefing,
-            intents: SAMPLE_INTENTS,
           }),
         ),
         briefing,
