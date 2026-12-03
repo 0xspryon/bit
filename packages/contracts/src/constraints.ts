@@ -107,8 +107,14 @@ export const ConstraintView = Schema.Struct({
   /** The worker that proposed it; null for one the operator wrote. */
   proposer: Schema.NullOr(ConstraintProposer),
   evidence: Schema.Array(ConstraintEvidence),
-  /** The butler's reason for sending it to the operator. */
+  /** Why it was sent to the operator, in the words of whoever sent it (`sentBy`). */
   remark: Schema.NullOr(Schema.String),
+  /**
+   * Who sent one waiting for the operator: its goal's butler, or its goal's end before the
+   * butler judged it (surface tree ST3c, L6). Null on an approved one, and on one that
+   * waited before this was recorded.
+   */
+  sentBy: Schema.NullOr(Schema.Literals(["butler", "goal_end"])),
   /** The approved constraint the butler judged it a duplicate of, when it still exists. */
   duplicateOf: Schema.NullOr(
     Schema.Struct({

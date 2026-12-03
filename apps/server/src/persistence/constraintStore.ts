@@ -229,6 +229,8 @@ const ConstraintRow = Schema.Struct({
   intent_id: Schema.NullOr(Schema.String),
   attempt_id: Schema.NullOr(Schema.String),
   remark: Schema.NullOr(Schema.String),
+  /** Who sent one waiting for the operator (0045): its butler, or its goal's end. */
+  sent_by: Schema.NullOr(Schema.Literals(["butler", "goal_end"])),
   duplicate_of: Schema.NullOr(Schema.String),
   decided_by: Schema.NullOr(Schema.String),
   created_at: Schema.Finite,
@@ -355,7 +357,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     Result: ConstraintRow,
     execute: ({ targetId, status }) =>
       sql`SELECT id, node_id, kind, rule, why, status, goal_id, intent_id, attempt_id,
-                 remark, duplicate_of, decided_by, created_at, decided_at, edited_at
+                 remark, sent_by, duplicate_of, decided_by, created_at, decided_at, edited_at
             FROM constraints
            WHERE target_id = ${targetId} AND status = ${status}
            ORDER BY created_at, id`,
@@ -366,7 +368,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     Result: ConstraintRow,
     execute: ({ targetId, id }) =>
       sql`SELECT id, node_id, kind, rule, why, status, goal_id, intent_id, attempt_id,
-                 remark, duplicate_of, decided_by, created_at, decided_at, edited_at
+                 remark, sent_by, duplicate_of, decided_by, created_at, decided_at, edited_at
             FROM constraints WHERE id = ${id} AND target_id = ${targetId}`,
   });
 
@@ -903,6 +905,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
                     },
               evidence: evidence.get(row.id) ?? [],
               remark: row.remark,
+              sentBy: row.sent_by,
               duplicateOf:
                 duplicate === undefined
                   ? null
@@ -1410,6 +1413,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             }
             yield* inTx(sql`UPDATE constraints
                   SET status = 'operator_review', remark = ${input.remark},
+                      sent_by = 'butler',
                       duplicate_of = ${input.decision === "duplicate" ? input.duplicateOf : null}
                 WHERE id = ${id}`);
             status = "operator_review";

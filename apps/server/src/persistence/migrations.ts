@@ -3455,6 +3455,27 @@ const plannerNoteOutcomes = statements(
 );
 
 /**
+ * `0045`: **a rule waiting for the operator says who sent it** (surface tree ST3c, L6).
+ *
+ * A proposal reaches `operator_review` two ways: its goal's butler sends it on, or its goal
+ * ends before the butler judged it (0044's sibling for notes). **`constraints.sent_by`** says
+ * which — `butler` or `goal_end` — so the Constraints view does not credit the butler with
+ * a goal's end. Rows already waiting are backfilled: the goal's end wrote its fixed remark,
+ * and every other way there was the butler. A decided row keeps null: who sent it was not
+ * recorded before this, and nothing reads it once the operator has decided.
+ */
+const constraintSentBy = statements(
+  `ALTER TABLE constraints ADD COLUMN sent_by TEXT
+     CHECK (sent_by IS NULL OR sent_by IN ('butler', 'goal_end'))`,
+  `UPDATE constraints
+      SET sent_by = CASE
+            WHEN remark = 'its goal ended before its butler judged it' THEN 'goal_end'
+            ELSE 'butler'
+          END
+    WHERE status = 'operator_review'`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3517,6 +3538,7 @@ export const MIGRATIONS: Record<
   "0042_constraints": constraints,
   "0043_constraint_node_path": constraintNodePath,
   "0044_planner_note_outcomes": plannerNoteOutcomes,
+  "0045_constraint_sent_by": constraintSentBy,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

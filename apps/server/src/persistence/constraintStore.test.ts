@@ -567,16 +567,24 @@ describe("a target's constraints", () => {
         each.rule,
         each.remark,
         each.duplicateOf?.id ?? null,
+        each.sentBy,
       ]),
     ).toEqual([
-      ["policy", "Never send DELETE here.", null, null],
+      ["policy", "Never send DELETE here.", null, null, "butler"],
       [
         "behavioural",
         "20 rps; 429 = wait.",
         "Says the same as the approved rate limit.",
         read.ids.behavioural,
+        "butler",
       ],
-      ["behavioural", "Maybe 5 rps?", "One 429 is not a measured limit.", null],
+      [
+        "behavioural",
+        "Maybe 5 rps?",
+        "One 429 is not a measured limit.",
+        null,
+        "butler",
+      ],
     ]);
     expect(read.view.waiting[1]?.duplicateOf).toMatchObject({
       rule: "Twenty requests a second per session; a 429 means wait.",
@@ -1512,7 +1520,8 @@ describe("a goal that ends (ST3c, L6 and item 16)", () => {
             sql<{
               status: string;
               remark: string | null;
-            }>`SELECT status, remark FROM constraints WHERE id = ${id}`,
+              sent_by: string | null;
+            }>`SELECT status, remark, sent_by FROM constraints WHERE id = ${id}`,
             (rows) => rows[0],
           );
         const paused = yield* statusOf(mine.id);
@@ -1542,15 +1551,38 @@ describe("a goal that ends (ST3c, L6 and item 16)", () => {
           noteId: note.noteId,
           event: JSON.parse(ended[0]?.payload ?? "null") as unknown,
           inbox: yield* store.plannerNotes(GOAL),
+          // The operator's card says who sent it (0045): the goal's end, not the butler.
+          view: (yield* store.constraintsView(T)).waiting.map((row) => ({
+            id: row.id,
+            sentBy: row.sentBy,
+            remark: row.remark,
+          })),
+          mineId: mine.id,
         };
       }),
     );
-    expect(read.paused).toEqual({ status: "pending", remark: null });
+    expect(read.paused).toEqual({
+      status: "pending",
+      remark: null,
+      sent_by: null,
+    });
     expect(read.mine).toEqual({
       status: "operator_review",
       remark: "its goal ended before its butler judged it",
+      sent_by: "goal_end",
     });
-    expect(read.theirs).toEqual({ status: "pending", remark: null });
+    expect(read.theirs).toEqual({
+      status: "pending",
+      remark: null,
+      sent_by: null,
+    });
+    expect(read.view).toEqual([
+      {
+        id: read.mineId,
+        sentBy: "goal_end",
+        remark: "its goal ended before its butler judged it",
+      },
+    ]);
     expect(read.notes).toEqual([
       {
         goal_id: GOAL,

@@ -573,7 +573,8 @@
       </dl>
       <p class="remark" data-part="remark">
         {waitingReason(constraint)}
-        {#if constraint.remark !== null}
+        <!-- A goal's end is not the butler's: its fixed remark is the line above (ST3c, L6). -->
+        {#if constraint.remark !== null && constraint.sentBy !== "goal_end"}
           <span class="butler-remark">The butler: “{constraint.remark}”</span>
         {/if}
       </p>

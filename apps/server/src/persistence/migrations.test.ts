@@ -1473,6 +1473,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [42, "constraints"],
       [43, "constraint_node_path"],
       [44, "planner_note_outcomes"],
+      [45, "constraint_sent_by"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -5415,5 +5416,52 @@ describe("0044: a note says who acted on it, and a goal's end closes the waiting
       `('e', 'g', 't', 5, 's', 'o5', 'x', 1, 'goal_ended', '', NULL, 2)`,
     ])
       expect((await write(bad))._tag).toBe("Failure");
+  });
+});
+
+describe("0045: a rule waiting for the operator says who sent it (ST3c, L6)", () => {
+  test("a waiting rule is backfilled from its remark: the goal's end's own words, or the butler; a decided one keeps null", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 45,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(
+      path,
+      (sql) =>
+        sql`INSERT INTO constraints (id, target_id, node_id, kind, rule, status,
+              created_by, goal_id, attempt_id, remark, created_at)
+            VALUES
+              ('con-ended', 't', NULL, 'behavioural', 'One a minute.', 'operator_review',
+                'worker', 'g', 'a-1', 'its goal ended before its butler judged it', 1),
+              ('con-butler', 't', NULL, 'policy', 'No admin.', 'operator_review',
+                'worker', 'g', 'a-2', NULL, 2),
+              ('con-decided', 't', NULL, 'behavioural', 'Wait on 429.', 'approved',
+                'worker', 'g', 'a-3', 'Not sure.', 3)`,
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          sent_by: string | null;
+        }>`SELECT id, sent_by FROM constraints ORDER BY created_at`,
+    );
+    expect(after).toEqual([
+      { id: "con-ended", sent_by: "goal_end" },
+      { id: "con-butler", sent_by: "butler" },
+      { id: "con-decided", sent_by: null },
+    ]);
+    const refused = await withSql(path, (sql) =>
+      Effect.result(
+        sql`UPDATE constraints SET sent_by = 'operator' WHERE id = 'con-ended'`,
+      ),
+    );
+    expect(refused._tag).toBe("Failure");
   });
 });

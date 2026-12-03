@@ -8306,7 +8306,8 @@ const makeStore = Effect.fnUntraced(function* () {
             WHERE goal_id = ${input.goalId} AND state = 'waiting'
             RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
       const handedOn = yield* sql<{ id: string }>`UPDATE constraints
-            SET status = 'operator_review', remark = ${GOAL_ENDED_PROPOSAL_REMARK}
+            SET status = 'operator_review', remark = ${GOAL_ENDED_PROPOSAL_REMARK},
+                sent_by = 'goal_end'
             WHERE goal_id = ${input.goalId} AND status = 'pending'
             RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
       // The wind-down (slice 6d), in the same transaction: what runs is asked to wrap up.
