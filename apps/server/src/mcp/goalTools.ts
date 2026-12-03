@@ -548,8 +548,15 @@ export const SendPlannerNoteOutcome = Schema.Struct({
   note_id: Schema.String,
   /** "Note #3": its number in this goal. */
   number: Schema.Int,
-  /** Always `waiting` when sent: only a round's butler or main agent resolves a note. */
-  state: Schema.Literals(["waiting", "adopted", "declined"]),
+  /** Always `waiting` when sent: only a round's butler or main agent resolves a note. A
+   * replay says what it is now, `done` (the butler's) and `goal_ended` included. */
+  state: Schema.Literals([
+    "waiting",
+    "adopted",
+    "declined",
+    "done",
+    "goal_ended",
+  ]),
   /** A round running now, which will NOT see this note; null when none runs. */
   running_round_number: Schema.NullOr(Schema.Int),
   replayed: Schema.Boolean,

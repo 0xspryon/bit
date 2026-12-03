@@ -723,14 +723,27 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       const number = count(event.payload, "number");
       const outcome = text(event.payload, "outcome");
       const reason = text(event.payload, "reason");
+      // Who acted (ST3c, item 17): the butler's `done`, or its decline, is not the main
+      // agent's. A record from before names no one and was the main agent's.
+      const who =
+        text(event.payload, "by") === "butler"
+          ? "The butler"
+          : "The main agent";
+      const intents =
+        (
+          (event.payload as { intentIds?: unknown } | null)?.intentIds as
+            string[] | undefined
+        )?.join(", ") ?? "intents";
       return {
         ...base,
         kind: "plan.note.resolved",
-        headline: `Note #${String(number)} ${outcome === "adopted" ? "adopted" : "declined"}`,
+        headline: `Note #${String(number)} ${outcome === "adopted" ? "adopted" : outcome === "done" ? "done" : "declined"}`,
         body:
           outcome === "adopted"
-            ? `The main agent adopted note #${String(number)} as ${((event.payload as { intentIds?: unknown } | null)?.intentIds as string[] | undefined)?.join(", ") ?? "intents"}.${reason === "" ? "" : ` ${reason}`}`
-            : `The main agent declined note #${String(number)}: ${reason}`,
+            ? `${who} adopted note #${String(number)} as ${intents}.${reason === "" ? "" : ` ${reason}`}`
+            : outcome === "done"
+              ? `${who} did note #${String(number)}, through ${intents}.${reason === "" ? "" : ` ${reason}`}`
+              : `${who} declined note #${String(number)}: ${reason}`,
         outcome: outcome === "" ? null : outcome,
       };
     }

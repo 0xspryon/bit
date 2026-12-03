@@ -107,21 +107,26 @@ export type PlannerQuestionView = typeof PlannerQuestionView.Type;
  * - `waiting` — sent, and not yet resolved. Waiting for the next round, or taken by a round
  *   that is running now.
  * - `adopted` — a main agent adopted it, naming intents of this goal.
- * - `declined` — a main agent declined it, saying why.
+ * - `declined` — a main agent (or the round's butler) declined it, saying why.
+ * - `done` — the round's butler carried it out, naming intents (ST3c, item 17): housekeeping
+ *   the butler acted on, not the main agent's adoption.
+ * - `goal_ended` — the goal ended while it waited (ST3c, item 16); no round resolved it.
  */
 export const PlannerNoteState = Schema.Literals([
   "waiting",
   "adopted",
   "declined",
+  "done",
+  "goal_ended",
 ]);
 export type PlannerNoteState = typeof PlannerNoteState.Type;
 
 /** How a note was resolved: by which round, with what, and why. */
 export const PlannerNoteResolutionView = Schema.Struct({
-  outcome: Schema.Literals(["adopted", "declined"]),
-  /** The main agent's reason. Required for `declined`; may be empty for `adopted`. */
+  outcome: Schema.Literals(["adopted", "declined", "done"]),
+  /** The agent's reason. Required for `declined`; may be empty otherwise. */
   reason: Schema.String,
-  /** The intents it was adopted as; empty for `declined`. */
+  /** The intents it was adopted as, or the butler's for `done`; empty for `declined`. */
   intentIds: Schema.Array(Schema.String),
   roundId: Schema.String,
   roundNumber: Schema.Int,
@@ -145,7 +150,7 @@ export const PlannerNoteView = Schema.Struct({
   chatTitle: Schema.NullOr(Schema.String),
   sentAt: EpochMillis,
   state: PlannerNoteState,
-  /** Set once a main agent resolved it, and only then. */
+  /** Set once a round resolved it, and only then: null while `waiting` and for `goal_ended`. */
   resolution: Schema.NullOr(PlannerNoteResolutionView),
   /** The rounds that took it, oldest first: more than one when a round ended without resolving it. */
   rounds: Schema.Array(

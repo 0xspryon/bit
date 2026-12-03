@@ -1477,3 +1477,95 @@ describe("an attempt that ends constraint_prohibited", () => {
     expect(read.later).toEqual([]);
   });
 });
+
+describe("a goal that ends (ST3c, L6 and item 16)", () => {
+  test("its pending proposals go to the operator, saying why, and its waiting notes close; a paused goal's wait, and nothing else moves", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        // goal-2, another goal of the target, with its own proposal: untouched by goal-1's end.
+        yield* seed(store, "attempt-8", "intent-8", { goalId: "goal-2" });
+        const mine = yield* propose(store, { nodePath: null });
+        const theirs = yield* propose(store, {
+          nodePath: null,
+          rule: "The export is rate limited to one a minute.",
+          by: caller("attempt-8", "intent-8"),
+        });
+        const writer = (goalId: string) => ({
+          callerScope: `goal/${goalId}`,
+          targetId: T,
+          goalId,
+        });
+        const note = yield* store.sendNote(writer(GOAL), {
+          operationId: "note-1",
+          text: "Stop testing the export.",
+          intentIds: [],
+        });
+        yield* store.sendNote(writer("goal-2"), {
+          operationId: "note-2",
+          text: "Look at refunds.",
+          intentIds: [],
+        });
+        // Paused first: a paused goal's proposals and notes wait (accepted in the brief).
+        yield* sql`UPDATE goals SET status = 'paused' WHERE id = ${GOAL}`;
+        const statusOf = (id: string) =>
+          Effect.map(
+            sql<{
+              status: string;
+              remark: string | null;
+            }>`SELECT status, remark FROM constraints WHERE id = ${id}`,
+            (rows) => rows[0],
+          );
+        const paused = yield* statusOf(mine.id);
+        yield* store.endGoal(
+          { callerScope: "host/shop", targetId: T },
+          {
+            operationId: "op-end",
+            goalId: GOAL,
+            status: "ended",
+            endedBy: "operator",
+            reason: "",
+          },
+        );
+        const notes = yield* sql<{
+          goal_id: string;
+          state: string;
+          outcome_reason: string | null;
+        }>`SELECT goal_id, state, outcome_reason FROM planner_notes ORDER BY goal_id`;
+        const ended = yield* sql<{
+          payload: string;
+        }>`SELECT payload FROM events WHERE kind = 'goal.ended'`;
+        return {
+          paused,
+          mine: yield* statusOf(mine.id),
+          theirs: yield* statusOf(theirs.id),
+          notes,
+          noteId: note.noteId,
+          event: JSON.parse(ended[0]?.payload ?? "null") as unknown,
+          inbox: yield* store.plannerNotes(GOAL),
+        };
+      }),
+    );
+    expect(read.paused).toEqual({ status: "pending", remark: null });
+    expect(read.mine).toEqual({
+      status: "operator_review",
+      remark: "its goal ended before its butler judged it",
+    });
+    expect(read.theirs).toEqual({ status: "pending", remark: null });
+    expect(read.notes).toEqual([
+      {
+        goal_id: GOAL,
+        state: "goal_ended",
+        outcome_reason: "The goal ended before it was acted on.",
+      },
+      { goal_id: "goal-2", state: "waiting", outcome_reason: null },
+    ]);
+    expect(read.inbox[0]).toMatchObject({
+      state: "goal_ended",
+      resolution: null,
+    });
+    expect(read.event).toMatchObject({
+      notesClosed: [read.noteId],
+      proposalsToOperator: [expect.any(String)],
+    });
+  });
+});

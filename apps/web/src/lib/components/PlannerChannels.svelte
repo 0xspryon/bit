@@ -13,7 +13,8 @@
    *   was sent, and its state on the right — the shared words of `noteState` (fix 1, M1), so
    *   Overview and the chat's card never disagree: waiting (with "start one with Plan next"
    *   only while the goal runs), being resolved in a running round, adopted → its intents,
-   *   declined with the planner's reason, or never resolved on a goal that ended. Resolved
+   *   declined with the planner's reason, done by the butler, or never acted on when the goal
+   *   ended (ST3c, items 16 and 17). Resolved
    *   ones fold under "N resolved".
    *
    * Times are relative ("2 h ago"), the exact time in the element's title.
@@ -96,7 +97,8 @@
     if (number === 0 || channels === undefined) return;
     const note = channels.notes.find((each) => each.number === number);
     if (note === undefined) return;
-    if (note.state !== "waiting") showResolved = true;
+    if (note.state !== "waiting" && note.state !== "goal_ended")
+      showResolved = true;
     void tick().then(() => {
       const entry = document.getElementById(noteAnchor(number));
       entry?.scrollIntoView({ block: "center" });
@@ -258,14 +260,14 @@
       <IconComment width="13" height="13" aria-hidden="true" />
       <h2 id="planner-notes">Notes to the planner</h2>
       {#if notes.waiting.length > 0}
-        <!-- On a goal that is over, nothing waits any more: they were never resolved. -->
+        <!-- On a goal that is over, nothing waits any more: they were never acted on. -->
         <span class="chip"
           >{notes.waiting.length}
           {app.openGoalView === undefined ||
           app.openGoalView.status === "running" ||
           app.openGoalView.status === "paused"
             ? "waiting"
-            : "never resolved"}</span
+            : "never acted on"}</span
         >
       {/if}
       <span class="spacer"></span>
@@ -345,7 +347,10 @@
           </p>
         {:else if note.resolution !== null}
           <p class="detail">
-            round {note.resolution.roundNumber} · main agent
+            round {note.resolution.roundNumber} · {note.resolution.outcome ===
+            "done"
+              ? "butler"
+              : "main agent"}
           </p>
         {:else if state.detail !== ""}
           <p class="detail">{state.detail}</p>

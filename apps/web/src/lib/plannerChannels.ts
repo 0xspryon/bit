@@ -55,15 +55,22 @@ export const questionGroups = (
   answered: questions.filter((question) => question.state === "answered"),
 });
 
-/** Waiting notes, then resolved ones, each newest first. */
+/**
+ * Waiting notes, then resolved ones, each newest first. A note the goal's end closed
+ * (`goal_ended`, ST3c item 16) stays with the waiting ones: no round resolved it, and on an
+ * ended goal that list reads "never acted on".
+ */
+const unresolved = (note: PlannerNoteView): boolean =>
+  note.state === "waiting" || note.state === "goal_ended";
+
 export const noteGroups = (
   notes: readonly PlannerNoteView[],
 ): {
   readonly waiting: readonly PlannerNoteView[];
   readonly resolved: readonly PlannerNoteView[];
 } => ({
-  waiting: notes.filter((note) => note.state === "waiting"),
-  resolved: notes.filter((note) => note.state !== "waiting"),
+  waiting: notes.filter(unresolved),
+  resolved: notes.filter((note) => !unresolved(note)),
 });
 
 /**
@@ -75,8 +82,9 @@ export const noteGroups = (
  *   held), a running round refuses Plan next until it ends (slice 4b L2), and a paused or
  *   ended goal starts none at all.
  * - **Being resolved in round N** — a round running now took it.
- * - **Never resolved** — the goal ended with it waiting.
- * - **Adopted** → its intents; **Declined**, with the planner's reason.
+ * - **Never acted on** — the goal ended with it waiting (ST3c, item 16).
+ * - **Adopted** → its intents; **Done** → the butler's intents (item 17); **Declined**,
+ *   with the agent's reason.
  */
 export interface NoteState {
   readonly tone: "waiting" | "running" | "adopted" | "declined" | "ended";
@@ -86,6 +94,13 @@ export interface NoteState {
   readonly detail: string;
 }
 
+/** A note its goal's end closed (ST3c, item 16), or one the goal ended over before 0044. */
+const NEVER_ACTED_ON: NoteState = {
+  tone: "ended",
+  pill: "Never acted on",
+  detail: "The goal ended before it was acted on.",
+};
+
 export const noteState = (
   note: PlannerNoteView,
   goalStatus: GoalStatus | undefined,
@@ -94,14 +109,20 @@ export const noteState = (
   neverStarted = false,
 ): NoteState => {
   if (note.resolution !== null) {
+    // The butler's `done` reads as done, not as the main agent's adoption (ST3c, item 17);
+    // it lists its intents the same way.
     return note.resolution.outcome === "adopted"
       ? { tone: "adopted", pill: "Adopted", detail: "" }
-      : {
-          tone: "declined",
-          pill: "Declined",
-          detail: note.resolution.reason,
-        };
+      : note.resolution.outcome === "done"
+        ? { tone: "adopted", pill: "Done", detail: "" }
+        : {
+            tone: "declined",
+            pill: "Declined",
+            detail: note.resolution.reason,
+          };
   }
+  // Closed by the goal's end (ST3c, item 16): the record says so, whatever the goal reads.
+  if (note.state === "goal_ended") return NEVER_ACTED_ON;
   const running = rounds.find(
     (round) =>
       round.status === "running" &&
@@ -118,11 +139,7 @@ export const noteState = (
     goalStatus !== "running" &&
     goalStatus !== "paused"
   )
-    return {
-      tone: "ended",
-      pill: "Never resolved",
-      detail: "The goal ended before a planner round resolved this note.",
-    };
+    return NEVER_ACTED_ON;
   // A round running now that did not take it: Plan next is refused until it ends, so the
   // note waits for the round after it (slice 4b L2).
   const busy = rounds.find((round) => round.status === "running");
@@ -173,15 +190,38 @@ export const notesCarried = (
 
 /**
  * What a round's entry says about the notes it took and did not resolve: never lost, they
- * went on to the next round.
+ * went on to the next round — unless the goal ended over them (ST3c, item 16), and then
+ * there was no next round, and the line says what closed them.
  */
 export const carriedLine = (carried: readonly RoundNoteView[]): string => {
-  const names = carried.map((note) => `#${String(note.number)}`).join(", ");
-  const one = carried.length === 1;
-  const waiting = carried.every((note) => note.state === "waiting");
-  return `${one ? "Note" : "Notes"} ${names} ${one ? "was" : "were"} not resolved in this round and went on to the next round${
-    waiting ? `, where ${one ? "it waits" : "they wait"} to be resolved` : ""
-  }.`;
+  const sentence = (
+    notes: readonly RoundNoteView[],
+    rest: (one: boolean) => string,
+  ): string => {
+    const names = notes.map((note) => `#${String(note.number)}`).join(", ");
+    const one = notes.length === 1;
+    return `${one ? "Note" : "Notes"} ${names} ${one ? "was" : "were"} not resolved in this round${rest(one)}.`;
+  };
+  const closed = carried.filter((note) => note.state === "goal_ended");
+  const onward = carried.filter((note) => note.state !== "goal_ended");
+  return [
+    ...(onward.length === 0
+      ? []
+      : [
+          sentence(
+            onward,
+            (one) =>
+              ` and went on to the next round${
+                onward.every((note) => note.state === "waiting")
+                  ? `, where ${one ? "it waits" : "they wait"} to be resolved`
+                  : ""
+              }`,
+          ),
+        ]),
+    ...(closed.length === 0
+      ? []
+      : [sentence(closed, () => "; the goal ended before it was acted on")]),
+  ].join(" ");
 };
 
 /** The live kind of a note sent from the goal chat: its card (A9 H2e). */

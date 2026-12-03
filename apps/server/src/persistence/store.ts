@@ -1086,6 +1086,16 @@ export type AttemptTerminalStatus = Exclude<AttemptExecutionStatus, "running">;
  * definite answer is allowed to refine it. Refining "we could not tell" into "it
  * failed" is new knowledge; overwriting "it succeeded" would be regression.
  */
+/** Why a note still waiting is closed when its goal ends (ST3c, item 16): what Overview shows. */
+export const GOAL_ENDED_NOTE_REASON = "The goal ended before it was acted on.";
+
+/**
+ * The remark on a proposal its goal's butler never judged, handed to the operator when the
+ * goal ends (ST3c, ST3b-2 review 1 L6). A paused goal's proposals wait for its butler.
+ */
+export const GOAL_ENDED_PROPOSAL_REMARK =
+  "its goal ended before its butler judged it";
+
 export const FINAL_ATTEMPT_STATUSES = [
   "succeeded",
   "failed",
@@ -8282,6 +8292,18 @@ const makeStore = Effect.fnUntraced(function* () {
           detail: `goal ${input.goalId} was ended by another call before this one could be recorded`,
         });
       }
+      // What the goal leaves undecided, closed with it (ST3c, items 7 and 16): a note still
+      // waiting will be taken by no round, and a proposal its butler never judged would
+      // otherwise wait for a butler that never comes — both said so, both visible.
+      const closedNotes = yield* sql<{ id: string }>`UPDATE planner_notes
+            SET state = 'goal_ended', resolved_at = ${endedAt},
+                outcome_reason = ${GOAL_ENDED_NOTE_REASON}
+            WHERE goal_id = ${input.goalId} AND state = 'waiting'
+            RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
+      const handedOn = yield* sql<{ id: string }>`UPDATE constraints
+            SET status = 'operator_review', remark = ${GOAL_ENDED_PROPOSAL_REMARK}
+            WHERE goal_id = ${input.goalId} AND status = 'pending'
+            RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
       // The wind-down (slice 6d), in the same transaction: what runs is asked to wrap up.
       // Ending during a pause's wind-down escalates it and keeps its clock.
       yield* startWindDownWithin(input.goalId, endedAt, {
@@ -8320,6 +8342,8 @@ const makeStore = Effect.fnUntraced(function* () {
           endedBy: input.endedBy,
           reason: input.reason,
           roundId: input.roundId ?? null,
+          notesClosed: closedNotes.map((row) => row.id),
+          proposalsToOperator: handedOn.map((row) => row.id),
         },
         recordedAt: endedAt,
       });

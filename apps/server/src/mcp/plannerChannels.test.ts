@@ -864,7 +864,7 @@ describe("the butler's channel tools (surface tree ST3b-1)", () => {
     ).toBe("waiting");
   });
 
-  test("it resolves the housekeeping note, naming the intent whose worker it acted on; the direction note is left, and the answer says so", async () => {
+  test("it resolves the housekeeping note, naming the intent whose worker it acted on; the note reads done, the butler's (ST3c, item 17); the direction note is left, and the answer says so", async () => {
     const adopted = await butler("resolve_planner_note", {
       operation_id: "op-b-housekeeping",
       note_id: housekeeping,
@@ -880,14 +880,27 @@ describe("the butler's channel tools (surface tree ST3b-1)", () => {
       unresolved_notes: [1],
     });
     const notes = await read((store) => store.plannerNotes(OTHER_GOAL));
+    // Who acted, in the record: the butler's adoption is stored `done`, never the main
+    // agent's `adopted` (ST3c, item 17); the event says so too.
     expect(notes.find((note) => note.number === 2)).toMatchObject({
-      state: "adopted",
+      state: "done",
       resolution: {
-        outcome: "adopted",
+        outcome: "done",
         intentIds: [seeded.otherIntentId],
         roundId: BUTLER_ROUND,
       },
     });
+    const resolvedEvent = (() => {
+      const file = new Database(databaseFile, { readonly: true });
+      const row = file
+        .query<{ payload: string }, [string]>(
+          "SELECT payload FROM events WHERE kind = 'plan.note.resolved' AND subject_id = ?",
+        )
+        .get(housekeeping);
+      file.close();
+      return JSON.parse(row?.payload ?? "null") as unknown;
+    })();
+    expect(resolvedEvent).toMatchObject({ outcome: "done", by: "butler" });
     expect(notes.find((note) => note.number === 1)?.state).toBe("waiting");
     // An exact retry replays; nothing is resolved twice.
     const retried = await butler("resolve_planner_note", {
@@ -897,7 +910,12 @@ describe("the butler's channel tools (surface tree ST3b-1)", () => {
       reason: "Steered the worker on int-b to account B.",
       intent_ids: [seeded.otherIntentId],
     });
-    expect(retried.data).toMatchObject({ number: 2, replayed: true });
+    // The replay answers what was asked, `adopted`, as the first call did.
+    expect(retried.data).toMatchObject({
+      number: 2,
+      outcome: "adopted",
+      replayed: true,
+    });
   });
 
   test("the main agent finds the butler's note resolved, cannot conclude over the direction note the butler left, and concludes once it has resolved that one", async () => {

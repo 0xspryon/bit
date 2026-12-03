@@ -3397,6 +3397,64 @@ const constraintNodePath = statements(
 );
 
 /**
+ * `0044`: **a note says who acted on it, and a goal's end closes the ones still waiting**
+ * (surface tree ST3c, items 16 and 17).
+ *
+ * `planner_notes.state` (0009) gains two states, so the table is rebuilt — SQLite cannot
+ * widen a `CHECK` in place:
+ *
+ * - **`done`** — the round's butler acted on a housekeeping note. Only the butler writes it;
+ *   `adopted` and `declined` stay the main agent's (or a butler's decline). Like `adopted` it
+ *   names the intents and the round.
+ * - **`goal_ended`** — the goal ended while the note waited. No round resolved it, so it has
+ *   no `resolved_round_id`; `resolved_at` is the goal's end and `outcome_reason` says so.
+ *
+ * `round_notes` references this table, so the rows are copied to a temporary table first and
+ * the foreign keys are deferred to the commit: dropping the old table and renaming the new
+ * one in its place leaves `round_notes`' reference by name intact. The notes of a goal that
+ * already ended with one waiting are closed the same way, at the goal's end.
+ */
+const plannerNoteOutcomes = statements(
+  `PRAGMA defer_foreign_keys = ON`,
+  `CREATE TEMP TABLE planner_notes_0044 AS SELECT * FROM planner_notes`,
+  `CREATE TABLE planner_notes_rebuilt (
+     id TEXT PRIMARY KEY,
+     goal_id TEXT NOT NULL REFERENCES goals(id),
+     target_id TEXT NOT NULL,
+     number INTEGER NOT NULL CHECK (number >= 1),
+     caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0),
+     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+     text TEXT NOT NULL CHECK (length(text) > 0),
+     intent_ids TEXT NOT NULL DEFAULT '[]',
+     harness_session_id TEXT,
+     sent_at INTEGER NOT NULL,
+     state TEXT NOT NULL DEFAULT 'waiting'
+       CHECK (state IN ('waiting', 'adopted', 'declined', 'done', 'goal_ended')),
+     outcome_reason TEXT,
+     resolved_intent_ids TEXT,
+     resolved_round_id TEXT REFERENCES planner_rounds(id),
+     resolved_at INTEGER,
+     CHECK ((state IN ('waiting', 'goal_ended')) = (resolved_round_id IS NULL)),
+     CHECK ((state = 'waiting') = (resolved_at IS NULL)),
+     CHECK (state NOT IN ('declined', 'goal_ended')
+            OR length(trim(coalesce(outcome_reason, ''))) > 0),
+     UNIQUE (goal_id, number)
+   )`,
+  `DROP TABLE planner_notes`,
+  `ALTER TABLE planner_notes_rebuilt RENAME TO planner_notes`,
+  `INSERT INTO planner_notes SELECT * FROM temp.planner_notes_0044`,
+  `DROP TABLE temp.planner_notes_0044`,
+  `CREATE INDEX planner_notes_goal_idx ON planner_notes(goal_id, state)`,
+  `UPDATE planner_notes
+      SET state = 'goal_ended',
+          outcome_reason = 'The goal ended before it was acted on.',
+          resolved_at = (SELECT coalesce(g.ended_at, planner_notes.sent_at)
+                           FROM goals AS g WHERE g.id = planner_notes.goal_id)
+    WHERE state = 'waiting'
+      AND goal_id IN (SELECT id FROM goals WHERE status NOT IN ('running', 'paused'))`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3458,6 +3516,7 @@ export const MIGRATIONS: Record<
   "0041_butler_stage": butlerStage,
   "0042_constraints": constraints,
   "0043_constraint_node_path": constraintNodePath,
+  "0044_planner_note_outcomes": plannerNoteOutcomes,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

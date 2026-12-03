@@ -1472,6 +1472,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [41, "butler_stage"],
       [42, "constraints"],
       [43, "constraint_node_path"],
+      [44, "planner_note_outcomes"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -5281,5 +5282,138 @@ describe("0043: a constraint's node path (ST3c, L5)", () => {
     expect(after).toEqual([
       { id: "con-1", status: "retired", node_path: null },
     ]);
+  });
+});
+
+describe("0044: a note says who acted on it, and a goal's end closes the waiting ones (ST3c, items 16 and 17)", () => {
+  const upTo43 = () =>
+    SqliteMigrator.fromRecord(
+      Object.fromEntries(
+        Object.entries(MIGRATIONS).filter(
+          ([key]) => Number(key.slice(0, 4)) < 44,
+        ),
+      ),
+    );
+
+  test("every note and its rounds survive the rebuild; an ended goal's waiting note is closed at its end", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, upTo43()))._tag).toBe("Success");
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-run', 't', 'Running', 1)`;
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at, status,
+            ended_at, ended_by, end_reason)
+          VALUES ('g-end', 't', 'Ended', 2, 'ended', 90, 'operator', 'Enough.')`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            write_fence, started_at_sequence, budget, started_at)
+          VALUES ('rnd-1', 'g-run', 't', 'settled', 0, 0, 5, 5),
+                 ('rnd-2', 'g-end', 't', 'settled', 0, 0, 5, 6)`;
+        yield* sql`INSERT INTO planner_notes (id, goal_id, target_id, number, caller_scope,
+            operation_id, text, sent_at, state, outcome_reason, resolved_intent_ids,
+            resolved_round_id, resolved_at)
+          VALUES ('n-1', 'g-run', 't', 1, 's', 'op-1', 'Adopted one.', 3, 'adopted', '',
+                  '["i-1"]', 'rnd-1', 7),
+                 ('n-2', 'g-run', 't', 2, 's', 'op-2', 'Still waiting.', 4, 'waiting',
+                  NULL, NULL, NULL, NULL),
+                 ('n-3', 'g-end', 't', 1, 's', 'op-3', 'Left over.', 5, 'waiting',
+                  NULL, NULL, NULL, NULL)`;
+        yield* sql`INSERT INTO round_notes (round_id, note_id)
+          VALUES ('rnd-1', 'n-1'), ('rnd-1', 'n-2'), ('rnd-2', 'n-3')`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const rows = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          state: string;
+          outcome_reason: string | null;
+          resolved_round_id: string | null;
+          resolved_at: number | null;
+        }>`SELECT id, state, outcome_reason, resolved_round_id, resolved_at
+             FROM planner_notes ORDER BY id`,
+    );
+    expect(rows).toEqual([
+      {
+        id: "n-1",
+        state: "adopted",
+        outcome_reason: "",
+        resolved_round_id: "rnd-1",
+        resolved_at: 7,
+      },
+      {
+        id: "n-2",
+        state: "waiting",
+        outcome_reason: null,
+        resolved_round_id: null,
+        resolved_at: null,
+      },
+      {
+        id: "n-3",
+        state: "goal_ended",
+        outcome_reason: "The goal ended before it was acted on.",
+        resolved_round_id: null,
+        resolved_at: 90,
+      },
+    ]);
+    const links = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const count = yield* sql<{
+          n: number;
+        }>`SELECT count(*) AS n FROM round_notes`;
+        const broken = yield* sql`PRAGMA foreign_key_check`;
+        return { count: count[0]?.n, broken: broken.length };
+      }),
+    );
+    expect(links).toEqual({ count: 3, broken: 0 });
+  });
+
+  test("the new states hold their shape: done names a round, goal_ended none and a reason", async () => {
+    const path = newDatabasePath();
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const write = (values: string) =>
+      Effect.runPromise(
+        Effect.result(
+          Effect.scoped(
+            Effect.flatMap(SqlClient.SqlClient, (sql) =>
+              Effect.gen(function* () {
+                yield* sql`INSERT OR IGNORE INTO goals (id, target_id, title, created_at)
+                  VALUES ('g', 't', 'G', 1)`;
+                yield* sql`INSERT OR IGNORE INTO planner_rounds (id, goal_id, target_id,
+                    status, write_fence, started_at_sequence, budget, started_at)
+                  VALUES ('rnd', 'g', 't', 'settled', 0, 0, 5, 5)`;
+                yield* sql.unsafe(
+                  `INSERT INTO planner_notes (id, goal_id, target_id, number, caller_scope,
+                     operation_id, text, sent_at, state, outcome_reason, resolved_round_id,
+                     resolved_at) VALUES ${values}`,
+                );
+              }),
+            ).pipe(Effect.provide(sqliteLayer(path))),
+          ),
+        ),
+      );
+    expect(
+      (
+        await write(
+          `('a', 'g', 't', 1, 's', 'o1', 'x', 1, 'done', '', 'rnd', 2)`,
+        )
+      )._tag,
+    ).toBe("Success");
+    expect(
+      (
+        await write(
+          `('b', 'g', 't', 2, 's', 'o2', 'x', 1, 'goal_ended', 'Ended.', NULL, 2)`,
+        )
+      )._tag,
+    ).toBe("Success");
+    // done without its round, goal_ended with one or with no reason: refused.
+    for (const bad of [
+      `('c', 'g', 't', 3, 's', 'o3', 'x', 1, 'done', '', NULL, 2)`,
+      `('d', 'g', 't', 4, 's', 'o4', 'x', 1, 'goal_ended', 'Ended.', 'rnd', 2)`,
+      `('e', 'g', 't', 5, 's', 'o5', 'x', 1, 'goal_ended', '', NULL, 2)`,
+    ])
+      expect((await write(bad))._tag).toBe("Failure");
   });
 });
