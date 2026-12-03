@@ -57,6 +57,7 @@
  * would have nothing to act on.
  */
 import { SessionTasks } from "../agent/sessionTasks";
+import { ReadConstraints, readConstraintsHandler } from "./constraintTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import { RegisterFact, registerFactHandler } from "./factTool";
 import {
@@ -1549,6 +1550,8 @@ export const PlannerToolkit = roleToolkit("main", {
   // the part this goal has something on (ST2 review 1, L1) — and what the goal recorded
   // on a node and on its ancestors, the reads an intent's nodes wait for.
   read_surface: ReadSurface,
+  // The approved constraints by node (surface tree ST3b-2).
+  read_constraints: ReadConstraints,
   read_node_observations: PlannerReadNodeObservations,
   read_ancestor_observations: PlannerReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -2567,6 +2570,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           }),
 
           read_surface: surface.read_surface,
+          read_constraints: readConstraintsHandler(stores),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
 

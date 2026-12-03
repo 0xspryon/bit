@@ -9,6 +9,8 @@
  */
 import { Context, Effect, Layer, Option, PubSub, Schema } from "effect";
 
+import type { ConstraintChange } from "../persistence/constraintStore";
+
 /** A steer into a running attempt (goal-loop slice 5a, decision 4). */
 export interface AttemptSteerInput {
   readonly targetId: string;
@@ -332,3 +334,30 @@ export const announce = (
   Option.isSome(signals)
     ? Effect.asVoid(PubSub.publish(signals.value.published, signal))
     : Effect.void;
+
+/* ── Constraint notices (surface tree ST3b-2) ─────────────────────────────── */
+
+/**
+ * Where a committed constraint change is told to the workers it reaches (surface tree
+ * ST3b-2): an approval, an edit, a move or a retirement answers which running attempts to
+ * tell and what (`ConstraintChange.notices`), and the store tells nobody. The run supervisor
+ * sends each one a `constraints-changed` message with the steer's mechanism — preemptive, so
+ * it lands at the worker's next step. Its own service, for {@link WorkerSteering}'s reason:
+ * the MCP tools and the HTTP routes must not import the supervisor.
+ *
+ * Best effort, and said so: an attempt that is not running in this process, or whose
+ * harness does not take the message, is skipped with a log line. What covers a lost notice
+ * is the attempt's own state — the message after its next compaction, a reopened session's
+ * first message, and the next round's butler, which checks every running worker against
+ * every approved constraint.
+ */
+export class ConstraintNotices extends Context.Service<
+  ConstraintNotices,
+  {
+    /** Tells every running attempt the change names; answers how many took the message. */
+    readonly tell: (
+      targetId: string,
+      change: ConstraintChange,
+    ) => Effect.Effect<number>;
+  }
+>()("bit/run/ConstraintNotices") {}

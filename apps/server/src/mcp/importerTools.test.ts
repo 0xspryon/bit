@@ -443,10 +443,12 @@ describe("the importer's three tools exist here and nowhere else", () => {
       "end_attempt",
       "list_assets",
       "list_attempts",
+      "propose_constraint",
       // What is recorded on a node of the surface tree, above it, and one observation in
       // full (surface tree ST2): a worker told to pull reads them itself.
       "read_ancestor_observations",
       "read_attempt",
+      "read_constraints",
       "read_intent",
       "read_node_observations",
       "read_observation",

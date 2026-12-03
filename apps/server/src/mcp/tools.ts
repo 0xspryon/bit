@@ -40,6 +40,13 @@
  * inconclusive, and provenance is not the worker's to supply.
  */
 import { SessionTasks } from "../agent/sessionTasks";
+import {
+  ProposeConstraint,
+  ReadConstraints,
+  constraintRefused,
+  proposeConstraintFor,
+  readConstraintsHandler,
+} from "./constraintTools";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   RegisterFact,
@@ -588,6 +595,10 @@ export const WorkerToolkit = roleToolkit("worker", {
   read_task: ReadTask,
   record_observation: RecordObservation,
   record_asset: RecordAsset,
+  // A rule about how the target may be tested, proposed for its goal's butler (surface
+  // tree ST3b-2), and the approved ones by node.
+  propose_constraint: ProposeConstraint,
+  read_constraints: ReadConstraints,
   // A fact about the target, saved pending for the operator's review (findings loop F2).
   register_fact: RegisterFact,
   list_assets: ListAssets,
@@ -920,6 +931,20 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
          */
         read_node_observations: surface.read_node_observations,
         read_ancestor_observations: surface.read_ancestor_observations,
+        read_constraints: readConstraintsHandler(stores),
+        // A proposal is a write: behind the task gate and a finding intent's read gate,
+        // like record_asset (surface tree ST3b-2).
+        propose_constraint: Effect.fn("propose_constraint")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* readGated(
+            caller,
+            gated(proposeConstraintFor(stores, caller, input), (detail) =>
+              constraintRefused("task_unread", detail),
+            ),
+            (detail) => constraintRefused("intents_unread", detail),
+            "Then send this proposal again under the same operation_id.",
+          );
+        }),
         // One observation of the worker's own goal in full (surface tree ST2).
         read_observation: Effect.fn("read_observation")(function* (input) {
           const caller = yield* McpInvocation;

@@ -2786,5 +2786,8 @@ export const whatChangedOf = (
     observations: changed.observations.map((observation) => ({
       observationId: observation.observationId,
     })),
+    ...((changed.constraintsRetired ?? []).length === 0
+      ? {}
+      : { constraintsRetired: changed.constraintsRetired }),
   };
 };

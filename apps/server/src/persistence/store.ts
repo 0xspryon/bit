@@ -193,6 +193,7 @@ import {
   makeGoalLoopOperations,
   type GoalLoopOperations,
   type OperatorPick,
+  type StoredWhatChanged,
 } from "./goalLoopStore";
 import {
   makeGoalSessionOperations,
@@ -14167,6 +14168,25 @@ const makeStore = Effect.fnUntraced(function* () {
     resolveNote: channelOperations.resolveNote,
     ...workerChainOperations,
     ...goalLoopOperations,
+    // With the constraints retired since then (surface tree ST3b-2): the goal loop's
+    // module does not read the surface tree, which a constraint's node path needs.
+    whatChangedSince: (goalId: string, before?: string) =>
+      Effect.gen(function* () {
+        const changed = yield* goalLoopOperations.whatChangedSince(
+          goalId,
+          before,
+        );
+        const constraintsRetired =
+          yield* constraintOperations.constraintsRetiredSince(
+            goalId,
+            changed.since?.briefedAt ?? 0,
+          );
+        const told: StoredWhatChanged =
+          constraintsRetired.length === 0
+            ? changed
+            : { ...changed, constraintsRetired };
+        return told;
+      }),
     ...windDownOperations,
     ...compactionOperations,
     ...goalSessionOperations,

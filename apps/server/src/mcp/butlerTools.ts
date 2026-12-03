@@ -43,13 +43,24 @@ import { SessionTasks } from "../agent/sessionTasks";
 import { derivedMessageId } from "../harness/messageId";
 import { HarnessResolver } from "../harness/resolver";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
-import { WorkerSteering, WorkerStopping } from "../run/steering";
+import {
+  ConstraintNotices,
+  WorkerSteering,
+  WorkerStopping,
+} from "../run/steering";
 import {
   AttemptReadRefused,
   ReadAttemptArgs,
   ReadAttemptOutcome,
   attemptReads,
 } from "./attemptReads";
+import {
+  JudgeConstraint,
+  ReadConstraints,
+  constraintRefused,
+  judgeConstraintFor,
+  readConstraintsHandler,
+} from "./constraintTools";
 import { ListAttemptsOutcome, goalAttemptsOf } from "./goalTools";
 import { McpInvocation } from "./invocation";
 import {
@@ -167,6 +178,9 @@ export const ButlerToolkit = roleToolkit("butler", {
   list_attempts: ButlerListAttempts,
   read_attempt: ButlerReadAttempt,
   resolve_planner_note: ButlerResolvePlannerNote,
+  // Its goal's proposals, judged (surface tree ST3b-2), and the approved ones by node.
+  judge_constraint: JudgeConstraint,
+  read_constraints: ReadConstraints,
   read_observation: ButlerReadObservation,
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
@@ -203,6 +217,9 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
     // the resolver read_attempt reads a transcript with.
     const steering = yield* Effect.serviceOption(WorkerSteering);
     const stopping = yield* Effect.serviceOption(WorkerStopping);
+    // Where an approved constraint is told to the workers it reaches, when this process
+    // runs them (surface tree ST3b-2).
+    const notices = yield* Effect.serviceOption(ConstraintNotices);
     const resolver = yield* Effect.serviceOption(HarnessResolver);
     // Every live session's task and write gate (goal port slice F), when this process has it.
     const tasks = Option.getOrUndefined(
@@ -221,277 +238,297 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
           tasks,
           gateHandlers(
             tasks,
-            roleHandlers("butler", {
-              read_task,
+            gateHandlers(
+              tasks,
+              roleHandlers("butler", {
+                read_task,
 
-              steer_attempt: Effect.fn("steer_attempt")(function* (input) {
-                const caller = yield* McpInvocation;
-                if (caller._tag !== "butler") {
-                  return yield* new SteerAttemptRefused({
-                    reason: "unauthorized",
-                    detail: `${NOT_A_BUTLER}: only a round's butler steers a worker; nothing was sent or recorded`,
-                  });
-                }
-                // The attempt must be this goal's: checked against the record first, so another
-                // goal's attempt is refused as such whether or not it is running.
-                const messageId = derivedMessageId(
-                  caller.callerScope,
-                  `steer_attempt:${input.operation_id}`,
-                );
-                const { owner, replay } = yield* withTargetStore(
-                  stores,
-                  caller.targetId,
-                  (store) =>
-                    Effect.gen(function* () {
-                      const row = yield* store.loadAttempt(
-                        input.attempt_id,
-                        caller.targetId,
-                      );
-                      if (row === undefined)
-                        return { owner: undefined, replay: undefined };
-                      const intent = yield* store.intent(row.intent_id);
-                      // A retry of an operation this server already delivered: its stored
-                      // answer, whatever the attempt is doing now.
-                      const before =
-                        yield* store.attemptSteerByMessageId(messageId);
-                      return {
-                        owner: intent?.goalId ?? null,
-                        replay:
-                          before !== undefined &&
-                          before.attemptId === input.attempt_id
-                            ? {
-                                intentId: row.intent_id,
-                                at: before.deliveredAt,
-                              }
-                            : undefined,
-                      };
-                    }),
-                ).pipe(
-                  Effect.mapError(
-                    (failure) =>
-                      new SteerAttemptRefused({
-                        reason: "not_delivered",
-                        detail: `the target's database could not be read: ${failure.message}; nothing was sent`,
-                      }),
-                  ),
-                );
-                if (owner === undefined) {
-                  return yield* new SteerAttemptRefused({
-                    reason: "unknown_attempt",
-                    detail: `no attempt ${input.attempt_id} is recorded in this target; nothing was sent`,
-                  });
-                }
-                if (owner !== caller.goalId) {
-                  return yield* new SteerAttemptRefused({
-                    reason: "other_goal",
-                    detail: `attempt ${input.attempt_id} works another goal's intent; a round steers only its own goal's workers, and nothing was sent or recorded`,
-                  });
-                }
-                if (replay !== undefined) {
-                  return {
-                    attempt_id: input.attempt_id,
-                    intent_id: replay.intentId,
-                    // Only a steer the harness took is recorded (deliver, then record).
-                    delivered: true,
-                    delivered_at: new Date(replay.at).toISOString(),
-                    replayed: true,
-                  };
-                }
-                if (Option.isNone(steering)) {
-                  return yield* new SteerAttemptRefused({
-                    reason: "not_running",
-                    detail: `no worker runs in this server, so attempt ${input.attempt_id} is not running; nothing was sent`,
-                  });
-                }
-                const steered = yield* steering.value
-                  .steer({
-                    targetId: caller.targetId,
-                    goalId: caller.goalId,
-                    roundId: caller.roundId,
-                    attemptId: input.attempt_id,
-                    message: input.message,
-                    callerScope: caller.callerScope,
-                    operationId: input.operation_id,
-                    messageId,
-                  })
-                  .pipe(
-                    Effect.mapError(
-                      (refusal) =>
-                        new SteerAttemptRefused({
-                          // `conflict` is the goal agent's receipt (slice 6a fix 2); a
-                          // butler's steer never meets it, and its nearest word is this.
-                          reason:
-                            refusal.reason === "conflict"
-                              ? "already_steered"
-                              : refusal.reason,
-                          detail: refusal.detail,
-                        }),
-                    ),
+                judge_constraint: Effect.fn("judge_constraint")(
+                  function* (input) {
+                    const caller = yield* McpInvocation;
+                    return yield* judgeConstraintFor(
+                      stores,
+                      notices,
+                      caller,
+                      input,
+                    );
+                  },
+                ),
+                read_constraints: readConstraintsHandler(stores),
+
+                steer_attempt: Effect.fn("steer_attempt")(function* (input) {
+                  const caller = yield* McpInvocation;
+                  if (caller._tag !== "butler") {
+                    return yield* new SteerAttemptRefused({
+                      reason: "unauthorized",
+                      detail: `${NOT_A_BUTLER}: only a round's butler steers a worker; nothing was sent or recorded`,
+                    });
+                  }
+                  // The attempt must be this goal's: checked against the record first, so another
+                  // goal's attempt is refused as such whether or not it is running.
+                  const messageId = derivedMessageId(
+                    caller.callerScope,
+                    `steer_attempt:${input.operation_id}`,
                   );
-                return {
-                  attempt_id: steered.attemptId,
-                  intent_id: steered.intentId,
-                  delivered: steered.delivered,
-                  delivered_at: new Date(steered.deliveredAt).toISOString(),
-                };
-              }),
-
-              stop_attempt: Effect.fn("stop_attempt")(function* (input) {
-                const caller = yield* McpInvocation;
-                if (caller._tag !== "butler") {
-                  return yield* new StopAttemptRefused({
-                    reason: "unauthorized",
-                    detail: `${NOT_A_BUTLER}: only a round's butler stops a worker; nothing was sent or stopped`,
-                  });
-                }
-                const messageId = derivedMessageId(
-                  caller.callerScope,
-                  `stop_attempt:${input.operation_id}`,
-                );
-                const read = yield* withTargetStore(
-                  stores,
-                  caller.targetId,
-                  (store) =>
-                    Effect.gen(function* () {
-                      const row = yield* store.loadAttempt(
-                        input.attempt_id,
-                        caller.targetId,
-                      );
-                      if (row === undefined)
-                        return {
-                          owner: undefined,
-                          row: undefined,
-                          replay: undefined,
-                        };
-                      const intent = yield* store.intent(row.intent_id);
-                      const replay =
-                        yield* store.plannerStopByMessageId(messageId);
-                      return { owner: intent?.goalId ?? null, row, replay };
-                    }),
-                ).pipe(
-                  Effect.mapError(
-                    (failure) =>
-                      new StopAttemptRefused({
-                        reason: "not_recorded",
-                        detail: `the target's database could not be read: ${failure.message}; nothing was stopped`,
-                      }),
-                  ),
-                );
-                if (read.owner === undefined || read.row === undefined) {
-                  return yield* new StopAttemptRefused({
-                    reason: "unknown_attempt",
-                    detail: `no attempt ${input.attempt_id} is recorded in this target; nothing was stopped`,
-                  });
-                }
-                if (read.owner !== caller.goalId) {
-                  return yield* new StopAttemptRefused({
-                    reason: "other_goal",
-                    detail: `attempt ${input.attempt_id} works another goal's intent; a round stops only its own goal's workers, and nothing was sent or stopped`,
-                  });
-                }
-                // A retry of a stop this round already made: its stored answer.
-                if (
-                  read.replay !== undefined &&
-                  read.replay.attemptId === input.attempt_id
-                ) {
-                  return {
-                    attempt_id: input.attempt_id,
-                    intent_id: read.replay.intentId,
-                    stopped_at: new Date(read.replay.stoppedAt).toISOString(),
-                    // What the stop recorded (goal port W1, B1 review nit).
-                    message_delivered: read.replay.messageDelivered,
-                    status:
-                      read.row.status === "running" ? null : read.row.status,
-                    replayed: true,
-                  };
-                }
-                if (
-                  read.row.stopped_by === "planner" &&
-                  read.row.stop_round_id === caller.roundId
-                ) {
-                  return yield* new StopAttemptRefused({
-                    reason: "already_stopped",
-                    detail: `this round already stopped attempt ${input.attempt_id}: one stop per attempt per round, and nothing more was sent`,
-                  });
-                }
-                const problem = stopReasonProblem(input.reason);
-                if (problem !== undefined) {
-                  return yield* new StopAttemptRefused({
-                    reason: "invalid_reason",
-                    detail: `${problem}; nothing was sent or stopped`,
-                  });
-                }
-                if (Option.isNone(stopping)) {
-                  return yield* new StopAttemptRefused({
-                    reason: "not_running",
-                    detail: `no worker runs in this server, so attempt ${input.attempt_id} is not running; nothing was stopped`,
-                  });
-                }
-                const stopped = yield* stopping.value
-                  .stop({
-                    targetId: caller.targetId,
-                    goalId: caller.goalId,
-                    roundId: caller.roundId,
-                    attemptId: input.attempt_id,
-                    reason: input.reason
-                      .replace(/[\s\u0085\u2028\u2029]+/gu, " ")
-                      .trim(),
-                    message: input.message,
-                    callerScope: caller.callerScope,
-                    operationId: input.operation_id,
-                    messageId,
-                  })
-                  .pipe(
-                    Effect.mapError(
-                      (refusal) =>
-                        new StopAttemptRefused({
-                          reason: refusal.reason,
-                          detail: refusal.detail,
-                        }),
-                    ),
-                  );
-                return {
-                  attempt_id: stopped.attemptId,
-                  intent_id: stopped.intentId,
-                  stopped_at: new Date(stopped.stoppedAt).toISOString(),
-                  message_delivered: stopped.messageDelivered,
-                  status: stopped.status,
-                };
-              }),
-
-              list_attempts: Effect.fn("list_attempts")(function* () {
-                const caller = yield* butlerCaller();
-                return yield* onCallersStore(stores, caller.targetId, (store) =>
-                  goalAttemptsOf(store, caller.goalId),
-                );
-              }),
-
-              read_attempt: attempts.read_attempt,
-
-              // The main agent's own bodies (`plannerTools.ts`), under the butler's
-              // caller check: one write and one read, written once.
-              resolve_planner_note: Effect.fn("resolve_planner_note")(
-                function* (input) {
-                  const caller = yield* butlerCaller();
-                  return yield* resolveNoteFor(stores, caller, input);
-                },
-              ),
-
-              read_observation: Effect.fn("read_observation")(
-                function* (input) {
-                  const caller = yield* butlerCaller();
-                  return yield* readObservationFor(
+                  const { owner, replay } = yield* withTargetStore(
                     stores,
-                    caller,
-                    input.observation_id,
+                    caller.targetId,
+                    (store) =>
+                      Effect.gen(function* () {
+                        const row = yield* store.loadAttempt(
+                          input.attempt_id,
+                          caller.targetId,
+                        );
+                        if (row === undefined)
+                          return { owner: undefined, replay: undefined };
+                        const intent = yield* store.intent(row.intent_id);
+                        // A retry of an operation this server already delivered: its stored
+                        // answer, whatever the attempt is doing now.
+                        const before =
+                          yield* store.attemptSteerByMessageId(messageId);
+                        return {
+                          owner: intent?.goalId ?? null,
+                          replay:
+                            before !== undefined &&
+                            before.attemptId === input.attempt_id
+                              ? {
+                                  intentId: row.intent_id,
+                                  at: before.deliveredAt,
+                                }
+                              : undefined,
+                        };
+                      }),
+                  ).pipe(
+                    Effect.mapError(
+                      (failure) =>
+                        new SteerAttemptRefused({
+                          reason: "not_delivered",
+                          detail: `the target's database could not be read: ${failure.message}; nothing was sent`,
+                        }),
+                    ),
                   );
-                },
-              ),
+                  if (owner === undefined) {
+                    return yield* new SteerAttemptRefused({
+                      reason: "unknown_attempt",
+                      detail: `no attempt ${input.attempt_id} is recorded in this target; nothing was sent`,
+                    });
+                  }
+                  if (owner !== caller.goalId) {
+                    return yield* new SteerAttemptRefused({
+                      reason: "other_goal",
+                      detail: `attempt ${input.attempt_id} works another goal's intent; a round steers only its own goal's workers, and nothing was sent or recorded`,
+                    });
+                  }
+                  if (replay !== undefined) {
+                    return {
+                      attempt_id: input.attempt_id,
+                      intent_id: replay.intentId,
+                      // Only a steer the harness took is recorded (deliver, then record).
+                      delivered: true,
+                      delivered_at: new Date(replay.at).toISOString(),
+                      replayed: true,
+                    };
+                  }
+                  if (Option.isNone(steering)) {
+                    return yield* new SteerAttemptRefused({
+                      reason: "not_running",
+                      detail: `no worker runs in this server, so attempt ${input.attempt_id} is not running; nothing was sent`,
+                    });
+                  }
+                  const steered = yield* steering.value
+                    .steer({
+                      targetId: caller.targetId,
+                      goalId: caller.goalId,
+                      roundId: caller.roundId,
+                      attemptId: input.attempt_id,
+                      message: input.message,
+                      callerScope: caller.callerScope,
+                      operationId: input.operation_id,
+                      messageId,
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (refusal) =>
+                          new SteerAttemptRefused({
+                            // `conflict` is the goal agent's receipt (slice 6a fix 2); a
+                            // butler's steer never meets it, and its nearest word is this.
+                            reason:
+                              refusal.reason === "conflict"
+                                ? "already_steered"
+                                : refusal.reason,
+                            detail: refusal.detail,
+                          }),
+                      ),
+                    );
+                  return {
+                    attempt_id: steered.attemptId,
+                    intent_id: steered.intentId,
+                    delivered: steered.delivered,
+                    delivered_at: new Date(steered.deliveredAt).toISOString(),
+                  };
+                }),
 
-              read_node_observations: surface.read_node_observations,
-              read_ancestor_observations: surface.read_ancestor_observations,
-              read_surface: surface.read_surface,
-            }),
+                stop_attempt: Effect.fn("stop_attempt")(function* (input) {
+                  const caller = yield* McpInvocation;
+                  if (caller._tag !== "butler") {
+                    return yield* new StopAttemptRefused({
+                      reason: "unauthorized",
+                      detail: `${NOT_A_BUTLER}: only a round's butler stops a worker; nothing was sent or stopped`,
+                    });
+                  }
+                  const messageId = derivedMessageId(
+                    caller.callerScope,
+                    `stop_attempt:${input.operation_id}`,
+                  );
+                  const read = yield* withTargetStore(
+                    stores,
+                    caller.targetId,
+                    (store) =>
+                      Effect.gen(function* () {
+                        const row = yield* store.loadAttempt(
+                          input.attempt_id,
+                          caller.targetId,
+                        );
+                        if (row === undefined)
+                          return {
+                            owner: undefined,
+                            row: undefined,
+                            replay: undefined,
+                          };
+                        const intent = yield* store.intent(row.intent_id);
+                        const replay =
+                          yield* store.plannerStopByMessageId(messageId);
+                        return { owner: intent?.goalId ?? null, row, replay };
+                      }),
+                  ).pipe(
+                    Effect.mapError(
+                      (failure) =>
+                        new StopAttemptRefused({
+                          reason: "not_recorded",
+                          detail: `the target's database could not be read: ${failure.message}; nothing was stopped`,
+                        }),
+                    ),
+                  );
+                  if (read.owner === undefined || read.row === undefined) {
+                    return yield* new StopAttemptRefused({
+                      reason: "unknown_attempt",
+                      detail: `no attempt ${input.attempt_id} is recorded in this target; nothing was stopped`,
+                    });
+                  }
+                  if (read.owner !== caller.goalId) {
+                    return yield* new StopAttemptRefused({
+                      reason: "other_goal",
+                      detail: `attempt ${input.attempt_id} works another goal's intent; a round stops only its own goal's workers, and nothing was sent or stopped`,
+                    });
+                  }
+                  // A retry of a stop this round already made: its stored answer.
+                  if (
+                    read.replay !== undefined &&
+                    read.replay.attemptId === input.attempt_id
+                  ) {
+                    return {
+                      attempt_id: input.attempt_id,
+                      intent_id: read.replay.intentId,
+                      stopped_at: new Date(read.replay.stoppedAt).toISOString(),
+                      // What the stop recorded (goal port W1, B1 review nit).
+                      message_delivered: read.replay.messageDelivered,
+                      status:
+                        read.row.status === "running" ? null : read.row.status,
+                      replayed: true,
+                    };
+                  }
+                  if (
+                    read.row.stopped_by === "planner" &&
+                    read.row.stop_round_id === caller.roundId
+                  ) {
+                    return yield* new StopAttemptRefused({
+                      reason: "already_stopped",
+                      detail: `this round already stopped attempt ${input.attempt_id}: one stop per attempt per round, and nothing more was sent`,
+                    });
+                  }
+                  const problem = stopReasonProblem(input.reason);
+                  if (problem !== undefined) {
+                    return yield* new StopAttemptRefused({
+                      reason: "invalid_reason",
+                      detail: `${problem}; nothing was sent or stopped`,
+                    });
+                  }
+                  if (Option.isNone(stopping)) {
+                    return yield* new StopAttemptRefused({
+                      reason: "not_running",
+                      detail: `no worker runs in this server, so attempt ${input.attempt_id} is not running; nothing was stopped`,
+                    });
+                  }
+                  const stopped = yield* stopping.value
+                    .stop({
+                      targetId: caller.targetId,
+                      goalId: caller.goalId,
+                      roundId: caller.roundId,
+                      attemptId: input.attempt_id,
+                      reason: input.reason
+                        .replace(/[\s\u0085\u2028\u2029]+/gu, " ")
+                        .trim(),
+                      message: input.message,
+                      callerScope: caller.callerScope,
+                      operationId: input.operation_id,
+                      messageId,
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (refusal) =>
+                          new StopAttemptRefused({
+                            reason: refusal.reason,
+                            detail: refusal.detail,
+                          }),
+                      ),
+                    );
+                  return {
+                    attempt_id: stopped.attemptId,
+                    intent_id: stopped.intentId,
+                    stopped_at: new Date(stopped.stoppedAt).toISOString(),
+                    message_delivered: stopped.messageDelivered,
+                    status: stopped.status,
+                  };
+                }),
+
+                list_attempts: Effect.fn("list_attempts")(function* () {
+                  const caller = yield* butlerCaller();
+                  return yield* onCallersStore(
+                    stores,
+                    caller.targetId,
+                    (store) => goalAttemptsOf(store, caller.goalId),
+                  );
+                }),
+
+                read_attempt: attempts.read_attempt,
+
+                // The main agent's own bodies (`plannerTools.ts`), under the butler's
+                // caller check: one write and one read, written once.
+                resolve_planner_note: Effect.fn("resolve_planner_note")(
+                  function* (input) {
+                    const caller = yield* butlerCaller();
+                    return yield* resolveNoteFor(stores, caller, input);
+                  },
+                ),
+
+                read_observation: Effect.fn("read_observation")(
+                  function* (input) {
+                    const caller = yield* butlerCaller();
+                    return yield* readObservationFor(
+                      stores,
+                      caller,
+                      input.observation_id,
+                    );
+                  },
+                ),
+
+                read_node_observations: surface.read_node_observations,
+                read_ancestor_observations: surface.read_ancestor_observations,
+                read_surface: surface.read_surface,
+              }),
+              ["judge_constraint"],
+              (detail) => constraintRefused("task_unread", detail),
+            ),
             ["resolve_planner_note"],
             (detail) => refused("task_unread", detail),
           ),

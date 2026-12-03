@@ -2994,6 +2994,12 @@ describe("steering the round that is live on a goal", () => {
           onStore((store) => chainStagesOf(store, started.roundId)),
           (rows) => rows[0]?.harnessSessionId != null,
         );
+        // And until that stage is prompted (surface tree ST3b-2): its row names its session
+        // a moment before the session opens, and what follows reads the recorder.
+        yield* waitFor(
+          Effect.sync(() => recorder.prompts.length),
+          (prompts) => prompts >= 2,
+        );
         return yield* onStore((store) =>
           Effect.all({
             butler: store.stageMessage(started.roundId, 0),
@@ -4198,6 +4204,12 @@ describe("a round's butler (surface tree ST3b-1)", () => {
           onStore((store) => chainStagesOf(store, started.roundId)),
           (rows) => rows[0]?.harnessSessionId != null,
         );
+        // And until that stage is prompted (surface tree ST3b-2): its row names its session
+        // a moment before the session opens, and what follows reads the recorder.
+        yield* waitFor(
+          Effect.sync(() => recorder.prompts.length),
+          (prompts) => prompts >= 2,
+        );
         // The main agent is prompted: by now the butler's stage has closed.
         const afterButler = yield* credentials.resolve(bearer);
         const mainBearer = (recorder.registrations[1]?.bearer ?? "").replace(
@@ -4765,6 +4777,12 @@ describe("a round's butler (surface tree ST3b-1)", () => {
         const chain = yield* waitFor(
           onStore((store) => chainStagesOf(store, started.roundId)),
           (rows) => rows[0]?.harnessSessionId != null,
+        );
+        // And until that stage is prompted (surface tree ST3b-2): its row names its session
+        // a moment before the session opens, and what follows reads the recorder.
+        yield* waitFor(
+          Effect.sync(() => recorder.prompts.length),
+          (prompts) => prompts >= 2,
         );
         const challenger = yield* onStore((store) =>
           store.stageMessage(started.roundId, 1),

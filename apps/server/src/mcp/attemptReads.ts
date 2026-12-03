@@ -196,6 +196,11 @@ export const AttemptWire = Schema.Struct({
        * reasons. Absent for any other end, and for one made before reasons existed.
        */
       inconclusive_reason: Schema.optionalKey(InconclusiveReason),
+      /**
+       * The constraint an end `constraint_prohibited` named (surface tree ST3b-2); absent
+       * for any other end. read_constraints lists it while it is approved.
+       */
+      constraint_id: Schema.optionalKey(Schema.String),
       reason: Schema.String,
       handoff_summary: Schema.NullOr(Schema.String),
       at: Schema.String,
@@ -552,6 +557,9 @@ export const attemptWire = (
           ...(row.end_inconclusive_reason === null
             ? {}
             : { inconclusive_reason: row.end_inconclusive_reason }),
+          ...(row.end_constraint_id === null
+            ? {}
+            : { constraint_id: row.end_constraint_id }),
           // The worker's own words, with bit's tag made inert.
           reason: neutraliseTag(row.end_reason ?? ""),
           handoff_summary:

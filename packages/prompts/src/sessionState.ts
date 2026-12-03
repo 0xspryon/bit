@@ -36,6 +36,7 @@ import {
   type IntentMarker,
 } from "@bit/contracts";
 
+import { constraintsAfterCompactionLines } from "./constraints";
 import { text, type TemplateSpec } from "./template";
 
 /* ── The intent's kind, as its worker reads it (findings loop F5) ──────────── */
@@ -224,6 +225,12 @@ export interface SessionState {
    * tree ST2): what its reads returned, and their cursors, were in the conversation.
    */
   readonly pulledReads?: boolean | undefined;
+  /**
+   * What changed between the constraints a worker's system prompt holds and those that reach
+   * its intent now (surface tree ST3b-2), as `constraintChangeLines` prints it. Empty or
+   * absent: nothing did.
+   */
+  readonly constraintChanges?: readonly string[] | undefined;
 }
 
 /** One thing a session must not lose: when it is said, and its lines for a session. */
@@ -287,7 +294,8 @@ const windDownLines = (why: SessionWindDownWhy): readonly string[] => [
  * attempts of the intent claimed that triage dismissed afterwards (nothing else tells a
  * running worker of a dismissal made after the fact), and the skills chosen for the intent.
  * A worker that pulls its observations is told its reads may be gone
- * ({@link PULLED_READS_LINE}, surface tree ST2).
+ * ({@link PULLED_READS_LINE}, surface tree ST2), and one whose constraints changed since
+ * its attempt started is told what changed (surface tree ST3b-2).
  * Last for a worker's attempt, one line on its task ({@link TASK_UNCHANGED_LINE}, PC-6).
  */
 export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
@@ -365,6 +373,16 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
       session.pulledReads === true &&
       session.windDown === undefined
         ? [PULLED_READS_LINE]
+        : [],
+  },
+  {
+    // What an approval, an edit, a move or a retirement told the worker in a message, which
+    // a compaction can drop (surface tree ST3b-2). Its system prompt's list is untouched.
+    id: "constraints",
+    at: ["after-compaction"],
+    lines: (session) =>
+      session.role === "worker"
+        ? constraintsAfterCompactionLines(session.constraintChanges ?? [])
         : [],
   },
   {

@@ -55,6 +55,7 @@ import type { OrderedNode, SurfaceOperations } from "./surfaceStore";
  * A constraint write this store declined, in words the caller can act on.
  *
  * - `conflict` — an `operation_id` reused with different input;
+ * - `stale` — the caller's attempt or round no longer holds write authority;
  * - `unknown` — no such constraint this caller can act on;
  * - `wrong_state` — the constraint is not in the state the move needs;
  * - `policy` — the butler tried to approve a policy constraint;
@@ -68,6 +69,7 @@ export class ConstraintWriteRefused extends Schema.TaggedError<ConstraintWriteRe
   {
     reason: Schema.Literals([
       "conflict",
+      "stale",
       "unknown",
       "wrong_state",
       "policy",
@@ -147,6 +149,20 @@ export interface ButlerConstraints {
     readonly intentId: string;
     readonly given: readonly string[];
   }[];
+}
+
+interface BlockedOf {
+  readonly intentId: string;
+  readonly question: string;
+}
+
+/** A retired constraint, with the intents of one goal that ended blocked by it. */
+export interface RetiredConstraint {
+  readonly constraintId: string;
+  readonly rule: string;
+  /** The node it sat on; null for the whole target. */
+  readonly nodePath: string | null;
+  readonly intents: readonly BlockedOf[];
 }
 
 /** What `read_constraints` answers. */
@@ -771,6 +787,65 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
       }),
     );
 
+  const selectRetired = SqlSchema.findAll({
+    Request: Schema.Struct({ goalId: Schema.String, from: Schema.Finite }),
+    Result: Schema.Struct({
+      id: Schema.String,
+      target_id: Schema.String,
+      node_id: Schema.NullOr(Schema.String),
+      rule: Schema.String,
+      intent_id: Schema.String,
+      question: Schema.String,
+    }),
+    execute: ({ goalId, from }) =>
+      sql`SELECT c.id AS id, c.target_id AS target_id, c.node_id AS node_id,
+                 c.rule AS rule, i.id AS intent_id, i.question AS question
+            FROM constraints AS c
+            JOIN attempts AS a ON a.end_constraint_id = c.id
+            JOIN intents AS i ON i.id = a.intent_id
+           WHERE i.goal_id = ${goalId} AND c.status = 'retired'
+             AND c.retired_at >= ${from}
+           GROUP BY c.id, i.id
+           ORDER BY c.retired_at, c.id, MIN(a.end_at), i.id`,
+  });
+
+  /**
+   * The constraints retired since `from` that intents of one goal ended blocked by, each
+   * with those intents: what the goal's next round is told may be explored again. A
+   * retired constraint that blocked nothing of the goal is not here, and a deleted one is
+   * never anywhere — its row is gone.
+   */
+  const constraintsRetiredSince = Effect.fn(
+    "ConstraintStore.constraintsRetiredSince",
+  )(function* (goalId: string, from: number) {
+    return yield* transaction(
+      Effect.gen(function* () {
+        const rows = yield* inTx(selectRetired({ goalId, from }));
+        const first = rows[0];
+        if (first === undefined) return [] as readonly RetiredConstraint[];
+        const reach = yield* loadReach(first.target_id);
+        const by = new Map<
+          string,
+          RetiredConstraint & { intents: BlockedOf[] }
+        >();
+        for (const row of rows) {
+          const entry = by.get(row.id) ?? {
+            constraintId: row.id,
+            rule: row.rule,
+            nodePath: reach.pathOf(row.node_id),
+            intents: [],
+          };
+          entry.intents.push({
+            intentId: row.intent_id,
+            question: row.question,
+          });
+          by.set(row.id, entry);
+        }
+        return [...by.values()] as readonly RetiredConstraint[];
+      }),
+    );
+  });
+
   /** What the Constraints view lists ({@link ConstraintsView}). */
   const constraintsView = Effect.fn("ConstraintStore.constraintsView")(
     function* (targetId: string) {
@@ -1029,6 +1104,8 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
         readonly callerScope: string;
         readonly intentId: string;
         readonly attemptId: string;
+        /** The write-authority epoch its credential was minted against. */
+        readonly attemptFence: number;
       },
       input: {
         readonly operationId: string;
@@ -1057,6 +1134,29 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               );
             return { id, status: yield* statusNow(id), replayed: true };
           }
+          // A proposal is a write: only a running attempt that still holds its fence and
+          // has not ended makes one.
+          const attempt = yield* inTx(
+            sql<{
+              status: string;
+              write_fence: number;
+              end_at: number | null;
+            }>`SELECT status, write_fence, end_at FROM attempts
+                WHERE id = ${writer.attemptId} AND target_id = ${writer.targetId}
+                  AND intent_id = ${writer.intentId}`,
+          );
+          const held = attempt[0];
+          if (
+            held === undefined ||
+            held.status !== "running" ||
+            held.end_at !== null ||
+            Number(held.write_fence) !== writer.attemptFence
+          )
+            return yield* refused(
+              "stale",
+              id,
+              `attempt ${writer.attemptId} no longer holds write authority${held === undefined ? "" : held.end_at !== null ? ": it was ended with end_attempt" : held.status !== "running" ? `: it is ${held.status}` : ": this credential was superseded"}, so this constraint was NOT proposed`,
+            );
           if (input.kind === "behavioural" && input.evidence.length === 0)
             return yield* refused(
               "evidence",
@@ -1180,6 +1280,9 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
         readonly targetId: string;
         readonly callerScope: string;
         readonly goalId: string;
+        readonly roundId: string;
+        /** The round's fence when the butler's stage began. */
+        readonly roundFence: number;
       },
       input: {
         readonly operationId: string;
@@ -1209,6 +1312,25 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               change: undefined as ConstraintChange | undefined,
             };
           }
+          // A judgement is a write: only the butler of a running round that still holds
+          // its fence makes one.
+          const round = yield* inTx(
+            sql<{
+              status: string;
+              write_fence: number;
+            }>`SELECT status, write_fence FROM planner_rounds
+                WHERE id = ${judge.roundId} AND goal_id = ${judge.goalId}
+                  AND target_id = ${judge.targetId}`,
+          );
+          if (
+            round[0]?.status !== "running" ||
+            Number(round[0].write_fence) !== judge.roundFence
+          )
+            return yield* refused(
+              "stale",
+              id,
+              `round ${judge.roundId} no longer holds write authority${round[0] === undefined ? "" : round[0].status !== "running" ? `: it is ${round[0].status}` : ": it was superseded"}, so nothing was judged`,
+            );
           const found = yield* inTx(
             selectOne({ targetId: judge.targetId, id }),
           );
@@ -1631,6 +1753,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     /** Stamps a new attempt with what its prompt holds; inside the caller's transaction. */
     writeAttemptConstraints,
     constraintsForAttempt,
+    constraintsRetiredSince,
     constraintsView,
     constraintRules,
     waitingConstraintCount,

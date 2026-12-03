@@ -330,6 +330,8 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
           detail: `attempt ${input.attemptId} is not running in this suite`,
         }),
       ),
+    // No worker runs in this suite: nobody to tell of a constraint change.
+    tellConstraintChange: () => Effect.succeed(0),
     goalMessage: (input) =>
       Effect.fail(
         new AttemptSteerRefused({

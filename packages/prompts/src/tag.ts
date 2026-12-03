@@ -72,6 +72,8 @@ export const BIT_MESSAGE_KINDS = [
   "after-compaction",
   // The butler stage's message (surface tree ST3b-1): a round's housekeeping stage.
   "planner-butler",
+  // A constraint was approved, edited, moved or retired where a session works (ST3b-2).
+  "constraints-changed",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -138,6 +140,7 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "facts-changed",
   "triage-claim",
   "after-compaction",
+  "constraints-changed",
   "planner-butler",
 ]);
 

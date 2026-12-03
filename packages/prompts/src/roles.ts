@@ -66,6 +66,11 @@
  * skeleton on demand (`read_surface`): a planner's briefing prints only the part its goal
  * has something on and counts the rest (ST2 review 1, L1), so the rest must be readable.
  *
+ * Constraints (surface tree ST3b-2): a worker proposes one (`propose_constraint`), its
+ * goal's butler judges it (`judge_constraint`: approve, to the operator, or a duplicate),
+ * and every role but the importer and the triager reads the approved ones by node
+ * (`read_constraints`). Nobody but a worker and the operator writes one.
+ *
  * Browser-safe: no imports beyond the contracts.
  */
 import type { PromptRole } from "@bit/contracts";
@@ -84,6 +89,7 @@ export const ROLE_TOOLS = {
     "register_fact",
     "get_goal_briefing",
     "read_graph",
+    "read_constraints",
     "list_intents",
     "read_intent",
     "list_attempts",
@@ -116,13 +122,16 @@ export const ROLE_TOOLS = {
     "list_open_questions",
     "list_harnesses",
     "read_attempt",
+    "read_constraints",
   ],
   worker: [
     "read_task",
     "record_observation",
     "record_asset",
+    "propose_constraint",
     "register_fact",
     "list_assets",
+    "read_constraints",
     "read_intent",
     "list_attempts",
     "read_attempt",
@@ -145,6 +154,7 @@ export const ROLE_TOOLS = {
     "read_node_observations",
     "read_ancestor_observations",
     "list_open_questions",
+    "read_constraints",
   ],
   triager: ["submit_verdict"],
   butler: [
@@ -154,6 +164,8 @@ export const ROLE_TOOLS = {
     "list_attempts",
     "read_attempt",
     "resolve_planner_note",
+    "judge_constraint",
+    "read_constraints",
     "read_observation",
     "read_node_observations",
     "read_ancestor_observations",

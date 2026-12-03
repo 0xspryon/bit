@@ -707,6 +707,9 @@ const intentViewOf = (
     );
     // Its positives and what triage made of them (findings loop F4).
     const triages = yield* store.triagesForIntent(intent.intentId);
+    // Each constraint's rule as it reads now, for an end `constraint_prohibited` (surface
+    // tree ST3b-2): a deleted one has no row, and the end then shows "a deleted constraint".
+    const constraintRules = yield* store.constraintRules(intent.targetId);
     const unchecked = triages.filter(holdsIntent);
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
     const held =
@@ -861,7 +864,7 @@ const intentViewOf = (
                 end: row.status === "running" ? null : windDownEndOfRow(row),
                 refused: row.wind_down_refused,
               },
-        end: attemptEndOf(row) ?? null,
+        end: attemptEndOf(row, constraintRules) ?? null,
         failure: row.failure,
         resumedFrom: row.resumed_from,
         // One harness session across attempts (bug-forge C4).

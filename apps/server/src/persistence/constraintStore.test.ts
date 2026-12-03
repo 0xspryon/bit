@@ -92,6 +92,10 @@ const withSeeded = <A, E>(
         const store = yield* ObservationStore;
         const sql = yield* SqlClient.SqlClient;
         yield* seed(store, "attempt-1", "intent-1");
+        // The round whose butler judges.
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            write_fence, started_at_sequence, budget, started_at)
+          VALUES ('round-1', ${GOAL}, ${T}, 'running', 0, 0, 5, 5)`;
         return yield* use(store, sql);
       }).pipe(
         Effect.provide(
@@ -186,6 +190,7 @@ const propose = (
       callerScope: by.callerScope,
       intentId: by.intentId,
       attemptId: by.attemptId,
+      attemptFence: by.attemptFence,
     },
     {
       operationId: over.operationId ?? nextOperation(),
@@ -204,6 +209,8 @@ const BUTLER = {
   targetId: T,
   callerScope: `${T}/butler/round-1`,
   goalId: GOAL,
+  roundId: "round-1",
+  roundFence: 0,
 };
 
 const judge = (
@@ -215,10 +222,15 @@ const judge = (
     readonly remark?: string;
     readonly operationId?: string;
     readonly goalId?: string;
+    readonly roundFence?: number;
   } = {},
 ) =>
   store.judgeConstraint(
-    { ...BUTLER, goalId: over.goalId ?? GOAL },
+    {
+      ...BUTLER,
+      goalId: over.goalId ?? GOAL,
+      roundFence: over.roundFence ?? 0,
+    },
     {
       operationId: over.operationId ?? nextOperation(),
       constraintId,
@@ -314,7 +326,7 @@ describe("a target's constraints", () => {
   });
 
   test("a worker's proposal is pending: only its goal's butler reads it, a behavioural one cites something real, and a retry writes nothing twice", async () => {
-    const read = await withSeeded((store) =>
+    const read = await withSeeded((store, sql) =>
       Effect.gen(function* () {
         yield* tree(store);
         const observed = yield* store.recordObservation(
@@ -357,7 +369,25 @@ describe("a target's constraints", () => {
         const butler = yield* store.constraintsForButler(T, GOAL);
         const otherGoal = yield* store.constraintsForButler(T, "goal-2");
         const view = yield* store.constraintsView(T);
+        const forIntent = yield* store.constraintsForIntent(T, "intent-1");
+        // A credential that was superseded, and an attempt that has ended, propose nothing;
+        // a retry of what was saved is still answered.
+        const superseded = yield* reasonOf(
+          propose(store, { by: { ...caller(), attemptFence: 1 } }),
+        );
+        yield* sql`UPDATE attempts SET status = 'completed' WHERE id = 'attempt-1'`;
+        const ended = yield* detailOf(propose(store));
+        const afterEnd = yield* propose(store, {
+          operationId: "op-same",
+          evidence: [
+            { kind: "observation", ref: observed.observationId },
+            { kind: "request", ref: "1188" },
+          ],
+        });
         return {
+          superseded,
+          ended,
+          afterEnd,
           uncited,
           unknownObservation,
           unknownPath:
@@ -372,7 +402,7 @@ describe("a target's constraints", () => {
           butler,
           otherGoal: otherGoal.pending,
           view,
-          forIntent: yield* store.constraintsForIntent(T, "intent-1"),
+          forIntent,
           revision: yield* store.constraintsRevision(T),
           observed: observed.observationId,
           events: yield* constraintEvents(store),
@@ -395,6 +425,9 @@ describe("a target's constraints", () => {
       replayed: false,
     });
     expect(read.again).toEqual({ ...read.saved, replayed: true });
+    expect(read.superseded).toBe("stale");
+    expect(read.ended).toContain("it is completed");
+    expect(read.afterEnd).toEqual({ ...read.saved, replayed: true });
     expect(read.conflict).toBe("conflict");
     expect(
       read.butler.pending.map((each) => [
@@ -450,6 +483,9 @@ describe("a target's constraints", () => {
         const otherGoal = yield* reasonOf(
           judge(store, behavioural.id, "approve", { goalId: "goal-2" }),
         );
+        const superseded = yield* reasonOf(
+          judge(store, behavioural.id, "approve", { roundFence: 1 }),
+        );
         const policyApproved = yield* detailOf(
           judge(store, policy.id, "approve"),
         );
@@ -475,6 +511,7 @@ describe("a target's constraints", () => {
         const view = yield* store.constraintsView(T);
         return {
           otherGoal,
+          superseded,
           policyApproved,
           approved,
           replayed,
@@ -491,7 +528,9 @@ describe("a target's constraints", () => {
         };
       }),
     );
-    expect(read.otherGoal).toBe("unknown");
+    // A round of another goal holds no authority here; a superseded credential neither.
+    expect(read.otherGoal).toBe("stale");
+    expect(read.superseded).toBe("stale");
     expect(read.policyApproved).toContain("only the operator approves those");
     expect(read.approved).toMatchObject({
       status: "approved",
@@ -1115,5 +1154,59 @@ describe("an attempt that ends constraint_prohibited", () => {
     // The id stays on the attempt; the rule is gone: "a deleted constraint".
     expect(read.deleted).toEqual({ id: read.rule, rule: null });
     expect(read.plain).toBeUndefined();
+  });
+
+  test("a retired constraint is told to the goal's next round with the intents it blocked; a deleted one is told to nobody", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* tree(store);
+        yield* seed(store, "attempt-2", "intent-2");
+        yield* seed(store, "attempt-3", "intent-3", { goalId: "goal-2" });
+        const onNode = yield* write(
+          store,
+          `${HOST}/api/users`,
+          "Never send DELETE.",
+        );
+        const whole = yield* write(store, null, "Never log in as admin.");
+        const idle = yield* write(store, null, "Blocked nothing.");
+        yield* end(store, caller(), {
+          inconclusiveReason: "constraint_prohibited",
+          constraintId: onNode.id,
+        });
+        yield* end(store, caller("attempt-2", "intent-2"), {
+          inconclusiveReason: "constraint_prohibited",
+          constraintId: whole.id,
+        });
+        const standing = yield* store.whatChangedSince(GOAL);
+        yield* store.retireConstraint(T, onNode.id);
+        yield* store.retireConstraint(T, idle.id);
+        yield* store.deleteConstraint(T, whole.id);
+        const told = yield* store.whatChangedSince(GOAL);
+        const other = yield* store.whatChangedSince("goal-2");
+        return {
+          standing: standing.constraintsRetired,
+          told: told.constraintsRetired,
+          other: other.constraintsRetired,
+          later: yield* store.constraintsRetiredSince(GOAL, Date.now() + 1000),
+          onNode: onNode.id,
+        };
+      }),
+    );
+    // While it stands, nothing is told.
+    expect(read.standing).toBeUndefined();
+    // Retired: the one that blocked an intent of this goal, with that intent. The retired
+    // one that blocked nothing and the deleted one are not here.
+    expect(read.told).toEqual([
+      {
+        constraintId: read.onNode,
+        rule: "Never send DELETE.",
+        nodePath: `${HOST}/api/users`,
+        intents: [{ intentId: "intent-1", question: "Question of intent-1?" }],
+      },
+    ]);
+    // Another goal's round is told nothing of it: no intent of its own was blocked.
+    expect(read.other).toBeUndefined();
+    // And a round briefed after the retirement is not told it again.
+    expect(read.later).toEqual([]);
   });
 });

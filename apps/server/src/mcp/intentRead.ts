@@ -58,6 +58,8 @@ const IntentAttemptWire = Schema.Struct({
   /** The result it gave beside the verdict; absent when it gave none. */
   result: Schema.optionalKey(Schema.String),
   inconclusive_reason: Schema.optionalKey(Schema.String),
+  /** The constraint an end `constraint_prohibited` named (surface tree ST3b-2). */
+  constraint_id: Schema.optionalKey(Schema.String),
   /** What it saw of each declared marker; absent when it reported none. */
   marker_results: Schema.optionalKey(Schema.Array(MarkerResult)),
   reason: Schema.NullOr(Schema.String),
@@ -218,6 +220,9 @@ export const readIntent = (
         ...(row.end_inconclusive_reason === null
           ? {}
           : { inconclusive_reason: row.end_inconclusive_reason }),
+        ...(row.end_constraint_id === null
+          ? {}
+          : { constraint_id: row.end_constraint_id }),
         ...(markerResults === undefined
           ? {}
           : { marker_results: markerResults }),
@@ -295,7 +300,7 @@ const intentRecord = (input: {
       `- ${attempt.attempt_id} (attempt ${String(attempt.number)}, ${attempt.status}): ${
         attempt.verdict === null
           ? "no verdict from its worker"
-          : `${attempt.verdict}${attempt.result === undefined ? "" : ` · ${attempt.result}`}${attempt.inconclusive_reason === undefined ? "" : ` (${attempt.inconclusive_reason})`}`
+          : `${attempt.verdict}${attempt.result === undefined ? "" : ` · ${attempt.result}`}${attempt.inconclusive_reason === undefined ? "" : ` (${attempt.inconclusive_reason}${attempt.constraint_id === undefined ? "" : ` by ${attempt.constraint_id}`})`}`
       }${attempt.reason === null ? "" : ` — ${oneLine(attempt.reason)}`}`,
     );
     for (const each of attempt.marker_results ?? [])

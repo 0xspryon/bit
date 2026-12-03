@@ -10,6 +10,7 @@
 import { TriageCause } from "./triage";
 import { Schema } from "effect";
 
+import { ConstraintKind } from "./constraints";
 import { InconclusiveReason } from "./inconclusiveReason";
 import { IntentKind, IntentResultView } from "./intentKind";
 import { IntentStatus } from "./intent";
@@ -288,6 +289,45 @@ export const RunningAttemptBrief = Schema.Struct({
 });
 export type RunningAttemptBrief = typeof RunningAttemptBrief.Type;
 
+/** One approved constraint as a briefing lists it (surface tree ST3b-2). */
+export const BriefedConstraint = Schema.Struct({
+  id: Schema.String,
+  kind: ConstraintKind,
+  rule: Schema.String,
+  /** The node it sits on; null for the whole target. */
+  nodePath: Schema.NullOr(Schema.String),
+});
+export type BriefedConstraint = typeof BriefedConstraint.Type;
+
+/**
+ * The target's constraints as a round's stages are handed them (surface tree ST3b-2): the
+ * approved ones in tree order for every stage, and for the butler also its goal's
+ * unjudged proposals and which constraints reach each running attempt.
+ */
+export const BriefedConstraints = Schema.Struct({
+  approved: Schema.Array(BriefedConstraint),
+  /** The proposals of this goal's workers nobody has judged, oldest first. */
+  pending: Schema.Array(
+    Schema.Struct({
+      ...BriefedConstraint.fields,
+      why: Schema.NullOr(Schema.String),
+      attemptId: Schema.NullOr(Schema.String),
+      intentId: Schema.NullOr(Schema.String),
+      /** Its citations in words: "obs_0041", "request 1188". */
+      evidence: Schema.Array(Schema.String),
+    }),
+  ),
+  /** For each running attempt of the goal: the ids of the constraints that reach it. */
+  given: Schema.Array(
+    Schema.Struct({
+      attemptId: Schema.String,
+      intentId: Schema.String,
+      constraintIds: Schema.Array(Schema.String),
+    }),
+  ),
+});
+export type BriefedConstraints = typeof BriefedConstraints.Type;
+
 /**
  * One observation of the goal as the briefing names it (goal port G2; thin briefing 2):
  * every observation has exactly one line, and no briefing prints its body —
@@ -481,6 +521,11 @@ export const GoalBriefing = Schema.Struct({
    * round's main agent may steer. Absent, or empty, when none runs.
    */
   runningNow: Schema.optionalKey(Schema.Array(RunningAttemptBrief)),
+  /**
+   * The target's constraints (surface tree ST3b-2). Absent while the target has no approved
+   * constraint and the goal no proposal waiting for its butler.
+   */
+  constraints: Schema.optionalKey(BriefedConstraints),
   /**
    * The coverage gap, as a hint (goal port G1): the target's in-scope endpoints no
    * observation of this goal linked as `tested`, oldest first, at most a few named and the

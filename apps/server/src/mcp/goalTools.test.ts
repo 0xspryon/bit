@@ -615,7 +615,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2, read_intent since F5, the three surface reads since ST2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty-one tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -628,6 +628,7 @@ describe("the goal agent's tool surface", () => {
       // What is recorded on a node of the surface tree, and above it (surface tree ST2).
       "read_ancestor_observations",
       "read_attempt",
+      "read_constraints",
       "read_graph",
       // One intent in full (findings loop F5): what the briefing folds.
       "read_intent",

@@ -44,12 +44,15 @@
  */
 import {
   CONTESTED_MARK,
+  constraintLines,
+  constraintNodeLabel,
   intentInconclusiveReason,
   intentResultPhrase,
   withInconclusiveReason,
   TRIAGE_CAUSE_LABELS,
   type IntentResultView,
   type AttemptEndForReason,
+  type BriefedConstraints,
   type BriefedObservation,
   type GoalBriefing,
   type GoalBriefingIntent,
@@ -77,6 +80,7 @@ import { ObservationStore, type StoredIntent } from "../persistence/store";
 import { WorkerActivity } from "../run/workerActivity";
 import { attemptPill, pillText } from "../run/workerChain";
 import {
+  BRIEFING_CONSTRAINTS_HEADING,
   briefingTime,
   plannerNotesSection,
   renderPlannerNotes,
@@ -481,6 +485,32 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     );
   });
   const changed = yield* store.whatChangedSince(goalId);
+  // The target's constraints (surface tree ST3b-2): the approved ones for every stage, and
+  // this goal's unjudged proposals and each running attempt's set for its butler.
+  const stored = yield* store.constraintsForButler(goal.targetId, goalId);
+  const constraints: BriefedConstraints | undefined =
+    stored.approved.length === 0 && stored.pending.length === 0
+      ? undefined
+      : {
+          approved: stored.approved,
+          pending: stored.pending.map((each) => ({
+            id: each.id,
+            kind: each.kind,
+            rule: each.rule,
+            nodePath: each.nodePath,
+            why: each.why,
+            attemptId: each.attemptId,
+            intentId: each.intentId,
+            evidence: each.evidence.map((cited) =>
+              cited.kind === "observation" ? cited.ref : `request ${cited.ref}`,
+            ),
+          })),
+          given: stored.running.map((each) => ({
+            attemptId: each.attemptId,
+            intentId: each.intentId,
+            constraintIds: each.given,
+          })),
+        };
   // Where the surface tree puts the assets, and the operations declared on them (surface
   // tree ST1): the one place a template is decided, read here and not inferred again.
   const surface = yield* store.surfaceLinksForGoal(goalId);
@@ -515,6 +545,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     operatorNotes,
     notesSection,
     ...(runningNow.length === 0 ? {} : { runningNow }),
+    ...(constraints === undefined ? {} : { constraints }),
     ...(untestedEndpoints === undefined ? {} : { untestedEndpoints }),
   };
 
@@ -633,6 +664,7 @@ export const renderGoalBriefing = (
     ``,
     ...structureLines(briefing.structure, { briefing: true }),
   );
+  lines.push(...renderConstraints(briefing));
   lines.push(...renderUntestedEndpoints(briefing));
 
   lines.push(
@@ -1399,6 +1431,67 @@ const renderRunningNow = (briefing: GoalBriefing): readonly string[] => {
   return lines;
 };
 
+/**
+ * The target's approved constraints by node, in tree order (surface tree ST3b-2): what
+ * every planner stage plans within. Absent when there is none — the planner's rule names
+ * the section as one the briefing may have.
+ */
+const renderConstraints = (briefing: GoalBriefing): readonly string[] => {
+  const approved = briefing.constraints?.approved ?? [];
+  if (approved.length === 0) return [];
+  return [
+    ``,
+    `## ${BRIEFING_CONSTRAINTS_HEADING} (${String(approved.length)})`,
+    ``,
+    `Approved rules about how this target may be tested, each on its node and everything under it. read_constraints(path) lists the ones on one node, above it and below it.`,
+    ``,
+    ...constraintLines(approved),
+  ];
+};
+
+/**
+ * The butler's part of the constraints (surface tree ST3b-2): the proposals of its goal's
+ * workers to judge, every approved constraint, and what reaches each running attempt.
+ */
+const renderButlerConstraints = (briefing: GoalBriefing): readonly string[] => {
+  const constraints = briefing.constraints;
+  const pending = constraints?.pending ?? [];
+  const approved = constraints?.approved ?? [];
+  const lines: string[] = [
+    ``,
+    `## Constraint proposals (${String(pending.length)})`,
+    ``,
+  ];
+  if (pending.length === 0) lines.push(`No proposal is waiting.`);
+  else {
+    lines.push(
+      `judge_constraint(constraint_id, decision, remark) decides one: approve, to_operator or duplicate.`,
+    );
+    pending.forEach((each, index) => {
+      lines.push(
+        ``,
+        `${String(index + 1)}. constraint_id: ${each.id} · ${each.kind} · on ${constraintNodeLabel(each.nodePath)}`,
+        `   Rule: ${oneLineClaim(each.rule, 1000)}`,
+        `   Why: ${each.why === null ? "not given" : oneLineClaim(each.why, 1000)}`,
+        `   Evidence: ${each.evidence.length === 0 ? "none cited" : each.evidence.join(", ")}`,
+        `   Proposed by: ${each.attemptId === null ? "a worker" : `attempt ${each.attemptId}`}${each.intentId === null ? "" : ` (intent ${each.intentId})`}`,
+      );
+    });
+  }
+  lines.push(``, `## Approved constraints (${String(approved.length)})`, ``);
+  if (approved.length === 0) lines.push(`No constraint is approved.`);
+  else lines.push(...constraintLines(approved));
+  const given = constraints?.given ?? [];
+  if (given.length > 0 && approved.length > 0) {
+    lines.push(``, `## What each running worker was given`, ``);
+    for (const each of given)
+      lines.push(
+        `- ${each.attemptId} (intent ${each.intentId}): ${each.constraintIds.length === 0 ? "none" : each.constraintIds.join(", ")}`,
+      );
+  }
+  return lines;
+};
+
 /** How "Running now" is printed: every attempt's control detail, or one line an intent. */
 export type RunningForm = "detail" | "lines";
 
@@ -1464,7 +1557,7 @@ export const renderButlerInbox = (briefing: GoalBriefing): string => {
     `# Butler inbox`,
     ``,
     `This is one goal's housekeeping, not its record: the workers of the goal running`,
-    `now, and the operator's notes not yet resolved. The record is one read away:`,
+    `now, the operator's notes not yet resolved, and the target's constraints. The record is one read away:`,
     `read_node_observations, read_ancestor_observations, read_observation and`,
     `read_surface. There is no prior conversation to consult.`,
     ``,
@@ -1479,13 +1572,18 @@ export const renderButlerInbox = (briefing: GoalBriefing): string => {
     `## Notes from the operator (${String(notes.length)})`,
     ``,
     notes.length === 0 ? `No note is waiting.` : renderPlannerNotes(notes),
+    ...renderButlerConstraints(briefing),
   ].join("\n");
 };
 
-/** Whether a round's butler has anything to do: a worker running, or a note waiting. */
+/**
+ * Whether a round's butler has anything to do: a worker running, a note waiting, or a
+ * constraint one of the goal's workers proposed and nobody has judged (surface tree ST3b-2).
+ */
 export const butlerHasWork = (briefing: GoalBriefing): boolean =>
   (briefing.runningNow?.length ?? 0) > 0 ||
-  (briefing.operatorNotes?.length ?? 0) > 0;
+  (briefing.operatorNotes?.length ?? 0) > 0 ||
+  (briefing.constraints?.pending.length ?? 0) > 0;
 
 /** The clock "Running now" measures against; a seam for the tests. */
 let briefingNow = (): number => Date.now();

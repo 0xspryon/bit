@@ -67,11 +67,13 @@ import { NODE_READ_MAX } from "./surfaceReads";
 import { McpCallCounter } from "./server";
 import { SessionTasks } from "../agent/sessionTasks";
 import {
+  ConstraintNotices,
   LoopSignals,
   WorkerStopping,
   type AttemptStopInput,
   type LoopSignal,
 } from "../run/steering";
+import type { ConstraintChange } from "../persistence/constraintStore";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { AgentHarness } from "../harness/agentHarness";
 import { InstanceId } from "../harness/identity";
@@ -433,6 +435,9 @@ class Seeded extends Context.Service<
 /** Every stop the round's `stop_attempt` handed the supervisor (slice 6c). */
 const stopsMade: AttemptStopInput[] = [];
 
+/** Every constraint change `judge_constraint` handed the supervisor (surface tree ST3b-2). */
+const constraintsTold: ConstraintChange[] = [];
+
 /** The task registry the endpoint gates through; only the gate's own test registers into it. */
 const taskRegistry = ManagedRuntime.make(SessionTasks.layer).runSync(
   Effect.gen(function* () {
@@ -472,6 +477,14 @@ const testLayer = Layer.mergeAll(
               messageDelivered: true,
               status: "interrupted",
             };
+          }),
+      }),
+      // A supervisor that tells every worker a change names: what it is handed is the test.
+      Layer.succeed(ConstraintNotices, {
+        tell: (_targetId, change) =>
+          Effect.sync(() => {
+            constraintsTold.push(change);
+            return change.notices.length;
           }),
       }),
     ),
@@ -688,6 +701,7 @@ describe("the tool surface matches the authority", () => {
       // What is recorded on a node of the surface tree, and above it (surface tree ST2).
       "read_ancestor_observations",
       "read_attempt",
+      "read_constraints",
       "read_drafts",
       "read_intent",
       "read_node_observations",
@@ -727,10 +741,12 @@ describe("the tool surface matches the authority", () => {
       "end_attempt",
       "list_assets",
       "list_attempts",
+      "propose_constraint",
       // What is recorded on a node of the surface tree, above it, and one observation in
       // full (surface tree ST2): a worker told to pull reads them itself.
       "read_ancestor_observations",
       "read_attempt",
+      "read_constraints",
       "read_intent",
       "read_node_observations",
       "read_observation",
@@ -956,6 +972,229 @@ describe("the graph reads", () => {
       intents?.some((intent) => intent["intent_id"] === ATTEMPT.intentId),
     ).toBe(true);
     expect(typeof outcome.data["finished_omitted"]).toBe("number");
+  });
+});
+
+/* ── Constraints (surface tree ST3b-2) ──────────────────────────────────────── */
+
+describe("constraints: a worker proposes, the butler judges, every role reads the approved ones (surface tree ST3b-2)", () => {
+  const RULE = "More than 5 logins a minute lock the account for an hour.";
+  let behavioural = "";
+  let policy = "";
+
+  test("a behavioural proposal with no evidence is refused, and one naming a node that does not exist is refused with the nearest paths", async () => {
+    const bare = await callWorker("propose_constraint", {
+      operation_id: "con-bare",
+      kind: "behavioural",
+      rule: RULE,
+      why: "Seen twice.",
+    });
+    expect(bare.isError).toBe(true);
+    expect(bare.data).toMatchObject({ reason: "evidence" });
+    const nowhere = await callWorker("propose_constraint", {
+      operation_id: "con-nowhere",
+      kind: "policy",
+      node: "no-such-host.test/admin",
+      rule: "Do not touch it.",
+      why: "The operator said so.",
+    });
+    expect(nowhere.isError).toBe(true);
+    expect(nowhere.data).toMatchObject({ reason: "unknown_path" });
+    const both = await callWorker("propose_constraint", {
+      operation_id: "con-both",
+      kind: "behavioural",
+      rule: RULE,
+      why: "Seen twice.",
+      evidence: [{ observation_id: observationId, caido_id: "1188" }],
+    });
+    expect(both.data).toMatchObject({ reason: "invalid" });
+  });
+
+  test("a proposal is saved pending and replays under its operation id; the same id with other words is a conflict", async () => {
+    const args = {
+      operation_id: "con-1",
+      kind: "behavioural",
+      node: null,
+      rule: `  ${RULE}  `,
+      why: "The sixth login answered 429 and the account stayed locked.",
+      evidence: [{ observation_id: observationId }, { caido_id: "1188" }],
+    };
+    const proposed = await callWorker("propose_constraint", args);
+    expect(proposed.isError).toBe(false);
+    expect(proposed.data).toMatchObject({ status: "pending", replayed: false });
+    expect(String(proposed.data["note"])).toContain("binds nobody yet");
+    behavioural = String(proposed.data["constraint_id"]);
+    const again = await callWorker("propose_constraint", args);
+    expect(again.data).toMatchObject({
+      constraint_id: behavioural,
+      status: "pending",
+      replayed: true,
+    });
+    const other = await callWorker("propose_constraint", {
+      ...args,
+      rule: "Something else.",
+    });
+    expect(other.data).toMatchObject({ reason: "conflict" });
+    const asPolicy = await callWorker("propose_constraint", {
+      operation_id: "con-2",
+      kind: "policy",
+      rule: "Never change another user's password.",
+      why: "It locks real users out.",
+    });
+    expect(asPolicy.data).toMatchObject({ status: "pending" });
+    policy = String(asPolicy.data["constraint_id"]);
+  });
+
+  test("a pending proposal is in nobody's read_constraints, the worker that proposed it included", async () => {
+    for (const read of [
+      await callWorker("read_constraints", {}),
+      await callButler("read_constraints", { path: null }),
+      await callPlanner("read_constraints", {}),
+      await callChallenger("read_constraints", {}),
+    ]) {
+      expect(read.isError).toBe(false);
+      expect(JSON.stringify(read.data)).not.toContain(behavioural);
+      expect(JSON.stringify(read.data)).not.toContain(policy);
+    }
+  });
+
+  test("only the butler judges: no other role's endpoint has the tool", async () => {
+    for (const [url, token] of [
+      [workerUrl, workerToken],
+      [plannerUrl, roundToken],
+      [challengerUrl, challengerToken],
+    ] as const) {
+      const response = await rpc(
+        url,
+        "tools/call",
+        {
+          name: "judge_constraint",
+          arguments: {
+            operation_id: "judge-elsewhere",
+            constraint_id: behavioural,
+            decision: "approve",
+          },
+        },
+        token,
+      );
+      expect(JSON.stringify(response.body)).not.toContain('"approved"');
+    }
+    const still = await callWorker("read_constraints", {});
+    expect(still.data).toMatchObject({ applying_count: 0 });
+  });
+
+  test("the butler's approval of a policy is refused; sent to the operator it binds nobody", async () => {
+    const refused = await callButler("judge_constraint", {
+      operation_id: "judge-policy",
+      constraint_id: policy,
+      decision: "approve",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.data).toMatchObject({ reason: "policy" });
+    const sent = await callButler("judge_constraint", {
+      operation_id: "judge-policy-2",
+      constraint_id: policy,
+      decision: "to_operator",
+      remark: "It is a policy rule.",
+    });
+    expect(sent.data).toMatchObject({
+      status: "operator_review",
+      workers_told: 0,
+      replayed: false,
+    });
+    expect(constraintsTold).toHaveLength(0);
+    const read = await callWorker("read_constraints", {});
+    expect(read.data).toMatchObject({ applying_count: 0 });
+  });
+
+  test("judge_constraint waits for the butler to read its task", async () => {
+    const registration = await Effect.runPromise(
+      taskRegistry.register({
+        key: `butler:${ROUND}`,
+        role: "butler",
+        read: Effect.succeed({ task: { round: ROUND }, fingerprint: "b-con" }),
+      }),
+    );
+    try {
+      const unread = await callButler("judge_constraint", {
+        operation_id: "judge-gated",
+        constraint_id: behavioural,
+        decision: "approve",
+      });
+      expect(unread.isError).toBe(true);
+      expect(unread.data).toMatchObject({ reason: "task_unread" });
+    } finally {
+      await Effect.runPromise(registration.release);
+    }
+  });
+
+  test("an approved behavioural constraint is in force: the running worker it reaches is told once, and every role reads it", async () => {
+    const args = {
+      operation_id: "judge-1",
+      constraint_id: behavioural,
+      decision: "approve",
+      duplicate_of: "null",
+      remark: null,
+    };
+    const judged = await callButler("judge_constraint", args);
+    expect(judged.isError).toBe(false);
+    expect(judged.data).toMatchObject({
+      constraint_id: behavioural,
+      status: "approved",
+      replayed: false,
+    });
+    // The whole target reaches every running attempt: the seeded worker is one.
+    expect(constraintsTold).toHaveLength(1);
+    expect(constraintsTold[0]?.constraint).toMatchObject({
+      id: behavioural,
+      kind: "behavioural",
+      rule: RULE,
+      nodePath: null,
+    });
+    expect(
+      constraintsTold[0]?.notices.map((notice) => [
+        notice.attemptId,
+        notice.what,
+      ]),
+    ).toContainEqual([ATTEMPT.attemptId, "applies"]);
+    expect(judged.data["workers_told"]).toBe(
+      constraintsTold[0]?.notices.length,
+    );
+    // A retry writes nothing and tells nobody again.
+    const again = await callButler("judge_constraint", args);
+    expect(again.data).toMatchObject({ status: "approved", replayed: true });
+    expect(constraintsTold).toHaveLength(1);
+    for (const read of [
+      await callWorker("read_constraints", {}),
+      await callButler("read_constraints", {}),
+      await callPlanner("read_constraints", {}),
+      await callChallenger("read_constraints", {}),
+    ]) {
+      expect(read.data).toMatchObject({
+        path: null,
+        applying_count: 1,
+        applying: [
+          "On the whole target:",
+          `- [${behavioural} · behavioural] ${RULE}`,
+        ],
+        below_count: 0,
+      });
+    }
+    // Judged once: a second judgement under a new operation id is refused.
+    const twice = await callButler("judge_constraint", {
+      ...args,
+      operation_id: "judge-1b",
+      decision: "to_operator",
+    });
+    expect(twice.data).toMatchObject({ reason: "unknown" });
+  });
+
+  test("read_constraints refuses a path that names no node", async () => {
+    const nowhere = await callWorker("read_constraints", {
+      path: "no-such-host.test",
+    });
+    expect(nowhere.isError).toBe(true);
+    expect(nowhere.data).toMatchObject({ reason: "unknown_path" });
   });
 });
 
@@ -1266,6 +1505,7 @@ describe("a challenger stage's grant is its tool list", () => {
       "list_observations",
       "list_open_questions",
       "read_ancestor_observations",
+      "read_constraints",
       "read_drafts",
       "read_intent",
       "read_node_observations",
@@ -2647,9 +2887,11 @@ describe("the butler's grant is its tool list (surface tree ST3b-1)", () => {
   test("it is offered exactly the butler's tools: nothing that creates an intent, saves a draft or concludes the round", async () => {
     const names = await toolNames(butlerUrl, butlerToken);
     expect(names).toEqual([
+      "judge_constraint",
       "list_attempts",
       "read_ancestor_observations",
       "read_attempt",
+      "read_constraints",
       "read_node_observations",
       "read_observation",
       "read_surface",

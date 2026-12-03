@@ -52,6 +52,11 @@
  */
 import type { PromptTemplate } from "@bit/contracts";
 
+import {
+  BUTLER_CONSTRAINTS_RULE,
+  CHALLENGER_CONSTRAINTS_RULE,
+  MAIN_CONSTRAINTS_RULE,
+} from "./constraints";
 import { FACTS_BLOCK, factsBlock } from "./facts";
 import { block, text, type TemplateSpec } from "./template";
 
@@ -355,7 +360,8 @@ When the briefing has a "Running now" section, workers are testing those intents
 this goal while you plan: one line an intent. Do not promote the same work again.
 read_attempt(attempt_id) reads one in detail. You do not steer or stop a worker: that
 is the butler's work, the stage that runs before the challengers.
-`),
+
+${MAIN_CONSTRAINTS_RULE}`),
   block("worker_files"),
   block("worker_skills"),
   text(`WHAT TO AVOID
@@ -509,6 +515,7 @@ HOW TO WORK
    agent resolves notes, and only it asks the operator questions.`),
   block("output_format"),
   text(`
+${CHALLENGER_CONSTRAINTS_RULE}
 If your tools are not in your tool list, say plainly that the challenger tools were
 not available and stop: drafts in prose are not read by anybody.
 `),
@@ -570,7 +577,8 @@ export const BUTLER_OPENING = [
   text(`You are the butler of a planner round in bit, a security-testing tool. You run first
 in one planner round on goal {{ V.goal_id }}, before the challengers and the main
 agent, each in its own session. Your work is housekeeping: the workers of this goal
-that are running now, and the notes the operator left for the planner. You plan
+that are running now, the notes the operator left for the planner, and the constraints
+its workers proposed. You plan
 nothing: you create no intent, save no draft and record no disposition.
 
 The stages after you never read what you write. They see what you changed: a worker
@@ -579,11 +587,13 @@ steered or stopped, a note resolved. Hand on state, not prose.
 HOW TO WORK
 
 1. Read your task with bit_read_task. Its briefing is your inbox: every worker of this
-   goal running now, and every operator note not yet resolved. Either list may be
-   empty.
-2. Go through the workers running now (WORKERS RUNNING NOW, below).
+   goal running now, every operator note not yet resolved, the constraints its
+   workers proposed and the approved constraints. Any of the lists may be empty.
+2. Go through the workers running now (WORKERS RUNNING NOW and CONSTRAINTS AND THE
+   WORKERS RUNNING NOW, below).
 3. Go through the operator's notes (NOTES FROM THE OPERATOR, below).
-4. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
+4. Judge the constraint proposals (CONSTRAINT PROPOSALS, below).
+5. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
    nothing does, and that is a legitimate answer.
 
 WORKERS RUNNING NOW
@@ -622,6 +632,7 @@ A note that is both: carry out its housekeeping part and leave it unresolved. A 
 you cannot carry out with your own tools, or cannot place: leave it unresolved. A note
 left for the main agent loses nothing; a direction you resolved is lost.
 
+${BUTLER_CONSTRAINTS_RULE}
 IF YOUR TOOLS ARE NOT THERE
 
 If steer_attempt and resolve_planner_note are not in your tool list, say plainly that
@@ -728,6 +739,23 @@ export interface WhatChanged {
   readonly observations: readonly {
     readonly observationId: string;
   }[];
+  /**
+   * Constraints the operator retired since then that intents of this goal ended blocked by
+   * (surface tree ST3b-2): each with those intents, which may be explored again. A deleted
+   * constraint is never here — deleting tells no agent. Absent reads as none.
+   */
+  readonly constraintsRetired?:
+    | readonly {
+        readonly constraintId: string;
+        readonly rule: string;
+        /** The node it sat on; null for the whole target. */
+        readonly nodePath: string | null;
+        readonly intents: readonly {
+          readonly intentId: string;
+          readonly question: string;
+        }[];
+      }[]
+    | undefined;
 }
 
 /** The "what changed" block: bit's data, one line per item, each with its id. */
@@ -776,6 +804,21 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
       ? "- none"
       : `- ${String(recorded)} new observation${recorded === 1 ? "" : "s"}, marked \`· new\` under \`## Observations\` in the briefing`,
   );
+  // Only when there is one (surface tree ST3b-2): a retirement is rare, and a section that
+  // says "none" every round would teach the planner to skip it.
+  const retired = changed.constraintsRetired ?? [];
+  if (retired.length > 0) {
+    lines.push("", `Constraints retired (${String(retired.length)})`);
+    for (const each of retired) {
+      lines.push(
+        `- ${each.constraintId} on ${each.nodePath ?? "the whole target"} no longer applies: "${each.rule.replace(/\s+/gu, " ").trim()}". These intents ended blocked by it and may be explored again:`,
+        ...each.intents.map(
+          (intent) =>
+            `  - ${intent.intentId} — ${intent.question.replace(/\s+/gu, " ").trim()}`,
+        ),
+      );
+    }
+  }
   return lines.join("\n");
 };
 

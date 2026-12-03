@@ -12150,3 +12150,211 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
     },
   );
 });
+
+/* ── Constraints reach a worker (surface tree ST3b-2) ───────────────────────── */
+
+describe("a worker is given the constraints that reach its intent, and is told when one changes (surface tree ST3b-2)", () => {
+  const promptOf = (world: World, sessionId: string) =>
+    world.fake.session(sessionId).systemPrompt ?? "";
+  const write = (world: World, rule: string) =>
+    onStore(world, (store) =>
+      store.writeConstraint(TARGET, {
+        nodePath: null,
+        kind: "policy",
+        rule,
+        why: null,
+      }),
+    );
+  const changedOf = (world: World, sessionId: string) =>
+    world.fake
+      .session(sessionId)
+      .prompts.filter((prompt) =>
+        prompt.text.includes('kind="constraints-changed"'),
+      );
+  const tell = (
+    world: World,
+    change: Parameters<RunSupervisor["Service"]["tellConstraintChange"]>[1],
+  ) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) =>
+        s.tellConstraintChange(TARGET, change),
+      ),
+    );
+  const givenTo = async (world: World, attemptId: string, intentId: string) =>
+    (
+      await onStore(world, (store) =>
+        store.constraintsForAttempt(TARGET, attemptId, intentId),
+      )
+    ).prompt.map((each) => each.id);
+  const A = "Never change another user's password.";
+  const B = "Send no DELETE request.";
+
+  test("its system prompt lists them and its attempt is stamped; an approval and a retirement while it runs are each one preemptive message, a deletion is none, and a compaction says what changed again", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const a = await write(world, A);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const system = promptOf(world, started.harnessSessionId);
+      expect(system).toContain(
+        `On the whole target:\n- [${a.id} · policy] ${A}`,
+      );
+      expect(system).toContain("PROPOSING A CONSTRAINT");
+      expect(system).not.toContain("on nodes below yours");
+      const row = await onStore(world, (store) =>
+        store.loadAttempt(started.attemptId, TARGET),
+      );
+      expect(row?.constraints_revision).toBe(a.revision);
+      expect(await givenTo(world, started.attemptId, intentId)).toEqual([a.id]);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(0);
+
+      // Approved while it runs: the store names the attempt, the supervisor tells it.
+      const b = await write(world, B);
+      expect(b.notices).toEqual([
+        { attemptId: started.attemptId, intentId, what: "applies" },
+      ]);
+      expect(await tell(world, b)).toBe(1);
+      const first = changedOf(world, started.harnessSessionId);
+      expect(first).toHaveLength(1);
+      expect(first[0]?.text).toContain(
+        `Now applies to you:\nOn the whole target:\n- [${b.id} · policy] ${B}`,
+      );
+      expect(first[0]?.text).toContain("from bit, not from the operator");
+      // On top of its current step, like a steer: a queued message waits for the attempt.
+      expect(first[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+
+      // Retired: the workers it reached are told it no longer applies.
+      const retired = await onStore(world, (store) =>
+        store.retireConstraint(TARGET, a.id),
+      );
+      expect(retired.notices.map((notice) => notice.what)).toEqual(["lifted"]);
+      expect(await tell(world, retired)).toBe(1);
+      const second = changedOf(world, started.harnessSessionId);
+      expect(second).toHaveLength(2);
+      expect(second[1]?.text).toContain(
+        `No longer applies to you:\n- [${a.id} · policy] ${A}`,
+      );
+      // Two changes, two ids: a harness drops neither as a repeat of the other.
+      expect(
+        (first[0]?.delivery as { messageId?: string } | undefined)?.messageId,
+      ).not.toBe(
+        (second[1]?.delivery as { messageId?: string } | undefined)?.messageId,
+      );
+
+      // A compaction can drop both messages; the system prompt's list is untouched, so
+      // what differs from it is said again.
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-con-1");
+      const after = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 1,
+      );
+      expect(after[0]?.text).toContain(
+        "Your constraints changed since your attempt started.",
+      );
+      expect(after[0]?.text).toContain(`- [${b.id} · policy] ${B}`);
+      expect(after[0]?.text).toContain(
+        `No longer applies to you:\n- [${a.id} · policy] ${A}`,
+      );
+
+      // Deleted: no agent is told, now or after the next compaction.
+      const deleted = await onStore(world, (store) =>
+        store.deleteConstraint(TARGET, b.id),
+      );
+      expect(deleted.notices).toEqual([]);
+      expect(await tell(world, deleted)).toBe(0);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(2);
+      await compacted(world, started.harnessSessionId, "cmp-con-2");
+      const later = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 2,
+      );
+      expect(later[1]?.text).not.toContain(b.id);
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an attempt that is not running here is told nothing, and the count says so", async () => {
+    const world = newWorld();
+    try {
+      await seed(world, 0);
+      const a = await write(world, A);
+      expect(
+        await tell(world, {
+          ...a,
+          notices: [
+            { attemptId: "att-not-here", intentId: "int-x", what: "applies" },
+          ],
+        }),
+      ).toBe(0);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test.each([
+    [
+      "reopened in its own session keeps its prompt's list and is told what changed with its first message",
+      true,
+    ],
+    [
+      "resumed in a fresh session gets the list as it stands now and no message",
+      false,
+    ],
+  ] as const)(
+    "a worker paused under one constraint, which is then retired and another approved, %s",
+    async (_label, reopenable) => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = reopenable;
+        const intentId = await seed(world, 1);
+        const a = await write(world, A);
+        const paused = await pausedAttempt(world, intentId);
+        await onStore(world, (store) => store.retireConstraint(TARGET, a.id));
+        const b = await write(world, B);
+        const resumed = await resumedOk(world, intentId, paused.attemptId);
+        expect(resumed.harnessSessionId === paused.harnessSessionId).toBe(
+          reopenable,
+        );
+        const changed = changedOf(world, resumed.harnessSessionId);
+        if (reopenable) {
+          // One message: the resume's own, then what changed, each in its own tag.
+          expect(changed).toHaveLength(1);
+          expect(changed[0]?.text).toContain('kind="worker-session-resume"');
+          expect(changed[0]?.text).toContain(
+            `Now applies to you:\nOn the whole target:\n- [${b.id} · policy] ${B}`,
+          );
+          expect(changed[0]?.text).toContain(
+            `No longer applies to you:\n- [${a.id} · policy] ${A}`,
+          );
+          // Stamped with what its session's system prompt holds, not today's list.
+          expect(await givenTo(world, resumed.attemptId, intentId)).toEqual([
+            a.id,
+          ]);
+        } else {
+          expect(changed).toHaveLength(0);
+          const system = promptOf(world, resumed.harnessSessionId);
+          expect(system).toContain(`- [${b.id} · policy] ${B}`);
+          expect(system).not.toContain(a.id);
+          expect(await givenTo(world, resumed.attemptId, intentId)).toEqual([
+            b.id,
+          ]);
+        }
+        const row = await onStore(world, (store) =>
+          store.loadAttempt(resumed.attemptId, TARGET),
+        );
+        expect(row?.constraints_revision).toBe(b.revision);
+        await release(world, resumed.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    },
+  );
+});
