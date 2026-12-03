@@ -781,7 +781,10 @@
                 -->
                 <div class="stage-empty">
                   {@render lead()}
-                  <p class="hint" role="status">{stageEmpty}</p>
+                  <!-- A butler with nothing to do has said so above: not twice. -->
+                  {#if !stageNotNeeded(stage)}
+                    <p class="hint" role="status">{stageEmpty}</p>
+                  {/if}
                 </div>
               {:else}
                 <div class="stage-thread">

@@ -819,6 +819,11 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     expect(text(document.querySelector(".marker") ?? document)).toBe(
       "Butler · no session: nothing to do",
     );
+    // Said once: the server's own sentence for the missing transcript is not repeated.
+    expect(panel()).not.toContain("had nothing to do this round");
+    expect(
+      document.querySelector("#stage-panel .stage-empty .hint"),
+    ).toBeNull();
     click(button("Inbox"));
     for (let index = 0; index < 3; index += 1) await settle();
     expect(panel()).toContain(
@@ -838,6 +843,38 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     ).toBe(
       "Skipped: its session on Claude Code failed: the process is gone. The round carried on with its chain; what the butler did not finish waits for the next round.",
     );
+  });
+
+  test("a round whose chain is the main agent alone reads butler + main agent when its butler ran, and main agent only when it had nothing to do", async () => {
+    const alone = (
+      roundId: string,
+      number: number,
+      first: RoundStageView,
+    ): PlanRoundView =>
+      planRoundView({
+        roundId,
+        number,
+        intentsAdded: 1,
+        budget: 3,
+        stages: [first, main({ stage: 1 })],
+      });
+    await openWith([
+      alone("rnd_a", 3, butler()),
+      alone("rnd_b", 2, notNeeded),
+      alone(
+        "rnd_c",
+        1,
+        butler({ status: "skipped", failure: "its session failed." }),
+      ),
+    ]);
+    const shapes = [...document.querySelectorAll(".rounds .round-shape")].map(
+      (each) => text(each),
+    );
+    expect(shapes).toEqual([
+      "butler + main agent",
+      "main agent only",
+      "butler + main agent · 1 skipped",
+    ]);
   });
 
   test("while the butler runs the round list says Butler, not a place in the chain", async () => {

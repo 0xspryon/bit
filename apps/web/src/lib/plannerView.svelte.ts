@@ -369,8 +369,8 @@ export const roundStartedBy = (round: PlanRoundView): string => {
 };
 
 /**
- * "5 stages · 1 skipped", "main agent only" — and "butler + 5 stages" when the round's
- * butler had something to do (surface tree ST3b-1). The count is the chain's. A butler with
+ * "5 stages · 1 skipped", "main agent only" — and "butler + 5 stages" or "butler + main
+ * agent" when the round's butler had something to do (surface tree ST3b-1). The count is the chain's. A butler with
  * an empty inbox is not said at all, and is never one of the "skipped": nothing failed.
  */
 export const roundShape = (round: PlanRoundView): string => {
@@ -382,7 +382,8 @@ export const roundShape = (round: PlanRoundView): string => {
     (stage) => stage.status === "skipped" && !stageNotNeeded(stage),
   ).length;
   const failed = skipped === 0 ? "" : ` · ${String(skipped)} skipped`;
-  if (chain.length <= 1) return `${lead}main agent only${failed}`;
+  if (chain.length <= 1)
+    return `${lead === "" ? "main agent only" : "butler + main agent"}${failed}`;
   return `${lead}${String(chain.length)} stages${failed}`;
 };
 
