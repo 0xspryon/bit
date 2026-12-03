@@ -140,9 +140,9 @@ export default async function bitTools(pi: PiExtensionApi): Promise<void> {
           { name: tool.name, arguments: params ?? {} },
           signal,
         )) as CallResult;
-        // An answer bit sends once arrives as structuredContent with an empty content
-        // beside it (`SENT_ONCE`, mcp/server.ts): the model is given its JSON, as the live
-        // extension does (harness/piBitTools.extension.ts).
+        // Every bit tool answers with its JSON in one text block (ST3c, item 11; the form
+        // `textOnlyResult` in mcp/server.ts names): that text is the answer. A server that
+        // sent only structuredContent (ST2's read_surface) is read from it all the same.
         const content =
           result.content !== undefined && result.content.length > 0
             ? result.content

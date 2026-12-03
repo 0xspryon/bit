@@ -1,10 +1,12 @@
 /**
  * The spike's Pi extension gives the model an answer bit sends once (ST2 review 3, R6).
  *
- * `SENT_ONCE` (mcp/server.ts) sends `read_surface`'s answer as `structuredContent` with an
- * empty `content` beside it. The live extension (harness/piBitTools.extension.ts) prints
- * the JSON from the structured half then; the spike it was promoted from only did so when
- * `content` was absent, and handed the model nothing.
+ * ST2 sent `read_surface`'s answer as `structuredContent` with an empty `content` beside
+ * it. The live extension (harness/piBitTools.extension.ts) printed the JSON from the
+ * structured half then; the spike it was promoted from only did so when `content` was
+ * absent, and handed the model nothing. Since ST3c (item 11) every bit tool answers in one
+ * text block (`textOnlyResult`, mcp/server.ts), which both read as the answer; the
+ * structured case stays covered for a server of that older form.
  */
 import { describe, expect, test } from "bun:test";
 

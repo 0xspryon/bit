@@ -5180,14 +5180,18 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       { name: "read_surface", arguments: {} },
       token,
     );
-    const result = sent.body?.["result"] as {
-      readonly content: readonly unknown[];
-      readonly structuredContent: Record<string, unknown>;
+    const result = sent.body?.["result"] as Record<string, unknown> & {
+      readonly content: readonly {
+        readonly type: string;
+        readonly text: string;
+      }[];
     };
-    // Once: the structured answer, and no second copy of it as text beside it.
-    expect(result.content).toEqual([]);
+    // Once: its JSON in one text block, and no structured copy beside it (ST3c, item 11).
+    expect(result.content).toHaveLength(1);
+    expect(result.content[0]?.type).toBe("text");
+    expect("structuredContent" in result).toBe(false);
     const whole = outcomeOf(sent.body);
-    expect(whole.data).toBe(result.structuredContent);
+    expect(whole.data).toEqual(JSON.parse(result.content[0]?.text ?? ""));
     expect(whole.data["path"]).toBeNull();
     // Not a page: the fields of one are not in the answer.
     expect(Object.keys(whole.data)).not.toContain("level_total");

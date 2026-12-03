@@ -417,7 +417,11 @@ const callTool = async (
     | undefined;
   return {
     isError: result?.isError === true,
-    structured: result?.structuredContent,
+    // The answer's JSON, in its one text block (ST3c, item 11).
+    structured:
+      result?.isError === true || result?.content?.[0]?.text === undefined
+        ? undefined
+        : (JSON.parse(result.content[0].text) as unknown),
     text: result?.content?.[0]?.text ?? "",
   };
 };
