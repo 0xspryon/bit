@@ -147,6 +147,7 @@ import {
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
+  TASK_BRIEFING_MAX_CHARS,
   butlerHasWork,
   renderButlerInbox,
   type GoalBriefingTooLarge,
@@ -1919,6 +1920,7 @@ const make = Effect.fnUntraced(function* (options?: {
           running: "lines",
           noteIds: new Set(ctx.notes),
           notesWait: unfinished,
+          fitChars: TASK_BRIEFING_MAX_CHARS,
         },
       ).pipe(Effect.provideService(ObservationStore, store), (building) =>
         Option.isSome(activity)
@@ -2345,6 +2347,8 @@ const make = Effect.fnUntraced(function* (options?: {
               // One line a running intent for the creative stages; the control detail is
               // the butler's inbox (surface tree ST3b-1).
               running: "lines",
+              // Read whole through read_task (ST3c, item 9).
+              fitChars: TASK_BRIEFING_MAX_CHARS,
             },
           ).pipe(Effect.provideService(ObservationStore, store), (built) =>
             Option.isSome(activity)

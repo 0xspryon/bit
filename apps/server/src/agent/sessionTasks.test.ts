@@ -6,9 +6,13 @@
 import { describe, expect, test } from "bun:test";
 
 import { taskRevisionMessage, taskUnreadRefusal } from "@bit/prompts";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer, Logger, ManagedRuntime } from "effect";
 
-import { SessionTasks, type TaskSession } from "./sessionTasks";
+import {
+  CLAUDE_CODE_INLINE_MAX_CHARS,
+  SessionTasks,
+  type TaskSession,
+} from "./sessionTasks";
 
 /** A session whose task is whatever `state.value` says. */
 const scripted = (key = "attempt:a1") => {
@@ -325,5 +329,37 @@ describe("registrations (B1, F review 2 L1 and nit)", () => {
       }),
     );
     expect(revisions).toEqual({ before: 2, after: 1 });
+  });
+});
+
+describe("each read is logged with its size (ST3c, item 9)", () => {
+  test("a task Claude Code reads whole is info; one over its inline limit is a warning naming the limit", async () => {
+    const logged: { level: string; message: unknown }[] = [];
+    const capture = Logger.make<unknown, void>(({ message, logLevel }) => {
+      logged.push({ level: logLevel, message });
+    });
+    const { state, session } = scripted("round:r1");
+    await withTasks((tasks) =>
+      Effect.gen(function* () {
+        yield* tasks.register(session);
+        yield* tasks.read(session.key);
+        state.value = "x".repeat(CLAUDE_CODE_INLINE_MAX_CHARS);
+        yield* tasks.read(session.key);
+      }).pipe(Effect.provide(Logger.layer([capture]))),
+    );
+    const said = logged.map(({ level, message }) => [
+      level,
+      JSON.stringify(message),
+    ]);
+    const small = said.find(([, text]) => text?.includes("read its task"));
+    expect(small?.[0]).toBe("Info");
+    // {"revision":1,"task":{"value":"v1"}} is 36 characters.
+    expect(small?.[1]).toContain('"chars":36');
+    const large = said.find(([, text]) => text?.includes("inline limit"));
+    expect(large?.[0]).toBe("Warn");
+    expect(large?.[1]).toContain(
+      `"limit":${String(CLAUDE_CODE_INLINE_MAX_CHARS)}`,
+    );
+    expect(large?.[1]).toContain('"key":"round:r1"');
   });
 });

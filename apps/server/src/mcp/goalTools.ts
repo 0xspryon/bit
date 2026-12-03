@@ -91,6 +91,7 @@ import { openQuestionsOf } from "../briefing/briefing";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
+  TASK_BRIEFING_MAX_CHARS,
 } from "../briefing/goalBriefing";
 import { derivedMessageId } from "../harness/messageId";
 import { ObservationStore } from "../persistence/store";
@@ -1764,9 +1765,10 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               (store) =>
                 // The **configured** ceiling, not the default: see {@link GoalBriefingCeiling}
                 // for the two ways reading the wrong one was visible to an operator.
-                buildGoalBriefing(caller.goalId, briefingCeiling.maxChars).pipe(
-                  Effect.provideService(ObservationStore, store),
-                ),
+                // Fitted to what an agent reads whole (ST3c, item 9): this is a tool's answer.
+                buildGoalBriefing(caller.goalId, briefingCeiling.maxChars, {
+                  fitChars: TASK_BRIEFING_MAX_CHARS,
+                }).pipe(Effect.provideService(ObservationStore, store)),
             );
             const steers = yield* onCallersStore(
               stores,

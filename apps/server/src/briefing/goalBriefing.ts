@@ -58,6 +58,7 @@ import {
   type GoalBriefingIntent,
   type InconclusiveReason,
   type Observation,
+  type OpenQuestion,
   type RunningAttemptBrief,
   type SurfaceStructureNode,
 } from "@bit/contracts";
@@ -69,6 +70,7 @@ import {
   observationBody,
   openQuestionsOf,
   outcomeOf,
+  leftOutLine,
   renderOpenQuestions,
 } from "./briefing";
 import {
@@ -106,6 +108,25 @@ import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
 export const DEFAULT_GOAL_BRIEFING_MAX_CHARS: number = literalDefault(
   "goalBriefingMaxChars",
 );
+
+/**
+ * The most a briefing handed to an agent as a tool's answer may be, in characters (ST3c,
+ * item 9): a planner stage's `read_task` and a goal agent's `get_goal_briefing`.
+ *
+ * **Why this figure.** Claude Code writes a tool answer of more than 50,000 characters to a
+ * file and gives the model a 2,000-character preview of it (`R0 = 50000`, the bundled CLI of
+ * `@anthropic-ai/claude-agent-sdk` 0.3.310; measured in ST3a: a 71.6 KB `read_task` came as a
+ * preview, a 30 KB one whole). A planner that read a preview planned from the goal's first
+ * lines and missed everything after them. The answer is JSON — the briefing's newlines
+ * escaped, and a planner's task lists the goal's intents beside it — so the briefing keeps
+ * 14,000 characters below the line for those.
+ *
+ * **What gives way.** Only the two lists that grow with the goal — the observation index
+ * and the open questions — and only when the rest does not fit beside them: each lists the
+ * entries that matter most to a planner and counts the rest, naming the read that lists
+ * every one ({@link fitLists}). The 320,000-character ceiling still refuses what is left.
+ */
+export const TASK_BRIEFING_MAX_CHARS = 36_000;
 
 /**
  * No goal to build a briefing for.
@@ -250,7 +271,9 @@ const OUTCOME_LABEL: Readonly<Record<string, string>> = {
  * `main.ts` passes what `GOAL_BRIEFING_MAX_CHARS` says. The order of operations is the
  * ruling: assemble everything, render it, measure the text, and only then decide whether
  * to hand it over. There is no path on which a brief over the ceiling is shortened and
- * returned, and no path on which one under it is missing an observation.
+ * returned. One handed to an agent as a tool's answer (`fitChars`, ST3c item 9) may list
+ * part of its observation index and its open questions — never silently: each list counts
+ * what it left out and names the read that lists every one ({@link fitLists}).
  *
  * The four goal-scoped store reads are each one statement over the whole goal rather than
  * the `*ForIntent` reads in a loop. **That is an assembly choice, not a correctness one**:
@@ -304,6 +327,12 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
      * the main agent's `resolve_planner_note` in that round.
      */
     readonly notesWait?: boolean | undefined;
+    /**
+     * Fit the briefing to this many characters (ST3c, item 9): {@link TASK_BRIEFING_MAX_CHARS}
+     * for one handed to an agent as a tool's answer. Absent: every entry is listed, as the
+     * Briefing tab shows it.
+     */
+    readonly fitChars?: number | undefined;
   } = {},
 ) {
   const store = yield* ObservationStore;
@@ -557,17 +586,27 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   };
 
   const form = { running: options.running ?? "detail" } as const;
-  const rendered = renderGoalBriefing(draft, form);
+  const challengerOpening = options.challengerOpening;
+  const renderBoth = (briefing: GoalBriefing) => {
+    const main = renderGoalBriefing(briefing, form);
+    // The challengers' text is the same briefing under another opening; a round sends
+    // both, so both are measured (the G2 review: it was rendered after the check,
+    // unmeasured) — and fitted.
+    const challenger =
+      challengerOpening === undefined
+        ? undefined
+        : renderGoalBriefing({ ...briefing, opening: challengerOpening }, form);
+    return { main, challenger };
+  };
+  const fitted =
+    options.fitChars === undefined
+      ? draft
+      : fitLists(draft, options.fitChars, (briefing) => {
+          const both = renderBoth(briefing);
+          return Math.max(both.main.length, both.challenger?.length ?? 0);
+        });
+  const { main: rendered, challenger: challengerRendered } = renderBoth(fitted);
   const sizeChars = rendered.length;
-  // The challengers' text is the same briefing under another opening; a round sends both,
-  // so both are measured (the G2 review: it was rendered after the check, unmeasured).
-  const challengerRendered =
-    options.challengerOpening === undefined
-      ? undefined
-      : renderGoalBriefing(
-          { ...draft, opening: options.challengerOpening },
-          form,
-        );
   const largest = Math.max(sizeChars, challengerRendered?.length ?? 0);
   if (largest > maxChars) {
     return yield* new GoalBriefingTooLarge({
@@ -577,7 +616,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     });
   }
   return {
-    briefing: { ...draft, sizeChars },
+    briefing: { ...fitted, sizeChars },
     rendered,
     ...(challengerRendered === undefined ? {} : { challengerRendered }),
   } satisfies PreparedGoalBriefing;
@@ -628,7 +667,8 @@ export const renderGoalBriefing = (
   );
   lines.push(
     ``,
-    ...renderOpenQuestions(briefing.openQuestions, {
+    ...renderOpenQuestions(listedQuestions(briefing), {
+      total: briefing.openQuestions.length,
       foldAddressedWithEvidence: true,
       // How to read them is in the reader's role protocol (thin briefing 3).
       explain: false,
@@ -681,7 +721,9 @@ export const renderGoalBriefing = (
     `This is a provenance marker, not a snapshot: the graph can be read again and may`,
     `have moved on.`,
     ``,
-    `Observations named: ${String(briefing.index.length)}. Full records: read_observation(observation_id).`,
+    briefing.listed === undefined
+      ? `Observations named: ${String(briefing.index.length)}. Full records: read_observation(observation_id).`
+      : `Observations named: ${String(listedObservations(briefing).length)} of ${String(briefing.index.length)}. Full records: read_observation(observation_id).`,
   );
   if (briefing.index.length === 0) {
     lines.push(
@@ -870,14 +912,118 @@ const resultOrClaim = (entry: BriefedObservation): string =>
 
 /** Every observation of the goal, ascending by sequence, one line each (thin briefing 2). */
 const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {
+  const shown = listedObservations(briefing);
+  const total = briefing.index.length;
   const lines: string[] = [
     ``,
-    `## Observations (${String(briefing.index.length)})`,
+    `## Observations (${
+      shown.length === total
+        ? String(total)
+        : `${String(total)}; ${String(shown.length)} listed here`
+    })`,
     ``,
   ];
-  if (briefing.index.length === 0) lines.push(`- none recorded yet`);
-  for (const entry of briefing.index) lines.push(observationLine(entry));
+  if (total === 0) lines.push(`- none recorded yet`);
+  for (const entry of shown) lines.push(observationLine(entry));
+  if (shown.length < total)
+    lines.push(``, leftOutLine(total - shown.length, "observation"));
   return lines;
+};
+
+/** The observations the index lists: all of them unless the briefing was fitted. */
+const listedObservations = (
+  briefing: GoalBriefing,
+): readonly BriefedObservation[] => {
+  const ids = briefing.listed?.observationIds;
+  if (ids === undefined) return briefing.index;
+  const keep = new Set(ids);
+  return briefing.index.filter((entry) => keep.has(entry.observationId));
+};
+
+/** The open questions the briefing lists: all of them unless it was fitted. */
+const listedQuestions = (briefing: GoalBriefing): readonly OpenQuestion[] => {
+  const addresses = briefing.listed?.questionAddresses;
+  if (addresses === undefined) return briefing.openQuestions;
+  const keep = new Set(addresses);
+  return briefing.openQuestions.filter((question) =>
+    keep.has(question.address),
+  );
+};
+
+/** Open questions by what a planner most needs listed: open ones first, newest first. */
+const QUESTION_RANK: Readonly<Record<OpenQuestion["status"], number>> = {
+  uninvestigated: 0,
+  addressedInconclusive: 1,
+  scheduled: 2,
+  addressedWithEvidence: 3,
+};
+
+/**
+ * A briefing whose two long lists are cut to fit `maxChars` (ST3c, item 9), or the briefing
+ * as it was when it fits whole. `measure` is the length of the longest text it renders to.
+ *
+ * Both lists keep the same share of their entries — the largest share that fits, found by
+ * halving — each by rank: an observation new since the last round first, then one held open
+ * or contested, then one nothing supersedes, newest first within each; an open question
+ * still open first (uninvestigated, then undecided, then scheduled, then the ones addressed
+ * with evidence), newest first. Listed entries keep their order. When nothing of either
+ * list fits, both list none and the rest of the briefing is what it is: the task's size is
+ * logged where it is read (`agent/sessionTasks.ts`).
+ */
+export const fitLists = (
+  briefing: GoalBriefing,
+  maxChars: number,
+  measure: (briefing: GoalBriefing) => number,
+): GoalBriefing => {
+  if (measure(briefing) <= maxChars) return briefing;
+  const observations = briefing.index
+    .map((entry, at) => ({ entry, at }))
+    .sort(
+      (a, b) =>
+        Number(b.entry.isNew) - Number(a.entry.isNew) ||
+        Number(
+          b.entry.triagePending !== undefined || b.entry.contested === true,
+        ) -
+          Number(
+            a.entry.triagePending !== undefined || a.entry.contested === true,
+          ) ||
+        Number(a.entry.supersededBy !== null) -
+          Number(b.entry.supersededBy !== null) ||
+        b.at - a.at,
+    )
+    .map(({ entry }) => entry.observationId);
+  const questions = briefing.openQuestions
+    .map((question, at) => ({ question, at }))
+    .sort(
+      (a, b) =>
+        QUESTION_RANK[a.question.status] - QUESTION_RANK[b.question.status] ||
+        b.question.raisedBy.sequence - a.question.raisedBy.sequence ||
+        b.at - a.at,
+    )
+    .map(({ question }) => question.address);
+  const withShare = (share: number): GoalBriefing => ({
+    ...briefing,
+    listed: {
+      observationIds: observations.slice(
+        0,
+        Math.floor(observations.length * share),
+      ),
+      questionAddresses: questions.slice(
+        0,
+        Math.floor(questions.length * share),
+      ),
+    },
+  });
+  // The largest share that fits, to one entry in a thousand of the longer list.
+  let fits = 0;
+  let over = 1;
+  const step = 1 / Math.max(1_000, observations.length, questions.length);
+  while (over - fits > step) {
+    const share = (fits + over) / 2;
+    if (measure(withShare(share)) <= maxChars) fits = share;
+    else over = share;
+  }
+  return withShare(fits);
 };
 
 /** "1 observation", "3 observations". */
