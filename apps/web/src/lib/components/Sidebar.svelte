@@ -46,6 +46,7 @@
           aria-label={waiting
             ? `${item.label}, ${String(count)} waiting on you`
             : undefined}
+          title={waiting ? `${String(count)} waiting for you` : undefined}
           onclick={() => app.toSection(item.id)}
         >
           <span class="glyph">

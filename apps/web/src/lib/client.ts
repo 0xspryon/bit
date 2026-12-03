@@ -880,6 +880,104 @@ export const server = {
       ),
     ),
 
+  /** A target's constraints (surface tree ST3b-2): what waits, and the approved by node. */
+  constraints: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.constraints({ params: { targetId } }),
+      ),
+    ),
+  /** The operator writes a constraint: approved on save. */
+  writeConstraint: (
+    baseUrl: string,
+    targetId: string,
+    draft: {
+      readonly nodePath: string | null;
+      readonly kind: "behavioural" | "policy";
+      readonly rule: string;
+      readonly why: string | null;
+    },
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.writeConstraint({ params: { targetId }, payload: draft }),
+      ),
+    ),
+  /** Approves one that waits, as proposed or with the operator's wording. */
+  approveConstraint: (
+    baseUrl: string,
+    targetId: string,
+    constraintId: string,
+    wording?: { readonly rule: string; readonly why: string | null },
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.approveConstraint({
+          params: { targetId, constraintId },
+          payload: wording ?? {},
+        }),
+      ),
+    ),
+  /** Rejects one that waits, with the operator's reason. */
+  rejectConstraint: (
+    baseUrl: string,
+    targetId: string,
+    constraintId: string,
+    reason: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.rejectConstraint({
+          params: { targetId, constraintId },
+          payload: { reason },
+        }),
+      ),
+    ),
+  /** Changes an approved rule's wording. */
+  editConstraint: (
+    baseUrl: string,
+    targetId: string,
+    constraintId: string,
+    wording: { readonly rule: string; readonly why: string | null },
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.editConstraint({
+          params: { targetId, constraintId },
+          payload: wording,
+        }),
+      ),
+    ),
+  /** Moves an approved rule to another node; `null` is the whole target. */
+  moveConstraint: (
+    baseUrl: string,
+    targetId: string,
+    constraintId: string,
+    nodePath: string | null,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.moveConstraint({
+          params: { targetId, constraintId },
+          payload: { nodePath },
+        }),
+      ),
+    ),
+  /** Retires an approved rule. */
+  retireConstraint: (baseUrl: string, targetId: string, constraintId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.retireConstraint({ params: { targetId, constraintId } }),
+      ),
+    ),
+  /** Deletes a constraint for good. */
+  deleteConstraint: (baseUrl: string, targetId: string, constraintId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.deleteConstraint({ params: { targetId, constraintId } }),
+      ),
+    ),
+
   /** Re-triage a pending positive (findings loop F4): a fresh check of the stored claim. */
   retriage: (baseUrl: string, targetId: string, triageId: string) =>
     run(

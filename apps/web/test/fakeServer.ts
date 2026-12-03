@@ -36,7 +36,8 @@ import {
   builtInGoalSettings,
   goalGlance,
   claudeCodeToolName,
-  FactsView,
+  type FactsView,
+  type ConstraintsView,
 } from "@bit/contracts";
 import { BRIEF_MOMENTS, BUILT_IN_AGENTS, briefBodyText } from "@bit/prompts";
 import type {
@@ -447,6 +448,7 @@ export const targetCounts = (
   observations: 4,
   assets: 5,
   events: 6,
+  waitingConstraints: 0,
   ...over,
 });
 
@@ -1838,6 +1840,48 @@ export class FakeServer implements ServerClient {
   ) => Answer<"retireFact"> = (_baseUrl, targetId) =>
     ok({ ...this.factsPage, targetId });
 
+  /** The target's Constraints view (surface tree ST3b-2): a test replaces it, or a write. */
+  constraintsPage: ConstraintsView = {
+    targetId: "acme-corp",
+    revision: 0,
+    waiting: [],
+    approved: [],
+    withButler: 0,
+    nodePaths: [],
+  };
+  onConstraints: (
+    ...args: Parameters<ServerClient["constraints"]>
+  ) => Answer<"constraints"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+  onWriteConstraint: (
+    ...args: Parameters<ServerClient["writeConstraint"]>
+  ) => Answer<"writeConstraint"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+  onApproveConstraint: (
+    ...args: Parameters<ServerClient["approveConstraint"]>
+  ) => Answer<"approveConstraint"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+  onRejectConstraint: (
+    ...args: Parameters<ServerClient["rejectConstraint"]>
+  ) => Answer<"rejectConstraint"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+  onEditConstraint: (
+    ...args: Parameters<ServerClient["editConstraint"]>
+  ) => Answer<"editConstraint"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+  onMoveConstraint: (
+    ...args: Parameters<ServerClient["moveConstraint"]>
+  ) => Answer<"moveConstraint"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+  onRetireConstraint: (
+    ...args: Parameters<ServerClient["retireConstraint"]>
+  ) => Answer<"retireConstraint"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+  onDeleteConstraint: (
+    ...args: Parameters<ServerClient["deleteConstraint"]>
+  ) => Answer<"deleteConstraint"> = (_baseUrl, targetId) =>
+    ok({ ...this.constraintsPage, targetId });
+
   /** A pending positive's actions and one check session (findings loop F4). */
   onRetriage: (
     ...args: Parameters<ServerClient["retriage"]>
@@ -2431,6 +2475,32 @@ export class FakeServer implements ServerClient {
     this.record("editFact", args, () => this.onEditFact(...args));
   retireFact = (...args: Parameters<ServerClient["retireFact"]>) =>
     this.record("retireFact", args, () => this.onRetireFact(...args));
+  constraints = (...args: Parameters<ServerClient["constraints"]>) =>
+    this.record("constraints", args, () => this.onConstraints(...args));
+  writeConstraint = (...args: Parameters<ServerClient["writeConstraint"]>) =>
+    this.record("writeConstraint", args, () => this.onWriteConstraint(...args));
+  approveConstraint = (
+    ...args: Parameters<ServerClient["approveConstraint"]>
+  ) =>
+    this.record("approveConstraint", args, () =>
+      this.onApproveConstraint(...args),
+    );
+  rejectConstraint = (...args: Parameters<ServerClient["rejectConstraint"]>) =>
+    this.record("rejectConstraint", args, () =>
+      this.onRejectConstraint(...args),
+    );
+  editConstraint = (...args: Parameters<ServerClient["editConstraint"]>) =>
+    this.record("editConstraint", args, () => this.onEditConstraint(...args));
+  moveConstraint = (...args: Parameters<ServerClient["moveConstraint"]>) =>
+    this.record("moveConstraint", args, () => this.onMoveConstraint(...args));
+  retireConstraint = (...args: Parameters<ServerClient["retireConstraint"]>) =>
+    this.record("retireConstraint", args, () =>
+      this.onRetireConstraint(...args),
+    );
+  deleteConstraint = (...args: Parameters<ServerClient["deleteConstraint"]>) =>
+    this.record("deleteConstraint", args, () =>
+      this.onDeleteConstraint(...args),
+    );
   retriage = (...args: Parameters<ServerClient["retriage"]>) =>
     this.record("retriage", args, () => this.onRetriage(...args));
   markTriageValid = (...args: Parameters<ServerClient["markTriageValid"]>) =>

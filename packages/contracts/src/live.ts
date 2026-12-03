@@ -296,6 +296,22 @@ export const LIVE_ITEM_KINDS = [
   "fact.edited",
   "fact.retired",
   /**
+   * A target's constraints moved (surface tree ST3b-2): a worker proposed one, a goal's
+   * butler judged one, or the operator wrote, approved, rejected, edited, moved, retired
+   * or deleted one. One item per Event-log entry of that kind, in words. A reader that
+   * shows the count of constraints waiting or the Constraints view re-reads them when one
+   * arrives, whatever screen it is on: workers propose while the operator works elsewhere.
+   */
+  "constraint.proposed",
+  "constraint.judged",
+  "constraint.written",
+  "constraint.approved",
+  "constraint.rejected",
+  "constraint.edited",
+  "constraint.moved",
+  "constraint.retired",
+  "constraint.deleted",
+  /**
    * A positive's triage (findings loop F4): a claim sent to the triager, and what came of
    * it — valid, dismissed with the triager's reason and which dismissal it was, or pending
    * with its cause — and the operator's Re-triage. One item per Event-log entry, under the

@@ -30,6 +30,7 @@ export const previewCounts: TargetCounts = {
   observations: 148,
   assets: 37,
   events: 212,
+  waitingConstraints: 0,
 };
 
 /**
@@ -194,8 +195,11 @@ export const navGroups: ReadonlyArray<{
       // pages, so they have no placeholder rows either.
       { id: "goals", label: "Goals", icon: "goals" },
       // What every agent on the target is told (A11, findings loop F2): right after Goals,
-      // with a quiet count of the facts waiting for review.
+      // with no count: only the operator writes one, so nothing waits there.
       { id: "facts", label: "Facts", icon: "facts" },
+      // The rules agents are given per node of the surface tree (surface tree ST3b-2):
+      // beside Facts, with the count of those that wait for the operator.
+      { id: "constraints", label: "Constraints", icon: "constraints" },
       {
         id: "findings",
         label: "Findings",

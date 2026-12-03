@@ -103,6 +103,10 @@ import {
   type TargetCounts,
   FactMoveRefused,
   FactNotFound,
+  ConstraintMoveRefused,
+  ConstraintNotFound,
+  ConstraintReasonRequired,
+  type ConstraintsView,
   TriageActionRefused,
   TriageNotFound,
   TriageRunNotFound,
@@ -172,6 +176,10 @@ import {
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { SurfaceRefused } from "../persistence/surfaceStore";
 import type { FactWriteRefused } from "../persistence/factStore";
+import type {
+  ConstraintChange,
+  ConstraintWriteRefused,
+} from "../persistence/constraintStore";
 import type { StoredStage } from "../persistence/chainStore";
 import {
   answerQuestionMessage,
@@ -707,6 +715,54 @@ const factsAfter = <E extends { readonly _tag: string }>(
   );
 
 /**
+ * One constraint write, then the Constraints view as it stands (surface tree ST3b-2).
+ *
+ * **The order is the point.** The write commits first; only then are the workers running
+ * where the rule reaches, or reached, told (`tell`: the run supervisor's steer) — a notice
+ * sent from inside the transaction could name a rule that then rolled back. Telling is best
+ * effort and never fails the request: a worker that misses the steer is told the same
+ * change after its next compaction, at its next reopen, and by the next round's butler.
+ *
+ * A constraint that is not on the page is `404`; a move it cannot take — the wrong state,
+ * a node path that names no node (with the nearest that exist) — is `409`; neither changed
+ * anything. Any other failure is a defect.
+ */
+const constraintsAfter = <E extends { readonly _tag: string }>(
+  stores: TargetStores["Service"],
+  tell: (targetId: string, change: ConstraintChange) => Effect.Effect<number>,
+  targetId: string,
+  write: (store: ObservationStore["Service"]) => Effect.Effect<unknown, E>,
+): Effect.Effect<ConstraintsView, ConstraintNotFound | ConstraintMoveRefused> =>
+  withTargetStore(stores, targetId, (store) => write(store)).pipe(
+    Effect.tap((written) =>
+      typeof written === "object" && written !== null && "notices" in written
+        ? tell(targetId, written as ConstraintChange)
+        : Effect.void,
+    ),
+    Effect.andThen(
+      withTargetStore(stores, targetId, (store) =>
+        store.constraintsView(targetId),
+      ),
+    ),
+    Effect.catch((error) => {
+      const refused = error as unknown as ConstraintWriteRefused;
+      if (error._tag !== "ConstraintWriteRefused") return Effect.die(error);
+      return Effect.fail(
+        refused.reason === "unknown"
+          ? new ConstraintNotFound({
+              constraintId: refused.constraintId,
+              detail: refused.detail,
+            })
+          : new ConstraintMoveRefused({
+              constraintId: refused.constraintId,
+              detail: refused.detail,
+              nearest: refused.nearest,
+            }),
+      );
+    }),
+  );
+
+/**
  * A surface refusal as the contract's two errors: a path that names no node is a `404`
  * with the nearest paths that exist, and a change the tree cannot do is a `409`.
  */
@@ -720,6 +776,21 @@ const surfaceRefusal = (
         detail: refused.detail,
       })
     : new SurfaceChangeRefused({ detail: refused.detail });
+
+/** A request's node path: trimmed; blank is the whole target. */
+const constraintNodePath = (path: string | null): string | null => {
+  const trimmed = (path ?? "").trim();
+  return trimmed === "" ? null : trimmed;
+};
+
+/** A request's why: absent stays absent (keep what is stored); blank is none. */
+const constraintWhy = (
+  why: string | null | undefined,
+): string | null | undefined => {
+  if (why === undefined) return undefined;
+  const trimmed = (why ?? "").trim();
+  return trimmed === "" ? null : trimmed;
+};
 
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
@@ -1905,6 +1976,11 @@ const fleetHandlers = HttpApiBuilder.group(
             observations: counts.observations,
             assets: counts.assets,
             events: counts.events,
+            waitingConstraints: yield* withTargetStore(
+              stores,
+              targetId,
+              (store) => store.waitingConstraintCount(targetId),
+            ).pipe(Effect.orDie),
           } satisfies TargetCounts,
           recoveries: recoveries.map((recovery) => ({
             attemptId: recovery.attempt_id,
@@ -3641,6 +3717,119 @@ const fleetHandlers = HttpApiBuilder.group(
         const row = yield* openableTarget(fleet, params.targetId);
         return yield* factsAfter(stores, row.targetId, (store) =>
           store.retireFact(row.targetId, params.factId),
+        );
+      }),
+
+      /** A target's constraints: what waits for the operator, and the approved by node. */
+      constraints: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        // A read: nothing here can be refused.
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          () => Effect.void,
+        ).pipe(Effect.orDie);
+      }),
+
+      writeConstraint: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          (store) =>
+            store.writeConstraint(row.targetId, {
+              nodePath: constraintNodePath(payload.nodePath),
+              kind: payload.kind,
+              rule: payload.rule,
+              why: constraintWhy(payload.why) ?? null,
+            }),
+        ).pipe(
+          // A new constraint has no id to be missing: only its node path can be refused.
+          Effect.catchTag("ConstraintNotFound", Effect.die),
+        );
+      }),
+
+      approveConstraint: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          (store) =>
+            store.approveConstraint(row.targetId, params.constraintId, {
+              rule: payload.rule,
+              why: constraintWhy(payload.why),
+            }),
+        );
+      }),
+
+      rejectConstraint: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        // Said in a sentence, not left to the decoder's empty 400.
+        const reason = (payload.reason ?? "").trim();
+        if (reason === "")
+          return yield* new ConstraintReasonRequired({
+            detail:
+              "A rejection needs a reason: say in a sentence why the rule is not kept. Nothing was rejected.",
+          });
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          (store) =>
+            store.rejectConstraint(row.targetId, params.constraintId, reason),
+        );
+      }),
+
+      editConstraint: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          (store) =>
+            store.editConstraint(row.targetId, params.constraintId, {
+              rule: payload.rule,
+              why: constraintWhy(payload.why),
+            }),
+        );
+      }),
+
+      moveConstraint: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          (store) =>
+            store.moveConstraint(
+              row.targetId,
+              params.constraintId,
+              constraintNodePath(payload.nodePath),
+            ),
+        );
+      }),
+
+      retireConstraint: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          (store) => store.retireConstraint(row.targetId, params.constraintId),
+        );
+      }),
+
+      /** Deleting tells no agent and no planner: the store answers with no notices. */
+      deleteConstraint: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* constraintsAfter(
+          stores,
+          supervisor.tellConstraintChange,
+          row.targetId,
+          (store) => store.deleteConstraint(row.targetId, params.constraintId),
         );
       }),
 

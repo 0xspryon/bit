@@ -60,7 +60,8 @@
     whenText,
   } from "../goalFormat";
   import { IconAngleLeft, IconEllipsisH, IconFlag } from "../icons";
-  import { applyPlace, pathOf } from "../place";
+  import { endConstraintWords } from "../constraintsText";
+  import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
 
@@ -103,6 +104,12 @@
   );
   /** Its worker's own end (end_attempt), when it called it. */
   let ended = $derived(attempt?.end ?? undefined);
+  /** The target's Constraints page: where the rule an end was blocked by is kept. */
+  let constraintsPlace = $derived<Place>({
+    kind: "section",
+    targetId: app.viewTargetId,
+    section: "constraints",
+  });
 
   /** Ticks while it runs, so the elapsed time moves. */
   let now = $state(Date.now());
@@ -619,6 +626,25 @@
             {/if}
           {/if}
         </dd>
+        <!--
+          The constraint an end "constraint prohibited" named (surface tree ST3b-2), as it
+          reads now; one the operator deleted since has no rule left to show.
+        -->
+        {#if ended.constraint !== undefined}
+          <dt>Blocked by</dt>
+          <dd data-part="end-constraint">
+            {endConstraintWords(ended.constraint)}
+            <a
+              class="end-constraints"
+              href={pathOf(constraintsPlace)}
+              onclick={(event) => {
+                if (!routedInApp(event)) return;
+                event.preventDefault();
+                void applyPlace(app, constraintsPlace);
+              }}>Constraints</a
+            >
+          </dd>
+        {/if}
         <dt>Reason</dt>
         <!-- The worker's prose, rendered as the chat renders its replies (fix 2, N2). -->
         <dd class="reason prose"><Markdown text={ended.reason} /></dd>
@@ -1018,6 +1044,11 @@
   }
   .end-body dd.wide {
     grid-column: 2;
+  }
+  .end-constraints {
+    margin-left: 6px;
+    color: var(--text-muted);
+    font-size: 12px;
   }
   .summary {
     border: 1px solid var(--border-base);

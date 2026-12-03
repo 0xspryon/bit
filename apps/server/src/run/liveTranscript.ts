@@ -919,6 +919,67 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       const [headline, body] = words[event.kind];
       return { ...base, kind: event.kind, headline, body, outcome: null };
     }
+    // A target's constraints (surface tree ST3b-2): each move in words, under its own
+    // kind, so a reader re-reads the constraints on it. The rule is quoted whole.
+    case "constraint.proposed":
+    case "constraint.judged":
+    case "constraint.written":
+    case "constraint.approved":
+    case "constraint.rejected":
+    case "constraint.edited":
+    case "constraint.moved":
+    case "constraint.retired":
+    case "constraint.deleted": {
+      const rule = `“${text(event.payload, "rule")}”`;
+      const path = text(event.payload, "nodePath");
+      const on = path === "" ? "the whole target" : path;
+      const decision = text(event.payload, "decision");
+      const remark = text(event.payload, "remark");
+      const words: Record<typeof event.kind, readonly [string, string]> = {
+        "constraint.proposed": [
+          "Constraint proposed",
+          `A worker proposed a ${text(event.payload, "kind")} constraint on ${on}: ${rule} It is given to no agent until it is approved.`,
+        ],
+        "constraint.judged": [
+          decision === "approve"
+            ? "Constraint approved by the butler"
+            : "Constraint sent to the operator",
+          decision === "approve"
+            ? `The butler approved a constraint: ${rule} Every agent working where it reaches is given it.`
+            : `The butler sent a proposed constraint to the operator${decision === "duplicate" ? " as a duplicate of an approved one" : ""}: ${rule}${remark === "" ? "" : ` Its remark: ${remark}`}`,
+        ],
+        "constraint.written": [
+          "Constraint written",
+          `The operator wrote a constraint on ${on}: ${rule}`,
+        ],
+        "constraint.approved": [
+          "Constraint approved",
+          `The operator approved a constraint on ${on}: ${rule}`,
+        ],
+        "constraint.rejected": [
+          "Constraint rejected",
+          `The operator rejected a proposed constraint: ${rule} Reason: ${text(event.payload, "reason")}`,
+        ],
+        "constraint.edited": [
+          "Constraint edited",
+          `The operator edited a constraint on ${on}. It now reads: ${rule}`,
+        ],
+        "constraint.moved": [
+          "Constraint moved",
+          `The operator moved a constraint to ${on}: ${rule}`,
+        ],
+        "constraint.retired": [
+          "Constraint retired",
+          `The operator retired a constraint on ${on}: ${rule} No agent is given it from now on.`,
+        ],
+        "constraint.deleted": [
+          "Constraint deleted",
+          `The operator deleted a constraint on ${on}: ${rule}`,
+        ],
+      };
+      const [headline, body] = words[event.kind];
+      return { ...base, kind: event.kind, headline, body, outcome: null };
+    }
     // Written no more (surface tree ST3b-2: agents save no facts), and still in logs from
     // before: said in the words they always had, as a record of no kind of its own — no
     // reader re-reads anything on them, and a decline's sentence is kept nowhere else.

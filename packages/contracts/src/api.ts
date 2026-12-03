@@ -58,6 +58,17 @@ import {
 import { SkillFolderView } from "./skillFiles";
 import { FactDraft, FactMoveRefused, FactNotFound, FactsView } from "./facts";
 import {
+  ConstraintApproval,
+  ConstraintDraft,
+  ConstraintEdit,
+  ConstraintMove,
+  ConstraintMoveRefused,
+  ConstraintNotFound,
+  ConstraintReasonRequired,
+  ConstraintRejection,
+  ConstraintsView,
+} from "./constraints";
+import {
   ConversationModelDraft,
   ConversationModelRefused,
   ConversationModelSwitched,
@@ -402,6 +413,11 @@ export const TargetCounts = Schema.Struct({
   observations: Schema.Int,
   assets: Schema.Int,
   events: Schema.Int,
+  /**
+   * Constraints that wait for the operator (surface tree ST3b-2): a policy rule, or one a
+   * goal's butler sent on. The rail's count.
+   */
+  waitingConstraints: Schema.Int,
 });
 export type TargetCounts = typeof TargetCounts.Type;
 
@@ -2543,6 +2559,124 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [
           FactNotFound,
           FactMoveRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * A target's constraints (surface tree ST3b-2): the rules that wait for the operator,
+     * the approved ones by node in tree order, and how many proposals are still with a
+     * goal's butler. Rejected and retired ones are on no list. Every write below answers
+     * the view as it stands afterwards, and tells the workers running where the rule
+     * reaches, or reached, once it is committed.
+     */
+    HttpApiEndpoint.get("constraints", "/targets/:targetId/constraints", {
+      params: { targetId: Schema.String },
+      success: ConstraintsView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /** The operator writes a constraint: approved on save. */
+    HttpApiEndpoint.post("writeConstraint", "/targets/:targetId/constraints", {
+      params: { targetId: Schema.String },
+      payload: ConstraintDraft,
+      success: ConstraintsView,
+      error: [ConstraintMoveRefused, TargetNotFound, TargetUnavailable],
+    }),
+    /** Approves one that waits, as proposed or with the operator's wording. */
+    HttpApiEndpoint.post(
+      "approveConstraint",
+      "/targets/:targetId/constraints/:constraintId/approve",
+      {
+        params: { targetId: Schema.String, constraintId: Schema.String },
+        payload: ConstraintApproval,
+        success: ConstraintsView,
+        error: [
+          ConstraintNotFound,
+          ConstraintMoveRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Rejects one that waits. The reason is required; no agent is told. */
+    HttpApiEndpoint.post(
+      "rejectConstraint",
+      "/targets/:targetId/constraints/:constraintId/reject",
+      {
+        params: { targetId: Schema.String, constraintId: Schema.String },
+        payload: ConstraintRejection,
+        success: ConstraintsView,
+        error: [
+          ConstraintNotFound,
+          ConstraintMoveRefused,
+          ConstraintReasonRequired,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Changes an approved rule's wording. A new revision. */
+    HttpApiEndpoint.patch(
+      "editConstraint",
+      "/targets/:targetId/constraints/:constraintId",
+      {
+        params: { targetId: Schema.String, constraintId: Schema.String },
+        payload: ConstraintEdit,
+        success: ConstraintsView,
+        error: [
+          ConstraintNotFound,
+          ConstraintMoveRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Moves an approved rule to another node, or to the whole target. A new revision. */
+    HttpApiEndpoint.post(
+      "moveConstraint",
+      "/targets/:targetId/constraints/:constraintId/move",
+      {
+        params: { targetId: Schema.String, constraintId: Schema.String },
+        payload: ConstraintMove,
+        success: ConstraintsView,
+        error: [
+          ConstraintNotFound,
+          ConstraintMoveRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * Retires an approved rule: no agent is given it from now on, workers running where it
+     * reached are told, and the next planning round of each goal is told which of its
+     * intents ended blocked by it.
+     */
+    HttpApiEndpoint.post(
+      "retireConstraint",
+      "/targets/:targetId/constraints/:constraintId/retire",
+      {
+        params: { targetId: Schema.String, constraintId: Schema.String },
+        success: ConstraintsView,
+        error: [
+          ConstraintNotFound,
+          ConstraintMoveRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Deletes a constraint for good. No agent is told, and no planner. */
+    HttpApiEndpoint.delete(
+      "deleteConstraint",
+      "/targets/:targetId/constraints/:constraintId",
+      {
+        params: { targetId: Schema.String, constraintId: Schema.String },
+        success: ConstraintsView,
+        error: [
+          ConstraintNotFound,
+          ConstraintMoveRefused,
           TargetNotFound,
           TargetUnavailable,
         ],

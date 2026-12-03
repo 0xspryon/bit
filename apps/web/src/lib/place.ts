@@ -110,6 +110,8 @@ const LEGACY_GOAL_DEFAULTS = "defaults";
 export const PLAIN_SECTIONS = [
   // A target's facts (A11, findings loop F2): `/t/<id>/facts`.
   "facts",
+  // A target's constraints (surface tree ST3b-2): `/t/<id>/constraints`.
+  "constraints",
   "findings",
   "observations",
   "evidence",
