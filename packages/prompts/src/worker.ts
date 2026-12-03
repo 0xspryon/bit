@@ -974,9 +974,10 @@ export const resumedSessionPreviousOf = (framing: string): string | undefined =>
   RESUMED_HEADER.exec(framing)?.[2];
 
 /**
- * A steer from the planner's main agent into a running worker attempt (decision 4): bit's
- * framing and the main agent's message, in one `attempt-steer` tag. The message is the main
- * agent's words, so its tag spellings are made inert.
+ * A steer from the planner round's butler into a running worker attempt (decision 4; the
+ * main agent's until surface tree ST3b-1): bit's framing and the butler's message, in one
+ * `attempt-steer` tag. The message is the butler's words, so its tag spellings are made
+ * inert. To the worker it is the planner speaking.
  */
 export const attemptSteerText = (message: string): string =>
   [
@@ -990,7 +991,7 @@ export const attemptSteerText = (message: string): string =>
 
 /**
  * The planner's stop message into the attempt it is stopping (goal-loop slice 6c,
- * `stop_attempt`): bit's framing round the main agent's words. Delivered first, then the
+ * `stop_attempt`): bit's framing round the butler's words. Delivered first, then the
  * attempt is stopped; the worker has no turn left to act on it, so it says only what
  * happens next.
  */

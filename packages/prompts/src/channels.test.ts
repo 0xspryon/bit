@@ -37,6 +37,17 @@ describe("the Planner notes brief", () => {
         "Resolve every note with resolve_planner_note: adopted (name the intents) or declined (say why).",
       ),
     ).toBe(true);
+    // Who resolves a note is who has the tool (review 1, N3): the butler does too.
+    expect(section).toContain(
+      "only the butler and the main agent resolve one.",
+    );
+    for (const role of ["butler", "main"] as const)
+      expect(ROLE_TOOLS[role] as readonly string[]).toContain(
+        "resolve_planner_note",
+      );
+    expect(ROLE_TOOLS.challenger as readonly string[]).not.toContain(
+      "resolve_planner_note",
+    );
   });
 
   test("a note that spells bit's tag cannot close the message it travels in", () => {

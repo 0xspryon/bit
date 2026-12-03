@@ -60,7 +60,7 @@ export const PLANNER_NOTES_BRIEF_SPEC: TemplateSpec = {
 export const PLANNER_NOTES_BRIEF = [
   text(`The operator sent these notes to the planner from the goal chat. Each is an idea
 they want considered, restated by the goal agent and confirmed by them. A challenger may
-draft from a note; only the main agent resolves one.
+draft from a note; only the butler and the main agent resolve one.
 
 {{ V.notes }}
 

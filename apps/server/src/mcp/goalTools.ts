@@ -548,7 +548,7 @@ export const SendPlannerNoteOutcome = Schema.Struct({
   note_id: Schema.String,
   /** "Note #3": its number in this goal. */
   number: Schema.Int,
-  /** Always `waiting` when sent: only a main agent resolves a note. */
+  /** Always `waiting` when sent: only a round's butler or main agent resolves a note. */
   state: Schema.Literals(["waiting", "adopted", "declined"]),
   /** A round running now, which will NOT see this note; null when none runs. */
   running_round_number: Schema.NullOr(Schema.Int),

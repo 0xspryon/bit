@@ -710,7 +710,7 @@ export const mcpApplicationLayer = (options?: {
      * The butler's endpoint (surface tree ST3b-1). Its steer and stop go through the run
      * supervisor, handed across in `workers` as the planner's did; the planner endpoint
      * keeps `workers` for `read_attempt`'s resolver and the loop's signals.
-     * `butlerTools.test.ts` reads `tools/list` off this path and drives this credential at
+     * `plannerTools.test.ts` reads `tools/list` off this path and drives this credential at
      * the others.
      */
     roleEndpoint({
