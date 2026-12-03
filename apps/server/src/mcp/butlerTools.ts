@@ -42,7 +42,6 @@ import { Tool } from "effect/ai";
 import { SessionTasks } from "../agent/sessionTasks";
 import { derivedMessageId } from "../harness/messageId";
 import { HarnessResolver } from "../harness/resolver";
-import type { ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { WorkerSteering, WorkerStopping } from "../run/steering";
 import {
@@ -54,7 +53,6 @@ import {
 import { ListAttemptsOutcome, goalAttemptsOf } from "./goalTools";
 import { McpInvocation } from "./invocation";
 import {
-  CHANNEL_REASONS,
   PlannerToolRefused,
   ReadObservationArgs,
   ReadObservationOutcome,
@@ -64,9 +62,10 @@ import {
   SteerAttemptRefused,
   StopAttempt,
   StopAttemptRefused,
-  readGoalObservation,
+  onCallersStore,
+  readObservationFor,
+  resolveNoteFor,
   stopReasonProblem,
-  unknownObservation,
 } from "./plannerTools";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import {
@@ -196,33 +195,6 @@ const butlerCaller = Effect.fnUntraced(function* () {
   }
   return caller;
 });
-
-/** A channel store failure as the tool's refusal; anything else is "unavailable". */
-const asRefusal = (error: {
-  readonly _tag: string;
-  readonly reason?: string;
-  readonly detail?: string;
-}): PlannerToolRefused =>
-  error._tag === "ChannelWriteRefused"
-    ? refused(
-        CHANNEL_REASONS.find((known) => known === error.reason) ?? "invalid",
-        error.detail ?? "that write was refused",
-      )
-    : refused(
-        "unavailable",
-        "this target's database could not be reached, so nothing was read or recorded",
-      );
-
-const onStore = <A>(
-  stores: TargetStores["Service"],
-  targetId: string,
-  body: (
-    store: ObservationStore["Service"],
-  ) => Effect.Effect<A, { readonly _tag: string }>,
-): Effect.Effect<A, PlannerToolRefused> =>
-  withTargetStore(stores, targetId, body).pipe(
-    Effect.mapError((error) => asRefusal(error as { readonly _tag: string })),
-  );
 
 export const ButlerToolkitLayer = ButlerToolkit.toLayer(
   Effect.gen(function* () {
@@ -489,59 +461,30 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
 
               list_attempts: Effect.fn("list_attempts")(function* () {
                 const caller = yield* butlerCaller();
-                return yield* onStore(stores, caller.targetId, (store) =>
+                return yield* onCallersStore(stores, caller.targetId, (store) =>
                   goalAttemptsOf(store, caller.goalId),
                 );
               }),
 
               read_attempt: attempts.read_attempt,
 
+              // The main agent's own bodies (`plannerTools.ts`), under the butler's
+              // caller check: one write and one read, written once.
               resolve_planner_note: Effect.fn("resolve_planner_note")(
                 function* (input) {
                   const caller = yield* butlerCaller();
-                  const resolved = yield* onStore(
-                    stores,
-                    caller.targetId,
-                    (store) =>
-                      store.resolveNote(caller, {
-                        operationId: input.operation_id,
-                        noteId: input.note_id,
-                        outcome: input.outcome,
-                        reason: input.reason,
-                        intentIds: input.intent_ids ?? [],
-                      }),
-                  );
-                  return {
-                    note_id: resolved.noteId,
-                    number: resolved.number,
-                    outcome: resolved.outcome,
-                    replayed: resolved.replayed,
-                    unresolved_notes: resolved.unresolved.map(
-                      (note) => note.number,
-                    ),
-                  };
+                  return yield* resolveNoteFor(stores, caller, input);
                 },
               ),
 
               read_observation: Effect.fn("read_observation")(
                 function* (input) {
                   const caller = yield* butlerCaller();
-                  const found = yield* onStore(
+                  return yield* readObservationFor(
                     stores,
-                    caller.targetId,
-                    (store) =>
-                      readGoalObservation(
-                        store,
-                        caller.goalId,
-                        input.observation_id,
-                      ),
+                    caller,
+                    input.observation_id,
                   );
-                  if (found === undefined)
-                    return yield* unknownObservation(
-                      input.observation_id,
-                      caller.goalId,
-                    );
-                  return found;
                 },
               ),
 
