@@ -129,6 +129,16 @@ describe("the new tools belong to their roles only", () => {
     }
   });
 
+  test("only the main agent asks the operator: the butler resolves notes and asks nothing (ST3b-1 review 1, L1)", () => {
+    for (const role of ["butler", "challenger", "goal", "worker"] as const)
+      expect(ROLE_TOOLS[role] as readonly string[]).not.toContain(
+        "ask_operator",
+      );
+    expect(ROLE_TOOLS.butler as readonly string[]).toContain(
+      "resolve_planner_note",
+    );
+  });
+
   test("send_planner_note and answer_planner_question are the goal agent's", () => {
     for (const tool of ["send_planner_note", "answer_planner_question"]) {
       expect(ROLE_TOOLS.goal as readonly string[]).toContain(tool);
