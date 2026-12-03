@@ -275,6 +275,44 @@ describe("the heartbeat openings (goal port W1, B1 review nit)", () => {
   });
 });
 
+describe("the supervision opening leaves steering and stopping to the butler (surface tree ST3b-1, review 1 L4)", () => {
+  test("its whole text: the count, whose work steering is, and no instruction to steer or stop", () => {
+    const opening = roundOpeningSection("supervision", {
+      whatChanged: {
+        sinceRound: 1,
+        intentsCompleted: [],
+        attemptsEnded: [],
+        observations: [],
+      },
+      runningCount: 2,
+    });
+    expect(opening).toBe(
+      [
+        "WHY THIS ROUND STARTED: the goal's heartbeat came due, and 2 worker",
+        "attempt(s) of this goal are in flight.",
+        "",
+        "The briefing's Running now names their intents; steering or stopping a worker is the",
+        "butler's work, the stage that runs before you. Plan around the work in flight, and do not",
+        "add the same work again.",
+        "",
+        "WHAT CHANGED SINCE ROUND 1 BEGAN",
+        "",
+        "Intents that reached an outcome (0)",
+        "- none",
+        "",
+        "Attempts that ended (0)",
+        "- none",
+        "",
+        "Observations recorded (0)",
+        "- none",
+        "",
+      ].join("\n"),
+    );
+    // The main agent has neither tool: nothing here may tell it to use one.
+    expect(opening).not.toMatch(/steer a |stop a |steer_attempt|stop_attempt/);
+  });
+});
+
 describe("a round whose butler did not finish says so first (surface tree ST3b-1, fix round 1)", () => {
   const nothing = {
     sinceRound: 1,
