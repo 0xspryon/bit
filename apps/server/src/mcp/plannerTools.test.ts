@@ -1237,6 +1237,38 @@ describe("constraints: a worker proposes, the butler judges, every role reads th
     expect(twice.data).toMatchObject({ reason: "unknown" });
   });
 
+  test("read_constraints(path) splits what applies on the node from what sits below it, and counts both", async () => {
+    // The approved behavioural rule of the test above is on the whole target; this one
+    // sits on the seeded login's node, below its host.
+    const HOST_NODE = "127.0.0.1:9";
+    const ENDPOINT_NODE = "127.0.0.1:9/login";
+    const below = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return yield* store.writeConstraint(TARGET, {
+          nodePath: ENDPOINT_NODE,
+          kind: "policy",
+          rule: "Never send this request twice in a second.",
+          why: null,
+        });
+      }),
+    );
+    const host = await callWorker("read_constraints", { path: HOST_NODE });
+    expect(host.isError).toBe(false);
+    expect(host.data).toMatchObject({
+      path: HOST_NODE,
+      applying_count: 1,
+      below_count: 1,
+    });
+    expect(host.data["below"]).toEqual([
+      `On ${ENDPOINT_NODE} and everything under it:`,
+      `- [${below.id} · policy] Never send this request twice in a second.`,
+    ]);
+    // On the node itself both apply and nothing is below.
+    const node = await callWorker("read_constraints", { path: ENDPOINT_NODE });
+    expect(node.data).toMatchObject({ applying_count: 2, below_count: 0 });
+  });
+
   test("read_constraints refuses a path that names no node", async () => {
     const nowhere = await callWorker("read_constraints", {
       path: "no-such-host.test",

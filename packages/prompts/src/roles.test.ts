@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  RETIRED_ROLE_TOOLS,
   ROLE_PERMISSIONS,
   ROLE_TOOLS,
   ROLES,
@@ -107,6 +108,15 @@ describe("a role's card says what its tools write, and nothing its tools cannot 
     expect(ROLE_TOOLS.butler as readonly string[]).toContain(
       "judge_constraint",
     );
+  });
+
+  test("no role is offered register_fact, and each role that had it is answered in a sentence (ST3b-2)", () => {
+    for (const role of ROLES)
+      expect(role.tools as readonly string[]).not.toContain("register_fact");
+    for (const role of ["main", "challenger", "goal", "worker"] as const)
+      expect(RETIRED_ROLE_TOOLS[role]?.["register_fact"]).toContain(
+        "register_fact is gone",
+      );
   });
 
   test("the worker's card names the constraints it proposes", () => {

@@ -1321,4 +1321,58 @@ describe("constraints in the briefing and in the butler's inbox (surface tree ST
     );
     expect(quiet).not.toContain("## What each running worker was given");
   });
+
+  test("a running worker's line names the constraints that reach its intent, by id: what the butler compares its calls with", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-x", "Anything?");
+        yield* store.recordAsset(caller, {
+          operationId: "asset-1",
+          kind: "endpoint",
+          url: "http://shop.test:8080/admin/panel",
+          method: "GET",
+          note: "found while testing",
+        });
+        // One that reaches every intent of the target, and one on a node this intent
+        // does not name.
+        const everywhere = yield* store.writeConstraint(TARGET, {
+          nodePath: null,
+          kind: "behavioural",
+          rule: "One login a minute per account.",
+          why: null,
+        });
+        const elsewhere = yield* store.writeConstraint(TARGET, {
+          nodePath: "shop.test:8080/admin",
+          kind: "policy",
+          rule: "Never send DELETE under /admin.",
+          why: null,
+        });
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-x",
+          startedAt: Date.now(),
+        });
+        const built = yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        );
+        return {
+          inbox: renderButlerInbox(built.briefing),
+          everywhere: everywhere.id,
+          elsewhere: elsewhere.id,
+        };
+      }),
+    );
+    const given = read.inbox.slice(
+      read.inbox.indexOf("## What each running worker was given"),
+    );
+    expect(given.split("\n").slice(0, 3)).toEqual([
+      "## What each running worker was given",
+      "",
+      `- attempt-intent-x (intent intent-x): ${read.everywhere}`,
+    ]);
+    expect(given).not.toContain(read.elsewhere);
+  });
 });
