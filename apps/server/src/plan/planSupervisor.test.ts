@@ -96,6 +96,7 @@ import {
   FACTS_HEADING,
   factsBlock,
   renderScopeBlock,
+  BUTLER_UNFINISHED_LINE,
   roundOpeningSection,
   sessionPermissions,
   taskReadyMessage,
@@ -4085,6 +4086,15 @@ describe("a round's butler (surface tree ST3b-1)", () => {
     );
   const allStages = (roundId: string) =>
     onStore((store) => store["roundStages"](roundId));
+  /** A round's main agent, as its credential resolves. */
+  const roundCallerOf = (goalId: string, roundId: string) => ({
+    _tag: "round" as const,
+    callerScope: `${TARGET}/round/${roundId}`,
+    targetId: TARGET,
+    goalId,
+    roundId,
+    roundFence: 0,
+  });
 
   test("a quiet round — no worker running, no note waiting — opens no butler session: its row is skipped as not needed, and the round is the main agent's as before", async () => {
     const recorder = emptyRecorder();
@@ -4360,15 +4370,29 @@ describe("a round's butler (surface tree ST3b-1)", () => {
         const main = yield* onStore((store) =>
           store.stageMessage(started.roundId, 1),
         );
+        // The butler ended done, so the round's rule is unchanged: the main agent cannot
+        // conclude over the note the butler left it.
+        const early = yield* onStore((store) =>
+          Effect.result(
+            store.recordRoundDisposition(
+              roundCallerOf("goal_inbox", started.roundId),
+              "waiting",
+              "Nothing to add yet.",
+            ),
+          ),
+        );
         yield* release(chain[0]?.harnessSessionId ?? null);
         yield* awaitSettled(started.roundId);
         return {
           inbox: inbox ?? "",
           main: main ?? "",
+          early: early._tag === "Failure" ? early.failure : undefined,
           taken: yield* onStore((store) => store.roundNotes(started.roundId)),
         };
       }).pipe(Effect.orDie),
     );
+    expect(outcome.main).not.toContain(BUTLER_UNFINISHED_LINE);
+    expect(outcome.early).toMatchObject({ reason: "notes_unresolved" });
     expect(outcome.inbox).toContain("# Butler inbox");
     expect(outcome.inbox).toContain("## Running now (0)");
     expect(outcome.inbox).toContain("No worker of this goal is running.");
@@ -4514,6 +4538,175 @@ describe("a round's butler (surface tree ST3b-1)", () => {
       await runtime.dispose();
     });
   }
+
+  test("a butler that did not finish loses nothing (fix round 1): the main agent is told so in one line and a challenger is not, the round concludes over the housekeeping note it left, and the next round's butler is handed that note", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, held, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    held.set("ses_stub_1", {
+      narration: [],
+      status: "failed",
+      settle: Deferred.makeUnsafe<void, HarnessTransportError>(),
+    });
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const NOTE = "Stop the worker that maps the lab users one by one.";
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_left");
+        yield* withOneChallenger("goal_left");
+        const note = yield* sendNote("goal_left", "op-stop", NOTE);
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* release("ses_stub_1");
+        const challengerStage = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const challenger = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* release(challengerStage[0]?.harnessSessionId ?? null);
+        const mainStage = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[1]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 2),
+        );
+        // The main agent concludes without resolving the note: it could not carry it out.
+        const recorded = yield* onStore((store) =>
+          Effect.result(
+            store.recordRoundDisposition(
+              roundCallerOf("goal_left", started.roundId),
+              "waiting",
+              "The butler did not finish; the stop order is left for the next one.",
+            ),
+          ),
+        );
+        yield* release(mainStage[1]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        const again = yield* planner.start(input);
+        const inbox = yield* onStore((store) =>
+          store.stageMessage(again.roundId, 0),
+        );
+        const taken = yield* onStore((store) =>
+          store.roundNotes(again.roundId),
+        );
+        yield* planner.stop(again.roundId);
+        return {
+          noteId: note.noteId,
+          challenger: challenger ?? "",
+          main: main ?? "",
+          recorded: recorded._tag,
+          stages: yield* allStages(started.roundId),
+          round: yield* onStore((store) => store.loadRound(started.roundId)),
+          first: yield* onStore((store) => store.roundNotes(started.roundId)),
+          inbox: inbox ?? "",
+          taken,
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.stages.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["butler", "skipped"],
+      ["challenger", "done"],
+      ["main", "done"],
+    ]);
+    // Told once, as the first line of why the round started; the note is still listed.
+    expect(outcome.main).toContain(
+      `## Why this round started and what changed\n\n${BUTLER_UNFINISHED_LINE}\n\nWHY THIS ROUND STARTED`,
+    );
+    expect(outcome.main.split(BUTLER_UNFINISHED_LINE)).toHaveLength(2);
+    expect(outcome.main).toContain("## Notes from the operator (1)");
+    expect(outcome.main).toContain(NOTE);
+    // A challenger resolves no note and records no disposition: it is not told.
+    expect(outcome.challenger).toContain(NOTE);
+    expect(outcome.challenger).not.toContain(BUTLER_UNFINISHED_LINE);
+    // The round concluded with its note unresolved.
+    expect(outcome.recorded).toBe("Success");
+    expect(outcome.round?.disposition).toBe("waiting");
+    expect(outcome.round?.status).toBe("settled");
+    expect(outcome.first.map((note) => [note.noteId, note.state])).toEqual([
+      [outcome.noteId, "waiting"],
+    ]);
+    // And the next round's butler has it: in its inbox and in its round's set.
+    expect(outcome.inbox).toContain("## Notes from the operator (1)");
+    expect(outcome.inbox).toContain(NOTE);
+    expect(outcome.taken.map((note) => [note.noteId, note.state])).toEqual([
+      [outcome.noteId, "waiting"],
+    ]);
+    await runtime.dispose();
+  });
+
+  test("the main agent's opening counts the workers as the butler left them (fix round 1): one it stopped is not in the count, which is the one Running now lists", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_count");
+        yield* seedRunningWorker(activity, "goal_count", "kept");
+        yield* seedRunningWorker(activity, "goal_count", "stray");
+        // Each attempt holds its intent's claim, as a dispatched one does: the claims
+        // are what the opening counts.
+        for (const suffix of ["kept", "stray"])
+          yield* onStore((store) =>
+            store.claimIntent(
+              { callerScope: operatorScope(TARGET), targetId: TARGET },
+              `int_${suffix}`,
+              `att_${suffix}`,
+            ),
+          );
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start({
+          ...input,
+          trigger: { startedBy: "heartbeat" },
+        });
+        const inbox = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 0),
+        );
+        // What the butler's stop comes to in the record: the attempt ended and its
+        // claim was released.
+        yield* onStore((store) =>
+          store.settleAttempt("att_stray", "interrupted"),
+        );
+        yield* activity.end("att_stray");
+        yield* release(started.harnessSessionId);
+        const chain = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* release(chain[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return { inbox: inbox ?? "", main: main ?? "" };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.inbox).toContain("## Running now (2)");
+    // Not the 2 the round opened on.
+    expect(outcome.main).toContain(
+      "WHY THIS ROUND STARTED: the goal's heartbeat came due, and 1 worker\nattempt(s) of this goal are in flight.",
+    );
+    expect(outcome.main).toContain("## Running now (1)");
+    expect(outcome.main).toContain("- int_kept · att_kept · running");
+    expect(outcome.main).not.toContain("att_stray · running");
+    // The butler ended done: nothing about it is said.
+    expect(outcome.main).not.toContain(BUTLER_UNFINISHED_LINE);
+    await runtime.dispose();
+  });
 
   test("Stop round while it runs interrupts its session and settles the round interrupted; the chain never starts", async () => {
     const recorder = emptyRecorder();

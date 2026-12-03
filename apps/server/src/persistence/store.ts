@@ -138,6 +138,7 @@ import {
   STAGE_STOPPED_BY_SERVER,
   SteerNotDeliveredReason,
   builtInCompaction,
+  butlerDidNotFinish,
   WorkerObservations,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
@@ -10726,9 +10727,17 @@ const makeStore = Effect.fnUntraced(function* () {
           }
           // Every note this round took is resolved first (goal-loop slice 4b): the round's
           // answer to the operator's notes is part of its answer.
-          const unresolved = yield* channelOperations.unresolvedRoundNotes(
-            planner.roundId,
-          );
+          //
+          // Except in a round whose butler did not finish (surface tree ST3b-1, fix round
+          // 1): the main agent cannot carry out a note that asks for running work to
+          // change, so it is told to leave such a note, and the note stays `waiting` for
+          // the next round's butler. Requiring it resolved would force a decline of an
+          // instruction nobody carried out.
+          const unresolved = butlerDidNotFinish(
+            yield* chainOperations.roundStages(planner.roundId),
+          )
+            ? []
+            : yield* channelOperations.unresolvedRoundNotes(planner.roundId);
           if (unresolved.length > 0) {
             return yield* new ChannelWriteRefused({
               reason: "notes_unresolved",

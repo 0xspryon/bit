@@ -32,9 +32,10 @@
  *   ST3b-1): steers a running worker attempt of its own goal that is drifting
  *   (`steer_attempt`, once per attempt per round) and stops a stray one (`stop_attempt`,
  *   once per attempt per round), resolves the operator's housekeeping notes and leaves the
- *   notes that are directions to the main agent, and may ask the operator a question. It
- *   creates no intent, saves no draft and records no disposition. It runs only when a worker
- *   of its goal runs or a note waits. Endpoint `butler/mcp`, credential `butler`, one per
+ *   notes that are directions to the main agent. It creates no intent, saves no draft,
+ *   records no disposition and **asks the operator nothing** (fix round 1: `ask_operator` is
+ *   the main agent's alone until a butler has its own count and is shown its answers). It
+ *   runs only when a worker of its goal runs or a note waits. Endpoint `butler/mcp`, credential `butler`, one per
  *   round, revoked when its stage ends.
  * - `worker` — runs one intent and records what it observed; reads its own intent's earlier
  *   attempts (`list_attempts`, `read_attempt`, slice 5a), and no other intent's; ends its
@@ -153,7 +154,6 @@ export const ROLE_TOOLS = {
     "list_attempts",
     "read_attempt",
     "resolve_planner_note",
-    "ask_operator",
     "read_observation",
     "read_node_observations",
     "read_ancestor_observations",
@@ -366,7 +366,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "butler",
     label: "Butler",
     writes:
-      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves, and questions to you; it creates no intent and saves no draft",
+      "Steers into running workers, stops of stray workers and the housekeeping notes it resolves; it creates no intent and saves no draft",
     tools: ROLE_TOOLS.butler,
   },
   {

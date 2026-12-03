@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   builtInDefinition,
+  builtInRoundMessage,
   goalProtocolText,
   momentOf,
   roundOpeningSection,
@@ -9,6 +10,7 @@ import {
   type DefinitionSpec,
 } from "./catalogue";
 import {
+  BUTLER_UNFINISHED_LINE,
   RECORD_READING_RULES,
   STEER_PROMPT_MARKER,
   WORKER_FILES_RULE,
@@ -270,6 +272,113 @@ describe("the heartbeat openings (goal port W1, B1 review nit)", () => {
         runningCount: 2,
       }),
     ).toContain("2 worker\nattempt(s) of this goal are in flight");
+  });
+});
+
+describe("the supervision opening leaves steering and stopping to the butler (surface tree ST3b-1, review 1 L4)", () => {
+  test("its whole text: the count, whose work steering is, and no instruction to steer or stop", () => {
+    const opening = roundOpeningSection("supervision", {
+      whatChanged: {
+        sinceRound: 1,
+        intentsCompleted: [],
+        attemptsEnded: [],
+        observations: [],
+      },
+      runningCount: 2,
+    });
+    expect(opening).toBe(
+      [
+        "WHY THIS ROUND STARTED: the goal's heartbeat came due, and 2 worker",
+        "attempt(s) of this goal are in flight.",
+        "",
+        "The briefing's Running now names their intents; steering or stopping a worker is the",
+        "butler's work, the stage that runs before you. Plan around the work in flight, and do not",
+        "add the same work again.",
+        "",
+        "WHAT CHANGED SINCE ROUND 1 BEGAN",
+        "",
+        "Intents that reached an outcome (0)",
+        "- none",
+        "",
+        "Attempts that ended (0)",
+        "- none",
+        "",
+        "Observations recorded (0)",
+        "- none",
+        "",
+      ].join("\n"),
+    );
+    // The main agent has neither tool: nothing here may tell it to use one.
+    expect(opening).not.toMatch(/steer a |stop a |steer_attempt|stop_attempt/);
+  });
+});
+
+describe("a round whose butler did not finish says so first (surface tree ST3b-1, fix round 1)", () => {
+  const nothing = {
+    sinceRound: 1,
+    intentsCompleted: [],
+    attemptsEnded: [],
+    observations: [],
+  };
+  test("the line leads the opening of whichever kind, once, and says what to do with the notes", () => {
+    for (const kind of [
+      undefined,
+      "supervision",
+      "waiting",
+      "stalled",
+      "intents-completed",
+    ] as const) {
+      const input = {
+        startedBy: "plan_next" as const,
+        whatChanged: nothing,
+        runningCount: 1,
+      };
+      const told = roundOpeningSection(kind, {
+        ...input,
+        butlerUnfinished: true,
+      });
+      // The line, a blank line, then exactly the opening a finished butler leaves.
+      expect(told).toBe(
+        `${BUTLER_UNFINISHED_LINE}\n\n${roundOpeningSection(kind, input)}`,
+      );
+    }
+    expect(BUTLER_UNFINISHED_LINE).not.toContain("\n");
+    expect(BUTLER_UNFINISHED_LINE).toContain(
+      "Resolve only the notes you act on. A note that asks for running work to change",
+    );
+    // Declining is not leaving: live, a main agent told only to "leave" such a note
+    // resolved it declined, and the next butler never saw it.
+    expect(BUTLER_UNFINISHED_LINE).toContain(
+      "do NOT call resolve_planner_note on it, not even as declined. Declined ends the note for good; left alone, it waits for the next round's butler.",
+    );
+    expect(BUTLER_UNFINISHED_LINE).toContain(
+      "record_round_disposition is not refused over a note you leave unresolved",
+    );
+  });
+
+  test("a butler that finished, had nothing to do or is not said to have failed leaves the opening as it was", () => {
+    const input = { whatChanged: nothing, runningCount: 1 };
+    for (const butlerUnfinished of [false, undefined]) {
+      const opening = roundOpeningSection("supervision", {
+        ...input,
+        butlerUnfinished,
+      });
+      expect(opening).toBe(roundOpeningSection("supervision", input));
+      expect(opening).not.toContain("THE BUTLER DID NOT FINISH");
+    }
+  });
+
+  test("the main agent's protocol names the exception by the line's own first words", () => {
+    const protocol = builtInRoundMessage({
+      goalId: "goal_x",
+      budget: 3,
+      briefing: "",
+    }).prompt;
+    const lead = "THE BUTLER DID NOT FINISH IN THIS ROUND";
+    expect(BUTLER_UNFINISHED_LINE.startsWith(lead)).toBe(true);
+    expect(protocol).toContain(
+      `The one exception: when the\nbriefing opens with ${lead}, what that line says\nabout the notes holds in place of this rule.`,
+    );
   });
 });
 

@@ -13,7 +13,7 @@
  * | --- | --- |
  * | `create_exploration_intent` | yes — wraps `store.addRoundIntent` |
  * | `close_draft` | yes — closes a draft attempts already answer (slice 4a) |
- * | `record_round_disposition` | yes — and ends the goal on `objective_met`; refused while a note the round took is unresolved (slice 4b) |
+ * | `record_round_disposition` | yes — and ends the goal on `objective_met`; refused while a note the round took is unresolved (slice 4b), unless its butler did not finish (ST3b-1 fix 1) |
  * | `resolve_planner_note` | yes — adopts or declines one of the round's notes (slice 4b) |
  * | `ask_operator` | yes — at most two questions per round; they hold nothing back (slice 4b) |
  * | `read_drafts` | no |
@@ -106,6 +106,7 @@ import {
   observationRecord,
 } from "../briefing/goalBriefing";
 import { isReady, type HarnessListing } from "../harness/resolver";
+import type { ChannelRoundWriter } from "../persistence/plannerChannelsStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
 import { agentDefinitionsFor, workerChoiceProblem } from "../agent/promptTexts";
@@ -1743,7 +1744,7 @@ const storeDetail = (error: { readonly _tag: string }): string => {
  * `unavailable` is the one reason that gets a log line, because it is the one that says
  * nothing about what the planner asked for and everything about this server.
  */
-const onCallersStore = <A>(
+export const onCallersStore = <A>(
   stores: TargetStores["Service"],
   targetId: string,
   body: (store: ObservationStore["Service"]) => Effect.Effect<
@@ -1770,6 +1771,53 @@ const onCallersStore = <A>(
             Effect.fail(refusal),
           )
         : Effect.fail(refusal);
+    }),
+  );
+
+/**
+ * `read_observation`'s body for any role scoped to one goal — a planner stage here, the
+ * butler in `butlerTools.ts` — so the read and its refusal are written once.
+ */
+export const readObservationFor = (
+  stores: TargetStores["Service"],
+  caller: { readonly targetId: string; readonly goalId: string },
+  observationId: string,
+) =>
+  Effect.gen(function* () {
+    const found = yield* onCallersStore(stores, caller.targetId, (store) =>
+      readGoalObservation(store, caller.goalId, observationId),
+    );
+    if (found === undefined)
+      return yield* unknownObservation(observationId, caller.goalId);
+    return found;
+  });
+
+/**
+ * `resolve_planner_note`'s body for the two roles that resolve a round's notes: the main
+ * agent here and the butler in `butlerTools.ts`. One store write and one answer, so the
+ * two cannot drift; what differs between them is the caller check and the tool's words.
+ */
+export const resolveNoteFor = (
+  stores: TargetStores["Service"],
+  caller: ChannelRoundWriter,
+  input: typeof ResolveNoteArgs.Type,
+) =>
+  Effect.map(
+    onCallersStore(stores, caller.targetId, (store) =>
+      store.resolveNote(caller, {
+        operationId: input.operation_id,
+        noteId: input.note_id,
+        outcome: input.outcome,
+        reason: input.reason,
+        intentIds: input.intent_ids ?? [],
+      }),
+    ),
+    (resolved) => ({
+      note_id: resolved.noteId,
+      number: resolved.number,
+      outcome: resolved.outcome,
+      replayed: resolved.replayed,
+      unresolved_notes: resolved.unresolved.map((note) => note.number),
     }),
   );
 
@@ -1937,12 +1985,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
     input: typeof ReadObservationArgs.Type,
   ) {
     const caller = yield* planningCaller();
-    const found = yield* onCallersStore(stores, caller.targetId, (store) =>
-      readGoalObservation(store, caller.goalId, input.observation_id),
-    );
-    if (found === undefined)
-      return yield* unknownObservation(input.observation_id, caller.goalId);
-    return found;
+    return yield* readObservationFor(stores, caller, input.observation_id);
   }),
 
   list_open_questions: Effect.fn("list_open_questions")(function* () {
@@ -2479,27 +2522,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           resolve_planner_note: Effect.fn("resolve_planner_note")(
             function* (input) {
               const caller = yield* roundCaller();
-              const resolved = yield* onCallersStore(
-                stores,
-                caller.targetId,
-                (store) =>
-                  store.resolveNote(caller, {
-                    operationId: input.operation_id,
-                    noteId: input.note_id,
-                    outcome: input.outcome,
-                    reason: input.reason,
-                    intentIds: input.intent_ids ?? [],
-                  }),
-              );
-              return {
-                note_id: resolved.noteId,
-                number: resolved.number,
-                outcome: resolved.outcome,
-                replayed: resolved.replayed,
-                unresolved_notes: resolved.unresolved.map(
-                  (note) => note.number,
-                ),
-              };
+              return yield* resolveNoteFor(stores, caller, input);
             },
           ),
 

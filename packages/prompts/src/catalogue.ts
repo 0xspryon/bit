@@ -86,6 +86,7 @@ import {
   MAIN_OPENING_SPEC,
   ROUND_BRIEF,
   ROUND_BRIEF_SPEC,
+  BUTLER_UNFINISHED_LINE,
   ROUND_OPENINGS,
   ROUND_START_REASONS,
   ROUND_OPENING_SPEC,
@@ -1015,8 +1016,19 @@ export const stageMessage = (
  * values, then the "what changed" block unless the opening already carries it; for a round
  * the operator or the goal agent started (`kind` undefined), the "what changed" block alone.
  * Every round says why it started and what changed.
+ *
+ * A round whose butler did not finish says so first, in one line (surface tree ST3b-1, fix
+ * round 1): {@link BUTLER_UNFINISHED_LINE}.
  */
 export const roundOpeningSection = (
+  kind: RoundOpeningKind | undefined,
+  input: RoundOpeningInput,
+): string =>
+  input.butlerUnfinished === true
+    ? `${BUTLER_UNFINISHED_LINE}\n\n${whyAndWhatChanged(kind, input)}`
+    : whyAndWhatChanged(kind, input);
+
+const whyAndWhatChanged = (
   kind: RoundOpeningKind | undefined,
   input: RoundOpeningInput,
 ): string => {

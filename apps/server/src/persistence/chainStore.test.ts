@@ -9,7 +9,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { builtInGoalSettings } from "@bit/contracts";
+import {
+  STAGE_NOT_NEEDED,
+  STAGE_STOPPED_BY_OPERATOR,
+  builtInGoalSettings,
+} from "@bit/contracts";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -1086,6 +1090,120 @@ describe("the operator's moves on what the planner decided", () => {
       closed: ["shop.test:8080"],
     });
   });
+});
+
+describe("a round's notes and a butler that did not finish (surface tree ST3b-1, fix round 1)", () => {
+  const goalAgent = (goalId: string) => ({
+    _tag: "goal" as const,
+    callerScope: `${TARGET}/goal/${goalId}`,
+    targetId: TARGET,
+    goalId,
+  });
+  /** The built-in chain as a round opened before the butler existed snapshot it. */
+  const withoutButler = (): RoundChain =>
+    Object.fromEntries(
+      Object.entries(chain()).filter(([key]) => key !== "butler"),
+    ) as RoundChain;
+  /**
+   * A round that took one housekeeping note, whose butler's stage came to `butler`, and
+   * whose main agent then records a disposition without resolving the note.
+   */
+  const concludeOverNote = <E>(
+    roundChain: RoundChain,
+    butler: (store: Store) => Effect.Effect<unknown, E>,
+  ) =>
+    withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        const note = yield* store.sendNote(goalAgent("g"), {
+          operationId: "op-note",
+          text: "Stop the worker that is mapping users one by one.",
+          intentIds: [],
+        });
+        yield* openRound(store, "g", "r1", roundChain);
+        yield* butler(store);
+        const recorded = yield* Effect.result(
+          store.recordRoundDisposition(
+            roundCaller("g", "r1"),
+            "waiting",
+            "Nothing to add while that work runs.",
+          ),
+        );
+        yield* store.settleRound("r1", "settled", { _tag: "supervisor" });
+        // The next round takes whatever still waits.
+        yield* openRound(store, "g", "r2", roundChain);
+        return {
+          noteId: note.noteId,
+          recorded,
+          round: yield* store.loadRound("r1"),
+          waiting: (yield* store.waitingNotes("g")).map((each) => each.noteId),
+          first: yield* store.roundNotes("r1"),
+          next: yield* store.roundNotes("r2"),
+        };
+      }),
+    );
+
+  for (const [how, butler] of [
+    [
+      "failed and was skipped",
+      (store: Store) =>
+        store.finishStage(
+          "r1",
+          BUTLER_STAGE,
+          "skipped",
+          "its session on 'claude-code' failed: exited with code 143",
+        ),
+    ],
+    [
+      "was cut",
+      (store: Store) =>
+        store.finishStage(
+          "r1",
+          BUTLER_STAGE,
+          "interrupted",
+          STAGE_STOPPED_BY_OPERATOR,
+        ),
+    ],
+  ] as const) {
+    test(`a butler that ${how}: the disposition is recorded with the note unresolved, and the note waits for the next round`, async () => {
+      const read = await concludeOverNote(chain(), butler);
+      expect(read.recorded._tag).toBe("Success");
+      expect(read.round?.disposition).toBe("waiting");
+      // Nothing resolved it: it is still waiting, and the next round's set has it.
+      expect(read.waiting).toEqual([read.noteId]);
+      expect(read.first.map((note) => [note.noteId, note.state])).toEqual([
+        [read.noteId, "waiting"],
+      ]);
+      expect(read.next.map((note) => [note.noteId, note.state])).toEqual([
+        [read.noteId, "waiting"],
+      ]);
+    });
+  }
+
+  for (const [how, roundChain, butler] of [
+    [
+      "ended done",
+      chain(),
+      (store: Store) => store.finishStage("r1", BUTLER_STAGE, "done", null),
+    ],
+    [
+      "had nothing to do",
+      chain(),
+      (store: Store) =>
+        store.finishStage("r1", BUTLER_STAGE, "skipped", STAGE_NOT_NEEDED),
+    ],
+    ["has not ended", chain(), () => Effect.void],
+    ["does not exist in the round", withoutButler(), () => Effect.void],
+  ] as const) {
+    test(`a butler that ${how}: the disposition is refused while the note is unresolved, as before`, async () => {
+      const read = await concludeOverNote(roundChain, butler);
+      expect(
+        read.recorded._tag === "Failure" ? read.recorded.failure : undefined,
+      ).toMatchObject({ reason: "notes_unresolved" });
+      expect(read.round?.disposition).toBeNull();
+      expect(read.waiting).toEqual([read.noteId]);
+    });
+  }
 });
 
 describe("the briefing after a chain (A9 H5)", () => {
