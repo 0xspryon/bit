@@ -12313,7 +12313,9 @@ describe("a worker is given the constraints that reach its intent, and is told w
         _tag: "sent",
         sender: "constraints",
         text: `Constraints: Now applies to you:\nOn the whole target:\n- [${b.id} · policy] ${B}`,
-        messageId: (sent?.delivery as { messageId: string }).messageId,
+        messageId:
+          (sent?.delivery as { messageId: string } | undefined)?.messageId ??
+          "none sent",
       });
       await release(world, started.harnessSessionId);
     } finally {

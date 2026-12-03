@@ -1147,11 +1147,9 @@ describe("record_observation over MCP", () => {
 describe("one answer form for every tool (ST3c, item 11)", () => {
   // Last in the file: it records an observation, which the counts above do not expect.
   test("no tool advertises an output schema, and an answer is its JSON once, in one text block, with no structured copy", async () => {
-    const listed = (
-      (await rpc("tools/list", {})).body?.["result"] as {
-        tools: Record<string, unknown>[];
-      }
-    ).tools;
+    const page = (await rpc("tools/list", {})).body?.["result"] as
+      { tools: Record<string, unknown>[] } | undefined;
+    const listed = page?.tools ?? [];
     expect(listed.length).toBeGreaterThan(0);
     expect(listed.filter((tool) => "outputSchema" in tool)).toEqual([]);
 
