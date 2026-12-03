@@ -1108,9 +1108,9 @@ describe("a round's notes and a butler that did not finish (surface tree ST3b-1,
    * A round that took one housekeeping note, whose butler's stage came to `butler`, and
    * whose main agent then records a disposition without resolving the note.
    */
-  const concludeOverNote = (
+  const concludeOverNote = <E>(
     roundChain: RoundChain,
-    butler: (store: Store) => Effect.Effect<unknown, unknown>,
+    butler: (store: Store) => Effect.Effect<unknown, E>,
   ) =>
     withStore(newDatabasePath(), (store) =>
       Effect.gen(function* () {
