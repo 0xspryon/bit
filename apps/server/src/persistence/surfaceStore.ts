@@ -71,6 +71,7 @@ import {
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
+import type { ConstraintChange, ConstraintNotice } from "./constraintStore";
 import { prefixed } from "./identifier";
 import { DatabaseError, asDatabaseError } from "./sql";
 
@@ -861,6 +862,94 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     );
   });
 
+  /** The running attempts of a target whose intent names one node or a node below it. */
+  const runningUnder = (targetId: string, nodeId: string) =>
+    inTx(
+      sql<{
+        attempt_id: string;
+        intent_id: string;
+      }>`WITH RECURSIVE below(id) AS (
+            SELECT ${nodeId}
+            UNION ALL
+            SELECT child.id FROM surface_nodes child
+              JOIN below ON child.parent_id = below.id
+          )
+          SELECT DISTINCT a.id AS attempt_id, a.intent_id AS intent_id
+            FROM attempts AS a
+            JOIN intent_nodes AS n ON n.intent_id = a.intent_id
+           WHERE a.target_id = ${targetId} AND a.status = 'running'
+             AND n.node_id IN (SELECT id FROM below)
+           ORDER BY a.started_at, a.id`,
+    );
+
+  /**
+   * Moves a node's constraints to the node its asset and intents moved to, in the caller's
+   * transaction, as `constraintStore`'s move does it (ST3b-2 review 1, M1): every row
+   * goes, and an approved one is a new revision of the target and tells the running
+   * attempts it reaches now and did not before ("applies") or no longer reaches
+   * ("lifted"). Call it **before** the intents move — what it answers reads where they
+   * stood — and run the answer once they have.
+   */
+  const constraintsFollow = Effect.fnUntraced(function* (
+    targetId: string,
+    from: string,
+  ) {
+    const approved = yield* inTx(
+      sql<{ id: string; kind: string; rule: string }>`SELECT id, kind, rule
+            FROM constraints WHERE node_id = ${from} AND status = 'approved'
+           ORDER BY decided_at, id`,
+    );
+    const before =
+      approved.length === 0 ? [] : yield* runningUnder(targetId, from);
+    return Effect.fnUntraced(function* (to: string) {
+      yield* inTx(
+        sql`UPDATE constraints SET node_id = ${to} WHERE node_id = ${from}`,
+      );
+      if (approved.length === 0) return [] as readonly ConstraintChange[];
+      const after = yield* runningUnder(targetId, to);
+      const was = new Set(before.map((row) => row.attempt_id));
+      const is = new Set(after.map((row) => row.attempt_id));
+      const notices: ConstraintNotice[] = [
+        ...after
+          .filter((row) => !was.has(row.attempt_id))
+          .map((row) => ({
+            attemptId: row.attempt_id,
+            intentId: row.intent_id,
+            what: "applies" as const,
+          })),
+        ...before
+          .filter((row) => !is.has(row.attempt_id))
+          .map((row) => ({
+            attemptId: row.attempt_id,
+            intentId: row.intent_id,
+            what: "lifted" as const,
+          })),
+      ];
+      // The revision moves as `constraintStore`'s `bumpRevision` moves it: one per write.
+      const bumped = yield* inTx(
+        sql<{
+          revision: number;
+        }>`INSERT INTO constraint_revisions (target_id, revision)
+            VALUES (${targetId}, 1)
+            ON CONFLICT (target_id) DO UPDATE SET revision = revision + 1
+            RETURNING revision`,
+      );
+      const revision = Number(bumped[0]?.revision ?? 1);
+      const nodePath_ = yield* nodePath(to);
+      return approved.map((row): ConstraintChange => ({
+        id: row.id,
+        revision,
+        constraint: {
+          id: row.id,
+          kind: row.kind === "policy" ? "policy" : "behavioural",
+          rule: row.rule,
+          nodePath: nodePath_,
+        },
+        notices,
+      }));
+    });
+  });
+
   /** A node's path, read up its parents: for a write, which has no tree loaded. */
   const nodePath = Effect.fnUntraced(function* (nodeId: string) {
     const chain: NodeRow[] = [];
@@ -1056,10 +1145,22 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         // the endpoint's node still holds another asset — a template two orders hang
         // on, one of them now a gRPC method — the intent is about that one too: it
         // keeps the node and gains the method's (ST2 review 1, L6).
+        // Its constraints go where its intents go (ST3b-2 review 1, M1): a rule left on a
+        // node nothing hangs on any more would reach no worker on the method.
         const left = yield* inTx(selectNodeLoad(own.id));
-        if (left.assets === 0) yield* moveIntentRows(own.id, methodNodeId);
-        else yield* addIntentRows(own.id, methodNodeId);
+        let changes: readonly ConstraintChange[] = [];
+        if (left.assets === 0) {
+          const follow = yield* constraintsFollow(targetId, own.id);
+          yield* moveIntentRows(own.id, methodNodeId);
+          changes = yield* follow(methodNodeId);
+        } else yield* addIntentRows(own.id, methodNodeId);
         yield* pruneUp(own.id);
+        return {
+          nodeId: methodNodeId,
+          recordedOn: methodNodeId,
+          hostNodeId,
+          changes,
+        };
       }
       return { nodeId: methodNodeId, recordedOn: methodNodeId, hostNodeId };
     }
@@ -1094,7 +1195,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const first = !(yield* hasHost(input.targetId));
     const placed = yield* placeOne(input);
     if (first) yield* nameFirstHosts(input.targetId, [placed.hostNodeId]);
-    return { nodeId: placed.nodeId, recordedOn: placed.recordedOn };
+    return {
+      nodeId: placed.nodeId,
+      recordedOn: placed.recordedOn,
+      /** Constraints that followed a gRPC re-declaration: the caller tells them after its commit. */
+      constraintChanges: placed.changes ?? [],
+    };
   });
 
   /**
@@ -1117,6 +1223,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     /** The hosts of this observation's links, in the order sent: all, and the tested ones. */
     const hosts: string[] = [];
     const tested: string[] = [];
+    const constraintChanges: ConstraintChange[] = [];
     let position = 0;
     for (const link of input.links) {
       const declared: readonly (OperationIdentity | undefined)[] =
@@ -1130,6 +1237,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           at: input.at,
         });
         hosts.push(placed.hostNodeId);
+        constraintChanges.push(...(placed.changes ?? []));
         if (link.relation === "tested") tested.push(placed.hostNodeId);
         yield* inTx(sql`INSERT OR IGNORE INTO observation_nodes
             (observation_id, node_id, relation, position, asset_id)
@@ -1143,6 +1251,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     // is not one of them, whichever link came first (ST2 review 2, F1).
     if (first)
       yield* nameFirstHosts(input.targetId, tested.length > 0 ? tested : hosts);
+    // Constraints that followed a gRPC re-declaration (ST3b-2 review 1, M1): the caller
+    // tells them after its commit.
+    return constraintChanges as readonly ConstraintChange[];
   });
 
   /* ── Reads ─────────────────────────────────────────────────────────────── */

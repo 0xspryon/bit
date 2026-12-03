@@ -168,6 +168,7 @@ import { makeFactOperations, type FactOperations } from "./factStore";
 import { makeSurfaceOperations, type SurfaceOperations } from "./surfaceStore";
 import {
   makeConstraintOperations,
+  type ConstraintChange,
   type ConstraintOperations,
 } from "./constraintStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
@@ -1778,7 +1779,16 @@ export type TriageSettled = {
   readonly intentId: string;
   readonly attemptId: string;
 } & (
-  | { readonly _tag: "recorded"; readonly result: RecordObservationResult }
+  | {
+      readonly _tag: "recorded";
+      readonly result: RecordObservationResult;
+      /**
+       * Constraints that followed a gRPC re-declaration when this settlement recorded the
+       * observation (ST3b-2 review 1, M1): told once by whoever waits on the triage. Absent
+       * on a replay, which wrote nothing.
+       */
+      readonly constraintChanges?: readonly ConstraintChange[];
+    }
   /** A positive result's triage (findings loop F5): the attempt's end, as it was written. */
   | { readonly _tag: "ended"; readonly result: EndAttemptResult }
   | {
@@ -4287,7 +4297,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
     // Its asset links (goal port G1), after the observation row for the foreign
     // key: an asset not yet recorded is recorded here, with its discovery.
-    const linked = yield* linkObservationAssets(
+    const { linked, constraintChanges } = yield* linkObservationAssets(
       { ...worker, _tag: "attempt", attemptFence: 0 },
       {
         observationId,
@@ -4367,7 +4377,9 @@ const makeStore = Effect.fnUntraced(function* () {
       enqueuedAt: recordedAt,
     });
 
-    return result;
+    // Constraints that followed a gRPC re-declaration (ST3b-2 review 1, M1) ride beside the
+    // result, never in it: the receipt replays the result, and the caller tells them once.
+    return { result, constraintChanges };
   });
 
   /** One call's receipt, in the transaction that made its result. */
@@ -4430,7 +4442,11 @@ const makeStore = Effect.fnUntraced(function* () {
             yield* checkAttemptAuthority(worker);
             yield* refuseContradictingOperations(worker, input);
 
-            const result = yield* insertObservation(worker, input, recordedAt);
+            const { result, constraintChanges } = yield* insertObservation(
+              worker,
+              input,
+              recordedAt,
+            );
             yield* insertObservationReceipt({
               key,
               callerScope: worker.callerScope,
@@ -4439,7 +4455,9 @@ const makeStore = Effect.fnUntraced(function* () {
               result,
               recordedAt,
             });
-            return result;
+            return constraintChanges.length === 0
+              ? result
+              : { ...result, constraintChanges };
           }),
         )
         .pipe(
@@ -4732,7 +4750,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   cause: outcome.cause,
                   detail: triagePendingDetail(outcome.cause),
                 };
-          const result = yield* insertObservation(
+          const { result, constraintChanges } = yield* insertObservation(
             {
               callerScope: row.caller_scope,
               targetId: row.target_id,
@@ -4782,7 +4800,13 @@ const makeStore = Effect.fnUntraced(function* () {
             },
             recordedAt: at,
           });
-          return { _tag: "recorded" as const, triageId, result, ...base };
+          return {
+            _tag: "recorded" as const,
+            triageId,
+            result,
+            constraintChanges,
+            ...base,
+          };
         }),
       )
       .pipe(
@@ -5987,7 +6011,11 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   ) =>
     Effect.gen(function* () {
-      if (input.links.length === 0) return [] as LinkedAssetResult[];
+      if (input.links.length === 0)
+        return {
+          linked: [] as LinkedAssetResult[],
+          constraintChanges: [] as readonly ConstraintChange[],
+        };
       const assets = new Map<
         string,
         { readonly assetId: string; readonly created: boolean }
@@ -6125,7 +6153,7 @@ const makeStore = Effect.fnUntraced(function* () {
       }
       // The nodes it is recorded on (surface tree ST1): each link's declared operations, or
       // the node its asset hangs on. In this transaction, like the links above.
-      yield* surfaceOperations.linkObservationNodes({
+      const constraintChanges = yield* surfaceOperations.linkObservationNodes({
         targetId: worker.targetId,
         observationId: input.observationId,
         links: input.links.flatMap((link) => {
@@ -6145,7 +6173,7 @@ const makeStore = Effect.fnUntraced(function* () {
         }),
         at: input.recordedAt,
       });
-      return linked;
+      return { linked, constraintChanges };
     });
 
   /**
@@ -6610,7 +6638,10 @@ const makeStore = Effect.fnUntraced(function* () {
             enqueuedAt: recordedAt,
           });
 
-          return result;
+          // Beside the result, never in the receipt (ST3b-2 review 1, M1).
+          return placed.constraintChanges.length === 0
+            ? result
+            : { ...result, constraintChanges: placed.constraintChanges };
         }),
       )
       .pipe(

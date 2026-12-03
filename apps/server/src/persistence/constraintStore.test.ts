@@ -1042,6 +1042,107 @@ describe("the tree keeps its constraints", () => {
     expect(read.revision).toEqual([2, 2]);
     expect(read.paths).not.toContain(`${HOST}/shops/north`);
   });
+  test("an endpoint declared a gRPC method takes its constraints to the method: a new revision, the running attempts newly reached told, and the old node pruned (ST3b-2 review 1, M1)", async () => {
+    const GET = "/acme.v1.Orders/Get";
+    const asGrpc = (store: Store, method: string) =>
+      store.recordAsset(caller(), {
+        operationId: nextOperation(),
+        kind: "endpoint",
+        url: `${BASE}${GET}`,
+        method,
+        note: "found while testing",
+        operation: { protocol: "grpc", key: GET },
+      });
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        // The same method reached with GET is already declared: its node exists, and a
+        // second running attempt names it.
+        yield* asGrpc(store, "GET");
+        const method = (yield* paths(store)).find((path) =>
+          path.endsWith(`grpc:${GET}`),
+        );
+        yield* seed(store, "attempt-2", "intent-2");
+        yield* name(store, sql, "intent-2", [method ?? ""]);
+        // POST is a plain endpoint so far, with a rule and a proposal on its node.
+        yield* endpoint(store, "POST", GET);
+        const operation = `POST ${HOST}${GET}`;
+        yield* name(store, sql, "intent-1", [operation]);
+        const rule = yield* write(store, operation, "Never Get id 0.");
+        yield* propose(store, { nodePath: operation });
+        const revision = yield* store.constraintsRevision(T);
+        const declared = yield* asGrpc(store, "POST");
+        const changes = (
+          declared as {
+            readonly constraintChanges?: readonly {
+              readonly id: string;
+              readonly revision: number;
+              readonly constraint: { readonly nodePath: string | null };
+              readonly notices: readonly {
+                readonly attemptId: string;
+                readonly what: string;
+              }[];
+            }[];
+          }
+        ).constraintChanges;
+        return {
+          method,
+          rule: rule.id,
+          revision: [revision, yield* store.constraintsRevision(T)],
+          changes: (changes ?? []).map(
+            (each) =>
+              `${each.id} r${String(each.revision)} @${each.constraint.nodePath ?? "*"} ${each.notices.map((n) => `${n.attemptId}=${n.what}`).join(",")}`,
+          ),
+          paths: yield* paths(store),
+          given: [
+            (yield* store.constraintsForIntent(T, "intent-1")).given.map(
+              (each) => each.id,
+            ),
+            (yield* store.constraintsForIntent(T, "intent-2")).given.map(
+              (each) => each.id,
+            ),
+          ],
+          read: (yield* store.readConstraints(T, method)).applying.map(
+            (each) => each.id,
+          ),
+          pending: (yield* store.constraintsForButler(T, GOAL)).pending.map(
+            (each) => each.nodePath,
+          ),
+        };
+      }),
+    );
+    expect(read.revision).toEqual([1, 2]);
+    // Only the attempt it reaches and did not before is told: the one whose intent moved
+    // with it keeps it.
+    expect(read.changes).toEqual([
+      `${read.rule} r2 @${read.method ?? ""} attempt-2=applies`,
+    ]);
+    expect(read.given).toEqual([[read.rule], [read.rule]]);
+    expect(read.read).toEqual([read.rule]);
+    expect(read.pending).toEqual([read.method ?? null]);
+    expect(read.paths).not.toContain(`POST ${HOST}${GET}`);
+  });
+
+  test("a split keeps a node below the template that holds a constraint, with the constraint on it (ST3b-2 review 1, L4: X10)", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* orders(store);
+        yield* write(store, `GET ${TEMPLATE}`, "Read orders slowly.");
+        yield* store.splitSurfaceTemplate(T, {
+          path: TEMPLATE,
+          segments: ["101", "102"],
+        });
+        return {
+          paths: yield* paths(store),
+          approved: yield* approvedLines(store),
+        };
+      }),
+    );
+    expect(read.approved).toEqual([
+      `GET ${TEMPLATE} | policy | Read orders slowly.`,
+    ]);
+    expect(read.paths).toContain(`GET ${TEMPLATE}`);
+    expect(read.paths).toContain(`GET ${HOST}/orders/101`);
+  });
 });
 
 describe("an attempt that ends constraint_prohibited", () => {
