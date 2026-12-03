@@ -46,7 +46,7 @@
  * main agent used to do while planning. It is handed an **inbox** in place of the briefing —
  * the goal's workers running now, with their control detail, and the operator's notes not
  * yet resolved — and its tools are the ones that act on those: `steer_attempt`,
- * `stop_attempt`, `resolve_planner_note`, `ask_operator` and the reads. It has its own
+ * `stop_attempt`, `resolve_planner_note` and the reads. It has its own
  * endpoint (`butler/mcp`) and its own credential (`butler`), minted for its stage and revoked
  * when its stage ends, like every stage's.
  *

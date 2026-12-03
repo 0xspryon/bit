@@ -128,8 +128,10 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
       "read_attempt",
     ])
       expect((ROLE_TOOLS.main as readonly string[]).includes(kept)).toBe(true);
-    // The butler creates nothing and concludes nothing.
+    // The butler creates nothing, concludes nothing and asks the operator nothing (fix
+    // round 1: `ask_operator` is the main agent's alone).
     for (const never of [
+      "ask_operator",
       "create_exploration_intent",
       "create_finding_intent",
       "create_fact_check_intent",

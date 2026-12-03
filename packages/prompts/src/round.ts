@@ -622,13 +622,6 @@ A note that is both: carry out its housekeeping part and leave it unresolved. A 
 you cannot carry out with your own tools, or cannot place: leave it unresolved. A note
 left for the main agent loses nothing; a direction you resolved is lost.
 
-QUESTIONS TO THE OPERATOR
-
-You may ask the operator a question with ask_operator, only when a note asks for
-running work to change and you cannot tell which work it means. A round may ask two
-questions in all and the main agent may need them. Asking holds nothing back: leave
-that note unresolved and carry on.
-
 IF YOUR TOOLS ARE NOT THERE
 
 If steer_attempt and resolve_planner_note are not in your tool list, say plainly that

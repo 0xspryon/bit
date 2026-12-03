@@ -12,16 +12,21 @@
  *   each per attempt per round. **These are the butler's alone**: the main agent had them
  *   until this slice and has them no more, so one stage owns the duty and a worker is not
  *   steered twice in one round by two agents that did not see each other's steer.
- * - `resolve_planner_note` and `ask_operator` — the operator's housekeeping notes, and a
- *   question when one is too unclear to carry out. The main agent keeps both tools: a note
- *   the butler leaves is the main agent's to resolve, and the round's question limit is
- *   shared by the two.
+ * - `resolve_planner_note` — the operator's housekeeping notes. The main agent keeps the
+ *   tool: a note the butler leaves is the main agent's to resolve.
  * - the reads — its goal's attempts, one observation, a node's observations and its
  *   ancestors', and the tree's skeleton.
  *
  * There is **no intent tool, no draft tool and no disposition**: a butler credential
  * presented at the planner endpoint is refused `401` before any tool list is produced, so it
  * cannot plan by naming a tool.
+ *
+ * And **no `ask_operator`** (fix round 1; it had one in ST3b-1): nothing showed a butler its
+ * question or the answer in a later round, and its questions were counted against the main
+ * agent's two, so a butler could leave the main agent none. A note it cannot place is left
+ * unresolved. A call of the name here is answered like any name outside the list — "Tool
+ * 'ask_operator' not found" — and not with a sentence of its own: every butler session is
+ * fresh and was never offered the tool, so no session can hold it from an older list.
  *
  * ## The writes are the ones the main agent made
  *
@@ -31,7 +36,6 @@
  * worker and to the attempt table it is the planner speaking. What changed is who holds the
  * tool, and the scope its receipts and events are filed under (`<target>/butler/<round>`).
  */
-import { PLANNER_QUESTIONS_PER_ROUND } from "@bit/contracts";
 import { Effect, Option } from "effect";
 import { Tool } from "effect/ai";
 
@@ -50,8 +54,6 @@ import {
 import { ListAttemptsOutcome, goalAttemptsOf } from "./goalTools";
 import { McpInvocation } from "./invocation";
 import {
-  AskOperatorArgs,
-  AskOperatorOutcome,
   CHANNEL_REASONS,
   PlannerToolRefused,
   ReadObservationArgs,
@@ -103,33 +105,6 @@ export const ButlerResolvePlannerNote = Tool.make("resolve_planner_note", {
   description: BUTLER_RESOLVE_NOTE_DESCRIPTION,
   parameters: ResolveNoteArgs,
   success: ResolveNoteOutcome,
-  failure: PlannerToolRefused,
-  failureMode: "return",
-}).addDependency(McpInvocation);
-
-/** `ask_operator` as the butler is offered it: the main agent's write, the butler's rule. */
-export const BUTLER_ASK_OPERATOR_DESCRIPTION = [
-  "Ask the operator one question. It is shown on the goal's Overview with the answers",
-  "you suggest; the operator answers it in the goal chat, and later rounds read the",
-  "answer as settled.",
-  "",
-  "ASK SPARINGLY: only when a note asks for running work to change and you cannot tell",
-  "which work it means. A round may ask two questions in all, and the main agent, which",
-  "runs after you, may need them. A question HOLDS NOTHING BACK: leave that note",
-  "unresolved and carry on. You will not see the answer in this round.",
-  "",
-  "A question that repeats one already open or answered is refused with reason",
-  "'duplicate_question', naming it.",
-  "",
-  "suggested_answers are short options the operator can pick (two or three is best).",
-  "why says what the answer changes. intent_ids names intents of this goal it concerns,",
-  "if any. operation_id is yours: reuse it to retry safely.",
-].join("\n");
-
-export const ButlerAskOperator = Tool.make("ask_operator", {
-  description: BUTLER_ASK_OPERATOR_DESCRIPTION,
-  parameters: AskOperatorArgs,
-  success: AskOperatorOutcome,
   failure: PlannerToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
@@ -193,7 +168,6 @@ export const ButlerToolkit = roleToolkit("butler", {
   list_attempts: ButlerListAttempts,
   read_attempt: ButlerReadAttempt,
   resolve_planner_note: ButlerResolvePlannerNote,
-  ask_operator: ButlerAskOperator,
   read_observation: ButlerReadObservation,
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
@@ -549,29 +523,6 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
                 },
               ),
 
-              ask_operator: Effect.fn("ask_operator")(function* (input) {
-                const caller = yield* butlerCaller();
-                const asked = yield* onStore(stores, caller.targetId, (store) =>
-                  store.askOperator(caller, {
-                    operationId: input.operation_id,
-                    question: input.question,
-                    suggestedAnswers: input.suggested_answers ?? [],
-                    why: input.why,
-                    intentIds: input.intent_ids ?? [],
-                  }),
-                );
-                return {
-                  question_id: asked.questionId,
-                  number: asked.number,
-                  replayed: asked.replayed,
-                  asked_this_round: asked.askedThisRound,
-                  questions_remaining: Math.max(
-                    0,
-                    PLANNER_QUESTIONS_PER_ROUND - asked.askedThisRound,
-                  ),
-                };
-              }),
-
               read_observation: Effect.fn("read_observation")(
                 function* (input) {
                   const caller = yield* butlerCaller();
@@ -598,7 +549,7 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
               read_ancestor_observations: surface.read_ancestor_observations,
               read_surface: surface.read_surface,
             }),
-            ["resolve_planner_note", "ask_operator"],
+            ["resolve_planner_note"],
             (detail) => refused("task_unread", detail),
           ),
           ["steer_attempt"],

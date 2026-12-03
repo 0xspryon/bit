@@ -2647,7 +2647,6 @@ describe("the butler's grant is its tool list (surface tree ST3b-1)", () => {
   test("it is offered exactly the butler's tools: nothing that creates an intent, saves a draft or concludes the round", async () => {
     const names = await toolNames(butlerUrl, butlerToken);
     expect(names).toEqual([
-      "ask_operator",
       "list_attempts",
       "read_ancestor_observations",
       "read_attempt",

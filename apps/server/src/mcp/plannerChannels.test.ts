@@ -820,10 +820,11 @@ describe("the butler's channel tools (surface tree ST3b-1)", () => {
     await Effect.runPromise(Scope.close(grants, Exit.void));
   });
 
-  test("it is offered resolve_planner_note and ask_operator, and neither of the goal agent's channel writes", async () => {
+  test("it is offered resolve_planner_note, and neither ask_operator nor the goal agent's channel writes", async () => {
     const names = await toolNames(urls.butler, butlerToken);
     expect(names).toContain("resolve_planner_note");
-    expect(names).toContain("ask_operator");
+    // The main agent's alone since fix round 1 (review 1, L1).
+    expect(names).not.toContain("ask_operator");
     expect(names).not.toContain("send_planner_note");
     expect(names).not.toContain("answer_planner_question");
     expect(names).not.toContain("record_round_disposition");
@@ -924,16 +925,46 @@ describe("the butler's channel tools (surface tree ST3b-1)", () => {
     expect(resolved.data).toMatchObject({ number: 1, unresolved_notes: [] });
   });
 
-  test("its question is the round's: recorded under the main agent's stage with the butler's own scope, counted against the round's limit of two, which the main agent shares", async () => {
-    const asked = await butler("ask_operator", {
-      operation_id: "op-b-q1",
+  test("it asks the operator nothing: ask_operator at its endpoint is no tool of its, nothing is asked, and the round's two questions are all the main agent's (review 1, L1)", async () => {
+    const called = await rpc(
+      urls.butler,
+      "tools/call",
+      {
+        name: "ask_operator",
+        arguments: {
+          operation_id: "op-b-q1",
+          question: "Is account B a test account the worker may change?",
+          why: "A note says to move the worker onto it.",
+          suggested_answers: ["Yes", "No"],
+          intent_ids: [seeded.otherIntentId],
+        },
+      },
+      butlerToken,
+    );
+    // Answered as any name outside its list is: the registry's "not found", with the
+    // credential accepted (200) — not the sentence a retired tool of the main agent gets.
+    expect(called.status).toBe(200);
+    expect(JSON.stringify(called.body)).toContain(
+      "Tool 'ask_operator' not found",
+    );
+    const asked = () => {
+      const file = new Database(databaseFile, { readonly: true });
+      const rows = file
+        .query<{ stage: number; caller_scope: string }, [string]>(
+          "SELECT stage, caller_scope FROM planner_questions WHERE round_id = ? ORDER BY number",
+        )
+        .all(BUTLER_ROUND);
+      file.close();
+      return rows.map((row) => [row.stage, row.caller_scope]);
+    };
+    expect(asked()).toEqual([]);
+    // Both of the round's questions are still the main agent's to ask.
+    const first = await itsMain("ask_operator", {
+      operation_id: "op-m-q1",
       question: "Is account B a test account the worker may change?",
       why: "A note says to move the worker onto it.",
-      suggested_answers: ["Yes", "No"],
-      intent_ids: [seeded.otherIntentId],
     });
-    expect(asked.isError).toBe(false);
-    expect(asked.data).toMatchObject({
+    expect(first.data).toMatchObject({
       asked_this_round: 1,
       questions_remaining: 1,
     });
@@ -946,24 +977,8 @@ describe("the butler's channel tools (surface tree ST3b-1)", () => {
       asked_this_round: 2,
       questions_remaining: 0,
     });
-    const third = await butler("ask_operator", {
-      operation_id: "op-b-q3",
-      question: "And the admin console?",
-      why: "Curiosity.",
-    });
-    expect(third.data["reason"]).toBe("question_limit");
-    // Read from the file itself: no view carries a question's stage or scope.
-    const file = new Database(databaseFile, { readonly: true });
-    const rows = file
-      .query<{ stage: number; caller_scope: string }, [string]>(
-        "SELECT stage, caller_scope FROM planner_questions WHERE round_id = ? ORDER BY number",
-      )
-      .all(BUTLER_ROUND);
-    file.close();
-    // The built-in chain is the main agent alone, so its stage is 1; the butler's own
-    // stage, 0, is not a number the table takes.
-    expect(rows.map((row) => [row.stage, row.caller_scope])).toEqual([
-      [1, `${TARGET}/butler/${BUTLER_ROUND}`],
+    expect(asked()).toEqual([
+      [1, `${TARGET}/round/${BUTLER_ROUND}`],
       [1, `${TARGET}/round/${BUTLER_ROUND}`],
     ]);
   });
