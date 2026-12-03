@@ -14,14 +14,19 @@
  * | `graphql` | … → the endpoint (a transport) → the type → the field                       |
  * | `jsonrpc` | … → the endpoint (a transport) → one namespace per dotted prefix → method   |
  * | `mcp`     | … → the endpoint (a transport) → the MCP method → the tool, resource, prompt |
- * | `grpc`    | host → `grpc:/` (a transport) → package parts → service → method            |
+ * | `grpc`    | … → `grpc:/` (a transport) → package parts → service → method                |
  *
- * **Known limitation (v2): gRPC drops the URL path prefix.** A gRPC method hangs straight under
- * the host (`grpc:/…`), not under the URL path it was served at. A gRPC-web or Connect gateway
- * mounted at a prefix (`/api/grpc/acme.Orders/Get`, `/admin/grpc/acme.Orders/Get`) loses the
- * prefix, so two gateways on one `host:port` that serve the same package merge into one subtree,
- * and observations on the REST namespaces above the prefix are not the method's ancestors.
- * GraphQL, JSON-RPC and MCP endpoints keep their path. See `docs/v2-roadmap.md` §7.
+ * **gRPC hangs under the path it is served at** (surface tree ST3a). A native gRPC method's
+ * path is `/package.Service/Method` and nothing else, so its `grpc:/` transport is the
+ * host's own. A gRPC-web or Connect gateway mounted at a prefix
+ * (`/api/grpc/acme.Orders/Get`) puts the transport under that prefix's REST namespace —
+ * host → `/api` → `/grpc` → `grpc:/` → `acme` → `Orders` → `/Get` — the same `/api` and
+ * `/grpc` nodes a plain endpoint under them hangs below. So what is recorded on `/api`, and
+ * later a constraint on it, is above the method as it is above `GET /api/orders`; and two
+ * gateways at two prefixes of one `host:port` are two subtrees. The prefix's segments are
+ * path segments like any other: an id-like one is the parent's template, and a merge or a
+ * split of one moves the gRPC methods below it with everything else. Below the transport the
+ * nodes are the same in both cases, and so is the last part of the path, `grpc:<key>`.
  *
  * A REST path segment that reads as an id (a number, a UUID, long hex: {@link isIdSegment})
  * is one **template** node, `{id}`, shared by every such segment under the same parent. That
@@ -50,7 +55,9 @@
  *                                                            POST 127.0.0.1:8080/mcp mcp:tools/call search_orders
  * gRPC                    <host>:<port> grpc:<key>           127.0.0.1:8443 grpc:/acme.orders.v1.OrderService/GetOrder
  *                                                            127.0.0.1:8443 grpc:/acme.orders (a namespace)
- *                                                            127.0.0.1:8443 grpc:/ (all gRPC on the host)
+ *                                                            127.0.0.1:8443 grpc:/ (all native gRPC on the host)
+ * gRPC under a prefix     <host>:<port><path> grpc:<key>     127.0.0.1:8080/api/grpc grpc:/acme.Orders/Get
+ *                                                            127.0.0.1:8080/api/grpc grpc:/ (all gRPC served under /api/grpc)
  * ```
  *
  * - `<host>` is the asset's normalised host, bracketed when it is an IPv6 literal, and the
@@ -60,7 +67,10 @@
  *   its own asset.
  * - An operation's path ends with its protocol and its canonical key, so the path of a
  *   declared operation is always `<where it is carried> <protocol>:<key>`. A namespace above
- *   it is the same with the key cut at a boundary.
+ *   it is the same with the key cut at a boundary. Where it is carried is an endpoint for
+ *   `graphql`, `jsonrpc` and `mcp` (`POST <host>:<port>/graphql`), and for `grpc` the place
+ *   its path starts from: the host, or the REST namespace of a gateway's prefix
+ *   (`<host>:<port>/api/grpc`), which is why no method stands before it.
  * - Parts are separated by single spaces. No part holds a space except an MCP key, whose
  *   method and name are separated by one (`mcp:tools/call search_orders`).
  *

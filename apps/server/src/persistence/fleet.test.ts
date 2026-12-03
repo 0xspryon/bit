@@ -508,8 +508,10 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
     );
     const hunt = join(root, "targets", "alpha", "hunt.sqlite");
     const database = new Database(hunt, { strict: true });
+    // An id no migration of this build will reach soon: 40 was "far ahead" until 0040 was
+    // written (surface tree ST3a), and the insert then met the row this build had made.
     database.run(
-      `INSERT INTO effect_sql_migrations (migration_id, name) VALUES (40, 'goal_loop_far_ahead')`,
+      `INSERT INTO effect_sql_migrations (migration_id, name) VALUES (9000, 'goal_loop_far_ahead')`,
     );
     database.close();
 
@@ -528,7 +530,7 @@ describe("a data folder another build of bit wrote (goal port P1 review, L3)", (
       expect(sentence).toStartWith(
         `${root} is a data folder another build of bit wrote`,
       );
-      expect(sentence).toContain("0040_goal_loop_far_ahead");
+      expect(sentence).toContain("9000_goal_loop_far_ahead");
       expect(sentence).toEndWith("start this server on a fresh data folder");
       expect(sentence).not.toContain("\n");
     }

@@ -16,9 +16,12 @@
  * or a literal node, in that order — and after that the asset stays where it hangs, which is
  * what lets a merge or split move it without the next write moving it back. The one move a
  * write makes is a gRPC declaration: an asset first recorded as a plain endpoint hangs on
- * its method node, and is re-hung on its gRPC method when one is declared. An endpoint is
- * a gRPC method or it carries operations of other protocols, never both: the declaration
- * that would make it both is refused ({@link SurfaceOperations.declarationConflict}).
+ * its method node, and is re-hung on its gRPC method when one is declared — under the REST
+ * namespace of the prefix its path has before `/package.Service/Method`, or under the host
+ * when it has none (surface tree ST3a). Once it hangs on a gRPC method it stays there too.
+ * An endpoint is a gRPC method or it carries operations of other protocols, never both: the
+ * declaration that would make it both is refused
+ * ({@link SurfaceOperations.declarationConflict}).
  *
  * ## The operator's corrections
  *
@@ -148,7 +151,8 @@ export interface SurfacePlacement {
   readonly method: string | null;
   /**
    * Where the node is under its host: its path with its templates (`/api/orders/{id}`), or
-   * `grpc:/pkg.Service/Method`.
+   * `grpc:/pkg.Service/Method` — after the prefix a gateway serves it under, when it has
+   * one: `/api/grpc grpc:/pkg.Service/Method`.
    */
   readonly location: string;
 }
@@ -659,15 +663,14 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * The method node of one endpoint: its path's namespaces under the host, then its method.
-   * Each segment goes to the node the operator's rule names, else — when it reads as an id
-   * — to the parent's inferred template, else to its own literal node.
+   * The namespace node of one URL path under its host, each segment's node made where it
+   * is missing. A segment goes to the node the operator's rule names, else — when it reads
+   * as an id — to the parent's inferred template, else to its own literal node.
    */
-  const ensureRestChain = Effect.fnUntraced(function* (input: {
+  const ensureRestNamespaces = Effect.fnUntraced(function* (input: {
     readonly targetId: string;
     readonly hostNodeId: string;
     readonly path: string;
-    readonly method: string;
     readonly at: number;
   }) {
     let parentId = input.hostNodeId;
@@ -695,6 +698,18 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         at: input.at,
       });
     }
+    return parentId;
+  });
+
+  /** The method node of one endpoint: its path's namespaces under the host, then its method. */
+  const ensureRestChain = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly hostNodeId: string;
+    readonly path: string;
+    readonly method: string;
+    readonly at: number;
+  }) {
+    const parentId = yield* ensureRestNamespaces(input);
     return yield* ensureNode({
       targetId: input.targetId,
       parentId,
@@ -831,7 +846,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * Why one declared operation contradicts where its asset already hangs, or undefined.
    *
    * gRPC is the one protocol that moves an asset: a gRPC method **is** the endpoint, and the
-   * asset hangs on it under the host. So an endpoint is a gRPC method or it carries
+   * asset hangs on it, under the host or its prefix. So an endpoint is a gRPC method or it carries
    * operations of other protocols, never both (ST1 review 1, L1) — re-hanging an asset that
    * carries `graphql` operations would leave the observation rows on them off its chain,
    * and a `graphql` operation below a gRPC method has no path the grammar describes.
@@ -888,8 +903,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    *   it is seen and left there afterwards.
    * - A declared `graphql`, `jsonrpc` or `mcp` operation is added below that node, which is
    *   then a transport.
-   * - A declared `grpc` operation is the host's own (`grpc:/…`), and the asset hangs on it:
-   *   one first recorded as a plain endpoint is re-hung, with the observation rows it had.
+   * - A declared `grpc` operation hangs under the REST namespace of its path's prefix
+   *   (`/api/grpc` of `/api/grpc/acme.Orders/Get`), or under the host when its path is the
+   *   method's alone, and the asset hangs on it: one first recorded as a plain endpoint is
+   *   re-hung, with the observation rows it had. An asset already on a gRPC method stays
+   *   where it hangs, like any placed asset: an operator's merge or split of a prefix
+   *   segment may have moved it, and its path names one method only.
    *
    * Nothing here refuses: a key's grammar was checked by `operationIdentityOf` and a
    * contradicting declaration by {@link declarationConflict}, both before anything was
@@ -976,9 +995,22 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       return { nodeId: own.id, recordedOn: own.id, hostNodeId };
     }
     if (operation.protocol === "grpc") {
+      if (protocol === "grpc")
+        return { nodeId: own.id, recordedOn: own.id, hostNodeId };
+      // Under the path a gateway serves it at: the same namespaces a plain endpoint there
+      // hangs below, so what holds for `/api` holds for the method (surface tree ST3a).
+      const carrierId =
+        operation.prefix === ""
+          ? hostNodeId
+          : yield* ensureRestNamespaces({
+              targetId,
+              hostNodeId,
+              path: operation.prefix,
+              at,
+            });
       const methodNodeId = yield* ensureOperationChain({
         targetId,
-        parentId: hostNodeId,
+        parentId: carrierId,
         operation,
         at,
       });
@@ -1141,8 +1173,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * The raw path segment an asset has at one REST namespace node above it: its path's
-   * segments line up with the namespaces of its chain. Undefined for an asset whose chain
-   * is not its URL's (a gRPC method's) or that does not pass through the node.
+   * segments line up with the namespaces of its chain — all of them for a plain endpoint,
+   * the first of them for a gRPC method, whose chain holds the namespaces of its prefix and
+   * then its package and service. Undefined for an asset that does not pass through the
+   * node.
    */
   const segmentAt = (
     tree: LoadedTree,
@@ -1156,7 +1190,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const index = namespaces.findIndex((node) => node.id === nodeId);
     if (index === -1) return undefined;
     const segments = pathSegments(asset.path);
-    return segments.length === namespaces.length ? segments[index] : undefined;
+    return segments.length === namespaces.length ||
+      tree.nodes.get(asset.nodeId)?.protocol === "grpc"
+      ? segments[index]
+      : undefined;
   };
 
   const viewsOf = Effect.fnUntraced(function* (
@@ -1328,12 +1365,13 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         const placement: SurfacePlacement =
           method === undefined
             ? {
-                // A gRPC method: everything after the host and the space.
+                // A gRPC method: everything after the host — the prefix it is served
+                // under, if any, then `grpc:<key>`.
                 nodeId,
                 method: null,
-                location: surfaceNodePath(chain).slice(
-                  (host?.key.length ?? 0) + 1,
-                ),
+                location: surfaceNodePath(chain)
+                  .slice(host?.key.length ?? 0)
+                  .trimStart(),
               }
             : {
                 nodeId,

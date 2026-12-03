@@ -1462,6 +1462,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [37, "session_compactions"],
       [38, "surface_tree"],
       [39, "intent_nodes"],
+      [40, "grpc_under_prefix"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -4480,5 +4481,414 @@ describe("0039: the nodes an intent names, and how an attempt gets its observati
     expect(after.other).toBe("Failure");
     expect(after.unknownNode).toBe("Failure");
     expect(after.deleted).toBe("Failure");
+  });
+});
+
+describe("0040: gRPC under the path it is served at (surface tree ST3a)", () => {
+  test("upgrading a 0039 database re-hangs every gRPC asset whose path has a prefix under that prefix's namespace, with its own observation rows; an intent moves only when its old node keeps no asset; what empties is deleted; native gRPC and a target without gRPC are left as they were", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 40,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    /** Every surface row of one target, as text: what "left as it was" compares. */
+    const dump = (sql: SqlClient.SqlClient, target: string) =>
+      Effect.gen(function* () {
+        const nodes = yield* sql<Record<string, unknown>>`
+          SELECT * FROM surface_nodes WHERE target_id = ${target} ORDER BY id`;
+        const placed = yield* sql<Record<string, unknown>>`
+          SELECT p.* FROM surface_node_assets p
+            JOIN surface_nodes n ON n.id = p.node_id
+           WHERE n.target_id = ${target} ORDER BY p.asset_id`;
+        const rows = yield* sql<Record<string, unknown>>`
+          SELECT o.* FROM observation_nodes o
+            JOIN surface_nodes n ON n.id = o.node_id
+           WHERE n.target_id = ${target}
+           ORDER BY o.observation_id, o.node_id, o.asset_id`;
+        const named = yield* sql<Record<string, unknown>>`
+          SELECT i.* FROM intent_nodes i
+            JOIN surface_nodes n ON n.id = i.node_id
+           WHERE n.target_id = ${target} ORDER BY i.intent_id, i.position`;
+        return JSON.stringify({ nodes, placed, rows, named });
+      });
+    const untouched = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        for (const [id, target] of [
+          ["i-get", "t"],
+          ["i-list", "t"],
+          ["i-service", "t"],
+          ["i-transport", "t"],
+          ["i-billing", "t"],
+          ["i-both", "t"],
+          ["i-plain", "t2"],
+        ] as const)
+          yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+              VALUES (${id}, 'g-1', ${target}, 'Does it hold?', 2, 'open')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+              provider_id, model_id, status, started_at)
+            VALUES ('a-1', 'i-get', 't', 'w', 'p', 'm', 'succeeded', 3)`;
+        for (const [id, sequence] of [
+          ["o-1", 1],
+          ["o-2", 2],
+        ] as const)
+          yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+                intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+                outcome, interpretation, limitations, untested_dimensions, recorded_at,
+                setup, cases)
+              VALUES (${id}, ${sequence}, 'case_based', 't', 'i-get', 'a-1', 's', 'w',
+                'claim', 'negative', 'i', '[]', '[]', 35, 'setup', '[]')`;
+        const node = (
+          id: string,
+          target: string,
+          parent: string | null,
+          level: string,
+          key: string,
+          protocol: string | null,
+          inferred = 0,
+        ) =>
+          sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key, protocol,
+                inferred_template, created_at)
+              VALUES (${id}, ${target}, ${parent}, ${level}, ${key}, ${protocol},
+                ${inferred}, 10)`;
+        // Target t, as the store wrote it before this migration: every gRPC method under
+        // the host's own transport, whatever its path.
+        yield* node("h", "t", null, "host", "shop.test:80", null);
+        yield* node("tr", "t", "h", "transport", "grpc:/", "grpc");
+        yield* node("pkg", "t", "tr", "namespace", "acme", "grpc");
+        yield* node("orders", "t", "pkg", "namespace", "Orders", "grpc");
+        yield* node("get", "t", "orders", "operation", "/Get", "grpc");
+        yield* node("list", "t", "orders", "operation", "/List", "grpc");
+        yield* node("billing", "t", "pkg", "namespace", "Billing", "grpc");
+        yield* node("pay", "t", "billing", "operation", "/Pay", "grpc");
+        // REST nodes that are there already: /api with an endpoint, /tenants with its
+        // inferred template, and a template the operator made for a literal segment.
+        yield* node("api", "t", "h", "namespace", "/api", "rest");
+        yield* node("api-get", "t", "api", "operation", "GET", "rest");
+        yield* node("tenants", "t", "h", "namespace", "/tenants", "rest");
+        yield* node("tenant", "t", "tenants", "namespace", "/{id}", "rest", 1);
+        yield* node("tenant-get", "t", "tenant", "operation", "GET", "rest");
+        yield* node("zone", "t", "h", "namespace", "/{zone}", "rest");
+        yield* node("zone-get", "t", "zone", "operation", "GET", "rest");
+        yield* sql`INSERT INTO surface_segment_rules (parent_id, segment, node_id, created_at)
+            VALUES ('h', 'legacy', 'zone', 11)`;
+        // Target t2: a plain endpoint, no gRPC.
+        yield* node("h2", "t2", null, "host", "other.test:80", null);
+        yield* node("h2-x", "t2", "h2", "namespace", "/x", "rest");
+        yield* node("h2-get", "t2", "h2-x", "operation", "GET", "rest");
+        const asset = (
+          id: string,
+          target: string,
+          host: string,
+          method: string,
+          assetPath: string,
+          nodeId: string,
+          at: number,
+        ) =>
+          Effect.andThen(
+            sql`INSERT INTO assets (id, target_id, kind, identity, host, port,
+                  scheme, method, path, first_seen_at)
+                VALUES (${id}, ${target}, 'endpoint',
+                  ${`${method} http://${host}:80${assetPath}`}, ${host}, 80, 'http:',
+                  ${method}, ${assetPath}, ${at})`,
+            sql`INSERT INTO surface_node_assets (asset_id, node_id)
+                VALUES (${id}, ${nodeId})`,
+          );
+        const S = "shop.test";
+        yield* asset(
+          "as-native",
+          "t",
+          S,
+          "POST",
+          "/acme.Orders/Get",
+          "get",
+          20,
+        );
+        yield* asset(
+          "as-api",
+          "t",
+          S,
+          "POST",
+          "/api/grpc/acme.Orders/Get",
+          "get",
+          21,
+        );
+        yield* asset(
+          "as-admin",
+          "t",
+          S,
+          "POST",
+          "/admin/grpc/acme.Orders/Get",
+          "get",
+          22,
+        );
+        yield* asset(
+          "as-list",
+          "t",
+          S,
+          "POST",
+          "/api/grpc/acme.Orders/List",
+          "list",
+          23,
+        );
+        yield* asset(
+          "as-pay-17",
+          "t",
+          S,
+          "POST",
+          "/tenants/17/rpc/acme.Billing/Pay",
+          "pay",
+          24,
+        );
+        yield* asset(
+          "as-pay-old",
+          "t",
+          S,
+          "POST",
+          "/legacy/acme.Billing/Pay",
+          "pay",
+          25,
+        );
+        yield* asset("as-api-get", "t", S, "GET", "/api", "api-get", 26);
+        yield* asset(
+          "as-tenant",
+          "t",
+          S,
+          "GET",
+          "/tenants/5",
+          "tenant-get",
+          27,
+        );
+        yield* asset("as-zone", "t", S, "GET", "/eu", "zone-get", 28);
+        yield* asset("as-x", "t2", "other.test", "GET", "/x", "h2-get", 29);
+        for (const [observation, nodeId, relation, position, assetId] of [
+          // One observation tested the native method and the gateway's: one node then.
+          ["o-1", "get", "tested", 0, "as-native"],
+          ["o-1", "get", "tested", 1, "as-api"],
+          ["o-1", "api-get", "used", 2, "as-api-get"],
+          ["o-2", "list", "tested", 0, "as-list"],
+          ["o-2", "pay", "tested", 1, "as-pay-17"],
+          ["o-2", "get", "used", 2, "as-admin"],
+        ] as const)
+          yield* sql`INSERT INTO observation_nodes (observation_id, node_id, relation,
+                position, asset_id)
+              VALUES (${observation}, ${nodeId}, ${relation}, ${position}, ${assetId})`;
+        for (const [intent, nodeId, position] of [
+          ["i-get", "get", 0],
+          ["i-list", "list", 0],
+          ["i-service", "orders", 0],
+          ["i-transport", "tr", 0],
+          ["i-billing", "h", 0],
+          ["i-billing", "billing", 1],
+          // Names the old method and, already, the /api it will hang under.
+          ["i-both", "api", 0],
+          ["i-both", "list", 1],
+          ["i-plain", "h2-get", 0],
+        ] as const)
+          yield* sql`INSERT INTO intent_nodes (intent_id, node_id, position)
+              VALUES (${intent}, ${nodeId}, ${position})`;
+        return yield* dump(sql, "t2");
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const after = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const sql = yield* SqlClient.SqlClient;
+        const tree = yield* store.surfaceTree("t");
+        const byId = new Map(tree.map((each) => [each.nodeId, each.path]));
+        const intents: Record<string, readonly string[]> = {};
+        for (const intent of [
+          "i-get",
+          "i-list",
+          "i-service",
+          "i-transport",
+          "i-billing",
+          "i-both",
+        ])
+          intents[intent] = yield* store.intentNodePaths(intent);
+        return {
+          tree: tree.map(
+            (each) =>
+              `${each.path} [${each.level}] ${String(each.assets)}/${String(each.observations)}`,
+          ),
+          rows: (yield* sql<{
+            observation_id: string;
+            node_id: string;
+            relation: string;
+            asset_id: string;
+            position: number;
+          }>`SELECT observation_id, node_id, relation, asset_id, position
+               FROM observation_nodes ORDER BY observation_id, position`).map(
+            (row) =>
+              `${row.observation_id} ${row.relation} ${row.asset_id} ${byId.get(row.node_id) ?? "?"}`,
+          ),
+          intents,
+          made: (yield* sql<{ id: string }>`SELECT id FROM surface_nodes
+              WHERE id LIKE 'nod_0040_%' ORDER BY id`).map((row) => row.id),
+          gone: (yield* sql<{ id: string }>`SELECT id FROM surface_nodes
+              WHERE id IN ('tr', 'pkg', 'orders', 'get', 'list', 'billing', 'pay')
+              ORDER BY id`).map((row) => row.id),
+          other: yield* dump(sql, "t2"),
+          orphans: yield* sql.unsafe<Record<string, unknown>>(
+            "PRAGMA foreign_key_check",
+          ),
+        };
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ObservationStore.layerWithClient.pipe(
+            Layer.provideMerge(sqliteLayer(path)),
+          ),
+        ),
+      ),
+    );
+    expect(after.tree).toEqual([
+      "shop.test:80 [host] 0/0",
+      // Native: where it was, with its own asset and its own row of o-1.
+      "shop.test:80 grpc:/ [transport] 0/0",
+      "shop.test:80 grpc:/acme [namespace] 0/0",
+      "shop.test:80 grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:80 grpc:/acme.Orders/Get [operation] 1/1",
+      "shop.test:80/admin [namespace] 0/0",
+      "shop.test:80/admin/grpc [namespace] 0/0",
+      "shop.test:80/admin/grpc grpc:/ [transport] 0/0",
+      "shop.test:80/admin/grpc grpc:/acme [namespace] 0/0",
+      "shop.test:80/admin/grpc grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:80/admin/grpc grpc:/acme.Orders/Get [operation] 1/1",
+      // /api was there: the gateway hangs under the same node as GET /api.
+      "shop.test:80/api [namespace] 0/0",
+      "GET shop.test:80/api [operation] 1/1",
+      "shop.test:80/api/grpc [namespace] 0/0",
+      "shop.test:80/api/grpc grpc:/ [transport] 0/0",
+      "shop.test:80/api/grpc grpc:/acme [namespace] 0/0",
+      "shop.test:80/api/grpc grpc:/acme.Orders [namespace] 0/0",
+      "shop.test:80/api/grpc grpc:/acme.Orders/Get [operation] 1/1",
+      "shop.test:80/api/grpc grpc:/acme.Orders/List [operation] 1/1",
+      "shop.test:80/tenants [namespace] 0/0",
+      // Tenant 17 is an id: the template that was there.
+      "shop.test:80/tenants/{id} [namespace] 0/0",
+      "GET shop.test:80/tenants/{id} [operation] 1/0",
+      "shop.test:80/tenants/{id}/rpc [namespace] 0/0",
+      "shop.test:80/tenants/{id}/rpc grpc:/ [transport] 0/0",
+      "shop.test:80/tenants/{id}/rpc grpc:/acme [namespace] 0/0",
+      "shop.test:80/tenants/{id}/rpc grpc:/acme.Billing [namespace] 0/0",
+      "shop.test:80/tenants/{id}/rpc grpc:/acme.Billing/Pay [operation] 1/1",
+      // `legacy` is where the operator's rule says: the {zone} template.
+      "shop.test:80/{zone} [namespace] 0/0",
+      "GET shop.test:80/{zone} [operation] 1/0",
+      "shop.test:80/{zone} grpc:/ [transport] 0/0",
+      "shop.test:80/{zone} grpc:/acme [namespace] 0/0",
+      "shop.test:80/{zone} grpc:/acme.Billing [namespace] 0/0",
+      "shop.test:80/{zone} grpc:/acme.Billing/Pay [operation] 1/0",
+    ]);
+    // Each row went with its own asset, relation and position kept.
+    expect(after.rows).toEqual([
+      "o-1 tested as-native shop.test:80 grpc:/acme.Orders/Get",
+      "o-1 tested as-api shop.test:80/api/grpc grpc:/acme.Orders/Get",
+      "o-1 used as-api-get GET shop.test:80/api",
+      "o-2 tested as-list shop.test:80/api/grpc grpc:/acme.Orders/List",
+      "o-2 tested as-pay-17 shop.test:80/tenants/{id}/rpc grpc:/acme.Billing/Pay",
+      "o-2 used as-admin shop.test:80/admin/grpc grpc:/acme.Orders/Get",
+    ]);
+    expect(after.intents).toEqual({
+      // The native method is still on its node: the intent keeps it and gains the two.
+      "i-get": [
+        "shop.test:80 grpc:/acme.Orders/Get",
+        "shop.test:80/api/grpc grpc:/acme.Orders/Get",
+        "shop.test:80/admin/grpc grpc:/acme.Orders/Get",
+      ],
+      // Its only asset went: the intent went with it.
+      "i-list": ["shop.test:80/api/grpc grpc:/acme.Orders/List"],
+      // A service and the transport, each with the native method still below it.
+      "i-service": [
+        "shop.test:80 grpc:/acme.Orders",
+        "shop.test:80/api/grpc grpc:/acme.Orders",
+        "shop.test:80/admin/grpc grpc:/acme.Orders",
+      ],
+      "i-transport": [
+        "shop.test:80 grpc:/",
+        "shop.test:80/api/grpc grpc:/",
+        "shop.test:80/admin/grpc grpc:/",
+        "shop.test:80/tenants/{id}/rpc grpc:/",
+        "shop.test:80/{zone} grpc:/",
+      ],
+      // A service left with nothing: the intent names its two copies, after the host.
+      "i-billing": [
+        "shop.test:80",
+        "shop.test:80/tenants/{id}/rpc grpc:/acme.Billing",
+        "shop.test:80/{zone} grpc:/acme.Billing",
+      ],
+      "i-both": [
+        "shop.test:80/api",
+        "shop.test:80/api/grpc grpc:/acme.Orders/List",
+      ],
+    });
+    // The emptied nodes are gone; the ones the native method needs are not.
+    expect(after.gone).toEqual(["get", "orders", "pkg", "tr"]);
+    expect(after.made[0]).toBe("nod_0040_000001");
+    expect(after.other).toBe(untouched);
+    expect(after.orphans).toEqual([]);
+  });
+
+  test("a database with no gRPC asset, or only native gRPC, is left exactly as it was", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 40,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const surface = (sql: SqlClient.SqlClient) =>
+      Effect.gen(function* () {
+        return JSON.stringify([
+          yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM surface_nodes ORDER BY id`,
+          yield* sql<
+            Record<string, unknown>
+          >`SELECT * FROM surface_node_assets ORDER BY asset_id`,
+        ]);
+      });
+    const untouched = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        for (const [id, parent, level, key, protocol] of [
+          ["h", null, "host", "shop.test:80", null],
+          ["tr", "h", "transport", "grpc:/", "grpc"],
+          ["svc", "tr", "namespace", "Orders", "grpc"],
+          ["get", "svc", "operation", "/Get", "grpc"],
+          ["x", "h", "namespace", "/x", "rest"],
+          ["x-get", "x", "operation", "GET", "rest"],
+        ] as const)
+          yield* sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key,
+                protocol, created_at)
+              VALUES (${id}, 't', ${parent}, ${level}, ${key}, ${protocol}, 10)`;
+        for (const [id, method, assetPath, nodeId] of [
+          ["as-get", "POST", "/Orders/Get", "get"],
+          ["as-x", "GET", "/x", "x-get"],
+        ] as const) {
+          yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port,
+                scheme, method, path, first_seen_at)
+              VALUES (${id}, 't', 'endpoint', ${`${method} http://shop.test:80${assetPath}`},
+                'shop.test', 80, 'http:', ${method}, ${assetPath}, 20)`;
+          yield* sql`INSERT INTO surface_node_assets (asset_id, node_id)
+              VALUES (${id}, ${nodeId})`;
+        }
+        return yield* surface(sql);
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    expect(await withSql(path, surface)).toBe(untouched);
   });
 });

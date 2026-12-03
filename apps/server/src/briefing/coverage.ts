@@ -302,9 +302,12 @@ const stepsOf = (
   const parts = endpointParts(link.identity);
   if (parts === undefined) return [link.identity];
   const placed = placedOf(link, parts, surface);
+  // A gRPC method has no HTTP method before it. Its location starts with the path a
+  // gateway serves it under (`/api/grpc grpc:/…`), which follows the host as a path does,
+  // or with `grpc:/…` itself, which follows it after a space — the node's own path.
   const step =
     placed.method === null
-      ? `${withHost ? `${parts.host} ` : ""}${placed.location}`
+      ? `${withHost ? `${parts.host}${placed.location.startsWith("/") ? "" : " "}` : ""}${placed.location}`
       : `${placed.method} ${withHost ? parts.host : ""}${placed.location}`;
   const operations =
     surface.operations.get(
