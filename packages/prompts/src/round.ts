@@ -830,9 +830,14 @@ export interface RoundOpeningInput {
  * and `record_round_disposition` goes through with the round's notes unresolved — the note
  * stays waiting and the next round's butler is handed it. Without this line the main agent
  * had to resolve every note, and declined a stop order it could not carry out.
+ *
+ * It names `declined` on purpose. Live on Claude Code Haiku an earlier wording ("Leave
+ * unresolved any note that asks for running work to change") was read as "decline it and
+ * say the butler will do it": the agent said it would leave the note, then resolved it
+ * `declined`, and the next round's butler was never handed it.
  */
 export const BUTLER_UNFINISHED_LINE =
-  "THE BUTLER DID NOT FINISH IN THIS ROUND, so its housekeeping may be undone: a worker not steered or stopped, an operator note not carried out. Resolve the notes you act on. Leave unresolved any note that asks for running work to change (a worker stopped, steered or told something): you have no tool for that, and the note waits for the next round's butler. In this round record_round_disposition is not refused over a note you leave unresolved.";
+  "THE BUTLER DID NOT FINISH IN THIS ROUND, so its housekeeping may be undone: a worker not steered or stopped, an operator note not carried out. Resolve only the notes you act on. A note that asks for running work to change (a worker stopped, steered or told something) is the butler's and you have no tool for it: do NOT call resolve_planner_note on it, not even as declined. Declined ends the note for good; left alone, it waits for the next round's butler. In this round record_round_disposition is not refused over a note you leave unresolved.";
 
 const ROUND_OPENING_VARIABLES = [
   {

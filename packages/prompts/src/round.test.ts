@@ -344,10 +344,12 @@ describe("a round whose butler did not finish says so first (surface tree ST3b-1
     }
     expect(BUTLER_UNFINISHED_LINE).not.toContain("\n");
     expect(BUTLER_UNFINISHED_LINE).toContain(
-      "Resolve the notes you act on. Leave unresolved any note that asks for running work to change",
+      "Resolve only the notes you act on. A note that asks for running work to change",
     );
+    // Declining is not leaving: live, a main agent told only to "leave" such a note
+    // resolved it declined, and the next butler never saw it.
     expect(BUTLER_UNFINISHED_LINE).toContain(
-      "the note waits for the next round's butler",
+      "do NOT call resolve_planner_note on it, not even as declined. Declined ends the note for good; left alone, it waits for the next round's butler.",
     );
     expect(BUTLER_UNFINISHED_LINE).toContain(
       "record_round_disposition is not refused over a note you leave unresolved",
