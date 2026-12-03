@@ -12287,6 +12287,40 @@ describe("a worker is given the constraints that reach its intent, and is told w
     }
   });
 
+  test("a notice is its own bubble in the worker's live transcript, as a steer is, under the id it was sent with (ST3c, item 14)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const live = world.runtime.runPromise(
+        Effect.flatMap(RunNarrations, (narrations) =>
+          Stream.runHead(
+            Stream.filter(
+              narrations.subscribe({ attemptId: started.attemptId }),
+              (item) => item.entry.detail._tag === "sent",
+            ),
+          ),
+        ),
+      );
+      await Bun.sleep(20);
+      const b = await write(world, B);
+      expect(await tell(world, b)).toBe(1);
+      const bubble = await live;
+      const sent = changedOf(world, started.harnessSessionId)[0];
+      expect(bubble._tag === "Some" && bubble.value.entry.detail).toEqual({
+        _tag: "sent",
+        sender: "constraints",
+        text: `Constraints: Now applies to you:\nOn the whole target:\n- [${b.id} · policy] ${B}`,
+        messageId: (sent?.delivery as { messageId: string }).messageId,
+      });
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("a change between its dispatch and its start is told once its opening is in, before the start answers, and not again (ST3c, L1)", async () => {
     const world = newWorld();
     try {

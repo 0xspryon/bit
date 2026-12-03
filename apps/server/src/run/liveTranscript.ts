@@ -89,6 +89,7 @@ import {
 } from "@bit/contracts";
 import type { RecordedEvent } from "@bit/contracts";
 import { inconclusiveReasonWords } from "@bit/contracts";
+import { CONSTRAINT_NOTICE_SENDER } from "@bit/prompts";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
@@ -1792,8 +1793,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
     case "sent":
       /*
        * A message bit delivered into a worker's session (bug-forge C3, A12 W2): the
-       * operator's, the goal chat's or the planner's, drawn as a message bubble the moment
-       * the harness took it. `headline` names the sender — "You", "Goal chat" or "Planner" —
+       * operator's, the goal chat's, the planner's or a constraint notice (ST3c, item 14),
+       * drawn as a message bubble the moment the harness took it. `headline` names the
+       * sender — "You", "Goal chat", "Planner" or "Constraints" —
        * and the body is what the bubble shows. Live only: the harness's transcript holds the
        * message, and a replay draws the same bubble from it.
        */
@@ -1805,7 +1807,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
             ? "You"
             : detail.sender === "goal_chat"
               ? "Goal chat"
-              : "Planner",
+              : detail.sender === "constraints"
+                ? CONSTRAINT_NOTICE_SENDER
+                : "Planner",
         body: truncateNarration(detail.text),
         tool: null,
         toolName: null,

@@ -8,6 +8,8 @@ import { Effect } from "effect";
 
 import {
   attemptStopMessage,
+  constraintNoticeBubble,
+  constraintsChangedMessage,
   END_ATTEMPT_REMINDER_BRIEF,
   END_ATTEMPT_REMINDER_TEXT,
   endAttemptReminderMessage,
@@ -16,6 +18,7 @@ import {
   taskReadyMessage,
   wrapBitMessage,
 } from "@bit/prompts";
+import { constraintChangeLines } from "@bit/contracts";
 
 import type { MessageEntry } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
@@ -151,6 +154,43 @@ describe("an attempt the harness still holds", () => {
       `turn.other|bit|${END_ATTEMPT_REMINDER_TEXT}`,
       "turn.operator|Planner|Planner: Stopping you now.",
     ]);
+  });
+
+  test("a constraint notice is a bubble of its own, the same text the live stream drew; one after a reopened session's opening too (ST3c, item 14)", async () => {
+    const lines = constraintChangeLines(
+      [],
+      [{ id: "con_new", kind: "policy", rule: "No DELETE.", nodePath: null }],
+    );
+    const lifted = constraintChangeLines(
+      [{ id: "con_old", kind: "behavioural", rule: "Slow.", nodePath: null }],
+      [],
+    );
+    const answer = await read({}, () =>
+      Effect.succeed([
+        {
+          type: "user",
+          text: `${taskReadyMessage("worker-resume")}\n\n${constraintsChangedMessage(lifted, "reopened")}`,
+          error: undefined,
+        },
+        { type: "assistant", text: "Working.", error: undefined },
+        {
+          type: "user",
+          text: constraintsChangedMessage(lines),
+          error: undefined,
+          messageIds: ["m-con"],
+        },
+      ]),
+    );
+    expect(
+      answer.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      `turn.operator|Constraints|${constraintNoticeBubble(lifted)}`,
+      "turn.reply|Reply|Working.",
+      `turn.operator|Constraints|${constraintNoticeBubble(lines)}`,
+    ]);
+    expect(constraintNoticeBubble(lines)).toBe(
+      "Constraints: Now applies to you:\nOn the whole target:\n- [con_new · policy] No DELETE.",
+    );
   });
 
   test("an operator message its worker has not taken yet is drawn after the transcript as the bubble it was sent as; the ids the transcript holds are handed over (bug-forge C3 fix 2, L1)", async () => {

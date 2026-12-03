@@ -18,6 +18,8 @@ import { Duration, Effect } from "effect";
 
 import {
   bitMessagePieces,
+  CONSTRAINT_NOTICE_SENDER,
+  constraintNoticeOf,
   GOAL_CHAT_SENDER,
   PLANNER_SENDER,
   senderMessageOf,
@@ -55,6 +57,7 @@ const OPENINGS: ReadonlySet<BitMessageKind> = new Set([
  * - the operator's words (an `operator-message`'s text after its tag) — a bubble, "You";
  * - a goal agent's or a planner's message — a bubble, its sender's line (`Goal chat: …`,
  *   `Planner: …`) as its text, the same bubble as the operator's;
+ * - a constraint notice — a bubble too (ST3c, item 14), `Constraints: ` and its change lines;
  * - the opening trigger — not drawn;
  * - bit's own requests (the handoff summary request, the end_attempt reminder, a wind-down
  *   request, a task revision) — a line of bit's, by its framing, as before.
@@ -115,6 +118,20 @@ export const attemptUserEntries = (
       }
       operatorNext = piece.messageKind === "operator-message";
       if (operatorNext || OPENINGS.has(piece.messageKind)) continue;
+      // A constraint notice (ST3c, item 14): the bubble the live stream drew, its change lines.
+      const notice =
+        piece.messageKind === "constraints-changed"
+          ? constraintNoticeOf(piece.framing)
+          : undefined;
+      if (notice !== undefined) {
+        push(
+          entry,
+          notice,
+          { as: "message", headline: CONSTRAINT_NOTICE_SENDER },
+          keep,
+        );
+        continue;
+      }
       const line = senderMessageOf(piece.framing);
       if (line !== undefined) {
         push(

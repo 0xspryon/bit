@@ -181,6 +181,7 @@ import {
   sessionPermissions,
   attemptSteerMessage,
   attemptStopMessage,
+  constraintNoticeBubble,
   constraintsChangedMessage,
   endAttemptReminderMessage,
   GOAL_CHAT_SENDER,
@@ -6374,6 +6375,10 @@ const make = Effect.fnUntraced(function* (options?: {
           ? []
           : constraintChangeLines(sent.constraints, now.success.given);
       if (lines.length > 0) {
+        const messageId = derivedMessageId(
+          `${held.attemptId}/constraint`,
+          `start:${String(now.success.revision)}`,
+        );
         const accepted = yield* Effect.result(
           held.harness.prompt(
             held.harnessSessionId,
@@ -6381,10 +6386,7 @@ const make = Effect.fnUntraced(function* (options?: {
             {
               _tag: "steer",
               urgency: "preemptive",
-              messageId: derivedMessageId(
-                `${held.attemptId}/constraint`,
-                `start:${String(now.success.revision)}`,
-              ),
+              messageId,
             },
           ),
         );
@@ -6395,6 +6397,12 @@ const make = Effect.fnUntraced(function* (options?: {
           );
           return;
         }
+        yield* publishSent(
+          held,
+          "constraints",
+          constraintNoticeBubble(lines),
+          messageId,
+        );
         yield* Effect.logInfo(
           "a starting worker was told the constraint changes since its dispatch",
           {
@@ -6459,6 +6467,13 @@ const make = Effect.fnUntraced(function* (options?: {
                 );
                 return false;
               }
+              // Its own bubble in the worker's live transcript, as a steer's (ST3c, item 14).
+              yield* publishSent(
+                held,
+                "constraints",
+                constraintNoticeBubble(linesFor[notice.what]),
+                messageId,
+              );
               return true;
             }),
           );
@@ -6482,7 +6497,7 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const publishSent = (
     held: Supervised,
-    sender: "operator" | "goal_chat" | "planner",
+    sender: "operator" | "goal_chat" | "planner" | "constraints",
     text: string,
     messageId: string,
   ): Effect.Effect<void> =>

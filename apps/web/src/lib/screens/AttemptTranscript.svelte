@@ -13,8 +13,9 @@
    * finished) and Resume in another worker….
    *
    * **The stream** is the chat's: worker prose, tool calls folded to a line each, and the
-   * messages it got — the operator's, the goal chat's and the planner's, in the same bubble,
-   * the last two led by their sender's word (`Goal chat:`, `Planner:`) and with only their
+   * messages it got — the operator's, the goal chat's, the planner's and bit's constraint
+   * notices, in the same bubble, the last three led by their sender's word (`Goal chat:`,
+   * `Planner:`, `Constraints:`) and with only their
    * time under them. **No start or end markers**: the header carries the state, so the run's
    * own Run started / Run settled records are left out. The one tool call drawn as a card is
    * `end_attempt` (W4), always last: the verdict, the reason, the handoff summary and the
@@ -571,9 +572,14 @@
     attempt === undefined ? undefined : pillParts(attempt.pill, app.harnesses),
   );
 
-  /** A message from the goal chat or the planner: led by its sender, only its time under it. */
+  /**
+   * A message from the goal chat, the planner or bit's constraint notice (ST3c, item 14): led
+   * by its sender, only its time under it.
+   */
   const fromAgent = (message: string): boolean =>
-    message.startsWith("Goal chat: ") || message.startsWith("Planner: ");
+    message.startsWith("Goal chat: ") ||
+    message.startsWith("Planner: ") ||
+    message.startsWith("Constraints: ");
 </script>
 
 {#snippet bubble(group: ChatGroup<ThreadTurn>)}

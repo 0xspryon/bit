@@ -442,6 +442,33 @@ describe("the stream (A12 W1–W3)", () => {
     );
   });
 
+  test("a constraint notice is a bubble of its own, led by Constraints and with only its time, as a steer's is (ST3c, item 14)", async () => {
+    await arrived({
+      narration: {
+        items: [
+          replayItem(1, "turn.reply", "Looking at the users API.", {
+            attemptId: ATTEMPT,
+            at: AT + 1_000,
+          }),
+          replayItem(
+            2,
+            "turn.operator",
+            "Constraints: Now applies to you:\nOn the whole target:\n- [con_x · policy] No DELETE.",
+            { attemptId: ATTEMPT, headline: "Constraints", at: AT + 2_000 },
+          ),
+        ],
+      },
+    });
+    const bubbles = [...(page()?.querySelectorAll(".you") ?? [])].map((each) =>
+      (each.textContent ?? "").replace(/\s+/g, " ").trim(),
+    );
+    expect(bubbles).toHaveLength(1);
+    expect(bubbles[0]).toMatch(
+      /^Constraints: Now applies to you: On the whole target: - \[con_x · policy\] No DELETE\. \d\d:\d\d/u,
+    );
+    expect(bubbles[0]).not.toContain("You ·");
+  });
+
   test("a planner's stop message the harness never took is drawn from bit's record, last (W3)", async () => {
     await arrived({
       narration: {

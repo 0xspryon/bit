@@ -133,6 +133,36 @@ export const constraintsChangedMessage = (
       });
 
 /**
+ * The word a constraint notice's bubble is led by in the worker transcript (ST3c, item 14),
+ * as a steer's is by `Planner:` or `Goal chat:`: bit sent it, and it is about constraints.
+ */
+export const CONSTRAINT_NOTICE_SENDER = "Constraints";
+
+/**
+ * A constraint notice as the worker transcript's bubble draws it (ST3c, item 14): its sender's
+ * word and what changed — `Constraints: Now applies to you:` and the rule lines — never bit's
+ * fixed sentences around them. The live stream publishes it when the harness took the notice;
+ * a replay makes the same text from the stored message ({@link constraintNoticeOf}).
+ */
+export const constraintNoticeBubble = (lines: readonly string[]): string =>
+  `${CONSTRAINT_NOTICE_SENDER}: ${lines.map(neutraliseTag).join("\n")}`;
+
+/**
+ * The bubble text of a stored `constraints-changed` message's framing, or `undefined` for a
+ * framing this build did not write: its second paragraph is the change lines, after one of
+ * the openings above.
+ */
+export const constraintNoticeOf = (framing: string): string | undefined => {
+  const [opening, lines] = framing.split("\n\n");
+  return lines === undefined ||
+    !(Object.values(CHANGED_OPENINGS) as readonly string[]).includes(
+      opening ?? "",
+    )
+    ? undefined
+    : `${CONSTRAINT_NOTICE_SENDER}: ${lines}`;
+};
+
+/**
  * What a worker is told of its constraints after a compaction: only what differs from its
  * system prompt's list, which a compaction does not touch.
  */

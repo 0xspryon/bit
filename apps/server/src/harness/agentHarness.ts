@@ -848,11 +848,12 @@ export type NarrationDetail =
        * a message bubble. Never a harness's own entry, and never stored by bit: the harness's
        * transcript holds the message, and a replay draws it from there.
        *
-       * `sender` names who sent it — the operator, the goal chat or the planner — and `text`
-       * is what the bubble shows: the operator's words, or the sender's line (`Planner: …`).
+       * `sender` names who sent it — the operator, the goal chat, the planner, or bit's
+       * constraint notice (ST3c, item 14) — and `text` is what the bubble shows: the
+       * operator's words, or the sender's line (`Planner: …`, `Constraints: …`).
        */
       readonly _tag: "sent";
-      readonly sender: "operator" | "goal_chat" | "planner";
+      readonly sender: "operator" | "goal_chat" | "planner" | "constraints";
       readonly text: string;
       readonly messageId: string;
     }
