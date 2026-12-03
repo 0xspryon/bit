@@ -23,6 +23,7 @@ export * from "./template";
 export * from "./tag";
 export * from "./scope";
 export * from "./facts";
+export * from "./constraints";
 export * from "./importer";
 export * from "./goalAgent";
 export * from "./round";

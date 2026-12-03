@@ -70,7 +70,7 @@ Each is a claim checked against markers declared up front; read_intent(intent_id
 
 ## Fact checks (3)
 
-Each is one statement about the target a worker checked; read_intent(intent_id) gives the check. A confirmed statement is told to no agent until it is saved with register_fact and the operator approves it.
+Each is one statement about the target a worker checked; read_intent(intent_id) gives the check. A confirmed statement is told to no agent by itself: only the operator writes a fact.
 
 - int-c-open · open — The host answers 429 above 20 requests a second.
 - int-c-confirmed · confirmed — Invoice totals are stored in cents.

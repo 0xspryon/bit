@@ -308,7 +308,7 @@ const ENDER_WORDS: Readonly<Record<string, string>> = {
   goal_agent: "the goal agent",
 };
 
-/** Who saved a fact with `register_fact`, as a sentence starts. */
+/** Who saved a fact while agents saved them (`register_fact`), as a sentence starts. */
 const FACT_SAVER_WORDS: Readonly<Record<string, string>> = {
   worker: "A worker",
   main: "The planner",
@@ -901,27 +901,12 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     // A target's facts (findings loop F2; F2 review 1, L1): each move in words, under its
     // own kind, so a reader can re-read the facts on it. The fact is quoted whole — a fact
     // is a few sentences, and the Event log is where a decline's sentence is kept.
-    case "fact.saved":
     case "fact.written":
-    case "fact.approved":
-    case "fact.declined":
     case "fact.edited":
     case "fact.retired": {
       const fact = `“${text(event.payload, "body")}”`;
       const words: Record<typeof event.kind, readonly [string, string]> = {
-        "fact.saved": [
-          "Fact saved for review",
-          `${FACT_SAVER_WORDS[text(event.payload, "role")] ?? "An agent"} saved a fact for the operator's review: ${fact} It is given to no agent until it is approved.`,
-        ],
         "fact.written": ["Fact written", `The operator wrote a fact: ${fact}`],
-        "fact.approved": [
-          "Fact approved",
-          `The operator approved a fact: ${fact}`,
-        ],
-        "fact.declined": [
-          "Fact declined",
-          `The operator declined a fact: ${fact} Reason: ${text(event.payload, "reason")}`,
-        ],
         "fact.edited": [
           "Fact edited",
           `The operator edited a fact. It now reads: ${fact}`,
@@ -933,6 +918,91 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       };
       const [headline, body] = words[event.kind];
       return { ...base, kind: event.kind, headline, body, outcome: null };
+    }
+    // A target's constraints (surface tree ST3b-2): each move in words, under its own
+    // kind, so a reader re-reads the constraints on it. The rule is quoted whole.
+    case "constraint.proposed":
+    case "constraint.judged":
+    case "constraint.written":
+    case "constraint.approved":
+    case "constraint.rejected":
+    case "constraint.edited":
+    case "constraint.moved":
+    case "constraint.retired":
+    case "constraint.deleted": {
+      const rule = `“${text(event.payload, "rule")}”`;
+      const path = text(event.payload, "nodePath");
+      const on = path === "" ? "the whole target" : path;
+      const decision = text(event.payload, "decision");
+      const remark = text(event.payload, "remark");
+      const words: Record<typeof event.kind, readonly [string, string]> = {
+        "constraint.proposed": [
+          "Constraint proposed",
+          `A worker proposed a ${text(event.payload, "kind")} constraint on ${on}: ${rule} It is given to no agent until it is approved.`,
+        ],
+        "constraint.judged": [
+          decision === "approve"
+            ? "Constraint approved by the butler"
+            : "Constraint sent to the operator",
+          decision === "approve"
+            ? `The butler approved a constraint: ${rule} Every agent working where it reaches is given it.`
+            : `The butler sent a proposed constraint to the operator${decision === "duplicate" ? " as a duplicate of an approved one" : ""}: ${rule}${remark === "" ? "" : ` Its remark: ${remark}`}`,
+        ],
+        "constraint.written": [
+          "Constraint written",
+          `The operator wrote a constraint on ${on}: ${rule}`,
+        ],
+        "constraint.approved": [
+          "Constraint approved",
+          `The operator approved a constraint on ${on}: ${rule}`,
+        ],
+        "constraint.rejected": [
+          "Constraint rejected",
+          `The operator rejected a proposed constraint: ${rule} Reason: ${text(event.payload, "reason")}`,
+        ],
+        "constraint.edited": [
+          "Constraint edited",
+          `The operator edited a constraint on ${on}. It now reads: ${rule}`,
+        ],
+        "constraint.moved": [
+          "Constraint moved",
+          `The operator moved a constraint to ${on}: ${rule}`,
+        ],
+        "constraint.retired": [
+          "Constraint retired",
+          `The operator retired a constraint on ${on}: ${rule} No agent is given it from now on.`,
+        ],
+        "constraint.deleted": [
+          "Constraint deleted",
+          `The operator deleted a constraint on ${on}: ${rule}`,
+        ],
+      };
+      const [headline, body] = words[event.kind];
+      return { ...base, kind: event.kind, headline, body, outcome: null };
+    }
+    // Written no more (surface tree ST3b-2: agents save no facts), and still in logs from
+    // before: said in the words they always had, as a record of no kind of its own — no
+    // reader re-reads anything on them, and a decline's sentence is kept nowhere else.
+    case "fact.saved":
+    case "fact.approved":
+    case "fact.declined": {
+      const fact = `“${text(event.payload, "body")}”`;
+      const words: Record<typeof event.kind, readonly [string, string]> = {
+        "fact.saved": [
+          "Fact saved for review",
+          `${FACT_SAVER_WORDS[text(event.payload, "role")] ?? "An agent"} saved a fact for the operator's review: ${fact}`,
+        ],
+        "fact.approved": [
+          "Fact approved",
+          `The operator approved a fact: ${fact}`,
+        ],
+        "fact.declined": [
+          "Fact declined",
+          `The operator declined a fact: ${fact} Reason: ${text(event.payload, "reason")}`,
+        ],
+      };
+      const [headline, body] = words[event.kind];
+      return { ...base, kind: "record.other", headline, body, outcome: null };
     }
     // A positive's triage (findings loop F4): what the worker's transcript shows between
     // its record_observation call and that call's answer, and what a goal's page re-reads

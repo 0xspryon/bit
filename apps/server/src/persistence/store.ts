@@ -140,6 +140,7 @@ import {
   builtInCompaction,
   butlerDidNotFinish,
   WorkerObservations,
+  type GivenConstraint,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
@@ -165,6 +166,10 @@ import {
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
 import { makeSurfaceOperations, type SurfaceOperations } from "./surfaceStore";
+import {
+  makeConstraintOperations,
+  type ConstraintOperations,
+} from "./constraintStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
   ChainWriteRefused,
@@ -188,6 +193,7 @@ import {
   makeGoalLoopOperations,
   type GoalLoopOperations,
   type OperatorPick,
+  type StoredWhatChanged,
 } from "./goalLoopStore";
 import {
   makeGoalSessionOperations,
@@ -997,12 +1003,24 @@ export interface SeedInput {
    */
   readonly factsRevision?: number | undefined;
   /**
+   * The constraints its system prompt was built with, and the target's constraint revision
+   * they were read at (surface tree ST3b-2). Copied onto `attempt_constraints` and stamped
+   * on the row in the transaction that inserts it. Absent: none recorded.
+   */
+  readonly constraints?: AttemptConstraintsInput | undefined;
+  /**
    * How its worker was told to come by what is recorded (surface tree ST2): the goal's
    * *Workers' observations* setting its system prompt was rendered under — or, for an
    * attempt that reopens a session, the one that session was opened under. Stamped on the
    * row. Absent: none recorded, which reads as `pushed`.
    */
   readonly workerObservations?: WorkerObservations | undefined;
+}
+
+/** The constraints a new attempt's system prompt holds ({@link SeedInput.constraints}). */
+export interface AttemptConstraintsInput {
+  readonly revision: number;
+  readonly constraints: readonly GivenConstraint[];
 }
 
 /**
@@ -1039,6 +1057,8 @@ export interface ReplacementInput {
   readonly folder?: string | undefined;
   /** As {@link SeedInput.factsRevision}: a replacement keeps its predecessor's premises. */
   readonly factsRevision?: number | undefined;
+  /** As {@link SeedInput.constraints}: what its own system prompt was built with. */
+  readonly constraints?: AttemptConstraintsInput | undefined;
   /** As {@link SeedInput.workerObservations}: what its own system prompt was rendered under. */
   readonly workerObservations?: WorkerObservations | undefined;
 }
@@ -1872,6 +1892,16 @@ export const attemptEndReasonRefusal = (
     ? `inconclusive_reason is missing: an inconclusive verdict must say why you could not get further. Add inconclusive_reason with one of: ${inconclusiveReasonChoices()}. Nothing was recorded and your attempt has not ended: send the same end_attempt call again under the same operation_id with inconclusive_reason added`
     : `inconclusive_reason was given with ${verdict === null ? "no verdict" : `a ${verdict} verdict`}: it belongs only to an inconclusive verdict. Remove inconclusive_reason and keep ${verdict === null ? "the call" : "the verdict"} as it is. Nothing was recorded and your attempt has not ended: send the same end_attempt call again under the same operation_id without inconclusive_reason`;
 
+/** How an `end_attempt` refusal closes: nothing happened, and what to send. */
+const END_NOT_RECORDED =
+  "Nothing was recorded and your attempt has not ended: send the end_attempt call again under the same operation_id";
+
+/** The constraint an end names: absent, null and blank are all none. */
+const constraintIdOf = (input: EndAttemptInput): string | null => {
+  const id = input.constraintId?.trim() ?? "";
+  return id === "" ? null : id;
+};
+
 const hashRequest = (
   caller: CallerContext | HostContext,
   input: unknown,
@@ -2486,6 +2516,17 @@ const AttemptRow = Schema.Struct({
    * first. Null for an attempt started before it, or by a caller that named none: `pushed`.
    */
   worker_observations: Schema.NullOr(WorkerObservations),
+  /**
+   * The target's constraint revision its system prompt was built at (surface tree ST3b-2,
+   * migration 0042); what it was given is in `attempt_constraints`. Null for an attempt
+   * started before constraints existed.
+   */
+  constraints_revision: Schema.NullOr(Schema.Int),
+  /**
+   * The constraint an end `constraint_prohibited` named (0042). It stays when the operator
+   * deletes the constraint: the row then names one that no longer exists.
+   */
+  end_constraint_id: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -3166,6 +3207,15 @@ const makeStore = Effect.fnUntraced(function* () {
             Effect.mapError(asDatabaseError("transaction")),
           );
           const attempt = yield* attemptOrFail(input.attemptId);
+          if (
+            before === undefined &&
+            attempt !== undefined &&
+            input.constraints !== undefined
+          )
+            yield* constraintOperations.writeAttemptConstraints(
+              input.attemptId,
+              input.constraints,
+            );
           if (before === undefined && attempt !== undefined) {
             yield* appendAttemptEvent({
               kind: "attempt.started",
@@ -3399,6 +3449,7 @@ const makeStore = Effect.fnUntraced(function* () {
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
   const channelOperations = yield* makePlannerChannelOperations({
     appendEvent,
+    roundStages: chainOperations.roundStages,
   });
   /** One intent's worker chain (`workerChainStore.ts`, goal-loop slice 5a). */
   const workerChainOperations = yield* makeWorkerChainOperations({
@@ -3416,6 +3467,11 @@ const makeStore = Effect.fnUntraced(function* () {
   const compactionOperations = yield* makeCompactionOperations();
   /** The surface tree: nodes, operations and templates (`surfaceStore.ts`, surface tree ST1). */
   const surfaceOperations = yield* makeSurfaceOperations({ appendEvent });
+  /** This target's constraints (`constraintStore.ts`, surface tree ST3b-2). */
+  const constraintOperations = yield* makeConstraintOperations({
+    appendEvent,
+    surface: surfaceOperations,
+  });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.
@@ -4893,6 +4949,10 @@ const makeStore = Effect.fnUntraced(function* () {
       ...(input.inconclusiveReason === undefined
         ? {}
         : { inconclusiveReason: input.inconclusiveReason }),
+      // The constraint an end `constraint_prohibited` names (ST3b-2), for the same reason.
+      ...(constraintIdOf(input) === null
+        ? {}
+        : { constraintId: constraintIdOf(input) }),
       // The result fields (findings loop F5), for the same reason.
       ...(input.findingResult === undefined
         ? {}
@@ -5019,6 +5079,33 @@ const makeStore = Effect.fnUntraced(function* () {
         detail: `handoff_summary is missing: ${handoffSummaryNeed(verdict)}. Nothing was recorded`,
       });
     }
+    // `constraint_prohibited` names the constraint, and nothing else does (surface tree
+    // ST3b-2): the id is what the Constraints view counts a rule's blocked intents by, and
+    // what a retirement tells the next round.
+    const constraintId = constraintIdOf(input);
+    const prohibited = input.inconclusiveReason === "constraint_prohibited";
+    if (prohibited !== (constraintId !== null)) {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail: prohibited
+          ? `constraint_id is missing: an end with inconclusive_reason constraint_prohibited names the approved constraint that forbids what the test needs, by its id as your CONSTRAINTS list or read_constraints prints it. ${END_NOT_RECORDED} with constraint_id added`
+          : `constraint_id was given with ${input.inconclusiveReason === undefined ? "no inconclusive_reason" : `inconclusive_reason ${input.inconclusiveReason}`}: it belongs only to constraint_prohibited. Remove constraint_id, or — if a constraint is what stopped you — end with verdict inconclusive and inconclusive_reason constraint_prohibited. ${END_NOT_RECORDED}`,
+      });
+    }
+    if (constraintId !== null) {
+      const named = yield* sql<{
+        status: string;
+      }>`SELECT status FROM constraints
+          WHERE id = ${constraintId} AND target_id = ${worker.targetId}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      if (named[0]?.status !== "approved") {
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: `constraint_id '${constraintId}' is not an approved constraint of this target${named[0]?.status === "retired" ? ": it was retired and no longer applies, so it does not stop you" : ""}. Name one by its id as your CONSTRAINTS list or read_constraints prints it. ${END_NOT_RECORDED}`,
+        });
+      }
+    }
     if (verdict === "positive") {
       const positives = yield* sql<{
         n: number;
@@ -5112,6 +5199,7 @@ const makeStore = Effect.fnUntraced(function* () {
           end_summary = ${verdict === "positive" ? null : checked.summary},
           end_operation_id = ${input.operationId},
           end_inconclusive_reason = ${input.inconclusiveReason ?? null},
+          end_constraint_id = ${constraintIdOf(input)},
           end_result = ${checked.result}, end_marker_results = ${markerResults}
       WHERE id = ${worker.attemptId} AND end_at IS NULL`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
@@ -5158,6 +5246,9 @@ const makeStore = Effect.fnUntraced(function* () {
         ...(input.inconclusiveReason === undefined
           ? {}
           : { inconclusiveReason: input.inconclusiveReason }),
+        ...(constraintIdOf(input) === null
+          ? {}
+          : { constraintId: constraintIdOf(input) }),
         // The result it gave beside the verdict (findings loop F5), when its kind takes one.
         ...(checked.result === null ? {} : { result: checked.result }),
         windingDown: checked.windingDown,
@@ -9210,6 +9301,11 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.workerObservations ?? null})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
+          if (input.constraints !== undefined)
+            yield* constraintOperations.writeAttemptConstraints(
+              input.attemptId,
+              input.constraints,
+            );
           // Read back rather than assumed: the row was just inserted in this
           // transaction, and this is the fence a credential for it must carry.
           const opened = yield* attemptOrFail(input.attemptId);
@@ -14036,6 +14132,8 @@ const makeStore = Effect.fnUntraced(function* () {
     ...briefSetOperations,
     ...skillSetOperations,
     ...factOperations,
+    ...constraintOperations,
+    surfaceNodeOrder: surfaceOperations.surfaceNodeOrder,
     surfaceTree: surfaceOperations.surfaceTree,
     resolveSurfacePath: surfaceOperations.resolveSurfacePath,
     surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
@@ -14071,6 +14169,25 @@ const makeStore = Effect.fnUntraced(function* () {
     resolveNote: channelOperations.resolveNote,
     ...workerChainOperations,
     ...goalLoopOperations,
+    // With the constraints retired since then (surface tree ST3b-2): the goal loop's
+    // module does not read the surface tree, which a constraint's node path needs.
+    whatChangedSince: (goalId: string, before?: string) =>
+      Effect.gen(function* () {
+        const changed = yield* goalLoopOperations.whatChangedSince(
+          goalId,
+          before,
+        );
+        const constraintsRetired =
+          yield* constraintOperations.constraintsRetiredSince(
+            goalId,
+            changed.since?.briefedAt ?? 0,
+          );
+        const told: StoredWhatChanged =
+          constraintsRetired.length === 0
+            ? changed
+            : { ...changed, constraintsRetired };
+        return told;
+      }),
     ...windDownOperations,
     ...compactionOperations,
     ...goalSessionOperations,
@@ -14286,6 +14403,7 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
+    ConstraintOperations &
     Omit<
       SurfaceOperations,
       | "placeAsset"

@@ -57,8 +57,8 @@
  * would have nothing to act on.
  */
 import { SessionTasks } from "../agent/sessionTasks";
+import { ReadConstraints, readConstraintsHandler } from "./constraintTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
-import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   ModelOptionSelection,
   ObservationOutcome,
@@ -184,6 +184,8 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "note_not_in_round",
       "note_resolved",
       "notes_unresolved",
+      /** The main agent resolving a note in a round whose butler did not finish. */
+      "butler_unfinished",
       /**
        * `create_exploration_intent` anchored to, or `close_draft` cited, a record this session has not
        * read this round (thin briefing fix 1, M2): the detail names the ids to read. And a
@@ -241,6 +243,7 @@ export const CHANNEL_REASONS = [
   "note_not_in_round",
   "note_resolved",
   "notes_unresolved",
+  "butler_unfinished",
 ] as const;
 
 const refused = (
@@ -706,9 +709,9 @@ export const CREATE_FACT_CHECK_INTENT_DESCRIPTION = [
   "Its worker ends with fact_check_result 'confirmed' or 'not_confirmed'. A confirmed",
   "result is checked by a triager against the requests the worker cites before it",
   "counts. The briefing lists each fact check on one line with what came of it;",
-  "read_intent gives the rest. A confirmed check changes nothing by itself: if the",
-  "statement should be told to every agent, save it with register_fact, naming the",
-  "observation it rests on, for the operator's approval.",
+  "read_intent gives the rest. A confirmed check changes nothing by itself: no agent",
+  "saves a fact. The operator reads the result on the goal's page and writes the",
+  "statement as a fact when every agent should be told it.",
   "",
   ...INTENT_NODES_LINES,
   "",
@@ -1318,6 +1321,10 @@ export const RESOLVE_NOTE_DESCRIPTION = [
   "Only this round's notes can be resolved: a note sent after the round started waits",
   "for the next round (reason 'note_not_in_round'), and a note is resolved once",
   "('note_resolved'). operation_id is yours: reuse it to retry safely.",
+  "",
+  "In a round whose butler did not finish no note is resolved: the call is refused",
+  "(reason 'butler_unfinished'), every note of the round waits for the next round's",
+  "butler, and record_round_disposition is not refused over them.",
 ].join("\n");
 
 export const ResolveNoteArgs = Schema.Struct({
@@ -1540,7 +1547,6 @@ export const PlannerToolkit = roleToolkit("main", {
   record_round_disposition: RecordRoundDisposition,
   resolve_planner_note: ResolvePlannerNote,
   ask_operator: AskOperator,
-  register_fact: RegisterFact,
   list_intents: ListIntents,
   read_intent: ReadIntent,
   list_observations: ListObservations,
@@ -1549,6 +1555,8 @@ export const PlannerToolkit = roleToolkit("main", {
   // the part this goal has something on (ST2 review 1, L1) — and what the goal recorded
   // on a node and on its ancestors, the reads an intent's nodes wait for.
   read_surface: ReadSurface,
+  // The approved constraints by node (surface tree ST3b-2).
+  read_constraints: ReadConstraints,
   read_node_observations: PlannerReadNodeObservations,
   read_ancestor_observations: PlannerReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -1801,16 +1809,21 @@ export const resolveNoteFor = (
   stores: TargetStores["Service"],
   caller: ChannelRoundWriter,
   input: typeof ResolveNoteArgs.Type,
+  by: "main" | "butler",
 ) =>
   Effect.map(
     onCallersStore(stores, caller.targetId, (store) =>
-      store.resolveNote(caller, {
-        operationId: input.operation_id,
-        noteId: input.note_id,
-        outcome: input.outcome,
-        reason: input.reason,
-        intentIds: input.intent_ids ?? [],
-      }),
+      store.resolveNote(
+        caller,
+        {
+          operationId: input.operation_id,
+          noteId: input.note_id,
+          outcome: input.outcome,
+          reason: input.reason,
+          intentIds: input.intent_ids ?? [],
+        },
+        by,
+      ),
     ),
     (resolved) => ({
       note_id: resolved.noteId,
@@ -2138,7 +2151,6 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
-    const register_fact = yield* registerFactHandler;
     // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
     const signals = yield* Effect.serviceOption(LoopSignals);
     // What each round's main agent has read this round (thin briefing fix 1, M2): one set
@@ -2346,7 +2358,6 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
         // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
         roleHandlers("main", {
           read_task,
-          register_fact,
           create_exploration_intent: Effect.fn("create_exploration_intent")(
             function* (input) {
               const caller = yield* roundCaller();
@@ -2522,7 +2533,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           resolve_planner_note: Effect.fn("resolve_planner_note")(
             function* (input) {
               const caller = yield* roundCaller();
-              return yield* resolveNoteFor(stores, caller, input);
+              return yield* resolveNoteFor(stores, caller, input, "main");
             },
           ),
 
@@ -2567,6 +2578,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           }),
 
           read_surface: surface.read_surface,
+          read_constraints: readConstraintsHandler(stores),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
 

@@ -181,6 +181,7 @@ import {
   TriageCuts,
   AttemptSettlements,
   LoopSignals,
+  ConstraintNotices,
   WorkerSteering,
   WorkerStopping,
 } from "./run/steering";
@@ -1122,6 +1123,11 @@ const endpoint = Layer.unwrap(
           // `create_exploration_intent` announces an intent promoted open on.
           Layer.succeed(WorkerStopping, {
             stop: Context.get(shared, RunSupervisor).plannerStop,
+          }),
+          // A constraint the butler approves is told to the workers it reaches through the
+          // same supervisor (surface tree ST3b-2).
+          Layer.succeed(ConstraintNotices, {
+            tell: Context.get(shared, RunSupervisor).tellConstraintChange,
           }),
           Layer.succeed(LoopSignals, Context.get(shared, LoopSignals)),
           // `end_attempt` announces its committed end on the hub the supervisor reads (M1).

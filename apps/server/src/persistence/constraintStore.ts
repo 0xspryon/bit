@@ -1,0 +1,1774 @@
+/**
+ * A target's constraints (`constraints`, `constraint_evidence`, `constraint_revisions`,
+ * `attempt_constraints`; migration `0042`, surface tree ST3b-2), as the store reads and
+ * writes them. Spread into {@link ObservationStore} like the facts, on the target's one
+ * connection.
+ *
+ * ## The states
+ *
+ * `pending → approved`, `pending → operator_review → approved | rejected`, and
+ * `approved → retired`. A worker's proposal is `pending` and only its goal's butler reads
+ * it; one the butler sends on is `operator_review` and only the operator reads it; one the
+ * operator writes is `approved` at once. Deleting removes the row.
+ *
+ * ## Where one reaches
+ *
+ * A constraint sits on one node, or on the whole target (`node_id` null). It **reaches** an
+ * intent that names that node or a node below it; the whole target reaches every intent.
+ * {@link reachOf} is that rule, in one place, for every read here.
+ *
+ * ## The revision, and who is told
+ *
+ * One number per target. Every approval, edit, move and retirement moves it by one in the
+ * transaction that changes the row, and so does deleting an approved one. A proposal, a
+ * rejection and a hand to the operator do not: none changes what an agent is given.
+ *
+ * Each such write answers a {@link ConstraintChange}: the attempts running where the rule
+ * reached before or reaches now, each with what to tell it. **The store tells nobody** —
+ * a transaction does no harness work — so the caller sends those messages after the
+ * commit. A deletion answers none: a deleted rule is told to no agent.
+ *
+ * ## What an attempt was given
+ *
+ * `attempt_constraints` copies the constraints an attempt's system prompt was built with,
+ * as they read then. A harness keeps the system prompt a session was opened with, so that
+ * copy is what the session still holds; {@link constraintsForAttempt} is the difference to
+ * what reaches it now.
+ */
+import type {
+  BlockedIntent,
+  ConstraintEvidence,
+  ConstraintKind,
+  ConstraintStatus,
+  ConstraintView,
+  ConstraintsView,
+  GivenConstraint,
+} from "@bit/contracts";
+import { Clock, Effect, Option, Schema } from "effect";
+import { SqlClient, SqlSchema } from "effect/sql";
+
+import { prefixed } from "./identifier";
+import { DatabaseError, asDatabaseError } from "./sql";
+import type { OrderedNode, SurfaceOperations } from "./surfaceStore";
+
+/**
+ * A constraint write this store declined, in words the caller can act on.
+ *
+ * - `conflict` — an `operation_id` reused with different input;
+ * - `stale` — the caller's attempt or round no longer holds write authority;
+ * - `unknown` — no such constraint this caller can act on;
+ * - `wrong_state` — the constraint is not in the state the move needs;
+ * - `policy` — the butler tried to approve a policy constraint;
+ * - `evidence` — a behavioural proposal with no citation, or one naming an observation
+ *   this target does not hold;
+ * - `unknown_path` — the node path names no node (`nearest` lists the closest);
+ * - `invalid` — anything else about the input.
+ */
+export class ConstraintWriteRefused extends Schema.TaggedError<ConstraintWriteRefused>()(
+  "ConstraintWriteRefused",
+  {
+    reason: Schema.Literals([
+      "conflict",
+      "stale",
+      "unknown",
+      "wrong_state",
+      "policy",
+      "evidence",
+      "unknown_path",
+      "invalid",
+    ]),
+    constraintId: Schema.String,
+    detail: Schema.String,
+    nearest: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+type AppendEvent = (input: {
+  readonly kind: string;
+  readonly targetId: string;
+  readonly callerScope: string | null;
+  readonly intentId: string | null;
+  readonly attemptId: string | null;
+  readonly operation: string;
+  readonly operationId: string | null;
+  readonly subjectId: string;
+  readonly payload: unknown;
+  readonly recordedAt: number;
+}) => Effect.Effect<unknown, unknown>;
+
+/** What a running attempt is told of one changed constraint. */
+export type ConstraintNoticeKind = "applies" | "changed" | "lifted";
+
+/** One running attempt to tell, and what. */
+export interface ConstraintNotice {
+  readonly attemptId: string;
+  readonly intentId: string;
+  readonly what: ConstraintNoticeKind;
+}
+
+/** What a write that changed what agents are given answers. */
+export interface ConstraintChange {
+  readonly id: string;
+  readonly revision: number;
+  /** The constraint as it reads after the write (for a retirement: as it read). */
+  readonly constraint: GivenConstraint;
+  /** The attempts running where it reached or reaches. Empty for a deletion. */
+  readonly notices: readonly ConstraintNotice[];
+}
+
+/** What a worker's system prompt is built from. */
+export interface IntentConstraints {
+  readonly revision: number;
+  /** The approved constraints that reach the intent, the whole target's first. */
+  readonly given: readonly GivenConstraint[];
+  /** How many approved constraints sit on nodes strictly below the intent's. */
+  readonly below: number;
+}
+
+/** A worker's proposal as its goal's butler reads it. */
+export interface PendingConstraint extends GivenConstraint {
+  readonly why: string | null;
+  readonly intentId: string | null;
+  readonly attemptId: string | null;
+  readonly evidence: readonly ConstraintEvidence[];
+}
+
+/** What the butler's inbox is built from. */
+export interface ButlerConstraints {
+  /** The proposals of this goal's workers that nobody has judged, oldest first. */
+  readonly pending: readonly PendingConstraint[];
+  /** Every approved constraint of the target, in tree order. */
+  readonly approved: readonly GivenConstraint[];
+  /** For each running attempt of the goal: the ids of the constraints that reach it. */
+  readonly running: readonly {
+    readonly attemptId: string;
+    readonly intentId: string;
+    readonly given: readonly string[];
+  }[];
+}
+
+interface BlockedOf {
+  readonly intentId: string;
+  readonly question: string;
+}
+
+/** A retired constraint, with the intents of one goal that ended blocked by it. */
+export interface RetiredConstraint {
+  readonly constraintId: string;
+  readonly rule: string;
+  /** The node it sat on; null for the whole target. */
+  readonly nodePath: string | null;
+  readonly intents: readonly BlockedOf[];
+}
+
+/** What `read_constraints` answers. */
+export interface ConstraintsRead {
+  /** The node the path named; null when none was given. */
+  readonly node: string | null;
+  /** On the node and above it, the whole target included — or, with no path, all of them. */
+  readonly applying: readonly GivenConstraint[];
+  /** On nodes strictly below it. */
+  readonly below: readonly GivenConstraint[];
+}
+
+const dbFailure =
+  (operation: "query" | "transaction") =>
+  (error: unknown): DatabaseError =>
+    error instanceof DatabaseError
+      ? error
+      : (error as { _tag?: string })._tag === "SqlError"
+        ? asDatabaseError(operation)(error as never)
+        : new DatabaseError({
+            operation,
+            reason: "a constraint could not be read or written",
+            cause: error,
+          });
+
+const hashOf = (value: unknown): string =>
+  new Bun.CryptoHasher("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** A proposal's id, derived from who proposed it and its operation id, so a retry names it. */
+export const derivedConstraintId = (
+  callerScope: string,
+  operationId: string,
+): string =>
+  `con_${new Bun.CryptoHasher("sha256")
+    .update(`${callerScope}:constraint:${operationId}`)
+    .digest("hex")
+    .slice(0, 16)}`;
+
+const isKind = Schema.is(Schema.Literals(["behavioural", "policy"]));
+const isStatus = Schema.is(
+  Schema.Literals([
+    "pending",
+    "operator_review",
+    "approved",
+    "rejected",
+    "retired",
+  ]),
+);
+
+const ConstraintRow = Schema.Struct({
+  id: Schema.String,
+  node_id: Schema.NullOr(Schema.String),
+  kind: Schema.String,
+  rule: Schema.String,
+  why: Schema.NullOr(Schema.String),
+  status: Schema.String,
+  goal_id: Schema.NullOr(Schema.String),
+  intent_id: Schema.NullOr(Schema.String),
+  attempt_id: Schema.NullOr(Schema.String),
+  remark: Schema.NullOr(Schema.String),
+  duplicate_of: Schema.NullOr(Schema.String),
+  decided_by: Schema.NullOr(Schema.String),
+  created_at: Schema.Finite,
+  decided_at: Schema.NullOr(Schema.Finite),
+  edited_at: Schema.NullOr(Schema.Finite),
+});
+type ConstraintRow = typeof ConstraintRow.Type;
+
+/** A tree as the constraints read it: each node's path, place and parents. */
+interface Reach {
+  readonly order: readonly OrderedNode[];
+  readonly pathOf: (nodeId: string | null) => string | null;
+  /** Where a node stands in tree order; the whole target is before every node. */
+  readonly rankOf: (nodeId: string | null) => number;
+  /** A node and everything above it. */
+  readonly chainOf: (nodeId: string) => ReadonlySet<string>;
+}
+
+const reachOf = (order: readonly OrderedNode[]): Reach => {
+  const byId = new Map(
+    order.map((node, index) => [node.nodeId, { node, index }]),
+  );
+  const chains = new Map<string, ReadonlySet<string>>();
+  const chainOf = (nodeId: string): ReadonlySet<string> => {
+    const known = chains.get(nodeId);
+    if (known !== undefined) return known;
+    const chain = new Set<string>();
+    let next: string | null = nodeId;
+    while (next !== null && !chain.has(next)) {
+      chain.add(next);
+      next = byId.get(next)?.node.parentId ?? null;
+    }
+    chains.set(nodeId, chain);
+    return chain;
+  };
+  return {
+    order,
+    pathOf: (nodeId) =>
+      nodeId === null ? null : (byId.get(nodeId)?.node.path ?? nodeId),
+    rankOf: (nodeId) =>
+      nodeId === null ? -1 : (byId.get(nodeId)?.index ?? order.length),
+    chainOf,
+  };
+};
+
+/** Whether a constraint on `nodeId` reaches an intent that names `intentNodes`. */
+const reaches = (
+  reach: Reach,
+  nodeId: string | null,
+  intentNodes: readonly string[],
+): boolean =>
+  nodeId === null ||
+  intentNodes.some((named) => reach.chainOf(named).has(nodeId));
+
+/** Whether a constraint on `nodeId` sits strictly below one of an intent's nodes. */
+const sitsBelow = (
+  reach: Reach,
+  nodeId: string | null,
+  intentNodes: readonly string[],
+): boolean =>
+  nodeId !== null &&
+  intentNodes.some(
+    (named) => named !== nodeId && reach.chainOf(nodeId).has(named),
+  );
+
+const givenOf = (reach: Reach, row: ConstraintRow): GivenConstraint => ({
+  id: row.id,
+  kind: isKind(row.kind) ? row.kind : "behavioural",
+  rule: row.rule,
+  nodePath: reach.pathOf(row.node_id),
+});
+
+/** Tree order, the whole target first; within a node, the order they were approved in. */
+const inTreeOrder =
+  (reach: Reach) =>
+  (a: ConstraintRow, b: ConstraintRow): number =>
+    reach.rankOf(a.node_id) - reach.rankOf(b.node_id) ||
+    (a.decided_at ?? a.created_at) - (b.decided_at ?? b.created_at) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
+  readonly appendEvent: AppendEvent;
+  readonly surface: Pick<
+    SurfaceOperations,
+    "surfaceNodeOrder" | "resolveSurfaceNodes"
+  >;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const query = <A>(
+    effect: Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, DatabaseError> =>
+    effect.pipe(Effect.mapError(dbFailure("query")));
+  const inTx = <A>(
+    effect: Effect.Effect<A, unknown>,
+  ): Effect.Effect<A, DatabaseError> =>
+    effect.pipe(Effect.mapError(dbFailure("transaction")));
+
+  const transaction = <A, E>(
+    effect: Effect.Effect<A, E>,
+  ): Effect.Effect<A, Exclude<E, { _tag: "SqlError" }> | DatabaseError> =>
+    sql
+      .withTransaction(effect)
+      .pipe(
+        Effect.mapError((error) =>
+          (error as { _tag?: string })._tag === "SqlError"
+            ? asDatabaseError("transaction")(error as never)
+            : (error as Exclude<E, { _tag: "SqlError" }>),
+        ),
+      );
+
+  const refused = (
+    reason: ConstraintWriteRefused["reason"],
+    constraintId: string,
+    detail: string,
+    nearest: readonly string[] = [],
+  ) => new ConstraintWriteRefused({ reason, constraintId, detail, nearest });
+
+  const loadReach = (targetId: string) =>
+    inTx(deps.surface.surfaceNodeOrder(targetId)).pipe(Effect.map(reachOf));
+
+  const selectByStatus = SqlSchema.findAll({
+    Request: Schema.Struct({ targetId: Schema.String, status: Schema.String }),
+    Result: ConstraintRow,
+    execute: ({ targetId, status }) =>
+      sql`SELECT id, node_id, kind, rule, why, status, goal_id, intent_id, attempt_id,
+                 remark, duplicate_of, decided_by, created_at, decided_at, edited_at
+            FROM constraints
+           WHERE target_id = ${targetId} AND status = ${status}
+           ORDER BY created_at, id`,
+  });
+
+  const selectOne = SqlSchema.findOneOption({
+    Request: Schema.Struct({ targetId: Schema.String, id: Schema.String }),
+    Result: ConstraintRow,
+    execute: ({ targetId, id }) =>
+      sql`SELECT id, node_id, kind, rule, why, status, goal_id, intent_id, attempt_id,
+                 remark, duplicate_of, decided_by, created_at, decided_at, edited_at
+            FROM constraints WHERE id = ${id} AND target_id = ${targetId}`,
+  });
+
+  const selectEvidence = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      constraint_id: Schema.String,
+      kind: Schema.String,
+      ref: Schema.String,
+      goal_id: Schema.NullOr(Schema.String),
+      intent_id: Schema.NullOr(Schema.String),
+    }),
+    execute: (targetId) =>
+      sql`SELECT e.constraint_id AS constraint_id, e.kind AS kind, e.ref AS ref,
+                 i.goal_id AS goal_id, o.intent_id AS intent_id
+            FROM constraint_evidence AS e
+            JOIN constraints AS c ON c.id = e.constraint_id
+            LEFT JOIN counted_observations AS o
+              ON e.kind = 'observation' AND o.id = e.ref
+            LEFT JOIN intents AS i ON i.id = o.intent_id
+           WHERE c.target_id = ${targetId}
+           ORDER BY e.constraint_id, e.position`,
+  });
+
+  /** Every constraint's citations on a target, by constraint id. */
+  const evidenceOf = (targetId: string) =>
+    inTx(selectEvidence(targetId)).pipe(
+      Effect.map((rows) => {
+        const by = new Map<string, ConstraintEvidence[]>();
+        for (const row of rows) {
+          const list = by.get(row.constraint_id) ?? [];
+          list.push({
+            kind: row.kind === "observation" ? "observation" : "request",
+            ref: row.ref,
+            ...(row.goal_id === null || row.intent_id === null
+              ? {}
+              : { goalId: row.goal_id, intentId: row.intent_id }),
+          });
+          by.set(row.constraint_id, list);
+        }
+        return by;
+      }),
+    );
+
+  const selectRevision = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ revision: Schema.Int }),
+    execute: (targetId) =>
+      sql`SELECT revision FROM constraint_revisions WHERE target_id = ${targetId}`,
+  });
+
+  /** The target's constraint revision; 0 before its first approved constraint. */
+  const constraintsRevision = (targetId: string) =>
+    query(selectRevision(targetId)).pipe(
+      Effect.map((row) => (Option.isSome(row) ? row.value.revision : 0)),
+    );
+
+  /** Moves the target's revision by one. In the caller's transaction. */
+  const bumpRevision = (targetId: string) =>
+    inTx(
+      sql<{
+        revision: number;
+      }>`INSERT INTO constraint_revisions (target_id, revision)
+          VALUES (${targetId}, 1)
+          ON CONFLICT (target_id) DO UPDATE SET revision = revision + 1
+          RETURNING revision`,
+    ).pipe(Effect.map((rows) => Number(rows[0]?.revision ?? 1)));
+
+  const selectIntentNodes = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({ node_id: Schema.String }),
+    execute: (intentId) =>
+      sql`SELECT node_id FROM intent_nodes WHERE intent_id = ${intentId}
+           ORDER BY position`,
+  });
+
+  /** Every running attempt of a target, with the nodes its intent names. */
+  const selectRunning = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      attempt_id: Schema.String,
+      intent_id: Schema.String,
+      goal_id: Schema.NullOr(Schema.String),
+      node_id: Schema.NullOr(Schema.String),
+    }),
+    execute: (targetId) =>
+      sql`SELECT a.id AS attempt_id, a.intent_id AS intent_id, i.goal_id AS goal_id,
+                 n.node_id AS node_id
+            FROM attempts AS a
+            JOIN intents AS i ON i.id = a.intent_id
+            LEFT JOIN intent_nodes AS n ON n.intent_id = a.intent_id
+           WHERE a.target_id = ${targetId} AND a.status = 'running'
+           ORDER BY a.started_at, a.id, n.position`,
+  });
+
+  interface RunningAttempt {
+    readonly attemptId: string;
+    readonly intentId: string;
+    readonly goalId: string | null;
+    readonly nodes: string[];
+  }
+
+  const runningAttempts = (targetId: string) =>
+    inTx(selectRunning(targetId)).pipe(
+      Effect.map((rows) => {
+        const by = new Map<string, RunningAttempt>();
+        for (const row of rows) {
+          const attempt = by.get(row.attempt_id) ?? {
+            attemptId: row.attempt_id,
+            intentId: row.intent_id,
+            goalId: row.goal_id,
+            nodes: [],
+          };
+          if (row.node_id !== null) attempt.nodes.push(row.node_id);
+          by.set(row.attempt_id, attempt);
+        }
+        return [...by.values()];
+      }),
+    );
+
+  /**
+   * Who to tell of one change: the attempts running where the rule reached (`before`) and
+   * where it reaches now (`after`); `undefined` is "nowhere". One that is reached by both
+   * is told only when the wording changed.
+   */
+  const noticesFor = Effect.fnUntraced(function* (
+    targetId: string,
+    reach: Reach,
+    before: { readonly nodeId: string | null } | undefined,
+    after: { readonly nodeId: string | null } | undefined,
+    reworded: boolean,
+  ) {
+    const notices: ConstraintNotice[] = [];
+    for (const attempt of yield* runningAttempts(targetId)) {
+      const was =
+        before !== undefined && reaches(reach, before.nodeId, attempt.nodes);
+      const is =
+        after !== undefined && reaches(reach, after.nodeId, attempt.nodes);
+      const what: ConstraintNoticeKind | undefined =
+        is && !was
+          ? "applies"
+          : was && !is
+            ? "lifted"
+            : is && was && reworded
+              ? "changed"
+              : undefined;
+      if (what !== undefined)
+        notices.push({
+          attemptId: attempt.attemptId,
+          intentId: attempt.intentId,
+          what,
+        });
+    }
+    return notices;
+  });
+
+  /* ── What agents read ──────────────────────────────────────────────────── */
+
+  /** Every approved constraint of a target, in tree order, the whole target's first. */
+  const approvedConstraints = Effect.fn("ConstraintStore.approvedConstraints")(
+    function* (targetId: string) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const reach = yield* loadReach(targetId);
+          const rows = yield* inTx(
+            selectByStatus({ targetId, status: "approved" }),
+          );
+          return [...rows]
+            .sort(inTreeOrder(reach))
+            .map((row) => givenOf(reach, row));
+        }),
+      );
+    },
+  );
+
+  /**
+   * What reaches one intent now: the approved constraints on its nodes' chains and on the
+   * whole target, each once, and how many more sit below its nodes. One read transaction,
+   * so the revision and the set it names agree.
+   */
+  const constraintsForIntent = Effect.fn(
+    "ConstraintStore.constraintsForIntent",
+  )(function* (targetId: string, intentId: string) {
+    return yield* transaction(
+      Effect.gen(function* () {
+        const revision = yield* constraintsRevision(targetId);
+        const reach = yield* loadReach(targetId);
+        const nodes = (yield* inTx(selectIntentNodes(intentId))).map(
+          (row) => row.node_id,
+        );
+        const rows = [
+          ...(yield* inTx(selectByStatus({ targetId, status: "approved" }))),
+        ].sort(inTreeOrder(reach));
+        return {
+          revision,
+          given: rows
+            .filter((row) => reaches(reach, row.node_id, nodes))
+            .map((row) => givenOf(reach, row)),
+          // One on a node the intent also names is given, not counted as below.
+          below: rows.filter(
+            (row) =>
+              !reaches(reach, row.node_id, nodes) &&
+              sitsBelow(reach, row.node_id, nodes),
+          ).length,
+        } satisfies IntentConstraints;
+      }),
+    );
+  });
+
+  /**
+   * `read_constraints`: the approved constraints on one node and above it, and those below
+   * it; with no path, all of them. A path that names no node is refused with the nearest.
+   */
+  const readConstraints = Effect.fn("ConstraintStore.readConstraints")(
+    function* (targetId: string, path?: string) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const reach = yield* loadReach(targetId);
+          const rows = [
+            ...(yield* inTx(selectByStatus({ targetId, status: "approved" }))),
+          ].sort(inTreeOrder(reach));
+          if (path === undefined || path.trim() === "")
+            return {
+              node: null,
+              applying: rows.map((row) => givenOf(reach, row)),
+              below: [],
+            } satisfies ConstraintsRead;
+          const [node] = yield* deps.surface.resolveSurfaceNodes(targetId, [
+            path,
+          ]);
+          if (node === undefined)
+            return {
+              node: null,
+              applying: rows
+                .filter((row) => row.node_id === null)
+                .map((row) => givenOf(reach, row)),
+              below: [],
+            } satisfies ConstraintsRead;
+          return {
+            node: node.path,
+            applying: rows
+              .filter((row) => reaches(reach, row.node_id, [node.nodeId]))
+              .map((row) => givenOf(reach, row)),
+            below: rows
+              .filter((row) => sitsBelow(reach, row.node_id, [node.nodeId]))
+              .map((row) => givenOf(reach, row)),
+          } satisfies ConstraintsRead;
+        }),
+      );
+    },
+  );
+
+  /** What the butler of one goal reads ({@link ButlerConstraints}). */
+  const constraintsForButler = Effect.fn(
+    "ConstraintStore.constraintsForButler",
+  )(function* (targetId: string, goalId: string) {
+    return yield* transaction(
+      Effect.gen(function* () {
+        const reach = yield* loadReach(targetId);
+        const evidence = yield* evidenceOf(targetId);
+        const approved = [
+          ...(yield* inTx(selectByStatus({ targetId, status: "approved" }))),
+        ].sort(inTreeOrder(reach));
+        const pending = (yield* inTx(
+          selectByStatus({ targetId, status: "pending" }),
+        )).filter((row) => row.goal_id === goalId);
+        const running = (yield* runningAttempts(targetId)).filter(
+          (attempt) => attempt.goalId === goalId,
+        );
+        return {
+          pending: pending.map((row) => ({
+            ...givenOf(reach, row),
+            why: row.why,
+            intentId: row.intent_id,
+            attemptId: row.attempt_id,
+            evidence: evidence.get(row.id) ?? [],
+          })),
+          approved: approved.map((row) => givenOf(reach, row)),
+          running: running.map((attempt) => ({
+            attemptId: attempt.attemptId,
+            intentId: attempt.intentId,
+            given: approved
+              .filter((row) => reaches(reach, row.node_id, attempt.nodes))
+              .map((row) => row.id),
+          })),
+        } satisfies ButlerConstraints;
+      }),
+    );
+  });
+
+  /* ── What an attempt was given ─────────────────────────────────────────── */
+
+  /**
+   * Stamps a new attempt with the constraints its system prompt was built with. In the
+   * transaction that inserts the attempt.
+   */
+  const writeAttemptConstraints = Effect.fnUntraced(function* (
+    attemptId: string,
+    given: {
+      readonly revision: number;
+      readonly constraints: readonly GivenConstraint[];
+    },
+  ) {
+    yield* inTx(
+      sql`UPDATE attempts SET constraints_revision = ${given.revision}
+           WHERE id = ${attemptId}`,
+    );
+    for (const [position, each] of given.constraints.entries()) {
+      yield* inTx(sql`INSERT OR IGNORE INTO attempt_constraints
+            (attempt_id, constraint_id, position, kind, rule, node_path)
+          VALUES (${attemptId}, ${each.id}, ${position}, ${each.kind}, ${each.rule},
+                  ${each.nodePath})`);
+    }
+  });
+
+  const selectAttemptConstraints = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      constraint_id: Schema.String,
+      kind: Schema.String,
+      rule: Schema.String,
+      node_path: Schema.NullOr(Schema.String),
+      gone: Schema.Int,
+    }),
+    execute: (attemptId) =>
+      sql`SELECT given.constraint_id AS constraint_id, given.kind AS kind,
+                 given.rule AS rule, given.node_path AS node_path,
+                 NOT EXISTS (SELECT 1 FROM constraints
+                              WHERE constraints.id = given.constraint_id) AS gone
+            FROM attempt_constraints AS given
+           WHERE given.attempt_id = ${attemptId}
+           ORDER BY given.position`,
+  });
+
+  /**
+   * What one attempt's system prompt holds, and what reaches its intent now. `prompt` is the
+   * copy made when it started; `promptStanding` is that copy without the constraints that
+   * were deleted since, which are told to no agent — so the difference between it and `now`
+   * never names one.
+   */
+  const constraintsForAttempt = Effect.fn(
+    "ConstraintStore.constraintsForAttempt",
+  )(function* (targetId: string, attemptId: string, intentId: string) {
+    const rows = yield* query(selectAttemptConstraints(attemptId));
+    const asGiven = (row: (typeof rows)[number]): GivenConstraint => ({
+      id: row.constraint_id,
+      kind: isKind(row.kind) ? row.kind : "behavioural",
+      rule: row.rule,
+      nodePath: row.node_path,
+    });
+    const now = yield* constraintsForIntent(targetId, intentId);
+    return {
+      prompt: rows.map(asGiven),
+      promptStanding: rows.filter((row) => row.gone === 0).map(asGiven),
+      now,
+    };
+  });
+
+  /* ── The page ──────────────────────────────────────────────────────────── */
+
+  const selectProposers = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      id: Schema.String,
+      goal_title: Schema.NullOr(Schema.String),
+      intent_question: Schema.NullOr(Schema.String),
+      attempt_number: Schema.NullOr(Schema.Int),
+      harness_instance_id: Schema.NullOr(Schema.String),
+      model_id: Schema.NullOr(Schema.String),
+    }),
+    execute: (targetId) =>
+      sql`SELECT c.id AS id, g.title AS goal_title, i.question AS intent_question,
+                 CASE WHEN a.id IS NULL THEN NULL ELSE (
+                   SELECT COUNT(*) FROM attempts AS earlier
+                    WHERE earlier.intent_id = a.intent_id
+                      AND (earlier.started_at < a.started_at
+                           OR (earlier.started_at = a.started_at AND earlier.id <= a.id)))
+                 END AS attempt_number,
+                 a.harness_instance_id AS harness_instance_id, a.model_id AS model_id
+            FROM constraints AS c
+            LEFT JOIN goals AS g ON g.id = c.goal_id
+            LEFT JOIN intents AS i ON i.id = c.intent_id
+            LEFT JOIN attempts AS a ON a.id = c.attempt_id
+           WHERE c.target_id = ${targetId} AND c.created_by = 'worker'
+             AND c.status IN ('approved', 'operator_review')`,
+  });
+
+  const selectBlocked = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Struct({
+      constraint_id: Schema.String,
+      intent_id: Schema.String,
+      question: Schema.String,
+      goal_id: Schema.String,
+      goal_title: Schema.String,
+    }),
+    execute: (targetId) =>
+      sql`SELECT a.end_constraint_id AS constraint_id, i.id AS intent_id,
+                 i.question AS question, g.id AS goal_id, g.title AS goal_title
+            FROM attempts AS a
+            JOIN intents AS i ON i.id = a.intent_id
+            JOIN goals AS g ON g.id = i.goal_id
+           WHERE a.target_id = ${targetId} AND a.end_constraint_id IS NOT NULL
+           GROUP BY a.end_constraint_id, i.id
+           ORDER BY MIN(a.end_at), i.id`,
+  });
+
+  /** The intents each constraint of a target blocked, by constraint id. */
+  const blockedBy = (targetId: string) =>
+    inTx(selectBlocked(targetId)).pipe(
+      Effect.map((rows) => {
+        const by = new Map<string, BlockedIntent[]>();
+        for (const row of rows) {
+          const list = by.get(row.constraint_id) ?? [];
+          list.push({
+            intentId: row.intent_id,
+            question: row.question,
+            goalId: row.goal_id,
+            goalTitle: row.goal_title,
+          });
+          by.set(row.constraint_id, list);
+        }
+        return by;
+      }),
+    );
+
+  const selectRetired = SqlSchema.findAll({
+    Request: Schema.Struct({ goalId: Schema.String, from: Schema.Finite }),
+    Result: Schema.Struct({
+      id: Schema.String,
+      target_id: Schema.String,
+      node_id: Schema.NullOr(Schema.String),
+      rule: Schema.String,
+      intent_id: Schema.String,
+      question: Schema.String,
+    }),
+    execute: ({ goalId, from }) =>
+      sql`SELECT c.id AS id, c.target_id AS target_id, c.node_id AS node_id,
+                 c.rule AS rule, i.id AS intent_id, i.question AS question
+            FROM constraints AS c
+            JOIN attempts AS a ON a.end_constraint_id = c.id
+            JOIN intents AS i ON i.id = a.intent_id
+           WHERE i.goal_id = ${goalId} AND c.status = 'retired'
+             AND c.retired_at >= ${from}
+           GROUP BY c.id, i.id
+           ORDER BY c.retired_at, c.id, MIN(a.end_at), i.id`,
+  });
+
+  /**
+   * The constraints retired since `from` that intents of one goal ended blocked by, each
+   * with those intents: what the goal's next round is told may be explored again. A
+   * retired constraint that blocked nothing of the goal is not here, and a deleted one is
+   * never anywhere — its row is gone.
+   */
+  const constraintsRetiredSince = Effect.fn(
+    "ConstraintStore.constraintsRetiredSince",
+  )(function* (goalId: string, from: number) {
+    return yield* transaction(
+      Effect.gen(function* () {
+        const rows = yield* inTx(selectRetired({ goalId, from }));
+        const first = rows[0];
+        if (first === undefined) return [] as readonly RetiredConstraint[];
+        const reach = yield* loadReach(first.target_id);
+        const by = new Map<
+          string,
+          RetiredConstraint & { intents: BlockedOf[] }
+        >();
+        for (const row of rows) {
+          const entry = by.get(row.id) ?? {
+            constraintId: row.id,
+            rule: row.rule,
+            nodePath: reach.pathOf(row.node_id),
+            intents: [],
+          };
+          entry.intents.push({
+            intentId: row.intent_id,
+            question: row.question,
+          });
+          by.set(row.id, entry);
+        }
+        return [...by.values()] as readonly RetiredConstraint[];
+      }),
+    );
+  });
+
+  /** What the Constraints view lists ({@link ConstraintsView}). */
+  const constraintsView = Effect.fn("ConstraintStore.constraintsView")(
+    function* (targetId: string) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const revision = yield* constraintsRevision(targetId);
+          const reach = yield* loadReach(targetId);
+          const evidence = yield* evidenceOf(targetId);
+          const blocked = yield* blockedBy(targetId);
+          const running = yield* runningAttempts(targetId);
+          const proposers = new Map(
+            (yield* inTx(selectProposers(targetId))).map((row) => [
+              row.id,
+              row,
+            ]),
+          );
+          const approved = [
+            ...(yield* inTx(selectByStatus({ targetId, status: "approved" }))),
+          ].sort(inTreeOrder(reach));
+          const waiting = yield* inTx(
+            selectByStatus({ targetId, status: "operator_review" }),
+          );
+          const withButler = (yield* inTx(
+            selectByStatus({ targetId, status: "pending" }),
+          )).length;
+          const approvedById = new Map(approved.map((row) => [row.id, row]));
+          const viewOf = (row: ConstraintRow): ConstraintView => {
+            const proposer = proposers.get(row.id);
+            const duplicate =
+              row.duplicate_of === null
+                ? undefined
+                : approvedById.get(row.duplicate_of);
+            return {
+              id: row.id,
+              kind: isKind(row.kind) ? row.kind : "behavioural",
+              status:
+                row.status === "approved" ? "approved" : "operator_review",
+              rule: row.rule,
+              why: row.why,
+              nodePath: reach.pathOf(row.node_id),
+              proposer:
+                proposer === undefined
+                  ? null
+                  : {
+                      goalId: row.goal_id,
+                      goalTitle: proposer.goal_title,
+                      intentId: row.intent_id,
+                      intentQuestion: proposer.intent_question,
+                      attemptId: row.attempt_id,
+                      attemptNumber: proposer.attempt_number,
+                      harness: proposer.harness_instance_id,
+                      model: proposer.model_id,
+                    },
+              evidence: evidence.get(row.id) ?? [],
+              remark: row.remark,
+              duplicateOf:
+                duplicate === undefined
+                  ? null
+                  : {
+                      id: duplicate.id,
+                      rule: duplicate.rule,
+                      nodePath: reach.pathOf(duplicate.node_id),
+                      decidedBy:
+                        duplicate.decided_by === "butler"
+                          ? "butler"
+                          : duplicate.decided_by === "operator"
+                            ? "operator"
+                            : null,
+                      decidedAt: duplicate.decided_at,
+                    },
+              decidedBy:
+                row.status !== "approved"
+                  ? null
+                  : row.decided_by === "butler"
+                    ? "butler"
+                    : "operator",
+              decidedAt: row.status === "approved" ? row.decided_at : null,
+              createdAt: row.created_at,
+              editedAt: row.edited_at,
+              blocked: blocked.get(row.id) ?? [],
+              runningReached: running.filter((attempt) =>
+                reaches(reach, row.node_id, attempt.nodes),
+              ).length,
+            };
+          };
+          const groups: {
+            nodePath: string | null;
+            constraints: ConstraintView[];
+          }[] = [];
+          for (const row of approved) {
+            const view = viewOf(row);
+            const last = groups.at(-1);
+            if (last !== undefined && last.nodePath === view.nodePath)
+              last.constraints.push(view);
+            else groups.push({ nodePath: view.nodePath, constraints: [view] });
+          }
+          return {
+            targetId,
+            revision,
+            waiting: waiting.map(viewOf),
+            approved: groups,
+            withButler,
+            nodePaths: reach.order.map((node) => node.path),
+          } satisfies ConstraintsView;
+        }),
+      );
+    },
+  );
+
+  /**
+   * Every constraint of a target by id, whatever its status, with its rule as it reads now:
+   * what names the constraint an attempt's end cited. One that is not in it was deleted.
+   */
+  const constraintRules = (targetId: string) =>
+    query(
+      sql<{ id: string; rule: string }>`SELECT id, rule FROM constraints
+          WHERE target_id = ${targetId}`,
+    ).pipe(
+      Effect.map((rows) => new Map(rows.map((row) => [row.id, row.rule]))),
+    );
+
+  /** How many constraints wait for the operator: the rail's count. */
+  const waitingConstraintCount = (targetId: string) =>
+    query(
+      sql<{ count: number }>`SELECT COUNT(*) AS count FROM constraints
+          WHERE target_id = ${targetId} AND status = 'operator_review'`,
+    ).pipe(Effect.map((rows) => Number(rows[0]?.count ?? 0)));
+
+  /* ── Writes ────────────────────────────────────────────────────────────── */
+
+  /** The node a path names, as an id; null for the whole target. In the caller's transaction. */
+  const nodeOf = (
+    targetId: string,
+    constraintId: string,
+    path: string | null,
+  ) =>
+    Effect.gen(function* () {
+      if (path === null || path.trim() === "") return null;
+      const named = yield* deps.surface
+        .resolveSurfaceNodes(targetId, [path])
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "SurfaceRefused"
+              ? refused(
+                  "unknown_path",
+                  constraintId,
+                  `${error.detail} To put the constraint on the whole target, leave the node out. Nothing was saved.`,
+                  error.nearest,
+                )
+              : dbFailure("transaction")(error),
+          ),
+        );
+      return named[0]?.nodeId ?? null;
+    });
+
+  /** A constraint in one of `states`, or the refusal that says where it stands. */
+  const constraintIn = (
+    targetId: string,
+    id: string,
+    states: readonly ConstraintStatus[],
+    move: string,
+  ) =>
+    Effect.gen(function* () {
+      const found = yield* inTx(selectOne({ targetId, id }));
+      if (
+        Option.isNone(found) ||
+        found.value.status === "rejected" ||
+        found.value.status === "retired"
+      )
+        return yield* refused(
+          "unknown",
+          id,
+          `no constraint ${id} is on this target: it was never saved, or it was rejected, retired or deleted. Nothing was changed.`,
+        );
+      const status = isStatus(found.value.status)
+        ? found.value.status
+        : "pending";
+      if (!states.includes(status))
+        return yield* refused(
+          "wrong_state",
+          id,
+          status === "approved"
+            ? `constraint ${id} is already approved, so there is nothing to ${move}. Nothing was changed.`
+            : status === "pending"
+              ? `constraint ${id} is still with its goal's butler, so there is nothing to ${move} yet. Nothing was changed.`
+              : `constraint ${id} is waiting for the operator, so there is nothing to ${move}: approve or reject it first. Nothing was changed.`,
+        );
+      return found.value;
+    });
+
+  const selectReceipt = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: Schema.Struct({ request_hash: Schema.String }),
+    execute: (key) =>
+      sql`SELECT request_hash FROM command_receipts WHERE key = ${key}`,
+  });
+
+  const writeReceipt = (
+    key: string,
+    callerScope: string,
+    operation: string,
+    operationId: string,
+    requestHash: string,
+    result: unknown,
+    at: number,
+  ) =>
+    inTx(sql`INSERT INTO command_receipts (
+          key, caller_scope, operation, operation_id, request_hash, result, created_at
+        ) VALUES (
+          ${key}, ${callerScope}, ${operation}, ${operationId}, ${requestHash},
+          ${JSON.stringify(result)}, ${at}
+        )`);
+
+  const statusNow = (id: string) =>
+    inTx(
+      sql<{ status: string }>`SELECT status FROM constraints WHERE id = ${id}`,
+    ).pipe(
+      Effect.map((rows): ConstraintStatus | "deleted" => {
+        const status = rows[0]?.status;
+        return status !== undefined && isStatus(status) ? status : "deleted";
+      }),
+    );
+
+  const operatorEvent = (
+    targetId: string,
+    kind: string,
+    operation: string,
+    constraintId: string,
+    payload: Record<string, unknown>,
+    at: number,
+  ) =>
+    inTx(
+      deps.appendEvent({
+        kind,
+        targetId,
+        callerScope: `${targetId}/operator`,
+        intentId: null,
+        attemptId: null,
+        operation,
+        operationId: null,
+        subjectId: constraintId,
+        payload: { constraintId, ...payload },
+        recordedAt: at,
+      }),
+    );
+
+  /**
+   * A worker proposes a constraint: `pending`, for its goal's butler. A retry under the same
+   * operation id answers the same constraint, in the state it is in now, and writes
+   * nothing; the same id with other input is a conflict.
+   */
+  const proposeConstraint = Effect.fn("ConstraintStore.proposeConstraint")(
+    function* (
+      writer: {
+        readonly targetId: string;
+        readonly callerScope: string;
+        readonly intentId: string;
+        readonly attemptId: string;
+        /** The write-authority epoch its credential was minted against. */
+        readonly attemptFence: number;
+      },
+      input: {
+        readonly operationId: string;
+        readonly kind: ConstraintKind;
+        readonly nodePath: string | null;
+        readonly rule: string;
+        readonly why: string;
+        readonly evidence: readonly {
+          readonly kind: "observation" | "request";
+          readonly ref: string;
+        }[];
+      },
+    ) {
+      const key = `${writer.callerScope}:propose_constraint:${input.operationId}`;
+      const requestHash = hashOf({ scope: writer.callerScope, input });
+      const id = derivedConstraintId(writer.callerScope, input.operationId);
+      return yield* transaction(
+        Effect.gen(function* () {
+          const prior = yield* inTx(selectReceipt(key));
+          if (Option.isSome(prior)) {
+            if (prior.value.request_hash !== requestHash)
+              return yield* refused(
+                "conflict",
+                id,
+                "this operation_id was already used with different input; use a new operation_id for a new constraint",
+              );
+            return { id, status: yield* statusNow(id), replayed: true };
+          }
+          // A proposal is a write: only a running attempt that still holds its fence and
+          // has not ended makes one.
+          const attempt = yield* inTx(
+            sql<{
+              status: string;
+              write_fence: number;
+              end_at: number | null;
+            }>`SELECT status, write_fence, end_at FROM attempts
+                WHERE id = ${writer.attemptId} AND target_id = ${writer.targetId}
+                  AND intent_id = ${writer.intentId}`,
+          );
+          const held = attempt[0];
+          if (
+            held === undefined ||
+            held.status !== "running" ||
+            held.end_at !== null ||
+            Number(held.write_fence) !== writer.attemptFence
+          )
+            return yield* refused(
+              "stale",
+              id,
+              `attempt ${writer.attemptId} no longer holds write authority${held === undefined ? "" : held.end_at !== null ? ": it was ended with end_attempt" : held.status !== "running" ? `: it is ${held.status}` : ": this credential was superseded"}, so this constraint was NOT proposed`,
+            );
+          if (input.kind === "behavioural" && input.evidence.length === 0)
+            return yield* refused(
+              "evidence",
+              id,
+              "a behavioural constraint says how the target behaves, so it cites what showed that: at least one observation (observation_id) or stored request (caido_id) in evidence. Record what you saw with record_observation first if you have not. Nothing was saved.",
+            );
+          for (const each of input.evidence) {
+            if (each.kind !== "observation") continue;
+            const source = yield* inTx(
+              sql<{
+                id: string;
+              }>`SELECT id FROM counted_observations AS observations
+                  WHERE id = ${each.ref} AND target_id = ${writer.targetId}`,
+            );
+            if (source.length === 0)
+              return yield* refused(
+                "evidence",
+                id,
+                `no observation '${each.ref}' is recorded on this target. Name an observation id as record_observation returned it. Nothing was saved.`,
+              );
+          }
+          const nodeId = yield* nodeOf(writer.targetId, id, input.nodePath);
+          const now = yield* Clock.currentTimeMillis;
+          const goal = yield* inTx(
+            sql<{ goal_id: string | null }>`SELECT goal_id FROM intents
+                WHERE id = ${writer.intentId}`,
+          );
+          const goalId = goal[0]?.goal_id ?? null;
+          yield* inTx(sql`INSERT INTO constraints (
+                id, target_id, node_id, kind, rule, why, status, created_by, goal_id,
+                intent_id, attempt_id, caller_scope, operation_id, created_at
+              ) VALUES (
+                ${id}, ${writer.targetId}, ${nodeId}, ${input.kind}, ${input.rule},
+                ${input.why}, 'pending', 'worker', ${goalId}, ${writer.intentId},
+                ${writer.attemptId}, ${writer.callerScope}, ${input.operationId}, ${now}
+              )`);
+          for (const [position, each] of input.evidence.entries()) {
+            yield* inTx(sql`INSERT INTO constraint_evidence
+                  (constraint_id, position, kind, ref)
+                VALUES (${id}, ${position}, ${each.kind}, ${each.ref})`);
+          }
+          yield* writeReceipt(
+            key,
+            writer.callerScope,
+            "propose_constraint",
+            input.operationId,
+            requestHash,
+            { id },
+            now,
+          );
+          yield* inTx(
+            deps.appendEvent({
+              kind: "constraint.proposed",
+              targetId: writer.targetId,
+              callerScope: writer.callerScope,
+              intentId: writer.intentId,
+              attemptId: writer.attemptId,
+              operation: "propose_constraint",
+              operationId: input.operationId,
+              subjectId: id,
+              payload: {
+                constraintId: id,
+                goalId,
+                kind: input.kind,
+                nodePath: input.nodePath,
+                rule: input.rule,
+                why: input.why,
+                evidence: input.evidence,
+              },
+              recordedAt: now,
+            }),
+          );
+          return { id, status: "pending" as const, replayed: false };
+        }),
+      );
+    },
+  );
+
+  /**
+   * The one place a constraint becomes approved, in the caller's transaction: the row, the
+   * revision, and who to tell.
+   */
+  const approveRow = Effect.fnUntraced(function* (
+    targetId: string,
+    row: ConstraintRow,
+    by: "operator" | "butler",
+    wording: { readonly rule: string; readonly why: string | null },
+    remark: string | null,
+    at: number,
+  ) {
+    yield* inTx(sql`UPDATE constraints
+          SET status = 'approved', rule = ${wording.rule}, why = ${wording.why},
+              decided_by = ${by}, decided_at = ${at},
+              remark = COALESCE(${remark}, remark)
+        WHERE id = ${row.id}`);
+    const revision = yield* bumpRevision(targetId);
+    const reach = yield* loadReach(targetId);
+    const notices = yield* noticesFor(
+      targetId,
+      reach,
+      undefined,
+      { nodeId: row.node_id },
+      false,
+    );
+    return {
+      id: row.id,
+      revision,
+      constraint: givenOf(reach, { ...row, rule: wording.rule }),
+      notices,
+    } satisfies ConstraintChange;
+  });
+
+  /**
+   * The butler judges one pending constraint of its goal: approves it, hands it to the
+   * operator, or marks it a duplicate of an approved one (which hands it to the operator to
+   * discard). It never approves a `policy`: only the operator does.
+   */
+  const judgeConstraint = Effect.fn("ConstraintStore.judgeConstraint")(
+    function* (
+      judge: {
+        readonly targetId: string;
+        readonly callerScope: string;
+        readonly goalId: string;
+        readonly roundId: string;
+        /** The round's fence when the butler's stage began. */
+        readonly roundFence: number;
+      },
+      input: {
+        readonly operationId: string;
+        readonly constraintId: string;
+        readonly decision: "approve" | "to_operator" | "duplicate";
+        readonly duplicateOf: string | null;
+        readonly remark: string | null;
+      },
+    ) {
+      const key = `${judge.callerScope}:judge_constraint:${input.operationId}`;
+      const requestHash = hashOf({ scope: judge.callerScope, input });
+      const id = input.constraintId;
+      return yield* transaction(
+        Effect.gen(function* () {
+          const prior = yield* inTx(selectReceipt(key));
+          if (Option.isSome(prior)) {
+            if (prior.value.request_hash !== requestHash)
+              return yield* refused(
+                "conflict",
+                id,
+                "this operation_id was already used with different input; use a new operation_id for a new judgement",
+              );
+            return {
+              id,
+              status: yield* statusNow(id),
+              replayed: true,
+              change: undefined as ConstraintChange | undefined,
+            };
+          }
+          // A judgement is a write: only the butler of a running round that still holds
+          // its fence makes one.
+          const round = yield* inTx(
+            sql<{
+              status: string;
+              write_fence: number;
+            }>`SELECT status, write_fence FROM planner_rounds
+                WHERE id = ${judge.roundId} AND goal_id = ${judge.goalId}
+                  AND target_id = ${judge.targetId}`,
+          );
+          if (
+            round[0]?.status !== "running" ||
+            Number(round[0].write_fence) !== judge.roundFence
+          )
+            return yield* refused(
+              "stale",
+              id,
+              `round ${judge.roundId} no longer holds write authority${round[0] === undefined ? "" : round[0].status !== "running" ? `: it is ${round[0].status}` : ": it was superseded"}, so nothing was judged`,
+            );
+          const found = yield* inTx(
+            selectOne({ targetId: judge.targetId, id }),
+          );
+          if (
+            Option.isNone(found) ||
+            found.value.status !== "pending" ||
+            found.value.goal_id !== judge.goalId
+          )
+            return yield* refused(
+              "unknown",
+              id,
+              `no constraint ${id} waits for you: your inbox lists the pending constraints of this goal's workers by id, and one you already judged is no longer among them. Nothing was changed.`,
+            );
+          const row = found.value;
+          const now = yield* Clock.currentTimeMillis;
+          let change: ConstraintChange | undefined;
+          let status: ConstraintStatus;
+          if (input.decision === "approve") {
+            if (row.kind === "policy")
+              return yield* refused(
+                "policy",
+                id,
+                `constraint ${id} is a policy rule: it narrows what may be tested, and only the operator approves those. Send it on with decision "to_operator". Nothing was changed.`,
+              );
+            change = yield* approveRow(
+              judge.targetId,
+              row,
+              "butler",
+              { rule: row.rule, why: row.why },
+              input.remark,
+              now,
+            );
+            status = "approved";
+          } else {
+            if (input.decision === "duplicate") {
+              const other =
+                input.duplicateOf === null
+                  ? Option.none<ConstraintRow>()
+                  : yield* inTx(
+                      selectOne({
+                        targetId: judge.targetId,
+                        id: input.duplicateOf,
+                      }),
+                    );
+              if (Option.isNone(other) || other.value.status !== "approved")
+                return yield* refused(
+                  "invalid",
+                  id,
+                  `a duplicate names the approved constraint it repeats, in duplicate_of, by its id as your inbox lists it${input.duplicateOf === null ? "" : ` — '${input.duplicateOf}' is not an approved constraint of this target`}. Nothing was changed.`,
+                );
+            }
+            yield* inTx(sql`UPDATE constraints
+                  SET status = 'operator_review', remark = ${input.remark},
+                      duplicate_of = ${input.decision === "duplicate" ? input.duplicateOf : null}
+                WHERE id = ${id}`);
+            status = "operator_review";
+          }
+          yield* writeReceipt(
+            key,
+            judge.callerScope,
+            "judge_constraint",
+            input.operationId,
+            requestHash,
+            { id },
+            now,
+          );
+          yield* inTx(
+            deps.appendEvent({
+              kind: "constraint.judged",
+              targetId: judge.targetId,
+              callerScope: judge.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "judge_constraint",
+              operationId: input.operationId,
+              subjectId: id,
+              payload: {
+                constraintId: id,
+                goalId: judge.goalId,
+                decision: input.decision,
+                duplicateOf: input.duplicateOf,
+                remark: input.remark,
+                rule: row.rule,
+                ...(change === undefined ? {} : { revision: change.revision }),
+              },
+              recordedAt: now,
+            }),
+          );
+          return { id, status, replayed: false, change };
+        }),
+      );
+    },
+  );
+
+  /** The operator writes a constraint: approved on save. */
+  const writeConstraint = Effect.fn("ConstraintStore.writeConstraint")(
+    function* (
+      targetId: string,
+      draft: {
+        readonly nodePath: string | null;
+        readonly kind: ConstraintKind;
+        readonly rule: string;
+        readonly why: string | null;
+      },
+    ) {
+      const id = prefixed("con");
+      return yield* transaction(
+        Effect.gen(function* () {
+          const nodeId = yield* nodeOf(targetId, id, draft.nodePath);
+          const now = yield* Clock.currentTimeMillis;
+          yield* inTx(sql`INSERT INTO constraints (
+                id, target_id, node_id, kind, rule, why, status, created_by,
+                decided_by, created_at, decided_at
+              ) VALUES (
+                ${id}, ${targetId}, ${nodeId}, ${draft.kind}, ${draft.rule},
+                ${draft.why}, 'approved', 'operator', 'operator', ${now}, ${now}
+              )`);
+          const revision = yield* bumpRevision(targetId);
+          const reach = yield* loadReach(targetId);
+          const constraint: GivenConstraint = {
+            id,
+            kind: draft.kind,
+            rule: draft.rule,
+            nodePath: reach.pathOf(nodeId),
+          };
+          const notices = yield* noticesFor(
+            targetId,
+            reach,
+            undefined,
+            { nodeId },
+            false,
+          );
+          yield* operatorEvent(
+            targetId,
+            "constraint.written",
+            "write_constraint",
+            id,
+            { ...constraint, why: draft.why, revision },
+            now,
+          );
+          return {
+            id,
+            revision,
+            constraint,
+            notices,
+          } satisfies ConstraintChange;
+        }),
+      );
+    },
+  );
+
+  /** The operator approves one that waits for them, as proposed or in their own words. */
+  const approveConstraint = Effect.fn("ConstraintStore.approveConstraint")(
+    function* (
+      targetId: string,
+      id: string,
+      edits: {
+        readonly rule?: string | undefined;
+        readonly why?: string | null | undefined;
+      } = {},
+    ) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const row = yield* constraintIn(
+            targetId,
+            id,
+            ["operator_review"],
+            "approve",
+          );
+          const now = yield* Clock.currentTimeMillis;
+          const wording = {
+            rule: edits.rule ?? row.rule,
+            why: edits.why === undefined ? row.why : edits.why,
+          };
+          const change = yield* approveRow(
+            targetId,
+            row,
+            "operator",
+            wording,
+            null,
+            now,
+          );
+          yield* operatorEvent(
+            targetId,
+            "constraint.approved",
+            "approve_constraint",
+            id,
+            {
+              ...change.constraint,
+              revision: change.revision,
+              ...(wording.rule === row.rule ? {} : { proposedRule: row.rule }),
+            },
+            now,
+          );
+          return change;
+        }),
+      );
+    },
+  );
+
+  /**
+   * The operator rejects one that waits for them, with a reason. The revision does not move:
+   * no agent was ever given it.
+   */
+  const rejectConstraint = Effect.fn("ConstraintStore.rejectConstraint")(
+    function* (targetId: string, id: string, reason: string) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const row = yield* constraintIn(
+            targetId,
+            id,
+            ["operator_review"],
+            "reject",
+          );
+          const now = yield* Clock.currentTimeMillis;
+          yield* inTx(sql`UPDATE constraints
+                SET status = 'rejected', reject_reason = ${reason}, decided_by = 'operator',
+                    decided_at = ${now}
+              WHERE id = ${id}`);
+          yield* operatorEvent(
+            targetId,
+            "constraint.rejected",
+            "reject_constraint",
+            id,
+            { rule: row.rule, kind: row.kind, reason },
+            now,
+          );
+          return { id };
+        }),
+      );
+    },
+  );
+
+  /** Changes an approved rule's wording. A new revision; the same wording is no change. */
+  const editConstraint = Effect.fn("ConstraintStore.editConstraint")(function* (
+    targetId: string,
+    id: string,
+    wording: {
+      readonly rule: string;
+      readonly why?: string | null | undefined;
+    },
+  ) {
+    return yield* transaction(
+      Effect.gen(function* () {
+        const row = yield* constraintIn(targetId, id, ["approved"], "edit");
+        const why = wording.why === undefined ? row.why : wording.why;
+        const reach = yield* loadReach(targetId);
+        const reworded = wording.rule !== row.rule;
+        if (!reworded && why === row.why)
+          return {
+            id,
+            revision: yield* constraintsRevision(targetId),
+            constraint: givenOf(reach, row),
+            notices: [],
+          } satisfies ConstraintChange;
+        const now = yield* Clock.currentTimeMillis;
+        yield* inTx(sql`UPDATE constraints
+                SET rule = ${wording.rule}, why = ${why}, edited_at = ${now}
+              WHERE id = ${id}`);
+        const revision = yield* bumpRevision(targetId);
+        const constraint = givenOf(reach, { ...row, rule: wording.rule });
+        const at = { nodeId: row.node_id };
+        const notices = yield* noticesFor(targetId, reach, at, at, reworded);
+        yield* operatorEvent(
+          targetId,
+          "constraint.edited",
+          "edit_constraint",
+          id,
+          { ...constraint, why, previousRule: row.rule, revision },
+          now,
+        );
+        return { id, revision, constraint, notices } satisfies ConstraintChange;
+      }),
+    );
+  });
+
+  /**
+   * Moves an approved rule to another node, or to the whole target. A new revision: the
+   * workers it reaches now are told it applies, those it no longer reaches that it does not.
+   */
+  const moveConstraint = Effect.fn("ConstraintStore.moveConstraint")(function* (
+    targetId: string,
+    id: string,
+    nodePath: string | null,
+  ) {
+    return yield* transaction(
+      Effect.gen(function* () {
+        const row = yield* constraintIn(targetId, id, ["approved"], "move");
+        const nodeId = yield* nodeOf(targetId, id, nodePath);
+        const reach = yield* loadReach(targetId);
+        if (nodeId === row.node_id)
+          return {
+            id,
+            revision: yield* constraintsRevision(targetId),
+            constraint: givenOf(reach, row),
+            notices: [],
+          } satisfies ConstraintChange;
+        const now = yield* Clock.currentTimeMillis;
+        yield* inTx(sql`UPDATE constraints
+                SET node_id = ${nodeId}, edited_at = ${now} WHERE id = ${id}`);
+        const revision = yield* bumpRevision(targetId);
+        const constraint = givenOf(reach, { ...row, node_id: nodeId });
+        const notices = yield* noticesFor(
+          targetId,
+          reach,
+          { nodeId: row.node_id },
+          { nodeId },
+          false,
+        );
+        yield* operatorEvent(
+          targetId,
+          "constraint.moved",
+          "move_constraint",
+          id,
+          { ...constraint, from: reach.pathOf(row.node_id), revision },
+          now,
+        );
+        return { id, revision, constraint, notices } satisfies ConstraintChange;
+      }),
+    );
+  });
+
+  /**
+   * Retires an approved rule: given to no agent from now on, and the workers running where
+   * it reached are told it no longer applies. The next round's briefing names the intents
+   * that ended blocked by it (`whatChangedSince` reads `retired_at`).
+   */
+  const retireConstraint = Effect.fn("ConstraintStore.retireConstraint")(
+    function* (targetId: string, id: string) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const row = yield* constraintIn(targetId, id, ["approved"], "retire");
+          const now = yield* Clock.currentTimeMillis;
+          yield* inTx(sql`UPDATE constraints
+                SET status = 'retired', retired_at = ${now} WHERE id = ${id}`);
+          const revision = yield* bumpRevision(targetId);
+          const reach = yield* loadReach(targetId);
+          const constraint = givenOf(reach, row);
+          const notices = yield* noticesFor(
+            targetId,
+            reach,
+            { nodeId: row.node_id },
+            undefined,
+            false,
+          );
+          yield* operatorEvent(
+            targetId,
+            "constraint.retired",
+            "retire_constraint",
+            id,
+            { ...constraint, revision },
+            now,
+          );
+          return {
+            id,
+            revision,
+            constraint,
+            notices,
+          } satisfies ConstraintChange;
+        }),
+      );
+    },
+  );
+
+  /**
+   * Deletes a constraint that is approved or waits for the operator: the row and its
+   * citations go, and **no agent is told** — not a running worker, not the next briefing. An
+   * attempt that ended on it keeps the id. Deleting an approved one is a new revision.
+   */
+  const deleteConstraint = Effect.fn("ConstraintStore.deleteConstraint")(
+    function* (targetId: string, id: string) {
+      return yield* transaction(
+        Effect.gen(function* () {
+          const row = yield* constraintIn(
+            targetId,
+            id,
+            ["approved", "operator_review"],
+            "delete",
+          );
+          const now = yield* Clock.currentTimeMillis;
+          const reach = yield* loadReach(targetId);
+          yield* inTx(
+            sql`DELETE FROM constraint_evidence WHERE constraint_id = ${id}`,
+          );
+          // One that names it as its duplicate no longer has an approved rule to show.
+          yield* inTx(
+            sql`UPDATE constraints SET duplicate_of = NULL WHERE duplicate_of = ${id}`,
+          );
+          yield* inTx(sql`DELETE FROM constraints WHERE id = ${id}`);
+          const revision =
+            row.status === "approved"
+              ? yield* bumpRevision(targetId)
+              : yield* constraintsRevision(targetId);
+          const constraint = givenOf(reach, row);
+          yield* operatorEvent(
+            targetId,
+            "constraint.deleted",
+            "delete_constraint",
+            id,
+            { ...constraint, status: row.status, revision },
+            now,
+          );
+          return {
+            id,
+            revision,
+            constraint,
+            notices: [],
+          } satisfies ConstraintChange;
+        }),
+      );
+    },
+  );
+
+  return {
+    constraintsRevision,
+    approvedConstraints,
+    constraintsForIntent,
+    readConstraints,
+    constraintsForButler,
+    /** Stamps a new attempt with what its prompt holds; inside the caller's transaction. */
+    writeAttemptConstraints,
+    constraintsForAttempt,
+    constraintsRetiredSince,
+    constraintsView,
+    constraintRules,
+    waitingConstraintCount,
+    proposeConstraint,
+    judgeConstraint,
+    writeConstraint,
+    approveConstraint,
+    rejectConstraint,
+    editConstraint,
+    moveConstraint,
+    retireConstraint,
+    deleteConstraint,
+  };
+});
+
+export type ConstraintOperations = Effect.Success<
+  ReturnType<typeof makeConstraintOperations>
+>;

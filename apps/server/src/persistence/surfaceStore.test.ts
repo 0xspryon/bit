@@ -3283,6 +3283,30 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
     readonly rows: readonly { readonly observationId: string }[];
   }) => read.rows.map((row) => row.observationId);
 
+  test("an observation recorded on a node and on a node under it is counted below that node too: on it 1, on or below it 1, strictly below it 1 (ST3a review 1, F1)", async () => {
+    const counts = await withSeeded((store) =>
+      Effect.gen(function* () {
+        // One observation that tested the host itself and an operation under it.
+        yield* observe(store, CALLER, [
+          { path: "/", relation: "tested" },
+          { path: "/api/orders/1", method: "GET", relation: "tested" },
+        ]);
+        return (yield* store.surfaceStructure("goal-1")).map(
+          (node) =>
+            `${node.path} ${String(node.observations)}/${String(node.observationsBelow)}/${String(node.observationsUnder)}`,
+        );
+      }),
+    );
+    // The difference of the first two is 0 on the host; one observation is below it.
+    expect(counts).toEqual([
+      `${HOST} 1/1/1`,
+      `${HOST}/api 0/1/1`,
+      `${HOST}/api/orders 0/1/1`,
+      `${HOST}/api/orders/{id} 0/1/1`,
+      `${ORDERS} 1/1/0`,
+    ]);
+  });
+
   test("a node read is what the goal recorded on that node alone, oldest first — what tested it, never what only passed through, never another goal's — and names the nodes under it that hold more; an ancestor read is what is on the ancestors themselves, nearest first, to the host or as far as asked", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
@@ -3365,6 +3389,9 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
           `${String(node.depth)} ${node.path} ${String(node.observations)}/${String(node.observationsBelow)} i${String(node.intents)}/${String(node.intentsBelow)}`;
         return {
           whole: (yield* store.surfaceStructure("goal-1")).map(line),
+          under: (yield* store.surfaceStructure("goal-1")).map(
+            (node) => `${node.path} ${String(node.observationsUnder)}`,
+          ),
           theirs: (yield* store.surfaceStructure("goal-9"))
             .filter((node) => node.observationsBelow > 0 || node.intents > 0)
             .map(line),
@@ -3396,6 +3423,18 @@ describe("what is recorded on a node, and the structure (surface tree ST2)", () 
       `4 ${ORDERS} 2/2 i1/1`,
       `1 ${HOST}/login 0/0 i0/0`,
       `2 POST ${HOST}/login 0/0 i0/0`,
+    ]);
+    // What is recorded strictly below each node, each observation once.
+    expect(read.under).toEqual([
+      `${HOST} 2`,
+      `${HOST}/api 2`,
+      `${HOST}/api/cart 1`,
+      `POST ${HOST}/api/cart 0`,
+      `${HOST}/api/orders 2`,
+      `${HOST}/api/orders/{id} 2`,
+      `${ORDERS} 0`,
+      `${HOST}/login 0`,
+      `POST ${HOST}/login 0`,
     ]);
     // Another goal sees its own one observation and none of this goal's intents.
     expect(read.theirs).toEqual([

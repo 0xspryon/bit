@@ -81,7 +81,7 @@ describe("a handler set that is not the list is refused", () => {
     expect(
       handlerMismatch("worker", ["record_observation", "record_asset"]),
     ).toBe(
-      "the worker endpoint's handlers are not its role's tool list: listed with no handler: read_task, register_fact, list_assets, read_intent, list_attempts, read_attempt, read_node_observations, read_ancestor_observations, read_observation, end_attempt",
+      "the worker endpoint's handlers are not its role's tool list: listed with no handler: read_task, propose_constraint, list_assets, read_constraints, read_intent, list_attempts, read_attempt, read_node_observations, read_ancestor_observations, read_observation, end_attempt",
     );
   });
 
@@ -145,7 +145,7 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
       );
   });
 
-  test("each retired tool's sentence is for a tool its role no longer lists, and names the butler", () => {
+  test("each retired tool's sentence is for a tool its role no longer lists, and says whose duty it is now or what replaces it", () => {
     for (const [role, tools] of Object.entries(RETIRED_ROLE_TOOLS)) {
       for (const [tool, sentence] of Object.entries(tools ?? {})) {
         expect(
@@ -154,14 +154,35 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
           ).includes(tool),
         ).toBe(false);
         expect(sentence).toContain(tool);
+        if (tool === "register_fact") {
+          // What replaces it (surface tree ST3b-2), in every role's sentence.
+          expect(sentence).toContain("record_observation");
+          expect(sentence).toContain("propose_constraint");
+        }
         // Whose duty it is now, not merely the word somewhere in the sentence.
-        expect(sentence).toContain("is the butler's duty");
+        else expect(sentence).toContain("is the butler's duty");
       }
     }
     expect(Object.keys(RETIRED_ROLE_TOOLS.main ?? {}).sort()).toEqual([
+      "register_fact",
       "steer_attempt",
       "stop_attempt",
     ]);
+    // Every role that had register_fact answers a stale call of it; the two that never
+    // had it (the importer, the triager) and the butler do not.
+    expect(
+      Object.entries(RETIRED_ROLE_TOOLS)
+        .filter(([, tools]) => tools?.["register_fact"] !== undefined)
+        .map(([role]) => role)
+        .sort(),
+    ).toEqual(["challenger", "goal", "main", "worker"]);
+    for (const role of Object.keys(ROLE_TOOLS))
+      expect([
+        role,
+        (
+          ROLE_TOOLS[role as keyof typeof ROLE_TOOLS] as readonly string[]
+        ).includes("register_fact"),
+      ]).toEqual([role, false]);
   });
 
   test("the answer to a stale call: only a tools/call with an id naming a retired tool gets one", () => {

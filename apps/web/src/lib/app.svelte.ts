@@ -111,6 +111,7 @@ import { GoalSettingsState } from "./goalSettings.svelte";
 import { AgentFolderState } from "./agentFolder.svelte";
 import { BriefFolderState } from "./briefFolder.svelte";
 import { FactsState } from "./facts.svelte";
+import { ConstraintsState } from "./constraints.svelte";
 import { TriageState } from "./triage.svelte";
 import {
   DEFAULT_GOAL_TAB,
@@ -787,6 +788,23 @@ export class App {
       },
     }))(this),
   );
+  /** The target's constraints (surface tree ST3b-2), as the server last said. */
+  readonly constraints = new ConstraintsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
   /**
    * A pending positive's actions and a check session's read (findings loop F4). A decision
    * may complete an intent or reopen it, so the open goal's intents are read again after one.
@@ -908,6 +926,8 @@ export class App {
   #goalsRefresh: (() => void) | undefined;
   /** The pending re-read of the target's facts ({@link #refreshFactsFor}), or none. */
   #factsRefresh: (() => void) | undefined;
+  /** The pending re-read of the target's constraints, or none. */
+  #constraintsRefresh: (() => void) | undefined;
   /**
    * The order the rail's counts were asked for in, by every read that carries them — the
    * page's and the rail's own — and the newest whose answer has been applied. An answer
@@ -1713,12 +1733,12 @@ export class App {
    */
   navCount(id: string): number | undefined {
     if (id === "goals") return this.goalCount;
-    if (id === "facts") {
-      // A11: the facts waiting for review, as a quiet number; with none waiting, no count.
-      // The page's own answer once it was read, else the count the target opened with.
-      const pending =
-        this.facts.pendingCount ?? this.viewCounts?.pendingFacts ?? 0;
-      return pending > 0 ? pending : undefined;
+    if (id === "constraints") {
+      // The constraints that wait for the operator (surface tree ST3b-2); with none
+      // waiting, no count. The view's own answer once it was read, else the count the
+      // target opened with.
+      const waiting = this.#constraintsWaiting();
+      return waiting > 0 ? waiting : undefined;
     }
     if (id === "observations") return this.viewCounts?.observations;
     if (id === "assets") return this.viewCounts?.assets;
@@ -1740,12 +1760,21 @@ export class App {
    * warning colour, with a dot, and the dot is on the hidden rail's toggle too.
    */
   navWaiting(id: string): boolean {
+    // A constraint that waits is given to no agent until the operator decides it.
+    if (id === "constraints") return this.#constraintsWaiting() > 0;
     if (id !== "agent-sessions") return false;
     const counts = this.agentSessionCounts;
     return (
       counts !== undefined &&
       counts.targetId === this.viewTargetId &&
       counts.needsYou > 0
+    );
+  }
+
+  /** How many constraints wait for the operator on the open target. */
+  #constraintsWaiting(): number {
+    return (
+      this.constraints.waitingCount ?? this.viewCounts?.waitingConstraints ?? 0
     );
   }
 
@@ -2739,6 +2768,10 @@ export class App {
     if (id === "facts" && this.viewTargetId !== "") {
       void this.facts.load(this.viewTargetId);
     }
+    // Read on every visit: workers propose constraints while the operator is elsewhere.
+    if (id === "constraints" && this.viewTargetId !== "") {
+      void this.constraints.load(this.viewTargetId);
+    }
     // Read on every visit: "what is running right now" is the one question this list answers.
     if (id === "agent-sessions" && this.viewTargetId !== "") {
       void this.loadHarnesses();
@@ -2802,6 +2835,7 @@ export class App {
     this.openBriefMoment = "";
     this.briefFolder.clear();
     this.facts.clear();
+    this.constraints.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
     this.goalPinning = [];
@@ -7278,6 +7312,7 @@ export class App {
     this.#refreshPlanRoundsFor(targetId, frame);
     this.#refreshPlannerChannelsFor(targetId, frame);
     this.#refreshFactsFor(targetId, frame);
+    this.#refreshConstraintsFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
 
@@ -7352,13 +7387,12 @@ export class App {
   }
 
   /**
-   * Re-reads the target's facts when the record says one moved (F2 review 1, L1): an agent
-   * saved one for review, or one was written, approved, declined, edited or retired — here,
-   * over the API or in another tab. Whatever screen is open: the rail's count of facts
-   * waiting is the one sign that something waits, and the open Facts page shows the answer.
+   * Re-reads the target's facts when the record says one moved (F2 review 1, L1): one was
+   * written, edited or retired — here, over the API or in another tab — so the open Facts
+   * page shows the answer.
    *
-   * Debounced by {@link GOALS_REFRESH_MS} (several facts declined together are one read), and
-   * only once the history has arrived, for {@link #refreshIntentsFor}'s reason.
+   * Debounced by {@link GOALS_REFRESH_MS}, and only once the history has arrived, for
+   * {@link #refreshIntentsFor}'s reason.
    */
   #refreshFactsFor(targetId: string, frame: LiveItem) {
     if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
@@ -7367,6 +7401,27 @@ export class App {
     this.#factsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
       this.#factsRefresh = undefined;
       if (this.viewTargetId === targetId) void this.facts.load(targetId);
+    });
+  }
+
+  /**
+   * Re-reads the target's constraints when the record says one moved (surface tree
+   * ST3b-2): a worker proposed one, a butler judged one, or the operator decided, edited,
+   * moved, retired or deleted one — here, over the API or in another tab. Whatever screen
+   * is open: the rail's count of constraints waiting is the one sign that something waits,
+   * and the open Constraints view shows the answer.
+   *
+   * Debounced by {@link GOALS_REFRESH_MS}, and only once the history has arrived, for
+   * {@link #refreshIntentsFor}'s reason.
+   */
+  #refreshConstraintsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record" || !frame.kind.startsWith("constraint."))
+      return;
+    if (this.#constraintsRefresh !== undefined) return;
+    this.#constraintsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#constraintsRefresh = undefined;
+      if (this.viewTargetId === targetId) void this.constraints.load(targetId);
     });
   }
 

@@ -52,6 +52,11 @@
  */
 import type { PromptTemplate } from "@bit/contracts";
 
+import {
+  BUTLER_CONSTRAINTS_RULE,
+  CHALLENGER_CONSTRAINTS_RULE,
+  MAIN_CONSTRAINTS_RULE,
+} from "./constraints";
 import { FACTS_BLOCK, factsBlock } from "./facts";
 import { block, text, type TemplateSpec } from "./template";
 
@@ -337,8 +342,10 @@ the intents it became — ones you promote in this round or ones already under t
 goal — or declined, saying why. record_round_disposition is refused while any of
 them is unresolved. A note is an idea the operator wants considered, not an order:
 declining one with a real reason is a legitimate answer. The one exception: when the
-briefing opens with THE BUTLER DID NOT FINISH IN THIS ROUND, what that line says
-about the notes holds in place of this rule.
+briefing says THE BUTLER DID NOT FINISH IN THIS ROUND — the first line under "Why
+this round started and what changed" — no note is resolved in that round:
+resolve_planner_note is refused, every note waits for the next round's butler, and
+record_round_disposition is not refused over them.
 
 QUESTIONS TO THE OPERATOR
 
@@ -355,7 +362,8 @@ When the briefing has a "Running now" section, workers are testing those intents
 this goal while you plan: one line an intent. Do not promote the same work again.
 read_attempt(attempt_id) reads one in detail. You do not steer or stop a worker: that
 is the butler's work, the stage that runs before the challengers.
-`),
+
+${MAIN_CONSTRAINTS_RULE}`),
   block("worker_files"),
   block("worker_skills"),
   text(`WHAT TO AVOID
@@ -384,7 +392,8 @@ operator can simply run again.
 ];
 
 /** The disposition step: the main agent's output format. */
-export const ROUND_OUTPUT_FORMAT = `4. Resolve every note the briefing lists, then call record_round_disposition
+export const ROUND_OUTPUT_FORMAT = `4. Resolve every note the briefing lists (none in a round whose butler did not
+   finish), then call record_round_disposition
    exactly once, last. THIS IS NOT OPTIONAL. A round
    that promotes intents and records no disposition leaves nobody able to tell whether
    you finished. Record it even if you promoted nothing — 'waiting' and
@@ -509,6 +518,7 @@ HOW TO WORK
    agent resolves notes, and only it asks the operator questions.`),
   block("output_format"),
   text(`
+${CHALLENGER_CONSTRAINTS_RULE}
 If your tools are not in your tool list, say plainly that the challenger tools were
 not available and stop: drafts in prose are not read by anybody.
 `),
@@ -570,7 +580,8 @@ export const BUTLER_OPENING = [
   text(`You are the butler of a planner round in bit, a security-testing tool. You run first
 in one planner round on goal {{ V.goal_id }}, before the challengers and the main
 agent, each in its own session. Your work is housekeeping: the workers of this goal
-that are running now, and the notes the operator left for the planner. You plan
+that are running now, the notes the operator left for the planner, and the constraints
+its workers proposed. You plan
 nothing: you create no intent, save no draft and record no disposition.
 
 The stages after you never read what you write. They see what you changed: a worker
@@ -579,11 +590,13 @@ steered or stopped, a note resolved. Hand on state, not prose.
 HOW TO WORK
 
 1. Read your task with bit_read_task. Its briefing is your inbox: every worker of this
-   goal running now, and every operator note not yet resolved. Either list may be
-   empty.
-2. Go through the workers running now (WORKERS RUNNING NOW, below).
+   goal running now, every operator note not yet resolved, the constraints its
+   workers proposed and the approved constraints. Any of the lists may be empty.
+2. Go through the workers running now (WORKERS RUNNING NOW and CONSTRAINTS AND THE
+   WORKERS RUNNING NOW, below).
 3. Go through the operator's notes (NOTES FROM THE OPERATOR, below).
-4. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
+4. Judge the constraint proposals (CONSTRAINT PROPOSALS, below).
+5. Stop. Say in one line what you did, or that nothing needed doing: on most rounds
    nothing does, and that is a legitimate answer.
 
 WORKERS RUNNING NOW
@@ -622,6 +635,7 @@ A note that is both: carry out its housekeeping part and leave it unresolved. A 
 you cannot carry out with your own tools, or cannot place: leave it unresolved. A note
 left for the main agent loses nothing; a direction you resolved is lost.
 
+${BUTLER_CONSTRAINTS_RULE}
 IF YOUR TOOLS ARE NOT THERE
 
 If steer_attempt and resolve_planner_note are not in your tool list, say plainly that
@@ -728,6 +742,23 @@ export interface WhatChanged {
   readonly observations: readonly {
     readonly observationId: string;
   }[];
+  /**
+   * Constraints the operator retired since then that intents of this goal ended blocked by
+   * (surface tree ST3b-2): each with those intents, which may be explored again. A deleted
+   * constraint is never here — deleting tells no agent. Absent reads as none.
+   */
+  readonly constraintsRetired?:
+    | readonly {
+        readonly constraintId: string;
+        readonly rule: string;
+        /** The node it sat on; null for the whole target. */
+        readonly nodePath: string | null;
+        readonly intents: readonly {
+          readonly intentId: string;
+          readonly question: string;
+        }[];
+      }[]
+    | undefined;
 }
 
 /** The "what changed" block: bit's data, one line per item, each with its id. */
@@ -776,6 +807,21 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
       ? "- none"
       : `- ${String(recorded)} new observation${recorded === 1 ? "" : "s"}, marked \`· new\` under \`## Observations\` in the briefing`,
   );
+  // Only when there is one (surface tree ST3b-2): a retirement is rare, and a section that
+  // says "none" every round would teach the planner to skip it.
+  const retired = changed.constraintsRetired ?? [];
+  if (retired.length > 0) {
+    lines.push("", `Constraints retired (${String(retired.length)})`);
+    for (const each of retired) {
+      lines.push(
+        `- ${each.constraintId} on ${each.nodePath ?? "the whole target"} no longer applies ("${each.rule.replace(/\s+/gu, " ").trim()}"). These intents ended blocked by it and may be explored again:`,
+        ...each.intents.map(
+          (intent) =>
+            `  - ${intent.intentId} — ${intent.question.replace(/\s+/gu, " ").trim()}`,
+        ),
+      );
+    }
+  }
   return lines.join("\n");
 };
 
@@ -826,18 +872,20 @@ export interface RoundOpeningInput {
 /**
  * What the main agent is told, in one line, when its round's butler did not finish (surface
  * tree ST3b-1, fix round 1). The main agent has no steer and no stop, so a note that asks
- * for running work to change is one it cannot carry out: it is told to leave such a note,
- * and `record_round_disposition` goes through with the round's notes unresolved — the note
- * stays waiting and the next round's butler is handed it. Without this line the main agent
- * had to resolve every note, and declined a stop order it could not carry out.
+ * for running work to change is one it cannot carry out, and `record_round_disposition`
+ * goes through with the round's notes unresolved — each stays waiting and the next round's
+ * butler is handed it.
  *
- * It names `declined` on purpose. Live on Claude Code Haiku an earlier wording ("Leave
- * unresolved any note that asks for running work to change") was read as "decline it and
- * say the butler will do it": the agent said it would leave the note, then resolved it
- * `declined`, and the next round's butler was never handed it.
+ * **No note is resolved in such a round** (surface tree ST3b-2, O1): the store refuses the
+ * main agent's `resolve_planner_note`, and this line says so. Words alone did not hold it.
+ * Told to leave "any note that asks for running work to change", Claude Code Haiku said it
+ * would and then resolved the note `declined`; told "do NOT call resolve_planner_note on
+ * it, not even as declined", it still declined one run in eight — and a declined note is
+ * ended, so the next round's butler was never handed it. A note that only asks for a
+ * direction waits that one round too.
  */
 export const BUTLER_UNFINISHED_LINE =
-  "THE BUTLER DID NOT FINISH IN THIS ROUND, so its housekeeping may be undone: a worker not steered or stopped, an operator note not carried out. Resolve only the notes you act on. A note that asks for running work to change (a worker stopped, steered or told something) is the butler's and you have no tool for it: do NOT call resolve_planner_note on it, not even as declined. Declined ends the note for good; left alone, it waits for the next round's butler. In this round record_round_disposition is not refused over a note you leave unresolved.";
+  "THE BUTLER DID NOT FINISH IN THIS ROUND, so its housekeeping may be undone: a worker not steered or stopped, an operator note not carried out. No note is resolved in this round: do NOT call resolve_planner_note, not even as declined — it is refused. Every note the briefing lists waits for the next round's butler, which is handed it again, and record_round_disposition is not refused over them.";
 
 const ROUND_OPENING_VARIABLES = [
   {
@@ -1121,8 +1169,7 @@ export const butlerOpeningValues = (input: ButlerPromptInput) => ({
   variables: { goal_id: input.goalId },
   blocks: {
     data_rule: `${BUTLER_DATA_RULE}\n`,
-    // Without the "save it with register_fact" sentence: the butler has no such tool.
-    facts: `${factsBlock(input.facts ?? [], { saves: false })}\n`,
+    facts: `${factsBlock(input.facts ?? [])}\n`,
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,
   },
 });

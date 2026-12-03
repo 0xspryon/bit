@@ -1204,6 +1204,125 @@ describe("a round's notes and a butler that did not finish (surface tree ST3b-1,
       expect(read.waiting).toEqual([read.noteId]);
     });
   }
+
+  /**
+   * A round that took one note, whose butler's stage came to `butler`, and whose main agent
+   * then resolves the note `declined` — what a model did, told in words to leave it
+   * (ST3b-1 review 2, O1).
+   */
+  const declineNote = <E>(
+    roundChain: RoundChain,
+    butler: (store: Store) => Effect.Effect<unknown, E>,
+    by?: "main" | "butler",
+  ) =>
+    withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        const note = yield* store.sendNote(goalAgent("g"), {
+          operationId: "op-note",
+          text: "Stop the worker that is mapping users one by one.",
+          intentIds: [],
+        });
+        yield* openRound(store, "g", "r1", roundChain);
+        yield* butler(store);
+        const resolved = yield* Effect.result(
+          store.resolveNote(
+            roundCaller("g", "r1"),
+            {
+              operationId: "op-resolve",
+              noteId: note.noteId,
+              outcome: "declined",
+              reason: "The butler will stop it.",
+              intentIds: [],
+            },
+            ...(by === undefined ? [] : [by]),
+          ),
+        );
+        const disposed = yield* Effect.result(
+          store.recordRoundDisposition(
+            roundCaller("g", "r1"),
+            "waiting",
+            "Nothing to add while that work runs.",
+          ),
+        );
+        yield* store.settleRound("r1", "settled", { _tag: "supervisor" });
+        yield* openRound(store, "g", "r2", roundChain);
+        return {
+          noteId: note.noteId,
+          resolved,
+          disposed: disposed._tag,
+          first: (yield* store.roundNotes("r1")).map((each) => each.state),
+          next: (yield* store.roundNotes("r2")).map((each) => [
+            each.noteId,
+            each.state,
+          ]),
+        };
+      }),
+    );
+  const skipped = (store: Store) =>
+    store.finishStage(
+      "r1",
+      BUTLER_STAGE,
+      "skipped",
+      "its session on 'claude-code' failed: exited with code 143",
+    );
+  const cut = (store: Store) =>
+    store.finishStage(
+      "r1",
+      BUTLER_STAGE,
+      "interrupted",
+      STAGE_STOPPED_BY_OPERATOR,
+    );
+
+  for (const [how, butler] of [
+    ["failed and was skipped", skipped],
+    ["was cut", cut],
+  ] as const) {
+    test(`a butler that ${how}: the main agent's resolve_planner_note is refused, whatever it decided, and the note reaches the next round's butler (ST3b-2, O1)`, async () => {
+      const read = await declineNote(chain(), butler);
+      const refusal =
+        read.resolved._tag === "Failure" ? read.resolved.failure : undefined;
+      expect(refusal).toMatchObject({ reason: "butler_unfinished" });
+      expect(
+        refusal !== undefined && "detail" in refusal && refusal.detail,
+      ).toBe(
+        `nothing was resolved: this round's butler did not finish, so no note is resolved in this round. ${read.noteId} stays waiting and the next round's butler is handed it, as it is every note of this round. Do not call resolve_planner_note again in this round; record_round_disposition is not refused over these notes.`,
+      );
+      // Not declined: still waiting, the round still concludes, and the next round has it.
+      expect(read.first).toEqual(["waiting"]);
+      expect(read.disposed).toBe("Success");
+      expect(read.next).toEqual([[read.noteId, "waiting"]]);
+    });
+  }
+
+  for (const [how, roundChain, butler] of [
+    [
+      "ended done",
+      chain(),
+      (store: Store) => store.finishStage("r1", BUTLER_STAGE, "done", null),
+    ],
+    [
+      "had nothing to do",
+      chain(),
+      (store: Store) =>
+        store.finishStage("r1", BUTLER_STAGE, "skipped", STAGE_NOT_NEEDED),
+    ],
+    ["has not ended", chain(), () => Effect.void],
+    ["does not exist in the round", withoutButler(), () => Effect.void],
+  ] as const) {
+    test(`a butler that ${how}: the main agent resolves the note as before`, async () => {
+      const read = await declineNote(roundChain, butler);
+      expect(read.resolved._tag).toBe("Success");
+      expect(read.first).toEqual(["declined"]);
+      expect(read.next).toEqual([]);
+    });
+  }
+
+  test("the guard is on the main agent's call alone: a call made as the butler is not refused over the butler's own row", async () => {
+    const read = await declineNote(chain(), skipped, "butler");
+    expect(read.resolved._tag).toBe("Success");
+    expect(read.first).toEqual(["declined"]);
+  });
 });
 
 describe("the briefing after a chain (A9 H5)", () => {

@@ -1,6 +1,6 @@
 /**
- * A target's facts (A11, findings loop F2): the approved set and the facts agents saved that
- * wait for review — as the server last said, and the operator's writes on them.
+ * A target's facts (A11, findings loop F2): the approved set as the server last said, and
+ * the operator's writes on it. Only the operator writes one (surface tree ST3b-2).
  *
  * Server-fed, one target at a time; a late answer for a target the operator has left is
  * dropped. Every write answers with the whole page, so nothing here is merged by hand.
@@ -33,13 +33,6 @@ export class FactsState {
   detail = $state("");
   /** A write in flight: the page's buttons wait for it. */
   busy = $state(false);
-
-  /** How many facts wait for review, when this is the open target's answer. */
-  get pendingCount(): number | undefined {
-    return this.view !== undefined && this.targetId === this.#host.viewTargetId
-      ? this.view.pending.length
-      : undefined;
-  }
 
   clear(): void {
     this.view = undefined;
@@ -128,24 +121,6 @@ export class FactsState {
     return this.#write(
       (url, targetId) => this.#host.client.writeFact(url, targetId, body),
       "The fact could not be saved.",
-    );
-  }
-
-  approve(factId: string, body?: string): Promise<boolean> {
-    return this.#write(
-      (url, targetId) =>
-        this.#host.client.approveFact(url, targetId, factId, body),
-      "The fact could not be approved.",
-    );
-  }
-
-  decline(ids: readonly string[], reason: string): Promise<boolean> {
-    const [first, ...rest] = ids;
-    if (first === undefined) return Promise.resolve(false);
-    return this.#write(
-      (url, targetId) =>
-        this.#host.client.declineFacts(url, targetId, [first, ...rest], reason),
-      "The decline could not be recorded.",
     );
   }
 

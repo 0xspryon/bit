@@ -1200,3 +1200,179 @@ describe("the butler's inbox and the creative stages' one line (surface tree ST3
     expect(butlerHasWork(workerOnly)).toBe(true);
   });
 });
+
+describe("constraints in the briefing and in the butler's inbox (surface tree ST3b-2)", () => {
+  const seeded = () =>
+    withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-x", "Anything?");
+        yield* store.recordAsset(caller, {
+          operationId: "asset-1",
+          kind: "endpoint",
+          url: "http://shop.test:8080/admin/panel",
+          method: "GET",
+          note: "found while testing",
+        });
+        const none = (yield* buildGoalBriefing(GOAL)).briefing;
+        const rule = yield* store.writeConstraint(TARGET, {
+          nodePath: "shop.test:8080/admin",
+          kind: "policy",
+          rule: "Never send DELETE under /admin.",
+          why: null,
+        });
+        const approvedOnly = yield* buildGoalBriefing(GOAL);
+        const proposed = yield* store.proposeConstraint(
+          {
+            targetId: TARGET,
+            callerScope: caller.callerScope,
+            intentId: caller.intentId,
+            attemptId: caller.attemptId,
+            attemptFence: caller.attemptFence,
+          },
+          {
+            operationId: "propose-1",
+            kind: "behavioural",
+            nodePath: null,
+            rule: "Twenty requests a second per session;\na 429 means wait.",
+            why: "the 21st request in one second got 429",
+            evidence: [{ kind: "request", ref: "1188" }],
+          },
+        );
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-x",
+          startedAt: Date.now(),
+        });
+        const withProposal = yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        );
+        return {
+          none,
+          approvedOnly,
+          withProposal,
+          rule: rule.id,
+          proposed: proposed.id,
+        };
+      }),
+    );
+
+  test("a planner stage sees the approved ones by node, and no section when there is none", async () => {
+    const read = await seeded();
+    expect(read.none.constraints).toBeUndefined();
+    expect(renderGoalBriefing(read.none)).not.toContain("## Constraints");
+    expect(butlerHasWork(read.none)).toBe(false);
+
+    const text = read.approvedOnly.rendered;
+    const section = text.slice(text.indexOf("## Constraints (1)"));
+    expect(section.split("\n").slice(0, 6)).toEqual([
+      "## Constraints (1)",
+      "",
+      "Approved rules about how this target may be tested, each on its node and everything under it. read_constraints(path) lists the ones on one node, above it and below it.",
+      "",
+      "On shop.test:8080/admin and everything under it:",
+      `- [${read.rule} · policy] Never send DELETE under /admin.`,
+    ]);
+    // An approved rule alone is no work for a butler: it has nothing to judge.
+    expect(butlerHasWork(read.approvedOnly.briefing)).toBe(false);
+    // A pending proposal is the butler's alone: a planner stage is not shown it.
+    expect(read.withProposal.rendered).toContain("## Constraints (1)");
+    expect(read.withProposal.rendered).not.toContain(read.proposed);
+    expect(read.withProposal.rendered).not.toContain("Twenty requests");
+  });
+
+  test("the butler's inbox carries its goal's proposals to judge, every approved one, and what each running worker was given", async () => {
+    const read = await seeded();
+    expect(butlerHasWork(read.withProposal.briefing)).toBe(true);
+    const inbox = renderButlerInbox(read.withProposal.briefing);
+    const section = inbox.slice(inbox.indexOf("## Constraint proposals"));
+    expect(section.split("\n")).toEqual([
+      "## Constraint proposals (1)",
+      "",
+      "judge_constraint(constraint_id, decision, remark) decides one: approve, to_operator or duplicate.",
+      "",
+      `1. constraint_id: ${read.proposed} · behavioural · on the whole target`,
+      // The worker's text is cut to one line: it opens no heading of its own.
+      "   Rule: Twenty requests a second per session; a 429 means wait.",
+      "   Why: the 21st request in one second got 429",
+      "   Evidence: request 1188",
+      "   Proposed by: attempt attempt-intent-x (intent intent-x)",
+      "",
+      "## Approved constraints (1)",
+      "",
+      "On shop.test:8080/admin and everything under it:",
+      `- [${read.rule} · policy] Never send DELETE under /admin.`,
+      "",
+      "## What each running worker was given",
+      "",
+      // Its intent names no node under /admin, so the rule was not given to it.
+      "- attempt-intent-x (intent intent-x): none",
+    ]);
+
+    // With nothing proposed and nothing approved the inbox says so in words.
+    const quiet = renderButlerInbox(read.none);
+    expect(quiet).toContain(
+      "## Constraint proposals (0)\n\nNo proposal is waiting.",
+    );
+    expect(quiet).toContain(
+      "## Approved constraints (0)\n\nNo constraint is approved.",
+    );
+    expect(quiet).not.toContain("## What each running worker was given");
+  });
+
+  test("a running worker's line names the constraints that reach its intent, by id: what the butler compares its calls with", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-x", "Anything?");
+        yield* store.recordAsset(caller, {
+          operationId: "asset-1",
+          kind: "endpoint",
+          url: "http://shop.test:8080/admin/panel",
+          method: "GET",
+          note: "found while testing",
+        });
+        // One that reaches every intent of the target, and one on a node this intent
+        // does not name.
+        const everywhere = yield* store.writeConstraint(TARGET, {
+          nodePath: null,
+          kind: "behavioural",
+          rule: "One login a minute per account.",
+          why: null,
+        });
+        const elsewhere = yield* store.writeConstraint(TARGET, {
+          nodePath: "shop.test:8080/admin",
+          kind: "policy",
+          rule: "Never send DELETE under /admin.",
+          why: null,
+        });
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-x",
+          startedAt: Date.now(),
+        });
+        const built = yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        );
+        return {
+          inbox: renderButlerInbox(built.briefing),
+          everywhere: everywhere.id,
+          elsewhere: elsewhere.id,
+        };
+      }),
+    );
+    const given = read.inbox.slice(
+      read.inbox.indexOf("## What each running worker was given"),
+    );
+    expect(given.split("\n").slice(0, 3)).toEqual([
+      "## What each running worker was given",
+      "",
+      `- attempt-intent-x (intent intent-x): ${read.everywhere}`,
+    ]);
+    expect(given).not.toContain(read.elsewhere);
+  });
+});

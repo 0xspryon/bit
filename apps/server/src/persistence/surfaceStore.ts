@@ -204,6 +204,13 @@ interface LoadedAsset {
   readonly raw: readonly string[];
 }
 
+/** One node in tree order ({@link SurfaceOperations.surfaceNodeOrder}). */
+export interface OrderedNode {
+  readonly nodeId: string;
+  readonly parentId: string | null;
+  readonly path: string;
+}
+
 /** One node a read or an intent names: its id and its path as the tree stands. */
 export interface NamedNode {
   readonly nodeId: string;
@@ -399,8 +406,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * How much hangs on one node: a node with none of the first three is empty. `intents` is
-   * how many intents name it, which does not keep a node — see {@link pruneUp}.
+   * How much hangs on one node: a node with none of the first four is empty. `constraints`
+   * counts every constraint that sits on it, whatever its status (surface tree ST3b-2): a
+   * rule is about a place, and the place stays while the rule's row does. `intents` is how
+   * many intents name it, which does not keep a node — see {@link pruneUp}.
    */
   const selectNodeLoad = SqlSchema.findOne({
     Request: Schema.String,
@@ -408,6 +417,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       children: Schema.Int,
       assets: Schema.Int,
       observations: Schema.Int,
+      constraints: Schema.Int,
       intents: Schema.Int,
     }),
     execute: (nodeId) =>
@@ -416,8 +426,22 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             (SELECT COUNT(*) FROM surface_node_assets WHERE node_id = ${nodeId}) AS assets,
             (SELECT COUNT(*) FROM observation_nodes WHERE node_id = ${nodeId})
               AS observations,
+            (SELECT COUNT(*) FROM constraints WHERE node_id = ${nodeId}) AS constraints,
             (SELECT COUNT(*) FROM intent_nodes WHERE node_id = ${nodeId}) AS intents`,
   });
+
+  /** How many constraints sit on one node or anywhere below it. */
+  const constraintsUnder = (nodeId: string) =>
+    inTx(
+      sql<{ count: number }>`WITH RECURSIVE below(id) AS (
+            SELECT ${nodeId}
+            UNION ALL
+            SELECT child.id FROM surface_nodes child
+              JOIN below ON child.parent_id = below.id
+          )
+          SELECT COUNT(*) AS count FROM constraints
+           WHERE node_id IN (SELECT id FROM below)`,
+    ).pipe(Effect.map((rows) => Number(rows[0]?.count ?? 0)));
 
   const selectTargetNodes = SqlSchema.findAll({
     Request: Schema.String,
@@ -789,6 +813,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * An intent that named a deleted node names its parent from then on (surface tree ST2):
    * the nearest node that still exists, and one whose reads its worker was told to make
    * anyway. A host has no parent, so a host an intent names is kept.
+   *
+   * A node that holds a constraint is never deleted (surface tree ST3b-2), nor is anything
+   * above it: the rule is given to every agent on that node and below, and it must still
+   * be there when the next asset lands under it.
    */
   const pruneUp = Effect.fnUntraced(function* (start: string | null) {
     let nodeId = start;
@@ -796,7 +824,11 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       const node = yield* inTx(selectNode(nodeId));
       if (Option.isNone(node)) return;
       const load = yield* inTx(selectNodeLoad(nodeId));
-      if (load.children + load.assets + load.observations > 0) return;
+      if (
+        load.children + load.assets + load.observations + load.constraints >
+        0
+      )
+        return;
       if (load.intents > 0) {
         if (node.value.parent_id === null) return;
         yield* moveIntentRows(nodeId, node.value.parent_id);
@@ -995,8 +1027,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       return { nodeId: own.id, recordedOn: own.id, hostNodeId };
     }
     if (operation.protocol === "grpc") {
-      if (protocol === "grpc")
-        return { nodeId: own.id, recordedOn: own.id, hostNodeId };
+      // An asset already on its method's node goes through this too: its key is the tail
+      // of its own path, so the chain below is the one it hangs on and nothing moves.
       // Under the path a gateway serves it at: the same namespaces a plain endpoint there
       // hangs below, so what holds for `/api` holds for the method (surface tree ST3a).
       const carrierId =
@@ -1580,14 +1612,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         level: node.level,
         observations: own.size,
         observationsBelow: 0,
+        observationsUnder: 0,
         intents: naming.size,
         intentsBelow: 0,
       });
+      // What is recorded strictly below: an observation on this node and on one under it
+      // is counted here too (ST3a review 1, F1).
+      const strictlyBelow = new Set<string>();
       for (const child of [...(tree.children.get(node.id) ?? [])].sort(
         byPath,
       )) {
         const under = visit(child, depth + 1);
-        for (const id of under.observations) below.observations.add(id);
+        for (const id of under.observations) {
+          below.observations.add(id);
+          strictlyBelow.add(id);
+        }
         for (const id of under.intents) below.intents.add(id);
       }
       const line = lines[index];
@@ -1595,6 +1634,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         lines[index] = {
           ...line,
           observationsBelow: below.observations.size,
+          observationsUnder: strictlyBelow.size,
           intentsBelow: below.intents.size,
         };
       return below;
@@ -1602,6 +1642,35 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     for (const host of [...tree.hosts].sort(byPath)) visit(host, 0);
     return { lines, indexOf };
   });
+
+  /**
+   * Every node of a target in tree order — parents before their children, siblings by path —
+   * with its path as the tree stands: what the constraints are grouped and resolved by.
+   */
+  const surfaceNodeOrder = Effect.fn("SurfaceStore.surfaceNodeOrder")(
+    function* (targetId: string) {
+      const tree = yield* loadTree(targetId);
+      const byPath = (a: LoadedNode, b: LoadedNode): number => {
+        const left = tree.pathOf(a.id);
+        const right = tree.pathOf(b.id);
+        return left < right ? -1 : left > right ? 1 : 0;
+      };
+      const order: OrderedNode[] = [];
+      const visit = (node: LoadedNode): void => {
+        order.push({
+          nodeId: node.id,
+          parentId: node.parentId,
+          path: tree.pathOf(node.id),
+        });
+        for (const child of [...(tree.children.get(node.id) ?? [])].sort(
+          byPath,
+        ))
+          visit(child);
+      };
+      for (const host of [...tree.hosts].sort(byPath)) visit(host);
+      return order;
+    },
+  );
 
   /** One node's own line and everything below it, out of a pre-ordered structure. */
   const subtreeOf = (
@@ -1772,6 +1841,11 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       );
       yield* inTx(sql`DELETE FROM observation_nodes WHERE node_id = ${from}`);
       yield* moveIntentRows(from, into);
+      // Its constraints sit on the node that survives (surface tree ST3b-2). Nothing else
+      // changes for them — no revision, no steer: the place was renamed, not the rule.
+      yield* inTx(
+        sql`UPDATE constraints SET node_id = ${into} WHERE node_id = ${from}`,
+      );
       // The rules under it move with it; where the other has its own, that one stands.
       yield* inTx(
         sql`UPDATE OR IGNORE surface_segment_rules SET parent_id = ${into}
@@ -2196,6 +2270,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             for (const [nodeId, copy] of copies) {
               const load = yield* inTx(selectNodeLoad(nodeId));
               if (load.assets > 0) continue;
+              // A node that holds a constraint, or has one below it, stays where it is with
+              // what it holds (surface tree ST3b-2): a split leaves a rule on the template.
+              if ((yield* constraintsUnder(nodeId)) > 0) continue;
               // Its last asset left: what was declared below it goes with that asset.
               const parent = tree.nodes.get(nodeId)?.parentId ?? null;
               yield* mergeInto(targetId, nodeId, copy);
@@ -2240,6 +2317,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     intentNodePaths,
     intentNodesForGoal,
     surfaceStructure,
+    surfaceNodeOrder,
     nodeObservations,
     mergeSurfaceNodes,
     splitSurfaceTemplate,

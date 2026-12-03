@@ -30,6 +30,7 @@ const node = (
   level: depth === 0 ? "host" : "namespace",
   observations: counts.observations ?? 0,
   observationsBelow: counts.observationsBelow ?? counts.observations ?? 0,
+  observationsUnder: 0,
   intents: counts.intents ?? 0,
   intentsBelow: counts.intents ?? 0,
 });
@@ -45,6 +46,7 @@ const tree = (
   const out = nodes.map((each) => ({
     ...each,
     observationsBelow: each.observations,
+    observationsUnder: 0,
     intentsBelow: each.intents,
   }));
   const open: number[] = [];
@@ -59,6 +61,7 @@ const tree = (
     const own = out[index];
     if (parent === undefined || own === undefined) continue;
     parent.observationsBelow += own.observationsBelow;
+    parent.observationsUnder += own.observationsBelow;
     parent.intentsBelow += own.intentsBelow;
   }
   return out;
@@ -360,7 +363,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     expect(briefing.leftOut).toBe(160);
   });
 
-  test("read_surface started at one node: its level that does not fit is one line under it, and a level of one node is counted in the singular", () => {
+  test("read_surface started at one node: its level that does not fit is one line under it; a level of one node is never that line — the node is printed, with what is under it counted on its own line (ST3a review 1, F6)", () => {
     // read_surface(<host>/api) on a wide level, as the store hands it over: the node, what
     // is under it, each with what it has below it in the whole tree.
     const under = [
@@ -377,10 +380,30 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     );
     const listing = structureListing(tree(chain));
     expect(listing.lines).toHaveLength(STRUCTURE_MAX_LINES);
+    // The 150th line is the 150th node, not a count of it; the one node under that has
+    // no line left, and is counted there in the collapsed line's own words.
     expect(listing.lines.at(-1)).toBe(
-      `- … 1 node under ${HOST}${"/x".repeat(148)}, no observations of this goal below: read_surface(${HOST}${"/x".repeat(148)}, depth 1) lists it`,
+      `- ${HOST}${"/x".repeat(149)} · no observations · … 1 node under ${HOST}${"/x".repeat(149)}, no observations of this goal below: read_surface(${HOST}${"/x".repeat(149)}, depth 1) lists it`,
     );
-    expect(listing.leftOut).toBe(2);
+    expect(listing.leftOut).toBe(1);
+    // No line of a listing counts a level of one node: that line is always the node's.
+    expect(listing.lines.join("\n")).not.toMatch(/^- … 1 node under/mu);
+  });
+
+  test("a collapsed level counts the goal's observations on the nodes strictly below, each once — also one recorded on the node itself and under it (ST3a review 1, F1)", () => {
+    // One observation recorded on /api and on a node under it: on-or-below is 1 and so
+    // is strictly below. The difference of the two said "no observations … below".
+    const under = [
+      {
+        ...node(`${HOST}/api`, 1, { observations: 1, observationsBelow: 1 }),
+        observationsUnder: 1,
+      },
+      ...unmapped(`${HOST}/api`, 200).map((each) => ({ ...each, depth: 2 })),
+    ];
+    expect(structureLines(under)).toEqual([
+      `- ${HOST}/api · 1 observation`,
+      counted(`${HOST}/api`, 200, "1 of this goal's observations"),
+    ]);
   });
 
   /** `count` resources this goal tested one operation of, each with one it did not. */
@@ -525,12 +548,24 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
       );
       expect(many.leftOut).toBe(briefing ? 0 : 800);
     }
-    // 75 hosts with a line under each are 150 lines: every host has its line under it,
-    // and that line is the count — listing the one node would need a line under it too.
+    // 75 hosts with a line under each are 150 lines. The line under a host is its one
+    // node, not a count of it (ST3a review 1, F6), with the node's own level counted on it.
     const some = structureListing(tree(hosts(75)));
     expect(some.lines).toHaveLength(150);
-    expect(some.lines[1]).toBe(counted("h000.test:80", 1));
+    expect(some.lines.slice(0, 2)).toEqual([
+      "- h000.test:80 · no observations",
+      "- h000.test:80/api · no observations · … 1 node under h000.test:80/api, no observations of this goal below: read_surface(h000.test:80/api, depth 1) lists it",
+    ]);
+    expect(some.leftOut).toBe(75);
     expect(some.lines.join("\n")).not.toContain("nothing under these hosts");
+    // The hosts alone, as `depth 0` lists them: nothing under them was asked for, so
+    // past the cap no line says anything was left out (ST3a review 1, F3).
+    const alone = structureListing(
+      tree(hosts(151).filter((each) => each.depth === 0)),
+    );
+    expect(alone.lines).toHaveLength(151);
+    expect(alone.lines.at(-1)).toBe("- h150.test:80 · no observations");
+    expect(alone.leftOut).toBe(0);
     // 76 are 152: the hosts alone.
     expect(structureListing(tree(hosts(76))).lines).toHaveLength(77);
   });

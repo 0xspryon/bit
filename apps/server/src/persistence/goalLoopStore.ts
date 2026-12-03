@@ -242,6 +242,20 @@ export interface StoredWhatChanged {
     readonly startRefusal: string | null;
     readonly endedAt: number;
   }[];
+  /**
+   * The constraints retired since then that intents of the goal ended blocked by (surface
+   * tree ST3b-2). Filled in by the store, which reads them beside this; absent on a value
+   * built by hand.
+   */
+  readonly constraintsRetired?: readonly {
+    readonly constraintId: string;
+    readonly rule: string;
+    readonly nodePath: string | null;
+    readonly intents: readonly {
+      readonly intentId: string;
+      readonly question: string;
+    }[];
+  }[];
   readonly observations: readonly {
     readonly observationId: string;
     readonly intentId: string;
@@ -692,7 +706,9 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             AND observations.sequence > ${fromSequence}
           ORDER BY observations.sequence`,
       );
-      return {
+      // Typed as the interface, not as this literal: `store.ts` adds the constraints
+      // retired since then to the same value (surface tree ST3b-2).
+      const changed: StoredWhatChanged = {
         since:
           since === undefined
             ? undefined
@@ -735,7 +751,8 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
           testedClaim: row.tested_claim,
           sequence: Number(row.sequence),
         })),
-      } satisfies StoredWhatChanged;
+      };
+      return changed;
     },
   );
 

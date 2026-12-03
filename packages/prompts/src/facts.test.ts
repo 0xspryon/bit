@@ -16,7 +16,6 @@ import {
 import {
   FACTS_HEADING,
   NO_FACTS_SENTENCE,
-  SAVE_A_FACT_SENTENCE,
   factsBlock,
   factsChangedMessage,
 } from "./facts";
@@ -85,23 +84,18 @@ const promptsFor = (facts: readonly string[]) => ({
 });
 
 describe("the facts block", () => {
-  test("with no approved fact it is the heading, one sentence saying so, and the sentence on saving one", () => {
-    expect(factsBlock([])).toBe(
-      `${FACTS_HEADING}\n\n${NO_FACTS_SENTENCE}\n\n${SAVE_A_FACT_SENTENCE}`,
-    );
+  test("with no approved fact it is the heading and one sentence saying so", () => {
+    expect(factsBlock([])).toBe(`${FACTS_HEADING}\n\n${NO_FACTS_SENTENCE}`);
   });
 
-  test("it ends with one sentence that names register_fact and what is worth saving, with facts or without", () => {
+  test("it points at no tool for saving a fact, with facts or without: only the operator writes one (surface tree ST3b-2)", () => {
     for (const block of [factsBlock([]), factsBlock(FACTS)]) {
-      expect(block.endsWith(`\n\n${SAVE_A_FACT_SENTENCE}`)).toBe(true);
-      expect(block.split("register_fact")).toHaveLength(2);
+      expect(block).not.toContain("register_fact");
+      expect(block).not.toContain("save it");
     }
-    // One sentence: a single full stop, at its end.
-    expect(SAVE_A_FACT_SENTENCE.split(".")).toEqual([
-      expect.stringContaining("every agent working this target should know"),
-      "",
-    ]);
-    expect(SAVE_A_FACT_SENTENCE).toContain("a rate limit");
+    expect(factsBlock(FACTS).endsWith(FACTS[FACTS.length - 1] ?? "")).toBe(
+      true,
+    );
   });
 
   test("each fact is a numbered paragraph, word for word, in the order given", () => {

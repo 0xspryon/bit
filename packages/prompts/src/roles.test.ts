@@ -2,7 +2,9 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  RETIRED_ROLE_TOOLS,
   ROLE_PERMISSIONS,
+  ROLE_TOOLS,
   ROLES,
   fullAccessExplanation,
   roleSystemPrompt,
@@ -67,6 +69,60 @@ describe("each role's permissions, per harness", () => {
     expect(runsWithFullAccess("challenger", undefined)).toBe(false);
     expect(runsWithFullAccess("goal", undefined)).toBe(true);
     expect(runsWithFullAccess("challenger", "toString")).toBe(false);
+  });
+});
+
+describe("a role's card says what its tools write, and nothing its tools cannot (ST3b-1 review 2, N3)", () => {
+  // The words a card uses for a write, and the tools that make it.
+  const WRITES = [
+    { words: "questions to you", tools: ["ask_operator"] },
+    { words: "notes it resolves", tools: ["resolve_planner_note"] },
+    {
+      words: "constraints",
+      tools: ["propose_constraint", "judge_constraint"],
+    },
+    { words: "stops of stray workers", tools: ["stop_attempt"] },
+    { words: "Steers into running workers", tools: ["steer_attempt"] },
+  ] as const;
+
+  test("each write a card names is one the role has a tool for, and each such tool is named", () => {
+    for (const role of ROLES) {
+      const tools: readonly string[] = ROLE_TOOLS[role.id];
+      for (const write of WRITES) {
+        const has = write.tools.some((tool) => tools.includes(tool));
+        expect(
+          `${role.id} ${write.words}: ${String(role.writes.includes(write.words))}`,
+        ).toBe(`${role.id} ${write.words}: ${String(has)}`);
+      }
+    }
+  });
+
+  test("the butler's card: it judges constraints and asks the operator nothing", () => {
+    const butler = ROLES.find((role) => role.id === "butler");
+    expect(butler?.writes).toBe(
+      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves and its judgement of the constraints workers propose; it asks you nothing, creates no intent and saves no draft",
+    );
+    expect(ROLE_TOOLS.butler as readonly string[]).not.toContain(
+      "ask_operator",
+    );
+    expect(ROLE_TOOLS.butler as readonly string[]).toContain(
+      "judge_constraint",
+    );
+  });
+
+  test("no role is offered register_fact, and each role that had it is answered in a sentence (ST3b-2)", () => {
+    for (const role of ROLES)
+      expect(role.tools as readonly string[]).not.toContain("register_fact");
+    for (const role of ["main", "challenger", "goal", "worker"] as const)
+      expect(RETIRED_ROLE_TOOLS[role]?.["register_fact"]).toContain(
+        "register_fact is gone",
+      );
+  });
+
+  test("the worker's card names the constraints it proposes", () => {
+    expect(ROLES.find((role) => role.id === "worker")?.writes).toBe(
+      "Observations, the assets it finds, and the constraints it proposes for the butler or you to approve",
+    );
   });
 });
 

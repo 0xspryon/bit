@@ -40,7 +40,10 @@ import type {
   PlannerQuestionView,
   RoundNoteView,
 } from "@bit/contracts";
-import { PLANNER_QUESTIONS_PER_ROUND } from "@bit/contracts";
+import {
+  PLANNER_QUESTIONS_PER_ROUND,
+  butlerDidNotFinish,
+} from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
@@ -59,6 +62,8 @@ import { DatabaseError, asDatabaseError } from "./sql";
  * - `note_not_in_round` — the note was not waiting when this round started;
  * - `note_resolved` — the note is already adopted or declined;
  * - `notes_unresolved` — a disposition while notes the round took are still waiting;
+ * - `butler_unfinished` — the main agent resolving a note in a round whose butler did not
+ *   finish: every note of that round waits for the next round's butler;
  * - `invalid` — intents that are not this goal's, an `adopted` naming none, a `declined`
  *   with no reason.
  */
@@ -77,6 +82,7 @@ export class ChannelWriteRefused extends Schema.TaggedError<ChannelWriteRefused>
       "note_not_in_round",
       "note_resolved",
       "notes_unresolved",
+      "butler_unfinished",
       "invalid",
     ]),
     detail: Schema.String,
@@ -241,6 +247,10 @@ export interface BriefingQuestion {
 
 export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
+  /** A round's stages, as the chain store reads them: what says its butler did not finish. */
+  readonly roundStages: (
+    roundId: string,
+  ) => Effect.Effect<Parameters<typeof butlerDidNotFinish>[0], DatabaseError>;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -1159,9 +1169,15 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * A main agent resolves one note its round took (`resolve_planner_note`): `adopted`
-   * naming intents of this goal, or `declined` with a reason. Idempotent on the operation
-   * id.
+   * A round resolves one note it took (`resolve_planner_note`): `adopted` naming intents of
+   * this goal, or `declined` with a reason. Idempotent on the operation id.
+   *
+   * `by` is who calls: the round's butler, or its main agent. **In a round whose butler did
+   * not finish the main agent resolves no note** (surface tree ST3b-2, O1): it has no steer
+   * and no stop, and told in words to leave a note it could not carry out, a model still
+   * declined one — which ended the note, so the next round's butler never saw it. Refused
+   * here, the note stays `waiting` whatever the main agent decides. A note that only asks
+   * for a direction waits that one round too.
    */
   const resolveNote = (
     writer: ChannelRoundWriter,
@@ -1172,6 +1188,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
       readonly reason: string;
       readonly intentIds: readonly string[];
     },
+    by: "main" | "butler" = "main",
   ) => {
     const key = `${writer.callerScope}:resolve_planner_note:${input.operationId}`;
     const requestHash = hashOf({ scope: writer.callerScope, input });
@@ -1197,6 +1214,15 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           };
         }
         const round = yield* checkRound(writer, "resolve a note");
+        if (
+          by === "main" &&
+          butlerDidNotFinish(yield* deps.roundStages(writer.roundId))
+        ) {
+          return yield* new ChannelWriteRefused({
+            reason: "butler_unfinished",
+            detail: `nothing was resolved: this round's butler did not finish, so no note is resolved in this round. ${input.noteId} stays waiting and the next round's butler is handed it, as it is every note of this round. Do not call resolve_planner_note again in this round; record_round_disposition is not refused over these notes.`,
+          });
+        }
         const found = yield* inTx(NoteById(input.noteId));
         if (Option.isNone(found) || found.value.goal_id !== writer.goalId) {
           return yield* new ChannelWriteRefused({

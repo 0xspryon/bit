@@ -109,6 +109,7 @@ import {
   PLANNER_NOTES_BRIEF_SPEC,
   answerQuestionValues,
   plannerNotesValues,
+  plannerNotesWaiting,
   type AnswerQuestionInput,
   type PlannerNoteLine,
 } from "./channels";
@@ -1131,10 +1132,20 @@ export const workerAttemptMessage = (
 export const plannerNotesSection = (
   template: PromptTemplate,
   notes: readonly PlannerNoteLine[],
+  options: {
+    /**
+     * The round's butler did not finish (surface tree ST3b-2, O1): the notes are listed
+     * with the sentence that says they wait, in place of the brief that asks for each to
+     * be resolved.
+     */
+    readonly waitForButler?: boolean | undefined;
+  } = {},
 ): string =>
   notes.length === 0
     ? ""
-    : render(template, briefSpec("planner-notes"), plannerNotesValues(notes));
+    : options.waitForButler === true
+      ? plannerNotesWaiting(notes)
+      : render(template, briefSpec("planner-notes"), plannerNotesValues(notes));
 
 /**
  * What Overview's Answer sends the goal agent (goal-loop slice 4b): the "Answer the planner's

@@ -67,6 +67,24 @@ draft from a note; only the butler and the main agent resolve one.
 Resolve every note with resolve_planner_note: adopted (name the intents) or declined (say why).`),
 ];
 
+/**
+ * The notes section of a round whose butler did not finish (surface tree ST3b-2, O1): the
+ * same notes, and in place of the brief's "Resolve every note…" the sentence that says they
+ * wait. bit's own text, not the target's brief: in such a round the store refuses the main
+ * agent's `resolve_planner_note`, so no wording of the brief that asks for a resolution can
+ * be true.
+ */
+export const plannerNotesWaiting = (
+  notes: readonly PlannerNoteLine[],
+): string =>
+  [
+    "The operator sent these notes to the planner from the goal chat. This round's butler did not finish, so NO note is resolved in this round: every one of them waits for the next round's butler, which is handed it again.",
+    "",
+    renderPlannerNotes(notes),
+    "",
+    "Do not call resolve_planner_note in this round: it is refused. You may still plan from what a note says; record_round_disposition is not refused over these notes.",
+  ].join("\n");
+
 /** The notes brief's values for one briefing. */
 export const plannerNotesValues = (notes: readonly PlannerNoteLine[]) => ({
   variables: { notes: renderPlannerNotes(notes) },

@@ -495,7 +495,7 @@ describe("projecting the record", () => {
     expect(resumed(undefined)).toBe("Goal resumed");
   });
 
-  test("each move of a fact is an item of its own kind, in words, with the fact quoted (F2 review 1, L1)", () => {
+  test("each move of a fact is an item of its own kind, in words, with the fact quoted (F2 review 1, L1); what agents saved before register_fact went is still said, as a record of no kind (ST3b-2)", () => {
     const of = (
       kind: string,
       payload: Record<string, unknown>,
@@ -514,10 +514,10 @@ describe("projecting the record", () => {
     expect(
       of("fact.saved", { role: "worker", body: "A 429 means wait.", why: "w" }),
     ).toEqual([
-      "fact.saved",
+      "record.other",
       "record",
       "Fact saved for review",
-      "A worker saved a fact for the operator's review: “A 429 means wait.” It is given to no agent until it is approved.",
+      "A worker saved a fact for the operator's review: “A 429 means wait.”",
       7,
     ]);
     expect(of("fact.saved", { role: "goal", body: "B." })[3]).toContain(
@@ -538,9 +538,9 @@ describe("projecting the record", () => {
       ].map(([kind, , headline, body]) => [kind, headline, body]),
     ).toEqual([
       ["fact.written", "Fact written", "The operator wrote a fact: “B.”"],
-      ["fact.approved", "Fact approved", "The operator approved a fact: “B.”"],
+      ["record.other", "Fact approved", "The operator approved a fact: “B.”"],
       [
-        "fact.declined",
+        "record.other",
         "Fact declined",
         "The operator declined a fact: “B.” Reason: A duplicate.",
       ],
@@ -550,6 +550,109 @@ describe("projecting the record", () => {
         "The operator edited a fact. It now reads: “C.”",
       ],
       ["fact.retired", "Fact retired", "The operator retired a fact: “C.”"],
+    ]);
+  });
+
+  test("a constraint's moves are records of their own kinds, said in words with the rule quoted and its node named (surface tree ST3b-2)", () => {
+    const RULE = "A 429 means wait 10 seconds.";
+    const of = (
+      kind: string,
+      payload: Record<string, unknown>,
+      over: Partial<RecordedEvent> = {},
+    ) => {
+      const item = projectEvent(
+        event({
+          kind,
+          payload: { constraintId: "con-1", rule: RULE, ...payload },
+          subjectId: "con-1",
+          ...over,
+        }),
+      );
+      return [item.kind, item.headline, item.body];
+    };
+    const operator = {
+      callerScope: `${TARGET}/operator`,
+      attemptId: null,
+      intentId: null,
+    };
+    const NODE = "shop.test:8080/api";
+    expect([
+      of("constraint.proposed", { kind: "behavioural", nodePath: NODE }),
+      of("constraint.proposed", { kind: "policy", nodePath: null }),
+      of("constraint.judged", { decision: "approve", remark: null }),
+      of("constraint.judged", {
+        decision: "to_operator",
+        remark: "It leaves a path out.",
+      }),
+      of("constraint.judged", { decision: "duplicate", remark: null }),
+      of("constraint.written", { nodePath: NODE }, operator),
+      of("constraint.approved", { nodePath: null }, operator),
+      of("constraint.rejected", { reason: "In scope." }, operator),
+      of("constraint.edited", { nodePath: NODE }, operator),
+      of("constraint.moved", { nodePath: null }, operator),
+      of("constraint.retired", { nodePath: NODE }, operator),
+      of("constraint.deleted", { nodePath: NODE }, operator),
+    ]).toEqual([
+      [
+        "constraint.proposed",
+        "Constraint proposed",
+        `A worker proposed a behavioural constraint on ${NODE}: “${RULE}” It is given to no agent until it is approved.`,
+      ],
+      [
+        "constraint.proposed",
+        "Constraint proposed",
+        `A worker proposed a policy constraint on the whole target: “${RULE}” It is given to no agent until it is approved.`,
+      ],
+      [
+        "constraint.judged",
+        "Constraint approved by the butler",
+        `The butler approved a constraint: “${RULE}” Every agent working where it reaches is given it.`,
+      ],
+      [
+        "constraint.judged",
+        "Constraint sent to the operator",
+        `The butler sent a proposed constraint to the operator: “${RULE}” Its remark: It leaves a path out.`,
+      ],
+      [
+        "constraint.judged",
+        "Constraint sent to the operator",
+        `The butler sent a proposed constraint to the operator as a duplicate of an approved one: “${RULE}”`,
+      ],
+      [
+        "constraint.written",
+        "Constraint written",
+        `The operator wrote a constraint on ${NODE}: “${RULE}”`,
+      ],
+      [
+        "constraint.approved",
+        "Constraint approved",
+        `The operator approved a constraint on the whole target: “${RULE}”`,
+      ],
+      [
+        "constraint.rejected",
+        "Constraint rejected",
+        `The operator rejected a proposed constraint: “${RULE}” Reason: In scope.`,
+      ],
+      [
+        "constraint.edited",
+        "Constraint edited",
+        `The operator edited a constraint on ${NODE}. It now reads: “${RULE}”`,
+      ],
+      [
+        "constraint.moved",
+        "Constraint moved",
+        `The operator moved a constraint to the whole target: “${RULE}”`,
+      ],
+      [
+        "constraint.retired",
+        "Constraint retired",
+        `The operator retired a constraint on ${NODE}: “${RULE}” No agent is given it from now on.`,
+      ],
+      [
+        "constraint.deleted",
+        "Constraint deleted",
+        `The operator deleted a constraint on ${NODE}: “${RULE}”`,
+      ],
     ]);
   });
 

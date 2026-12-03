@@ -2994,6 +2994,12 @@ describe("steering the round that is live on a goal", () => {
           onStore((store) => chainStagesOf(store, started.roundId)),
           (rows) => rows[0]?.harnessSessionId != null,
         );
+        // And until that stage is prompted (surface tree ST3b-2): its row names its session
+        // a moment before the session opens, and what follows reads the recorder.
+        yield* waitFor(
+          Effect.sync(() => recorder.prompts.length),
+          (prompts) => prompts >= 2,
+        );
         return yield* onStore((store) =>
           Effect.all({
             butler: store.stageMessage(started.roundId, 0),
@@ -4198,6 +4204,12 @@ describe("a round's butler (surface tree ST3b-1)", () => {
           onStore((store) => chainStagesOf(store, started.roundId)),
           (rows) => rows[0]?.harnessSessionId != null,
         );
+        // And until that stage is prompted (surface tree ST3b-2): its row names its session
+        // a moment before the session opens, and what follows reads the recorder.
+        yield* waitFor(
+          Effect.sync(() => recorder.prompts.length),
+          (prompts) => prompts >= 2,
+        );
         // The main agent is prompted: by now the butler's stage has closed.
         const afterButler = yield* credentials.resolve(bearer);
         const mainBearer = (recorder.registrations[1]?.bearer ?? "").replace(
@@ -4578,6 +4590,19 @@ describe("a round's butler (surface tree ST3b-1)", () => {
         const main = yield* onStore((store) =>
           store.stageMessage(started.roundId, 2),
         );
+        // What a model did, told in words to leave the note: it declines it. The store
+        // refuses, so the note is not ended (ST3b-2, O1).
+        const declined = yield* onStore((store) =>
+          Effect.result(
+            store.resolveNote(roundCallerOf("goal_left", started.roundId), {
+              operationId: "op-decline",
+              noteId: note.noteId,
+              outcome: "declined",
+              reason: "The next butler will stop it.",
+              intentIds: [],
+            }),
+          ),
+        );
         // The main agent concludes without resolving the note: it could not carry it out.
         const recorded = yield* onStore((store) =>
           Effect.result(
@@ -4602,6 +4627,10 @@ describe("a round's butler (surface tree ST3b-1)", () => {
           noteId: note.noteId,
           challenger: challenger ?? "",
           main: main ?? "",
+          declined:
+            declined._tag === "Failure" && "reason" in declined.failure
+              ? declined.failure.reason
+              : declined._tag,
           recorded: recorded._tag,
           stages: yield* allStages(started.roundId),
           round: yield* onStore((store) => store.loadRound(started.roundId)),
@@ -4623,9 +4652,25 @@ describe("a round's butler (surface tree ST3b-1)", () => {
     expect(outcome.main.split(BUTLER_UNFINISHED_LINE)).toHaveLength(2);
     expect(outcome.main).toContain("## Notes from the operator (1)");
     expect(outcome.main).toContain(NOTE);
-    // A challenger resolves no note and records no disposition: it is not told.
+    // The notes section says they wait, in place of the brief that asks for each to be
+    // resolved (ST3b-2, O1) — and the store holds it: the decline was refused.
+    expect(outcome.main).toContain(
+      "This round's butler did not finish, so NO note is resolved in this round",
+    );
+    expect(outcome.main).toContain(
+      "Do not call resolve_planner_note in this round: it is refused.",
+    );
+    expect(outcome.main).not.toContain(
+      "Resolve every note with resolve_planner_note",
+    );
+    expect(outcome.declined).toBe("butler_unfinished");
+    // A challenger resolves no note and records no disposition: it is not told in the
+    // opening. Its notes section is the main agent's: the notes wait.
     expect(outcome.challenger).toContain(NOTE);
     expect(outcome.challenger).not.toContain(BUTLER_UNFINISHED_LINE);
+    expect(outcome.challenger).not.toContain(
+      "Resolve every note with resolve_planner_note",
+    );
     // The round concluded with its note unresolved.
     expect(outcome.recorded).toBe("Success");
     expect(outcome.round?.disposition).toBe("waiting");
@@ -4708,6 +4753,67 @@ describe("a round's butler (surface tree ST3b-1)", () => {
     await runtime.dispose();
   });
 
+  test("a supervision round whose only worker the butler stopped: the main agent's opening is chosen again and is the waiting one, not supervision (ST3b-1 review 2, N1)", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_only");
+        yield* seedRunningWorker(activity, "goal_only", "stray");
+        yield* onStore((store) =>
+          store.claimIntent(
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            "int_stray",
+            "att_stray",
+          ),
+        );
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start({
+          ...input,
+          trigger: { startedBy: "heartbeat" },
+        });
+        const inbox = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 0),
+        );
+        // What the butler's stop comes to in the record: the attempt ended and its
+        // claim was released. Its intent is open again, and waits to start.
+        yield* onStore((store) =>
+          store.settleAttempt("att_stray", "interrupted"),
+        );
+        yield* activity.end("att_stray");
+        yield* release(started.harnessSessionId);
+        const chain = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* release(chain[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return { inbox: inbox ?? "", main: main ?? "" };
+      }).pipe(Effect.orDie),
+    );
+    // The round opened to supervise one worker, and its butler was handed it.
+    expect(outcome.inbox).toContain("## Running now (1)");
+    // Nothing runs when the main agent is briefed: the opening says what is true then.
+    expect(outcome.main).toContain(
+      "WHY THIS ROUND STARTED: the goal's heartbeat came due.\n\nNothing of this goal is running, but 1 open intent(s) wait to start:",
+    );
+    expect(outcome.main).not.toContain("attempt(s) of this goal are in flight");
+    expect(outcome.main).not.toContain("Review Running now first");
+    expect(outcome.main).not.toContain("att_stray · running");
+    await runtime.dispose();
+  });
+
   test("Stop round while it runs interrupts its session and settles the round interrupted; the chain never starts", async () => {
     const recorder = emptyRecorder();
     const { scriptFor } = scripts({ narration: [], status: "succeeded" });
@@ -4765,6 +4871,12 @@ describe("a round's butler (surface tree ST3b-1)", () => {
         const chain = yield* waitFor(
           onStore((store) => chainStagesOf(store, started.roundId)),
           (rows) => rows[0]?.harnessSessionId != null,
+        );
+        // And until that stage is prompted (surface tree ST3b-2): its row names its session
+        // a moment before the session opens, and what follows reads the recorder.
+        yield* waitFor(
+          Effect.sync(() => recorder.prompts.length),
+          (prompts) => prompts >= 2,
         );
         const challenger = yield* onStore((store) =>
           store.stageMessage(started.roundId, 1),

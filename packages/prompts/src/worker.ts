@@ -150,9 +150,14 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   refuses it.
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
-  tooling_failure, out_of_time, triage_dismissed or other (end_attempt describes each). Leave it out with
-  any other verdict, and with none. An inconclusive observation names its reason the
-  same way, in record_observation's inconclusive_reason.
+  tooling_failure, out_of_time, triage_dismissed, constraint_prohibited or other
+  (end_attempt describes each). Leave it out with any other verdict, and with none.
+  An inconclusive observation names its reason the same way, in
+  record_observation's inconclusive_reason.
+- constraint_id: with inconclusive_reason constraint_prohibited only, and then required —
+  the id of the constraint that forbids what your test needs, as your CONSTRAINTS list
+  or read_constraints prints it. End this way when the only way on breaks a constraint:
+  do not break it, and do not look for a way round it.
 - reason: one paragraph — why that verdict, naming the observation ids it rests on.
 - the result: on any intent but an exploration one, the result goes beside the verdict
   in the one field your task names — finding_result, fact_check_result or

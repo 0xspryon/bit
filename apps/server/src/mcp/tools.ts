@@ -40,13 +40,14 @@
  * inconclusive, and provenance is not the worker's to supply.
  */
 import { SessionTasks } from "../agent/sessionTasks";
-import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
-  RegisterFact,
-  RegisterFactRefused,
-  registerFactHandler,
-  type RegisterFactArgs,
-} from "./factTool";
+  ProposeConstraint,
+  ReadConstraints,
+  constraintRefused,
+  proposeConstraintFor,
+  readConstraintsHandler,
+} from "./constraintTools";
+import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
   describeScopeState,
@@ -266,11 +267,12 @@ export const RECORD_ASSET_DESCRIPTION = [
   "operation is for an endpoint whose URL does not say what it does — a GraphQL endpoint,",
   "a JSON-RPC or gRPC service, an MCP server — where one method and path carry many",
   "operations. Send { protocol, key } to record one of them: graphql with the schema",
-  "coordinate (Query.orders, Mutation.refundOrder), grpc with the request path",
-  "(/package.Service/Method, the same for gRPC-web and Connect), jsonrpc with the body's",
-  "method (orders.refund), mcp with tools/call <tool name>, resources/read <uri template>",
-  "or prompts/get <prompt name>. An MCP resource is keyed by the template every such",
-  "resource shares, not by the one you read: resources/read order://{id} is right,",
+  "coordinate (Query.orders, Mutation.refundOrder), grpc with the request path without",
+  "a gateway's prefix (/package.Service/Method, the same for gRPC-web and Connect),",
+  "jsonrpc with the body's method (orders.refund), mcp with tools/call <tool name>,",
+  "resources/read <uri template> or prompts/get <prompt name>. An MCP resource is keyed",
+  "by the template every such resource shares, not by the one you read:",
+  "resources/read order://{id} is right,",
   "resources/read order://201 is wrong. Call this once per operation, with the same url and",
   "method: the endpoint stays one asset and each operation is kept under it. Leave",
   "operation out (or null) for a plain HTTP endpoint, whose method and path are its",
@@ -588,8 +590,10 @@ export const WorkerToolkit = roleToolkit("worker", {
   read_task: ReadTask,
   record_observation: RecordObservation,
   record_asset: RecordAsset,
-  // A fact about the target, saved pending for the operator's review (findings loop F2).
-  register_fact: RegisterFact,
+  // A rule about how the target may be tested, proposed for its goal's butler (surface
+  // tree ST3b-2), and the approved ones by node.
+  propose_constraint: ProposeConstraint,
+  read_constraints: ReadConstraints,
   list_assets: ListAssets,
   // Its own intent, and the exploration intents a finding intent builds on (findings
   // loop F5): the read the read gate waits for.
@@ -778,7 +782,6 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
     );
     const read_task = yield* readTaskHandler;
-    const register_fact = yield* registerFactHandler;
     // Where a committed end_attempt is announced (bug-forge C3 fix 2, M1), when this process
     // runs a supervisor to hear it.
     const ends = yield* Effect.serviceOption(AttemptEnds);
@@ -901,18 +904,6 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
       roleHandlers("worker", {
         read_task,
-        // A fact is a write (F5 review 1, L3): a finding intent's worker saves none
-        // before it has read what its intent builds on.
-        register_fact: (input: typeof RegisterFactArgs.Type) =>
-          Effect.flatMap(McpInvocation, (caller) =>
-            readGated(
-              caller,
-              register_fact(input),
-              (detail) =>
-                new RegisterFactRefused({ reason: "intents_unread", detail }),
-              "Then send this fact again under the same operation_id.",
-            ),
-          ),
         /**
          * One intent in full (findings loop F5): the worker's own, or one its finding
          * intent builds on — whose read is recorded for the read gate. Any other id is
@@ -920,6 +911,20 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
          */
         read_node_observations: surface.read_node_observations,
         read_ancestor_observations: surface.read_ancestor_observations,
+        read_constraints: readConstraintsHandler(stores),
+        // A proposal is a write: behind the task gate and a finding intent's read gate,
+        // like record_asset (surface tree ST3b-2).
+        propose_constraint: Effect.fn("propose_constraint")(function* (input) {
+          const caller = yield* McpInvocation;
+          return yield* readGated(
+            caller,
+            gated(proposeConstraintFor(stores, caller, input), (detail) =>
+              constraintRefused("task_unread", detail),
+            ),
+            (detail) => constraintRefused("intents_unread", detail),
+            "Then send this proposal again under the same operation_id.",
+          );
+        }),
         // One observation of the worker's own goal in full (surface tree ST2).
         read_observation: Effect.fn("read_observation")(function* (input) {
           const caller = yield* McpInvocation;

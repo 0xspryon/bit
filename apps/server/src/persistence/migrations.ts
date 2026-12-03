@@ -3302,6 +3302,88 @@ const butlerStage = statements(
 );
 
 /**
+ * `0042`: **constraints** (surface tree ST3b-2).
+ *
+ * - **`constraints`**: one rule agents are given, on one node of the surface tree or — with
+ *   `node_id` null — on the whole target. `pending` (a worker's proposal, for its goal's
+ *   butler) → `approved` | `operator_review` → `approved` | `rejected`; `approved` →
+ *   `retired`. Deleting removes the row. A row of any status keeps its node from being
+ *   pruned, which is what makes the reference safe.
+ * - **`constraint_evidence`**: what a proposal cites, in order: observations and stored
+ *   proxy requests.
+ * - **`constraint_revisions`**, one row per target: moved by every change to what agents are
+ *   given — an approval, an edit, a move, a retirement, the deletion of an approved one.
+ * - **`attempt_constraints`**: the constraints an attempt's system prompt was built with, as
+ *   they read then. No reference to `constraints`: a deleted constraint leaves the copy, and
+ *   what a session is told after a compaction is the difference between this and now.
+ * - **`attempts.constraints_revision`**: the revision that prompt was built at.
+ * - **`attempts.end_constraint_id`**: the constraint an attempt that ended
+ *   `constraint_prohibited` named.
+ *
+ * And **`register_fact` is gone**: a fact an agent saved and nobody decided can no longer be
+ * decided anywhere, so it is declined here, with a reason that says so. Its text stays in
+ * its row and in the Event log.
+ */
+const constraints = statements(
+  `CREATE TABLE constraints (
+     id TEXT PRIMARY KEY,
+     target_id TEXT NOT NULL,
+     node_id TEXT REFERENCES surface_nodes(id),
+     kind TEXT NOT NULL CHECK (kind IN ('behavioural', 'policy')),
+     rule TEXT NOT NULL CHECK (length(rule) > 0),
+     why TEXT,
+     status TEXT NOT NULL CHECK (status IN
+       ('pending', 'operator_review', 'approved', 'rejected', 'retired')),
+     created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'worker')),
+     goal_id TEXT,
+     intent_id TEXT,
+     attempt_id TEXT,
+     caller_scope TEXT,
+     operation_id TEXT,
+     remark TEXT,
+     duplicate_of TEXT,
+     decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('operator', 'butler')),
+     reject_reason TEXT,
+     created_at INTEGER NOT NULL,
+     decided_at INTEGER,
+     edited_at INTEGER,
+     retired_at INTEGER,
+     CHECK ((created_by = 'worker') = (attempt_id IS NOT NULL))
+   )`,
+  `CREATE INDEX constraints_by_target ON constraints (target_id, status)`,
+  `CREATE INDEX constraints_by_node ON constraints (node_id)`,
+  `CREATE TABLE constraint_evidence (
+     constraint_id TEXT NOT NULL REFERENCES constraints(id) ON DELETE CASCADE,
+     position INTEGER NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('observation', 'request')),
+     ref TEXT NOT NULL CHECK (length(ref) > 0),
+     PRIMARY KEY (constraint_id, position)
+   )`,
+  `CREATE TABLE constraint_revisions (
+     target_id TEXT PRIMARY KEY,
+     revision INTEGER NOT NULL CHECK (revision > 0)
+   )`,
+  `CREATE TABLE attempt_constraints (
+     attempt_id TEXT NOT NULL REFERENCES attempts(id),
+     constraint_id TEXT NOT NULL,
+     position INTEGER NOT NULL,
+     kind TEXT NOT NULL,
+     rule TEXT NOT NULL,
+     node_path TEXT,
+     PRIMARY KEY (attempt_id, constraint_id)
+   )`,
+  `ALTER TABLE attempts ADD COLUMN constraints_revision INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN end_constraint_id TEXT`,
+  `CREATE INDEX attempts_by_end_constraint ON attempts (end_constraint_id)
+     WHERE end_constraint_id IS NOT NULL`,
+  `UPDATE facts
+      SET status = 'declined',
+          decline_reason = 'Agents no longer save facts: register_fact was removed. Nobody had decided this one.',
+          decided_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    WHERE status = 'pending'`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3361,6 +3443,7 @@ export const MIGRATIONS: Record<
   "0039_intent_nodes": intentNodes,
   "0040_grpc_under_prefix": grpcUnderPrefix,
   "0041_butler_stage": butlerStage,
+  "0042_constraints": constraints,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -240,18 +240,16 @@ export const EventKind = Schema.Literals([
    */
   "agent.continuation.requested",
   /*
-   * A target's facts (findings loop F2). `fact.saved` is an agent's `register_fact` (its own
-   * caller scope, subject the fact): saved pending, told to no agent. The other five are the
-   * operator's, under `<targetId>/operator`: a fact written, a pending one approved (with
-   * the agent's wording when the operator changed it) or declined (with the reason and the
-   * sentence — the only record of a decline there is), an approved one edited (with the
-   * wording before) or retired. Every one but `saved` and `declined` names the facts
-   * revision it produced.
+   * A target's facts (findings loop F2), the operator's, under `<targetId>/operator`: a
+   * fact written, an approved one edited (with the wording before) or retired. Each names
+   * the facts revision it produced.
+   *
+   * Three more are in logs written before agents stopped saving facts (surface tree
+   * ST3b-2) and are written no more: `fact.saved` (an agent's `register_fact`),
+   * `fact.approved` and `fact.declined` (the operator's answer to one, the decline with its
+   * reason). A reader still renders them: `liveTranscript.ts`.
    */
-  "fact.saved",
   "fact.written",
-  "fact.approved",
-  "fact.declined",
   "fact.edited",
   "fact.retired",
   /*
@@ -267,6 +265,24 @@ export const EventKind = Schema.Literals([
    */
   "surface.merged",
   "surface.split",
+  /*
+   * A target's constraints (surface tree ST3b-2). `constraint.proposed` is a worker's
+   * `propose_constraint` and `constraint.judged` its goal's butler's `judge_constraint`
+   * (each under its own caller scope, subject the constraint). The other seven are the
+   * operator's, under `<targetId>/operator`: one written, one that waited approved (with the
+   * worker's wording when the operator changed it) or rejected (with the reason), an
+   * approved one edited, moved (`from`), retired, and one deleted. Every one that changed
+   * what agents are given names the constraint revision it produced.
+   */
+  "constraint.proposed",
+  "constraint.judged",
+  "constraint.written",
+  "constraint.approved",
+  "constraint.rejected",
+  "constraint.edited",
+  "constraint.moved",
+  "constraint.retired",
+  "constraint.deleted",
 ]);
 export type EventKind = typeof EventKind.Type;
 

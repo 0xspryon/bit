@@ -13,6 +13,10 @@
 import type { PromptTemplate } from "@bit/contracts";
 
 import { systemPromptText } from "./agents";
+import {
+  workerConstraintsBlock,
+  type WorkerConstraintsInput,
+} from "./constraints";
 import { factsBlock } from "./facts";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
@@ -43,6 +47,12 @@ export type RoleProtocolInput =
        * default — and nothing is added.
        */
       readonly pulledNodes?: readonly string[] | undefined;
+      /**
+       * The approved constraints that reach its intent's nodes when its prompt is built,
+       * and how many sit below them (surface tree ST3b-2): in both observation modes.
+       * Absent reads as none.
+       */
+      readonly constraints?: WorkerConstraintsInput | undefined;
     }
   | {
       readonly role: "main" | "challenger" | "butler";
@@ -81,6 +91,7 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
         WORKER_ASSET_LINKS_PROTOCOL,
         WORKER_CITATIONS_PROTOCOL,
         WORKER_END_PROTOCOL,
+        workerConstraintsBlock(input.constraints),
         input.facts === null ? "" : factsBlock(input.facts),
       ]);
     case "main":

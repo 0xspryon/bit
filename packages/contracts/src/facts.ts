@@ -1,19 +1,17 @@
 /**
  * A target's facts (findings loop F2): a few sentences about a target that every agent
- * working it is told, in a locked block of its system prompt, once the operator approved them.
+ * working it is told, in a locked block of its system prompt.
  *
- * - An agent saves a fact as **pending** (`register_fact`) and carries on. A pending fact
- *   reaches no agent, the one that saved it included.
- * - The operator approves it (as written or edited), or declines it with a reason. A fact
- *   the operator writes is approved on save. An approved fact can be edited and retired.
- * - **Facts are revisioned per target.** Every approve, edit and retire moves the target's
- *   revision by one; a pending save and a decline do not. A worker attempt is stamped with
+ * - **Only the operator writes a fact** (surface tree ST3b-2): approved on save, and it can
+ *   be edited and retired. No agent saves one: `register_fact` is gone, and with it the
+ *   pending list, the approval and the decline. A fact an agent saved and the operator
+ *   approved before that stays approved, and keeps who saved it and why.
+ * - **Facts are revisioned per target.** Every write, edit and retire moves the target's
+ *   revision by one. A worker attempt is stamped with
  *   the revision it started under and keeps that set for its whole life, a resume included;
  *   a planner round gets the current set when its prompt is built. A goal-agent session's
  *   system prompt holds the set current when it was first opened, and a changed set goes to
  *   it ahead of its next message (F2 fix 1): the one place facts travel in a message.
- * - A declined fact leaves the page. The decline is one Event-log entry, with the reason,
- *   and appears in no list, brief or prompt.
  *
  * Credentials are ordinary facts: nothing here masks anything. Scope is in the prose; there
  * is no applies-to field.
@@ -22,18 +20,20 @@
  */
 import { Schema } from "effect";
 
-/** The longest fact, and the longest reason: a few sentences, never a document. */
+/** The longest fact: a few sentences, never a document. */
 export const MAX_FACT_CHARS = 2000;
-export const MAX_FACT_REASON_CHARS = 1000;
 
 /**
- * What the operator is told wherever a change reaches agents: approve, edit, retire, write.
+ * What the operator is told wherever a change reaches agents: edit, retire, write.
  * One sentence pair, the same everywhere (operator, 2026-11-30).
  */
 export const FACT_PROPAGATION_COPY =
   "New planner rounds, goal-agent turns and workers get it from now on. Workers already running keep the facts they started with.";
 
-/** The roles that may save a fact: every role with an endpoint but the importer. */
+/**
+ * The roles that could save a fact while agents saved them: what an approved fact from then
+ * names as its author.
+ */
 export const FACT_AGENT_ROLES = [
   "goal",
   "main",
@@ -47,12 +47,6 @@ export type FactAgentRole = typeof FactAgentRole.Type;
 export const FactBody = Schema.Trim.check(
   Schema.isNonEmpty(),
   Schema.isMaxLength(MAX_FACT_CHARS),
-);
-
-/** A reason: why an agent saved a fact, or why the operator declined one. */
-export const FactReason = Schema.Trim.check(
-  Schema.isNonEmpty(),
-  Schema.isMaxLength(MAX_FACT_REASON_CHARS),
 );
 
 /** The agent that saved a fact, as the page names it. Null fields were not recorded. */
@@ -76,11 +70,10 @@ export const FactAgentView = Schema.Struct({
 });
 export type FactAgentView = typeof FactAgentView.Type;
 
-/** One fact as the Facts page shows it: approved, or waiting for review. */
+/** One approved fact as the Facts page shows it. */
 export const FactView = Schema.Struct({
   id: Schema.String,
-  status: Schema.Literals(["pending", "approved"]),
-  /** What agents are told (approved), or what the agent proposed (pending). */
+  /** What agents are told. */
   body: Schema.String,
   /** Who saved it: the operator (`null`) or an agent. */
   agent: Schema.NullOr(FactAgentView),
@@ -108,13 +101,12 @@ export const FactView = Schema.Struct({
 });
 export type FactView = typeof FactView.Type;
 
-/** A target's facts: the approved set, newest first, then those waiting, newest first. */
+/** A target's facts: the approved set, newest first. */
 export const FactsView = Schema.Struct({
   targetId: Schema.String,
-  /** The target's facts revision: moved by every approve, edit and retire. */
+  /** The target's facts revision: moved by every write, edit and retire. */
   revision: Schema.Int,
   approved: Schema.Array(FactView),
-  pending: Schema.Array(FactView),
 });
 export type FactsView = typeof FactsView.Type;
 
@@ -122,37 +114,7 @@ export type FactsView = typeof FactsView.Type;
 export const FactDraft = Schema.Struct({ body: FactBody });
 export type FactDraft = typeof FactDraft.Type;
 
-/** Approve a pending fact, as written or with the operator's text. */
-export const FactApproval = Schema.Struct({
-  body: Schema.optional(FactBody),
-});
-export type FactApproval = typeof FactApproval.Type;
-
-/**
- * Decline one or several pending facts with one reason. The reason is required: one that is
- * missing or blank is refused by the route with {@link FactReasonRequired}, in a sentence,
- * rather than by this decoder with none (F2 review 1, N5).
- */
-export const FactDecline = Schema.Struct({
-  ids: Schema.NonEmptyArray(Schema.String),
-  reason: Schema.optional(
-    Schema.String.check(Schema.isMaxLength(MAX_FACT_REASON_CHARS)),
-  ),
-});
-export type FactDecline = typeof FactDecline.Type;
-
-/** A decline came without a reason. Nothing was declined. */
-export class FactReasonRequired extends Schema.TaggedError<FactReasonRequired>()(
-  "FactReasonRequired",
-  { detail: Schema.String },
-  { httpApiStatus: 400 },
-) {
-  override get message(): string {
-    return this.detail;
-  }
-}
-
-/** No fact of this id is on the page: it does not exist, was declined or was retired. */
+/** No fact of this id is on the page: it does not exist or was retired. */
 export class FactNotFound extends Schema.TaggedError<FactNotFound>()(
   "FactNotFound",
   { factId: Schema.String, detail: Schema.String },
@@ -163,7 +125,7 @@ export class FactNotFound extends Schema.TaggedError<FactNotFound>()(
   }
 }
 
-/** The fact is not in the state the move needs (approve a fact that is already approved). */
+/** The fact is not in the state the move needs (an edit of a fact that is not approved). */
 export class FactMoveRefused extends Schema.TaggedError<FactMoveRefused>()(
   "FactMoveRefused",
   { factId: Schema.String, detail: Schema.String },

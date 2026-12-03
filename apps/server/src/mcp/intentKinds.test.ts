@@ -736,7 +736,7 @@ describe("a finding intent's worker reads each linked intent before its first wr
     expect(written.isError).toBe(false);
   });
 
-  test("record_observation and register_fact are held by the gate too, each naming what is unread; once read, both go through (F5 review 1, L3 and L6)", async () => {
+  test("record_observation and propose_constraint are held by the gate too, each naming what is unread; once read, both go through (F5 review 1, L3 and L6; the proposal since ST3b-2, where register_fact went)", async () => {
     const one = await explored("Does the audit log honour ?account=?");
     const made = await finding([one.intentId]);
     const by = await worker(String(made.data["intent_id"]));
@@ -747,33 +747,37 @@ describe("a finding intent's worker reads each linked intent before its first wr
     const early = await by.call("record_observation", observation);
     expect(early.data["reason"]).toBe("intents_unread");
     expect(refused(early)).toContain(`Still unread: ${one.intentId}.`);
-    const fact = {
-      operation_id: op("fact"),
-      body: "Invoice ids are sequential integers on shop.test.",
-      why: "It cost a listing to learn.",
+    const proposal = {
+      operation_id: op("constraint"),
+      kind: "policy",
+      rule: "Never delete an invoice on shop.test.",
+      why: "The program's page forbids destructive requests.",
     };
-    const unread = await by.call("register_fact", fact);
+    // A proposal nobody judged yet is with its goal's butler.
+    const withButler = () =>
+      withStore((store) => store.constraintsView(TARGET)).then(
+        (view) => view.withButler,
+      );
+    const before = await withButler();
+    const unread = await by.call("propose_constraint", proposal);
     expect(unread.data["reason"]).toBe("intents_unread");
     const detail = refused(unread);
     expect(detail).toContain(`Still unread: ${one.intentId}.`);
     expect(detail).toContain(
-      "Then send this fact again under the same operation_id.",
+      "Then send this proposal again under the same operation_id.",
     );
     // Nothing of either was written.
     expect(
       (await withStore((store) => store.observationsForIntent(by.intentId)))
         .length,
     ).toBe(0);
-    expect(
-      (await withStore((store) => store.factsForTarget(TARGET))).pending.filter(
-        (each) => each.body === fact.body,
-      ),
-    ).toEqual([]);
+    expect(await withButler()).toBe(before);
 
     await by.call("read_intent", { intent_id: one.intentId });
-    const saved = await by.call("register_fact", fact);
-    expect(saved.isError).toBe(false);
+    const saved = await by.call("propose_constraint", proposal);
+    expect(saved.isError ? refused(saved) : "saved").toBe("saved");
     expect(saved.data["status"]).toBe("pending");
+    expect(await withButler()).toBe(before + 1);
     const recorded = await by.call("record_observation", observation);
     expect(recorded.data["reason"]).not.toBe("intents_unread");
   });

@@ -15,9 +15,10 @@
  * ({@link factsChangedMessage}). That is the one place facts travel in a message.
  *
  * The block is the list, word for word: each fact as the operator approved it, numbered,
- * oldest first so a new fact is added at the end. With none it says so in one sentence. It
- * ends with one sentence on saving a new fact for every role that has `register_fact`; the
- * butler, which is given the block and has no such tool, gets it without that sentence.
+ * oldest first so a new fact is added at the end. With none it says so in one sentence.
+ * Only the operator writes a fact (surface tree ST3b-2: `register_fact` is gone), so the
+ * block points at no tool: what an agent learns about the target is an observation, and a
+ * rule every later worker must follow is a constraint a worker proposes.
  *
  * Browser-safe.
  */
@@ -39,14 +40,6 @@ const FACTS_INTRO = `The operator approved every fact below. Each is true of thi
 binds you: work from them, do what they say and leave alone what they say not to
 touch. Do not spend a test on re-checking one.`;
 
-/**
- * The block's last sentence (F2 fix 1): what to do with something worth every agent's
- * knowing. `register_fact`'s own description says what is and is not worth storing.
- */
-export const SAVE_A_FACT_SENTENCE = `When you learn something every agent working this target should know — a rate limit,
-an account detail, a host that is out of scope, a quirk that cost you time — save it with
-register_fact.`;
-
 /** One fact as a numbered paragraph; its own later lines sit under its first. */
 const numbered = (body: string, index: number): string => {
   const mark = `${String(index + 1)}. `;
@@ -58,21 +51,13 @@ const numbered = (body: string, index: number): string => {
     .join("\n");
 };
 
-/**
- * The facts block for `facts`, in the order given. `saves: false` leaves the last sentence
- * out, for a role that is told the facts and has no `register_fact` (the butler, surface
- * tree ST3b-1): it must not be pointed at a tool it does not have.
- */
-export const factsBlock = (
-  facts: readonly string[],
-  options: { readonly saves?: boolean } = {},
-): string =>
+/** The facts block for `facts`, in the order given: the same for every role. */
+export const factsBlock = (facts: readonly string[]): string =>
   [
     FACTS_HEADING,
     ...(facts.length === 0
       ? [NO_FACTS_SENTENCE]
       : [FACTS_INTRO, facts.map(numbered).join("\n\n")]),
-    ...(options.saves === false ? [] : [SAVE_A_FACT_SENTENCE]),
   ].join("\n\n");
 
 /** The `facts` locked block, as a template's spec declares it. */

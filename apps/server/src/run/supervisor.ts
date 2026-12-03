@@ -98,6 +98,8 @@ import {
   type RunningAttempt,
   type RunStopped,
   type WorkerObservations,
+  constraintChangeLines,
+  constraintLines,
   shownToolName,
 } from "@bit/contracts";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -154,6 +156,7 @@ import * as identifier from "../persistence/identifier";
 import {
   definitionOfWorker,
   operatorScope,
+  type AttemptConstraintsInput,
   type AttemptRow,
   type AttemptTerminalStatus,
   type ClaimMode,
@@ -178,6 +181,7 @@ import {
   sessionPermissions,
   attemptSteerMessage,
   attemptStopMessage,
+  constraintsChangedMessage,
   endAttemptReminderMessage,
   GOAL_CHAT_SENDER,
   goalAgentWorkerMessage,
@@ -215,6 +219,7 @@ import {
 import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
+import type { ConstraintChange } from "../persistence/constraintStore";
 import {
   AttemptEnds,
   AttemptSettlements,
@@ -624,6 +629,11 @@ interface Dispatch extends RunInput {
   /** The facts revision `systemPrompt` was rendered from, stamped on the attempt (F2). */
   readonly factsRevision?: number | undefined;
   /**
+   * The constraints `systemPrompt` holds and the revision the attempt starts at, stamped on
+   * the attempt (surface tree ST3b-2): what a later change is compared against.
+   */
+  readonly constraints?: AttemptConstraintsInput | undefined;
+  /**
    * Whether `systemPrompt` tells it to read the surface tree itself, stamped on the attempt
    * (surface tree ST2).
    */
@@ -911,6 +921,17 @@ export class RunSupervisor extends Context.Service<
       input: AttemptSteerInput,
     ) => Effect.Effect<AttemptSteered, AttemptSteerRefused>;
     /**
+     * Tells the running attempts a committed constraint change names (surface tree ST3b-2):
+     * one `constraints-changed` message each, delivered as a steer is — preemptive, under
+     * the attempt's lock. Answers how many took it. Never fails: an attempt that is not
+     * running here, is finishing, or whose harness does not take the message is skipped
+     * and logged; its next compaction, a reopen and the next round's butler cover it.
+     */
+    readonly tellConstraintChange: (
+      targetId: string,
+      change: ConstraintChange,
+    ) => Effect.Effect<number>;
+    /**
      * A goal-agent session's message into a running attempt of its own goal (goal-loop
      * slice 6a, `message_worker`): the steer's delivery — preemptive, under the attempt's
      * lock — then recorded with the session. A critical one arrives here only once the
@@ -1132,6 +1153,8 @@ export class RunSupervisor extends Context.Service<
             detail: `attempt ${input.attemptId} is not running here: this server has no agent harness`,
           }),
         ),
+      // No harness, so no worker runs here: nobody to tell.
+      tellConstraintChange: () => Effect.succeed(0),
       goalMessage: (input) =>
         Effect.fail(
           new AttemptSteerRefused({
@@ -1774,6 +1797,7 @@ const make = Effect.fnUntraced(function* (options?: {
             reopenRefused: input.reopenRefused,
             factsRevision: input.factsRevision,
             workerObservations: input.workerObservations,
+            constraints: input.constraints,
           })
         : yield* store.openReplacementAttempt({
             replacesAttemptId: input.replaces,
@@ -1793,6 +1817,7 @@ const make = Effect.fnUntraced(function* (options?: {
             folder: input.folder,
             factsRevision: input.factsRevision,
             workerObservations: input.workerObservations,
+            constraints: input.constraints,
           });
 
     /*
@@ -2347,9 +2372,20 @@ const make = Effect.fnUntraced(function* (options?: {
               (each) =>
                 `- ${lateDismissalLine(each, numbered(each.attemptId))}`,
             );
+          // What its system prompt's list says against what reaches it now (surface tree
+          // ST3b-2): a change it was told in a message, which a compaction can drop.
+          const constraints = yield* store.constraintsForAttempt(
+            held.targetId,
+            held.attemptId,
+            held.intentId,
+          );
           return {
             contested: contested.map((line) => `- ${line}`).join("\n"),
             dismissed: dismissed.join("\n"),
+            constraintChanges: constraintChangeLines(
+              constraints.promptStanding,
+              constraints.now.given,
+            ),
           };
         }),
       ),
@@ -2357,10 +2393,14 @@ const make = Effect.fnUntraced(function* (options?: {
       Effect.catchCause((cause) =>
         Effect.as(
           Effect.logWarning(
-            "what bit holds for a compacted attempt could not be read in full; its message goes without the contested and dismissed notes",
+            "what bit holds for a compacted attempt could not be read in full; its message goes without the contested and dismissed notes and its changed constraints",
             { attemptId: held.attemptId, cause },
           ),
-          { contested: "", dismissed: "" },
+          {
+            contested: "",
+            dismissed: "",
+            constraintChanges: [] as readonly string[],
+          },
         ),
       ),
     );
@@ -2373,6 +2413,7 @@ const make = Effect.fnUntraced(function* (options?: {
       pulledReads: held.stateBase?.pulledReads,
       contested: { lines: read.contested, heading: CONTESTED_NOW_HEADING },
       dismissed: read.dismissed,
+      constraintChanges: read.constraintChanges,
       windDown:
         held.windingDown === undefined
           ? undefined
@@ -4589,12 +4630,61 @@ const make = Effect.fnUntraced(function* (options?: {
             : undefined;
         if (pulledNodes?._tag === "Failure")
           return yield* refuse(pulledNodes.failure);
+        /*
+         * The constraints this attempt is given (surface tree ST3b-2), in its system prompt in
+         * both observation modes: the approved ones that reach its intent's nodes, and how
+         * many sit below them. The same list is stamped on the attempt, so a later change is
+         * compared against what the session holds.
+         *
+         * A reopened session keeps the system prompt it was first opened with, so its new
+         * attempt is stamped with the reopened attempt's list, not today's — and what changed
+         * since goes into its first message, which is where a reopened session is told
+         * anything.
+         */
+        const constraints = yield* Effect.result(
+          Effect.scoped(
+            Effect.flatMap(stores.open(input.targetId), (store) =>
+              Effect.gen(function* () {
+                if (reopen !== undefined && from !== undefined) {
+                  const held = yield* store.constraintsForAttempt(
+                    input.targetId,
+                    from.id,
+                    claim.intentId,
+                  );
+                  return {
+                    stamp: {
+                      revision: held.now.revision,
+                      constraints: held.prompt,
+                    },
+                    prompt: { given: held.prompt, below: held.now.below },
+                    changes: constraintChangeLines(
+                      held.promptStanding,
+                      held.now.given,
+                    ),
+                  };
+                }
+                const now = yield* store.constraintsForIntent(
+                  input.targetId,
+                  claim.intentId,
+                );
+                return {
+                  stamp: { revision: now.revision, constraints: now.given },
+                  prompt: { given: now.given, below: now.below },
+                  changes: [] as readonly string[],
+                };
+              }),
+            ),
+          ),
+        );
+        if (constraints._tag === "Failure")
+          return yield* refuse(constraints.failure);
         // The task protocol, then what a worker's observations link (goal port G1): the
         // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
         const systemPrompt = roleSystemPrompt(agent.success.persona, {
           role: "worker",
           facts: facts.success?.facts.map((fact) => fact.body) ?? null,
           pulledNodes: pulledNodes?.success,
+          constraints: constraints.success.prompt,
         });
 
         const dispatch: Dispatch = {
@@ -4616,7 +4706,11 @@ const make = Effect.fnUntraced(function* (options?: {
                 },
           goal: claim.goal,
           question: claim.question,
-          task,
+          // A reopened session whose constraints changed is told so with its first message.
+          task:
+            constraints.success.changes.length === 0
+              ? task
+              : `${task}\n\n${constraintsChangedMessage(constraints.success.changes, "reopened")}`,
           briefing,
           stateBase: {
             question: claim.question,
@@ -4626,6 +4720,7 @@ const make = Effect.fnUntraced(function* (options?: {
           },
           systemPrompt,
           factsRevision: facts.success?.revision,
+          constraints: constraints.success.stamp,
           workerObservations,
           fallback: choice.fallback,
           chain: {
@@ -6186,6 +6281,69 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   });
 
+  const tellConstraintChange: RunSupervisor["Service"]["tellConstraintChange"] =
+    Effect.fn("RunSupervisor.tellConstraintChange")(
+      function* (targetId, change) {
+        const one = `- [${change.constraint.id} · ${change.constraint.kind}] ${change.constraint.rule.replace(/\s+/gu, " ").trim()}`;
+        const linesFor = {
+          applies: [
+            "Now applies to you:",
+            ...constraintLines([change.constraint]),
+          ],
+          changed: [
+            "Changed, and now reads:",
+            ...constraintLines([change.constraint]),
+          ],
+          lifted: ["No longer applies to you:", one],
+        } as const;
+        let told = 0;
+        for (const notice of change.notices) {
+          const held = supervised.get(notice.attemptId);
+          if (held === undefined || held.targetId !== targetId) continue;
+          // One id per attempt and revision: a change told twice is dropped by the harness.
+          const messageId = derivedMessageId(
+            `${notice.attemptId}/constraint`,
+            `${change.id}:${String(change.revision)}`,
+          );
+          const taken = yield* held.lock.withPermit(
+            Effect.gen(function* () {
+              if (held.ending || held.runOver || !held.started) return false;
+              if (yield* endRecorded(held)) return false;
+              const accepted = yield* Effect.result(
+                held.harness.prompt(
+                  held.harnessSessionId,
+                  constraintsChangedMessage(linesFor[notice.what]),
+                  { _tag: "steer", urgency: "preemptive", messageId },
+                ),
+              );
+              if (accepted._tag === "Failure") {
+                yield* Effect.logWarning(
+                  "a harness would not take a constraint notice into a running attempt; its next compaction and the next round's butler cover it",
+                  {
+                    attemptId: notice.attemptId,
+                    constraintId: change.id,
+                    detail: accepted.failure.message,
+                  },
+                );
+                return false;
+              }
+              return true;
+            }),
+          );
+          if (taken) {
+            told += 1;
+            yield* Effect.logInfo("a worker was told of a constraint change", {
+              attemptId: notice.attemptId,
+              constraintId: change.id,
+              what: notice.what,
+              revision: change.revision,
+            });
+          }
+        }
+        return told;
+      },
+    );
+
   /**
    * A message bit put into a running attempt's session, on the live stream (bug-forge C3):
    * the bubble a watched worker transcript draws. Published only, never stored.
@@ -6927,6 +7085,7 @@ const make = Effect.fnUntraced(function* (options?: {
     endGoalSessions,
     resume,
     steer,
+    tellConstraintChange,
     goalMessage,
     operatorMessage,
     untakenMessages,

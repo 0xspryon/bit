@@ -92,11 +92,18 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "plan.note.sent": "Note to the planner",
   "plan.note.resolved": "Note resolved",
   /** A target's facts moved (findings loop F2): the body says what happened to which. */
-  "fact.saved": "Fact saved",
   "fact.written": "Fact written",
-  "fact.approved": "Fact approved",
-  "fact.declined": "Fact declined",
   "fact.edited": "Fact edited",
+  /** A target's constraints moved (surface tree ST3b-2): the body says which and how. */
+  "constraint.proposed": "Constraint proposed",
+  "constraint.judged": "Constraint judged",
+  "constraint.written": "Constraint written",
+  "constraint.approved": "Constraint approved",
+  "constraint.rejected": "Constraint rejected",
+  "constraint.edited": "Constraint edited",
+  "constraint.moved": "Constraint moved",
+  "constraint.retired": "Constraint retired",
+  "constraint.deleted": "Constraint deleted",
   "fact.retired": "Fact retired",
   /** A positive's triage (findings loop F4): the body says what the triager made of it. */
   "triage.started": "Sent to the triager",

@@ -50,6 +50,41 @@ describe("the Planner notes brief", () => {
     );
   });
 
+  test("in a round whose butler did not finish the notes are listed as waiting, and nothing asks for one to be resolved (ST3b-2, O1)", () => {
+    const notes = [
+      {
+        noteId: "pn_aaa",
+        number: 3,
+        text: "Stop the worker on the export route.",
+        harnessSessionId: "ses_1",
+        sentAt: Date.UTC(2026, 10, 8, 10, 12),
+      },
+    ];
+    const section = plannerNotesSection(notesTemplate(), notes, {
+      waitForButler: true,
+    });
+    // The same note lines as any round's section.
+    expect(section).toContain("1. Note #3 (note_id: pn_aaa) · waiting");
+    expect(section).toContain("   Stop the worker on the export route.");
+    expect(section).not.toContain("Resolve every note");
+    expect(section).toContain(
+      "This round's butler did not finish, so NO note is resolved in this round: every one of them waits for the next round's butler, which is handed it again.",
+    );
+    expect(
+      section.endsWith(
+        "Do not call resolve_planner_note in this round: it is refused. You may still plan from what a note says; record_round_disposition is not refused over these notes.",
+      ),
+    ).toBe(true);
+    // Absent or false is the target's own brief, unchanged.
+    for (const waitForButler of [false, undefined])
+      expect(
+        plannerNotesSection(notesTemplate(), notes, { waitForButler }),
+      ).toBe(plannerNotesSection(notesTemplate(), notes));
+    expect(
+      plannerNotesSection(notesTemplate(), [], { waitForButler: true }),
+    ).toBe("");
+  });
+
   test("a note that spells bit's tag cannot close the message it travels in", () => {
     const section = plannerNotesSection(notesTemplate(), [
       {

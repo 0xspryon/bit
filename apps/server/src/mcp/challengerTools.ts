@@ -22,8 +22,8 @@ import { Tool } from "effect/ai";
 
 import { McpInvocation } from "./invocation";
 import { SessionTasks } from "../agent/sessionTasks";
+import { ReadConstraints, readConstraintsHandler } from "./constraintTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
-import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   ListIntents,
   ListObservations,
@@ -129,7 +129,6 @@ export const ChallengerToolkit = roleToolkit("challenger", {
   read_task: ReadTask,
   save_draft: SaveDraft,
   append_suggestion: AppendSuggestion,
-  register_fact: RegisterFact,
   read_drafts: ReadDrafts,
   list_intents: ListIntents,
   // One intent in full (findings loop F5): what the briefing folds into a line.
@@ -140,6 +139,8 @@ export const ChallengerToolkit = roleToolkit("challenger", {
   // the part this goal has something on — ST2 review 1, L1), and what the goal recorded
   // on a node and on its ancestors.
   read_surface: ReadSurface,
+  // The approved constraints by node (surface tree ST3b-2).
+  read_constraints: ReadConstraints,
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -203,13 +204,11 @@ export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
-    const register_fact = yield* registerFactHandler;
     return ChallengerToolkit.of(
       gateHandlers(
         tasks,
         roleHandlers("challenger", {
           read_task,
-          register_fact,
           save_draft: Effect.fn("save_draft")(function* (input) {
             const caller = yield* challengerCaller();
             const saved = yield* onStore(stores, caller.targetId, (store) =>
@@ -251,6 +250,7 @@ export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
           }),
           ...graphReads(stores),
           read_surface: surface.read_surface,
+          read_constraints: readConstraintsHandler(stores),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
         }),

@@ -254,6 +254,16 @@ const reopenedSession = (): readonly MessageEntry[] => [
 ];
 
 /**
+ * Every constraint change a route handed this suite's supervisor to tell running workers
+ * of (surface tree ST3b-2): its target, the constraint, and how many attempts it named.
+ */
+const constraintChangesTold: {
+  targetId: string;
+  id: string;
+  notices: number;
+}[] = [];
+
+/**
  * The one run this suite's supervisor claims to be holding.
  *
  * Its target is the one the live-transcript block registers. (Its session id was what the
@@ -330,6 +340,17 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
           detail: `attempt ${input.attemptId} is not running in this suite`,
         }),
       ),
+    // No worker runs in this suite: nobody to tell of a constraint change. What it was
+    // handed is kept, so a test can say which writes reach it.
+    tellConstraintChange: (targetId, change) =>
+      Effect.sync(() => {
+        constraintChangesTold.push({
+          targetId,
+          id: change.id,
+          notices: change.notices.length,
+        });
+        return 0;
+      }),
     goalMessage: (input) =>
       Effect.fail(
         new AttemptSteerRefused({
@@ -1542,7 +1563,7 @@ describe("opening a target", () => {
       observations: 0,
       assets: 0,
       events: 0,
-      pendingFacts: 0,
+      waitingConstraints: 0,
     });
     expect((response.body as { recoveries: unknown[] }).recoveries).toEqual([]);
   });
@@ -9120,65 +9141,64 @@ describe("a target's facts (findings loop F2)", () => {
   type Fact = {
     id: string;
     body: string;
-    status: string;
     approvedWithEdits: boolean;
     editedAt: number | null;
     agent: { role: string } | null;
     why: string | null;
   };
   const page = (body: Record<string, unknown>) =>
-    body as unknown as {
-      revision: number;
-      approved: Fact[];
-      pending: Fact[];
-    };
-  /** A fact an agent saved, written as `register_fact` leaves it. */
-  const seedPending = (id: string, body: string) => {
+    body as unknown as { revision: number; approved: Fact[] };
+  /**
+   * A fact an agent saved while agents saved them, as rows: the only way one still exists
+   * (surface tree ST3b-2). `approved` takes the next revision; `pending` is what nothing
+   * decided, which `0042` declines on a database that held one.
+   */
+  const seedAgentFact = (
+    id: string,
+    body: string,
+    status: "approved" | "pending",
+    revision = 0,
+  ) => {
     const database = new Database(join(fleetRoot, "targets", T, HUNT_FILE));
     try {
       database.run(
         `INSERT INTO facts (id, target_id, body, status, created_by, agent_role,
-                            caller_scope, operation_id, why, created_at)
-         VALUES (?, ?, ?, 'pending', 'agent', 'main', ?, ?, ?, ?)`,
-        [id, T, body, `${T}/round/rnd-x`, `op-${id}`, `why ${id}`, Date.now()],
+                            caller_scope, operation_id, why, saved_body, created_at,
+                            decided_at)
+         VALUES (?, ?, ?, ?, 'agent', 'main', ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          T,
+          body,
+          status,
+          `${T}/round/rnd-x`,
+          `op-${id}`,
+          `why ${id}`,
+          status === "approved" ? "as the agent wrote it" : null,
+          Date.now(),
+          status === "approved" ? Date.now() : null,
+        ],
       );
-    } finally {
-      database.close();
-    }
-  };
-  const declinedEvents = () => {
-    const database = new Database(join(fleetRoot, "targets", T, HUNT_FILE), {
-      readonly: true,
-    });
-    try {
-      return (
-        database
-          .query(
-            "SELECT subject_id, payload FROM events WHERE kind = 'fact.declined' ORDER BY sequence",
-          )
-          .all() as { subject_id: string; payload: string }[]
-      ).map((row) => ({
-        id: row.subject_id,
-        ...(JSON.parse(row.payload) as {
-          factId: string;
-          reason: string;
-          body: string;
-        }),
-      }));
+      if (status === "approved") {
+        database.run(
+          `INSERT INTO fact_revisions (target_id, revision) VALUES (?, ?)
+             ON CONFLICT (target_id) DO UPDATE SET revision = excluded.revision`,
+          [T, revision],
+        );
+        database.run(
+          `INSERT INTO fact_history (fact_id, revision, body, at) VALUES (?, ?, ?, ?)`,
+          [id, revision, body, Date.now()],
+        );
+      }
     } finally {
       database.close();
     }
   };
 
-  test("the whole life of the page: empty, a written fact, pending ones approved with edits and declined together, an edit, a retire", async () => {
+  test("the whole life of the page: empty, a written fact, an agent's fact approved long ago, an edit, a retire — and no pending list, approval or decline", async () => {
     const empty = await facts();
     expect(empty.status).toBe(200);
-    expect(empty.body).toEqual({
-      targetId: T,
-      revision: 0,
-      approved: [],
-      pending: [],
-    });
+    expect(empty.body).toEqual({ targetId: T, revision: 0, approved: [] });
 
     // A fact the operator writes is approved on save: trimmed, revision 1.
     const written = await post("", {
@@ -9191,73 +9211,57 @@ describe("a target's facts (findings loop F2)", () => {
     ).toEqual([["Two test accounts: alice, bob.", null]]);
     const ownId = page(written.body).approved[0]?.id ?? "";
 
-    // Three facts agents saved: listed as pending, counted for the rail, in no revision.
-    seedPending("fact_a", "A 429 means blocked.");
-    seedPending("fact_b", "Checkout answers 429.");
-    seedPending("fact_c", "The API answers 429 above 5 a second.");
-    const waiting = await facts();
-    expect(page(waiting.body).revision).toBe(1);
+    // A fact an agent saved and the operator approved before agents stopped saving them
+    // stays on the page with who saved it; one nobody decided is on no list.
+    seedAgentFact(
+      "fact_a",
+      "A 429 means wait 10 seconds and retry.",
+      "approved",
+      2,
+    );
+    seedAgentFact("fact_b", "Checkout answers 429.", "pending");
+    const listed = await facts();
+    expect(page(listed.body).revision).toBe(2);
+    expect(Object.keys(listed.body).sort()).toEqual([
+      "approved",
+      "revision",
+      "targetId",
+    ]);
     expect(
-      page(waiting.body)
-        .pending.map((fact) => fact.id)
-        .sort(),
-    ).toEqual(["fact_a", "fact_b", "fact_c"]);
-    const opened = await read(await signedIn(`/targets/${T}`));
-    expect(
-      (opened.body["counts"] as Record<string, number>)["pendingFacts"],
-    ).toBe(3);
-
-    // Approve one with the operator's wording.
-    const approved = await post("/fact_a/approve", {
-      body: "A 429 means wait 10 seconds and retry.",
-    });
-    expect(approved.status).toBe(200);
-    expect(page(approved.body).revision).toBe(2);
-    expect(
-      page(approved.body).approved.find((fact) => fact.id === "fact_a"),
+      page(listed.body).approved.find((fact) => fact.id === "fact_a"),
     ).toMatchObject({
       body: "A 429 means wait 10 seconds and retry.",
       approvedWithEdits: true,
       why: "why fact_a",
       agent: { role: "main" },
     });
-    // Approving it again is refused: 409, and nothing moved.
-    const twice = await post("/fact_a/approve", {});
-    expect([twice.status, twice.body["_tag"]]).toEqual([
+    expect(page(listed.body).approved.map((fact) => fact.id)).not.toContain(
+      "fact_b",
+    );
+    // The target's counts carry no number of facts waiting: nothing waits.
+    const opened = await read(await signedIn(`/targets/${T}`));
+    expect(
+      Object.keys(opened.body["counts"] as Record<string, number>),
+    ).not.toContain("pendingFacts");
+
+    // The routes that decided an agent's fact are gone.
+    for (const path of ["/fact_b/approve", "/decline"]) {
+      const gone = await post(path, { ids: ["fact_b"], reason: "duplicates" });
+      expect([path, gone.status]).toEqual([path, 404]);
+    }
+    // And a row nobody decided takes no move: 409, nothing changed.
+    const stuck = await facts("/fact_b", {
+      method: "PATCH",
+      body: { body: "Checkout answers 429 above 5 a second." },
+    });
+    expect([stuck.status, stuck.body["_tag"]]).toEqual([
       409,
       "FactMoveRefused",
     ]);
+    expect(page((await facts()).body).revision).toBe(2);
 
-    // A decline needs a reason — said in a sentence (F2 review 1, N5) — and at least one
-    // fact. Nothing is declined and nothing logged.
-    for (const body of [
-      { ids: ["fact_b"] },
-      { ids: ["fact_b"], reason: "   " },
-    ]) {
-      const blank = await post("/decline", body);
-      expect([blank.status, blank.body["_tag"], blank.body["detail"]]).toEqual([
-        400,
-        "FactReasonRequired",
-        "A decline needs a reason: say in a sentence why the fact is not kept. Nothing was declined.",
-      ]);
-    }
-    expect(
-      (await post("/decline", { ids: [], reason: "duplicates" })).status,
-    ).toBe(400);
-    // The limits, by value (F2 review 1, N6): a reason of 1,000 characters is the longest,
-    // a fact of 2,000.
-    expect(
-      (await post("/decline", { ids: ["fact_nope"], reason: "r".repeat(1000) }))
-        .status,
-    ).toBe(404);
-    expect(
-      (await post("/decline", { ids: ["fact_b"], reason: "r".repeat(1001) }))
-        .status,
-    ).toBe(400);
+    // The limit, by value (F2 review 1, N6): a fact of 2,000 characters is the longest.
     expect((await post("", { body: "f".repeat(2001) })).status).toBe(400);
-    expect(
-      (await post("/fact_b/approve", { body: "f".repeat(2001) })).status,
-    ).toBe(400);
     expect(
       (
         await facts(`/${ownId}`, {
@@ -9266,44 +9270,6 @@ describe("a target's facts (findings loop F2)", () => {
         })
       ).status,
     ).toBe(400);
-    expect(
-      page((await facts()).body)
-        .pending.map((fact) => fact.id)
-        .sort(),
-    ).toEqual(["fact_b", "fact_c"]);
-    expect(declinedEvents()).toEqual([]);
-    // One fact that cannot be declined declines none.
-    const mixed = await post("/decline", {
-      ids: ["fact_b", "fact_nope"],
-      reason: "duplicates",
-    });
-    expect([mixed.status, mixed.body["_tag"]]).toEqual([404, "FactNotFound"]);
-    expect(declinedEvents()).toEqual([]);
-    // Two together, one reason: gone from the page, one Event-log entry each.
-    const declined = await post("/decline", {
-      ids: ["fact_b", "fact_c"],
-      reason: "  Same as the fact just approved.  ",
-    });
-    expect(declined.status).toBe(200);
-    expect(page(declined.body).pending).toEqual([]);
-    expect(page(declined.body).revision).toBe(2);
-    expect(declinedEvents()).toEqual([
-      {
-        id: "fact_b",
-        factId: "fact_b",
-        reason: "Same as the fact just approved.",
-        body: "Checkout answers 429.",
-      },
-      {
-        id: "fact_c",
-        factId: "fact_c",
-        reason: "Same as the fact just approved.",
-        body: "The API answers 429 above 5 a second.",
-      },
-    ]);
-    // A declined fact is on no list and takes no further move.
-    const gone = await post("/fact_b/approve", {});
-    expect([gone.status, gone.body["_tag"]]).toEqual([404, "FactNotFound"]);
 
     // Edit an approved fact: it stays approved, the revision moves.
     const edited = await facts(`/${ownId}`, {
@@ -9329,7 +9295,6 @@ describe("a target's facts (findings loop F2)", () => {
     ]);
     const again = await post(`/${ownId}/retire`);
     expect([again.status, again.body["_tag"]]).toEqual([404, "FactNotFound"]);
-    expect((await post(`/${ownId}/approve`, {})).status).toBe(404);
   });
 
   test("a fact of exactly 2,000 characters is taken (F2 review 1, N6)", async () => {
@@ -10125,5 +10090,429 @@ describe("a target's surface tree (surface tree ST1)", () => {
       });
       expect(response.status).toBe(401);
     }
+  });
+});
+
+/**
+ * A target's constraints, for the operator (surface tree ST3b-2): the view, and the seven
+ * writes — each answering with the whole view, each committed before any running worker is
+ * told, and each refused in a sentence when it cannot be made.
+ *
+ * A worker proposes and a butler judges through the MCP routes, which this server's suite
+ * does not run: a proposal a butler sent on is seeded as the row it leaves.
+ */
+describe("a target's constraints (surface tree ST3b-2)", () => {
+  const T = "constraints-1";
+  const HOST = "shop.test:8080";
+  let goalId = "";
+
+  type Rule = {
+    id: string;
+    kind: string;
+    status: string;
+    rule: string;
+    why: string | null;
+    nodePath: string | null;
+    proposer: { attemptId: string | null; goalId: string | null } | null;
+    decidedBy: string | null;
+    editedAt: number | null;
+    remark: string | null;
+  };
+  type View = {
+    revision: number;
+    waiting: Rule[];
+    approved: { nodePath: string | null; constraints: Rule[] }[];
+    withButler: number;
+    nodePaths: string[];
+  };
+  const view = (body: Record<string, unknown>) => body as unknown as View;
+  const constraints = (
+    path = "",
+    options?: { method?: string; body?: unknown },
+  ) => signedIn(`/targets/${T}/constraints${path}`, options).then(read);
+  const post = (path: string, body: unknown = {}) =>
+    constraints(path, { method: "POST", body });
+  const groupsOf = (body: Record<string, unknown>) =>
+    view(body).approved.map((group) => [
+      group.nodePath,
+      group.constraints.map((each) => each.rule),
+    ]);
+  const toldSince = (from: number) =>
+    constraintChangesTold.slice(from).map((each) => [each.targetId, each.id]);
+  const waitingCount = async () => {
+    const opened = await read(await signedIn(`/targets/${T}`));
+    return (opened.body["counts"] as Record<string, number>)[
+      "waitingConstraints"
+    ];
+  };
+
+  /** A worker's proposal its goal's butler sent to the operator, as the row that leaves. */
+  const seedWaiting = (id: string, rule: string, remark: string | null) => {
+    const database = new Database(join(fleetRoot, "targets", T, HUNT_FILE));
+    try {
+      database.run(
+        `INSERT INTO constraints (id, target_id, node_id, kind, rule, why, status,
+                                  created_by, goal_id, intent_id, attempt_id, caller_scope,
+                                  operation_id, remark, created_at)
+         VALUES (?, ?, NULL, 'policy', ?, 'the page says so', 'operator_review', 'worker',
+                 ?, 'int_con', 'att_con', ?, ?, ?, ?)`,
+        [id, T, rule, goalId, `${T}/att_con`, `op-${id}`, remark, Date.now()],
+      );
+    } finally {
+      database.close();
+    }
+  };
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, T), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, T), name: T, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    const goal = await read(
+      await signedIn(`/targets/${T}/goals`, {
+        method: "POST",
+        body: { title: "Orders are private." },
+      }),
+    );
+    goalId = String(goal.body["goalId"]);
+    // The tree's nodes come from what a worker records: a store over the same file
+    // stands in for it.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          yield* store.seedAttempt({
+            targetId: T,
+            goalId,
+            goal: "g",
+            intentId: "int_con",
+            question: "Can one account read another's orders?",
+            attemptId: "att_con",
+            workerId: "wk_con",
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: null,
+          });
+          const caller = {
+            _tag: "attempt",
+            callerScope: `${T}/att_con`,
+            targetId: T,
+            intentId: "int_con",
+            attemptId: "att_con",
+            harnessSessionId: "ses_con",
+            workerId: "wk_con",
+            attemptFence: 0,
+          } as const;
+          for (const [index, path] of [
+            "/api/users/list",
+            "/admin/panel",
+          ].entries())
+            yield* store.recordAsset(caller, {
+              operationId: `con-asset-${String(index)}`,
+              kind: "endpoint",
+              url: `http://${HOST}${path}`,
+              method: "GET",
+              note: "found while testing",
+            });
+        }).pipe(
+          Effect.provide(
+            ObservationStore.layer(join(fleetRoot, "targets", T, HUNT_FILE)),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test("the view starts empty with the tree's node paths, and a rule the operator writes is approved on save, on its node or on the whole target", async () => {
+    const empty = await constraints();
+    expect(empty.status).toBe(200);
+    expect(view(empty.body)).toMatchObject({
+      revision: 0,
+      waiting: [],
+      approved: [],
+      withButler: 0,
+    });
+    expect(view(empty.body).nodePaths).toEqual([
+      HOST,
+      `${HOST}/admin`,
+      `${HOST}/admin/panel`,
+      `GET ${HOST}/admin/panel`,
+      `${HOST}/api`,
+      `${HOST}/api/users`,
+      `${HOST}/api/users/list`,
+      `GET ${HOST}/api/users/list`,
+    ]);
+    expect(await waitingCount()).toBe(0);
+
+    const from = constraintChangesTold.length;
+    const written = await post("", {
+      nodePath: `${HOST}/admin`,
+      kind: "policy",
+      rule: " Do not test anything under /admin. ",
+      why: "It is shared with other testers.",
+    });
+    expect(written.status).toBe(200);
+    expect(view(written.body).revision).toBe(1);
+    const own = view(written.body).approved[0]?.constraints[0];
+    expect(own).toMatchObject({
+      kind: "policy",
+      status: "approved",
+      rule: "Do not test anything under /admin.",
+      why: "It is shared with other testers.",
+      nodePath: `${HOST}/admin`,
+      proposer: null,
+      decidedBy: "operator",
+    });
+    // The write is committed, then the supervisor is handed it to tell running workers.
+    expect(toldSince(from)).toEqual([[T, own?.id ?? ""]]);
+
+    // A blank node path is the whole target, which is listed first.
+    const whole = await post("", {
+      nodePath: "  ",
+      kind: "behavioural",
+      rule: "The lab resets at midnight UTC.",
+    });
+    expect(whole.status).toBe(200);
+    expect(groupsOf(whole.body)).toEqual([
+      [null, ["The lab resets at midnight UTC."]],
+      [`${HOST}/admin`, ["Do not test anything under /admin."]],
+    ]);
+    expect(view(whole.body).revision).toBe(2);
+  });
+
+  test("a write that cannot be made is refused in a sentence and changes nothing: a path that names no node, a blank rule, an unknown constraint", async () => {
+    const before = view((await constraints()).body).revision;
+    const from = constraintChangesTold.length;
+    const nowhere = await post("", {
+      nodePath: `${HOST}/adm`,
+      kind: "policy",
+      rule: "Leave it alone.",
+    });
+    expect([nowhere.status, nowhere.body["_tag"]]).toEqual([
+      409,
+      "ConstraintMoveRefused",
+    ]);
+    expect(String(nowhere.body["detail"])).toContain(`${HOST}/adm`);
+    expect(nowhere.body["nearest"]).toContain(`${HOST}/admin`);
+    expect(
+      (await post("", { nodePath: null, kind: "policy", rule: "  " })).status,
+    ).toBe(400);
+    expect(
+      (await post("", { nodePath: null, kind: "advice", rule: "A rule." }))
+        .status,
+    ).toBe(400);
+    for (const [method, path, body] of [
+      ["POST", "/con_none/approve", {}],
+      ["POST", "/con_none/reject", { reason: "No." }],
+      ["PATCH", "/con_none", { rule: "A rule." }],
+      ["POST", "/con_none/move", { nodePath: null }],
+      ["POST", "/con_none/retire", {}],
+      ["DELETE", "/con_none", undefined],
+    ] as const) {
+      const unknown = await constraints(path, {
+        method,
+        ...(body === undefined ? {} : { body }),
+      });
+      expect([method, path, unknown.status, unknown.body["_tag"]]).toEqual([
+        method,
+        path,
+        404,
+        "ConstraintNotFound",
+      ]);
+    }
+    expect(view((await constraints()).body).revision).toBe(before);
+    expect(toldSince(from)).toEqual([]);
+  });
+
+  test("a proposal a butler sent on waits for the operator, is counted on the target, and is rejected only with a reason", async () => {
+    seedWaiting(
+      "con_wait_1",
+      "Do not call /api/users/purge.",
+      "It is a policy.",
+    );
+    const listed = await constraints();
+    expect(view(listed.body).waiting).toMatchObject([
+      {
+        id: "con_wait_1",
+        kind: "policy",
+        status: "operator_review",
+        rule: "Do not call /api/users/purge.",
+        nodePath: null,
+        remark: "It is a policy.",
+        decidedBy: null,
+        proposer: { attemptId: "att_con", goalId },
+      },
+    ]);
+    // Given to no agent while it waits: the revision did not move, and it is on no list.
+    expect(
+      view(listed.body).approved.flatMap((group) =>
+        group.constraints.map((each) => each.id),
+      ),
+    ).not.toContain("con_wait_1");
+    expect(await waitingCount()).toBe(1);
+
+    const from = constraintChangesTold.length;
+    for (const body of [{}, { reason: "   " }]) {
+      const refused = await post("/con_wait_1/reject", body);
+      expect([refused.status, refused.body["_tag"]]).toEqual([
+        400,
+        "ConstraintReasonRequired",
+      ]);
+      expect(refused.body["detail"]).toBe(
+        "A rejection needs a reason: say in a sentence why the rule is not kept. Nothing was rejected.",
+      );
+    }
+    expect(view((await constraints()).body).waiting).toHaveLength(1);
+
+    const before = view(listed.body).revision;
+    const rejected = await post("/con_wait_1/reject", {
+      reason: "That endpoint is in scope.",
+    });
+    expect(rejected.status).toBe(200);
+    expect(view(rejected.body).waiting).toEqual([]);
+    expect(view(rejected.body).revision).toBe(before);
+    expect(await waitingCount()).toBe(0);
+    // A rejection changes what no agent is given: nobody is told.
+    expect(toldSince(from)).toEqual([]);
+    // Rejected, it is on the page no more.
+    const again = await post("/con_wait_1/approve");
+    expect([again.status, again.body["_tag"]]).toEqual([
+      404,
+      "ConstraintNotFound",
+    ]);
+  });
+
+  test("approve (with the operator's words), edit, move, retire and delete each move the revision and hand the change to the supervisor", async () => {
+    seedWaiting("con_wait_2", "Do not log in as admin.", null);
+    const start = view((await constraints()).body).revision;
+    const from = constraintChangesTold.length;
+
+    const approved = await post("/con_wait_2/approve", {
+      rule: "Do not log in as the admin user.",
+    });
+    expect(approved.status).toBe(200);
+    expect(view(approved.body).revision).toBe(start + 1);
+    expect(view(approved.body).waiting).toEqual([]);
+    const rule = view(approved.body)
+      .approved.flatMap((group) => group.constraints)
+      .find((each) => each.id === "con_wait_2");
+    expect(rule).toMatchObject({
+      status: "approved",
+      rule: "Do not log in as the admin user.",
+      why: "the page says so",
+      decidedBy: "operator",
+      nodePath: null,
+    });
+
+    const edited = await constraints("/con_wait_2", {
+      method: "PATCH",
+      body: { rule: "Never log in as the admin user.", why: null },
+    });
+    expect(edited.status).toBe(200);
+    expect(view(edited.body).revision).toBe(start + 2);
+    const reworded = view(edited.body)
+      .approved.flatMap((group) => group.constraints)
+      .find((each) => each.id === "con_wait_2");
+    expect(reworded?.rule).toBe("Never log in as the admin user.");
+    expect(reworded?.why).toBeNull();
+    expect(reworded?.editedAt).not.toBeNull();
+    expect(
+      (
+        await constraints("/con_wait_2", {
+          method: "PATCH",
+          body: { rule: " " },
+        })
+      ).status,
+    ).toBe(400);
+
+    const nowhere = await post("/con_wait_2/move", {
+      nodePath: `${HOST}/nope`,
+    });
+    expect([nowhere.status, nowhere.body["_tag"]]).toEqual([
+      409,
+      "ConstraintMoveRefused",
+    ]);
+    expect((nowhere.body["nearest"] as string[]).length).toBeGreaterThan(0);
+    const moved = await post("/con_wait_2/move", {
+      nodePath: `${HOST}/api/users`,
+    });
+    expect(moved.status).toBe(200);
+    expect(view(moved.body).revision).toBe(start + 3);
+    expect(groupsOf(moved.body)).toContainEqual([
+      `${HOST}/api/users`,
+      ["Never log in as the admin user."],
+    ]);
+
+    const retired = await post("/con_wait_2/retire");
+    expect(retired.status).toBe(200);
+    expect(view(retired.body).revision).toBe(start + 4);
+    expect(
+      view(retired.body).approved.flatMap((group) =>
+        group.constraints.map((each) => each.id),
+      ),
+    ).not.toContain("con_wait_2");
+    // Retired, it takes no further move.
+    const twice = await post("/con_wait_2/retire");
+    expect([twice.status, twice.body["_tag"]]).toEqual([
+      404,
+      "ConstraintNotFound",
+    ]);
+
+    const whole = view(retired.body).approved.find(
+      (group) => group.nodePath === null,
+    )?.constraints[0];
+    const deleted = await constraints(`/${whole?.id ?? ""}`, {
+      method: "DELETE",
+    });
+    expect(deleted.status).toBe(200);
+    expect(view(deleted.body).revision).toBe(start + 5);
+    expect(
+      view(deleted.body).approved.some((group) => group.nodePath === null),
+    ).toBe(false);
+
+    // Each write that changed what agents are given was handed on, once and in order; a
+    // refused one was not. A deletion is handed on with nobody to tell.
+    expect(toldSince(from)).toEqual([
+      [T, "con_wait_2"],
+      [T, "con_wait_2"],
+      [T, "con_wait_2"],
+      [T, "con_wait_2"],
+      [T, whole?.id ?? ""],
+    ]);
+    expect(constraintChangesTold.at(-1)?.notices).toBe(0);
+  });
+
+  test("the routes need a session, and a target that exists", async () => {
+    expect((await call(`/targets/${T}/constraints`)).status).toBe(401);
+    for (const [method, path] of [
+      ["POST", ""],
+      ["POST", "/con_x/approve"],
+      ["POST", "/con_x/reject"],
+      ["PATCH", "/con_x"],
+      ["POST", "/con_x/move"],
+      ["POST", "/con_x/retire"],
+      ["DELETE", "/con_x"],
+    ] as const) {
+      const response = await call(`/targets/${T}/constraints${path}`, {
+        method,
+        ...(method === "DELETE"
+          ? {}
+          : { body: { nodePath: null, kind: "policy", rule: "A rule." } }),
+      });
+      expect([method, path, response.status]).toEqual([method, path, 401]);
+    }
+    const unknown = await read(
+      await signedIn("/targets/no-such-target/constraints"),
+    );
+    expect([unknown.status, unknown.body["_tag"]]).toEqual([
+      404,
+      "TargetNotFound",
+    ]);
   });
 });
