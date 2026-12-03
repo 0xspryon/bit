@@ -1306,7 +1306,7 @@ export const server = {
   plan: (baseUrl: string, targetId: string, goalId: string) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.plan({ params: { targetId, goalId } }),
+        api.fleet.plan({ params: { targetId, goalId }, payload: {} }),
       ),
     ),
 

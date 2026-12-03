@@ -170,6 +170,17 @@ export class PlanRefused extends Schema.TaggedError<PlanRefused>()(
   }
 }
 
+/**
+ * What `POST …/goals/:goalId/plan` may carry (ST3c, item 12): an instruction for the round's
+ * main agent, said in its opening the way a goal agent's `steer_planner` opens a round when
+ * none is live. Nothing else — a round's directory, harness and model stay the server's.
+ * A blank directive is none, and so is no body at all: a bare POST still opens a round.
+ */
+export const PlanDraft = Schema.Struct({
+  directive: Schema.optional(Schema.String),
+});
+export type PlanDraft = typeof PlanDraft.Type;
+
 /** What a started round answers with. */
 export const PlanRoundStarted = Schema.Struct({
   roundId: Schema.String,

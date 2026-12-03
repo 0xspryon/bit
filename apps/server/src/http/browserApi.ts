@@ -4866,7 +4866,8 @@ const fleetHandlers = HttpApiBuilder.group(
        * `planning_directory_unusable` rather than letting it default to a missing target —
        * which matters because this file routes an unhandled reason to `Effect.die`.
        */
-      plan: Effect.fn(function* ({ params }) {
+      plan: Effect.fn(function* ({ params, payload }) {
+        const directive = payload?.directive?.trim() ?? "";
         const row = yield* openableTarget(fleet, params.targetId);
         const goal = yield* withTargetStore(stores, row.targetId, (store) =>
           store.loadGoal(params.goalId),
@@ -4887,6 +4888,9 @@ const fleetHandlers = HttpApiBuilder.group(
             briefingMaxChars:
               config.goalBriefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
             trigger: { startedBy: "plan_next" },
+            // The operator's instruction for this round, when the request names one (ST3c,
+            // item 12): its main agent's opening carries it. Blank is none.
+            ...(directive === "" ? {} : { directive }),
           })
           .pipe(
             Effect.catchTag("GoalBriefingTooLarge", (refusal) =>
