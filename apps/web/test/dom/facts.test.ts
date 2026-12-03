@@ -16,7 +16,7 @@ import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import Facts from "../../src/lib/screens/Facts.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, liveCursor, liveItem, ok, refused } from "../fakeServer";
+import { FakeServer, liveCursor, liveItem, refused } from "../fakeServer";
 
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -24,7 +24,6 @@ const AT = 1_795_000_000_000;
 
 const fact = (id: string, over: Partial<FactView> = {}): FactView => ({
   id,
-  status: "approved",
   body: `Fact ${id}.`,
   agent: null,
   why: null,
@@ -42,9 +41,7 @@ const byWorker = (
   over: Partial<FactView> = {},
 ): FactView =>
   fact(id, {
-    status: "pending",
     body,
-    approvedAt: null,
     why: `why ${id}`,
     source: { observationId: `obs-${id}`, goalId: "goal_1", intentId: "int_1" },
     agent: {
@@ -67,7 +64,6 @@ const pageOf = (over: Partial<FactsView> = {}): FactsView => ({
   targetId: "acme-corp",
   revision: 0,
   approved: [],
-  pending: [],
   ...over,
 });
 
@@ -77,27 +73,9 @@ afterEach(() => {
   mounted = undefined;
 });
 
-const open = async (
-  page: FactsView,
-  counts: { pendingFacts?: number } = {},
-) => {
+const open = async (page: FactsView) => {
   const fake = new FakeServer();
   fake.factsPage = page;
-  if (counts.pendingFacts !== undefined) {
-    const answer = fake.onTarget;
-    fake.onTarget = (...args) => {
-      const call = answer(...args);
-      return call._tag === "Ok"
-        ? ok({
-            ...call.value,
-            counts: {
-              ...call.value.counts,
-              pendingFacts: counts.pendingFacts ?? 0,
-            },
-          })
-        : call;
-    };
-  }
   const clock = new FakeCountdown();
   const app = new App(fake, clock);
   app.password = "correct-horse";
@@ -146,42 +124,26 @@ const callsTo = (fake: FakeServer, method: string) =>
     .map((call) => JSON.stringify(call.args.slice(1)));
 
 describe("the Facts rail item", () => {
-  test("it sits right after Goals, with a quiet count of the facts waiting and none when nothing waits", async () => {
-    const waiting = await open(pageOf(), { pendingFacts: 3 });
-    mounted = mountInto(Sidebar, { app: waiting.app });
+  test("it sits right after Goals and carries no count: only the operator writes a fact, so nothing waits there (surface tree ST3b-2)", async () => {
+    const { app } = await open(
+      pageOf({ approved: [byWorker("a", "A."), fact("b")] }),
+    );
+    mounted = mountInto(Sidebar, { app });
     await settle();
     const items = all("nav .item .item-label");
-    expect(items.slice(0, 3)).toEqual(["Goals", "Facts", "Findings"]);
+    expect(items.slice(0, 2)).toEqual(["Goals", "Facts"]);
     expect(items).not.toContain("Frontier");
-    expect(text('[data-item="facts"] .count')).toBe("3");
-    // A plain muted number: never the warning colour or its dot.
-    expect(
-      document.querySelector('[data-item="facts"] .count')?.className,
-    ).not.toContain("waiting");
-    expect(document.querySelector('[data-item="facts"] .dot')).toBeNull();
-    mounted.destroy();
-
-    const none = await open(pageOf(), { pendingFacts: 0 });
-    mounted = mountInto(Sidebar, { app: none.app });
-    await settle();
     expect(document.querySelector('[data-item="facts"] .count')).toBeNull();
-  });
-
-  test("once the page was read its own answer is the count", async () => {
-    const { app } = await open(
-      pageOf({ pending: [byWorker("a", "A."), byWorker("b", "B.")] }),
-      { pendingFacts: 0 },
-    );
     app.toSection("facts");
     await settle();
-    expect(app.navCount("facts")).toBe(2);
+    expect(app.navCount("facts")).toBeUndefined();
+    expect(document.querySelector('[data-item="facts"] .count')).toBeNull();
   });
 });
 
 /**
- * F2 review 1, L1: an agent saves a fact while the operator works elsewhere in the target,
- * and the record of it — or of any other move of a fact — re-reads the facts, whatever
- * screen is open: the rail's count and the open Facts page both follow it.
+ * F2 review 1, L1: the record of a fact's move — written, edited or retired, here, over
+ * the API or in another tab — re-reads the facts, so the open Facts page follows it.
  */
 describe("the facts follow the record", () => {
   const factsTimers = (clock: FakeCountdown) =>
@@ -194,92 +156,62 @@ describe("the facts follow the record", () => {
       kind,
     });
 
-  test("on the Goals page, a fact an agent saved moves the rail's count without the Facts page being opened", async () => {
-    const { app, fake, clock } = await open(pageOf(), { pendingFacts: 1 });
-    mounted = mountInto(Sidebar, { app });
-    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
-    await settle();
-    expect(app.navItem).toBe("goals");
-    expect(text('[data-item="facts"] .count')).toBe("1");
-    const before = fake.countOf("facts");
-    // The agent's second fact, as the server will now answer.
-    fake.factsPage = pageOf({
-      pending: [byWorker("a", "A."), byWorker("b", "B.")],
-    });
-    fake.watch.send(record("fact.saved"));
-    await settle();
-    // Not read at once: a burst is one read.
-    expect(fake.countOf("facts")).toBe(before);
-    fake.watch.send(record("fact.saved"));
-    await settle();
-    expect(factsTimers(clock)).toHaveLength(1);
-    factsTimers(clock)[0]?.fire();
-    await settle();
-    expect(fake.countOf("facts")).toBe(before + 1);
-    expect(app.navItem).toBe("goals");
-    expect(text('[data-item="facts"] .count')).toBe("2");
-  });
-
-  for (const kind of [
-    "fact.written",
-    "fact.approved",
-    "fact.declined",
-    "fact.edited",
-    "fact.retired",
-  ])
-    test(`a ${kind} record re-reads the facts once`, async () => {
-      const { fake, clock } = await open(pageOf(), { pendingFacts: 2 });
+  for (const kind of ["fact.written", "fact.edited", "fact.retired"])
+    test(`a ${kind} record re-reads the facts once, and a burst is one read`, async () => {
+      const { fake, clock } = await open(pageOf());
       fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
       await settle();
       const before = fake.countOf("facts");
       fake.watch.send(record(kind));
       await settle();
+      // Not read at once: a burst is one read.
+      expect(fake.countOf("facts")).toBe(before);
+      fake.watch.send(record(kind));
+      await settle();
+      expect(factsTimers(clock)).toHaveLength(1);
       factsTimers(clock)[0]?.fire();
       await settle();
       expect([kind, fake.countOf("facts")]).toEqual([kind, before + 1]);
     });
 
-  test("the open Facts page shows the new pending fact, and its count, when the record arrives", async () => {
-    const { app, fake, clock } = await show(
-      pageOf({ approved: [fact("own")], pending: [byWorker("a", "A.")] }),
-    );
+  test("the open Facts page shows a fact written in another tab when the record arrives", async () => {
+    const { fake, clock } = await show(pageOf({ approved: [fact("own")] }));
     fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
     await settle();
-    expect(all(".pending .body")).toEqual(["A."]);
+    expect(all(".list .body")).toEqual(["Fact own."]);
     fake.factsPage = pageOf({
-      approved: [fact("own")],
-      pending: [
-        byWorker("b", "A rate limit of 5 a second."),
-        byWorker("a", "A."),
+      approved: [
+        fact("new", { body: "A rate limit of 5 a second." }),
+        fact("own"),
       ],
     });
-    fake.watch.send(record("fact.saved"));
+    fake.watch.send(record("fact.written"));
     await settle();
     factsTimers(clock)[0]?.fire();
     await settle();
-    expect(all(".pending .body")).toEqual([
+    expect(all(".list .body")).toEqual([
       "A rate limit of 5 a second.",
-      "A.",
+      "Fact own.",
     ]);
-    expect(app.navCount("facts")).toBe(2);
   });
 
   test("nothing but a fact's record re-reads them: not another record, not activity, not the history replayed when the target opens", async () => {
-    const { fake, clock } = await open(pageOf(), { pendingFacts: 1 });
+    const { fake, clock } = await open(pageOf());
     // The history, before the stream has caught up.
-    fake.watch.send(record("fact.saved"));
+    fake.watch.send(record("fact.written"));
     await settle();
     expect(factsTimers(clock)).toHaveLength(0);
     fake.watch.send(liveCursor({ sequence: sequence, caughtUp: true }));
     await settle();
     fake.watch.send(record("observation.recorded"));
+    // What an agent saved before agents stopped saving facts reads back as this kind.
     fake.watch.send(record("record.other"));
     fake.watch.send(
       liveItem({
         id: "activity:x",
         sequence: null,
         origin: "activity",
-        kind: "fact.saved",
+        kind: "fact.written",
       }),
     );
     await settle();
@@ -300,9 +232,13 @@ describe("an empty target", () => {
       "What only this app's behaviour reveals",
       "A distilled claim from the target's own documents",
       "Not worth storing",
-      "Agents save facts too",
+      "Only you write facts",
+      "a constraint a worker proposes",
     ])
       expect(page).toContain(needle);
+    // Nothing says an agent can save one: none can (surface tree ST3b-2).
+    expect(page).not.toContain("Agents save facts too");
+    expect(page).not.toContain("until you approve it");
     expect(all("button").filter((each) => each === "New fact")).toHaveLength(2);
     expect(document.querySelector('[role="tablist"]')).toBeNull();
     expect(document.querySelector('input[type="search"]')).toBeNull();
@@ -339,8 +275,6 @@ describe("approved facts", () => {
     revision: 3,
     approved: [
       byWorker("w", "A 429 means wait 10 seconds and retry.", {
-        status: "approved",
-        approvedAt: AT,
         approvedWithEdits: true,
       }),
       fact("mine", {
@@ -355,7 +289,7 @@ describe("approved facts", () => {
     expect(text(".sub")).toBe(
       "What every agent on this target is told, word for word. What belongs here",
     );
-    expect(all('[role="tab"]')).toEqual(["Approved 2", "Pending approval"]);
+    expect(text(".count")).toBe("Approved 2");
     expect(all(".list .body")).toEqual([
       "A 429 means wait 10 seconds and retry.",
       // A credential is an ordinary fact: shown as written.
@@ -388,7 +322,7 @@ describe("approved facts", () => {
     expect(text().toLowerCase()).not.toContain("retired");
   });
 
-  test("search keeps the facts that hold every word, on both tabs", async () => {
+  test("search keeps the facts that hold every word", async () => {
     await show(APPROVED);
     await type('input[type="search"]', "ALICE customer");
     expect(all(".list .body")).toEqual([
@@ -444,234 +378,43 @@ describe("approved facts", () => {
   });
 });
 
-describe("facts waiting for review", () => {
-  const PENDING = pageOf({
-    revision: 1,
-    approved: [fact("mine")],
-    pending: [
-      byWorker("c", "Coupon WELCOME10 is single-use per account."),
-      byWorker("b", "Checkout answers 429 above 5 a second.", {
-        agent: {
-          role: "main",
-          goalId: "goal_1",
-          goalTitle: "Account isolation",
-          intentId: null,
-          intentQuestion: null,
-          attemptId: null,
-          attemptNumber: null,
-          workerNumber: null,
-          attemptRunning: null,
-          harness: null,
-          harnessSessionId: null,
-        },
-        source: null,
+describe("no fact waits for review (surface tree ST3b-2)", () => {
+  test("there is one list and no tabs: no pending tab, no approve, no decline", async () => {
+    await show(
+      pageOf({
+        revision: 2,
+        approved: [byWorker("w", "A 429 means wait."), fact("mine")],
       }),
-      byWorker("a", "The v2 API is rate-limited; a 429 means blocked."),
-    ],
-  });
-
-  test("the page opens on what is waiting: each card says who saved it, why, from what, and that no agent has it", async () => {
-    await show(PENDING);
-    expect(all('[role="tab"]')).toEqual(["Approved 1", "Pending approval 3"]);
-    expect(text(".tabs-row")).toContain(
-      "Newest first · given to no agent until approved",
     );
-    const cards = all(".pending");
-    expect(cards).toHaveLength(3);
-    const first = cards[0] ?? "";
-    for (const needle of [
-      "Saved by Worker 2",
-      "register_fact",
-      "Not given to any agent until approved",
-      "Coupon WELCOME10 is single-use per account.",
-      "Why it's saved why c",
-      "Source obs-c",
-      "From Worker 2 · pi-main · Account isolation › Can one account list another's invoices? · Attempt 4 Running · View transcript",
-      "Nothing waits on this.",
-    ])
-      expect(first).toContain(needle);
-    // A planner's fact names its goal and no attempt; nothing claims it "keeps working".
-    expect(cards[1]).toContain("Saved by the planner");
-    expect(cards[1]).toContain("From The planner · Account isolation");
-    expect(cards[1]).not.toContain("View transcript");
-    expect(text()).not.toContain("keeps working");
-    // The three answers, by weight, in the board's order.
-    expect(all(".pending:first-child .p-foot button")).toEqual([
-      "Decline",
-      "Approve",
-      "Edit and approve",
-    ]);
-  });
-
-  test("Approve sends the fact as written", async () => {
-    const { fake } = await show(PENDING);
-    click(button("Approve", ".pending:first-child"));
-    await settle();
-    expect(callsTo(fake, "approveFact")).toEqual(['["acme-corp","c",null]']);
-  });
-
-  test("Edit and approve starts from the agent's wording, keeps it in view, resets to it, and sends the operator's text", async () => {
-    const { fake } = await show(PENDING);
-    click(button("Edit and approve", ".pending:last-child"));
-    await settle();
-    const card = () => text(".pending:last-child");
-    expect(card()).toContain("Edit, then approve");
-    expect(card()).toContain("Starts as Worker 2's wording");
-    expect(card()).toContain(
-      "Worker 2 wrote: “The v2 API is rate-limited; a 429 means blocked.”",
-    );
-    expect(card()).toContain(
-      `Approve saves your text as an approved fact. ${FACT_PROPAGATION_COPY}`,
-    );
-    const box = () =>
-      document.querySelector<HTMLTextAreaElement>("#fact-approve")?.value;
-    expect(box()).toBe("The v2 API is rate-limited; a 429 means blocked.");
-    await type("#fact-approve", "A 429 means wait 10 seconds and retry.");
-    click(button("Reset to Worker 2's wording"));
-    await settle();
-    expect(box()).toBe("The v2 API is rate-limited; a 429 means blocked.");
-    await type("#fact-approve", "A 429 means wait 10 seconds and retry.");
-    click(button("Approve", ".pending:last-child"));
-    await settle();
-    expect(callsTo(fake, "approveFact")).toEqual([
-      '["acme-corp","a","A 429 means wait 10 seconds and retry."]',
-    ]);
-  });
-
-  test("a decline needs a reason: both ways out stay disabled until one is written", async () => {
-    const { fake } = await show(PENDING);
-    click(button("Decline", ".pending:first-child"));
-    await settle();
-    expect(text(".p-decline")).toContain(
-      "Why decline? For the Event log. No agent is sent it.",
-    );
-    expect(text(".p-decline")).toContain("Logged to the Event log.");
-    expect(button("Decline", ".p-decline").disabled).toBe(true);
-    expect(button("Decline and write a fact…", ".p-decline").disabled).toBe(
-      true,
-    );
-    await type("#fact-reason", "   ");
-    expect(button("Decline", ".p-decline").disabled).toBe(true);
-    click(button("Decline", ".p-decline"));
-    await settle();
-    expect(callsTo(fake, "declineFacts")).toEqual([]);
-    await type("#fact-reason", " That is a finding, not a fact. ");
-    expect(button("Decline", ".p-decline").disabled).toBe(false);
-    click(button("Decline", ".p-decline"));
-    await settle();
-    expect(callsTo(fake, "declineFacts")).toEqual([
-      '["acme-corp",["c"],"That is a finding, not a fact."]',
-    ]);
-    // Plain Decline writes nothing else and opens no composer.
-    expect(document.querySelector(".compose")).toBeNull();
-    expect(callsTo(fake, "writeFact")).toEqual([]);
-  });
-
-  test("Decline and write a fact… declines, then opens the composer on the reason; nothing is saved until Save fact", async () => {
-    const { fake } = await show(PENDING);
-    click(button("Decline", ".pending:last-child"));
-    await settle();
-    await type("#fact-reason", "I measured 20 requests per second myself.");
-    fake.factsPage = pageOf({
-      revision: 1,
-      approved: [fact("mine")],
-      pending: PENDING.pending.slice(0, 2),
-    });
-    click(button("Decline and write a fact…", ".p-decline"));
-    await settle();
-    expect(callsTo(fake, "declineFacts")).toEqual([
-      '["acme-corp",["a"],"I measured 20 requests per second myself."]',
-    ]);
-    expect(callsTo(fake, "writeFact")).toEqual([]);
-    // The composer, on the Approved tab, pre-filled and labelled.
-    expect(text(".compose")).toContain(
-      "New fact From your decline reason — edit before saving",
-    );
-    expect(text(".compose")).toContain(
-      "Nothing is saved until you press Save fact.",
-    );
-    expect(
-      document.querySelector<HTMLTextAreaElement>("#fact-new")?.value,
-    ).toBe("I measured 20 requests per second myself.");
-    click(button("Cancel", ".compose"));
-    await settle();
-    expect(callsTo(fake, "writeFact")).toEqual([]);
-  });
-
-  test("ticked cards are declined together with one reason, in one request", async () => {
-    const { fake } = await show(PENDING);
-    const ticks = document.querySelectorAll<HTMLInputElement>(
-      '.pending input[type="checkbox"]',
-    );
-    click(ticks[1]!);
-    click(ticks[2]!);
-    await settle();
-    expect(text(".selection")).toContain("2 selected");
-    // One name per agent, the worker with its intent (F2 review 1, N3).
-    expect(text(".selection")).toContain(
-      "The planner · Worker 2 on “Can one account list another's invoices?”",
-    );
-    click(button("Decline with one reason…"));
-    await settle();
-    expect(text(".selection")).toContain(
-      "Why decline these 2? For the Event log. No agent is sent it.",
-    );
-    expect(text(".selection")).toContain(
-      "Each is logged to the Event log with this reason.",
-    );
-    expect(button("Decline", ".selection").disabled).toBe(true);
-    await type("#fact-bulk-reason", "Same as the fact just approved.");
-    fake.factsPage = pageOf({
-      revision: 1,
-      approved: [fact("mine")],
-      pending: PENDING.pending.slice(0, 1),
-    });
-    click(button("Decline", ".selection"));
-    await settle();
-    expect(callsTo(fake, "declineFacts")).toEqual([
-      '["acme-corp",["b","a"],"Same as the fact just approved."]',
-    ]);
-    // The selection clears and the unticked card stays.
-    expect(document.querySelector(".selection")).toBeNull();
-    expect(all(".pending .p-body .body")).toEqual([
-      "Coupon WELCOME10 is single-use per account.",
-    ]);
-  });
-
-  test("Clear selection unticks every card and sends nothing", async () => {
-    const { fake } = await show(PENDING);
-    click(
-      document.querySelectorAll<HTMLInputElement>(
-        '.pending input[type="checkbox"]',
-      )[0]!,
-    );
-    await settle();
-    expect(text(".selection")).toContain("1 selected");
-    click(button("Clear selection"));
-    await settle();
-    expect(document.querySelector(".selection")).toBeNull();
-    expect(callsTo(fake, "declineFacts")).toEqual([]);
+    expect(document.querySelector('[role="tablist"]')).toBeNull();
+    expect(all('[role="tab"]')).toEqual([]);
+    expect(text(".count")).toBe("Approved 2");
+    const buttons = all("button");
+    for (const gone of ["Approve", "Edit and approve", "Decline"])
+      expect([gone, buttons.includes(gone)]).toEqual([gone, false]);
+    expect(text()).not.toContain("Pending approval");
+    // A fact an agent saved long ago keeps its line.
+    expect(text('[data-part="attribution"]')).toContain("Saved by Worker 2");
   });
 
   test("a write the server refuses shows its sentence and the page as it stands now", async () => {
-    const { fake } = await show(PENDING);
-    fake.onApproveFact = () =>
+    const { fake } = await show(pageOf({ approved: [fact("mine")] }));
+    fake.onRetireFact = () =>
       refused(
         new FactMoveRefused({
-          factId: "c",
-          detail: "fact c is already approved, so there is nothing to approve.",
+          factId: "mine",
+          detail: "fact mine is not approved, so there is nothing to retire.",
         }),
       );
-    fake.factsPage = pageOf({
-      revision: 2,
-      approved: [fact("mine"), fact("c")],
-      pending: PENDING.pending.slice(1),
-    });
-    click(button("Approve", ".pending:first-child"));
+    fake.factsPage = pageOf({ revision: 2, approved: [] });
+    click(document.querySelector<HTMLElement>(".list .more")!);
+    await settle();
+    click(button("Retire…"));
+    await settle();
+    click(button("Retire fact", '[role="dialog"]'));
     await settle();
     expect(text('[role="status"]')).toContain(
-      "fact c is already approved, so there is nothing to approve.",
+      "fact mine is not approved, so there is nothing to retire.",
     );
-    expect(all('[role="tab"]')).toEqual(["Approved 2", "Pending approval 2"]);
   });
 });

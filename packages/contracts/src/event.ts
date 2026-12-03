@@ -240,18 +240,16 @@ export const EventKind = Schema.Literals([
    */
   "agent.continuation.requested",
   /*
-   * A target's facts (findings loop F2). `fact.saved` is an agent's `register_fact` (its own
-   * caller scope, subject the fact): saved pending, told to no agent. The other five are the
-   * operator's, under `<targetId>/operator`: a fact written, a pending one approved (with
-   * the agent's wording when the operator changed it) or declined (with the reason and the
-   * sentence — the only record of a decline there is), an approved one edited (with the
-   * wording before) or retired. Every one but `saved` and `declined` names the facts
-   * revision it produced.
+   * A target's facts (findings loop F2), the operator's, under `<targetId>/operator`: a
+   * fact written, an approved one edited (with the wording before) or retired. Each names
+   * the facts revision it produced.
+   *
+   * Three more are in logs written before agents stopped saving facts (surface tree
+   * ST3b-2) and are written no more: `fact.saved` (an agent's `register_fact`),
+   * `fact.approved` and `fact.declined` (the operator's answer to one, the decline with its
+   * reason). A reader still renders them: `liveTranscript.ts`.
    */
-  "fact.saved",
   "fact.written",
-  "fact.approved",
-  "fact.declined",
   "fact.edited",
   "fact.retired",
   /*

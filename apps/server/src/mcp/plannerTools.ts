@@ -59,7 +59,6 @@
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadConstraints, readConstraintsHandler } from "./constraintTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
-import { RegisterFact, registerFactHandler } from "./factTool";
 import {
   ModelOptionSelection,
   ObservationOutcome,
@@ -707,9 +706,9 @@ export const CREATE_FACT_CHECK_INTENT_DESCRIPTION = [
   "Its worker ends with fact_check_result 'confirmed' or 'not_confirmed'. A confirmed",
   "result is checked by a triager against the requests the worker cites before it",
   "counts. The briefing lists each fact check on one line with what came of it;",
-  "read_intent gives the rest. A confirmed check changes nothing by itself: if the",
-  "statement should be told to every agent, save it with register_fact, naming the",
-  "observation it rests on, for the operator's approval.",
+  "read_intent gives the rest. A confirmed check changes nothing by itself: no agent",
+  "saves a fact. The operator reads the result on the goal's page and writes the",
+  "statement as a fact when every agent should be told it.",
   "",
   ...INTENT_NODES_LINES,
   "",
@@ -1541,7 +1540,6 @@ export const PlannerToolkit = roleToolkit("main", {
   record_round_disposition: RecordRoundDisposition,
   resolve_planner_note: ResolvePlannerNote,
   ask_operator: AskOperator,
-  register_fact: RegisterFact,
   list_intents: ListIntents,
   read_intent: ReadIntent,
   list_observations: ListObservations,
@@ -2141,7 +2139,6 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
       yield* Effect.serviceOption(SessionTasks),
     );
     const read_task = yield* readTaskHandler;
-    const register_fact = yield* registerFactHandler;
     // The goal loop's signals (slice 6c): an intent promoted open is a dispatch check.
     const signals = yield* Effect.serviceOption(LoopSignals);
     // What each round's main agent has read this round (thin briefing fix 1, M2): one set
@@ -2349,7 +2346,6 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
         // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
         roleHandlers("main", {
           read_task,
-          register_fact,
           create_exploration_intent: Effect.fn("create_exploration_intent")(
             function* (input) {
               const caller = yield* roundCaller();

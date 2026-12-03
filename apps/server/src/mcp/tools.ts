@@ -49,12 +49,6 @@ import {
 } from "./constraintTools";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
-  RegisterFact,
-  RegisterFactRefused,
-  registerFactHandler,
-  type RegisterFactArgs,
-} from "./factTool";
-import {
   AssetKind,
   describeScopeState,
   END_ATTEMPT_RESULT_LINES,
@@ -599,8 +593,6 @@ export const WorkerToolkit = roleToolkit("worker", {
   // tree ST3b-2), and the approved ones by node.
   propose_constraint: ProposeConstraint,
   read_constraints: ReadConstraints,
-  // A fact about the target, saved pending for the operator's review (findings loop F2).
-  register_fact: RegisterFact,
   list_assets: ListAssets,
   // Its own intent, and the exploration intents a finding intent builds on (findings
   // loop F5): the read the read gate waits for.
@@ -789,7 +781,6 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
     );
     const read_task = yield* readTaskHandler;
-    const register_fact = yield* registerFactHandler;
     // Where a committed end_attempt is announced (bug-forge C3 fix 2, M1), when this process
     // runs a supervisor to hear it.
     const ends = yield* Effect.serviceOption(AttemptEnds);
@@ -912,18 +903,6 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       // with no handler, stops the endpoint from being built (`mcp/roleToolkit.ts`).
       roleHandlers("worker", {
         read_task,
-        // A fact is a write (F5 review 1, L3): a finding intent's worker saves none
-        // before it has read what its intent builds on.
-        register_fact: (input: typeof RegisterFactArgs.Type) =>
-          Effect.flatMap(McpInvocation, (caller) =>
-            readGated(
-              caller,
-              register_fact(input),
-              (detail) =>
-                new RegisterFactRefused({ reason: "intents_unread", detail }),
-              "Then send this fact again under the same operation_id.",
-            ),
-          ),
         /**
          * One intent in full (findings loop F5): the worker's own, or one its finding
          * intent builds on — whose read is recorded for the read gate. Any other id is

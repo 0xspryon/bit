@@ -308,7 +308,7 @@ const ENDER_WORDS: Readonly<Record<string, string>> = {
   goal_agent: "the goal agent",
 };
 
-/** Who saved a fact with `register_fact`, as a sentence starts. */
+/** Who saved a fact while agents saved them (`register_fact`), as a sentence starts. */
 const FACT_SAVER_WORDS: Readonly<Record<string, string>> = {
   worker: "A worker",
   main: "The planner",
@@ -901,27 +901,12 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     // A target's facts (findings loop F2; F2 review 1, L1): each move in words, under its
     // own kind, so a reader can re-read the facts on it. The fact is quoted whole — a fact
     // is a few sentences, and the Event log is where a decline's sentence is kept.
-    case "fact.saved":
     case "fact.written":
-    case "fact.approved":
-    case "fact.declined":
     case "fact.edited":
     case "fact.retired": {
       const fact = `“${text(event.payload, "body")}”`;
       const words: Record<typeof event.kind, readonly [string, string]> = {
-        "fact.saved": [
-          "Fact saved for review",
-          `${FACT_SAVER_WORDS[text(event.payload, "role")] ?? "An agent"} saved a fact for the operator's review: ${fact} It is given to no agent until it is approved.`,
-        ],
         "fact.written": ["Fact written", `The operator wrote a fact: ${fact}`],
-        "fact.approved": [
-          "Fact approved",
-          `The operator approved a fact: ${fact}`,
-        ],
-        "fact.declined": [
-          "Fact declined",
-          `The operator declined a fact: ${fact} Reason: ${text(event.payload, "reason")}`,
-        ],
         "fact.edited": [
           "Fact edited",
           `The operator edited a fact. It now reads: ${fact}`,
@@ -933,6 +918,30 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       };
       const [headline, body] = words[event.kind];
       return { ...base, kind: event.kind, headline, body, outcome: null };
+    }
+    // Written no more (surface tree ST3b-2: agents save no facts), and still in logs from
+    // before: said in the words they always had, as a record of no kind of its own — no
+    // reader re-reads anything on them, and a decline's sentence is kept nowhere else.
+    case "fact.saved":
+    case "fact.approved":
+    case "fact.declined": {
+      const fact = `“${text(event.payload, "body")}”`;
+      const words: Record<typeof event.kind, readonly [string, string]> = {
+        "fact.saved": [
+          "Fact saved for review",
+          `${FACT_SAVER_WORDS[text(event.payload, "role")] ?? "An agent"} saved a fact for the operator's review: ${fact}`,
+        ],
+        "fact.approved": [
+          "Fact approved",
+          `The operator approved a fact: ${fact}`,
+        ],
+        "fact.declined": [
+          "Fact declined",
+          `The operator declined a fact: ${fact} Reason: ${text(event.payload, "reason")}`,
+        ],
+      };
+      const [headline, body] = words[event.kind];
+      return { ...base, kind: "record.other", headline, body, outcome: null };
     }
     // A positive's triage (findings loop F4): what the worker's transcript shows between
     // its record_observation call and that call's answer, and what a goal's page re-reads

@@ -56,15 +56,7 @@ import {
   BriefNotFound,
 } from "./briefFiles";
 import { SkillFolderView } from "./skillFiles";
-import {
-  FactApproval,
-  FactDecline,
-  FactDraft,
-  FactMoveRefused,
-  FactNotFound,
-  FactReasonRequired,
-  FactsView,
-} from "./facts";
+import { FactDraft, FactMoveRefused, FactNotFound, FactsView } from "./facts";
 import {
   ConversationModelDraft,
   ConversationModelRefused,
@@ -410,8 +402,6 @@ export const TargetCounts = Schema.Struct({
   observations: Schema.Int,
   assets: Schema.Int,
   events: Schema.Int,
-  /** Facts agents saved that wait for the operator's review (findings loop F2). */
-  pendingFacts: Schema.Int,
 });
 export type TargetCounts = typeof TargetCounts.Type;
 
@@ -2521,8 +2511,8 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     ),
     /**
      * A target's facts (findings loop F2): the approved set — what every agent on the target
-     * is told — and the facts agents saved that wait for review. Declined and retired facts
-     * are on no list. Every write below answers the page as it stands afterwards.
+     * is told. Retired facts are on no list. Every write below answers the page as it stands
+     * afterwards. Only the operator writes one (surface tree ST3b-2).
      */
     HttpApiEndpoint.get("facts", "/targets/:targetId/facts", {
       params: { targetId: Schema.String },
@@ -2536,38 +2526,6 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: FactsView,
       error: [TargetNotFound, TargetUnavailable],
     }),
-    /**
-     * Declines one or several pending facts with one reason. The reason is required; each
-     * decline is one Event-log entry and nothing else. All of them or none.
-     */
-    HttpApiEndpoint.post("declineFacts", "/targets/:targetId/facts/decline", {
-      params: { targetId: Schema.String },
-      payload: FactDecline,
-      success: FactsView,
-      error: [
-        FactNotFound,
-        FactMoveRefused,
-        FactReasonRequired,
-        TargetNotFound,
-        TargetUnavailable,
-      ],
-    }),
-    /** Approves a pending fact, as written or with the operator's text. */
-    HttpApiEndpoint.post(
-      "approveFact",
-      "/targets/:targetId/facts/:factId/approve",
-      {
-        params: { targetId: Schema.String, factId: Schema.String },
-        payload: FactApproval,
-        success: FactsView,
-        error: [
-          FactNotFound,
-          FactMoveRefused,
-          TargetNotFound,
-          TargetUnavailable,
-        ],
-      },
-    ),
     /** Changes an approved fact's text. It stays approved. */
     HttpApiEndpoint.patch("editFact", "/targets/:targetId/facts/:factId", {
       params: { targetId: Schema.String, factId: Schema.String },

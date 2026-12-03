@@ -286,16 +286,13 @@ export const LIVE_ITEM_KINDS = [
   "plan.note.sent",
   "plan.note.resolved",
   /**
-   * A target's facts moved (findings loop F2; F2 review 1, L1): an agent saved one for
-   * review, or the operator wrote, approved, declined, edited or retired one. One item per
-   * Event-log entry of that kind, in words. A reader that shows the pending count or the
-   * Facts page re-reads the facts when one arrives, whatever screen it is on: agents save
-   * facts while the operator works elsewhere.
+   * A target's facts moved (findings loop F2; F2 review 1, L1): the operator wrote, edited
+   * or retired one. One item per Event-log entry of that kind, in words. A reader that
+   * shows the Facts page re-reads the facts when one arrives. What agents saved and the
+   * operator approved or declined before `register_fact` went (surface tree ST3b-2) is
+   * read back as `record.other`, in the same words.
    */
-  "fact.saved",
   "fact.written",
-  "fact.approved",
-  "fact.declined",
   "fact.edited",
   "fact.retired",
   /**

@@ -55,9 +55,9 @@
  *   it can run is the harness's ({@link ROLE_PERMISSIONS}), and Pi limits nothing
  *   ({@link triagerUnconfinedWarning}).
  *
- * Every role but the importer, the triager and the butler may also save a fact about the
- * target for the operator's review (`register_fact`, findings loop F2): saved pending, told
- * to no agent until approved.
+ * No role saves a fact (surface tree ST3b-2): `register_fact` is gone from the four roles
+ * that had it, and only the operator writes one. A session that still names it is answered
+ * with {@link RETIRED_ROLE_TOOLS}' sentence.
  *
  * Those four and the butler read the target's surface tree (surface tree ST2): what their
  * goal recorded on one node (`read_node_observations`) and on its ancestors
@@ -86,7 +86,6 @@ export const ROLE_TOOLS = {
     "answer_planner_question",
     "message_worker",
     "request_worker_stop",
-    "register_fact",
     "get_goal_briefing",
     "read_graph",
     "read_constraints",
@@ -110,7 +109,6 @@ export const ROLE_TOOLS = {
     "record_round_disposition",
     "resolve_planner_note",
     "ask_operator",
-    "register_fact",
     "read_drafts",
     "list_intents",
     "read_intent",
@@ -129,7 +127,6 @@ export const ROLE_TOOLS = {
     "record_observation",
     "record_asset",
     "propose_constraint",
-    "register_fact",
     "list_assets",
     "read_constraints",
     "read_intent",
@@ -144,7 +141,6 @@ export const ROLE_TOOLS = {
     "read_task",
     "save_draft",
     "append_suggestion",
-    "register_fact",
     "read_drafts",
     "list_intents",
     "read_intent",
@@ -174,10 +170,18 @@ export const ROLE_TOOLS = {
 } as const satisfies Record<PromptRole, readonly string[]>;
 
 /**
+ * What a stale `register_fact` is answered (surface tree ST3b-2), for a role that is not a
+ * worker: it has neither replacement itself, so it is told whose they are.
+ */
+const REGISTER_FACT_GONE = (then: string): string =>
+  `register_fact is gone: no agent saves a fact any more, and only the operator writes one. Nothing was saved. What an agent finds out about the target is an observation a worker records with record_observation, and a rule every later worker must follow is a constraint a worker proposes with propose_constraint. ${then}`;
+
+/**
  * Tools a role once had and has no more, with what a call of one is answered (surface tree
  * ST3b-1). A session is offered only its role's list, so a call of one of these comes from a
- * session that still holds an older list or remembers the name: the endpoint answers it with
- * this sentence rather than "tool not found", so the agent knows whose duty it now is.
+ * session that still holds an older list or remembers the name — a resumed goal-agent
+ * session, a reopened worker session: the endpoint answers it with this sentence rather
+ * than "tool not found", so the agent knows whose duty it now is, or what replaces the tool.
  */
 export const RETIRED_ROLE_TOOLS: Readonly<
   Partial<Record<PromptRole, Readonly<Record<string, string>>>>
@@ -187,6 +191,23 @@ export const RETIRED_ROLE_TOOLS: Readonly<
       "steer_attempt is no longer the main agent's tool: steering a running worker is the butler's duty, the stage that runs before the challengers in each planner round. Nothing was sent. A worker that drifts now is caught by the next round's butler; carry on with the drafts and the disposition.",
     stop_attempt:
       "stop_attempt is no longer the main agent's tool: stopping a stray worker is the butler's duty, the stage that runs before the challengers in each planner round. Nothing was stopped. A worker that strays now is caught by the next round's butler; carry on with the drafts and the disposition.",
+    register_fact: REGISTER_FACT_GONE(
+      "You have neither tool: when a worker must know it, say it in the question of the intent you promote.",
+    ),
+  },
+  challenger: {
+    register_fact: REGISTER_FACT_GONE(
+      "You have neither tool: when a worker must know it, say it in your draft's conditions.",
+    ),
+  },
+  goal: {
+    register_fact: REGISTER_FACT_GONE(
+      "You have neither tool: tell the operator, who writes facts and constraints in the app.",
+    ),
+  },
+  worker: {
+    register_fact:
+      "register_fact is gone: no agent saves a fact any more, and only the operator writes one. Nothing was saved. What you found out about the target is an observation: record it with record_observation. A rule every later worker on this target must follow is a constraint: propose it with propose_constraint(kind, node, rule, why, evidence).",
   },
 };
 

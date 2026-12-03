@@ -155,8 +155,8 @@ const onStore = <A>(
   );
 
 /**
- * A trimmed text parameter whose advertised side is a plain bounded string (as
- * `register_fact`'s was): what the tool advertises is the side the agent sends.
+ * A trimmed text parameter whose advertised side is a plain bounded string:
+ * what the tool advertises is the side the agent sends.
  */
 const advertisedText = <S extends Schema.Codec<string, string>>(
   decoded: S,

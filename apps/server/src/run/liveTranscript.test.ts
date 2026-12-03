@@ -495,7 +495,7 @@ describe("projecting the record", () => {
     expect(resumed(undefined)).toBe("Goal resumed");
   });
 
-  test("each move of a fact is an item of its own kind, in words, with the fact quoted (F2 review 1, L1)", () => {
+  test("each move of a fact is an item of its own kind, in words, with the fact quoted (F2 review 1, L1); what agents saved before register_fact went is still said, as a record of no kind (ST3b-2)", () => {
     const of = (
       kind: string,
       payload: Record<string, unknown>,
@@ -514,10 +514,10 @@ describe("projecting the record", () => {
     expect(
       of("fact.saved", { role: "worker", body: "A 429 means wait.", why: "w" }),
     ).toEqual([
-      "fact.saved",
+      "record.other",
       "record",
       "Fact saved for review",
-      "A worker saved a fact for the operator's review: “A 429 means wait.” It is given to no agent until it is approved.",
+      "A worker saved a fact for the operator's review: “A 429 means wait.”",
       7,
     ]);
     expect(of("fact.saved", { role: "goal", body: "B." })[3]).toContain(
@@ -538,9 +538,9 @@ describe("projecting the record", () => {
       ].map(([kind, , headline, body]) => [kind, headline, body]),
     ).toEqual([
       ["fact.written", "Fact written", "The operator wrote a fact: “B.”"],
-      ["fact.approved", "Fact approved", "The operator approved a fact: “B.”"],
+      ["record.other", "Fact approved", "The operator approved a fact: “B.”"],
       [
-        "fact.declined",
+        "record.other",
         "Fact declined",
         "The operator declined a fact: “B.” Reason: A duplicate.",
       ],

@@ -1544,7 +1544,6 @@ describe("opening a target", () => {
       observations: 0,
       assets: 0,
       events: 0,
-      pendingFacts: 0,
     });
     expect((response.body as { recoveries: unknown[] }).recoveries).toEqual([]);
   });
@@ -9122,65 +9121,64 @@ describe("a target's facts (findings loop F2)", () => {
   type Fact = {
     id: string;
     body: string;
-    status: string;
     approvedWithEdits: boolean;
     editedAt: number | null;
     agent: { role: string } | null;
     why: string | null;
   };
   const page = (body: Record<string, unknown>) =>
-    body as unknown as {
-      revision: number;
-      approved: Fact[];
-      pending: Fact[];
-    };
-  /** A fact an agent saved, written as `register_fact` leaves it. */
-  const seedPending = (id: string, body: string) => {
+    body as unknown as { revision: number; approved: Fact[] };
+  /**
+   * A fact an agent saved while agents saved them, as rows: the only way one still exists
+   * (surface tree ST3b-2). `approved` takes the next revision; `pending` is what nothing
+   * decided, which `0042` declines on a database that held one.
+   */
+  const seedAgentFact = (
+    id: string,
+    body: string,
+    status: "approved" | "pending",
+    revision = 0,
+  ) => {
     const database = new Database(join(fleetRoot, "targets", T, HUNT_FILE));
     try {
       database.run(
         `INSERT INTO facts (id, target_id, body, status, created_by, agent_role,
-                            caller_scope, operation_id, why, created_at)
-         VALUES (?, ?, ?, 'pending', 'agent', 'main', ?, ?, ?, ?)`,
-        [id, T, body, `${T}/round/rnd-x`, `op-${id}`, `why ${id}`, Date.now()],
+                            caller_scope, operation_id, why, saved_body, created_at,
+                            decided_at)
+         VALUES (?, ?, ?, ?, 'agent', 'main', ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          T,
+          body,
+          status,
+          `${T}/round/rnd-x`,
+          `op-${id}`,
+          `why ${id}`,
+          status === "approved" ? "as the agent wrote it" : null,
+          Date.now(),
+          status === "approved" ? Date.now() : null,
+        ],
       );
-    } finally {
-      database.close();
-    }
-  };
-  const declinedEvents = () => {
-    const database = new Database(join(fleetRoot, "targets", T, HUNT_FILE), {
-      readonly: true,
-    });
-    try {
-      return (
-        database
-          .query(
-            "SELECT subject_id, payload FROM events WHERE kind = 'fact.declined' ORDER BY sequence",
-          )
-          .all() as { subject_id: string; payload: string }[]
-      ).map((row) => ({
-        id: row.subject_id,
-        ...(JSON.parse(row.payload) as {
-          factId: string;
-          reason: string;
-          body: string;
-        }),
-      }));
+      if (status === "approved") {
+        database.run(
+          `INSERT INTO fact_revisions (target_id, revision) VALUES (?, ?)
+             ON CONFLICT (target_id) DO UPDATE SET revision = excluded.revision`,
+          [T, revision],
+        );
+        database.run(
+          `INSERT INTO fact_history (fact_id, revision, body, at) VALUES (?, ?, ?, ?)`,
+          [id, revision, body, Date.now()],
+        );
+      }
     } finally {
       database.close();
     }
   };
 
-  test("the whole life of the page: empty, a written fact, pending ones approved with edits and declined together, an edit, a retire", async () => {
+  test("the whole life of the page: empty, a written fact, an agent's fact approved long ago, an edit, a retire — and no pending list, approval or decline", async () => {
     const empty = await facts();
     expect(empty.status).toBe(200);
-    expect(empty.body).toEqual({
-      targetId: T,
-      revision: 0,
-      approved: [],
-      pending: [],
-    });
+    expect(empty.body).toEqual({ targetId: T, revision: 0, approved: [] });
 
     // A fact the operator writes is approved on save: trimmed, revision 1.
     const written = await post("", {
@@ -9193,73 +9191,57 @@ describe("a target's facts (findings loop F2)", () => {
     ).toEqual([["Two test accounts: alice, bob.", null]]);
     const ownId = page(written.body).approved[0]?.id ?? "";
 
-    // Three facts agents saved: listed as pending, counted for the rail, in no revision.
-    seedPending("fact_a", "A 429 means blocked.");
-    seedPending("fact_b", "Checkout answers 429.");
-    seedPending("fact_c", "The API answers 429 above 5 a second.");
-    const waiting = await facts();
-    expect(page(waiting.body).revision).toBe(1);
+    // A fact an agent saved and the operator approved before agents stopped saving them
+    // stays on the page with who saved it; one nobody decided is on no list.
+    seedAgentFact(
+      "fact_a",
+      "A 429 means wait 10 seconds and retry.",
+      "approved",
+      2,
+    );
+    seedAgentFact("fact_b", "Checkout answers 429.", "pending");
+    const listed = await facts();
+    expect(page(listed.body).revision).toBe(2);
+    expect(Object.keys(listed.body).sort()).toEqual([
+      "approved",
+      "revision",
+      "targetId",
+    ]);
     expect(
-      page(waiting.body)
-        .pending.map((fact) => fact.id)
-        .sort(),
-    ).toEqual(["fact_a", "fact_b", "fact_c"]);
-    const opened = await read(await signedIn(`/targets/${T}`));
-    expect(
-      (opened.body["counts"] as Record<string, number>)["pendingFacts"],
-    ).toBe(3);
-
-    // Approve one with the operator's wording.
-    const approved = await post("/fact_a/approve", {
-      body: "A 429 means wait 10 seconds and retry.",
-    });
-    expect(approved.status).toBe(200);
-    expect(page(approved.body).revision).toBe(2);
-    expect(
-      page(approved.body).approved.find((fact) => fact.id === "fact_a"),
+      page(listed.body).approved.find((fact) => fact.id === "fact_a"),
     ).toMatchObject({
       body: "A 429 means wait 10 seconds and retry.",
       approvedWithEdits: true,
       why: "why fact_a",
       agent: { role: "main" },
     });
-    // Approving it again is refused: 409, and nothing moved.
-    const twice = await post("/fact_a/approve", {});
-    expect([twice.status, twice.body["_tag"]]).toEqual([
+    expect(page(listed.body).approved.map((fact) => fact.id)).not.toContain(
+      "fact_b",
+    );
+    // The target's counts carry no number of facts waiting: nothing waits.
+    const opened = await read(await signedIn(`/targets/${T}`));
+    expect(
+      Object.keys(opened.body["counts"] as Record<string, number>),
+    ).not.toContain("pendingFacts");
+
+    // The routes that decided an agent's fact are gone.
+    for (const path of ["/fact_b/approve", "/decline"]) {
+      const gone = await post(path, { ids: ["fact_b"], reason: "duplicates" });
+      expect([path, gone.status]).toEqual([path, 404]);
+    }
+    // And a row nobody decided takes no move: 409, nothing changed.
+    const stuck = await facts("/fact_b", {
+      method: "PATCH",
+      body: { body: "Checkout answers 429 above 5 a second." },
+    });
+    expect([stuck.status, stuck.body["_tag"]]).toEqual([
       409,
       "FactMoveRefused",
     ]);
+    expect(page((await facts()).body).revision).toBe(2);
 
-    // A decline needs a reason — said in a sentence (F2 review 1, N5) — and at least one
-    // fact. Nothing is declined and nothing logged.
-    for (const body of [
-      { ids: ["fact_b"] },
-      { ids: ["fact_b"], reason: "   " },
-    ]) {
-      const blank = await post("/decline", body);
-      expect([blank.status, blank.body["_tag"], blank.body["detail"]]).toEqual([
-        400,
-        "FactReasonRequired",
-        "A decline needs a reason: say in a sentence why the fact is not kept. Nothing was declined.",
-      ]);
-    }
-    expect(
-      (await post("/decline", { ids: [], reason: "duplicates" })).status,
-    ).toBe(400);
-    // The limits, by value (F2 review 1, N6): a reason of 1,000 characters is the longest,
-    // a fact of 2,000.
-    expect(
-      (await post("/decline", { ids: ["fact_nope"], reason: "r".repeat(1000) }))
-        .status,
-    ).toBe(404);
-    expect(
-      (await post("/decline", { ids: ["fact_b"], reason: "r".repeat(1001) }))
-        .status,
-    ).toBe(400);
+    // The limit, by value (F2 review 1, N6): a fact of 2,000 characters is the longest.
     expect((await post("", { body: "f".repeat(2001) })).status).toBe(400);
-    expect(
-      (await post("/fact_b/approve", { body: "f".repeat(2001) })).status,
-    ).toBe(400);
     expect(
       (
         await facts(`/${ownId}`, {
@@ -9268,44 +9250,6 @@ describe("a target's facts (findings loop F2)", () => {
         })
       ).status,
     ).toBe(400);
-    expect(
-      page((await facts()).body)
-        .pending.map((fact) => fact.id)
-        .sort(),
-    ).toEqual(["fact_b", "fact_c"]);
-    expect(declinedEvents()).toEqual([]);
-    // One fact that cannot be declined declines none.
-    const mixed = await post("/decline", {
-      ids: ["fact_b", "fact_nope"],
-      reason: "duplicates",
-    });
-    expect([mixed.status, mixed.body["_tag"]]).toEqual([404, "FactNotFound"]);
-    expect(declinedEvents()).toEqual([]);
-    // Two together, one reason: gone from the page, one Event-log entry each.
-    const declined = await post("/decline", {
-      ids: ["fact_b", "fact_c"],
-      reason: "  Same as the fact just approved.  ",
-    });
-    expect(declined.status).toBe(200);
-    expect(page(declined.body).pending).toEqual([]);
-    expect(page(declined.body).revision).toBe(2);
-    expect(declinedEvents()).toEqual([
-      {
-        id: "fact_b",
-        factId: "fact_b",
-        reason: "Same as the fact just approved.",
-        body: "Checkout answers 429.",
-      },
-      {
-        id: "fact_c",
-        factId: "fact_c",
-        reason: "Same as the fact just approved.",
-        body: "The API answers 429 above 5 a second.",
-      },
-    ]);
-    // A declined fact is on no list and takes no further move.
-    const gone = await post("/fact_b/approve", {});
-    expect([gone.status, gone.body["_tag"]]).toEqual([404, "FactNotFound"]);
 
     // Edit an approved fact: it stays approved, the revision moves.
     const edited = await facts(`/${ownId}`, {
@@ -9331,7 +9275,6 @@ describe("a target's facts (findings loop F2)", () => {
     ]);
     const again = await post(`/${ownId}/retire`);
     expect([again.status, again.body["_tag"]]).toEqual([404, "FactNotFound"]);
-    expect((await post(`/${ownId}/approve`, {})).status).toBe(404);
   });
 
   test("a fact of exactly 2,000 characters is taken (F2 review 1, N6)", async () => {

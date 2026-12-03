@@ -831,7 +831,7 @@ const renderFactChecks = (
     ``,
     `## Fact checks (${String(checks.length)})`,
     ``,
-    `Each is one statement about the target a worker checked; read_intent(intent_id) gives the check. A confirmed statement is told to no agent until it is saved with register_fact and the operator approves it.`,
+    `Each is one statement about the target a worker checked; read_intent(intent_id) gives the check. A confirmed statement is told to no agent by itself: only the operator writes a fact.`,
     ``,
   ];
   for (const intent of checks) {

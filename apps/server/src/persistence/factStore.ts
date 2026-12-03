@@ -5,27 +5,23 @@
  *
  * ## The states
  *
- * `pending → approved → retired`, and `pending → declined`. An agent's save is `pending`; a
- * fact the operator writes is `approved` at once.
+ * `approved → retired`. Only the operator writes a fact, and it is `approved` at once
+ * (surface tree ST3b-2: `register_fact` is gone, and with it the pending save, the approval
+ * and the decline). The table still allows `pending` and `declined`: rows from before, which
+ * no read here returns — `0042` declined every fact that was still pending. An approved
+ * fact an agent saved then keeps who saved it and why.
  *
  * ## The revision
  *
- * One number per target. **Every approve, edit and retire moves it by one, in the
- * transaction that changes the fact** ({@link changeApprovedSet}); a pending save and a
- * decline do not, because neither changes what an agent is told. `fact_history` holds what
+ * One number per target. **Every write, edit and retire moves it by one, in the
+ * transaction that changes the fact** ({@link changeApprovedSet}). `fact_history` holds what
  * each fact said at every revision that changed it — null from the one that retired it — so
  * {@link approvedFactsAt} can rebuild the set of any revision. That is how a worker resumed
- * after an approval is still told exactly the facts it started under.
+ * after a new fact is still told exactly the facts it started under.
  *
  * Nothing here refuses a write because the revision moved, and nothing tells a running
  * worker about a new fact: an attempt is stamped with a revision when it starts
  * (`attempts.facts_revision`) and that is the whole of it.
- *
- * ## Declines
- *
- * A decline takes one or several pending facts and one reason, in one transaction, and
- * appends one Event-log entry per fact. That entry is the record: no read here returns a
- * declined fact, and none reaches a brief or a prompt.
  */
 import type { FactView } from "@bit/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
@@ -37,22 +33,14 @@ import { DatabaseError, asDatabaseError } from "./sql";
 /**
  * A fact write this store declined, in words the caller can act on.
  *
- * - `conflict` — an `operation_id` reused with different input;
- * - `unknown` — no such fact on this target (never saved, or declined, or retired);
- * - `not_pending` — approve or decline of a fact that is not waiting for review;
- * - `not_approved` — edit or retire of a fact that is not approved;
- * - `invalid` — a source observation this target does not hold.
+ * - `unknown` — no such fact on this target's page (never written, or retired);
+ * - `not_approved` — edit or retire of a fact that is not approved: a row from before
+ *   agents stopped saving facts.
  */
 export class FactWriteRefused extends Schema.TaggedError<FactWriteRefused>()(
   "FactWriteRefused",
   {
-    reason: Schema.Literals([
-      "conflict",
-      "unknown",
-      "not_pending",
-      "not_approved",
-      "invalid",
-    ]),
+    reason: Schema.Literals(["unknown", "not_approved"]),
     factId: Schema.String,
     detail: Schema.String,
   },
@@ -75,34 +63,6 @@ type AppendEvent = (input: {
   readonly recordedAt: number;
 }) => Effect.Effect<unknown, unknown>;
 
-/**
- * The agent saving a fact: who its credential says it is. A worker names its attempt and
- * intent; a planner stage its round and stage; the goal agent its goal-agent session. The
- * goal, the harness session and the instance it runs on are read from those rows.
- */
-export type FactWriter = {
-  readonly targetId: string;
-  readonly callerScope: string;
-} & (
-  | {
-      readonly role: "worker";
-      readonly intentId: string;
-      readonly attemptId: string;
-    }
-  | {
-      readonly role: "main" | "challenger";
-      readonly goalId: string;
-      readonly roundId: string;
-      /** The challenger's stage; the main agent's is the round's `main` stage. */
-      readonly stage: number | null;
-    }
-  | {
-      readonly role: "goal";
-      readonly goalId: string;
-      readonly goalSessionId: string;
-    }
-);
-
 /** A target's approved facts at one revision, oldest first: what a prompt's block lists. */
 export interface ApprovedFacts {
   readonly revision: number;
@@ -121,34 +81,6 @@ const dbFailure =
             reason: "a fact could not be read or written",
             cause: error,
           });
-
-/** Where an agent's fact came from, as its own rows say. */
-interface Origin {
-  readonly goal_id: string | null;
-  readonly harness_session_id: string | null;
-  readonly harness_instance_id: string | null;
-}
-
-/** Every state a fact's row can be in. */
-export type FactStatus = "pending" | "approved" | "declined" | "retired";
-
-const factStatusOf = (status: string | undefined): FactStatus =>
-  status === "approved" || status === "declined" || status === "retired"
-    ? status
-    : "pending";
-
-const hashOf = (value: unknown): string =>
-  new Bun.CryptoHasher("sha256").update(JSON.stringify(value)).digest("hex");
-
-/** An agent's fact id, derived from who saved it and its operation id, so a retry names it. */
-export const derivedFactId = (
-  callerScope: string,
-  operationId: string,
-): string =>
-  `fact_${new Bun.CryptoHasher("sha256")
-    .update(`${callerScope}:fact:${operationId}`)
-    .digest("hex")
-    .slice(0, 26)}`;
 
 const FactRow = Schema.Struct({
   id: Schema.String,
@@ -182,7 +114,6 @@ const isAgentRole = Schema.is(
 
 const viewOf = (row: typeof FactRow.Type): FactView => ({
   id: row.id,
-  status: row.status === "approved" ? "approved" : "pending",
   body: row.body,
   agent:
     row.agent_role !== null && isAgentRole(row.agent_role)
@@ -215,8 +146,8 @@ const viewOf = (row: typeof FactRow.Type): FactView => ({
         }
       : null,
   createdAt: row.created_at,
-  approvedAt: row.status === "approved" ? row.decided_at : null,
-  approvedWithEdits: row.saved_body !== null && row.status === "approved",
+  approvedAt: row.decided_at,
+  approvedWithEdits: row.saved_body !== null,
   editedAt: row.edited_at,
 });
 
@@ -296,7 +227,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     );
   });
 
-  /** The facts on the page — approved or pending — each with who saved it, joined for the view. */
+  /** The approved facts, each with who saved it, joined for the view. */
   const selectViews = SqlSchema.findAll({
     Request: Schema.String,
     Result: FactRow,
@@ -325,37 +256,22 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
           LEFT JOIN attempts AS a ON a.id = f.attempt_id
           LEFT JOIN counted_observations AS o ON o.id = f.source_observation_id
           LEFT JOIN intents AS oi ON oi.id = o.intent_id
-         WHERE f.target_id = ${targetId} AND f.status IN ('approved', 'pending')
+         WHERE f.target_id = ${targetId} AND f.status = 'approved'
          ORDER BY COALESCE(f.decided_at, f.created_at) DESC, f.id DESC`,
   });
 
-  /** What the Facts page lists: the approved set and the pending facts, each newest first. */
+  /** What the Facts page lists: the approved set, newest first. */
   const factsForTarget = Effect.fn("FactStore.factsForTarget")(function* (
     targetId: string,
   ) {
     return yield* transaction(
       Effect.gen(function* () {
         const revision = yield* factsRevision(targetId);
-        const rows = (yield* inTx(selectViews(targetId))).map(viewOf);
-        return {
-          targetId,
-          revision,
-          approved: rows.filter((row) => row.status === "approved"),
-          // Pending facts are ordered by when they were saved.
-          pending: rows
-            .filter((row) => row.status === "pending")
-            .sort((a, b) => b.createdAt - a.createdAt),
-        };
+        const approved = (yield* inTx(selectViews(targetId))).map(viewOf);
+        return { targetId, revision, approved };
       }),
     );
   });
-
-  /** How many facts wait for review: the rail's count. */
-  const pendingFactCount = (targetId: string) =>
-    query(
-      sql<{ count: number }>`SELECT COUNT(*) AS count FROM facts
-          WHERE target_id = ${targetId} AND status = 'pending'`,
-    ).pipe(Effect.map((rows) => rows[0]?.count ?? 0));
 
   const selectFact = SqlSchema.findOneOption({
     Request: Schema.Struct({ targetId: Schema.String, id: Schema.String }),
@@ -369,13 +285,8 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
            WHERE id = ${id} AND target_id = ${targetId}`,
   });
 
-  /** A fact in one of `states`, or the refusal that says which state it is in. */
-  const factIn = (
-    targetId: string,
-    id: string,
-    states: readonly ("pending" | "approved")[],
-    move: string,
-  ) =>
+  /** An approved fact, or the refusal that says why it is not one. */
+  const approvedFact = (targetId: string, id: string, move: string) =>
     Effect.gen(function* () {
       const found = yield* inTx(selectFact({ targetId, id }));
       if (
@@ -386,17 +297,13 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
         return yield* new FactWriteRefused({
           reason: "unknown",
           factId: id,
-          detail: `no fact ${id} is on this target's Facts page: it was never saved, or it was declined or retired. Nothing was changed.`,
+          detail: `no fact ${id} is on this target's Facts page: it was never written, or it was retired. Nothing was changed.`,
         });
-      const status = found.value.status === "approved" ? "approved" : "pending";
-      if (!states.includes(status))
+      if (found.value.status !== "approved")
         return yield* new FactWriteRefused({
-          reason: status === "approved" ? "not_pending" : "not_approved",
+          reason: "not_approved",
           factId: id,
-          detail:
-            status === "approved"
-              ? `fact ${id} is already approved, so there is nothing to ${move}. Nothing was changed.`
-              : `fact ${id} is waiting for review, so there is nothing to ${move}: approve or decline it first. Nothing was changed.`,
+          detail: `fact ${id} is not approved, so there is nothing to ${move}. Nothing was changed.`,
         });
       return found.value;
     });
@@ -449,133 +356,6 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
       }),
     );
 
-  const selectReceipt = SqlSchema.findOneOption({
-    Request: Schema.String,
-    Result: Schema.Struct({ request_hash: Schema.String }),
-    execute: (key) =>
-      sql`SELECT request_hash FROM command_receipts WHERE key = ${key}`,
-  });
-
-  /**
-   * An agent saves a fact: `pending`, at once. A retry under the same operation id answers
-   * the same fact, in the state it is in now, and writes nothing; the same id with other
-   * input is a conflict.
-   */
-  const savePendingFact = Effect.fn("FactStore.savePendingFact")(function* (
-    writer: FactWriter,
-    input: {
-      readonly operationId: string;
-      readonly body: string;
-      readonly why: string;
-      readonly sourceObservationId: string | null;
-    },
-  ) {
-    const key = `${writer.callerScope}:register_fact:${input.operationId}`;
-    const requestHash = hashOf({ scope: writer.callerScope, input });
-    const id = derivedFactId(writer.callerScope, input.operationId);
-    return yield* transaction(
-      Effect.gen(function* () {
-        const prior = yield* inTx(selectReceipt(key));
-        if (Option.isSome(prior)) {
-          if (prior.value.request_hash !== requestHash)
-            return yield* new FactWriteRefused({
-              reason: "conflict",
-              factId: id,
-              detail:
-                "this operation_id was already used with different input; use a new operation_id for a new fact",
-            });
-          // Where the fact stands now (F2 review 1, N2): the operator may have decided it.
-          const now = yield* inTx(
-            sql<{ status: string }>`SELECT status FROM facts WHERE id = ${id}`,
-          );
-          return { id, status: factStatusOf(now[0]?.status), replayed: true };
-        }
-        if (input.sourceObservationId !== null) {
-          const source = yield* inTx(
-            sql<{
-              id: string;
-            }>`SELECT id FROM counted_observations AS observations
-                WHERE id = ${input.sourceObservationId}
-                  AND target_id = ${writer.targetId}`,
-          );
-          if (source.length === 0)
-            return yield* new FactWriteRefused({
-              reason: "invalid",
-              factId: id,
-              detail: `no observation '${input.sourceObservationId}' is recorded on this target. Name an observation id as record_observation returned it, or leave source_observation_id out. Nothing was saved.`,
-            });
-        }
-        const now = yield* Clock.currentTimeMillis;
-        // Who it is, from the rows its credential names: the goal, and where it runs.
-        const who =
-          writer.role === "worker"
-            ? yield* inTx(
-                sql<Origin>`SELECT i.goal_id AS goal_id,
-                      a.harness_session_id AS harness_session_id,
-                      a.harness_instance_id AS harness_instance_id
-                    FROM attempts AS a JOIN intents AS i ON i.id = a.intent_id
-                   WHERE a.id = ${writer.attemptId}`,
-              )
-            : writer.role === "goal"
-              ? yield* inTx(
-                  sql<Origin>`SELECT goal_id, harness_session_id, harness_instance_id
-                      FROM goal_sessions WHERE id = ${writer.goalSessionId}`,
-                )
-              : yield* inTx(
-                  sql<Origin>`SELECT ${writer.goalId} AS goal_id, harness_session_id,
-                        harness_instance_id
-                      FROM round_stages
-                     WHERE round_id = ${writer.roundId}
-                       AND (stage = ${writer.stage}
-                            OR (${writer.stage} IS NULL AND kind = 'main'))`,
-                );
-        const origin = who[0];
-        yield* inTx(sql`INSERT INTO facts (
-              id, target_id, body, status, created_by, agent_role, caller_scope,
-              operation_id, goal_id, intent_id, attempt_id, harness_session_id,
-              harness_instance_id, why, source_observation_id, created_at
-            ) VALUES (
-              ${id}, ${writer.targetId}, ${input.body}, 'pending', 'agent',
-              ${writer.role}, ${writer.callerScope}, ${input.operationId},
-              ${origin?.goal_id ?? (writer.role === "worker" ? null : writer.goalId)},
-              ${writer.role === "worker" ? writer.intentId : null},
-              ${writer.role === "worker" ? writer.attemptId : null},
-              ${origin?.harness_session_id ?? null},
-              ${origin?.harness_instance_id ?? null}, ${input.why},
-              ${input.sourceObservationId}, ${now}
-            )`);
-        yield* inTx(sql`INSERT INTO command_receipts (
-              key, caller_scope, operation, operation_id, request_hash, result, created_at
-            ) VALUES (
-              ${key}, ${writer.callerScope}, 'register_fact', ${input.operationId},
-              ${requestHash}, ${JSON.stringify({ id })}, ${now}
-            )`);
-        yield* inTx(
-          deps.appendEvent({
-            kind: "fact.saved",
-            targetId: writer.targetId,
-            callerScope: writer.callerScope,
-            intentId: writer.role === "worker" ? writer.intentId : null,
-            attemptId: writer.role === "worker" ? writer.attemptId : null,
-            operation: "register_fact",
-            operationId: input.operationId,
-            subjectId: id,
-            payload: {
-              factId: id,
-              role: writer.role,
-              goalId: origin?.goal_id ?? null,
-              body: input.body,
-              why: input.why,
-              sourceObservationId: input.sourceObservationId,
-            },
-            recordedAt: now,
-          }),
-        );
-        return { id, status: "pending" as FactStatus, replayed: false };
-      }),
-    );
-  });
-
   /** The operator writes a fact: approved on save. */
   const writeFact = Effect.fn("FactStore.writeFact")(function* (
     targetId: string,
@@ -602,68 +382,6 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     );
   });
 
-  /** Approves a pending fact, as written or with the operator's text. */
-  const approveFact = Effect.fn("FactStore.approveFact")(function* (
-    targetId: string,
-    id: string,
-    editedBody?: string,
-  ) {
-    return yield* transaction(
-      Effect.gen(function* () {
-        const fact = yield* factIn(targetId, id, ["pending"], "approve");
-        const body = editedBody ?? fact.body;
-        const edited = body !== fact.body;
-        const now = yield* Clock.currentTimeMillis;
-        yield* inTx(sql`UPDATE facts
-            SET status = 'approved', body = ${body}, decided_at = ${now},
-                saved_body = ${edited ? fact.body : null}
-            WHERE id = ${id}`);
-        const revision = yield* changeApprovedSet(targetId, id, body, now);
-        yield* operatorEvent(
-          targetId,
-          "fact.approved",
-          "approve_fact",
-          id,
-          { body, revision, ...(edited ? { savedBody: fact.body } : {}) },
-          now,
-        );
-        return { id, revision };
-      }),
-    );
-  });
-
-  /**
-   * Declines pending facts with one reason: all of them or none, one Event-log entry each.
-   * The revision does not move — no agent was ever told a pending fact.
-   */
-  const declineFacts = Effect.fn("FactStore.declineFacts")(function* (
-    targetId: string,
-    ids: readonly string[],
-    reason: string,
-  ) {
-    const unique = [...new Set(ids)];
-    return yield* transaction(
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        for (const id of unique) {
-          const fact = yield* factIn(targetId, id, ["pending"], "decline");
-          yield* inTx(sql`UPDATE facts
-              SET status = 'declined', decline_reason = ${reason}, decided_at = ${now}
-              WHERE id = ${id}`);
-          yield* operatorEvent(
-            targetId,
-            "fact.declined",
-            "decline_fact",
-            id,
-            { body: fact.body, reason },
-            now,
-          );
-        }
-        return { declined: unique };
-      }),
-    );
-  });
-
   /** Changes an approved fact's text. It stays approved; the old wording goes to the log. */
   const editFact = Effect.fn("FactStore.editFact")(function* (
     targetId: string,
@@ -672,7 +390,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
   ) {
     return yield* transaction(
       Effect.gen(function* () {
-        const fact = yield* factIn(targetId, id, ["approved"], "edit");
+        const fact = yield* approvedFact(targetId, id, "edit");
         // The same text is not a change: no revision is spent on it.
         if (fact.body === body)
           return { id, revision: yield* factsRevision(targetId) };
@@ -701,7 +419,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
   ) {
     return yield* transaction(
       Effect.gen(function* () {
-        const fact = yield* factIn(targetId, id, ["approved"], "retire");
+        const fact = yield* approvedFact(targetId, id, "retire");
         const now = yield* Clock.currentTimeMillis;
         yield* inTx(
           sql`UPDATE facts SET status = 'retired', retired_at = ${now} WHERE id = ${id}`,
@@ -724,11 +442,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     factsRevision,
     approvedFactsAt,
     factsForTarget,
-    pendingFactCount,
-    savePendingFact,
     writeFact,
-    approveFact,
-    declineFacts,
     editFact,
     retireFact,
   };

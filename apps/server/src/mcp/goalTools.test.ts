@@ -32,6 +32,7 @@ import { join } from "node:path";
 import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 
 import { PlanRefused } from "@bit/contracts";
+import { RETIRED_ROLE_TOOLS } from "@bit/prompts";
 
 import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
 import {
@@ -615,7 +616,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty-one tools (read_task since goal port slice F, read_observation since G2, register_fact since findings F2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty tools (read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2; register_fact went with ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -637,7 +638,6 @@ describe("the goal agent's tool surface", () => {
       // The tree itself, whole or under one node (surface tree ST2).
       "read_surface",
       "read_task",
-      "register_fact",
       "request_worker_stop",
       "send_planner_note",
       "steer_planner",
@@ -1550,40 +1550,38 @@ describe("the goal agent's worker tools", () => {
   });
 });
 
-describe("the goal agent saves a fact for the operator's review (findings loop F2)", () => {
-  test("register_fact saves it pending at once, attributed to the goal agent and its goal, and a retry replays", async () => {
-    const args = {
-      operation_id: "op-goal-fact",
-      body: "The operator said the staging host is reset every night at 02:00 UTC.",
-      why: "The operator told me in the chat; workers would lose state to it.",
-      source_observation_id: null,
-    };
-    const saved = await callGoal("register_fact", args);
-    expect(saved.isError ? saved.text : "saved").toBe("saved");
-    expect([saved.data["status"], saved.data["replayed"]]).toEqual([
-      "pending",
-      false,
-    ]);
-    const again = await callGoal("register_fact", args);
-    expect(again.data).toEqual({ ...saved.data, replayed: true });
-    const read = await runtime.runPromise(
+describe("the goal agent saves no fact (surface tree ST3b-2)", () => {
+  test("a resumed session's register_fact is refused in a sentence naming what replaces it, and nothing is saved", async () => {
+    const called = await rpc(
+      goalUrl,
+      "tools/call",
+      {
+        name: "register_fact",
+        arguments: {
+          operation_id: "op-goal-fact",
+          body: "The staging host is reset every night at 02:00 UTC.",
+          why: "The operator told me in the chat.",
+        },
+      },
+      goalToken,
+    );
+    // A tool error the model reads, not a transport failure and not "tool not found".
+    expect(called.status).toBe(200);
+    expect(called.body?.["error"]).toBeUndefined();
+    const result = called.body?.["result"] as
+      { isError?: boolean; content?: { text?: string }[] } | undefined;
+    expect(result?.isError).toBe(true);
+    const text = result?.content?.[0]?.text ?? "";
+    expect(text).toBe(RETIRED_ROLE_TOOLS.goal?.["register_fact"] ?? "");
+    expect(text).toContain("record_observation");
+    expect(text).toContain("propose_constraint");
+    expect(text).toContain("tell the operator");
+    const page = await runtime.runPromise(
       Effect.flatMap(ObservationStore, (store) =>
-        Effect.all({
-          page: store.factsForTarget(TARGET),
-          set: store.approvedFactsAt(TARGET),
-        }),
+        store.factsForTarget(TARGET),
       ).pipe(Effect.orDie),
     );
-    const fact = read.page.pending.find((each) => each.id === saved.data["id"]);
-    expect([
-      fact?.agent?.role,
-      fact?.agent?.goalId,
-      fact?.agent?.attemptId,
-    ]).toEqual(["goal", GOAL, null]);
-    // Pending: in no agent's set.
-    expect(read.set.facts.map((each) => each.id)).not.toContain(
-      saved.data["id"],
-    );
+    expect(page.approved).toEqual([]);
   });
 });
 

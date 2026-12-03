@@ -1713,13 +1713,6 @@ export class App {
    */
   navCount(id: string): number | undefined {
     if (id === "goals") return this.goalCount;
-    if (id === "facts") {
-      // A11: the facts waiting for review, as a quiet number; with none waiting, no count.
-      // The page's own answer once it was read, else the count the target opened with.
-      const pending =
-        this.facts.pendingCount ?? this.viewCounts?.pendingFacts ?? 0;
-      return pending > 0 ? pending : undefined;
-    }
     if (id === "observations") return this.viewCounts?.observations;
     if (id === "assets") return this.viewCounts?.assets;
     if (id === "agent-sessions") {
@@ -7352,13 +7345,12 @@ export class App {
   }
 
   /**
-   * Re-reads the target's facts when the record says one moved (F2 review 1, L1): an agent
-   * saved one for review, or one was written, approved, declined, edited or retired — here,
-   * over the API or in another tab. Whatever screen is open: the rail's count of facts
-   * waiting is the one sign that something waits, and the open Facts page shows the answer.
+   * Re-reads the target's facts when the record says one moved (F2 review 1, L1): one was
+   * written, edited or retired — here, over the API or in another tab — so the open Facts
+   * page shows the answer.
    *
-   * Debounced by {@link GOALS_REFRESH_MS} (several facts declined together are one read), and
-   * only once the history has arrived, for {@link #refreshIntentsFor}'s reason.
+   * Debounced by {@link GOALS_REFRESH_MS}, and only once the history has arrived, for
+   * {@link #refreshIntentsFor}'s reason.
    */
   #refreshFactsFor(targetId: string, frame: LiveItem) {
     if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;

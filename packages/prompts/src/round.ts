@@ -1164,8 +1164,7 @@ export const butlerOpeningValues = (input: ButlerPromptInput) => ({
   variables: { goal_id: input.goalId },
   blocks: {
     data_rule: `${BUTLER_DATA_RULE}\n`,
-    // Without the "save it with register_fact" sentence: the butler has no such tool.
-    facts: `${factsBlock(input.facts ?? [], { saves: false })}\n`,
+    facts: `${factsBlock(input.facts ?? [])}\n`,
     scope: input.scopeBlock === undefined ? "" : `${input.scopeBlock}\n`,
   },
 });

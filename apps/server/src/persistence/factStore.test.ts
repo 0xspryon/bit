@@ -1,8 +1,10 @@
 /**
  * A target's facts against a real SQLite file (findings loop F2): every statement of
  * `factStore.ts`, every transition, which of them move the revision, the set of an old
- * revision rebuilt, a bulk decline as one transaction, and the revision an attempt and its
- * observations are stamped with.
+ * revision rebuilt, and the revision an attempt and its observations are stamped with.
+ *
+ * Only the operator writes a fact (surface tree ST3b-2). What an agent saved before that is
+ * seeded here as rows, the only way such a fact can still exist.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -11,7 +13,6 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 
-import { derivedFactId, type FactWriter } from "./factStore";
 import { multiCaseInput } from "./fixtures";
 import { ObservationStore, type AttemptCaller } from "./store";
 
@@ -75,27 +76,52 @@ const seed = (
       : { factsRevision: over.factsRevision }),
   });
 
-const worker = (attemptId = "att-1"): FactWriter => ({
-  targetId: T,
-  callerScope: `${T}/attempt/${attemptId}`,
-  role: "worker",
-  intentId: "intent-1",
-  attemptId,
-});
-
-const save = (
-  store: Store,
-  operationId: string,
-  body: string,
-  writer: FactWriter = worker(),
-  sourceObservationId: string | null = null,
-) =>
-  store.savePendingFact(writer, {
-    operationId,
-    body,
-    why: `why ${operationId}`,
-    sourceObservationId,
-  });
+/**
+ * A fact as an agent saved it while agents saved facts, written as rows: `approved` (with
+ * its history and the revision it took), or left in a state nothing writes any more.
+ */
+const seedAgentFact = async (
+  path: string,
+  fact: {
+    readonly id: string;
+    readonly status: "approved" | "pending" | "declined";
+    readonly body: string;
+    readonly savedBody?: string;
+    readonly revision?: number;
+  },
+) => {
+  const { Database } = await import("bun:sqlite");
+  const db = new Database(path);
+  try {
+    db.query(
+      `INSERT INTO facts (id, target_id, body, status, created_by, agent_role,
+         caller_scope, operation_id, goal_id, intent_id, attempt_id, harness_session_id,
+         harness_instance_id, why, saved_body, decline_reason, created_at, decided_at)
+       VALUES (?, ?, ?, ?, 'agent', 'worker', ?, 'op-1', 'goal-1', 'intent-1', 'att-1',
+         'ses_att-1', 'pi-main', 'why op-1', ?, ?, 100, ?)`,
+    ).run(
+      fact.id,
+      T,
+      fact.body,
+      fact.status,
+      `${T}/attempt/att-1`,
+      fact.savedBody ?? null,
+      fact.status === "declined" ? "Not kept." : null,
+      fact.status === "pending" ? null : 200,
+    );
+    if (fact.revision !== undefined) {
+      db.query(
+        `INSERT INTO fact_revisions (target_id, revision) VALUES (?, ?)
+           ON CONFLICT (target_id) DO UPDATE SET revision = excluded.revision`,
+      ).run(T, fact.revision);
+      db.query(
+        `INSERT INTO fact_history (fact_id, revision, body, at) VALUES (?, ?, ?, 200)`,
+      ).run(fact.id, fact.revision, fact.body);
+    }
+  } finally {
+    db.close();
+  }
+};
 
 const bodiesAt = (store: Store, revision?: number) =>
   Effect.map(store.approvedFactsAt(T, revision), (set) => ({
@@ -116,21 +142,19 @@ const factEvents = (store: Store) =>
   );
 
 describe("a target's facts", () => {
-  test("a new target has none: revision 0, nothing approved, nothing pending", async () => {
+  test("a new target has none: revision 0, nothing approved", async () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
       Effect.all({
         revision: store.factsRevision(T),
         set: store.approvedFactsAt(T),
         page: store.factsForTarget(T),
-        pending: store.pendingFactCount(T),
       }),
     );
     expect(read).toEqual({
       revision: 0,
       set: { revision: 0, facts: [] },
-      page: { targetId: T, revision: 0, approved: [], pending: [] },
-      pending: 0,
+      page: { targetId: T, revision: 0, approved: [] },
     });
   });
 
@@ -170,7 +194,6 @@ describe("a target's facts", () => {
       "Two test accounts: alice, bob.",
     ]);
     expect(read.page.approved[0]).toMatchObject({
-      status: "approved",
       agent: null,
       why: null,
       source: null,
@@ -185,238 +208,98 @@ describe("a target's facts", () => {
     expect(read.events[1]?.payload["revision"]).toBe(2);
   });
 
-  test("an agent's save is pending: no revision, in no agent's set, attributed to its attempt, intent and goal", async () => {
+  test("a fact an agent saved and the operator approved before agents stopped saving them stays: who saved it, and it is edited and retired like any other", async () => {
     const path = newDatabasePath();
+    await onStore(path, (store) => seed(store, "att-1"));
+    await seedAgentFact(path, {
+      id: "fact_agent",
+      status: "approved",
+      body: "The tenant is the X-Org header.",
+      savedBody: "tenant = X-Org",
+      revision: 1,
+    });
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
-        yield* seed(store, "att-1");
-        const observation = yield* store.recordObservation(
-          {
-            _tag: "attempt",
-            callerScope: `${T}/attempt/att-1`,
-            targetId: T,
-            intentId: "intent-1",
-            attemptId: "att-1",
-            harnessSessionId: "ses_att-1",
-            workerId: "worker-1",
-            attemptFence: 0,
-          } satisfies AttemptCaller,
-          multiCaseInput(),
-        );
-        const saved = yield* save(
-          store,
-          "op-1",
-          "The tenant is the X-Org header.",
-          worker(),
-          observation.observationId,
+        const page = yield* store.factsForTarget(T);
+        const edited = yield* store.editFact(
+          T,
+          "fact_agent",
+          "The tenant is the X-Org header, not the path.",
         );
         return {
-          saved,
-          observationId: observation.observationId,
-          revision: yield* store.factsRevision(T),
+          page,
+          edited: edited.revision,
           set: yield* bodiesAt(store),
-          page: yield* store.factsForTarget(T),
-          pending: yield* store.pendingFactCount(T),
-          events: yield* factEvents(store),
+          retired: (yield* store.retireFact(T, "fact_agent")).revision,
+          after: (yield* store.factsForTarget(T)).approved,
         };
       }),
     );
-    expect(read.saved).toEqual({
-      id: derivedFactId(`${T}/attempt/att-1`, "op-1"),
-      status: "pending",
-      replayed: false,
-    });
-    expect(read.revision).toBe(0);
-    expect(read.set.bodies).toEqual([]);
-    expect(read.pending).toBe(1);
-    expect(read.page.approved).toEqual([]);
-    expect(read.page.pending).toHaveLength(1);
-    expect(read.page.pending[0]).toMatchObject({
-      id: read.saved.id,
-      status: "pending",
+    expect(read.page.approved).toHaveLength(1);
+    expect(read.page.approved[0]).toMatchObject({
+      id: "fact_agent",
       body: "The tenant is the X-Org header.",
-      why: "why op-1",
-      source: {
-        observationId: read.observationId,
-        goalId: "goal-1",
-        intentId: "intent-1",
-      },
-      approvedAt: null,
-      approvedWithEdits: false,
       agent: {
         role: "worker",
         goalId: "goal-1",
         goalTitle: "Account isolation",
         intentId: "intent-1",
-        intentQuestion: "Can one account list another's invoices?",
         attemptId: "att-1",
         attemptNumber: 1,
         workerNumber: 2,
-        attemptRunning: true,
         harness: "pi-main",
         harnessSessionId: "ses_att-1",
       },
+      why: "why op-1",
+      approvedAt: 200,
+      approvedWithEdits: true,
     });
-    expect(read.events).toHaveLength(1);
-    expect(read.events[0]).toMatchObject({
-      kind: "fact.saved",
-      subject: read.saved.id,
-      scope: `${T}/attempt/att-1`,
-    });
-  });
-
-  test("a retry under the same operation id answers the same fact and writes nothing; other input is a conflict", async () => {
-    const path = newDatabasePath();
-    const read = await onStore(path, (store) =>
-      Effect.gen(function* () {
-        yield* seed(store, "att-1");
-        const first = yield* save(store, "op-1", "A fact.");
-        const again = yield* save(store, "op-1", "A fact.");
-        const conflict = yield* reasonOf(save(store, "op-1", "Another fact."));
-        // Another caller's same operation id is its own fact.
-        yield* seed(store, "att-2");
-        const other = yield* save(store, "op-1", "A fact.", worker("att-2"));
-        return {
-          first,
-          again,
-          conflict,
-          other,
-          pending: yield* store.pendingFactCount(T),
-          saved: (yield* factEvents(store)).length,
-        };
-      }),
-    );
-    expect(read.again).toEqual({ ...read.first, replayed: true });
-    expect(read.conflict).toBe("conflict");
-    expect(read.other.id).not.toBe(read.first.id);
-    expect(read.pending).toBe(2);
-    expect(read.saved).toBe(2);
-  });
-
-  test("a source observation this target does not hold is refused, and nothing is saved", async () => {
-    const path = newDatabasePath();
-    const read = await onStore(path, (store) =>
-      Effect.gen(function* () {
-        yield* seed(store, "att-1");
-        const refused = yield* Effect.result(
-          save(store, "op-1", "A fact.", worker(), "obs_no_such"),
-        );
-        return {
-          refused:
-            refused._tag === "Failure"
-              ? (refused.failure as { reason?: string; detail?: string })
-              : undefined,
-          pending: yield* store.pendingFactCount(T),
-          // The operation id is still free for the corrected call.
-          retried: yield* save(store, "op-1", "A fact."),
-        };
-      }),
-    );
-    expect(read.refused?.reason).toBe("invalid");
-    expect(read.refused?.detail).toContain("leave source_observation_id out");
-    expect(read.pending).toBe(0);
-    expect(read.retried.replayed).toBe(false);
-  });
-
-  test("a planner stage's and the goal agent's fact name their goal, with no attempt", async () => {
-    const path = newDatabasePath();
-    const read = await onStore(path, (store) =>
-      Effect.gen(function* () {
-        yield* seed(store, "att-1");
-        yield* save(store, "op-main", "From the main agent.", {
-          targetId: T,
-          callerScope: `${T}/round/rnd-1`,
-          role: "main",
-          goalId: "goal-1",
-          roundId: "rnd-1",
-          stage: null,
-        });
-        yield* save(store, "op-chal", "From a challenger.", {
-          targetId: T,
-          callerScope: `${T}/round/rnd-1/stage/1`,
-          role: "challenger",
-          goalId: "goal-1",
-          roundId: "rnd-1",
-          stage: 1,
-        });
-        yield* save(store, "op-goal", "From the goal agent.", {
-          targetId: T,
-          callerScope: `${T}/goal/goal-1/gas-1`,
-          role: "goal",
-          goalId: "goal-1",
-          goalSessionId: "gas-1",
-        });
-        return (yield* store.factsForTarget(T)).pending.map((fact) => [
-          fact.body,
-          fact.agent?.role,
-          fact.agent?.goalTitle,
-          fact.agent?.attemptId,
-          fact.agent?.attemptRunning,
-        ]);
-      }),
-    );
-    expect(
-      read.sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
-    ).toEqual([
-      ["From a challenger.", "challenger", "Account isolation", null, null],
-      ["From the goal agent.", "goal", "Account isolation", null, null],
-      ["From the main agent.", "main", "Account isolation", null, null],
-    ]);
-  });
-
-  test("approve as written and approve with edits each move the revision once; the edit keeps the agent's wording", async () => {
-    const path = newDatabasePath();
-    const read = await onStore(path, (store) =>
-      Effect.gen(function* () {
-        yield* seed(store, "att-1");
-        const a = yield* save(store, "op-a", "429 means blocked.");
-        const b = yield* save(store, "op-b", "Amounts are in cents.");
-        const approvedB = yield* store.approveFact(T, b.id);
-        const approvedA = yield* store.approveFact(
-          T,
-          a.id,
-          "A 429 means wait 10 seconds and retry.",
-        );
-        return {
-          revisions: [approvedB.revision, approvedA.revision],
-          set: yield* bodiesAt(store),
-          page: yield* store.factsForTarget(T),
-          events: yield* factEvents(store),
-          ids: { a: a.id, b: b.id },
-          again: yield* reasonOf(store.approveFact(T, a.id)),
-        };
-      }),
-    );
-    expect(read.revisions).toEqual([1, 2]);
+    expect(read.edited).toBe(2);
     expect(read.set).toEqual({
       revision: 2,
-      bodies: [
-        "Amounts are in cents.",
-        "A 429 means wait 10 seconds and retry.",
-      ],
+      bodies: ["The tenant is the X-Org header, not the path."],
     });
-    expect(read.page.pending).toEqual([]);
-    const byId = new Map(read.page.approved.map((fact) => [fact.id, fact]));
-    expect(byId.get(read.ids.a)).toMatchObject({
-      body: "A 429 means wait 10 seconds and retry.",
-      approvedWithEdits: true,
-      // Who saved it, and why, stay on the approved fact.
-      why: "why op-a",
-      agent: { role: "worker", attemptId: "att-1" },
+    expect(read.retired).toBe(3);
+    expect(read.after).toEqual([]);
+  });
+
+  test("a row left pending or declined from then is on no list, in no agent's set, and nothing moves it", async () => {
+    const path = newDatabasePath();
+    await onStore(path, (store) => seed(store, "att-1"));
+    await seedAgentFact(path, {
+      id: "fact_pending",
+      status: "pending",
+      body: "Nobody decided this one.",
     });
-    expect(byId.get(read.ids.b)).toMatchObject({
-      body: "Amounts are in cents.",
-      approvedWithEdits: false,
+    await seedAgentFact(path, {
+      id: "fact_declined",
+      status: "declined",
+      body: "Declined long ago.",
     });
-    const approvals = read.events.filter(
-      (event) => event.kind === "fact.approved",
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        return {
+          page: yield* store.factsForTarget(T),
+          set: yield* bodiesAt(store),
+          moves: [
+            yield* reasonOf(store.editFact(T, "fact_pending", "x")),
+            yield* reasonOf(store.retireFact(T, "fact_pending")),
+            yield* reasonOf(store.editFact(T, "fact_declined", "x")),
+            yield* reasonOf(store.retireFact(T, "fact_declined")),
+          ],
+          events: yield* factEvents(store),
+        };
+      }),
     );
-    expect(approvals.map((event) => event.payload["savedBody"])).toEqual([
-      undefined,
-      "429 means blocked.",
+    expect(read.page).toEqual({ targetId: T, revision: 0, approved: [] });
+    expect(read.set).toEqual({ revision: 0, bodies: [] });
+    expect(read.moves).toEqual([
+      "not_approved",
+      "not_approved",
+      "unknown",
+      "unknown",
     ]);
-    // An approved fact is not approved twice, and the revision did not move for the try.
-    expect(read.again).toBe("not_pending");
+    expect(read.events).toEqual([]);
   });
 
   test("an edit moves the revision and logs the old wording; the same text spends none; a retire removes it from the set and the page", async () => {
@@ -451,7 +334,6 @@ describe("a target's facts", () => {
           again: [
             yield* reasonOf(store.retireFact(T, two.id)),
             yield* reasonOf(store.editFact(T, two.id, "Back again.")),
-            yield* reasonOf(store.approveFact(T, two.id)),
           ],
           final: yield* store.factsRevision(T),
         };
@@ -478,7 +360,7 @@ describe("a target's facts", () => {
       ["fact.edited", "The limit is 5 a second.", 3],
       ["fact.retired", "Carol is an admin.", 4],
     ]);
-    expect(read.again).toEqual(["unknown", "unknown", "unknown"]);
+    expect(read.again).toEqual(["unknown", "unknown"]);
     expect(read.final).toBe(4);
   });
 
@@ -486,12 +368,10 @@ describe("a target's facts", () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
-        yield* seed(store, "att-1");
         const a = yield* store.writeFact(T, "A1"); // 1
         const b = yield* store.writeFact(T, "B1"); // 2
         yield* store.editFact(T, a.id, "A2"); // 3
-        const c = yield* save(store, "op-c", "C-as-saved");
-        yield* store.approveFact(T, c.id, "C1"); // 4
+        const c = yield* store.writeFact(T, "C1"); // 4
         yield* store.retireFact(T, b.id); // 5
         yield* store.editFact(T, c.id, "C2"); // 6
         const at: Record<number, readonly string[]> = {};
@@ -516,102 +396,6 @@ describe("a target's facts", () => {
     });
     expect(read.current).toEqual({ revision: 6, bodies: ["A2", "C2"] });
     expect(read.ahead).toEqual(["A2", "C2"]);
-  });
-
-  test("a decline takes several facts and one reason in one transaction: one Event-log entry each, no revision, on no list", async () => {
-    const path = newDatabasePath();
-    const read = await onStore(path, (store) =>
-      Effect.gen(function* () {
-        yield* seed(store, "att-1");
-        yield* store.writeFact(T, "Approved already."); // 1
-        const a = yield* save(store, "op-a", "429 at 5 a second.");
-        const b = yield* save(store, "op-b", "Checkout answers 429.");
-        const keep = yield* save(store, "op-keep", "Coupons are single-use.");
-        const declined = yield* store.declineFacts(
-          T,
-          [a.id, b.id, a.id],
-          "Same as the fact just approved.",
-        );
-        return {
-          declined,
-          ids: { a: a.id, b: b.id, keep: keep.id },
-          revision: yield* store.factsRevision(T),
-          set: yield* bodiesAt(store),
-          page: yield* store.factsForTarget(T),
-          pending: yield* store.pendingFactCount(T),
-          events: (yield* factEvents(store)).filter(
-            (event) => event.kind === "fact.declined",
-          ),
-          // A declined fact is gone: it cannot be approved, declined again or edited.
-          again: [
-            yield* reasonOf(store.approveFact(T, a.id)),
-            yield* reasonOf(store.declineFacts(T, [a.id], "again")),
-            yield* reasonOf(store.editFact(T, a.id, "x")),
-          ],
-        };
-      }),
-    );
-    expect(read.declined.declined).toEqual([read.ids.a, read.ids.b]);
-    expect(read.revision).toBe(1);
-    expect(read.set.bodies).toEqual(["Approved already."]);
-    expect(read.page.pending.map((fact) => fact.id)).toEqual([read.ids.keep]);
-    expect(read.page.approved.map((fact) => fact.body)).toEqual([
-      "Approved already.",
-    ]);
-    expect(read.pending).toBe(1);
-    expect(
-      read.events.map((event) => [
-        event.subject,
-        event.scope,
-        event.payload["reason"],
-        event.payload["body"],
-      ]),
-    ).toEqual([
-      [
-        read.ids.a,
-        `${T}/operator`,
-        "Same as the fact just approved.",
-        "429 at 5 a second.",
-      ],
-      [
-        read.ids.b,
-        `${T}/operator`,
-        "Same as the fact just approved.",
-        "Checkout answers 429.",
-      ],
-    ]);
-    expect(read.again).toEqual(["unknown", "unknown", "unknown"]);
-  });
-
-  test("a bulk decline that names one fact it cannot decline declines none, and logs nothing", async () => {
-    const path = newDatabasePath();
-    const read = await onStore(path, (store) =>
-      Effect.gen(function* () {
-        yield* seed(store, "att-1");
-        const a = yield* save(store, "op-a", "One.");
-        const b = yield* save(store, "op-b", "Two.");
-        yield* store.approveFact(T, b.id);
-        const mixed = yield* reasonOf(
-          store.declineFacts(T, [a.id, b.id], "duplicates"),
-        );
-        const unknown = yield* reasonOf(
-          store.declineFacts(T, [a.id, "fact_nope"], "duplicates"),
-        );
-        return {
-          mixed,
-          unknown,
-          pending: (yield* store.factsForTarget(T)).pending.map((f) => f.id),
-          expected: [a.id],
-          declines: (yield* factEvents(store)).filter(
-            (event) => event.kind === "fact.declined",
-          ).length,
-        };
-      }),
-    );
-    expect(read.mixed).toBe("not_pending");
-    expect(read.unknown).toBe("unknown");
-    expect(read.pending).toEqual(read.expected);
-    expect(read.declines).toBe(0);
   });
 
   test("another target's facts are its own: its id moves nothing here", async () => {

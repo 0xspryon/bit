@@ -30,7 +30,6 @@ export const previewCounts: TargetCounts = {
   observations: 148,
   assets: 37,
   events: 212,
-  pendingFacts: 0,
 };
 
 /**

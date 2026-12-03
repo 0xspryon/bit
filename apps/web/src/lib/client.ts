@@ -249,7 +249,6 @@ export const REFUSAL_TAGS = new Set([
   "FactMoveRefused",
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
-  "FactReasonRequired",
   // The same three for a constraint (surface tree ST3b-2): one that is no longer on the
   // Constraints view, one not in the state the move needs or moved to a node that does
   // not exist, and a rejection sent without a reason.
@@ -861,36 +860,6 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.writeFact({ params: { targetId }, payload: { body } }),
-      ),
-    ),
-  /** Approves a pending fact, as written or with the operator's text. */
-  approveFact: (
-    baseUrl: string,
-    targetId: string,
-    factId: string,
-    body?: string,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.approveFact({
-          params: { targetId, factId },
-          payload: body === undefined ? {} : { body },
-        }),
-      ),
-    ),
-  /** Declines pending facts with one reason. */
-  declineFacts: (
-    baseUrl: string,
-    targetId: string,
-    ids: readonly [string, ...string[]],
-    reason: string,
-  ) =>
-    run(
-      Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.declineFacts({
-          params: { targetId },
-          payload: { ids, reason },
-        }),
       ),
     ),
   /** Changes an approved fact's text. */

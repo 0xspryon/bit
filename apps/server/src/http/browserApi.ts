@@ -103,7 +103,6 @@ import {
   type TargetCounts,
   FactMoveRefused,
   FactNotFound,
-  FactReasonRequired,
   TriageActionRefused,
   TriageNotFound,
   TriageRunNotFound,
@@ -1906,9 +1905,6 @@ const fleetHandlers = HttpApiBuilder.group(
             observations: counts.observations,
             assets: counts.assets,
             events: counts.events,
-            pendingFacts: yield* withTargetStore(stores, targetId, (store) =>
-              store.pendingFactCount(targetId),
-            ).pipe(Effect.orDie),
           } satisfies TargetCounts,
           recoveries: recoveries.map((recovery) => ({
             attemptId: recovery.attempt_id,
@@ -3618,7 +3614,7 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
-      /** A target's facts: the approved set and those waiting for review (findings F2). */
+      /** A target's facts: the approved set (findings F2). */
       facts: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         // A read: nothing here can be refused.
@@ -3632,27 +3628,6 @@ const fleetHandlers = HttpApiBuilder.group(
         return yield* factsAfter(stores, row.targetId, (store) =>
           store.writeFact(row.targetId, payload.body),
         ).pipe(Effect.orDie);
-      }),
-
-      declineFacts: Effect.fn(function* ({ params, payload }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        // Said in a sentence, not left to the decoder's empty 400 (F2 review 1, N5).
-        const reason = (payload.reason ?? "").trim();
-        if (reason === "")
-          return yield* new FactReasonRequired({
-            detail:
-              "A decline needs a reason: say in a sentence why the fact is not kept. Nothing was declined.",
-          });
-        return yield* factsAfter(stores, row.targetId, (store) =>
-          store.declineFacts(row.targetId, payload.ids, reason),
-        );
-      }),
-
-      approveFact: Effect.fn(function* ({ params, payload }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        return yield* factsAfter(stores, row.targetId, (store) =>
-          store.approveFact(row.targetId, params.factId, payload.body),
-        );
       }),
 
       editFact: Effect.fn(function* ({ params, payload }) {
