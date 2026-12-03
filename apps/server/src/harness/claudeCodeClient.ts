@@ -556,7 +556,9 @@ export interface ClaudeCodeSdk {
   ) => Promise<readonly string[]>;
   /**
    * The directory a session ran in, from its transcript file, for one the SDK reports no
-   * info for (`claudeTranscriptFile.ts`). Absent (a test's own SDK): never asked.
+   * info for, or info with no `cwd` — a first message over about 48 KB pushes the first
+   * `cwd` past the 64 KB the SDK reads (ST3c, item 10) — (`claudeTranscriptFile.ts`).
+   * Absent (a test's own SDK): never asked.
    */
   readonly sessionDirectory?: (
     sessionId: string,
@@ -5621,6 +5623,23 @@ export const claudeCodeHarness = (
                   `could not read the Claude Code session store: ${String(cause)}`,
                 ),
             });
+            /** The directory the transcript file names, read past the SDK's first 64 KB. */
+            const transcriptDirectory: Effect.Effect<
+              TranscriptDirectory,
+              HarnessTransportError
+            > =
+              sdk.sessionDirectory === undefined
+                ? Effect.succeed({ _tag: "absent" })
+                : Effect.tryPromise({
+                    try: () =>
+                      sdk.sessionDirectory?.(sessionId) ??
+                      Promise.resolve({ _tag: "absent" } as const),
+                    catch: (cause) =>
+                      transport(
+                        "session.get",
+                        `could not read session ${sessionId}'s transcript file: ${String(cause)}`,
+                      ),
+                  });
             if (info === undefined) {
               /*
                * No info is not always no transcript (goal port P2, measured live): the SDK
@@ -5629,19 +5648,7 @@ export const claudeCodeHarness = (
                * transcript that is there, names the directory it ran in and holds a user
                * entry is a conversation to carry on.
                */
-              const found: TranscriptDirectory =
-                sdk.sessionDirectory === undefined
-                  ? { _tag: "absent" }
-                  : yield* Effect.tryPromise({
-                      try: () =>
-                        sdk.sessionDirectory?.(sessionId) ??
-                        Promise.resolve({ _tag: "absent" } as const),
-                      catch: (cause) =>
-                        transport(
-                          "session.get",
-                          `could not read session ${sessionId}'s transcript file: ${String(cause)}`,
-                        ),
-                    });
+              const found = yield* transcriptDirectory;
               // A transcript the server cannot read cannot be carried on, and reading it
               // again would fail the same way: an answer, not a transport failure.
               if (found._tag === "unreadable") {
@@ -5687,9 +5694,21 @@ export const claudeCodeHarness = (
                 detail: `session ${sessionId} has a transcript with no first prompt in it, which is what a session killed before its opening message was saved leaves behind: there is no conversation to load, and the id cannot be created again either`,
               };
             }
+            /*
+             * The SDK reads `cwd` from the transcript's first 64 KB only (PC review 3, L3;
+             * ST3c item 10). A first message larger than about 48 KB is stored first, whole,
+             * in a `queue-operation` line with no `cwd`, so the first `cwd` lies past that
+             * window and `info.cwd` is undefined — which the caller read as "no directory
+             * to resume in" and opened a fresh session. The transcript file names it.
+             */
+            const directory =
+              info.cwd ??
+              (yield* Effect.map(transcriptDirectory, (found) =>
+                found._tag === "found" ? found.directory : undefined,
+              ));
             return {
               _tag: "resumable",
-              directory: info.cwd,
+              directory,
               detail: `Claude Code still holds session ${sessionId}'s transcript on disk, so the conversation can be carried on`,
             };
           },

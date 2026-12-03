@@ -64,6 +64,7 @@ import type { LiveInterrupt } from "./liveAgentSessions";
 import { turnStopped } from "./turnStop";
 import { QUESTION_DISMISSED_MESSAGE } from "./questions";
 import { projectNarration, projectReplay } from "../run/liveTranscript";
+import type { TranscriptDirectory } from "./claudeTranscriptFile";
 import {
   IMPORTER_OPENING,
   IMPORTER_RESUME,
@@ -141,6 +142,8 @@ interface Script {
   readonly messages?: readonly SDKMessage[];
   /** The transcript `getSessionInfo` knows about, by session id. */
   readonly stored?: readonly string[];
+  /** What the transcript file names as its directory, read past the SDK's 64 KB (ST3c, 10). */
+  readonly directory?: TranscriptDirectory;
   /** What `getSessionMessages` answers, oldest first as the SDK documents it. */
   readonly transcript?: readonly SessionMessage[];
   /** Each sub-agent's own transcript, by its agent id (A7-S): what `getSubagentMessages` reads. */
@@ -303,6 +306,12 @@ const scriptedSdk = (script: Script = {}) => {
     subagentMessages: (_sessionId, agentId) =>
       Promise.resolve(script.subagents?.[agentId] ?? []),
     listSubagents: () => Promise.resolve(Object.keys(script.subagents ?? {})),
+    ...(script.directory === undefined
+      ? {}
+      : {
+          sessionDirectory: () =>
+            Promise.resolve(script.directory as TranscriptDirectory),
+        }),
   };
   return { sdk, launched };
 };
@@ -4571,6 +4580,23 @@ describe("whether Claude Code can carry a session on", () => {
       (harness) => harness.sessionContinuation(STORED),
     );
     expect(answer._tag).toBe("unresumable");
+  });
+
+  test("a first message over about 48 KB pushes the cwd past the SDK's first 64 KB: the transcript file names the directory, and the session resumes in it (ST3c, item 10)", async () => {
+    const answer = await withHarness(
+      {
+        stored: [STORED],
+        // What getSessionInfo answers then: the session, with no cwd.
+        info: () => ({ firstPrompt: "hello" }),
+        directory: { _tag: "found", directory: "/tmp/ws-large" },
+        transcript: [],
+      },
+      (harness) => harness.sessionContinuation(STORED),
+    );
+    expect(answer).toMatchObject({
+      _tag: "resumable",
+      directory: "/tmp/ws-large",
+    });
   });
 
   test("a first prompt the SDK did read needs no transcript read", async () => {
