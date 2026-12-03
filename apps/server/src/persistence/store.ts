@@ -5254,7 +5254,12 @@ const makeStore = Effect.fnUntraced(function* () {
       verdict,
       endedAt: write.endedAt,
       replayed: false,
-      next: attemptEndNext(verdict, awaitingTriage, checked.windDownWhy),
+      next: attemptEndNext(
+        verdict,
+        awaitingTriage,
+        checked.windDownWhy,
+        input.inconclusiveReason === "constraint_prohibited",
+      ),
     };
     yield* sql`INSERT INTO command_receipts (
       key, caller_scope, operation, operation_id, request_hash, result, created_at

@@ -341,6 +341,14 @@ export const historyLine = (
       const ran = field(payload, "ran");
       const of = field(payload, "of");
       const skipped = skippedOf(payload);
+      // A constraint ended the chain (ST3c, item 13): no later worker ran, and why.
+      const prohibited = field(payload, "constraintProhibited");
+      if (typeof prohibited === "string")
+        return {
+          at,
+          who: "loop",
+          text: `Completed · ${words} — the chain ended early: its worker ended inconclusive because ${prohibited === "" ? "a constraint" : `constraint ${prohibited}`} prohibits the only way on, and every later worker would meet the same rule${typeof ran === "number" && typeof of === "number" ? ` (${String(ran)} of ${String(of)} workers ran)` : ""}. It may be explored again once the constraint is retired; every worker session was ended.`,
+        };
       // A partial chain says how much of it ran (fix 2, M-1).
       if (typeof ran === "number" && typeof of === "number" && ran < of) {
         return {

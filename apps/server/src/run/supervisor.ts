@@ -4994,6 +4994,17 @@ const make = Effect.fnUntraced(function* (options?: {
         const outcomes = yield* store.attemptOutcomes(attempt.id);
         // Its worker's own end (bug-forge C3, `end_attempt`), when it called it.
         const ended = attemptEndOf(attempt);
+        /*
+         * It ended inconclusive because a constraint stands in the way (ST3c, item 13): the
+         * chain ends here. Every later worker of the intent gets the same constraints and
+         * would meet the same rule; the intent takes its outcome now, and the planner may
+         * ask again once the constraint is retired.
+         */
+        const prohibitedBy =
+          ended?.verdict === "inconclusive" &&
+          ended.inconclusiveReason === "constraint_prohibited"
+            ? (ended.constraint?.id ?? "")
+            : undefined;
 
         /*
          * 0. A positive nobody has checked yet holds the intent open (findings loop F4): an
@@ -5197,7 +5208,10 @@ const make = Effect.fnUntraced(function* (options?: {
           // chain is held at the next worker, or, after the last, the intent reaches its
           // outcome. Without one it is a paused-stop, as before.
           const after = (attempt.chain_index ?? 0) + 1;
-          if (ended?.verdict != null && after >= chain.length) {
+          if (
+            ended?.verdict != null &&
+            (after >= chain.length || prohibitedBy !== undefined)
+          ) {
             if (unchecked.length > 0) return yield* holdForTriage;
             yield* store.recordHandoff(attempt.id, {
               state: "stored",
@@ -5205,7 +5219,13 @@ const make = Effect.fnUntraced(function* (options?: {
               reason: null,
             });
             yield* endAttemptSession(attempt);
-            yield* finish(store, intent, attempt.id, attempt.chain_run);
+            yield* finish(
+              store,
+              intent,
+              attempt.id,
+              attempt.chain_run,
+              prohibitedBy,
+            );
             return;
           }
           if (!handedOff) {
@@ -5296,9 +5316,9 @@ const make = Effect.fnUntraced(function* (options?: {
           });
         }
 
-        // 3. The last worker ended.
+        // 3. The last worker ended — or one a constraint stopped (ST3c, item 13).
         const next = (attempt.chain_index ?? 0) + 1;
-        if (next >= chain.length) {
+        if (next >= chain.length || prohibitedBy !== undefined) {
           if (unchecked.length > 0) return yield* holdForTriage;
           if (!plannerStopped && !voided && !handedOff)
             yield* store.recordHandoff(
@@ -5312,7 +5332,13 @@ const make = Effect.fnUntraced(function* (options?: {
                   },
             );
           yield* endAttemptSession(attempt);
-          yield* finish(store, intent, attempt.id, attempt.chain_run);
+          yield* finish(
+            store,
+            intent,
+            attempt.id,
+            attempt.chain_run,
+            prohibitedBy,
+          );
           return;
         }
 
@@ -5726,6 +5752,11 @@ const make = Effect.fnUntraced(function* (options?: {
     heldBy: string,
     /** The chain run that reached its end (fix 3, F2). */
     chainRun: number,
+    /**
+     * The constraint that ended the chain early (ST3c, item 13): its worker ended
+     * inconclusive `constraint_prohibited` citing it. `""` when it cited none.
+     */
+    prohibitedBy?: string,
   ) {
     // Only the chain run that holds the claim ends it (fix 3, F2): a claim that moved on —
     // to another run, another attempt — is not this step's to settle.
@@ -5797,6 +5828,9 @@ const make = Effect.fnUntraced(function* (options?: {
       of: chain.length,
       skipped,
       failed,
+      ...(prohibitedBy === undefined
+        ? {}
+        : { constraintProhibited: prohibitedBy }),
     });
   });
 
@@ -5819,6 +5853,8 @@ const make = Effect.fnUntraced(function* (options?: {
         readonly index: number;
         readonly reason: string | null;
       }[];
+      /** The constraint that ended the chain before its last worker (ST3c, item 13). */
+      readonly constraintProhibited?: string;
     },
   ) {
     const done = yield* Effect.result(
