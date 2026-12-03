@@ -2383,7 +2383,7 @@ const make = Effect.fnUntraced(function* (options?: {
             contested: contested.map((line) => `- ${line}`).join("\n"),
             dismissed: dismissed.join("\n"),
             constraintChanges: constraintChangeLines(
-              constraints.promptStanding,
+              constraints.prompt,
               constraints.now.given,
             ),
           };
@@ -4657,10 +4657,7 @@ const make = Effect.fnUntraced(function* (options?: {
                       constraints: held.prompt,
                     },
                     prompt: { given: held.prompt, below: held.now.below },
-                    changes: constraintChangeLines(
-                      held.promptStanding,
-                      held.now.given,
-                    ),
+                    changes: constraintChangeLines(held.prompt, held.now.given),
                   };
                 }
                 const now = yield* store.constraintsForIntent(

@@ -31,7 +31,7 @@
  * Each such write answers a {@link ConstraintChange}: the attempts running where the rule
  * reached before or reaches now, each with what to tell it. **The store tells nobody** —
  * a transaction does no harness work — so the caller sends those messages after the
- * commit. A deletion answers none: a deleted rule is told to no agent.
+ * commit. A deletion answers no change: a deleted rule is told to no agent.
  *
  * ## What an attempt was given
  *
@@ -65,7 +65,8 @@ import type { OrderedNode, SurfaceOperations } from "./surfaceStore";
  * - `wrong_state` — the constraint is not in the state the move needs;
  * - `policy` — the butler tried to approve a policy constraint;
  * - `evidence` — a behavioural proposal with no citation, or one naming an observation
- *   this target does not hold;
+ *   this target does not hold or another goal recorded, or a request none of this
+ *   target's observations stored;
  * - `unknown_path` — the node path names no node (`nearest` lists the closest);
  * - `invalid` — anything else about the input.
  */
@@ -121,7 +122,7 @@ export interface ConstraintChange {
   readonly revision: number;
   /** The constraint as it reads after the write (for a retirement: as it read). */
   readonly constraint: GivenConstraint;
-  /** The attempts running where it reached or reaches. Empty for a deletion. */
+  /** The attempts running where it reached or reaches. */
   readonly notices: readonly ConstraintNotice[];
 }
 
@@ -593,24 +594,18 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               applying: rows.map((row) => givenOf(reach, row)),
               below: [],
             } satisfies ConstraintsRead;
-          const [node] = yield* deps.surface.resolveSurfaceNodes(targetId, [
+          // One path, one node: a path that names none is refused with the nearest.
+          const named = yield* deps.surface.resolveSurfaceNodes(targetId, [
             path,
           ]);
-          if (node === undefined)
-            return {
-              node: null,
-              applying: rows
-                .filter((row) => row.node_id === null)
-                .map((row) => givenOf(reach, row)),
-              below: [],
-            } satisfies ConstraintsRead;
+          const nodes = named.map((node) => node.nodeId);
           return {
-            node: node.path,
+            node: named[0]?.path ?? null,
             applying: rows
-              .filter((row) => reaches(reach, row.node_id, [node.nodeId]))
+              .filter((row) => reaches(reach, row.node_id, nodes))
               .map((row) => givenOf(reach, row)),
             below: rows
-              .filter((row) => sitsBelow(reach, row.node_id, [node.nodeId]))
+              .filter((row) => sitsBelow(reach, row.node_id, nodes))
               .map((row) => givenOf(reach, row)),
           } satisfies ConstraintsRead;
         }),
@@ -702,9 +697,9 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * What one attempt's system prompt holds, and what reaches its intent now. `prompt` is the
-   * copy made when it started; `promptStanding` is that copy without the constraints that
-   * were deleted since, which are told to no agent — so the difference between it and `now`
-   * never names one.
+   * copy made when it started without the constraints deleted since, which are told to no
+   * agent — so the difference between it and `now` never names one, and a reopened
+   * session's next attempt is stamped with it.
    */
   const constraintsForAttempt = Effect.fn(
     "ConstraintStore.constraintsForAttempt",
@@ -718,8 +713,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     });
     const now = yield* constraintsForIntent(targetId, intentId);
     return {
-      prompt: rows.map(asGiven),
-      promptStanding: rows.filter((row) => row.gone === 0).map(asGiven),
+      prompt: rows.filter((row) => row.gone === 0).map(asGiven),
       now,
     };
   });
@@ -1171,28 +1165,52 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               id,
               "a behavioural constraint says how the target behaves, so it cites what showed that: at least one observation (observation_id) or stored request (caido_id) in evidence. Record what you saw with record_observation first if you have not. Nothing was saved.",
             );
-          for (const each of input.evidence) {
-            if (each.kind !== "observation") continue;
-            const source = yield* inTx(
-              sql<{
-                id: string;
-              }>`SELECT id FROM counted_observations AS observations
-                  WHERE id = ${each.ref} AND target_id = ${writer.targetId}`,
-            );
-            if (source.length === 0)
-              return yield* refused(
-                "evidence",
-                id,
-                `no observation '${each.ref}' is recorded on this target. Name an observation id as record_observation returned it. Nothing was saved.`,
-              );
-          }
-          const nodeId = yield* nodeOf(writer.targetId, id, input.nodePath);
-          const now = yield* Clock.currentTimeMillis;
           const goal = yield* inTx(
             sql<{ goal_id: string | null }>`SELECT goal_id FROM intents
                 WHERE id = ${writer.intentId}`,
           );
           const goalId = goal[0]?.goal_id ?? null;
+          // What it cites is its own goal's to cite (ST3c, L2): an observation of this goal,
+          // and a request one of this target's observations stored. The first one that is
+          // not is named.
+          for (const each of input.evidence) {
+            if (each.kind === "observation") {
+              const source = yield* inTx(
+                sql<{ goal_id: string | null }>`SELECT i.goal_id AS goal_id
+                    FROM counted_observations AS o
+                    JOIN intents AS i ON i.id = o.intent_id
+                   WHERE o.id = ${each.ref} AND o.target_id = ${writer.targetId}`,
+              );
+              if (source.length === 0)
+                return yield* refused(
+                  "evidence",
+                  id,
+                  `no observation '${each.ref}' is recorded on this target. Name an observation id as record_observation returned it. Nothing was saved.`,
+                );
+              if (source[0]?.goal_id !== goalId)
+                return yield* refused(
+                  "evidence",
+                  id,
+                  `observation '${each.ref}' was recorded for another goal, and a proposal cites what this goal's workers saw. Cite an observation of your own goal, or record what you saw with record_observation first. Nothing was saved.`,
+                );
+            } else {
+              const source = yield* inTx(
+                sql<{ caido_id: string }>`SELECT r.caido_id AS caido_id
+                    FROM observation_requests AS r
+                    JOIN observations AS o ON o.id = r.observation_id
+                   WHERE r.caido_id = ${each.ref} AND o.target_id = ${writer.targetId}
+                   LIMIT 1`,
+              );
+              if (source.length === 0)
+                return yield* refused(
+                  "evidence",
+                  id,
+                  `no stored request '${each.ref}' is cited by any observation on this target. Record the observation that request showed, with the request in its requests, then cite either. Nothing was saved.`,
+                );
+            }
+          }
+          const nodeId = yield* nodeOf(writer.targetId, id, input.nodePath);
+          const now = yield* Clock.currentTimeMillis;
           yield* inTx(sql`INSERT INTO constraints (
                 id, target_id, node_id, kind, rule, why, status, created_by, goal_id,
                 intent_id, attempt_id, caller_scope, operation_id, created_at
@@ -1574,7 +1592,11 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
-  /** Changes an approved rule's wording. A new revision; the same wording is no change. */
+  /**
+   * Changes an approved rule's wording. A new rule is a new revision and is told where it
+   * reaches; a new *why* alone is neither (ST3c, N1): no agent is given the why. The same
+   * wording is no change.
+   */
   const editConstraint = Effect.fn("ConstraintStore.editConstraint")(function* (
     targetId: string,
     id: string,
@@ -1600,10 +1622,14 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
         yield* inTx(sql`UPDATE constraints
                 SET rule = ${wording.rule}, why = ${why}, edited_at = ${now}
               WHERE id = ${id}`);
-        const revision = yield* bumpRevision(targetId);
+        const revision = reworded
+          ? yield* bumpRevision(targetId)
+          : yield* constraintsRevision(targetId);
         const constraint = givenOf(reach, { ...row, rule: wording.rule });
         const at = { nodeId: row.node_id };
-        const notices = yield* noticesFor(targetId, reach, at, at, reworded);
+        const notices = reworded
+          ? yield* noticesFor(targetId, reach, at, at, true)
+          : [];
         yield* operatorEvent(
           targetId,
           "constraint.edited",
@@ -1739,21 +1765,16 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             row.status === "approved"
               ? yield* bumpRevision(targetId)
               : yield* constraintsRevision(targetId);
-          const constraint = givenOf(reach, row);
           yield* operatorEvent(
             targetId,
             "constraint.deleted",
             "delete_constraint",
             id,
-            { ...constraint, status: row.status, revision },
+            { ...givenOf(reach, row), status: row.status, revision },
             now,
           );
-          return {
-            id,
-            revision,
-            constraint,
-            notices: [],
-          } satisfies ConstraintChange;
+          // No change to tell: a deleted rule is told to no agent.
+          return { id, revision };
         }),
       );
     },

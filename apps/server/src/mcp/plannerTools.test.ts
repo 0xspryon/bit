@@ -1005,6 +1005,16 @@ describe("constraints: a worker proposes, the butler judges, every role reads th
       evidence: [{ observation_id: observationId, caido_id: "1188" }],
     });
     expect(both.data).toMatchObject({ reason: "invalid" });
+    // A request no observation of this target stored is named (ST3c, L2).
+    const unstored = await callWorker("propose_constraint", {
+      operation_id: "con-unstored",
+      kind: "behavioural",
+      rule: RULE,
+      why: "Seen twice.",
+      evidence: [{ caido_id: "1188" }],
+    });
+    expect(unstored.data).toMatchObject({ reason: "evidence" });
+    expect(String(unstored.data["detail"])).toContain("'1188'");
   });
 
   test("a proposal is saved pending and replays under its operation id; the same id with other words is a conflict", async () => {
@@ -1014,7 +1024,7 @@ describe("constraints: a worker proposes, the butler judges, every role reads th
       node: null,
       rule: `  ${RULE}  `,
       why: "The sixth login answered 429 and the account stayed locked.",
-      evidence: [{ observation_id: observationId }, { caido_id: "1188" }],
+      evidence: [{ observation_id: observationId }],
     };
     const proposed = await callWorker("propose_constraint", args);
     expect(proposed.isError).toBe(false);

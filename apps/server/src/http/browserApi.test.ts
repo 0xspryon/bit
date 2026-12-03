@@ -10477,15 +10477,13 @@ describe("a target's constraints (surface tree ST3b-2)", () => {
     ).toBe(false);
 
     // Each write that changed what agents are given was handed on, once and in order; a
-    // refused one was not. A deletion is handed on with nobody to tell.
+    // refused one was not. A deletion is not: it answers no change to tell (ST3c).
     expect(toldSince(from)).toEqual([
       [T, "con_wait_2"],
       [T, "con_wait_2"],
       [T, "con_wait_2"],
       [T, "con_wait_2"],
-      [T, whole?.id ?? ""],
     ]);
-    expect(constraintChangesTold.at(-1)?.notices).toBe(0);
   });
 
   test("the routes need a session, and a target that exists", async () => {

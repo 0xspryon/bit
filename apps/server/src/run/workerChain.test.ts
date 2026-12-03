@@ -12266,8 +12266,8 @@ describe("a worker is given the constraints that reach its intent, and is told w
       const deleted = await onStore(world, (store) =>
         store.deleteConstraint(TARGET, b.id),
       );
-      expect(deleted.notices).toEqual([]);
-      expect(await tell(world, deleted)).toBe(0);
+      // A deletion answers no change: there is nothing to tell (ST3c, simplicity).
+      expect("notices" in deleted).toBe(false);
       expect(changedOf(world, started.harnessSessionId)).toHaveLength(2);
       await compacted(world, started.harnessSessionId, "cmp-con-2");
       const later = await until(
