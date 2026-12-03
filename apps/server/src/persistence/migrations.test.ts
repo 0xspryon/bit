@@ -1471,6 +1471,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [40, "grpc_under_prefix"],
       [41, "butler_stage"],
       [42, "constraints"],
+      [43, "constraint_node_path"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -5245,5 +5246,40 @@ describe("0042: constraints (surface tree ST3b-2)", () => {
     expect(after.operatorWithAttempt).toBe("Failure");
     expect(after.orphanNode).toBe("Failure");
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+  });
+});
+
+describe("0043: a constraint's node path (ST3c, L5)", () => {
+  test("upgrading a 0042 database keeps every constraint as it was, with no node path", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 43,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(
+      path,
+      (sql) =>
+        sql`INSERT INTO constraints (id, target_id, node_id, kind, rule, status,
+              created_by, created_at, retired_at)
+            VALUES ('con-1', 't', NULL, 'policy', 'No admin.', 'retired',
+              'operator', 1, 2)`,
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(
+      path,
+      (sql) =>
+        sql<{
+          id: string;
+          status: string;
+          node_path: string | null;
+        }>`SELECT id, status, node_path FROM constraints`,
+    );
+    expect(after).toEqual([
+      { id: "con-1", status: "retired", node_path: null },
+    ]);
   });
 });

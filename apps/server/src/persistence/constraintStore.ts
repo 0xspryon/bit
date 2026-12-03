@@ -17,6 +17,11 @@
  * intent that names that node or a node below it; the whole target reaches every intent.
  * {@link reachOf} is that rule, in one place, for every read here.
  *
+ * Only a **live** constraint — pending, waiting for the operator, approved — keeps its node
+ * from being pruned (ST3c, L5). Retiring, rejecting or deleting the one that held a node
+ * prunes it (`releaseNode`); a retired or rejected row whose node goes keeps the node's path
+ * in `node_path` and loses `node_id`, so the briefing still names where it sat.
+ *
  * ## The revision, and who is told
  *
  * One number per target. Every approval, edit, move and retirement moves it by one in the
@@ -307,7 +312,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
   readonly surface: Pick<
     SurfaceOperations,
-    "surfaceNodeOrder" | "resolveSurfaceNodes"
+    "surfaceNodeOrder" | "resolveSurfaceNodes" | "releaseNode"
   >;
 }) {
   const sql = yield* SqlClient.SqlClient;
@@ -793,12 +798,14 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
       id: Schema.String,
       target_id: Schema.String,
       node_id: Schema.NullOr(Schema.String),
+      node_path: Schema.NullOr(Schema.String),
       rule: Schema.String,
       intent_id: Schema.String,
       question: Schema.String,
     }),
     execute: ({ goalId, from }) =>
       sql`SELECT c.id AS id, c.target_id AS target_id, c.node_id AS node_id,
+                 c.node_path AS node_path,
                  c.rule AS rule, i.id AS intent_id, i.question AS question
             FROM constraints AS c
             JOIN attempts AS a ON a.end_constraint_id = c.id
@@ -832,7 +839,8 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
           const entry = by.get(row.id) ?? {
             constraintId: row.id,
             rule: row.rule,
-            nodePath: reach.pathOf(row.node_id),
+            // A node pruned since keeps its path on the row (ST3c, L5).
+            nodePath: row.node_path ?? reach.pathOf(row.node_id),
             intents: [],
           };
           entry.intents.push({
@@ -1550,6 +1558,8 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
                 SET status = 'rejected', reject_reason = ${reason}, decided_by = 'operator',
                     decided_at = ${now}
               WHERE id = ${id}`);
+          // Only a live rule holds its node (ST3c, L5).
+          yield* deps.surface.releaseNode(row.node_id);
           yield* operatorEvent(
             targetId,
             "constraint.rejected",
@@ -1667,6 +1677,8 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
           yield* inTx(sql`UPDATE constraints
                 SET status = 'retired', retired_at = ${now} WHERE id = ${id}`);
           const revision = yield* bumpRevision(targetId);
+          // Who it reached is read on the tree as it stood; then only a live rule holds its
+          // node (ST3c, L5).
           const reach = yield* loadReach(targetId);
           const constraint = givenOf(reach, row);
           const notices = yield* noticesFor(
@@ -1684,6 +1696,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             { ...constraint, revision },
             now,
           );
+          yield* deps.surface.releaseNode(row.node_id);
           return {
             id,
             revision,
@@ -1720,6 +1733,8 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
             sql`UPDATE constraints SET duplicate_of = NULL WHERE duplicate_of = ${id}`,
           );
           yield* inTx(sql`DELETE FROM constraints WHERE id = ${id}`);
+          // The node it alone held goes with it (ST3c, L5).
+          yield* deps.surface.releaseNode(row.node_id);
           const revision =
             row.status === "approved"
               ? yield* bumpRevision(targetId)

@@ -951,7 +951,7 @@ describe("the tree keeps its constraints", () => {
   const paths = (store: Store) =>
     Effect.map(store.surfaceTree(T), (nodes) => nodes.map((node) => node.path));
 
-  test("a node that holds a constraint is not pruned when its last asset leaves, whatever the constraint's status; without one it is", async () => {
+  test("a node that holds a live constraint is not pruned when its last asset leaves; without one it is", async () => {
     const read = await withSeeded((store) =>
       Effect.gen(function* () {
         yield* orders(store);
@@ -987,6 +987,85 @@ describe("the tree keeps its constraints", () => {
     expect(held.paths).toContain(`${HOST}/orders/101`);
     // A split leaves the constraint on the template.
     expect(held.butler).toEqual([TEMPLATE]);
+  });
+
+  test("only a live constraint holds its node: retiring, rejecting or deleting the one that held it prunes it, and a retired one keeps the node's path (ST3c, L5)", async () => {
+    const split = (store: Store) =>
+      store.splitSurfaceTemplate(T, {
+        path: TEMPLATE,
+        segments: ["101", "102"],
+      });
+    const rowOf = (sql: SqlClient.SqlClient, id: string) =>
+      Effect.map(
+        sql<{
+          node_id: string | null;
+          node_path: string | null;
+          status: string;
+        }>`SELECT node_id, node_path, status FROM constraints WHERE id = ${id}`,
+        (rows) =>
+          rows.map(
+            (row) =>
+              `${row.status} node=${row.node_id === null ? "-" : "set"} path=${row.node_path ?? "-"}`,
+          )[0] ?? "deleted",
+      );
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* orders(store);
+        // Retired before the split: it no longer holds the template.
+        const retired = yield* write(store, TEMPLATE, "Orders are shared.");
+        yield* store.retireConstraint(T, retired.id);
+        yield* split(store);
+        const afterSplit = yield* paths(store);
+        // The intent it blocked is still named, by the path its node had.
+        yield* sql`UPDATE attempts SET end_constraint_id = ${retired.id}, end_at = 7
+                    WHERE id = 'attempt-1'`;
+        const told = yield* store.constraintsRetiredSince(GOAL, 0);
+        return {
+          afterSplit,
+          retired: yield* rowOf(sql, retired.id),
+          told: told.map((each) => each.nodePath),
+        };
+      }),
+    );
+    expect(read.afterSplit).not.toContain(TEMPLATE);
+    expect(read.retired).toBe(`retired node=- path=${TEMPLATE}`);
+    expect(read.told).toEqual([TEMPLATE]);
+
+    const each: Record<string, unknown> = {};
+    for (const how of ["retire", "delete", "reject"] as const)
+      each[how] = await withSeeded((store, sql) =>
+        Effect.gen(function* () {
+          yield* orders(store);
+          const id =
+            how === "reject"
+              ? (yield* propose(store, { nodePath: TEMPLATE })).id
+              : (yield* write(store, TEMPLATE, `Held for ${how}.`)).id;
+          if (how === "reject") yield* judge(store, id, "to_operator");
+          yield* split(store);
+          const held = (yield* paths(store)).includes(TEMPLATE);
+          if (how === "retire") yield* store.retireConstraint(T, id);
+          if (how === "delete") yield* store.deleteConstraint(T, id);
+          if (how === "reject") yield* store.rejectConstraint(T, id, "no");
+          return {
+            held,
+            after: (yield* paths(store)).includes(TEMPLATE),
+            row: yield* rowOf(sql, id),
+          };
+        }),
+      );
+    expect(each).toEqual({
+      retire: {
+        held: true,
+        after: false,
+        row: `retired node=- path=${TEMPLATE}`,
+      },
+      delete: { held: true, after: false, row: "deleted" },
+      reject: {
+        held: true,
+        after: false,
+        row: `rejected node=- path=${TEMPLATE}`,
+      },
+    });
   });
 
   test("a split leaves a constraint below the template where it is, with its node", async () => {

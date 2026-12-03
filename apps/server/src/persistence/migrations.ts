@@ -3384,6 +3384,19 @@ const constraints = statements(
 );
 
 /**
+ * `0043`: **only live rules hold a node** (surface tree ST3c, ST3b-2 review 1 L5).
+ *
+ * A `pending`, `operator_review` or `approved` constraint keeps its node from being pruned;
+ * a `retired` or `rejected` one does not. When its node goes, such a row loses the reference
+ * and keeps the node's path in **`constraints.node_path`**: what the next briefing and the
+ * "Blocked by" lines name it by. `node_path` is set only then, with `node_id` null, so a
+ * row with neither is still the whole target's.
+ */
+const constraintNodePath = statements(
+  `ALTER TABLE constraints ADD COLUMN node_path TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3444,6 +3457,7 @@ export const MIGRATIONS: Record<
   "0040_grpc_under_prefix": grpcUnderPrefix,
   "0041_butler_stage": butlerStage,
   "0042_constraints": constraints,
+  "0043_constraint_node_path": constraintNodePath,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

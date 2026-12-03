@@ -14441,6 +14441,7 @@ export class ObservationStore extends Context.Service<
       | "linkObservationNodes"
       | "declarationConflict"
       | "nodePath"
+      | "releaseNode"
       | "writeIntentNodes"
       | "copyIntentNodes"
     > &
