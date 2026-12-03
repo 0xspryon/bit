@@ -1504,6 +1504,23 @@ export const server = {
     ),
 
   /**
+   * Stop butler (ST3c, B): ends a running round's butler stage and nothing else, answered
+   * with the round's row once the stage has ended. `PlanRefused` `butler_not_running` when it
+   * had already ended.
+   */
+  stopButler: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    roundId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.stopButler({ params: { targetId, goalId, roundId } }),
+      ),
+    ),
+
+  /**
    * Which agent harnesses the server configures, ready or not.
    *
    * Includes the unusable ones with their reason, which is the whole point: the picker

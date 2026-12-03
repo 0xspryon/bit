@@ -26,6 +26,7 @@
    */
   import When from "./When.svelte";
   import {
+    STAGE_BUTLER_STOPPED,
     goalNeverStarted,
     stageNotNeeded,
     steerNotDeliveredWords,
@@ -42,6 +43,7 @@
   import { applyPlace, pathOf } from "../place";
   import { routedInApp } from "../placeLink";
   import Button from "./Button.svelte";
+  import ConfirmAction from "./ConfirmAction.svelte";
   import ChatShell from "./ChatShell.svelte";
   import CopyButton from "./CopyButton.svelte";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
@@ -87,6 +89,23 @@
     rounds.find((round) => round.roundId === view.roundId) ?? rounds[0],
   );
   let stages = $derived(selected?.stages ?? []);
+  /**
+   * Stop butler (ST3c, B): offered on the selected round while it runs here and its butler
+   * stage is running. Stop round is unchanged beside it.
+   */
+  let butlerRunning = $derived(
+    selected !== undefined &&
+      inFlight?.roundId === selected.roundId &&
+      stages.some(
+        (each) => each.kind === "butler" && each.status === "running",
+      ),
+  );
+  /** The confirmation is open. */
+  let confirmButlerStop = $state(false);
+  const stopButler = async (roundId: string): Promise<void> => {
+    await app.stopButler(roundId);
+    confirmButlerStop = false;
+  };
   let stage = $derived(
     stages.find((each) => each.stage === view.stage) ??
       stages.find((each) => each.status === "running") ??
@@ -699,50 +718,100 @@
           only their conclusion and the intents they added).
         </p>
       {:else}
-        <div
-          class="stepper"
-          role="tablist"
-          aria-label="The round's stages"
-          tabindex="-1"
-          onkeydown={onStepKey}
-        >
-          {#each stages as each, at (each.stage)}
-            {@const line = `${stageModel(each, app.harnesses)} · ${stageWord(each)}`}
-            {#if at > 0}
-              <span class="chev" aria-hidden="true"
-                ><IconAngleRight width="10" height="10" /></span
+        <div class="stages-head">
+          <div
+            class="stepper"
+            role="tablist"
+            aria-label="The round's stages"
+            tabindex="-1"
+            onkeydown={onStepKey}
+          >
+            {#each stages as each, at (each.stage)}
+              {@const line = `${stageModel(each, app.harnesses)} · ${stageWord(each)}`}
+              {#if at > 0}
+                <span class="chev" aria-hidden="true"
+                  ><IconAngleRight width="10" height="10" /></span
+                >
+              {/if}
+              {@const chosen = each.stage === stage?.stage}
+              <button
+                type="button"
+                role="tab"
+                id="stage-step-{each.stage}"
+                class={["step", each.status, chosen && "chosen"]}
+                aria-selected={chosen}
+                aria-controls="stage-panel"
+                tabindex={chosen ? 0 : -1}
+                onclick={() => {
+                  view.pickStage(each);
+                }}
               >
-            {/if}
-            {@const chosen = each.stage === stage?.stage}
-            <button
-              type="button"
-              role="tab"
-              id="stage-step-{each.stage}"
-              class={["step", each.status, chosen && "chosen"]}
-              aria-selected={chosen}
-              aria-controls="stage-panel"
-              tabindex={chosen ? 0 : -1}
-              onclick={() => {
-                view.pickStage(each);
-              }}
-            >
-              <span class="step-icon" aria-hidden="true">
-                {#if each.status === "done"}
-                  <IconCheck width="11" height="11" />
-                {:else if each.status === "interrupted"}
-                  <IconClose width="11" height="11" />
-                {:else}
-                  <span class={["glyph", each.status]}></span>
-                {/if}
-              </span>
-              <span class="step-text">
-                <span class="step-name">{stageLabel(each)}</span>
-                <span class="step-definition">{each.definitionId}</span>
-                <span class="step-model" title={line}>{line}</span>
-              </span>
-            </button>
-          {/each}
+                <span class="step-icon" aria-hidden="true">
+                  {#if each.status === "done"}
+                    <IconCheck width="11" height="11" />
+                  {:else if each.status === "interrupted"}
+                    <IconClose width="11" height="11" />
+                  {:else}
+                    <span class={["glyph", each.status]}></span>
+                  {/if}
+                </span>
+                <span class="step-text">
+                  <span class="step-name">{stageLabel(each)}</span>
+                  <span class="step-definition">{each.definitionId}</span>
+                  <span class="step-model" title={line}>{line}</span>
+                </span>
+              </button>
+            {/each}
+          </div>
+          {#if butlerRunning && selected !== undefined}
+            <!--
+            Under the running Butler step, the first in the list (ST3c, B). Not inside the
+            stepper: a tablist owns its tabs and nothing else.
+          -->
+            <div class="butler-stop">
+              <span class="stop-round"
+                ><Button
+                  variant="outline"
+                  size="sm"
+                  ariaLabel={`Stop the butler of round ${String(selected.number)}`}
+                  loading={app.butlerStopping === selected.roundId}
+                  onclick={() => {
+                    app.butlerStopDetail = "";
+                    confirmButlerStop = true;
+                  }}
+                >
+                  <span class="with-icon"
+                    ><span class="stop-glyph" aria-hidden="true"></span>Stop
+                    butler</span
+                  >
+                </Button></span
+              >
+            </div>
+          {/if}
+          {#if app.butlerStopDetail !== ""}
+            <p class="error pad" role="alert">{app.butlerStopDetail}</p>
+          {/if}
         </div>
+        {#if confirmButlerStop && selected !== undefined}
+          {@const roundId = selected.roundId}
+          <ConfirmAction
+            title="Stop the butler?"
+            confirmLabel="Stop butler"
+            workingLabel="Stopping…"
+            working={app.butlerStopping === roundId}
+            onconfirm={() => void stopButler(roundId)}
+            oncancel={() => {
+              confirmButlerStop = false;
+            }}
+          >
+            {#snippet body()}
+              <p class="confirm-line">
+                The round goes on to its planners; your notes wait for the next
+                round's butler.
+              </p>
+            {/snippet}
+          </ConfirmAction>
+        {/if}
 
         {#if stage !== undefined}
           <div
@@ -763,6 +832,12 @@
                   Not run this round: no worker of this goal was running and no
                   note of yours was waiting. The round went straight to its
                   chain.
+                </p>
+              {:else if stage.kind === "butler" && stage.status === "interrupted" && stage.failure === STAGE_BUTLER_STOPPED}
+                <!-- Stop butler (ST3c, B): the stage ended, the round did not. -->
+                <p class="skipped" role="status">
+                  Stopped with Stop butler. The round went on to its planners;
+                  the notes wait for the next round's butler.
                 </p>
               {:else if stage.status === "skipped" && stage.failure !== null}
                 <p class="skipped" role="status">
@@ -1308,14 +1383,25 @@
     overflow-wrap: anywhere;
   }
   /* A9 H3's stepper: 200px stages with a chevron between, under a rule. */
+  /* The stepper and, while the butler runs, its Stop butler under it (ST3c, B). */
+  .stages-head {
+    flex: none;
+    border-bottom: 1px solid var(--border-muted);
+  }
   .stepper {
     display: flex;
     flex: none;
     align-items: center;
     gap: 6px;
     padding: 0 20px 12px;
-    border-bottom: 1px solid var(--border-muted);
     overflow-x: auto;
+  }
+  .butler-stop {
+    display: flex;
+    padding: 0 20px 12px;
+  }
+  .confirm-line {
+    margin: 0;
   }
   .chev {
     display: inline-flex;

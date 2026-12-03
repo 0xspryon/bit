@@ -1433,6 +1433,10 @@ export class App {
   roundStopping = $state("");
   /** Why a stop was refused, in the server's words, beside the control. */
   roundStopDetail = $state("");
+  /** Stop butler (ST3c, B): the round whose butler is being stopped, while it is. */
+  butlerStopping = $state("");
+  /** Why Stop butler was refused, in the server's words, beside its control. */
+  butlerStopDetail = $state("");
 
   /* ── Intents ──────────────────────────────────────────────────────────────── */
   /**
@@ -2876,6 +2880,8 @@ export class App {
     this.planRefusalCeiling = undefined;
     this.roundStopping = "";
     this.roundStopDetail = "";
+    this.butlerStopping = "";
+    this.butlerStopDetail = "";
   }
 
   /**
@@ -5291,6 +5297,56 @@ export class App {
    * {@link loadRunningRounds} follows because the round leaving the fiber map is what the
    * stop control is keyed on.
    */
+  /**
+   * Stop butler (ST3c, B): ends the round's butler stage only. The round goes on to its
+   * planners, so it stays in {@link runningRounds}; its row comes back with the butler's
+   * stage `interrupted`, and the stage list re-reads. A refusal — the butler ended a moment
+   * before — is said beside the control, and the rounds are read again.
+   */
+  async stopButler(roundId: string): Promise<boolean> {
+    const targetId = this.viewTargetId;
+    const goalId = this.openGoalId;
+    if (targetId === "" || goalId === "" || this.butlerStopping !== "")
+      return false;
+    this.butlerStopping = roundId;
+    this.butlerStopDetail = "";
+    try {
+      const call = await this.client.stopButler(
+        this.serverUrl,
+        targetId,
+        goalId,
+        roundId,
+      );
+      this.#agentSessionsMoved(targetId);
+      if (this.viewTargetId !== targetId || this.openGoalId !== goalId)
+        return false;
+      if (call._tag === "Unreachable") {
+        this.butlerStopDetail = "No server answered at this address.";
+        return false;
+      }
+      if (call._tag === "Refused") {
+        if (call.error._tag === "Unauthenticated") {
+          this.signOut("expired");
+          return false;
+        }
+        this.butlerStopDetail = this.#refusalText(
+          call.error,
+          "The butler was not stopped.",
+        );
+        void this.loadPlanRounds(goalId);
+        return false;
+      }
+      const round = call.value;
+      this.planRounds = this.planRounds.map((each) =>
+        each.roundId === round.roundId ? { ...round } : each,
+      );
+      void this.loadPlanRounds(goalId);
+      return true;
+    } finally {
+      this.butlerStopping = "";
+    }
+  }
+
   async stopRound(roundId: string) {
     const targetId = this.viewTargetId;
     const goalId = this.openGoalId;

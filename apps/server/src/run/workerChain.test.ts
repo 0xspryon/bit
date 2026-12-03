@@ -716,6 +716,7 @@ const newWorld = (
             running: Effect.succeed([]),
             windDown: () => Effect.succeed(undefined),
             forceStop: () => Effect.void,
+            stopButler: () => Effect.die(new Error("no rounds in this world")),
           }),
         ),
       ),

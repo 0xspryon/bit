@@ -3538,6 +3538,34 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       },
     ),
     /**
+     * **Stop butler** (ST3c, B): ends one round's butler stage and nothing else. The round
+     * carries on to its chain as a round whose butler did not finish — its main agent is told
+     * so, and the notes wait for the next round's butler. The stage reads `interrupted` with
+     * `STAGE_BUTLER_STOPPED` ("stopped" in the stage list). Answers with the round's row,
+     * re-read once the stage has ended. `PlanRefused` `butler_not_running`: no butler stage of
+     * that round runs in this process — it ended, on its own or by an earlier stop, and the
+     * record holds that end once. Stop round is unchanged.
+     */
+    HttpApiEndpoint.post(
+      "stopButler",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/butler/stop",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+        },
+        success: PlanRoundView,
+        error: [
+          PlanRefused,
+          RoundNotFound,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
      * Every planner round this server is supervising right now, across all targets.
      *
      * The sibling of {@link runs}, for the same reason and with the same shape: it is a

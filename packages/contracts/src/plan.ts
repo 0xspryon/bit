@@ -158,6 +158,8 @@ export class PlanRefused extends Schema.TaggedError<PlanRefused>()(
       "unknown_round",
       // A chain's main agent is not in the target's loaded agent set (goal port slice F).
       "agent_unavailable",
+      // Stop butler on a round whose butler stage is not running here (ST3c, B).
+      "butler_not_running",
     ]),
     detail: Schema.String,
   },
@@ -287,6 +289,12 @@ export type StageRan = typeof StageRan.Type;
  * port P4, P3 review nit) without a column of its own.
  */
 export const STAGE_STOPPED_BY_OPERATOR = "Stop round";
+/**
+ * A butler stage the operator ended with **Stop butler** (ST3c, B): `interrupted` with this
+ * `failure`, so it reads "stopped" and counts as not finished (`butlerDidNotFinish`), and the
+ * round carries on to its chain. Stop round is unchanged.
+ */
+export const STAGE_BUTLER_STOPPED = "Stop butler";
 export const STAGE_STOPPED_BY_SERVER =
   "the server stopped while this stage ran";
 /**

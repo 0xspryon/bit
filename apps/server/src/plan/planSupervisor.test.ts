@@ -52,8 +52,10 @@ import {
 } from "effect";
 import {
   MAIN_AGENT_DEFINITION_ID,
+  STAGE_BUTLER_STOPPED,
   STAGE_FORCE_STOPPED,
   STAGE_NOT_NEEDED,
+  butlerDidNotFinish,
 } from "@bit/contracts";
 
 import {
@@ -4846,6 +4848,117 @@ describe("a round's butler (surface tree ST3b-1)", () => {
       ["main", "not_run"],
     ]);
     expect(recorder.prompts).toEqual([taskReadyMessage("planner-butler")]);
+    await runtime.dispose();
+  });
+
+  test("Stop butler ends its stage only (ST3c, B): its session is interrupted, its row reads stopped and counts as not finished, and the round carries on to its main agent, told the butler did not finish", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_stop_butler");
+        yield* seedRunningWorker(activity, "goal_stop_butler");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.stopButler(started.roundId);
+        // Answered once its stage has ended: the row is recorded already.
+        const butler = (yield* allStages(started.roundId))[0];
+        const mainStage = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        // A second stop finds no butler running: refused, and nothing changes.
+        const again = yield* Effect.result(planner.stopButler(started.roundId));
+        yield* release(mainStage[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return {
+          started,
+          butler,
+          main: main ?? "",
+          again: again._tag === "Failure" ? again.failure.reason : again._tag,
+          stages: yield* allStages(started.roundId),
+          round: yield* onStore((store) => store.loadRound(started.roundId)),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(recorder.interrupts).toEqual([
+      outcome.started.harnessSessionId ?? "",
+    ]);
+    expect(outcome.butler).toMatchObject({
+      kind: "butler",
+      status: "interrupted",
+      failure: STAGE_BUTLER_STOPPED,
+    });
+    expect(butlerDidNotFinish(outcome.stages)).toBe(true);
+    expect(outcome.main).toContain(BUTLER_UNFINISHED_LINE);
+    expect(outcome.again).toBe("butler_not_running");
+    expect(outcome.stages.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["butler", "interrupted"],
+      ["main", "done"],
+    ]);
+    // The round itself was not stopped: it ran on to its end.
+    expect(outcome.round?.status).not.toBe("interrupted");
+    await runtime.dispose();
+  });
+
+  test("Stop butler racing the butler's own end is harmless (ST3c, B): the end recorded first stands, once, and the round goes on as one whose butler finished", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_butler_race");
+        yield* seedRunningWorker(activity, "goal_butler_race");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        // The butler's own end is recorded, and the stop lands before its fiber is gone:
+        // the stop's record is not written over it.
+        yield* onStore((store) =>
+          store.finishStage(started.roundId, 0, "done", null),
+        );
+        yield* planner.stopButler(started.roundId);
+        const mainStage = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* release(mainStage[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return {
+          main: main ?? "",
+          stages: yield* allStages(started.roundId),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.stages[0]).toMatchObject({
+      kind: "butler",
+      status: "done",
+      failure: null,
+    });
+    expect(butlerDidNotFinish(outcome.stages)).toBe(false);
+    expect(outcome.main).not.toContain(BUTLER_UNFINISHED_LINE);
     await runtime.dispose();
   });
 

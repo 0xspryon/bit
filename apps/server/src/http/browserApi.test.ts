@@ -6591,6 +6591,45 @@ describe("opening a planner round over HTTP", () => {
     expect(String(response.body["detail"])).toContain("rnd_nonesuch");
   });
 
+  test("Stop butler (ST3c, B): a round this goal does not hold is a 404; a recorded round whose butler is not running here is a 409 that says so", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const missing = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/rounds/rnd_nonesuch/butler/stop`,
+        { method: "POST" },
+      ),
+    );
+    expect(missing.status).toBe(404);
+    expect(missing.body).toMatchObject({
+      _tag: "RoundNotFound",
+      roundId: "rnd_nonesuch",
+    });
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO planner_rounds (id, goal_id, target_id, status, started_at_sequence, budget, started_at, ended_at)
+         VALUES ('rnd_butler', ?, ?, 'settled', 0, 3, 1, 2)`,
+        [goalId, targetId],
+      );
+    } finally {
+      database.close();
+    }
+    const settled = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/rounds/rnd_butler/butler/stop`,
+        { method: "POST" },
+      ),
+    );
+    expect(settled.status).toBe(409);
+    expect(settled.body).toMatchObject({
+      _tag: "PlanRefused",
+      reason: "butler_not_running",
+    });
+  });
+
   test("the planner routes are behind the session guard, like every other fleet route", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
@@ -6598,6 +6637,7 @@ describe("opening a planner round over HTTP", () => {
       [`/targets/${targetId}/goals/${goalId}/plan`, "POST"],
       [`/targets/${targetId}/goals/${goalId}/rounds`, "GET"],
       [`/targets/${targetId}/goals/${goalId}/rounds/rnd_1/stop`, "POST"],
+      [`/targets/${targetId}/goals/${goalId}/rounds/rnd_1/butler/stop`, "POST"],
       ["/rounds", "GET"],
     ] as const) {
       const response = await read(await call(path, { method }));

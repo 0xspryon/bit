@@ -1579,6 +1579,15 @@ export class FakeServer implements ServerClient {
       }),
     );
 
+  /**
+   * Stop butler that worked (ST3c, B): the round still running, its butler stage
+   * `interrupted` by the operator's Stop butler.
+   */
+  onStopButler: (
+    ...args: Parameters<ServerClient["stopButler"]>
+  ) => Answer<"stopButler"> = (_baseUrl, targetId, goalId, roundId) =>
+    ok(planRoundView({ targetId, goalId, roundId, status: "running" }));
+
   onCreateIntent: (
     ...args: Parameters<ServerClient["createIntent"]>
   ) => Answer<"createIntent"> = (_baseUrl, _targetId, goalId, draft) =>
@@ -2412,6 +2421,9 @@ export class FakeServer implements ServerClient {
 
   stopRound = (...args: Parameters<ServerClient["stopRound"]>) =>
     this.record("stopRound", args, () => this.onStopRound(...args));
+
+  stopButler = (...args: Parameters<ServerClient["stopButler"]>) =>
+    this.record("stopButler", args, () => this.onStopButler(...args));
 
   createIntent = (...args: Parameters<ServerClient["createIntent"]>) =>
     this.record("createIntent", args, () => this.onCreateIntent(...args));

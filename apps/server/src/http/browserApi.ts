@@ -66,6 +66,7 @@ import {
   MessageUploadRefused,
   UploadedFileRefused,
   RoundNotFound,
+  type PlanRefused,
   RunRefused,
   ScopeImportNotFound,
   ScopeRefused,
@@ -1691,6 +1692,61 @@ const fleetHandlers = HttpApiBuilder.group(
     // inside the router's own memo map — which would be a second credential registry and a
     // round whose bearer the MCP endpoint rejects.
     const planner = yield* PlanSupervisor;
+    /**
+     * Stop round's and Stop butler's one body (ST3c, B): the round must be this goal's, the
+     * stop runs, and the round's row is read back **after** it — the stop is what makes it
+     * true. A row read before would be the running one.
+     */
+    const stoppedRound = Effect.fnUntraced(function* (
+      params: {
+        readonly targetId: string;
+        readonly goalId: string;
+        readonly roundId: string;
+      },
+      stopIt: Effect.Effect<unknown, PlanRefused>,
+    ) {
+      const row = yield* openableTarget(fleet, params.targetId);
+      const before = yield* withTargetStore(stores, row.targetId, (store) =>
+        store.loadRound(params.roundId),
+      ).pipe(Effect.orDie);
+      if (
+        before === undefined ||
+        before.targetId !== row.targetId ||
+        before.goalId !== params.goalId
+      ) {
+        return yield* new RoundNotFound({
+          targetId: row.targetId,
+          goalId: params.goalId,
+          roundId: params.roundId,
+          detail: `no planner round '${params.roundId}' is recorded under goal '${params.goalId}' in this target`,
+        });
+      }
+      yield* stopIt;
+      const settled = yield* withTargetStore(stores, row.targetId, (store) =>
+        Effect.flatMap(store.roundsForGoal(params.goalId), (rounds) => {
+          const index = rounds.findIndex(
+            (round) => round.roundId === params.roundId,
+          );
+          const round = rounds[index];
+          return round === undefined
+            ? Effect.succeed([])
+            : roundViews(store, params.goalId, [
+                { round, number: rounds.length - index },
+              ]);
+        }),
+      ).pipe(Effect.orDie);
+      const found = settled.find((round) => round.roundId === params.roundId);
+      if (found === undefined) {
+        // The row was there a moment ago and the stop succeeded, so its disappearance is
+        // not something an operator can act on. Nothing deletes a round row.
+        return yield* Effect.die(
+          new Error(
+            `planner round ${params.roundId} was stopped and could not be read back`,
+          ),
+        );
+      }
+      return found;
+    });
     // The goal loop's signals (slice 6c), when the process runs one: an approval, a reopen,
     // a settings save and a pause or resume each tell the loop to look again.
     const signals = yield* Effect.serviceOption(LoopSignals);
@@ -5265,47 +5321,14 @@ const fleetHandlers = HttpApiBuilder.group(
        * fence is superseded. A row read before would be the running one.
        */
       stopRound: Effect.fn(function* ({ params }) {
-        const row = yield* openableTarget(fleet, params.targetId);
-        const before = yield* withTargetStore(stores, row.targetId, (store) =>
-          store.loadRound(params.roundId),
-        ).pipe(Effect.orDie);
-        if (
-          before === undefined ||
-          before.targetId !== row.targetId ||
-          before.goalId !== params.goalId
-        ) {
-          return yield* new RoundNotFound({
-            targetId: row.targetId,
-            goalId: params.goalId,
-            roundId: params.roundId,
-            detail: `no planner round '${params.roundId}' is recorded under goal '${params.goalId}' in this target`,
-          });
-        }
-        yield* planner.stop(params.roundId);
-        const settled = yield* withTargetStore(stores, row.targetId, (store) =>
-          Effect.flatMap(store.roundsForGoal(params.goalId), (rounds) => {
-            const index = rounds.findIndex(
-              (round) => round.roundId === params.roundId,
-            );
-            const round = rounds[index];
-            return round === undefined
-              ? Effect.succeed([])
-              : roundViews(store, params.goalId, [
-                  { round, number: rounds.length - index },
-                ]);
-          }),
-        ).pipe(Effect.orDie);
-        const found = settled.find((round) => round.roundId === params.roundId);
-        if (found === undefined) {
-          // The row was there a moment ago and the stop succeeded, so its disappearance is
-          // not something an operator can act on. Nothing deletes a round row.
-          return yield* Effect.die(
-            new Error(
-              `planner round ${params.roundId} was stopped and could not be read back`,
-            ),
-          );
-        }
-        return found;
+        return yield* stoppedRound(params, planner.stop(params.roundId));
+      }),
+      /**
+       * Stop butler (ST3c, B): {@link stopRound}'s shape, for the butler's stage alone. The
+       * row re-read after it is the round still running, its butler stage `interrupted`.
+       */
+      stopButler: Effect.fn(function* ({ params }) {
+        return yield* stoppedRound(params, planner.stopButler(params.roundId));
       }),
 
       /** One round's drafts and what its main agent promoted or closed (H3, H3b). */
