@@ -220,6 +220,8 @@
     border: 1px solid var(--border-base);
     border-radius: 10px;
     overflow: visible;
+    /* Its rows rearrange when it is narrow (ST3c, item 18), not when the window is. */
+    container: planner-chain / inline-size;
   }
   .rows {
     margin: 0;
@@ -272,6 +274,17 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+  }
+  /* Too narrow to keep the pills beside the name: they take a line of their own under it. */
+  @container planner-chain (max-width: 560px) {
+    .main-row {
+      grid-template-columns: 16px minmax(0, 1fr) auto;
+      padding-left: 12px;
+    }
+    .main-pills {
+      grid-row: 2;
+      grid-column: 2 / -1;
+    }
   }
   .last {
     padding: 2px 6px;
