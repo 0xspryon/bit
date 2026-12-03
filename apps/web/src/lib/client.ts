@@ -250,6 +250,12 @@ export const REFUSAL_TAGS = new Set([
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
   "FactReasonRequired",
+  // The same three for a constraint (surface tree ST3b-2): one that is no longer on the
+  // Constraints view, one not in the state the move needs or moved to a node that does
+  // not exist, and a rejection sent without a reason.
+  "ConstraintNotFound",
+  "ConstraintMoveRefused",
+  "ConstraintReasonRequired",
   // A pending positive's action that was not taken, or a claim or check session that is
   // not this target's (findings loop F4): the card says why in the server's sentence.
   "TriageNotFound",

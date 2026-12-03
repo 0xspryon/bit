@@ -349,6 +349,7 @@ describe("a fresh database", () => {
       "asset_imports",
       "asset_scope_labels",
       "assets",
+      "attempt_constraints",
       "attempt_goal_messages",
       "attempt_reads",
       "attempt_recoveries",
@@ -356,6 +357,9 @@ describe("a fresh database", () => {
       "attempts",
       "brief_records",
       "command_receipts",
+      "constraint_evidence",
+      "constraint_revisions",
+      "constraints",
       "conversation_turns",
       "draft_suggestions",
       "effect_sql_migrations",
@@ -1466,6 +1470,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [39, "intent_nodes"],
       [40, "grpc_under_prefix"],
       [41, "butler_stage"],
+      [42, "constraints"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2927,7 +2932,8 @@ describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
                 name.startsWith("end_") &&
                 name !== "end_inconclusive_reason" &&
                 name !== "end_result" &&
-                name !== "end_marker_results",
+                name !== "end_marker_results" &&
+                name !== "end_constraint_id",
             ),
           kept,
           fresh,
@@ -3587,6 +3593,9 @@ describe("0033: a target's facts (findings loop F2)", () => {
         compaction_handoff_after: null,
         // 0039's: nor told how it gets its observations.
         worker_observations: null,
+        // 0042's: nor given a constraint, nor ended on one.
+        constraints_revision: null,
+        end_constraint_id: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -3986,6 +3995,9 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         compaction_handoff_after: null,
         // 0039's stamp, which the whole chain adds after this migration.
         worker_observations: null,
+        // 0042's, the same.
+        constraints_revision: null,
+        end_constraint_id: null,
       })),
     );
     expect(after.attempts.map((row) => row["wind_down_why"])).toEqual([
@@ -5048,5 +5060,128 @@ describe("0041: a round's butler stage (surface tree ST3b-1)", () => {
     expect(after.unknownRole).toBe("Failure");
     expect(after.tables).toContain("agent_records");
     expect(after.tables).not.toContain("agent_records_with_butler");
+  });
+});
+
+describe("0042: constraints (surface tree ST3b-2)", () => {
+  test("upgrading a 0041 database adds the four tables empty, leaves every attempt as it was with no stamp and no end constraint, and declines the facts nobody decided — and only those", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 42,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        expect(yield* tablesOf(sql)).not.toContain("constraints");
+        yield* sql`INSERT INTO goals (id, target_id, title, status, created_at)
+            VALUES ('g-1', 't', 'A goal', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at, status)
+            VALUES ('i-1', 'g-1', 't', 'Does it hold?', 2, 'open')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+              provider_id, model_id, status, started_at)
+            VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 3)`;
+        yield* sql`INSERT INTO facts (id, target_id, body, status, created_by,
+              agent_role, decline_reason, created_at, decided_at)
+            VALUES ('f-pending', 't', 'Pending.', 'pending', 'agent', 'worker', NULL, 4, NULL),
+                   ('f-approved', 't', 'Approved.', 'approved', 'operator', NULL, NULL, 5, 6),
+                   ('f-declined', 't', 'Declined.', 'declined', 'agent', 'main', 'No.', 7, 8),
+                   ('f-retired', 't', 'Retired.', 'retired', 'operator', NULL, NULL, 9, 10)`;
+        return yield* sql<Record<string, unknown>>`SELECT * FROM attempts`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const insert = (
+          status: string,
+          createdBy: string,
+          attempt: string | null,
+        ) =>
+          Effect.map(
+            Effect.exit(
+              sql`INSERT INTO constraints (id, target_id, kind, rule, status, created_by,
+                    attempt_id, created_at)
+                  VALUES (${`c-${status}-${createdBy}`}, 't', 'policy', 'R', ${status},
+                          ${createdBy}, ${attempt}, 1)`,
+            ),
+            (exit) => exit._tag,
+          );
+        return {
+          attempts: yield* sql<Record<string, unknown>>`SELECT * FROM attempts`,
+          counts: yield* sql<{ table: string; rows: number }>`
+            SELECT 'constraints' AS "table", COUNT(*) AS rows FROM constraints
+            UNION ALL SELECT 'constraint_evidence', COUNT(*) FROM constraint_evidence
+            UNION ALL SELECT 'constraint_revisions', COUNT(*) FROM constraint_revisions
+            UNION ALL SELECT 'attempt_constraints', COUNT(*) FROM attempt_constraints`,
+          facts: yield* sql<{
+            id: string;
+            status: string;
+            decline_reason: string | null;
+            decided: number;
+          }>`SELECT id, status, decline_reason, decided_at IS NOT NULL AS decided
+               FROM facts ORDER BY created_at`,
+          // The states and writers the table takes, and the ones it does not.
+          approved: yield* insert("approved", "operator", null),
+          unknownStatus: yield* insert("declined", "operator", null),
+          workerWithoutAttempt: yield* insert("pending", "worker", null),
+          operatorWithAttempt: yield* insert("rejected", "operator", "a-1"),
+          // A constraint on a node that does not exist is refused.
+          orphanNode: (yield* Effect.exit(
+            sql`INSERT INTO constraints (id, target_id, node_id, kind, rule, status,
+                  created_by, created_at)
+                VALUES ('c-orphan', 't', 'node-none', 'policy', 'R', 'approved',
+                        'operator', 1)`,
+          ))._tag,
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+        };
+      }),
+    );
+    expect(after.attempts).toEqual(
+      old.map((row) => ({
+        ...row,
+        constraints_revision: null,
+        end_constraint_id: null,
+      })),
+    );
+    expect(after.counts).toEqual([
+      { table: "constraints", rows: 0 },
+      { table: "constraint_evidence", rows: 0 },
+      { table: "constraint_revisions", rows: 0 },
+      { table: "attempt_constraints", rows: 0 },
+    ]);
+    expect(after.facts).toEqual([
+      {
+        id: "f-pending",
+        status: "declined",
+        decline_reason:
+          "Agents no longer save facts: register_fact was removed. Nobody had decided this one.",
+        decided: 1,
+      },
+      {
+        id: "f-approved",
+        status: "approved",
+        decline_reason: null,
+        decided: 1,
+      },
+      {
+        id: "f-declined",
+        status: "declined",
+        decline_reason: "No.",
+        decided: 1,
+      },
+      { id: "f-retired", status: "retired", decline_reason: null, decided: 1 },
+    ]);
+    expect(after.approved).toBe("Success");
+    expect(after.unknownStatus).toBe("Failure");
+    expect(after.workerWithoutAttempt).toBe("Failure");
+    expect(after.operatorWithAttempt).toBe("Failure");
+    expect(after.orphanNode).toBe("Failure");
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
   });
 });

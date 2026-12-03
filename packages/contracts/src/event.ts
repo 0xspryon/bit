@@ -267,6 +267,24 @@ export const EventKind = Schema.Literals([
    */
   "surface.merged",
   "surface.split",
+  /*
+   * A target's constraints (surface tree ST3b-2). `constraint.proposed` is a worker's
+   * `propose_constraint` and `constraint.judged` its goal's butler's `judge_constraint`
+   * (each under its own caller scope, subject the constraint). The other seven are the
+   * operator's, under `<targetId>/operator`: one written, one that waited approved (with the
+   * worker's wording when the operator changed it) or rejected (with the reason), an
+   * approved one edited, moved (`from`), retired, and one deleted. Every one that changed
+   * what agents are given names the constraint revision it produced.
+   */
+  "constraint.proposed",
+  "constraint.judged",
+  "constraint.written",
+  "constraint.approved",
+  "constraint.rejected",
+  "constraint.edited",
+  "constraint.moved",
+  "constraint.retired",
+  "constraint.deleted",
 ]);
 export type EventKind = typeof EventKind.Type;
 

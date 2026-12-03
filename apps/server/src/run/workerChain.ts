@@ -117,10 +117,18 @@ export const attemptEndOf = (
       | "end_reason"
       | "end_summary"
       | "end_inconclusive_reason"
+      | "end_constraint_id"
       | "end_result"
       | "end_marker_results"
     >
   >,
+  /**
+   * Every constraint of the target by id, with its rule as it reads now (surface tree
+   * ST3b-2): what names the constraint an end `constraint_prohibited` cited. A view that
+   * shows it passes the map; an id missing from it is a deleted constraint. A caller that
+   * reads only the verdict leaves it out.
+   */
+  constraintRules?: ReadonlyMap<string, string>,
 ): AttemptEndView | undefined =>
   row.end_at === null || row.end_at === undefined
     ? undefined
@@ -131,6 +139,15 @@ export const attemptEndOf = (
         row.end_inconclusive_reason === undefined
           ? {}
           : { inconclusiveReason: row.end_inconclusive_reason }),
+        ...(row.end_constraint_id === null ||
+        row.end_constraint_id === undefined
+          ? {}
+          : {
+              constraint: {
+                id: row.end_constraint_id,
+                rule: constraintRules?.get(row.end_constraint_id) ?? null,
+              },
+            }),
         reason: row.end_reason ?? "",
         summary: row.end_summary ?? null,
         at: row.end_at,

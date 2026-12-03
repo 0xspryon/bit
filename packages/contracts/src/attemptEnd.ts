@@ -35,7 +35,7 @@ import {
   RESULT_FIELD_PARAMETERS,
   VerificationResult,
 } from "./intentKind";
-import { optionalNone, optionalNoneWord } from "./none";
+import { optionalNone, optionalNoneId, optionalNoneWord } from "./none";
 
 const EpochMillis = Schema.Finite.annotate({
   description: "Milliseconds since the Unix epoch",
@@ -56,6 +56,10 @@ const paragraph = Schema.String.check(
   Schema.isMaxLength(ATTEMPT_END_TEXT_MAX_CHARS),
 );
 
+/** The `constraint_id` parameter's own description. */
+export const CONSTRAINT_ID_PARAMETER =
+  "Only with inconclusive_reason constraint_prohibited: the id of the approved constraint that forbids what the test needs, as your CONSTRAINTS list or read_constraints prints it. Left out otherwise.";
+
 /** What a worker sends, as the store reads it. */
 export const EndAttemptInput = Schema.Struct({
   operationId: Schema.String.check(Schema.isNonEmpty()),
@@ -68,6 +72,13 @@ export const EndAttemptInput = Schema.Struct({
    */
   inconclusiveReason: optionalNoneWord(InconclusiveReason, {
     description: INCONCLUSIVE_REASON_PARAMETER,
+  }),
+  /**
+   * The approved constraint that forbids what the test needs (surface tree ST3b-2):
+   * required with the reason `constraint_prohibited`, refused with any other end.
+   */
+  constraintId: optionalNoneId(Schema.String, {
+    description: CONSTRAINT_ID_PARAMETER,
   }),
   reason: paragraph,
   /** Required unless the verdict is positive. */
@@ -99,6 +110,7 @@ export const EndAttemptInputWire = EndAttemptInput.pipe(
   Schema.encodeKeys({
     operationId: "operation_id",
     inconclusiveReason: "inconclusive_reason",
+    constraintId: "constraint_id",
     handoffSummary: "handoff_summary",
     findingResult: "finding_result",
     factCheckResult: "fact_check_result",
@@ -132,6 +144,14 @@ export const AttemptEndView = Schema.Struct({
    * end, and for an inconclusive one made before migration `0031`.
    */
   inconclusiveReason: Schema.optionalKey(InconclusiveReason),
+  /**
+   * The constraint an end `constraint_prohibited` named (surface tree ST3b-2), with its rule
+   * as it reads now; `rule` is null for one the operator deleted since — "a deleted
+   * constraint". Absent for any other end.
+   */
+  constraint: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, rule: Schema.NullOr(Schema.String) }),
+  ),
   reason: Schema.String,
   /** Null for a positive verdict, which completes the intent and hands nothing on. */
   summary: Schema.NullOr(Schema.String),
