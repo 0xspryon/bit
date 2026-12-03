@@ -72,9 +72,11 @@ worker can follow, and why it holds.
 - policy: what must not be tested or done. Any rule that reduces what may be tested —
   a path, an operation, a method, an account, a host left out — is policy, whatever
   its reason. Only the operator approves a policy constraint.
-A proposal is not in force. The goal's butler or the operator decides, and bit tells
-you when a rule starts to apply to you. Carry on with your task meanwhile, and do not
-propose what a constraint above already says. What you found out about the target is
+A proposal is pending, not in force, until the goal's butler or the operator judges
+it; bit tells you when a rule starts to apply to you. Do not hand it on as a rule: in
+your summary and your result, say only that you proposed it and that it is pending.
+Carry on with your task meanwhile, and do not propose what a constraint above already
+says. What you found out about the target is
 still an observation: record it with record_observation as always.`;
 
 /**

@@ -74,6 +74,14 @@ describe("a worker's constraints block", () => {
     expect(block).toContain("constraint_id");
   });
 
+  test("a pending proposal is not handed on as a rule: a summary says only that it was proposed and is pending (ST3c, L3)", () => {
+    const block = oneLine(workerConstraintsBlock());
+    expect(block).toContain("A proposal is pending, not in force");
+    expect(block).toContain(
+      "Do not hand it on as a rule: in your summary and your result, say only that you proposed it and that it is pending.",
+    );
+  });
+
   test("the pointer is one line, only when approved constraints sit below the worker's nodes, and it counts them", () => {
     expect(workerConstraintsBlock({ given: [], below: 0 })).not.toContain(
       "on nodes below yours",
