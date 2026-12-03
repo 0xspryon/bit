@@ -1118,10 +1118,17 @@
     font: 400 12px/16px var(--font-sans);
     color: var(--text-muted);
   }
+  /*
+    The list is as narrow as 259px (a 1024px window), and "butler + 5 stages · 1 skipped"
+    beside a 140px strip does not fit in it (ST3b-1 review 1, L3). So the strip gives way
+    first, down to 56px, and when the words still do not fit they go under it.
+  */
   .round-line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 4px 10px;
+    min-width: 0;
     padding-left: 19px;
   }
   .nothing-new {
@@ -1145,12 +1152,12 @@
     color: var(--text-faint);
     white-space: nowrap;
   }
-  /* A9 H3's strip: 140px of 4px segments; done muted, running green (decision 6). */
+  /* A9 H3's strip: up to 140px of 4px segments; done muted, running green (decision 6). */
   .strip {
     display: flex;
-    flex: none;
+    flex: 1 1 56px;
     gap: 3px;
-    width: 140px;
+    max-width: 140px;
   }
   .segment {
     flex: 1;
