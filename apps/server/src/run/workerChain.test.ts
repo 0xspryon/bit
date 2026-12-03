@@ -12281,6 +12281,50 @@ describe("a worker is given the constraints that reach its intent, and is told w
     }
   });
 
+  test("a change between its dispatch and its start is told once its opening is in, before the start answers, and not again (ST3c, L1)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const a = await write(world, A);
+      const park = Deferred.makeUnsafe<void>();
+      world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = park;
+      const starting = startsIn(world, intentId);
+      await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
+      // Approved while its session is being made: its prompt's list was read already, and
+      // there is no running session to tell.
+      const b = await write(world, B);
+      expect(await tell(world, b)).toBe(0);
+      await Effect.runPromise(Deferred.succeed(park, undefined));
+      const started = await starting;
+      if (started._tag !== "Success") throw new Error("the start failed");
+      const sessionId = started.success.harnessSessionId;
+      expect(promptOf(world, sessionId)).not.toContain(b.id);
+      const changed = changedOf(world, sessionId);
+      expect(changed).toHaveLength(1);
+      expect(changed[0]?.text).toContain(
+        `Now applies to you:\nOn the whole target:\n- [${b.id} · policy] ${B}`,
+      );
+      expect(changed[0]?.text).not.toContain(a.id);
+      expect(changed[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+      // The store's notice for it, told late, is not told a second time…
+      expect(await tell(world, b)).toBe(0);
+      expect(changedOf(world, sessionId)).toHaveLength(1);
+      // …and a change after the start is told as before.
+      const retired = await onStore(world, (store) =>
+        store.retireConstraint(TARGET, a.id),
+      );
+      expect(await tell(world, retired)).toBe(1);
+      expect(changedOf(world, sessionId)).toHaveLength(2);
+      await release(world, sessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("an attempt that is not running here is told nothing, and the count says so", async () => {
     const world = newWorld();
     try {

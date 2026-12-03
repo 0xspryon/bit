@@ -634,6 +634,14 @@ interface Dispatch extends RunInput {
    */
   readonly constraints?: AttemptConstraintsInput | undefined;
   /**
+   * What its session holds of its constraints once its opening is in (ST3c, L1): the list
+   * that reached its intent when the dispatch read it — its system prompt's, or, for a
+   * reopened session, the old prompt's plus what its first message says changed. A change
+   * that lands before the harness takes the opening finds no running session to tell, so
+   * the start compares this against what reaches the intent then and tells the difference.
+   */
+  readonly constraintsSent?: AttemptConstraintsInput | undefined;
+  /**
    * Whether `systemPrompt` tells it to read the surface tree itself, stamped on the attempt
    * (surface tree ST2).
    */
@@ -768,6 +776,11 @@ interface Supervised extends RunningAttempt {
    * compaction rows (`handOffAskedAt`).
    */
   handOffAsked: boolean;
+  /**
+   * The target's constraint revision its session was brought up to when it started (ST3c,
+   * L1), set under {@link lock}: a notice of a change at or below it is already in.
+   */
+  constraintsTold: number | undefined;
 }
 
 /**
@@ -3723,6 +3736,7 @@ const make = Effect.fnUntraced(function* (options?: {
           stateBase: input.stateBase,
           handOffRequests: new Map(),
           handOffAsked: false,
+          constraintsTold: undefined,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -3754,8 +3768,15 @@ const make = Effect.fnUntraced(function* (options?: {
           return;
         }
 
-        // Its opening prompt is in: from here a wind-down asks rather than stops it.
-        entry.started = true;
+        // Its opening prompt is in: from here a wind-down asks rather than stops it, and a
+        // constraint notice is told. A change since the dispatch read its list was told to
+        // nobody: it is caught up first, under the lock a notice takes (ST3c, L1).
+        yield* entry.lock.withPermit(
+          Effect.gen(function* () {
+            entry.started = true;
+            yield* catchUpConstraints(entry, input.constraintsSent);
+          }),
+        );
         // Whether its one end_attempt reminder went out (bug-forge C3).
         let reminded = false;
         yield* Deferred.succeed(gate, started_);
@@ -4656,6 +4677,11 @@ const make = Effect.fnUntraced(function* (options?: {
                       revision: held.now.revision,
                       constraints: held.prompt,
                     },
+                    // Its first message tells it what changed: it then holds today's list.
+                    sent: {
+                      revision: held.now.revision,
+                      constraints: held.now.given,
+                    },
                     prompt: { given: held.prompt, below: held.now.below },
                     changes: constraintChangeLines(held.prompt, held.now.given),
                   };
@@ -4666,6 +4692,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 );
                 return {
                   stamp: { revision: now.revision, constraints: now.given },
+                  sent: { revision: now.revision, constraints: now.given },
                   prompt: { given: now.given, below: now.below },
                   changes: [] as readonly string[],
                 };
@@ -4718,6 +4745,7 @@ const make = Effect.fnUntraced(function* (options?: {
           systemPrompt,
           factsRevision: facts.success?.revision,
           constraints: constraints.success.stamp,
+          constraintsSent: constraints.success.sent,
           workerObservations,
           fallback: choice.fallback,
           chain: {
@@ -6278,6 +6306,71 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   });
 
+  /**
+   * The start's catch-up (ST3c, ST3b-2 review 1 L1), under the attempt's lock: what reaches
+   * its intent now against what its session was sent, told as one notice when they differ.
+   * A change committed between the dispatch's read and this one was told to nobody — the
+   * attempt was not running yet — so without this it would reach the worker only at its
+   * next compaction, while the butler's inbox already lists it as given.
+   */
+  const catchUpConstraints = (
+    held: Supervised,
+    sent: AttemptConstraintsInput | undefined,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (sent === undefined) return;
+      const now = yield* Effect.result(
+        Effect.scoped(
+          Effect.flatMap(stores.open(held.targetId), (store) =>
+            store.constraintsForIntent(held.targetId, held.intentId),
+          ),
+        ),
+      );
+      if (now._tag === "Failure") {
+        yield* Effect.logWarning(
+          "a starting attempt's constraints could not be read again; a change since its dispatch reaches it at its next compaction",
+          { attemptId: held.attemptId, cause: String(now.failure) },
+        );
+        return;
+      }
+      const lines =
+        now.success.revision === sent.revision
+          ? []
+          : constraintChangeLines(sent.constraints, now.success.given);
+      if (lines.length > 0) {
+        const accepted = yield* Effect.result(
+          held.harness.prompt(
+            held.harnessSessionId,
+            constraintsChangedMessage(lines),
+            {
+              _tag: "steer",
+              urgency: "preemptive",
+              messageId: derivedMessageId(
+                `${held.attemptId}/constraint`,
+                `start:${String(now.success.revision)}`,
+              ),
+            },
+          ),
+        );
+        if (accepted._tag === "Failure") {
+          yield* Effect.logWarning(
+            "a harness would not take a starting attempt's constraint catch-up; its next compaction and the next round's butler cover it",
+            { attemptId: held.attemptId, detail: accepted.failure.message },
+          );
+          return;
+        }
+        yield* Effect.logInfo(
+          "a starting worker was told the constraint changes since its dispatch",
+          {
+            attemptId: held.attemptId,
+            from: sent.revision,
+            to: now.success.revision,
+          },
+        );
+      }
+      held.constraintsTold = now.success.revision;
+    });
+
   const tellConstraintChange: RunSupervisor["Service"]["tellConstraintChange"] =
     Effect.fn("RunSupervisor.tellConstraintChange")(
       function* (targetId, change) {
@@ -6305,6 +6398,12 @@ const make = Effect.fnUntraced(function* (options?: {
           const taken = yield* held.lock.withPermit(
             Effect.gen(function* () {
               if (held.ending || held.runOver || !held.started) return false;
+              // Its start already told it this change, with everything up to its revision.
+              if (
+                held.constraintsTold !== undefined &&
+                change.revision <= held.constraintsTold
+              )
+                return false;
               if (yield* endRecorded(held)) return false;
               const accepted = yield* Effect.result(
                 held.harness.prompt(
