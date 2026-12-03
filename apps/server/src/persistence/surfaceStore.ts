@@ -1027,8 +1027,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       return { nodeId: own.id, recordedOn: own.id, hostNodeId };
     }
     if (operation.protocol === "grpc") {
-      if (protocol === "grpc")
-        return { nodeId: own.id, recordedOn: own.id, hostNodeId };
+      // An asset already on its method's node goes through this too: its key is the tail
+      // of its own path, so the chain below is the one it hangs on and nothing moves.
       // Under the path a gateway serves it at: the same namespaces a plain endpoint there
       // hangs below, so what holds for `/api` holds for the method (surface tree ST3a).
       const carrierId =
@@ -1612,14 +1612,21 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         level: node.level,
         observations: own.size,
         observationsBelow: 0,
+        observationsUnder: 0,
         intents: naming.size,
         intentsBelow: 0,
       });
+      // What is recorded strictly below: an observation on this node and on one under it
+      // is counted here too (ST3a review 1, F1).
+      const strictlyBelow = new Set<string>();
       for (const child of [...(tree.children.get(node.id) ?? [])].sort(
         byPath,
       )) {
         const under = visit(child, depth + 1);
-        for (const id of under.observations) below.observations.add(id);
+        for (const id of under.observations) {
+          below.observations.add(id);
+          strictlyBelow.add(id);
+        }
         for (const id of under.intents) below.intents.add(id);
       }
       const line = lines[index];
@@ -1627,6 +1634,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         lines[index] = {
           ...line,
           observationsBelow: below.observations.size,
+          observationsUnder: strictlyBelow.size,
           intentsBelow: below.intents.size,
         };
       return below;

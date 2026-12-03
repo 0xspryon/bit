@@ -969,6 +969,12 @@ interface ShownNode {
  * level does not take the room of a narrow one after it. An unfinished intent's node gets
  * no room of its own: its level is collapsed like any other.
  *
+ * **A level of one node is never a collapsed line** (ST3a review 1, F6): the node's own
+ * line costs the same one line and says more. When the level under that node has no line
+ * to itself either, it is counted on the node's line, in the collapsed line's own words —
+ * `… N nodes under <path>, …` and the call — so the pattern an agent was told is the one
+ * it meets.
+ *
  * When the top nodes with one line under each do not fit — more hosts than half the cap —
  * the top nodes are printed alone (`topOnly`), as the hosts were before this: R1's case.
  */
@@ -979,7 +985,7 @@ const fitLevels = (
   /** How many levels are one line each. */
   readonly collapsed: number;
   readonly leftOut: number;
-  /** The top nodes alone were printed: not even a line under each fitted. */
+  /** The top nodes alone were printed, and not even a line under each fitted. */
   readonly topOnly: boolean;
 } => {
   const levelOf = (index: number): number => {
@@ -1000,7 +1006,9 @@ const fitLevels = (
       }),
       collapsed: 0,
       leftOut: shown.length - top.length,
-      topOnly: true,
+      // Only when something under them had a line to lose: a listing of the hosts alone
+      // (`depth 0`) asked for nothing under them (ST3a review 1, F3).
+      topOnly: top.some((index) => levelOf(index) > 0),
     };
   }
   /** 0 for a level that leads to an unfinished intent, 1 to an observation, 2 otherwise. */
@@ -1013,6 +1021,8 @@ const fitLevels = (
         ? 1
         : 2;
   const listed = new Set<number>();
+  /** The one-node levels that did not fit: the node is printed in the line's place. */
+  const alone = new Set<number>();
   const order = shown
     .flatMap((each, index) =>
       levelOf(index) > 0 ? [{ index, rank: rankOf(each), each }] : [],
@@ -1031,29 +1041,46 @@ const fitLevels = (
       levelOf(index) +
       each.under.filter((under) => levelOf(under) > 0).length -
       1;
-    if (used + cost > STRUCTURE_MAX_LINES) continue;
+    if (used + cost > STRUCTURE_MAX_LINES) {
+      if (each.under.length === 1 && each.more === undefined) alone.add(index);
+      continue;
+    }
     listed.add(index);
     used += cost;
   }
   const lines: string[] = [];
   let collapsed = 0;
   let printed = 0;
+  /** A collapsed level in words: how wide it is, what the goal has in it, and its call. */
+  const levelWords = (each: ShownNode): string =>
+    `… ${String(each.width)} node${each.width === 1 ? "" : "s"} under ${each.node.path}, ${each.node.observationsUnder === 0 ? "no observations of this goal" : `${String(each.node.observationsUnder)} of this goal's observations`} below: read_surface(${each.node.path}, depth 1) lists ${each.width === 1 ? "it" : "them"}`;
   const print = (index: number): void => {
     const each = shown[index];
     if (each === undefined) return;
     lines.push(structureLineOf(each.node));
     printed += 1;
     if (levelOf(index) === 0) return;
-    if (!listed.has(index)) {
-      const below = each.node.observationsBelow - each.node.observations;
-      lines.push(
-        `- … ${String(each.width)} node${each.width === 1 ? "" : "s"} under ${each.node.path}, ${below === 0 ? "no observations of this goal" : `${String(below)} of this goal's observations`} below: read_surface(${each.node.path}, depth 1) lists ${each.width === 1 ? "it" : "them"}`,
-      );
+    if (listed.has(index)) {
+      for (const under of each.under) print(under);
+      if (each.more !== undefined) lines.push(each.more);
+      return;
+    }
+    const only = alone.has(index) ? each.under[0] : undefined;
+    const node = only === undefined ? undefined : shown[only];
+    if (only === undefined || node === undefined) {
+      lines.push(`- ${levelWords(each)}`);
       collapsed += 1;
       return;
     }
-    for (const under of each.under) print(under);
-    if (each.more !== undefined) lines.push(each.more);
+    // The level's one node, in the line its level would have taken. It is here because
+    // its own level did not fit beside it, so that one is counted on the same line.
+    lines.push(
+      levelOf(only) === 0
+        ? structureLineOf(node.node)
+        : `${structureLineOf(node.node)} · ${levelWords(node)}`,
+    );
+    printed += 1;
+    if (levelOf(only) > 0) collapsed += 1;
   };
   for (const index of top) print(index);
   return { lines, collapsed, leftOut: shown.length - printed, topOnly: false };

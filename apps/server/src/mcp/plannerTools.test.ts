@@ -5252,6 +5252,14 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     ]).toEqual([320, 150, 21, 150, `${MUTATION}.${field(298)}`]);
     // The parent's line is not sent again, and the page starts after the one before.
     expect(secondLines[0]).toBe(`${MUTATION}.${field(149)} · no observations`);
+    // after is matched as a path is: trimmed, a run of whitespace as one space (ST3a
+    // review 1, F5). Sent padded, it continues from the same place.
+    const padded = await page(
+      `  ${String(first.data["next_after"]).replaceAll(" ", "   ")}\n`,
+    );
+    expect(padded.isError ? padded.text : "read").toBe("read");
+    expect(padded.data["structure"]).toEqual(secondLines);
+    expect(padded.data["next_after"]).toBe(second.data["next_after"]);
 
     const third = await page(String(second.data["next_after"]));
     const thirdLines = third.data["structure"] as string[];

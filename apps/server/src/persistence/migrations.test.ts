@@ -4906,6 +4906,68 @@ describe("0040: gRPC under the path it is served at (surface tree ST3a)", () => 
     ).toBe("Success");
     expect(await withSql(path, surface)).toBe(untouched);
   });
+
+  test("a prefix segment of sixteen hex characters or more is an id, as the store's own rule has it, so the method hangs under {id}; fifteen are a name (ST3a review 1, F5)", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 40,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        for (const [id, parent, level, key, protocol] of [
+          ["h", null, "host", "shop.test:80", null],
+          ["tr", "h", "transport", "grpc:/", "grpc"],
+          ["svc", "tr", "namespace", "Orders", "grpc"],
+          ["get", "svc", "operation", "/Get", "grpc"],
+        ] as const)
+          yield* sql`INSERT INTO surface_nodes (id, target_id, parent_id, level, key,
+                protocol, created_at)
+              VALUES (${id}, 't', ${parent}, ${level}, ${key}, ${protocol}, 10)`;
+        // Three gateways' paths to the one method, as the store placed them before: a
+        // sixteen-character hex segment, one of fifteen, and one in capitals.
+        for (const [id, prefix, at] of [
+          ["as-hex", "/t/0123456789abcdef", 20],
+          ["as-short", "/u/0123456789abcde", 21],
+          ["as-caps", "/v/0123456789ABCDEF0", 22],
+        ] as const) {
+          const assetPath = `${prefix}/Orders/Get`;
+          yield* sql`INSERT INTO assets (id, target_id, kind, identity, host, port,
+                scheme, method, path, first_seen_at)
+              VALUES (${id}, 't', 'endpoint', ${`POST http://shop.test:80${assetPath}`},
+                'shop.test', 80, 'http:', 'POST', ${assetPath}, ${at})`;
+          yield* sql`INSERT INTO surface_node_assets (asset_id, node_id)
+              VALUES (${id}, 'get')`;
+        }
+      }),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+    ).toBe("Success");
+    const made = await withSql(path, (sql) =>
+      Effect.map(
+        sql<{
+          key: string;
+          inferred_template: number;
+        }>`SELECT key, inferred_template FROM surface_nodes
+            WHERE id LIKE 'nod_0040_%' AND protocol = 'rest' ORDER BY id`,
+        (rows) =>
+          rows.map((row) => `${row.key} ${String(row.inferred_template)}`),
+      ),
+    );
+    expect(made).toEqual([
+      "/t 0",
+      "/{id} 1",
+      "/u 0",
+      "/0123456789abcde 0",
+      "/v 0",
+      "/{id} 1",
+    ]);
+  });
 });
 
 describe("0041: a round's butler stage (surface tree ST3b-1)", () => {

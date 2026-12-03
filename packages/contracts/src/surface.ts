@@ -99,7 +99,7 @@ export type OperationProtocol = typeof OperationProtocol.Type;
 
 /** What the `operation` parameter of `record_asset` and of an asset link says. */
 export const ASSET_OPERATION_DESCRIPTION =
-  "The API operation this request carried, when the URL does not show it. Leave it out (or null) for a plain HTTP endpoint: its operation is its method and path. graphql: the schema coordinate of the field selected, like Query.orders or Mutation.refundOrder (not the client's operation name). grpc (also gRPC-web and Connect): the request path, /package.Service/Method. jsonrpc: the body's method alone, like orders.refund. mcp: tools/call <tool name>, prompts/get <prompt name>, or resources/read <uri template> — the template every such resource shares, not the one resource you read: resources/read order://{id} is right, resources/read order://201 is wrong. One operation per entry: a request that carried two is listed twice, once with each.";
+  "The API operation this request carried, when the URL does not show it. Leave it out (or null) for a plain HTTP endpoint: its operation is its method and path. graphql: the schema coordinate of the field selected, like Query.orders or Mutation.refundOrder (not the client's operation name). grpc (also gRPC-web and Connect): the request path without a gateway's prefix, /package.Service/Method. jsonrpc: the body's method alone, like orders.refund. mcp: tools/call <tool name>, prompts/get <prompt name>, or resources/read <uri template> — the template every such resource shares, not the one resource you read: resources/read order://{id} is right, resources/read order://201 is wrong. One operation per entry: a request that carried two is listed twice, once with each.";
 
 /**
  * One declared operation, as `record_asset` and an observation's asset link take it.
@@ -302,6 +302,12 @@ export const SurfaceStructureNode = Schema.Struct({
   observations: Schema.Int,
   /** The goal's observations recorded on this node or on any node below it. */
   observationsBelow: Schema.Int,
+  /**
+   * The goal's observations recorded on a node strictly below this one, each once: what a
+   * collapsed level's line counts. Not `observationsBelow - observations` — an observation
+   * recorded on this node **and** on one under it is in all three.
+   */
+  observationsUnder: Schema.Int,
   /** The goal's intents that name this node and are not finished. */
   intents: Schema.Int,
   /**
