@@ -152,7 +152,8 @@ describe("steering and stopping a worker are the butler's alone (surface tree ST
           ).includes(tool),
         ).toBe(false);
         expect(sentence).toContain(tool);
-        expect(sentence).toContain("butler");
+        // Whose duty it is now, not merely the word somewhere in the sentence.
+        expect(sentence).toContain("is the butler's duty");
       }
     }
     expect(Object.keys(RETIRED_ROLE_TOOLS.main ?? {}).sort()).toEqual([
