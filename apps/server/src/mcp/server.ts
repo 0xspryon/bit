@@ -448,8 +448,7 @@ const textOnlyTool = (tool: McpSchema.Tool): McpSchema.Tool => {
   if (tool.outputSchema === undefined) return tool;
   // The spread is meant: a copy of the tool's own fields, without its output schema.
   // oxlint-disable-next-line typescript/no-misused-spread
-  const { outputSchema: _dropped, ...rest } = { ...tool };
-  return new McpSchema.Tool(rest);
+  return new McpSchema.Tool({ ...tool, outputSchema: undefined });
 };
 
 /** A result with its `structuredContent` dropped: the text block already holds its JSON. */
