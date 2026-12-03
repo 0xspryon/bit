@@ -254,7 +254,7 @@ describe("the planner's stages", () => {
     });
     expect(text).toContain("Constraints retired (1)");
     expect(text).toContain(
-      '- con_admin on shop.test/admin no longer applies: "Do not POST to /admin/users.". These intents ended blocked by it and may be explored again:',
+      '- con_admin on shop.test/admin no longer applies ("Do not POST to /admin/users."). These intents ended blocked by it and may be explored again:',
     );
     expect(text).toContain("  - int-3 — Can a shopper create an admin?");
   });

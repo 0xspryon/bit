@@ -575,7 +575,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
    * it; with no path, all of them. A path that names no node is refused with the nearest.
    */
   const readConstraints = Effect.fn("ConstraintStore.readConstraints")(
-    function* (targetId: string, path?: string | undefined) {
+    function* (targetId: string, path?: string) {
       return yield* transaction(
         Effect.gen(function* () {
           const reach = yield* loadReach(targetId);

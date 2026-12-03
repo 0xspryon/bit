@@ -814,7 +814,7 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
     lines.push("", `Constraints retired (${String(retired.length)})`);
     for (const each of retired) {
       lines.push(
-        `- ${each.constraintId} on ${each.nodePath ?? "the whole target"} no longer applies: "${each.rule.replace(/\s+/gu, " ").trim()}". These intents ended blocked by it and may be explored again:`,
+        `- ${each.constraintId} on ${each.nodePath ?? "the whole target"} no longer applies ("${each.rule.replace(/\s+/gu, " ").trim()}"). These intents ended blocked by it and may be explored again:`,
         ...each.intents.map(
           (intent) =>
             `  - ${intent.intentId} — ${intent.question.replace(/\s+/gu, " ").trim()}`,
