@@ -13,7 +13,7 @@
  * | --- | --- |
  * | `create_exploration_intent` | yes — wraps `store.addRoundIntent` |
  * | `close_draft` | yes — closes a draft attempts already answer (slice 4a) |
- * | `record_round_disposition` | yes — and ends the goal on `objective_met`; refused while a note the round took is unresolved (slice 4b) |
+ * | `record_round_disposition` | yes — and ends the goal on `objective_met`; refused while a note the round took is unresolved (slice 4b), unless its butler did not finish (ST3b-1 fix 1) |
  * | `resolve_planner_note` | yes — adopts or declines one of the round's notes (slice 4b) |
  * | `ask_operator` | yes — at most two questions per round; they hold nothing back (slice 4b) |
  * | `read_drafts` | no |

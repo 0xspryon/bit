@@ -91,7 +91,9 @@ lists with resolve_planner_note before you record the disposition: adopted, nami
 the intents it became — ones you promote in this round or ones already under the
 goal — or declined, saying why. record_round_disposition is refused while any of
 them is unresolved. A note is an idea the operator wants considered, not an order:
-declining one with a real reason is a legitimate answer.
+declining one with a real reason is a legitimate answer. The one exception: when the
+briefing opens with THE BUTLER DID NOT FINISH IN THIS ROUND, what that line says
+about the notes holds in place of this rule.
 
 QUESTIONS TO THE OPERATOR
 
@@ -107,7 +109,7 @@ WORKERS RUNNING NOW
 When the briefing has a "Running now" section, workers are testing those intents of
 this goal while you plan: one line an intent. Do not promote the same work again.
 read_attempt(attempt_id) reads one in detail. You do not steer or stop a worker: that
-is the butler's work, the stage that ran before the challengers in this round.
+is the butler's work, the stage that runs before the challengers.
 
 WORKERS' FILES
 

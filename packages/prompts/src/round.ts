@@ -336,7 +336,9 @@ lists with resolve_planner_note before you record the disposition: adopted, nami
 the intents it became — ones you promote in this round or ones already under the
 goal — or declined, saying why. record_round_disposition is refused while any of
 them is unresolved. A note is an idea the operator wants considered, not an order:
-declining one with a real reason is a legitimate answer.
+declining one with a real reason is a legitimate answer. The one exception: when the
+briefing opens with THE BUTLER DID NOT FINISH IN THIS ROUND, what that line says
+about the notes holds in place of this rule.
 
 QUESTIONS TO THE OPERATOR
 
@@ -352,7 +354,7 @@ WORKERS RUNNING NOW
 When the briefing has a "Running now" section, workers are testing those intents of
 this goal while you plan: one line an intent. Do not promote the same work again.
 read_attempt(attempt_id) reads one in detail. You do not steer or stop a worker: that
-is the butler's work, the stage that ran before the challengers in this round.
+is the butler's work, the stage that runs before the challengers.
 `),
   block("worker_files"),
   block("worker_skills"),
@@ -819,7 +821,25 @@ export interface RoundOpeningInput {
   readonly waitingCount?: number | undefined;
   /** Why they wait, in words: what the "waiting" opening says after the count. */
   readonly waitingWhy?: string | undefined;
+  /**
+   * This round's butler ended without finishing (`@bit/contracts`' `butlerDidNotFinish`):
+   * the main agent's opening then leads with {@link BUTLER_UNFINISHED_LINE}. Absent or
+   * `false` — a butler that ended done, had nothing to do, or a challenger's opening —
+   * says nothing.
+   */
+  readonly butlerUnfinished?: boolean | undefined;
 }
+
+/**
+ * What the main agent is told, in one line, when its round's butler did not finish (surface
+ * tree ST3b-1, fix round 1). The main agent has no steer and no stop, so a note that asks
+ * for running work to change is one it cannot carry out: it is told to leave such a note,
+ * and `record_round_disposition` goes through with the round's notes unresolved — the note
+ * stays waiting and the next round's butler is handed it. Without this line the main agent
+ * had to resolve every note, and declined a stop order it could not carry out.
+ */
+export const BUTLER_UNFINISHED_LINE =
+  "THE BUTLER DID NOT FINISH IN THIS ROUND, so its housekeeping may be undone: a worker not steered or stopped, an operator note not carried out. Resolve the notes you act on. Leave unresolved any note that asks for running work to change (a worker stopped, steered or told something): you have no tool for that, and the note waits for the next round's butler. In this round record_round_disposition is not refused over a note you leave unresolved.";
 
 const ROUND_OPENING_VARIABLES = [
   {
@@ -870,7 +890,7 @@ export const ROUND_OPENING_SUPERVISION = [
 attempt(s) of this goal are in flight.
 
 The briefing's Running now names their intents; steering or stopping a worker is the
-butler's work, the stage that ran before you. Plan around the work in flight, and do not
+butler's work, the stage that runs before you. Plan around the work in flight, and do not
 add the same work again.
 
 {{ V.what_changed }}`),

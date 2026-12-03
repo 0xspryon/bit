@@ -55,12 +55,17 @@
  *   opens: no session, no directory, no credential.
  * - **It fails safe.** It is a stage like the others, so a butler that fails, or whose
  *   session dies, is `skipped` with why and the chain carries on; what it did not finish is
- *   in the next round's inbox, because the inbox is read from the record each round.
+ *   in the next round's inbox, because the inbox is read from the record each round. For a
+ *   **note** that takes one more rule (fix round 1): the main agent, which has no steer and
+ *   no stop, is told in one line that the butler did not finish and to leave the notes it
+ *   cannot carry out, and `record_round_disposition` goes through with the round's notes
+ *   unresolved — `@bit/contracts`' `butlerDidNotFinish`, read from the butler's row by both.
  * - **The creative stages are briefed after it.** Their briefing is built again once the
  *   butler's stage has ended — a worker it stopped is no longer "Running now", a note it
  *   resolved is no longer listed — restricted to the round's own notes. If that read fails,
  *   they get the briefing built before the butler ran, which is the same record a moment
- *   older. Either way their "Running now" is one line an intent: the control detail is the
+ *   older. The opening is rendered again with it, so the running count it names is the one
+ *   "Running now" lists after a stop. Either way their "Running now" is one line an intent: the control detail is the
  *   butler's alone.
  *
  * ## How the round settles
@@ -104,6 +109,7 @@ import {
   STAGE_STOPPED_BY_SERVER,
   bitMcpServerName,
   builtInGoalSettings,
+  butlerDidNotFinish,
   type ChainAgent,
   type PromptTemplate,
   type PlanRoundStarted,
@@ -906,12 +912,8 @@ const make = Effect.fnUntraced(function* (options?: {
      * stage is therefore not run.
      */
     readonly butlerInbox: string | undefined;
-    /** What the briefing is built with, for building it again after the butler. */
-    readonly briefingOptions: {
-      readonly maxChars: number;
-      readonly opening: string;
-      readonly challengerOpening: string;
-    };
+    /** The briefing's ceiling, for building it again after the butler. */
+    readonly briefingMaxChars: number;
     /**
      * The planner notes the briefing listed (goal-loop slice 4b): `openRound` makes those
      * still waiting the round's set, so a note sent after this briefing was built waits for
@@ -936,6 +938,12 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly opening: {
       readonly main: string;
       readonly challenger: string;
+      /**
+       * The "what changed" block's content, read once when the round opened: the opening
+       * is rendered again after the butler ({@link rebrief}) over the same block, so the
+       * boundary it is measured from does not move.
+       */
+      readonly whatChanged: WhatChanged;
       /** Where the graph stood before the opening and briefing were read (G2 fix 2). */
       readonly briefedAt: { readonly sequence: number; readonly at: number };
     };
@@ -1796,10 +1804,66 @@ const make = Effect.fnUntraced(function* (options?: {
   });
 
   /**
+   * A round's two openings — the main agent's and a challenger's — from where its goal's
+   * work stands **now**: which opening the trigger chooses and the running count it names
+   * are read here, over a "what changed" block read once when the round opened. Called as
+   * the round opens and again after its butler ({@link rebrief}), which may have stopped a
+   * worker: the count the opening names is then the one "Running now" lists.
+   */
+  const roundOpenings = (
+    store: ObservationStore["Service"],
+    input: PlanInput,
+    trigger: RoundContext["trigger"],
+    whatChanged: WhatChanged,
+    butlerUnfinished: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const work = yield* store.workInFlight(input.goalId);
+      const kind = openingKindFor(trigger.startedBy, work);
+      // Why open intents wait, read only for the "waiting" opening (goal port D1).
+      const waitingWhy =
+        kind === "waiting"
+          ? waitingWhyOf({
+              planAutomatically: (yield* store.goalSettings(input.goalId))
+                .settings.planAutomatically,
+              targetBusy: (yield* store.claimedIntents()).length,
+              targetMax: (yield* store.targetRunLimit(input.targetId))
+                .maxConcurrent,
+            })
+          : undefined;
+      const values = {
+        startedBy: trigger.startedBy,
+        whatChanged,
+        runningCount: work.claimed,
+        waitingCount: work.waiting,
+        waitingWhy,
+        completedIntents: trigger.intentIds.map((intentId) => ({
+          intentId,
+          outcome:
+            whatChanged.intentsCompleted.find(
+              (intent) => intent.intentId === intentId,
+            )?.outcome ?? "an outcome",
+        })),
+      };
+      return {
+        // Only the main agent is told that the butler did not finish: it is the stage
+        // that resolves the round's notes and records the disposition.
+        main: roundOpeningSection(kind, { ...values, butlerUnfinished }),
+        challenger: roundOpeningSection(undefined, values),
+      };
+    });
+
+  /**
    * Builds the creative stages' briefing again, once the round's butler has ended (surface
    * tree ST3b-1): what it stopped is no longer running and what it resolved is no longer
    * waiting. Restricted to **the round's own notes** — a note sent while the butler ran is
    * the next round's, and this round's main agent could not resolve it.
+   *
+   * The opening is rendered again too (fix round 1), from the record as the butler left it:
+   * its running count is the one "Running now" lists, and when the butler **did not
+   * finish** — its row says so, the same row `record_round_disposition` reads — the main
+   * agent's opening leads with the line that tells it to leave the notes it cannot carry
+   * out.
    *
    * Never fails the round: a read that fails, or a briefing now over the ceiling, leaves the
    * stages the briefing built before the butler ran, logged. Not under the round's wind
@@ -1809,21 +1873,31 @@ const make = Effect.fnUntraced(function* (options?: {
     ctx: RoundContext,
     store: ObservationStore["Service"],
   ): Effect.Effect<void> =>
-    buildGoalBriefing(ctx.input.goalId, ctx.briefingOptions.maxChars, {
-      opening: ctx.briefingOptions.opening,
-      challengerOpening: ctx.briefingOptions.challengerOpening,
-      running: "lines",
-      noteIds: new Set(ctx.notes),
-    }).pipe(
-      Effect.provideService(ObservationStore, store),
-      (built) =>
+    Effect.gen(function* () {
+      const openings = yield* roundOpenings(
+        store,
+        ctx.input,
+        ctx.trigger,
+        ctx.opening.whatChanged,
+        butlerDidNotFinish(yield* store.roundStages(ctx.roundId)),
+      );
+      const built = yield* buildGoalBriefing(
+        ctx.input.goalId,
+        ctx.briefingMaxChars,
+        {
+          opening: openings.main,
+          challengerOpening: openings.challenger,
+          running: "lines",
+          noteIds: new Set(ctx.notes),
+        },
+      ).pipe(Effect.provideService(ObservationStore, store), (building) =>
         Option.isSome(activity)
-          ? Effect.provideService(built, WorkerActivity, activity.value)
-          : built,
-      Effect.map((built) => {
-        ctx.briefing = built.rendered;
-        ctx.challengerBriefing = built.challengerRendered ?? built.rendered;
-      }),
+          ? Effect.provideService(building, WorkerActivity, activity.value)
+          : building,
+      );
+      ctx.briefing = built.rendered;
+      ctx.challengerBriefing = built.challengerRendered ?? built.rendered;
+    }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
@@ -2209,38 +2283,18 @@ const make = Effect.fnUntraced(function* (options?: {
               at: yield* Clock.currentTimeMillis,
             };
             const changed = yield* store.whatChangedSince(input.goalId);
-            const work = yield* store.workInFlight(input.goalId);
             const rounds = yield* store.roundsForGoal(input.goalId);
-            const kind = openingKindFor(trigger.startedBy, work);
             const whatChanged = whatChangedOf(changed, rounds);
-            // Why open intents wait, read only for the "waiting" opening (goal port D1).
-            const waitingWhy =
-              kind === "waiting"
-                ? waitingWhyOf({
-                    planAutomatically: (yield* store.goalSettings(input.goalId))
-                      .settings.planAutomatically,
-                    targetBusy: (yield* store.claimedIntents()).length,
-                    targetMax: (yield* store.targetRunLimit(input.targetId))
-                      .maxConcurrent,
-                  })
-                : undefined;
-            const values = {
-              startedBy: trigger.startedBy,
-              whatChanged,
-              runningCount: work.claimed,
-              waitingCount: work.waiting,
-              waitingWhy,
-              completedIntents: trigger.intentIds.map((intentId) => ({
-                intentId,
-                outcome:
-                  whatChanged.intentsCompleted.find(
-                    (intent) => intent.intentId === intentId,
-                  )?.outcome ?? "an outcome",
-              })),
-            };
             return {
-              main: roundOpeningSection(kind, values),
-              challenger: roundOpeningSection(undefined, values),
+              ...(yield* roundOpenings(
+                store,
+                input,
+                trigger,
+                whatChanged,
+                // No butler has run yet; its outcome is told after it (`rebrief`).
+                false,
+              )),
+              whatChanged,
               briefedAt,
             };
           }),
@@ -2368,11 +2422,8 @@ const make = Effect.fnUntraced(function* (options?: {
       butlerInbox: butlerHasWork(prepared.success.briefing)
         ? renderButlerInbox(prepared.success.briefing)
         : undefined,
-      briefingOptions: {
-        maxChars: input.briefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
-        opening: opening.success.main,
-        challengerOpening: opening.success.challenger,
-      },
+      briefingMaxChars:
+        input.briefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
       notes: (prepared.success.briefing.operatorNotes ?? []).map(
         (note) => note.noteId,
       ),

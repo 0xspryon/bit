@@ -312,6 +312,33 @@ export const stageNotNeeded = (stage: {
 }): boolean => stage.status === "skipped" && stage.failure === STAGE_NOT_NEEDED;
 
 /**
+ * Whether a round's butler ended without finishing (surface tree ST3b-1, fix round 1): its
+ * stage is over and is neither `done` nor not needed — it failed, was refused or was cut.
+ *
+ * One predicate for the two places that must agree: the main agent's message says so, and
+ * `record_round_disposition` then goes through with the round's notes unresolved, so a
+ * housekeeping note nobody could carry out waits for the next round's butler. A round with
+ * no butler stage, a butler still `waiting` or `running`, one that ended `done` and one
+ * that had nothing to do are all `false`: the round's notes must be resolved as before.
+ */
+export const butlerDidNotFinish = (
+  stages: readonly {
+    readonly kind: StageKind;
+    readonly status: StageStatus;
+    readonly failure: string | null;
+  }[],
+): boolean => {
+  const butler = stages.find((stage) => stage.kind === "butler");
+  return (
+    butler !== undefined &&
+    butler.status !== "waiting" &&
+    butler.status !== "running" &&
+    butler.status !== "done" &&
+    !stageNotNeeded(butler)
+  );
+};
+
+/**
  * Whether an `interrupted` round was cut by this server stopping rather than by Stop round:
  * a stage says so. A round stopped between stages has no stage to say it, and reads as
  * stopped.

@@ -21,9 +21,11 @@
  * {@link takeNotes} runs inside `openRound`'s transaction and writes one `round_notes` row per
  * note the round's briefing listed that is still waiting. `resolve_planner_note` resolves only
  * a note in that set, so a note sent mid-round waits for the next round, and
- * {@link unresolvedRoundNotes} is what `record_round_disposition` is refused on. A round that
- * ends without resolving its notes changes nothing about them: they stay `waiting`, and the
- * next round takes them again.
+ * {@link unresolvedRoundNotes} is what `record_round_disposition` is refused on — unless the
+ * round's butler did not finish (surface tree ST3b-1, fix round 1), when the main agent is
+ * told to leave the notes it cannot carry out. A round that ends without resolving its
+ * notes changes nothing about them: they stay `waiting`, and the next round takes them
+ * again.
  *
  * ## Delivery honesty
  *
