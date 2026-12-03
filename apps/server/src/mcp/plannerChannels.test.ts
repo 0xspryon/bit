@@ -832,10 +832,9 @@ describe("the butler's channel tools (surface tree ST3b-1)", () => {
   test("its tool descriptions say which notes are its own: housekeeping resolved, direction left for the main agent", async () => {
     const listed = await rpc(urls.butler, "tools/list", {}, butlerToken);
     const tools = (
-      listed.body?.["result"] as {
-        tools?: Array<{ name: string; description?: string }>;
-      }
-    ).tools;
+      listed.body?.["result"] as
+        { tools?: Array<{ name: string; description?: string }> } | undefined
+    )?.tools;
     const resolve = tools?.find((tool) => tool.name === "resolve_planner_note");
     const description = (resolve?.description ?? "").toLowerCase();
     expect(description).toContain("housekeeping");

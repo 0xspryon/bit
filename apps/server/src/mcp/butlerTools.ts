@@ -32,7 +32,7 @@
  * tool, and the scope its receipts and events are filed under (`<target>/butler/<round>`).
  */
 import { PLANNER_QUESTIONS_PER_ROUND } from "@bit/contracts";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option } from "effect";
 import { Tool } from "effect/ai";
 
 import { SessionTasks } from "../agent/sessionTasks";
@@ -204,10 +204,8 @@ export const ButlerToolkit = roleToolkit("butler", {
 const NOT_A_BUTLER =
   "these are a planner round's butler's tools and this credential is not a butler's";
 
-const refused = (
-  reason: (typeof PlannerToolRefused.Type)["reason"],
-  detail: string,
-) => new PlannerToolRefused({ reason, detail, duplicate_of: null });
+const refused = (reason: PlannerToolRefused["reason"], detail: string) =>
+  new PlannerToolRefused({ reason, detail, duplicate_of: null });
 
 /**
  * The caller, narrowed to a round's butler. Unreachable through the transport — the
