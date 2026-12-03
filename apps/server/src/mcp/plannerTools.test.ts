@@ -1125,6 +1125,57 @@ describe("constraints: a worker proposes, the butler judges, every role reads th
     }
   });
 
+  test("every write of the butler waits for it to read its task: resolve_planner_note, steer_attempt and stop_attempt too (ST3b-1 review 2, L1)", async () => {
+    const registration = await Effect.runPromise(
+      taskRegistry.register({
+        key: `butler:${ROUND}`,
+        role: "butler",
+        read: Effect.succeed({ task: { round: ROUND }, fingerprint: "b-l1" }),
+      }),
+    );
+    try {
+      const refusals = [
+        await callButler("resolve_planner_note", {
+          operation_id: "l1-resolve",
+          note_id: "pn_any",
+          outcome: "declined",
+          reason: "Not read yet.",
+          intent_ids: [],
+        }),
+        await callButler("steer_attempt", {
+          operation_id: "l1-steer",
+          attempt_id: ATTEMPT.attemptId,
+          message: "Stay on the route you were given.",
+        }),
+        await callButler("stop_attempt", {
+          operation_id: "l1-stop",
+          attempt_id: ATTEMPT.attemptId,
+          reason: "Stray.",
+          message: "Stop here.",
+        }),
+      ];
+      for (const refusal of refusals) {
+        expect(refusal.isError).toBe(true);
+        expect(refusal.data).toMatchObject({ reason: "task_unread" });
+      }
+      // Its reads are not held: the task itself, and what it reads to decide.
+      const task = await callButler("read_task", {});
+      expect(task.isError).toBe(false);
+      // Read, the same resolve is past the gate: refused for the note it names, not
+      // for the task.
+      const read = await callButler("resolve_planner_note", {
+        operation_id: "l1-resolve-2",
+        note_id: "pn_any",
+        outcome: "declined",
+        reason: "Read now.",
+        intent_ids: [],
+      });
+      expect(read.data).not.toMatchObject({ reason: "task_unread" });
+    } finally {
+      await Effect.runPromise(registration.release);
+    }
+  });
+
   test("an approved behavioural constraint is in force: the running worker it reaches is told once, and every role reads it", async () => {
     const args = {
       operation_id: "judge-1",

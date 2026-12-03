@@ -69,7 +69,8 @@ HOW TO WORK
    direction. Before you create an intent, read each node it will name:
    read_node_observations(path), and read_ancestor_observations(path) for what holds
    above it.
-4. Resolve every note the briefing lists, then call record_round_disposition
+4. Resolve every note the briefing lists (none in a round whose butler did not
+   finish), then call record_round_disposition
    exactly once, last. THIS IS NOT OPTIONAL. A round
    that promotes intents and records no disposition leaves nobody able to tell whether
    you finished. Record it even if you promoted nothing — 'waiting' and
@@ -92,8 +93,10 @@ the intents it became — ones you promote in this round or ones already under t
 goal — or declined, saying why. record_round_disposition is refused while any of
 them is unresolved. A note is an idea the operator wants considered, not an order:
 declining one with a real reason is a legitimate answer. The one exception: when the
-briefing opens with THE BUTLER DID NOT FINISH IN THIS ROUND, what that line says
-about the notes holds in place of this rule.
+briefing says THE BUTLER DID NOT FINISH IN THIS ROUND — the first line under "Why
+this round started and what changed" — no note is resolved in that round:
+resolve_planner_note is refused, every note waits for the next round's butler, and
+record_round_disposition is not refused over them.
 
 QUESTIONS TO THE OPERATOR
 

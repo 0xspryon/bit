@@ -399,7 +399,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "butler",
     label: "Butler",
     writes:
-      "Steers into running workers, stops of stray workers and the housekeeping notes it resolves; it creates no intent and saves no draft",
+      "Steers into running workers, stops of stray workers, the housekeeping notes it resolves and its judgement of the constraints workers propose; it asks you nothing, creates no intent and saves no draft",
     tools: ROLE_TOOLS.butler,
   },
   {
@@ -412,7 +412,8 @@ export const ROLES: readonly RoleSpec[] = [
   {
     id: "worker",
     label: "Worker",
-    writes: "Observations, and the assets it finds",
+    writes:
+      "Observations, the assets it finds, and the constraints it proposes for the butler or you to approve",
     tools: ROLE_TOOLS.worker,
   },
   {

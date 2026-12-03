@@ -3449,6 +3449,7 @@ const makeStore = Effect.fnUntraced(function* () {
   /** A goal's planner questions and notes (`plannerChannelsStore.ts`, goal-loop slice 4b). */
   const channelOperations = yield* makePlannerChannelOperations({
     appendEvent,
+    roundStages: chainOperations.roundStages,
   });
   /** One intent's worker chain (`workerChainStore.ts`, goal-loop slice 5a). */
   const workerChainOperations = yield* makeWorkerChainOperations({

@@ -342,8 +342,10 @@ the intents it became — ones you promote in this round or ones already under t
 goal — or declined, saying why. record_round_disposition is refused while any of
 them is unresolved. A note is an idea the operator wants considered, not an order:
 declining one with a real reason is a legitimate answer. The one exception: when the
-briefing opens with THE BUTLER DID NOT FINISH IN THIS ROUND, what that line says
-about the notes holds in place of this rule.
+briefing says THE BUTLER DID NOT FINISH IN THIS ROUND — the first line under "Why
+this round started and what changed" — no note is resolved in that round:
+resolve_planner_note is refused, every note waits for the next round's butler, and
+record_round_disposition is not refused over them.
 
 QUESTIONS TO THE OPERATOR
 
@@ -390,7 +392,8 @@ operator can simply run again.
 ];
 
 /** The disposition step: the main agent's output format. */
-export const ROUND_OUTPUT_FORMAT = `4. Resolve every note the briefing lists, then call record_round_disposition
+export const ROUND_OUTPUT_FORMAT = `4. Resolve every note the briefing lists (none in a round whose butler did not
+   finish), then call record_round_disposition
    exactly once, last. THIS IS NOT OPTIONAL. A round
    that promotes intents and records no disposition leaves nobody able to tell whether
    you finished. Record it even if you promoted nothing — 'waiting' and
@@ -869,18 +872,20 @@ export interface RoundOpeningInput {
 /**
  * What the main agent is told, in one line, when its round's butler did not finish (surface
  * tree ST3b-1, fix round 1). The main agent has no steer and no stop, so a note that asks
- * for running work to change is one it cannot carry out: it is told to leave such a note,
- * and `record_round_disposition` goes through with the round's notes unresolved — the note
- * stays waiting and the next round's butler is handed it. Without this line the main agent
- * had to resolve every note, and declined a stop order it could not carry out.
+ * for running work to change is one it cannot carry out, and `record_round_disposition`
+ * goes through with the round's notes unresolved — each stays waiting and the next round's
+ * butler is handed it.
  *
- * It names `declined` on purpose. Live on Claude Code Haiku an earlier wording ("Leave
- * unresolved any note that asks for running work to change") was read as "decline it and
- * say the butler will do it": the agent said it would leave the note, then resolved it
- * `declined`, and the next round's butler was never handed it.
+ * **No note is resolved in such a round** (surface tree ST3b-2, O1): the store refuses the
+ * main agent's `resolve_planner_note`, and this line says so. Words alone did not hold it.
+ * Told to leave "any note that asks for running work to change", Claude Code Haiku said it
+ * would and then resolved the note `declined`; told "do NOT call resolve_planner_note on
+ * it, not even as declined", it still declined one run in eight — and a declined note is
+ * ended, so the next round's butler was never handed it. A note that only asks for a
+ * direction waits that one round too.
  */
 export const BUTLER_UNFINISHED_LINE =
-  "THE BUTLER DID NOT FINISH IN THIS ROUND, so its housekeeping may be undone: a worker not steered or stopped, an operator note not carried out. Resolve only the notes you act on. A note that asks for running work to change (a worker stopped, steered or told something) is the butler's and you have no tool for it: do NOT call resolve_planner_note on it, not even as declined. Declined ends the note for good; left alone, it waits for the next round's butler. In this round record_round_disposition is not refused over a note you leave unresolved.";
+  "THE BUTLER DID NOT FINISH IN THIS ROUND, so its housekeeping may be undone: a worker not steered or stopped, an operator note not carried out. No note is resolved in this round: do NOT call resolve_planner_note, not even as declined — it is refused. Every note the briefing lists waits for the next round's butler, which is handed it again, and record_round_disposition is not refused over them.";
 
 const ROUND_OPENING_VARIABLES = [
   {

@@ -343,17 +343,15 @@ describe("a round whose butler did not finish says so first (surface tree ST3b-1
       );
     }
     expect(BUTLER_UNFINISHED_LINE).not.toContain("\n");
+    // No note is resolved in such a round (ST3b-2, O1): the store refuses the call, and
+    // the line says so rather than leaving the main agent to pick which notes are its own.
     expect(BUTLER_UNFINISHED_LINE).toContain(
-      "Resolve only the notes you act on. A note that asks for running work to change",
-    );
-    // Declining is not leaving: live, a main agent told only to "leave" such a note
-    // resolved it declined, and the next butler never saw it.
-    expect(BUTLER_UNFINISHED_LINE).toContain(
-      "do NOT call resolve_planner_note on it, not even as declined. Declined ends the note for good; left alone, it waits for the next round's butler.",
+      "No note is resolved in this round: do NOT call resolve_planner_note, not even as declined — it is refused.",
     );
     expect(BUTLER_UNFINISHED_LINE).toContain(
-      "record_round_disposition is not refused over a note you leave unresolved",
+      "Every note the briefing lists waits for the next round's butler, which is handed it again, and record_round_disposition is not refused over them.",
     );
+    expect(BUTLER_UNFINISHED_LINE).not.toContain("Resolve only");
   });
 
   test("a butler that finished, had nothing to do or is not said to have failed leaves the opening as it was", () => {
@@ -376,8 +374,14 @@ describe("a round whose butler did not finish says so first (surface tree ST3b-1
     }).prompt;
     const lead = "THE BUTLER DID NOT FINISH IN THIS ROUND";
     expect(BUTLER_UNFINISHED_LINE.startsWith(lead)).toBe(true);
+    // Where the line is, as the briefing prints it (ST3b-1 review 2, N2): under the
+    // opening's heading, after the target, the goal and the objective — not first.
     expect(protocol).toContain(
-      `The one exception: when the\nbriefing opens with ${lead}, what that line says\nabout the notes holds in place of this rule.`,
+      `The one exception: when the\nbriefing says ${lead} — the first line under "Why\nthis round started and what changed" — no note is resolved in that round:\nresolve_planner_note is refused, every note waits for the next round's butler, and\nrecord_round_disposition is not refused over them.`,
+    );
+    expect(protocol).not.toContain("briefing opens with");
+    expect(protocol).toContain(
+      "4. Resolve every note the briefing lists (none in a round whose butler did not\n   finish), then call record_round_disposition",
     );
   });
 });

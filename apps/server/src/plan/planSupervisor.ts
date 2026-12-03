@@ -1861,9 +1861,9 @@ const make = Effect.fnUntraced(function* (options?: {
    *
    * The opening is rendered again too (fix round 1), from the record as the butler left it:
    * its running count is the one "Running now" lists, and when the butler **did not
-   * finish** — its row says so, the same row `record_round_disposition` reads — the main
-   * agent's opening leads with the line that tells it to leave the notes it cannot carry
-   * out.
+   * finish** — its row says so, the same row `record_round_disposition` and
+   * `resolve_planner_note` read — the main agent's opening leads with the line that says
+   * no note is resolved in this round, and the notes section says they wait (ST3b-2, O1).
    *
    * Never fails the round: a read that fails, or a briefing now over the ceiling, leaves the
    * stages the briefing built before the butler ran, logged. Not under the round's wind
@@ -1874,12 +1874,15 @@ const make = Effect.fnUntraced(function* (options?: {
     store: ObservationStore["Service"],
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
+      const unfinished = butlerDidNotFinish(
+        yield* store.roundStages(ctx.roundId),
+      );
       const openings = yield* roundOpenings(
         store,
         ctx.input,
         ctx.trigger,
         ctx.opening.whatChanged,
-        butlerDidNotFinish(yield* store.roundStages(ctx.roundId)),
+        unfinished,
       );
       const built = yield* buildGoalBriefing(
         ctx.input.goalId,
@@ -1889,6 +1892,7 @@ const make = Effect.fnUntraced(function* (options?: {
           challengerOpening: openings.challenger,
           running: "lines",
           noteIds: new Set(ctx.notes),
+          notesWait: unfinished,
         },
       ).pipe(Effect.provideService(ObservationStore, store), (building) =>
         Option.isSome(activity)

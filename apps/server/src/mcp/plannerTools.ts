@@ -184,6 +184,8 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "note_not_in_round",
       "note_resolved",
       "notes_unresolved",
+      /** The main agent resolving a note in a round whose butler did not finish. */
+      "butler_unfinished",
       /**
        * `create_exploration_intent` anchored to, or `close_draft` cited, a record this session has not
        * read this round (thin briefing fix 1, M2): the detail names the ids to read. And a
@@ -241,6 +243,7 @@ export const CHANNEL_REASONS = [
   "note_not_in_round",
   "note_resolved",
   "notes_unresolved",
+  "butler_unfinished",
 ] as const;
 
 const refused = (
@@ -1318,6 +1321,10 @@ export const RESOLVE_NOTE_DESCRIPTION = [
   "Only this round's notes can be resolved: a note sent after the round started waits",
   "for the next round (reason 'note_not_in_round'), and a note is resolved once",
   "('note_resolved'). operation_id is yours: reuse it to retry safely.",
+  "",
+  "In a round whose butler did not finish no note is resolved: the call is refused",
+  "(reason 'butler_unfinished'), every note of the round waits for the next round's",
+  "butler, and record_round_disposition is not refused over them.",
 ].join("\n");
 
 export const ResolveNoteArgs = Schema.Struct({
@@ -1802,16 +1809,21 @@ export const resolveNoteFor = (
   stores: TargetStores["Service"],
   caller: ChannelRoundWriter,
   input: typeof ResolveNoteArgs.Type,
+  by: "main" | "butler",
 ) =>
   Effect.map(
     onCallersStore(stores, caller.targetId, (store) =>
-      store.resolveNote(caller, {
-        operationId: input.operation_id,
-        noteId: input.note_id,
-        outcome: input.outcome,
-        reason: input.reason,
-        intentIds: input.intent_ids ?? [],
-      }),
+      store.resolveNote(
+        caller,
+        {
+          operationId: input.operation_id,
+          noteId: input.note_id,
+          outcome: input.outcome,
+          reason: input.reason,
+          intentIds: input.intent_ids ?? [],
+        },
+        by,
+      ),
     ),
     (resolved) => ({
       note_id: resolved.noteId,
@@ -2521,7 +2533,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           resolve_planner_note: Effect.fn("resolve_planner_note")(
             function* (input) {
               const caller = yield* roundCaller();
-              return yield* resolveNoteFor(stores, caller, input);
+              return yield* resolveNoteFor(stores, caller, input, "main");
             },
           ),
 

@@ -507,7 +507,12 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
                 resolve_planner_note: Effect.fn("resolve_planner_note")(
                   function* (input) {
                     const caller = yield* butlerCaller();
-                    return yield* resolveNoteFor(stores, caller, input);
+                    return yield* resolveNoteFor(
+                      stores,
+                      caller,
+                      input,
+                      "butler",
+                    );
                   },
                 ),
 

@@ -298,6 +298,12 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
      * round's, and this round cannot resolve it. Absent: every waiting note.
      */
     readonly noteIds?: ReadonlySet<string> | undefined;
+    /**
+     * The round's butler did not finish (surface tree ST3b-2, O1): its notes are listed
+     * as waiting for the next round's butler, not as ones to resolve — the store refuses
+     * the main agent's `resolve_planner_note` in that round.
+     */
+    readonly notesWait?: boolean | undefined;
   } = {},
 ) {
   const store = yield* ObservationStore;
@@ -327,6 +333,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
       : plannerNotesSection(
           yield* briefText(store, goal.targetId, "planner-notes"),
           operatorNotes,
+          { waitForButler: options.notesWait },
         );
   // Each round's place in the goal, for a closed intent's "closed in round N".
   const rounds = yield* store.roundsForGoal(goalId);
