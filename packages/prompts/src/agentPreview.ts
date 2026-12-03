@@ -19,6 +19,7 @@ import type { PromptRole } from "@bit/contracts";
 
 import { TASK_POINTER } from "./agents";
 import {
+  STAGE_MESSAGE_KIND,
   goalTaskReadyMessage,
   importerOpeningMessage,
   stageMessage,
@@ -29,6 +30,7 @@ import { GOAL_OPENING } from "./goalAgent";
 import { IMPORTER_OPENING } from "./importer";
 import {
   SAMPLE_BRIEFING,
+  SAMPLE_BUTLER_INBOX,
   SAMPLE_DRAFTS,
   SAMPLE_FACTS,
   SAMPLE_GOAL,
@@ -37,6 +39,7 @@ import {
   SAMPLE_TARGET,
 } from "./mock";
 import {
+  BUTLER_OPENING,
   CHALLENGER_OPENING,
   CHALLENGER_STAGE_BRIEF,
   MAIN_OPENING,
@@ -49,6 +52,7 @@ import {
 } from "./roleSystemPrompt";
 import {
   goalTaskBody,
+  butlerTaskBody,
   plannerTaskBody,
   readTaskText,
   taskReadyMessage,
@@ -132,6 +136,46 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
     { label: "Target", value: SAMPLE_TARGET },
     { label: "Goal", value: SAMPLE_GOAL },
   ];
+  if (role === "butler") {
+    // Stage 0 of a round (surface tree ST3b-1): its opening, and its inbox as its task.
+    const message = stageMessage(
+      { opening: BUTLER_OPENING, brief: ROUND_BRIEF },
+      {
+        role,
+        first: true,
+        round: { ...SAMPLE_ROUND, briefing: SAMPLE_BUTLER_INBOX },
+        drafts: "",
+      },
+    );
+    const briefing = message.brief ?? "";
+    return {
+      scenario:
+        "Sample round 4 · the butler, before the challengers and the main agent",
+      systemPrompt: systemPromptOf(body, {
+        role,
+        opening: message.opening ?? "",
+      }),
+      opening: taskReadyMessage(STAGE_MESSAGE_KIND[role]),
+      task: {
+        text: readTaskText(
+          1,
+          butlerTaskBody({
+            goal: SAMPLE_TASK_GOAL,
+            roundId: "rnd_sample4",
+            stage: 0,
+            briefing,
+          }),
+        ),
+        briefing,
+      },
+      samples: [
+        ...goalSamples,
+        { label: "Round", value: "4 · the butler's stage" },
+        { label: "Running now", value: "att-4 on int-8" },
+        { label: "Notes waiting", value: "2" },
+      ],
+    };
+  }
   if (role === "main" || role === "challenger") {
     const challenger = role === "challenger";
     const stage = challenger ? 2 : 1;

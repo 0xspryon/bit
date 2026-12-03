@@ -3217,6 +3217,91 @@ const grpcUnderPrefix = Effect.gen(function* () {
 });
 
 /**
+ * `0041` — the butler's stage (surface tree ST3b-1).
+ *
+ * A round's butler is a stage of its own, **before** the chain: kind `butler`, stage `0`,
+ * so the chain's stages keep the numbers every draft, suggestion and worker stage names
+ * them by. `round_stages` (0007) refuses both — `kind IN ('challenger', 'main')` and
+ * `stage >= 1` — and SQLite cannot alter a CHECK, so the table is rebuilt with the two
+ * widened and nothing else changed: the same columns in the same order, the same primary
+ * key, every row copied. No table references `round_stages` and it has no index or trigger
+ * of its own, so the drop and the rename move nothing else.
+ *
+ * Rounds from before this migration have no stage `0` and run as they did: a butler stage
+ * exists only for a round opened with one in its chain snapshot.
+ *
+ * The butler is an **agent role** too — a target's `agents/butler.md` is loaded like every
+ * other definition — so `agent_records.role` has to admit it, and is rebuilt the same way,
+ * as `0035` rebuilt it for the triager: every column it has, every row copied, and nothing
+ * references the table.
+ */
+const butlerStage = statements(
+  `CREATE TABLE round_stages_with_butler (
+     round_id TEXT NOT NULL REFERENCES planner_rounds(id),
+     stage INTEGER NOT NULL CHECK (stage >= 0),
+     kind TEXT NOT NULL CHECK (kind IN ('butler', 'challenger', 'main')),
+     definition_id TEXT NOT NULL CHECK (length(definition_id) > 0),
+     brief TEXT NOT NULL,
+     pill_harness TEXT,
+     pill_model TEXT,
+     pill_thinking TEXT,
+     status TEXT NOT NULL DEFAULT 'waiting'
+       CHECK (status IN ('waiting', 'running', 'done', 'skipped', 'interrupted', 'not_run')),
+     failure TEXT,
+     harness_session_id TEXT,
+     harness_instance_id TEXT,
+     provider_id TEXT,
+     model_id TEXT,
+     thinking TEXT,
+     message TEXT,
+     given_drafts INTEGER NOT NULL DEFAULT 0,
+     given_suggestions INTEGER NOT NULL DEFAULT 0,
+     started_at INTEGER,
+     ended_at INTEGER,
+     PRIMARY KEY (round_id, stage)
+   )`,
+  `INSERT INTO round_stages_with_butler (round_id, stage, kind, definition_id, brief,
+       pill_harness, pill_model, pill_thinking, status, failure, harness_session_id,
+       harness_instance_id, provider_id, model_id, thinking, message, given_drafts,
+       given_suggestions, started_at, ended_at)
+   SELECT round_id, stage, kind, definition_id, brief, pill_harness, pill_model,
+          pill_thinking, status, failure, harness_session_id, harness_instance_id,
+          provider_id, model_id, thinking, message, given_drafts, given_suggestions,
+          started_at, ended_at
+     FROM round_stages`,
+  `DROP TABLE round_stages`,
+  `ALTER TABLE round_stages_with_butler RENAME TO round_stages`,
+  `CREATE TABLE agent_records_with_butler (
+     target_id TEXT NOT NULL,
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     role TEXT NOT NULL CHECK (role IN
+       ('importer', 'goal', 'main', 'challenger', 'worker', 'triager', 'butler')),
+     description TEXT NOT NULL,
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT,
+     text_hash TEXT NOT NULL DEFAULT '',
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     PRIMARY KEY (target_id, name)
+   )`,
+  `INSERT INTO agent_records_with_butler (
+     target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+     first_seen_at, mark, state, claimed_by, seeded_revision
+   )
+   SELECT target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+          first_seen_at, mark, state, claimed_by, seeded_revision
+     FROM agent_records`,
+  `DROP TABLE agent_records`,
+  `ALTER TABLE agent_records_with_butler RENAME TO agent_records`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3275,6 +3360,7 @@ export const MIGRATIONS: Record<
   "0038_surface_tree": surfaceTree,
   "0039_intent_nodes": intentNodes,
   "0040_grpc_under_prefix": grpcUnderPrefix,
+  "0041_butler_stage": butlerStage,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

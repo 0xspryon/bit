@@ -87,7 +87,7 @@ describe("one file", () => {
     [
       "a role bit does not have",
       front(["name: x", "role: hacker", "description: d"]),
-      "role 'hacker': a role is importer, goal, main, challenger, worker or triager",
+      "role 'hacker': a role is importer, goal, main, challenger, worker, triager or butler",
     ],
     [
       "no role",

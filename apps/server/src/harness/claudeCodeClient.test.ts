@@ -11142,6 +11142,7 @@ describe("a skill body's shell lines never run (F3 review 1, L1)", () => {
   test("every role's session, new and resumed, with skills or without, starts with disableSkillShellExecution", async () => {
     const roles = Object.entries(ROLE_PERMISSIONS["claude-code"]);
     expect(roles.map(([role]) => role).sort()).toEqual([
+      "butler",
       "challenger",
       "goal",
       "importer",

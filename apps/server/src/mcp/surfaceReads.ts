@@ -432,6 +432,7 @@ const scopeOf = (stores: TargetStores["Service"], caller: CallerContext) =>
     switch (caller._tag) {
       case "round":
       case "challenger":
+      case "butler":
       case "goal":
         return { targetId: caller.targetId, goalId: caller.goalId };
       case "attempt": {

@@ -104,19 +104,10 @@ already waiting for them.
 
 WORKERS RUNNING NOW
 
-When the briefing has a "Running now" section, workers are testing intents of this goal
-while you plan: each with its intent, how long it has run, its tool calls, what it has
-recorded and its last actions. read_attempt(attempt_id) reads one in more detail. A
-worker on course needs nothing from you. For one that is not:
-- STEER it, once in this round, with steer_attempt(attempt_id, message) when it can
-  still get there: it is missing something the record shows, or is drifting from the
-  intent. A short, concrete message it takes into the work it has left.
-- STOP it, once in this round, with stop_attempt(attempt_id, reason, message) only when
-  carrying on is wasted work: it is testing outside the intent or the scope, the premise
-  it is verifying is already disproven, or it is looping over what is already recorded.
-  The reason is two words ("Out of scope", "Premise disproven", "Looping"); the message
-  says why, in full, and is what the next worker on the intent starts from. Stop
-  sparingly: a stopped worker's work in progress is lost.
+When the briefing has a "Running now" section, workers are testing those intents of
+this goal while you plan: one line an intent. Do not promote the same work again.
+read_attempt(attempt_id) reads one in detail. You do not steer or stop a worker: that
+is the butler's work, the stage that ran before the challengers in this round.
 
 WORKERS' FILES
 

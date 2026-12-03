@@ -606,8 +606,13 @@ const readScope = Effect.fnUntraced(function* () {
       scope: { _tag: "intent", intentId: caller.intentId } as ReadScope,
     };
   }
-  if (caller._tag === "round" || caller._tag === "goal") {
-    // A main agent's, or the goal agent's (slice 6a): its own goal's attempts.
+  if (
+    caller._tag === "round" ||
+    caller._tag === "goal" ||
+    caller._tag === "butler"
+  ) {
+    // A main agent's, the goal agent's (slice 6a) or a round's butler's (surface tree
+    // ST3b-1): its own goal's attempts.
     return {
       targetId: caller.targetId,
       scope: { _tag: "goal", goalId: caller.goalId } as ReadScope,
@@ -616,7 +621,7 @@ const readScope = Effect.fnUntraced(function* () {
   return yield* new AttemptReadRefused({
     reason: "unauthorized",
     detail:
-      "attempts are read by a worker (its own intent's), a planner round's main agent or the goal agent (its own goal's); nothing was read",
+      "attempts are read by a worker (its own intent's), a planner round's main agent or butler, or the goal agent (its own goal's); nothing was read",
   });
 });
 

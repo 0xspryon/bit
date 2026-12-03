@@ -37,6 +37,7 @@
  * (`roles.ts`), never anything its text says.
  */
 import {
+  BUTLER_DEFINITION_ID,
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
@@ -50,6 +51,7 @@ import {
   type PromptTemplate,
 } from "@bit/contracts";
 
+import { BUTLER_DESCRIPTION } from "./agents";
 import {
   GOAL_OPENING,
   GOAL_OPENING_SPEC,
@@ -73,6 +75,9 @@ import {
   type ImporterPromptInput,
 } from "./importer";
 import {
+  BUTLER_OPENING,
+  BUTLER_OPENING_SPEC,
+  butlerOpeningValues,
   CHALLENGER_OPENING,
   CHALLENGER_OPENING_SPEC,
   CHALLENGER_STAGE_BRIEF,
@@ -330,6 +335,20 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     moments: [],
     noMomentsNote:
       "bit sends a triager one message: the claim, the cases it was tested under and the proxy requests it cites. Its rules are bit's own.",
+  },
+  {
+    id: BUTLER_DEFINITION_ID,
+    role: "butler",
+    description: BUTLER_DESCRIPTION,
+    moments: [
+      {
+        moment: "opening",
+        label: "Opening",
+        kind: "planner-butler",
+        builtIn: BUTLER_OPENING,
+        ...BUTLER_OPENING_SPEC,
+      },
+    ],
   },
 ];
 
@@ -890,10 +909,28 @@ export const roundMessage = (
     drafts: "",
   });
 
+/** The built-in definition whose opening a stage of each role renders. */
+const STAGE_DEFINITION = {
+  main: MAIN_AGENT_DEFINITION_ID,
+  challenger: CHALLENGER_DEFINITION_ID,
+  butler: BUTLER_DEFINITION_ID,
+} as const;
+
+/** The tag kind a stage's message and its task trigger carry, by role. */
+export const STAGE_MESSAGE_KIND = {
+  main: "planner-round",
+  challenger: "planner-challenger",
+  butler: "planner-butler",
+} as const satisfies Record<"main" | "challenger" | "butler", BitMessageKind>;
+
 /** What one stage of a round's chain is sent (goal-loop slice 4a). */
 export interface StageMessageInput {
-  readonly role: "main" | "challenger";
-  /** The chain's first stage gets the planner round brief; every later one the challenger stage brief. */
+  readonly role: "main" | "challenger" | "butler";
+  /**
+   * The chain's first stage gets the planner round brief; every later one the challenger
+   * stage brief. The butler, which runs before the chain, is always `first`: the brief
+   * wraps its inbox, and no drafts exist yet.
+   */
   readonly first: boolean;
   readonly round: RoundPromptInput;
   /** A challenger's one-line brief and its stage number. */
@@ -906,8 +943,9 @@ export interface StageMessageInput {
 /**
  * One stage's message: its definition's opening, then the planner round brief (first stage)
  * or the challenger stage brief (every later one), in one tag — `planner-round` for the main
- * agent, `planner-challenger` for a challenger. `templates` is the target's text for each (an
- * edit, a custom's own text, or bit's).
+ * agent, `planner-challenger` for a challenger, `planner-butler` for the butler, whose
+ * `round.briefing` is its inbox. `templates` is the target's text for each (an edit, a
+ * custom's own text, or bit's).
  */
 export const stageMessage = (
   templates: {
@@ -916,23 +954,26 @@ export const stageMessage = (
   },
   input: StageMessageInput,
 ): RoundMessage => {
-  const openingSpec =
-    input.role === "main"
-      ? momentSpec(MAIN_AGENT_DEFINITION_ID, "opening")
-      : momentSpec(CHALLENGER_DEFINITION_ID, "opening");
+  const openingSpec = momentSpec(STAGE_DEFINITION[input.role], "opening");
   const opening = render(
     templates.opening,
     openingSpec,
     input.role === "main"
       ? mainOpeningValues(input.round)
-      : challengerOpeningValues({
-          goalId: input.round.goalId,
-          budget: input.round.budget,
-          stage: input.challenger?.stage ?? 1,
-          challengerBrief: input.challenger?.challengerBrief ?? "",
-          scopeBlock: input.round.scopeBlock,
-          facts: input.round.facts,
-        }),
+      : input.role === "butler"
+        ? butlerOpeningValues({
+            goalId: input.round.goalId,
+            scopeBlock: input.round.scopeBlock,
+            facts: input.round.facts,
+          })
+        : challengerOpeningValues({
+            goalId: input.round.goalId,
+            budget: input.round.budget,
+            stage: input.challenger?.stage ?? 1,
+            challengerBrief: input.challenger?.challengerBrief ?? "",
+            scopeBlock: input.round.scopeBlock,
+            facts: input.round.facts,
+          }),
   );
   const brief = input.first
     ? render(
@@ -949,7 +990,7 @@ export const stageMessage = (
         }),
       );
   const prompt = wrapBitMessage({
-    kind: input.role === "main" ? "planner-round" : "planner-challenger",
+    kind: STAGE_MESSAGE_KIND[input.role],
     framing: [opening, input.round.roundOpening ?? "", brief]
       .filter((piece) => piece !== "")
       .join("\n"),

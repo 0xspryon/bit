@@ -185,6 +185,7 @@ const testLayer = Layer.mergeAll(
 const runtime = ManagedRuntime.make(testLayer);
 
 let url = "";
+let plannerUrl = "";
 let token = "";
 let staleToken = "";
 let roundToken = "";
@@ -207,6 +208,7 @@ beforeAll(async () => {
       const endpoint = yield* ControlPlaneEndpoint;
       const credential = yield* TestCredential;
       url = endpoint.mcpUrl;
+      plannerUrl = endpoint.plannerMcpUrl;
       token = Redacted.value(credential.token);
       staleToken = Redacted.value((yield* StaleCredential).token);
       roundToken = Redacted.value((yield* RoundCredential).token);
@@ -267,6 +269,8 @@ const rpc = async (
     readonly headers?: Record<string, string>;
     readonly rawParams?: unknown;
     readonly omit?: ReadonlyArray<string>;
+    /** Another role's endpoint; the worker's when omitted. */
+    readonly url?: string;
   } = {},
 ) => {
   const body = overrides.rawParams !== undefined ? overrides.rawParams : params;
@@ -288,7 +292,7 @@ const rpc = async (
   };
   for (const key of overrides.omit ?? []) delete headers[key];
 
-  const response = await fetch(url, {
+  const response = await fetch(overrides.url ?? url, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -1089,6 +1093,47 @@ describe("record_observation over MCP", () => {
     expect(first.cases[0].actions[0]?.actorId).toBe("fixed");
     expect(first.cases[0].actions[0]?.requestCount).toBe(11);
     expect(first.cases[0].testBounds).toContain("11 requests");
+  });
+
+  test("a call of a tool the main agent no longer has is answered at its endpoint with whose duty it is now — after the credential, per role, and never as 'not found' (surface tree ST3b-1)", async () => {
+    for (const name of ["steer_attempt", "stop_attempt"]) {
+      const call = { name, arguments: { attempt_id: "attempt-1" } };
+
+      // The main agent's endpoint, with a round's credential: a tool result that says
+      // nothing was done and names the butler. A resumed session that remembers the name
+      // reads a reason, where "tool not found" reads as a typo to retry.
+      const answered = await rpc("tools/call", call, roundToken, {
+        url: plannerUrl,
+      });
+      expect(answered.status).toBe(200);
+      expect(answered.body?.["error"]).toBeUndefined();
+      const result = payloadOf(answered.body);
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain(name);
+      expect(result.text).toContain("the butler's duty");
+
+      // The credential is still checked first: no bearer, no sentence.
+      const unauthenticated = await rpc("tools/call", call, null, {
+        url: plannerUrl,
+      });
+      expect(unauthenticated.status).toBe(401);
+
+      // The sentence is the main agent's alone. A worker never had the tool, so its
+      // endpoint answers the name like any other it does not serve.
+      const worker = await rpc("tools/call", call);
+      expect(JSON.stringify(worker.body)).not.toContain("butler");
+      expect(payloadOf(worker.body).rpcError).toContain(name);
+    }
+
+    // A tool the main agent does have is not caught by the answer: it reaches the
+    // toolkit, whatever that then says of a round that was never recorded.
+    const kept = await rpc(
+      "tools/call",
+      { name: "list_attempts", arguments: {} },
+      roundToken,
+      { url: plannerUrl },
+    );
+    expect(JSON.stringify(kept.body)).not.toContain("the butler's duty");
   });
 
   test("the endpoint counted the authenticated requests it served", async () => {

@@ -16,8 +16,8 @@
  *
  * The block is the list, word for word: each fact as the operator approved it, numbered,
  * oldest first so a new fact is added at the end. With none it says so in one sentence. It
- * ends with one sentence on saving a new fact: every role that is given the block has
- * `register_fact`.
+ * ends with one sentence on saving a new fact for every role that has `register_fact`; the
+ * butler, which is given the block and has no such tool, gets it without that sentence.
  *
  * Browser-safe.
  */
@@ -58,11 +58,22 @@ const numbered = (body: string, index: number): string => {
     .join("\n");
 };
 
-/** The facts block for `facts`, in the order given. */
-export const factsBlock = (facts: readonly string[]): string =>
-  facts.length === 0
-    ? `${FACTS_HEADING}\n\n${NO_FACTS_SENTENCE}\n\n${SAVE_A_FACT_SENTENCE}`
-    : `${FACTS_HEADING}\n\n${FACTS_INTRO}\n\n${facts.map(numbered).join("\n\n")}\n\n${SAVE_A_FACT_SENTENCE}`;
+/**
+ * The facts block for `facts`, in the order given. `saves: false` leaves the last sentence
+ * out, for a role that is told the facts and has no `register_fact` (the butler, surface
+ * tree ST3b-1): it must not be pointed at a tool it does not have.
+ */
+export const factsBlock = (
+  facts: readonly string[],
+  options: { readonly saves?: boolean } = {},
+): string =>
+  [
+    FACTS_HEADING,
+    ...(facts.length === 0
+      ? [NO_FACTS_SENTENCE]
+      : [FACTS_INTRO, facts.map(numbered).join("\n\n")]),
+    ...(options.saves === false ? [] : [SAVE_A_FACT_SENTENCE]),
+  ].join("\n\n");
 
 /** The `facts` locked block, as a template's spec declares it. */
 export const FACTS_BLOCK = {

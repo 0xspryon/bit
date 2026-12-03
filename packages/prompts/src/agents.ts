@@ -14,6 +14,7 @@
  * Browser-safe: no imports beyond the contracts.
  */
 import {
+  BUTLER_DEFINITION_ID,
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
@@ -33,6 +34,10 @@ export interface AgentFileSpec {
   readonly description: string;
   readonly persona: string;
 }
+
+/** The butler's one-line purpose, in lists and pickers (surface tree ST3b-1). */
+export const BUTLER_DESCRIPTION =
+  "Runs first in a round when a worker is running or a note waits: steers or stops workers going astray and resolves housekeeping notes.";
 
 /** The importer's name, as `import_sessions.agent_id` records it. */
 export const IMPORTER_AGENT_NAME = "importer";
@@ -116,6 +121,14 @@ Answer once, with submit_verdict:
 Never dismiss because you could not look. Between dismissed and couldn't check, choose
 couldn't check.`,
   },
+  {
+    name: BUTLER_DEFINITION_ID,
+    role: "butler",
+    description: BUTLER_DESCRIPTION,
+    persona: `You are the planner's housekeeper. You keep running work on course with as little
+interference as you can: you read what a worker has actually done before you judge it, you
+steer before you stop, and you leave planning to the stages that run after you.`,
+  },
 ];
 
 /** The line the system prompt ends with: where the task is (slice F). */
@@ -146,6 +159,7 @@ export const TASK_ROLES: readonly PromptRole[] = [
   "challenger",
   "main",
   "goal",
+  "butler",
 ];
 
 /* ── Files and hashes (A10 T2, T4, T5; bug-forge D) ──────────────────────────── */

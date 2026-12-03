@@ -40,6 +40,29 @@
  * resolve. A round whose main agent cannot run would conclude nothing, so it is refused
  * `harness_not_ready` naming the instance, exactly as a single-stage round was.
  *
+ * ## The butler, before the chain
+ *
+ * Stage **0** of every round is its **butler** (surface tree ST3b-1): the housekeeping the
+ * main agent used to do while planning. It is handed an **inbox** in place of the briefing —
+ * the goal's workers running now, with their control detail, and the operator's notes not
+ * yet resolved — and its tools are the ones that act on those: `steer_attempt`,
+ * `stop_attempt`, `resolve_planner_note`, `ask_operator` and the reads. It has its own
+ * endpoint (`butler/mcp`) and its own credential (`butler`), minted for its stage and revoked
+ * when its stage ends, like every stage's.
+ *
+ * - **It runs only when its inbox has something.** A round with no worker running and no
+ *   note waiting finishes the butler's row `skipped` with {@link STAGE_NOT_NEEDED} as it
+ *   opens: no session, no directory, no credential.
+ * - **It fails safe.** It is a stage like the others, so a butler that fails, or whose
+ *   session dies, is `skipped` with why and the chain carries on; what it did not finish is
+ *   in the next round's inbox, because the inbox is read from the record each round.
+ * - **The creative stages are briefed after it.** Their briefing is built again once the
+ *   butler's stage has ended — a worker it stopped is no longer "Running now", a note it
+ *   resolved is no longer listed — restricted to the round's own notes. If that read fails,
+ *   they get the briefing built before the butler ran, which is the same record a moment
+ *   older. Either way their "Running now" is one line an intent: the control detail is the
+ *   butler's alone.
+ *
  * ## How the round settles
  *
  * - The chain ran to its end: `settled` when the main agent's stage is `done`, else
@@ -69,12 +92,14 @@
  * the answer is `noLiveRound`.
  */
 import {
+  BUTLER_DEFINITION_ID,
   CHALLENGER_DEFINITION_ID,
   INTENT_KIND_LABELS,
   IntentStatus,
   MAIN_AGENT_DEFINITION_ID,
   PlanRefused,
   STAGE_FORCE_STOPPED,
+  STAGE_NOT_NEEDED,
   STAGE_STOPPED_BY_OPERATOR,
   STAGE_STOPPED_BY_SERVER,
   bitMcpServerName,
@@ -115,9 +140,12 @@ import {
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
+  butlerHasWork,
+  renderButlerInbox,
   type GoalBriefingTooLarge,
 } from "../briefing/goalBriefing";
 import {
+  STAGE_MESSAGE_KIND,
   sessionPermissions,
   renderDrafts,
   renderScopeBlock,
@@ -136,7 +164,7 @@ import { agentNamed, briefText, definitionText } from "../agent/promptTexts";
 import { intentResultOf } from "../briefing/intentResult";
 import type { WindDownWhy } from "../persistence/windDownStore";
 import { SessionTasks } from "../agent/sessionTasks";
-import { plannerTask } from "../agent/taskContent";
+import { butlerTask, plannerTask } from "../agent/taskContent";
 import { WorkerActivity } from "../run/workerActivity";
 import { thinkingOptions } from "../harness/modelOptions";
 import { HarnessResolver, type ResolvedHarness } from "../harness/resolver";
@@ -148,7 +176,11 @@ import {
   operatorScope,
   type RoundTerminalStatus,
 } from "../persistence/store";
-import { roundChainOf, type RoundChain } from "../persistence/chainStore";
+import {
+  BUTLER_STAGE,
+  roundChainOf,
+  type RoundChain,
+} from "../persistence/chainStore";
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "../mcp/credentials";
 import { McpCallCounter } from "../mcp/server";
@@ -649,11 +681,18 @@ export class PlanSupervisor extends Context.Service<
 
 /** One stage of a round's chain, as the supervisor runs it. */
 interface StagePlan {
-  /** 1-based, in chain order. */
+  /** The chain's stages are 1-based, in chain order; the butler's is {@link BUTLER_STAGE}. */
   readonly stage: number;
-  readonly kind: "challenger" | "main";
+  readonly kind: "butler" | "challenger" | "main";
   readonly agent: ChainAgent;
 }
+
+/** A stage's definition of bit's own, whose opening it is sent, by kind. */
+const STAGE_OPENING_DEFINITION = {
+  butler: BUTLER_DEFINITION_ID,
+  challenger: CHALLENGER_DEFINITION_ID,
+  main: MAIN_AGENT_DEFINITION_ID,
+} as const satisfies Record<StagePlan["kind"], string>;
 
 /** What the round began in: its first stage, once prompted. */
 interface FirstStage {
@@ -853,10 +892,26 @@ const make = Effect.fnUntraced(function* (options?: {
     readonly budget: number;
     readonly stages: readonly StagePlan[];
     readonly mainHarness: ResolvedHarness;
-    /** The main agent's briefing, its opening as the first section (goal port G2). */
-    readonly briefing: string;
+    /**
+     * The main agent's briefing, its opening as the first section (goal port G2). Built
+     * when the round opens and **again once its butler's stage has ended** (surface tree
+     * ST3b-1), so it is not `readonly`: see {@link rebrief}.
+     */
+    briefing: string;
     /** The same briefing with a challenger's opening (goal port G2). */
-    readonly challengerBriefing: string;
+    challengerBriefing: string;
+    /**
+     * The butler's inbox (surface tree ST3b-1), or `undefined` when it had nothing in it as
+     * the round opened — no worker of the goal running, no note waiting — and the butler's
+     * stage is therefore not run.
+     */
+    readonly butlerInbox: string | undefined;
+    /** What the briefing is built with, for building it again after the butler. */
+    readonly briefingOptions: {
+      readonly maxChars: number;
+      readonly opening: string;
+      readonly challengerOpening: string;
+    };
     /**
      * The planner notes the briefing listed (goal-loop slice 4b): `openRound` makes those
      * still waiting the round's set, so a note sent after this briefing was built waits for
@@ -1024,9 +1079,7 @@ const make = Effect.fnUntraced(function* (options?: {
         success: yield* definitionText(
           store,
           input.targetId,
-          plan.kind === "main"
-            ? MAIN_AGENT_DEFINITION_ID
-            : CHALLENGER_DEFINITION_ID,
+          STAGE_OPENING_DEFINITION[plan.kind],
           "opening",
         ),
       };
@@ -1037,7 +1090,10 @@ const make = Effect.fnUntraced(function* (options?: {
 
       // 2. Where it runs.
       let resolved: ResolvedHarness = ctx.mainHarness;
-      if (plan.kind === "challenger") {
+      // The butler's pill was resolved when the round opened — its own, or the main
+      // agent's — and is resolved to a harness here like a challenger's: one that cannot
+      // be had skips the butler, it does not refuse the round.
+      if (plan.kind !== "main") {
         const chosen = yield* Effect.result(
           resolver.resolve(pillInstanceId(plan.agent.pill)),
         );
@@ -1083,8 +1139,10 @@ const make = Effect.fnUntraced(function* (options?: {
         return yield* skip(
           `the earlier stages' drafts or the target's facts could not be read: ${earlier.failure.message}`,
         );
+      // The butler's stage is not one of the chain's: it leaves no draft, and a creative
+      // stage is not handed it as an earlier stage.
       const before = earlier.success.stages.filter(
-        (stage) => stage.stage < plan.stage,
+        (stage) => stage.stage < plan.stage && stage.kind !== "butler",
       );
       const handed: StageDrafts[] = before.map((stage) => ({
         stage: stage.stage,
@@ -1115,7 +1173,7 @@ const make = Effect.fnUntraced(function* (options?: {
         (sum, draft) => sum + draft.suggestions.length,
         0,
       );
-      const first = plan.stage === 1;
+      const first = plan.kind === "butler" || plan.stage === 1;
       // The steers queued while the challengers ran, taken under the lock for the main
       // agent's opening. One that lands after this is delivered once it is prompted.
       const queuedSteers =
@@ -1134,13 +1192,18 @@ const make = Effect.fnUntraced(function* (options?: {
             goalId: input.goalId,
             budget: ctx.budget,
             briefing:
-              plan.kind === "main" ? ctx.briefing : ctx.challengerBriefing,
+              plan.kind === "main"
+                ? ctx.briefing
+                : plan.kind === "butler"
+                  ? (ctx.butlerInbox ?? "")
+                  : ctx.challengerBriefing,
             scopeBlock: ctx.scopeBlock,
             // Only the main agent carries the goal agent's directive: it is the one that
             // acts on it.
             directive: plan.kind === "main" ? input.directive : undefined,
             queuedSteers,
-            workerSkills: ctx.workerSkills,
+            // The index of worker skills is for the stage that creates intents.
+            workerSkills: plan.kind === "butler" ? [] : ctx.workerSkills,
             facts: earlier.success.facts.facts.map((fact) => fact.body),
             // The round's opening is the briefing's first section (goal port G2), not a
             // block before it.
@@ -1258,14 +1321,22 @@ const make = Effect.fnUntraced(function* (options?: {
             roundId,
             roundFence: authority.writeFence,
           })
-        : credentials.issue({
-            _tag: "challenger",
-            targetId: input.targetId,
-            goalId: input.goalId,
-            roundId,
-            stage: plan.stage,
-            roundFence: authority.writeFence,
-          });
+        : plan.kind === "butler"
+          ? credentials.issue({
+              _tag: "butler",
+              targetId: input.targetId,
+              goalId: input.goalId,
+              roundId,
+              roundFence: authority.writeFence,
+            })
+          : credentials.issue({
+              _tag: "challenger",
+              targetId: input.targetId,
+              goalId: input.goalId,
+              roundId,
+              stage: plan.stage,
+              roundFence: authority.writeFence,
+            });
       // Counted when this scope closes, beside the revocation the mint registered.
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -1276,7 +1347,12 @@ const make = Effect.fnUntraced(function* (options?: {
       const registered = yield* Effect.result(
         Effect.acquireRelease(
           harness.registerMcpServer(session.id, serverName, {
-            url: plan.kind === "main" ? urls.plannerMcp : urls.challengerMcp,
+            url:
+              plan.kind === "main"
+                ? urls.plannerMcp
+                : plan.kind === "butler"
+                  ? urls.butlerMcp
+                  : urls.challengerMcp,
             headers: {
               authorization: Redacted.make(
                 `Bearer ${Redacted.value(credential.token)}`,
@@ -1353,19 +1429,30 @@ const make = Effect.fnUntraced(function* (options?: {
         const key =
           plan.kind === "main"
             ? `round:${roundId}`
-            : `challenger:${roundId}:${String(plan.stage)}`;
+            : plan.kind === "butler"
+              ? `butler:${roundId}`
+              : `challenger:${roundId}:${String(plan.stage)}`;
         const briefing = message.brief ?? "";
         yield* Effect.acquireRelease(
           tasks.register({
             key,
             role: plan.kind,
-            read: plannerTask(store, {
-              role: plan.kind,
-              goalId: input.goalId,
-              roundId,
-              stage: plan.stage,
-              briefing,
-            }),
+            // The butler's task is its inbox alone, at one revision (`taskContent.ts`).
+            read:
+              plan.kind === "butler"
+                ? butlerTask(store, {
+                    goalId: input.goalId,
+                    roundId,
+                    stage: plan.stage,
+                    briefing,
+                  })
+                : plannerTask(store, {
+                    role: plan.kind,
+                    goalId: input.goalId,
+                    roundId,
+                    stage: plan.stage,
+                    briefing,
+                  }),
           }),
           (registration) => registration.release,
         );
@@ -1381,9 +1468,7 @@ const make = Effect.fnUntraced(function* (options?: {
       const prompted = yield* Effect.result(
         harness.prompt(
           session.id,
-          taskReadyMessage(
-            plan.kind === "main" ? "planner-round" : "planner-challenger",
-          ),
+          taskReadyMessage(STAGE_MESSAGE_KIND[plan.kind]),
         ),
       );
       if (prompted._tag === "Failure")
@@ -1610,14 +1695,20 @@ const make = Effect.fnUntraced(function* (options?: {
     const mainCalls = yield* calls.countFor(roundScope);
     let toolCallsSeen = mainCalls;
     for (const plan of ctx.stages) {
-      if (plan.kind !== "challenger") continue;
+      if (plan.kind === "main") continue;
       toolCallsSeen += yield* calls.countFor(
-        callerScopeOf({
-          _tag: "challenger",
-          targetId: input.targetId,
-          roundId,
-          stage: plan.stage,
-        }),
+        plan.kind === "butler"
+          ? callerScopeOf({
+              _tag: "butler",
+              targetId: input.targetId,
+              roundId,
+            })
+          : callerScopeOf({
+              _tag: "challenger",
+              targetId: input.targetId,
+              roundId,
+              stage: plan.stage,
+            }),
       );
     }
     const row = yield* Effect.result(store.loadRound(roundId));
@@ -1703,6 +1794,45 @@ const make = Effect.fnUntraced(function* (options?: {
     }
     return { status, grants, toolCallsSeen };
   });
+
+  /**
+   * Builds the creative stages' briefing again, once the round's butler has ended (surface
+   * tree ST3b-1): what it stopped is no longer running and what it resolved is no longer
+   * waiting. Restricted to **the round's own notes** — a note sent while the butler ran is
+   * the next round's, and this round's main agent could not resolve it.
+   *
+   * Never fails the round: a read that fails, or a briefing now over the ceiling, leaves the
+   * stages the briefing built before the butler ran, logged. Not under the round's wind
+   * lock — it prompts nothing.
+   */
+  const rebrief = (
+    ctx: RoundContext,
+    store: ObservationStore["Service"],
+  ): Effect.Effect<void> =>
+    buildGoalBriefing(ctx.input.goalId, ctx.briefingOptions.maxChars, {
+      opening: ctx.briefingOptions.opening,
+      challengerOpening: ctx.briefingOptions.challengerOpening,
+      running: "lines",
+      noteIds: new Set(ctx.notes),
+    }).pipe(
+      Effect.provideService(ObservationStore, store),
+      (built) =>
+        Option.isSome(activity)
+          ? Effect.provideService(built, WorkerActivity, activity.value)
+          : built,
+      Effect.map((built) => {
+        ctx.briefing = built.rendered;
+        ctx.challengerBriefing = built.challengerRendered ?? built.rendered;
+      }),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning(
+              "a round's briefing could not be built again after its butler ran; its stages are handed the one built before",
+              { roundId: ctx.roundId, cause },
+            ),
+      ),
+    );
 
   /**
    * The round's fiber: open the row, run every stage, settle. The gate is answered once the
@@ -1835,7 +1965,8 @@ const make = Effect.fnUntraced(function* (options?: {
           roundId,
           targetId: input.targetId,
           goalId: input.goalId,
-          stages: ctx.stages.length,
+          // The chain's stages, as the contract says: the butler runs before the chain.
+          stages: ctx.stages.filter((plan) => plan.kind !== "butler").length,
           budget: ctx.budget,
           startedAtSequence: authority.startedAtSequence,
           briefingChars: ctx.briefing.length,
@@ -1861,6 +1992,22 @@ const make = Effect.fnUntraced(function* (options?: {
         };
 
         for (const plan of ctx.stages) {
+          if (plan.kind === "butler" && ctx.butlerInbox === undefined) {
+            // A quiet round: nothing running, no note waiting. The butler's row says so
+            // and nothing is opened for it. The caller is answered by the stage after it,
+            // as it was before this role existed.
+            yield* store
+              .finishStage(roundId, plan.stage, "skipped", STAGE_NOT_NEEDED)
+              .pipe(
+                Effect.catch((failure) =>
+                  Effect.logError(
+                    "a round's butler stage, which had nothing to do, could not be recorded as skipped; the round's end closes it",
+                    { roundId, detail: failure.message },
+                  ),
+                ),
+              );
+            continue;
+          }
           const result = yield* runStage(
             ctx,
             store,
@@ -1873,6 +2020,9 @@ const make = Effect.fnUntraced(function* (options?: {
           // begun, and the next stage carries on.
           yield* answer();
           if (plan.kind === "main") mainDone = result._tag === "done";
+          // Whatever the butler came to, the stages after it are briefed from the record
+          // as it left it.
+          if (plan.kind === "butler") yield* rebrief(ctx, store);
         }
         ending = { _tag: "waited" };
       }).pipe(
@@ -1978,11 +2128,24 @@ const make = Effect.fnUntraced(function* (options?: {
     // onto the snapshot too, so a challenger's draft limit is the same number.
     const budget = Math.max(1, Math.min(settings.intentsPerRound, ceiling));
     const chain: RoundChain = { ...settings, intentsPerRound: budget };
-    const stages: StagePlan[] = chain.plannerChain.map((agent, index) => ({
-      stage: index + 1,
-      kind: index === chain.plannerChain.length - 1 ? "main" : "challenger",
-      agent,
-    }));
+    const stages: StagePlan[] = [
+      // The butler first, when this round's snapshot names one (every round since surface
+      // tree ST3b-1): whether it runs is decided from its inbox, below.
+      ...(chain.butler === undefined
+        ? []
+        : [
+            {
+              stage: BUTLER_STAGE,
+              kind: "butler" as const,
+              agent: { ...chain.butler, brief: "" },
+            },
+          ]),
+      ...chain.plannerChain.map((agent, index): StagePlan => ({
+        stage: index + 1,
+        kind: index === chain.plannerChain.length - 1 ? "main" : "challenger",
+        agent,
+      })),
+    ];
     const main = stages.at(-1);
     if (main === undefined) {
       return yield* new PlanRefused({
@@ -2097,6 +2260,9 @@ const make = Effect.fnUntraced(function* (options?: {
             {
               opening: opening.success.main,
               challengerOpening: opening.success.challenger,
+              // One line a running intent for the creative stages; the control detail is
+              // the butler's inbox (surface tree ST3b-1).
+              running: "lines",
             },
           ).pipe(Effect.provideService(ObservationStore, store), (built) =>
             Option.isSome(activity)
@@ -2197,6 +2363,16 @@ const make = Effect.fnUntraced(function* (options?: {
       // and measured against the ceiling with the main agent's (G2 fix 1).
       challengerBriefing:
         prepared.success.challengerRendered ?? prepared.success.rendered,
+      // The same read decides whether the butler runs and what it is handed: a worker of
+      // the goal running now, or a note waiting.
+      butlerInbox: butlerHasWork(prepared.success.briefing)
+        ? renderButlerInbox(prepared.success.briefing)
+        : undefined,
+      briefingOptions: {
+        maxChars: input.briefingMaxChars ?? DEFAULT_GOAL_BRIEFING_MAX_CHARS,
+        opening: opening.success.main,
+        challengerOpening: opening.success.challenger,
+      },
       notes: (prepared.success.briefing.operatorNotes ?? []).map(
         (note) => note.noteId,
       ),

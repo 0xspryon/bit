@@ -7,7 +7,12 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import type { GoalView, PlanRoundView, RoundStageView } from "@bit/contracts";
+import {
+  STAGE_NOT_NEEDED,
+  type GoalView,
+  type PlanRoundView,
+  type RoundStageView,
+} from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import TitleBar from "../../src/lib/components/TitleBar.svelte";
@@ -642,5 +647,250 @@ describe("a goal the planner finished (A9 H1c2)", () => {
     );
     expect(record).toContain("“Rounds 7 and 8 drafted nothing new.”");
     expect(record).toContain("Main agent, round 8");
+  });
+});
+
+/**
+ * The butler in the stage list (surface tree ST3b-1): stage 0, before the chain. It is named
+ * by itself, never counted as one of the chain's stages, and a butler with an empty inbox
+ * reads "skipped · nothing to do" — not one of the round's skipped stages, since nothing
+ * failed.
+ */
+describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
+  const butler = (over: Partial<RoundStageView> = {}): RoundStageView =>
+    stage({
+      stage: 0,
+      kind: "butler",
+      definitionId: "butler",
+      brief: "",
+      requested: { harness: null, model: "claude-opus-5", thinking: null },
+      ran: {
+        instanceId: "claude-code",
+        providerId: "anthropic",
+        modelId: "claude-opus-5",
+        thinking: null,
+      },
+      harnessSessionId: "ses_butler",
+      drafts: 0,
+      messageChars: 400,
+      ...over,
+    });
+  const main = (over: Partial<RoundStageView> = {}): RoundStageView =>
+    stage({
+      stage: 2,
+      kind: "main",
+      definitionId: "main-agent",
+      brief: "",
+      given: { drafts: 1, suggestions: 0 },
+      drafts: 0,
+      ...over,
+    });
+  const notNeeded = butler({
+    status: "skipped",
+    failure: STAGE_NOT_NEEDED,
+    ran: null,
+    harnessSessionId: null,
+    startedAt: null,
+    messageChars: 0,
+  });
+  const round = (
+    roundId: string,
+    number: number,
+    first: RoundStageView,
+    over: Partial<PlanRoundView> = {},
+  ): PlanRoundView =>
+    planRoundView({
+      roundId,
+      number,
+      intentsAdded: 1,
+      budget: 3,
+      stages: [first, stage({ stage: 1 }), main()],
+      ...over,
+    });
+  const RAN = round("rnd_ran", 4, butler());
+  const QUIET_BUTLER = round("rnd_quiet", 3, notNeeded);
+  const FAILED = round(
+    "rnd_failed",
+    2,
+    butler({
+      status: "skipped",
+      failure: "its session on Claude Code failed: the process is gone.",
+    }),
+  );
+  const openWith = async (rounds: PlanRoundView[]) => {
+    const opened = await openPlanner();
+    opened.fake.onGoalRounds = () => ok({ rounds });
+    await opened.app.loadPlanRounds("goal_1");
+    for (let index = 0; index < 3; index += 1) await settle();
+    return opened;
+  };
+  const roundRows = () =>
+    [...document.querySelectorAll(".rounds .round")].map((each) => text(each));
+  const steps = () =>
+    [...document.querySelectorAll(".stepper .step")].map((each) => text(each));
+  const panelTabs = () =>
+    [...document.querySelectorAll(".stage-tabs .tab")].map((each) =>
+      text(each),
+    );
+
+  test("the round list names a butler that ran beside the chain's count, says nothing of one with an empty inbox, and counts only a failed one as skipped", async () => {
+    await openWith([RAN, QUIET_BUTLER, FAILED]);
+    const rows = roundRows();
+    expect(rows[0]).toContain("butler + 2 stages");
+    expect(rows[0]).not.toContain("skipped");
+    // An empty inbox: the chain's two stages, and no "1 skipped".
+    expect(rows[1]).toContain("2 stages");
+    expect(rows[1]).not.toContain("butler +");
+    expect(rows[1]).not.toContain("skipped");
+    expect(rows[2]).toContain("butler + 2 stages · 1 skipped");
+    // The strip still draws every stage, the butler's first.
+    expect(
+      [...document.querySelectorAll(".rounds .round")].map((each) =>
+        [...each.querySelectorAll(".segment")].map((segment) =>
+          segment.className.replace(/svelte-\S+/g, "").trim(),
+        ),
+      ),
+    ).toEqual([
+      ["segment done", "segment done", "segment done"],
+      ["segment skipped", "segment done", "segment done"],
+      ["segment skipped", "segment done", "segment done"],
+    ]);
+  });
+
+  test("the stepper leads with the Butler; its panels are Transcript and Inbox, and its marker says it was given its inbox", async () => {
+    await openWith([RAN]);
+    expect(steps()).toEqual([
+      // On Claude Code the butler runs with its tools pre-approved, not with full access:
+      // its row carries no mark.
+      "Butler butler Claude Code › Claude Opus 5 › Default · done",
+      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default (full access) · done",
+      "Main agent main-agent Pi › GPT-5.6 Luna › Default (full access) · done",
+    ]);
+    // The chain's markers do not count the butler as an earlier stage.
+    expect(text(document.querySelector(".marker") ?? document)).toBe(
+      "Main agent · fresh session · input: the briefing + Challenger 1's drafts (1)",
+    );
+    expect(panelTabs()).toEqual(["Transcript", "Promoted · 2", "Briefing"]);
+    // On the main agent's Promoted panel, picking the butler falls back to its transcript.
+    click(button("Promoted"));
+    await settle();
+    click(button("Butler"));
+    for (let index = 0; index < 3; index += 1) await settle();
+    expect(panelTabs()).toEqual(["Transcript", "Inbox"]);
+    expect(
+      document.querySelector(".stage-tabs .tab.selected")?.textContent?.trim(),
+    ).toBe("Transcript");
+    expect(text(document.querySelector(".marker") ?? document)).toBe(
+      "Butler · fresh session · input: its inbox — the workers running now and your unresolved notes",
+    );
+    expect(text()).not.toContain("Its brief:");
+    click(button("Inbox"));
+    for (let index = 0; index < 3; index += 1) await settle();
+    expect(text(document.querySelector("#stage-panel") ?? document)).toContain(
+      "Exactly what this stage was sent, stored when it ran",
+    );
+  });
+
+  test("a butler with an empty inbox reads skipped · nothing to do, and says why in plain words — no warning, no failure", async () => {
+    const { fake } = await openWith([QUIET_BUTLER]);
+    fake.onStageNarration = (_b, _t, _g, roundId) =>
+      ok(
+        roundNarration({
+          roundId,
+          source: "none",
+          note: "The butler had nothing to do this round: no worker of this goal was running and no operator note was waiting. No session was opened, so there is no transcript.",
+          items: [],
+        }),
+      );
+    fake.onStageBriefing = (_b, _t, _g, roundId, number) =>
+      ok({ roundId, stage: number, text: "", chars: 0 });
+    expect(steps()[0]).toBe(
+      "Butler butler Claude Code › Claude Opus 5 › Default · skipped · nothing to do",
+    );
+    click(button("Butler"));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const panel = () =>
+      text(document.querySelector("#stage-panel") ?? document);
+    expect(panel()).toContain(
+      "Not run this round: no worker of this goal was running and no note of yours was waiting. The round went straight to its chain.",
+    );
+    expect(document.querySelector("#stage-panel .skipped")).toBeNull();
+    expect(panel()).not.toContain("Skipped:");
+    expect(text(document.querySelector(".marker") ?? document)).toBe(
+      "Butler · no session: nothing to do",
+    );
+    // Said once: the server's own sentence for the missing transcript is not repeated.
+    expect(panel()).not.toContain("had nothing to do this round");
+    expect(
+      document.querySelector("#stage-panel .stage-empty .hint"),
+    ).toBeNull();
+    click(button("Inbox"));
+    for (let index = 0; index < 3; index += 1) await settle();
+    expect(panel()).toContain(
+      "Nothing was sent: the butler had nothing to do, so no session was started.",
+    );
+  });
+
+  test("a butler that failed says why, and that the round carried on with what it left for the next one", async () => {
+    await openWith([FAILED]);
+    expect(steps()[0]).toBe(
+      "Butler butler Claude Code › Claude Opus 5 › Default · skipped after a failure",
+    );
+    click(button("Butler"));
+    for (let index = 0; index < 3; index += 1) await settle();
+    expect(
+      text(document.querySelector("#stage-panel .skipped") ?? document),
+    ).toBe(
+      "Skipped: its session on Claude Code failed: the process is gone. The round carried on with its chain; what the butler did not finish waits for the next round.",
+    );
+  });
+
+  test("a round whose chain is the main agent alone reads butler + main agent when its butler ran, and main agent only when it had nothing to do", async () => {
+    const alone = (
+      roundId: string,
+      number: number,
+      first: RoundStageView,
+    ): PlanRoundView =>
+      planRoundView({
+        roundId,
+        number,
+        intentsAdded: 1,
+        budget: 3,
+        stages: [first, main({ stage: 1 })],
+      });
+    await openWith([
+      alone("rnd_a", 3, butler()),
+      alone("rnd_b", 2, notNeeded),
+      alone(
+        "rnd_c",
+        1,
+        butler({ status: "skipped", failure: "its session failed." }),
+      ),
+    ]);
+    const shapes = [...document.querySelectorAll(".rounds .round-shape")].map(
+      (each) => text(each),
+    );
+    expect(shapes).toEqual([
+      "butler + main agent",
+      "main agent only",
+      "butler + main agent · 1 skipped",
+    ]);
+  });
+
+  test("while the butler runs the round list says Butler, not a place in the chain", async () => {
+    await openWith([
+      round("rnd_live", 5, butler({ status: "running", endedAt: null }), {
+        status: "running",
+        endedAt: null,
+        intentsAdded: 0,
+        stages: [
+          butler({ status: "running", endedAt: null }),
+          stage({ stage: 1, status: "waiting", startedAt: null, ran: null }),
+          main({ status: "waiting", startedAt: null, ran: null }),
+        ],
+      }),
+    ]);
+    expect(roundRows()[0]).toContain("Butler · nothing promoted yet");
+    expect(roundRows()[0]).toContain("butler + 2 stages");
   });
 });

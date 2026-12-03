@@ -5276,7 +5276,9 @@ const fleetHandlers = HttpApiBuilder.group(
                   label:
                     stage.kind === "main"
                       ? "The main agent"
-                      : `Challenger ${String(stage.stage)}`,
+                      : stage.kind === "butler"
+                        ? "The butler"
+                        : `Challenger ${String(stage.stage)}`,
                   status: stage.status,
                   failure: stage.failure,
                 },

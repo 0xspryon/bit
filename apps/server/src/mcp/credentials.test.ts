@@ -348,6 +348,80 @@ describe("revocation", () => {
     expect(outcome.after.attempt).toBeUndefined();
   });
 
+  test("the butler's grant is its round's own, in its own scope, and its stage's end revokes it alone (surface tree ST3b-1)", async () => {
+    const BUTLER = {
+      _tag: "butler" as const,
+      targetId: "target-1",
+      goalId: "goal-1",
+      roundId: "rnd_1",
+      roundFence: 0,
+    };
+    const CHALLENGER = {
+      _tag: "challenger" as const,
+      targetId: "target-1",
+      goalId: "goal-1",
+      roundId: "rnd_1",
+      stage: 1,
+      roundFence: 0,
+    };
+    const outcome = await withCredentials((credentials) =>
+      Effect.gen(function* () {
+        const butler = yield* credentials.issue(BUTLER);
+        const other = yield* credentials.issue({ ...BUTLER, roundId: "rnd_2" });
+        const challenger = yield* credentials.issue(CHALLENGER);
+        const round = yield* credentials.issue(ROUND);
+        const resolveAll = Effect.all({
+          butler: credentials.resolve(Redacted.value(butler.token)),
+          other: credentials.resolve(Redacted.value(other.token)),
+          challenger: credentials.resolve(Redacted.value(challenger.token)),
+          round: credentials.resolve(Redacted.value(round.token)),
+        });
+        const before = yield* resolveAll;
+        // A challenger's stage number revokes no butler, and the round's own revocation
+        // is for the main agent's grant alone.
+        const asStageOne = yield* credentials.revokeStage("rnd_1", 1);
+        const afterStageOne = yield* resolveAll;
+        const asButler = yield* credentials.revokeStage("rnd_1", 0);
+        const afterButler = yield* resolveAll;
+        const again = yield* credentials.revokeStage("rnd_1", 0);
+        // With no stage named: every stage before the main agent's, of that round only.
+        const reissued = yield* credentials.issue(BUTLER);
+        const whole = yield* credentials.revokeStage("rnd_1");
+        return {
+          before,
+          asStageOne,
+          afterStageOne,
+          asButler,
+          afterButler,
+          again,
+          whole,
+          reissued: yield* credentials.resolve(Redacted.value(reissued.token)),
+          after: yield* resolveAll,
+        };
+      }),
+    );
+
+    expect(outcome.before.butler).toMatchObject({
+      _tag: "butler",
+      callerScope: "target-1/butler/rnd_1",
+      goalId: "goal-1",
+      roundId: "rnd_1",
+    });
+    expect(outcome.before.other?.callerScope).toBe("target-1/butler/rnd_2");
+    expect(outcome.asStageOne).toBe(1);
+    expect(outcome.afterStageOne.challenger).toBeUndefined();
+    expect(outcome.afterStageOne.butler?._tag).toBe("butler");
+    expect(outcome.asButler).toBe(1);
+    expect(outcome.afterButler.butler).toBeUndefined();
+    expect(outcome.afterButler.other?._tag).toBe("butler");
+    expect(outcome.afterButler.round?._tag).toBe("round");
+    expect(outcome.again).toBe(0);
+    expect(outcome.whole).toBe(1);
+    expect(outcome.reissued).toBeUndefined();
+    expect(outcome.after.other?._tag).toBe("butler");
+    expect(outcome.after.round?._tag).toBe("round");
+  });
+
   test("an id of the wrong kind revokes nothing", async () => {
     // The ids are deliberately the same string: a revocation matches on the tag as well,
     // so "revoke the round called X" cannot reach "the goal called X".

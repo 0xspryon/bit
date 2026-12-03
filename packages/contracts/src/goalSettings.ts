@@ -45,6 +45,12 @@ export const GOAL_AGENT_DEFINITION_ID = "goal-agent";
 /** The triager's definition id (findings loop F4): checks a positive against its citations. */
 export const TRIAGER_DEFINITION_ID = "triager";
 
+/**
+ * The butler's definition id (surface tree ST3b-1): the planner round's housekeeping stage,
+ * which runs before the challengers when a worker of the goal runs or a note waits.
+ */
+export const BUTLER_DEFINITION_ID = "butler";
+
 /** The most challengers one chain holds, before its main agent. */
 export const MAX_CHALLENGERS = 6;
 /** The longest one-line brief a challenger takes, in characters. */
@@ -164,6 +170,17 @@ export const builtInTriager = (): WorkerChoice => ({
 });
 
 /**
+ * The butler a new record names (surface tree ST3b-1): bit's built-in definition on the
+ * default pill, which for this one role means **the main agent's pill**
+ * ({@link butlerPillFor}) — housekeeping decides what a worker loses, so it gets the
+ * careful model unless the operator picks another.
+ */
+export const builtInButler = (): WorkerChoice => ({
+  definitionId: BUTLER_DEFINITION_ID,
+  pill: defaultModelPill(),
+});
+
+/**
  * What bit does when a harness compacts one of the goal's sessions (findings loop PC). Both
  * are **stamped on an attempt when it starts**: a change here applies to the attempts
  * started after it, and never to one already running, so every attempt ran under one
@@ -245,6 +262,16 @@ const GoalSettingsFields = Schema.Struct({
    */
   triager: WorkerChoice.pipe(
     Schema.withDecodingDefaultKey(Effect.sync(() => builtInTriager())),
+  ),
+  /**
+   * The planner round's housekeeping stage (surface tree ST3b-1): the agent that steers or
+   * stops stray workers and resolves housekeeping notes before the challengers run, and
+   * where it runs. A pill that names nothing follows the main agent's
+   * ({@link butlerPillFor}). A record stored before it existed reads the built-in one. Like
+   * the chain, a change applies from the goal's next round.
+   */
+  butler: WorkerChoice.pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => builtInButler())),
   ),
   /**
    * After a compaction (findings loop PC): whether bit re-sends a session's state, and after
@@ -726,6 +753,44 @@ export const goalSettingsCheck = (
       ),
     );
   }
+  const butlerRole = roleOf(settings.butler.definitionId);
+  if (catalogue === undefined) {
+    // No roles are judged without the loaded set (`roleOf`).
+  } else if (butlerRole === undefined) {
+    add(
+      "butler.definitionId",
+      `The butler names ${quoted(settings.butler.definitionId)}, which is not in this target's loaded agent definitions.`,
+    );
+  } else if (butlerRole !== "butler") {
+    add(
+      "butler.definitionId",
+      `The butler names ${quoted(settings.butler.definitionId)}, a ${butlerRole} agent, not a butler.`,
+    );
+  }
+  // Its pill is checked as it will run (`butlerPillFor`): one that names nothing is the main
+  // agent's, which the chain's own check covers, so it is not judged a second time here.
+  const butlerPill = settings.butler.pill;
+  if (
+    catalogue !== undefined &&
+    (butlerPill.harness !== null ||
+      butlerPill.model !== null ||
+      butlerPill.thinking !== null)
+  ) {
+    problems.push(
+      ...pillProblems(
+        butlerPill.harness !== null || butlerPill.model !== null
+          ? butlerPill
+          : {
+              ...(settings.plannerChain.at(-1)?.pill ?? defaultModelPill()),
+              thinking: butlerPill.thinking,
+            },
+        "butler.pill",
+        "The butler",
+        catalogue.instances,
+        scope.previous?.butler.pill,
+      ),
+    );
+  }
   const whole = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
   if (
@@ -823,6 +888,10 @@ export const normalizedGoalSettings = <S extends GoalSettingsShape>(
     ...settings.triager,
     pill: normalizedPill(settings.triager.pill),
   },
+  butler: {
+    ...settings.butler,
+    pill: normalizedPill(settings.butler.pill),
+  },
 });
 
 /** The main agent of a chain: the last entry, which validation guarantees is the main agent. */
@@ -832,6 +901,20 @@ export const mainAgentOf = (settings: GoalSettings): ChainAgent | undefined =>
 /** The challengers of a chain: everything before the main agent. */
 export const challengersOf = (settings: GoalSettings): readonly ChainAgent[] =>
   settings.plannerChain.slice(0, -1);
+
+/**
+ * The pill a butler actually runs on (surface tree ST3b-1): its own when it names a harness
+ * or a model, else **the main agent's** — with the butler's own thinking level kept when it
+ * set only that. One function for the round, the settings check's words and the form's pill.
+ */
+export const butlerPillFor = (
+  settings: Pick<GoalSettings, "butler" | "plannerChain">,
+): ModelPill => {
+  const pill = settings.butler.pill;
+  if (pill.harness !== null || pill.model !== null) return pill;
+  const main = settings.plannerChain.at(-1)?.pill ?? defaultModelPill();
+  return pill.thinking === null ? main : { ...main, thinking: pill.thinking };
+};
 
 /** The main agent's chain entry on the server's defaults. */
 export const builtInMainAgent = (): ChainAgent => ({
@@ -882,6 +965,7 @@ export const builtInGoalSettings = (): GoalSettings => ({
   planAutomatically: true,
   maxConcurrent: 1,
   triager: builtInTriager(),
+  butler: builtInButler(),
   compaction: builtInCompaction(),
   workerObservations: DEFAULT_WORKER_OBSERVATIONS,
 });
@@ -944,7 +1028,8 @@ const sectionValue = (
     case "goal_agent":
       return settings.goalAgent;
     case "planner_chain":
-      return settings.plannerChain;
+      // The butler is the chain's stage before the challengers (surface tree ST3b-1).
+      return [settings.plannerChain, settings.butler];
     case "planner":
       return [
         settings.intentsPerRound,
@@ -1004,6 +1089,7 @@ export const AgentDefinitionRole = Schema.Literals([
   "worker",
   "goal",
   "triager",
+  "butler",
 ]);
 export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
 
@@ -1051,6 +1137,7 @@ export const missingAgentDefinitions = (
     ...settings.plannerChain.map((agent) => agent.definitionId),
     settings.defaultWorker.definitionId,
     settings.triager.definitionId,
+    settings.butler.definitionId,
   ];
   return named.filter(
     (id, index) => !known.has(id) && named.indexOf(id) === index,

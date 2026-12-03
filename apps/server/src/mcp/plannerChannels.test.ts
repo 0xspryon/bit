@@ -10,14 +10,25 @@
  *
  * The tests run in order and share one file: the round's set and the counts build up.
  */
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { builtInGoalSettings } from "@bit/contracts";
+import {
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+  Scope,
+} from "effect";
 
 import { buildGoalBriefing } from "../briefing/goalBriefing";
+import { roundChainOf } from "../persistence/chainStore";
 import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
@@ -193,7 +204,7 @@ const testLayer = Layer.mergeAll(
 
 const runtime = ManagedRuntime.make(testLayer);
 
-let urls = { planner: "", challenger: "", goal: "" };
+let urls = { planner: "", challenger: "", goal: "", butler: "" };
 let seeded: Seeded["Service"];
 
 beforeAll(async () => {
@@ -204,6 +215,7 @@ beforeAll(async () => {
         planner: endpoint.plannerMcpUrl,
         challenger: endpoint.challengerMcpUrl,
         goal: endpoint.goalMcpUrl,
+        butler: endpoint.butlerMcpUrl,
       };
       seeded = yield* Seeded;
     }),
@@ -727,5 +739,257 @@ describe("a note sent while a round runs", () => {
     });
     expect(answer.isError).toBe(false);
     expect(answer.data["disposition"]).toBe("waiting");
+  });
+});
+
+/* ── The butler's two channel tools (surface tree ST3b-1) ────────────────────── */
+
+/**
+ * A round's butler resolves the **housekeeping** notes and leaves the direction notes to the
+ * main agent. Both write under the round's own note set and its own question limit, each
+ * with its own credential at its own endpoint: what one resolved the other finds resolved,
+ * and what one left the round still cannot conclude over.
+ */
+describe("the butler's channel tools (surface tree ST3b-1)", () => {
+  const BUTLER_ROUND = "rnd-b1";
+  let butlerToken = "";
+  let mainToken = "";
+  let housekeeping = "";
+  let direction = "";
+  let lateNote = "";
+  const grants = Effect.runSync(Scope.make());
+
+  const butler = (name: string, args: Record<string, unknown>) =>
+    call(urls.butler, butlerToken, name, args);
+  const itsMain = (name: string, args: Record<string, unknown>) =>
+    call(urls.planner, mainToken, name, args);
+
+  beforeAll(async () => {
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        // OTHER_GOAL's first note is a direction ("Another goal's idea."); this one is
+        // housekeeping. Both wait when the round opens, so the round takes both.
+        const kept = yield* store.plannerNotes(OTHER_GOAL);
+        direction = kept.find((note) => note.number === 1)?.noteId ?? "";
+        const sent = yield* store.sendNote(goalWriter(OTHER_GOAL), {
+          operationId: "op-note-b2",
+          text: "Tell the worker on int-b to use account B, not account A.",
+          intentIds: [],
+        });
+        housekeeping = sent.noteId;
+        const opened = yield* store.openRound(HOST, {
+          goalId: OTHER_GOAL,
+          roundId: BUTLER_ROUND,
+          budget: 3,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          notes: [direction, housekeeping],
+          chain: roundChainOf(builtInGoalSettings()),
+        });
+        const late = yield* store.sendNote(goalWriter(OTHER_GOAL), {
+          operationId: "op-note-b3",
+          text: "Sent while the round runs.",
+          intentIds: [],
+        });
+        lateNote = late.noteId;
+        const butlerGrant = yield* credentials.issue({
+          _tag: "butler",
+          targetId: TARGET,
+          goalId: OTHER_GOAL,
+          roundId: BUTLER_ROUND,
+          roundFence: opened.writeFence,
+        });
+        const roundGrant = yield* credentials.issue({
+          _tag: "round",
+          targetId: TARGET,
+          goalId: OTHER_GOAL,
+          roundId: BUTLER_ROUND,
+          roundFence: opened.writeFence,
+        });
+        butlerToken = Redacted.value(butlerGrant.token);
+        mainToken = Redacted.value(roundGrant.token);
+      }).pipe(Scope.provide(grants)),
+    );
+  });
+
+  afterAll(async () => {
+    await Effect.runPromise(Scope.close(grants, Exit.void));
+  });
+
+  test("it is offered resolve_planner_note and ask_operator, and neither of the goal agent's channel writes", async () => {
+    const names = await toolNames(urls.butler, butlerToken);
+    expect(names).toContain("resolve_planner_note");
+    expect(names).toContain("ask_operator");
+    expect(names).not.toContain("send_planner_note");
+    expect(names).not.toContain("answer_planner_question");
+    expect(names).not.toContain("record_round_disposition");
+  });
+
+  test("its tool descriptions say which notes are its own: housekeeping resolved, direction left for the main agent", async () => {
+    const listed = await rpc(urls.butler, "tools/list", {}, butlerToken);
+    const tools = (
+      listed.body?.["result"] as
+        { tools?: Array<{ name: string; description?: string }> } | undefined
+    )?.tools;
+    const resolve = tools?.find((tool) => tool.name === "resolve_planner_note");
+    const description = (resolve?.description ?? "").toLowerCase();
+    expect(description).toContain("housekeeping");
+    expect(description).toContain("leave every other note unresolved");
+    expect(description).toContain("main\nagent");
+  });
+
+  test("a note sent after the round opened and another goal's note are refused, as they are for the main agent", async () => {
+    const late = await butler("resolve_planner_note", {
+      operation_id: "op-b-late",
+      note_id: lateNote,
+      outcome: "declined",
+      reason: "Not this round's.",
+    });
+    expect(late.data["reason"]).toBe("note_not_in_round");
+    const foreign = await butler("resolve_planner_note", {
+      operation_id: "op-b-foreign",
+      note_id: seeded.midRoundNote,
+      outcome: "declined",
+      reason: "Another goal's.",
+    });
+    expect(foreign.isError).toBe(true);
+    const notes = await read((store) => store.plannerNotes(GOAL));
+    expect(
+      notes.find((note) => note.noteId === seeded.midRoundNote)?.state,
+    ).toBe("waiting");
+  });
+
+  test("it resolves the housekeeping note, naming the intent whose worker it acted on; the direction note is left, and the answer says so", async () => {
+    const adopted = await butler("resolve_planner_note", {
+      operation_id: "op-b-housekeeping",
+      note_id: housekeeping,
+      outcome: "adopted",
+      reason: "Steered the worker on int-b to account B.",
+      intent_ids: [seeded.otherIntentId],
+    });
+    expect(adopted.isError).toBe(false);
+    expect(adopted.data).toMatchObject({
+      number: 2,
+      outcome: "adopted",
+      // The direction note, by its number: still the round's to resolve.
+      unresolved_notes: [1],
+    });
+    const notes = await read((store) => store.plannerNotes(OTHER_GOAL));
+    expect(notes.find((note) => note.number === 2)).toMatchObject({
+      state: "adopted",
+      resolution: {
+        outcome: "adopted",
+        intentIds: [seeded.otherIntentId],
+        roundId: BUTLER_ROUND,
+      },
+    });
+    expect(notes.find((note) => note.number === 1)?.state).toBe("waiting");
+    // An exact retry replays; nothing is resolved twice.
+    const retried = await butler("resolve_planner_note", {
+      operation_id: "op-b-housekeeping",
+      note_id: housekeeping,
+      outcome: "adopted",
+      reason: "Steered the worker on int-b to account B.",
+      intent_ids: [seeded.otherIntentId],
+    });
+    expect(retried.data).toMatchObject({ number: 2, replayed: true });
+  });
+
+  test("the main agent finds the butler's note resolved, cannot conclude over the direction note the butler left, and concludes once it has resolved that one", async () => {
+    const again = await itsMain("resolve_planner_note", {
+      operation_id: "op-m-housekeeping",
+      note_id: housekeeping,
+      outcome: "declined",
+      reason: "Already done.",
+    });
+    expect(again.data["reason"]).toBe("note_resolved");
+    const early = await itsMain("record_round_disposition", {
+      disposition: "waiting",
+      rationale: "Nothing to add yet.",
+    });
+    expect(early.data["reason"]).toBe("notes_unresolved");
+    expect(String(early.data["detail"])).toContain("note #1");
+    expect(String(early.data["detail"])).not.toContain("note #2");
+    const resolved = await itsMain("resolve_planner_note", {
+      operation_id: "op-m-direction",
+      note_id: direction,
+      outcome: "declined",
+      reason: "Out of this goal's objective.",
+    });
+    expect(resolved.isError).toBe(false);
+    expect(resolved.data).toMatchObject({ number: 1, unresolved_notes: [] });
+  });
+
+  test("its question is the round's: recorded under the main agent's stage with the butler's own scope, counted against the round's limit of two, which the main agent shares", async () => {
+    const asked = await butler("ask_operator", {
+      operation_id: "op-b-q1",
+      question: "Is account B a test account the worker may change?",
+      why: "A note says to move the worker onto it.",
+      suggested_answers: ["Yes", "No"],
+      intent_ids: [seeded.otherIntentId],
+    });
+    expect(asked.isError).toBe(false);
+    expect(asked.data).toMatchObject({
+      asked_this_round: 1,
+      questions_remaining: 1,
+    });
+    const second = await itsMain("ask_operator", {
+      operation_id: "op-m-q2",
+      question: "Are the v2 routes in scope for this goal?",
+      why: "One draft targets v2.",
+    });
+    expect(second.data).toMatchObject({
+      asked_this_round: 2,
+      questions_remaining: 0,
+    });
+    const third = await butler("ask_operator", {
+      operation_id: "op-b-q3",
+      question: "And the admin console?",
+      why: "Curiosity.",
+    });
+    expect(third.data["reason"]).toBe("question_limit");
+    // Read from the file itself: no view carries a question's stage or scope.
+    const file = new Database(databaseFile, { readonly: true });
+    const rows = file
+      .query<{ stage: number; caller_scope: string }, [string]>(
+        "SELECT stage, caller_scope FROM planner_questions WHERE round_id = ? ORDER BY number",
+      )
+      .all(BUTLER_ROUND);
+    file.close();
+    // The built-in chain is the main agent alone, so its stage is 1; the butler's own
+    // stage, 0, is not a number the table takes.
+    expect(rows.map((row) => [row.stage, row.caller_scope])).toEqual([
+      [1, `${TARGET}/butler/${BUTLER_ROUND}`],
+      [1, `${TARGET}/round/${BUTLER_ROUND}`],
+    ]);
+  });
+
+  test("a challenger's and a worker's credential reach neither tool on the butler's endpoint", async () => {
+    const listed = await rpc(
+      urls.butler,
+      "tools/list",
+      {},
+      seeded.challengerToken,
+    );
+    expect(listed.status).toBe(401);
+    const called = await rpc(
+      urls.butler,
+      "tools/call",
+      {
+        name: "resolve_planner_note",
+        arguments: {
+          operation_id: "op-c-b",
+          note_id: lateNote,
+          outcome: "declined",
+          reason: "x",
+        },
+      },
+      seeded.goalToken,
+    );
+    expect(called.status).toBe(401);
   });
 });

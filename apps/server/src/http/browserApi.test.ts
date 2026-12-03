@@ -991,9 +991,11 @@ describe("creating a target", () => {
       { readonly: true },
     );
     try {
+      // The highest id the journal holds, not its row count: the chain's ids need not be
+      // consecutive (0040 is another branch's until the two are merged).
       const rows = database
         .query<{ n: number }, []>(
-          "SELECT COUNT(*) AS n FROM effect_sql_migrations",
+          "SELECT MAX(migration_id) AS n FROM effect_sql_migrations",
         )
         .all();
       expect(rows[0]?.n).toBe(Number(summary["appliedThrough"]));
@@ -1890,6 +1892,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
 
   test("a new target's folder is filled in, its agents/ seeded with bit's defaults and scanned", async () => {
     expect(readdirSync(join(seeded(), "agents")).sort()).toEqual([
+      "butler.md",
       "challenger.md",
       "goal-agent.md",
       "importer.md",
@@ -1906,7 +1909,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(view.body["defaultFolder"]).toBe(seeded());
     expect(view.body["error"]).toBeNull();
     expect(view.body["problems"]).toEqual([]);
-    expect(view.body["seeded"]).toMatchObject({ count: 6 });
+    expect(view.body["seeded"]).toMatchObject({ count: 7 });
     expect(
       (
         view.body["agents"] as {
@@ -1919,6 +1922,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
         (agent) => `${agent.role}:${agent.name}:${agent.label}:${agent.mark}`,
       ),
     ).toEqual([
+      "butler:butler:default:new",
       "challenger:challenger:default:new",
       "goal:goal-agent:default:new",
       "importer:importer:default:new",
@@ -1963,6 +1967,8 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
         (agent) => `${agent.name}:${agent.state}`,
       ),
     ).toEqual([
+      // Not seeded into the operator's own folder, like the triager below.
+      "butler:file_missing",
       "challenger:file_missing",
       "goal-agent:file_missing",
       "importer:file_missing",
@@ -1984,7 +1990,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "twin-b.md",
     ]);
     expect(problems[0]?.problem).toBe(
-      "role 'hacker': a role is importer, goal, main, challenger, worker or triager",
+      "role 'hacker': a role is importer, goal, main, challenger, worker, triager or butler",
     );
     expect(problems[1]?.problem).toContain("'model'");
     expect(problems[3]?.problem).toBe(
@@ -2228,7 +2234,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
   });
 
-  test("a workspace whose agents/ already holds a .md file gets only the triager's file, which no older set has", async () => {
+  test("a workspace whose agents/ already holds a .md file gets only the triager's and the butler's files, which no older set has", async () => {
     const id = "agents-existing";
     const folder = join(workspaceRoot, id, "agent_definitions", "agents");
     mkdirSync(folder, { recursive: true });
@@ -2247,13 +2253,18 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       }),
     );
     expect(created.status).toBe(200);
-    // Findings loop F4: a folder made before the triager existed has no file for it, so the
-    // one default every set needs is added once — and none of the others.
-    expect(readdirSync(folder).sort()).toEqual(["mine.md", "triager.md"]);
+    // Findings loop F4, surface tree ST3b-1: a folder made before the triager and the
+    // butler existed has no file for them, so the defaults every set needs are added once
+    // — and none of the others.
+    expect(readdirSync(folder).sort()).toEqual([
+      "butler.md",
+      "mine.md",
+      "triager.md",
+    ]);
     const view = await read(await signedIn(`/targets/${id}/agent-definitions`));
     expect(
       (view.body["agents"] as { name: string }[]).map((agent) => agent.name),
-    ).toEqual(["mine", "triager"]);
+    ).toEqual(["butler", "mine", "triager"]);
   });
 
   test("the folder routes need a session like everything else", async () => {

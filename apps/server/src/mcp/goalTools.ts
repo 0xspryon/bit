@@ -751,6 +751,37 @@ export const ListAttemptsOutcome = Schema.Struct({
   attempts: Schema.Array(GoalAttemptWire),
 });
 
+/**
+ * Every attempt of one goal, as `list_attempts` answers it for a caller scoped to that goal:
+ * the goal agent, and a round's butler (surface tree ST3b-1). One reader, so the two lists
+ * cannot come to disagree.
+ */
+export const goalAttemptsOf = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
+  Effect.gen(function* () {
+    const attempts = yield* store.attemptsForGoal(goalId);
+    const compactions = yield* store.compactionsOfAttempts(
+      attempts.map((row) => row.id),
+    );
+    return {
+      goal_id: goalId,
+      attempts: attempts.map((attempt) => ({
+        attempt_id: attempt.id,
+        intent_id: attempt.intent_id,
+        status: attempt.status,
+        provider_id: attempt.provider_id,
+        model_id: attempt.model_id,
+        started_at: attempt.started_at,
+        ended_at: attempt.ended_at,
+        recovery_disposition: attempt.recovery_disposition,
+        folder: attempt.folder,
+        compaction: attemptCompactionWire(attempt, compactions.get(attempt.id)),
+      })),
+    };
+  });
+
 export const ListAttempts = Tool.make("list_attempts", {
   description: [
     "Every attempt made under this goal, oldest first: one row per execution of one",
@@ -1794,35 +1825,9 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
 
           list_attempts: Effect.fn("list_attempts")(function* () {
             const caller = yield* goalCaller();
-            const { attempts, compactions } = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                Effect.flatMap(store.attemptsForGoal(caller.goalId), (rows) =>
-                  Effect.map(
-                    store.compactionsOfAttempts(rows.map((row) => row.id)),
-                    (found) => ({ attempts: rows, compactions: found }),
-                  ),
-                ),
+            return yield* onCallersStore(stores, caller.targetId, (store) =>
+              goalAttemptsOf(store, caller.goalId),
             );
-            return {
-              goal_id: caller.goalId,
-              attempts: attempts.map((attempt) => ({
-                attempt_id: attempt.id,
-                intent_id: attempt.intent_id,
-                status: attempt.status,
-                provider_id: attempt.provider_id,
-                model_id: attempt.model_id,
-                started_at: attempt.started_at,
-                ended_at: attempt.ended_at,
-                recovery_disposition: attempt.recovery_disposition,
-                folder: attempt.folder,
-                compaction: attemptCompactionWire(
-                  attempt,
-                  compactions.get(attempt.id),
-                ),
-              })),
-            };
           }),
 
           /*

@@ -653,6 +653,7 @@ const world = (options?: {
                 mcp: "http://127.0.0.1:9/api/v1/mcp",
                 plannerMcp: "http://127.0.0.1:9/api/v1/planner/mcp",
                 challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
+                butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
                 triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
                 goalMcp:
                   settings.goalMcp ?? "http://127.0.0.1:9/api/v1/goal/mcp",

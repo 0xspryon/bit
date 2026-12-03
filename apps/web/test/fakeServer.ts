@@ -32,6 +32,7 @@ import {
   type AgentDefinitionView,
   bareToolName,
   bitMcpServerName,
+  BUTLER_DEFINITION_ID,
   builtInGoalSettings,
   goalGlance,
   claudeCodeToolName,
@@ -487,7 +488,7 @@ export const goalView = (over: Partial<GoalView> = {}): GoalView => ({
   ...over,
 });
 
-/** The agent definitions the server lists: its five built-ins. */
+/** The agent definitions the server lists: its six built-ins. */
 export const chainDefinitions = (): AgentDefinitionView[] => [
   {
     id: CHALLENGER_DEFINITION_ID,
@@ -514,6 +515,12 @@ export const chainDefinitions = (): AgentDefinitionView[] => [
     id: TRIAGER_DEFINITION_ID,
     role: "triager",
     description: "Checks a positive against the requests it cites.",
+  },
+  {
+    id: BUTLER_DEFINITION_ID,
+    role: "butler",
+    description:
+      "Steers or stops stray workers and resolves housekeeping notes before the chain.",
   },
 ];
 

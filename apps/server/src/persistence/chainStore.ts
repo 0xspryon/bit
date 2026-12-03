@@ -27,6 +27,7 @@ import {
   ChainAgent,
   ModelPill,
   WorkerChoice,
+  butlerPillFor,
   type GoalSettings,
   type StageStatus,
 } from "@bit/contracts";
@@ -48,6 +49,13 @@ export const RoundChain = Schema.Struct({
   requireApproval: Schema.Boolean,
   endAsNotMetAfter: Schema.Finite,
   defaultWorker: WorkerChoice,
+  /**
+   * The butler the round would run (surface tree ST3b-1): its definition, and the pill it
+   * runs on **as resolved when the round opened** — its own, or the main agent's when the
+   * goal's butler row names none ({@link butlerPillFor}). Absent on a round opened before
+   * the butler existed, which has no butler stage.
+   */
+  butler: Schema.optionalKey(WorkerChoice),
 });
 export type RoundChain = typeof RoundChain.Type;
 
@@ -57,7 +65,14 @@ export const roundChainOf = (settings: GoalSettings): RoundChain => ({
   requireApproval: settings.requireApproval,
   endAsNotMetAfter: settings.endAsNotMetAfter,
   defaultWorker: settings.defaultWorker,
+  butler: {
+    definitionId: settings.butler.definitionId,
+    pill: butlerPillFor(settings),
+  },
 });
+
+/** The butler's stage number: before the chain, whose stages count from 1. */
+export const BUTLER_STAGE = 0;
 
 export const RoundChainJson = Schema.fromJsonString(RoundChain);
 export const encodeRoundChain = Schema.encodeSync(RoundChainJson);
@@ -108,7 +123,7 @@ export class ChainWriteRefused extends Schema.TaggedError<ChainWriteRefused>()(
 export interface StoredStage {
   readonly roundId: string;
   readonly stage: number;
-  readonly kind: "challenger" | "main";
+  readonly kind: "butler" | "challenger" | "main";
   readonly definitionId: string;
   readonly brief: string;
   readonly requested: ModelPill;
@@ -153,7 +168,7 @@ export interface StoredDraft {
 const StageRow = Schema.Struct({
   round_id: Schema.String,
   stage: Schema.Int,
-  kind: Schema.Literals(["challenger", "main"]),
+  kind: Schema.Literals(["butler", "challenger", "main"]),
   definition_id: Schema.String,
   brief: Schema.String,
   pill_harness: Schema.NullOr(Schema.String),
@@ -418,11 +433,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
 
   /* ── Stages ─────────────────────────────────────────────────────────────── */
 
-  /**
-   * Writes a round's stages from its chain, all `waiting`. Called inside `openRound`'s
-   * transaction, so a round row never exists without its stages.
-   */
-  const insertStages = (roundId: string, chain: RoundChain) =>
+  /** The chain's own stages, from 1: its challengers in order, then the main agent. */
+  const insertChainStages = (roundId: string, chain: RoundChain) =>
     Effect.forEach(
       chain.plannerChain,
       (agent, index) =>
@@ -436,6 +448,27 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
         ),
       { discard: true },
     );
+
+  /**
+   * Writes a round's stages from its chain, all `waiting`: the butler's first, as stage
+   * {@link BUTLER_STAGE}, when the chain has one, then the chain's own from 1. Called
+   * inside `openRound`'s transaction, so a round row never exists without its stages.
+   */
+  const insertStages = Effect.fnUntraced(function* (
+    roundId: string,
+    chain: RoundChain,
+  ) {
+    const butler = chain.butler;
+    if (butler !== undefined)
+      yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id, brief,
+                   pill_harness, pill_model, pill_thinking, status)
+                 VALUES (${roundId}, ${BUTLER_STAGE}, 'butler', ${butler.definitionId},
+                         '', ${butler.pill.harness}, ${butler.pill.model},
+                         ${butler.pill.thinking}, 'waiting')`.pipe(
+        Effect.mapError(dbFailure("transaction")),
+      );
+    yield* insertChainStages(roundId, chain);
+  });
 
   /**
    * Ends every stage a settling round left open, inside the settlement's transaction: a

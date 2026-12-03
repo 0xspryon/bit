@@ -30,6 +30,8 @@ import {
   GoalBriefingError,
   GoalBriefingTooLarge,
   buildGoalBriefing,
+  butlerHasWork,
+  renderButlerInbox,
   renderGoalBriefing,
 } from "./goalBriefing";
 
@@ -1001,5 +1003,200 @@ describe("Running now", () => {
       }),
     );
     expect(rendered).not.toContain("## Running now");
+  });
+});
+
+describe("the butler's inbox and the creative stages' one line (surface tree ST3b-1)", () => {
+  const goalAgent = {
+    _tag: "goal" as const,
+    callerScope: `${TARGET}/goal/${GOAL}`,
+    targetId: TARGET,
+    goalId: GOAL,
+  };
+
+  /** Two intents, one with two workers running, and two notes waiting. */
+  const seeded = (options: Parameters<typeof buildGoalBriefing>[2] = {}) =>
+    withGoal((store) =>
+      Effect.gen(function* () {
+        const first = yield* seedIntent(
+          store,
+          "intent-run",
+          "Does the limiter\nreset on a new window?",
+        );
+        yield* store.recordObservation(
+          first,
+          multiCaseInput({ operationId: "op-running", outcome: "negative" }),
+        );
+        yield* seedIntent(store, "intent-idle", "Is the coupon reusable?");
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: GOAL,
+          goal: OBJECTIVE,
+          intentId: "intent-run",
+          question: "Does the limiter\nreset on a new window?",
+          attemptId: "attempt-second",
+          workerId: "worker-2",
+          harnessInstanceId: "claude-code",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: "ses_attempt-second",
+        });
+        const one = yield* store.sendNote(goalAgent, {
+          operationId: "note-1",
+          text: "The worker on the limiter is looping: stop it.",
+          intentIds: [],
+        });
+        const two = yield* store.sendNote(goalAgent, {
+          operationId: "note-2",
+          text: "Look at the coupon flow next.",
+          intentIds: [],
+        });
+        const activity = makeWorkerActivity();
+        const now = Date.now();
+        yield* activity.begin({
+          attemptId: first.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-run",
+          startedAt: now - 4 * 60_000,
+        });
+        yield* activity.begin({
+          attemptId: "attempt-second",
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-run",
+          startedAt: now - 9 * 60_000,
+        });
+        yield* activity.toolCall(first.attemptId, "http_request: GET /login");
+        const built = yield* buildGoalBriefing(GOAL, undefined, {
+          ...options,
+          ...(options.noteIds === undefined
+            ? {}
+            : { noteIds: new Set([two.noteId]) }),
+        }).pipe(Effect.provideService(WorkerActivity, activity));
+        return { built, noteIds: [one.noteId, two.noteId] };
+      }),
+    );
+
+  test("lines: one line per running intent — its attempts, its longest run, its question on one line — and none of the control detail", async () => {
+    const { built } = await seeded({ running: "lines" });
+    const text = built.rendered;
+    const section = text.slice(text.indexOf("## Running now"));
+    expect(section.split("\n").slice(0, 5)).toEqual([
+      "## Running now (1)",
+      "",
+      "Workers are testing these intents now, one line an intent: do not plan the same work again. read_attempt(attempt_id) reads one.",
+      "",
+      // Its attempts in the order Running now lists them: the longest-running first.
+      "- intent-run · attempt-second, attempt-intent-run · running 9 min — Does the limiter reset on a new window?",
+    ]);
+    for (const detail of [
+      "tool call(s)",
+      "Steers it already got",
+      "stop_attempt",
+      "steer_attempt",
+      "http_request: GET /login",
+      "Recorded so far",
+    ])
+      expect([detail, text.includes(detail)]).toEqual([detail, false]);
+    // The same briefing rendered again keeps the form it was built in.
+    expect(renderGoalBriefing(built.briefing, { running: "lines" })).toBe(text);
+  });
+
+  test("detail stays the default form, and it is what the butler's inbox carries", async () => {
+    const { built } = await seeded();
+    expect(built.rendered).toContain("## Running now (2)");
+    expect(built.rendered).toContain("Steers it already got: none");
+    expect(built.rendered).toContain(
+      "stop_attempt(attempt_id, reason, message)",
+    );
+
+    const inbox = renderButlerInbox(built.briefing);
+    expect(inbox.split("\n")[0]).toBe("# Butler inbox");
+    expect(inbox).toContain(`Target: ${TARGET}`);
+    expect(inbox).toContain(`Goal: ${GOAL}`);
+    expect(inbox).toContain(`  ${OBJECTIVE}`);
+    expect(inbox).toContain("## Running now (2)");
+    expect(inbox).toContain("attempt_id: attempt-intent-run");
+    expect(inbox).toContain("attempt_id: attempt-second");
+    expect(inbox).toContain("1 tool call(s)");
+    expect(inbox).toContain("- http_request: GET /login");
+    expect(inbox).toContain("Steers it already got: none");
+    expect(inbox).toContain("## Notes from the operator (2)");
+    expect(inbox).toContain("The worker on the limiter is looping: stop it.");
+    expect(inbox).toContain("Look at the coupon flow next.");
+    // It is housekeeping, not the record: no intent list, no observation, no tree.
+    for (const absent of [
+      "Is the coupon reusable?",
+      "## Intents",
+      "## Structure",
+      "Resolve every note",
+    ])
+      expect([absent, inbox.includes(absent)]).toEqual([absent, false]);
+    expect(butlerHasWork(built.briefing)).toBe(true);
+  });
+
+  test("a creative stage briefed after the butler is handed only its round's own notes", async () => {
+    const { built, noteIds } = await seeded({
+      running: "lines",
+      noteIds: new Set(),
+    });
+    expect(built.briefing.operatorNotes?.map((note) => note.noteId)).toEqual([
+      noteIds[1] ?? "",
+    ]);
+    expect(built.rendered).toContain("## Notes from the operator (1)");
+    expect(built.rendered).toContain("Look at the coupon flow next.");
+    expect(built.rendered).not.toContain("looping: stop it");
+  });
+
+  test("with nothing running and no note the butler has no work, and an inbox says so in words", async () => {
+    const quiet = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* seedIntent(store, "intent-x", "Anything?");
+        return (yield* buildGoalBriefing(GOAL, undefined, {
+          running: "lines",
+        })).briefing;
+      }),
+    );
+    expect(butlerHasWork(quiet)).toBe(false);
+    const inbox = renderButlerInbox(quiet);
+    expect(inbox).toContain(
+      "## Running now (0)\n\nNo worker of this goal is running.",
+    );
+    expect(inbox).toContain(
+      "## Notes from the operator (0)\n\nNo note is waiting.",
+    );
+
+    // One of the two is enough: a note alone, or a worker alone.
+    const noteOnly = await withGoal((store) =>
+      Effect.gen(function* () {
+        yield* seedIntent(store, "intent-x", "Anything?");
+        yield* store.sendNote(goalAgent, {
+          operationId: "note-only",
+          text: "Tidy up.",
+          intentIds: [],
+        });
+        return (yield* buildGoalBriefing(GOAL)).briefing;
+      }),
+    );
+    expect(butlerHasWork(noteOnly)).toBe(true);
+    const workerOnly = await withGoal((store) =>
+      Effect.gen(function* () {
+        const caller = yield* seedIntent(store, "intent-x", "Anything?");
+        const activity = makeWorkerActivity();
+        yield* activity.begin({
+          attemptId: caller.attemptId,
+          targetId: TARGET,
+          goalId: GOAL,
+          intentId: "intent-x",
+          startedAt: Date.now(),
+        });
+        return (yield* buildGoalBriefing(GOAL).pipe(
+          Effect.provideService(WorkerActivity, activity),
+        )).briefing;
+      }),
+    );
+    expect(butlerHasWork(workerOnly)).toBe(true);
   });
 });

@@ -46,7 +46,7 @@
  */
 import { Effect, type Duration } from "effect";
 
-import type { RoundNarration } from "@bit/contracts";
+import { STAGE_NOT_NEEDED, type RoundNarration } from "@bit/contracts";
 
 import { SESSION_NOT_FOUND_TAG } from "../harness/agentHarness";
 import type { HarnessResolver } from "../harness/resolver";
@@ -259,7 +259,10 @@ export const roundNarration = Effect.fnUntraced(function* (input: {
     (entry) =>
       entry.type === "user" &&
       (operatorWordsOf(entry.text)?.kinds.some(
-        (kind) => kind === "planner-round" || kind === "planner-challenger",
+        (kind) =>
+          kind === "planner-round" ||
+          kind === "planner-challenger" ||
+          kind === "planner-butler",
       ) ??
         false),
   );
@@ -355,6 +358,9 @@ const stageWithoutSession = (
     case "running":
       return `${label} is starting: its harness session does not exist yet, so there is nothing to ask for.`;
     case "skipped":
+      // A butler with an empty inbox (surface tree ST3b-1): skipped, and nothing failed.
+      if (failure === STAGE_NOT_NEEDED)
+        return `${label} had nothing to do this round: no worker of this goal was running and no operator note was waiting. No session was opened, so there is no transcript.`;
       return `${label} never opened a harness session${failure === null ? "" : ` (${failure})`}, so the chain skipped it and it has no transcript.`;
     case "not_run":
       return `${label} never ran: the round ended before its turn, so it has no transcript.`;

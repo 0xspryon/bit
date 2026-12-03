@@ -35,6 +35,7 @@ import {
   type DefinitionSpec,
 } from "./index";
 import {
+  BUTLERS,
   GOAL_OPENING,
   IMPORTER_OPENINGS,
   OPERATOR_MESSAGE,
@@ -135,6 +136,25 @@ describe("bit's built-in text renders what the old builders did", () => {
       expect(splitBitMessage(sent.prompt)?.kind).toBe(
         input.role === "main" ? "planner-round" : "planner-challenger",
       );
+    });
+  }
+
+  // The butler's stage (surface tree ST3b-1): written when the role arrived, so a change
+  // to its opening shows here byte for byte.
+  for (const [name, input] of Object.entries(BUTLERS)) {
+    test(`the butler's stage: ${name}`, async () => {
+      const sent = stageMessage(
+        {
+          opening: builtIn("butler", "opening"),
+          brief: builtInBrief("planner-round")?.builtIn ?? [],
+        },
+        input,
+      );
+      expect(untagged(sent.prompt)).toBe(await golden(`butler.${name}`));
+      expect(splitBitMessage(sent.prompt)?.kind).toBe("planner-butler");
+      // Its opening is its system prompt's protocol, and its inbox is its task.
+      expect(sent.brief).toContain("INBOX");
+      expect(sent.opening).not.toContain("INBOX");
     });
   }
 

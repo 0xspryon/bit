@@ -113,6 +113,28 @@ export const STAGES: Readonly<Record<string, StageMessageInput>> = {
   },
 };
 
+/** The butler's stage (surface tree ST3b-1): its opening over an inbox, with and without a scope. */
+export const BUTLERS: Readonly<Record<string, StageMessageInput>> = {
+  plain: {
+    role: "butler",
+    first: true,
+    round: { goalId: "goal-abc", budget: 3, briefing: "INBOX" },
+    drafts: "",
+  },
+  "with-scope-and-facts": {
+    role: "butler",
+    first: true,
+    round: {
+      goalId: "goal-abc",
+      budget: 3,
+      briefing: "INBOX",
+      scopeBlock: SCOPE,
+      facts: ["There are two test accounts."],
+    },
+    drafts: "",
+  },
+};
+
 export const WORKERS: Readonly<Record<string, WorkerBriefInput>> = {
   bare: { question: "Does /redeem accept a coupon twice?" },
   "with-scope": {

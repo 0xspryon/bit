@@ -383,6 +383,7 @@ export type CallerContext =
   | AttemptCaller
   | RoundCaller
   | ChallengerCaller
+  | ButlerCaller
   | GoalCaller
   | ImporterCaller
   | TriagerCaller;
@@ -451,6 +452,28 @@ export interface ChallengerCaller {
   readonly roundId: string;
   /** Its place in the chain, from 1. */
   readonly stage: number;
+  /** The round's fence when the stage began; a superseded round refuses its writes. */
+  readonly roundFence: number;
+}
+
+/**
+ * The butler stage of a planner round (surface tree ST3b-1): its own credential, minted for
+ * the stage and revoked when the stage ends. It may steer and stop a running worker attempt
+ * of its goal, resolve a note its round took and ask the operator a question, while its
+ * round is running under the fence it was minted against; it can create no intent, save no
+ * draft and record no disposition.
+ *
+ * It carries the same fields as a {@link RoundCaller} on purpose: the steer, stop and
+ * channel writes it makes are the ones the main agent made before this role existed, and
+ * they check a round, not a stage. What differs is the tag — which endpoint admits the
+ * credential — and the scope its receipts and events are filed under.
+ */
+export interface ButlerCaller {
+  readonly _tag: "butler";
+  readonly callerScope: string;
+  readonly targetId: string;
+  readonly goalId: string;
+  readonly roundId: string;
   /** The round's fence when the stage began; a superseded round refuses its writes. */
   readonly roundFence: number;
 }
@@ -527,6 +550,8 @@ export type AttemptBinding = Omit<AttemptCaller, "callerScope">;
 /** A {@link RoundCaller} before its scope is derived. */
 export type RoundBinding = Omit<RoundCaller, "callerScope">;
 export type ChallengerBinding = Omit<ChallengerCaller, "callerScope">;
+/** A {@link ButlerCaller} before its scope is derived. */
+export type ButlerBinding = Omit<ButlerCaller, "callerScope">;
 /** A {@link GoalCaller} before its scope is derived. */
 export type GoalBinding = Omit<GoalCaller, "callerScope">;
 /** An {@link ImporterCaller} before its scope is derived. */
@@ -546,6 +571,7 @@ export type CallerBinding =
   | AttemptBinding
   | RoundBinding
   | ChallengerBinding
+  | ButlerBinding
   | GoalBinding
   | ImporterBinding
   | TriagerBinding;
@@ -567,6 +593,11 @@ export type CallerIdentity =
       readonly targetId: string;
       readonly roundId: string;
       readonly stage: number;
+    }
+  | {
+      readonly _tag: "butler";
+      readonly targetId: string;
+      readonly roundId: string;
     }
   | {
       readonly _tag: "goal";
@@ -618,6 +649,7 @@ export interface HostContext {
  * | ---------------------------- | --------------- | ------------------------------------------------ |
  * | `<targetId>/<attemptId>`     | a worker attempt | `record_observation`, `record_asset`             |
  * | `<targetId>/round/<roundId>` | a planner round  | its intents (the three `create_…_intent` tools), and a round disposition |
+ * | `<targetId>/butler/<roundId>` | a round's butler stage | steers and stops of running attempts, note resolutions, questions |
  * | `<targetId>/goal/<goalId>`   | a goal agent     | a round steer, and the goal's own ending         |
  * | `<targetId>/import/<importId>` | the scope importer | scope entries, and imported assets           |
  * | `<targetId>/operator`        | the host, acting for the operator | goals, intents, claims, abandonments |
@@ -674,6 +706,11 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
       // Its own segment, not `/round/`: `roundIdFromScope` must never read a stage's scope
       // as the round's own, which would credit a challenger's writes to the main agent.
       return `${binding.targetId}/challenger/${binding.roundId}/${String(binding.stage)}`;
+    case "butler":
+      // Its own segment for the challenger's reason (surface tree ST3b-1): a butler's steer
+      // or stop is never read as the main agent's own write, and its operation ids cannot
+      // meet the main agent's. One per round, so the round id names it.
+      return `${binding.targetId}/butler/${binding.roundId}`;
     case "goal":
       // The session after the goal (slice 6a): `goalIdFromScope` still reads the goal, and
       // `goalSessionIdFromScope` the session. A scope written before 0011 has no session.
@@ -798,6 +835,8 @@ export const describeCaller = (caller: CallerContext): string => {
       return `round ${caller.roundId} (a planner round on goal ${caller.goalId})`;
     case "challenger":
       return `stage ${String(caller.stage)} of round ${caller.roundId} (a challenger on goal ${caller.goalId})`;
+    case "butler":
+      return `the butler stage of round ${caller.roundId} (housekeeping on goal ${caller.goalId})`;
     case "goal":
       return `the goal agent for goal ${caller.goalId}`;
     case "importer":
@@ -4012,6 +4051,11 @@ const makeStore = Effect.fnUntraced(function* () {
           return yield* new MutationError({
             reason: "unauthorized",
             detail: `${describeCaller(caller)} holds a stage's authority, which the chain store checks on each write; there is no single row to report`,
+          });
+        case "butler":
+          return yield* new MutationError({
+            reason: "unauthorized",
+            detail: `${describeCaller(caller)} holds a stage's authority, which each of its writes checks against its round; it creates no intent and records no disposition`,
           });
         case "importer":
           return yield* new MutationError({
@@ -11318,7 +11362,7 @@ const makeStore = Effect.fnUntraced(function* () {
       roundNumber: row.round_number,
       roundStatus: row.round_status,
       stage: row.stage,
-      role: row.kind === "main" ? ("main" as const) : ("challenger" as const),
+      role: stageRoleOf(row.kind),
       definitionId: row.definition_id,
       harnessSessionId: row.harness_session_id,
       harnessInstanceId: row.harness_instance_id,
@@ -14199,6 +14243,10 @@ export interface SessionProvenance {
   readonly modelId: string;
 }
 
+/** A stored stage kind as a role; an unknown one reads as a challenger, as it always did. */
+const stageRoleOf = (kind: string): "main" | "challenger" | "butler" =>
+  kind === "main" ? "main" : kind === "butler" ? "butler" : "challenger";
+
 /** One planner stage session, as Agent sessions lists it (goal port D1). */
 export interface StoredStageSession {
   readonly roundId: string;
@@ -14206,7 +14254,7 @@ export interface StoredStageSession {
   readonly roundNumber: number;
   readonly roundStatus: string;
   readonly stage: number;
-  readonly role: "main" | "challenger";
+  readonly role: "main" | "challenger" | "butler";
   readonly definitionId: string;
   readonly harnessSessionId: string;
   readonly harnessInstanceId: string | null;

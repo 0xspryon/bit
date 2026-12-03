@@ -121,6 +121,7 @@ import {
   type Scope,
 } from "effect";
 
+import { BUTLER_STAGE } from "../persistence/chainStore";
 import {
   callerScopeOf,
   type CallerBinding,
@@ -136,6 +137,7 @@ import {
  */
 export type {
   AttemptBinding,
+  ButlerBinding,
   CallerBinding,
   ChallengerBinding,
   GoalBinding,
@@ -258,6 +260,15 @@ export const callerOf = (grant: Grant): CallerContext => {
         stage: grant.stage,
         roundFence: grant.roundFence,
       };
+    case "butler":
+      return {
+        _tag: "butler",
+        callerScope: grant.callerScope,
+        targetId: grant.targetId,
+        goalId: grant.goalId,
+        roundId: grant.roundId,
+        roundFence: grant.roundFence,
+      };
     case "goal":
       return {
         _tag: "goal",
@@ -297,6 +308,8 @@ const grantOf = (
     case "round":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "challenger":
+      return { ...binding, callerScope, issuedAt, expiresAt };
+    case "butler":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "goal":
       return { ...binding, callerScope, issuedAt, expiresAt };
@@ -397,8 +410,9 @@ export class McpCredentials extends Context.Service<
      */
     readonly revokeRound: (roundId: string) => Effect.Effect<number>;
     /**
-     * Revokes every credential of one challenger stage (goal-loop slice 4a), or of every
-     * stage of a round when `stage` is omitted. Returns how many were removed.
+     * Revokes every credential of one stage before the main agent's — a challenger's
+     * (goal-loop slice 4a), or the butler's, which is stage 0 (surface tree ST3b-1) — or of
+     * every such stage of a round when `stage` is omitted. Returns how many were removed.
      */
     readonly revokeStage: (
       roundId: string,
@@ -577,9 +591,12 @@ export class McpCredentials extends Context.Service<
     ) =>
       revokeMatching(
         (grant) =>
-          grant._tag === "challenger" &&
-          grant.roundId === roundId &&
-          (stage === undefined || grant.stage === stage),
+          (grant._tag === "challenger" &&
+            grant.roundId === roundId &&
+            (stage === undefined || grant.stage === stage)) ||
+          (grant._tag === "butler" &&
+            grant.roundId === roundId &&
+            (stage === undefined || stage === BUTLER_STAGE)),
       );
 
     const revokeGoal: McpCredentials["Service"]["revokeGoal"] = (

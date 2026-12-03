@@ -10,6 +10,7 @@
 import type { PromptBriefId, PromptMoment } from "@bit/contracts";
 
 import {
+  BUTLER_DEFINITION_ID,
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
@@ -21,6 +22,7 @@ import { answerQuestionValues, plannerNotesValues } from "./channels";
 import { goalOpeningValues } from "./goalAgent";
 import { importerOpeningValues } from "./importer";
 import {
+  butlerOpeningValues,
   challengerOpeningValues,
   challengerStageBriefValues,
   mainOpeningValues,
@@ -104,6 +106,38 @@ export const SAMPLE_BRIEFING = [
   "- shop.bit-demo.test:443 · no observations here, 2 below",
   "- POST shop.bit-demo.test:443/cart/{id}/coupon · 2 observations · 1 intent",
   "- POST shop.bit-demo.test:443/checkout · no observations",
+].join("\n");
+
+/** A butler's inbox in the shape `renderButlerInbox` writes (surface tree ST3b-1). */
+export const SAMPLE_BUTLER_INBOX = [
+  "# Butler inbox",
+  "",
+  "Goal: goal-01hzx3",
+  "Objective (the broad aim):",
+  `  ${SAMPLE_GOAL}`,
+  "",
+  "## Running now (1)",
+  "",
+  "read_attempt(attempt_id) reads one; steer_attempt(attempt_id, message) and stop_attempt(attempt_id, reason, message) at most once per attempt per round.",
+  "",
+  "1. attempt_id: att-4 · intent int-8",
+  "   Do two concurrent redeem requests both succeed?",
+  "   Worker: Claude Code · Sonnet · running 14 min · 31 tool call(s)",
+  "   Recorded so far: nothing",
+  "   Last actions: ",
+  "     - Bash: curl -s -X POST https://payments.bit-demo.test/refunds …",
+  "     - Bash: curl -s https://payments.bit-demo.test/refunds/41",
+  "   Steers it already got: none",
+  "",
+  "## Notes from the operator (2)",
+  "",
+  "1. Note #3 (note_id: pn_01hzx7) · waiting",
+  "   Stop testing payments.bit-demo.test: it is out of scope.",
+  "   Sent 2026-11-30 09:12 UTC from the goal chat.",
+  "",
+  "2. Note #4 (note_id: pn_01hzx8) · waiting",
+  "   Look at whether a refund restores a redeemed coupon.",
+  "   Sent 2026-11-30 09:14 UTC from the goal chat.",
 ].join("\n");
 
 /** Two earlier stages' drafts, in `renderDrafts`' own shape. */
@@ -258,6 +292,27 @@ export const definitionScenarios = (
         label: "Nothing in scope",
         detail: "A target with nothing in scope yet: no scope block.",
         values: mainOpeningValues(round),
+      },
+    ];
+  }
+  if (definitionId === BUTLER_DEFINITION_ID) {
+    return [
+      {
+        id: "sample-round",
+        label: "Sample round",
+        detail:
+          "Sample goal · round 4, one worker running and two notes waiting.",
+        values: butlerOpeningValues({
+          goalId: SAMPLE_GOAL_ID,
+          scopeBlock: SAMPLE_SCOPE_BLOCK,
+          facts: SAMPLE_FACTS,
+        }),
+      },
+      {
+        id: "no-scope",
+        label: "Nothing in scope",
+        detail: "A target with nothing in scope yet: no scope block.",
+        values: butlerOpeningValues({ goalId: SAMPLE_GOAL_ID }),
       },
     ];
   }

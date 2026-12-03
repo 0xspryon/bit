@@ -16,6 +16,8 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 
+import { STAGE_NOT_NEEDED } from "@bit/contracts";
+
 import { HarnessTransportError } from "../harness/errors";
 import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
@@ -563,6 +565,43 @@ describe("a chain stage without a session (slice 4a fix 1, L1)", () => {
         stage: { label: "Challenger 2", status, failure },
       }),
     );
+
+  test("a butler with an empty inbox failed at nothing, and its missing transcript says so (surface tree ST3b-1)", async () => {
+    const answer = await Effect.runPromise(
+      roundNarration({
+        resolver: HarnessResolver.fromEntries([
+          { instance: STUB_INSTANCE, harness: stubHarness({}) },
+        ]),
+        round: round({ harnessSessionId: null }),
+        stage: {
+          label: "The butler",
+          status: "skipped",
+          failure: STAGE_NOT_NEEDED,
+        },
+      }),
+    );
+    expect(answer.source).toBe("none");
+    expect(answer.note).toBe(
+      "The butler had nothing to do this round: no worker of this goal was running and no operator note was waiting. No session was opened, so there is no transcript.",
+    );
+    // A butler that did fail keeps the chain's sentence, with why.
+    const failed = await Effect.runPromise(
+      roundNarration({
+        resolver: HarnessResolver.fromEntries([
+          { instance: STUB_INSTANCE, harness: stubHarness({}) },
+        ]),
+        round: round({ harnessSessionId: null }),
+        stage: {
+          label: "The butler",
+          status: "skipped",
+          failure: "its session would not open: no such model",
+        },
+      }),
+    );
+    expect(failed.note).toBe(
+      "The butler never opened a harness session (its session would not open: no such model), so the chain skipped it and it has no transcript.",
+    );
+  });
 
   test("each says why in the stage's own words, never a round's", async () => {
     const waiting = await readStage("waiting");

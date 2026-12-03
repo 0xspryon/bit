@@ -45,7 +45,7 @@ export type RoleProtocolInput =
       readonly pulledNodes?: readonly string[] | undefined;
     }
   | {
-      readonly role: "main" | "challenger";
+      readonly role: "main" | "challenger" | "butler";
       /** The stage's opening, rendered (`stageMessage`'s `opening`). */
       readonly opening: string;
     }
@@ -85,6 +85,7 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
       ]);
     case "main":
     case "challenger":
+    case "butler":
       return joined([input.opening, TASK_PROTOCOL]);
     case "goal":
       return joined([

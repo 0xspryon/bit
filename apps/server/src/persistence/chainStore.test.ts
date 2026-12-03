@@ -14,7 +14,7 @@ import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { buildGoalBriefing } from "../briefing/goalBriefing";
-import { roundChainOf, type RoundChain } from "./chainStore";
+import { BUTLER_STAGE, roundChainOf, type RoundChain } from "./chainStore";
 import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
 import {
@@ -227,24 +227,110 @@ describe("a round's stages", () => {
         return { before, running, round, after, message };
       }),
     );
-    expect(read.before.map((stage) => [stage.kind, stage.status])).toEqual([
-      ["challenger", "waiting"],
-      ["main", "waiting"],
+    // The butler's row first, as stage 0 (surface tree ST3b-1); the chain's keep 1..n.
+    expect(
+      read.before.map((stage) => [stage.stage, stage.kind, stage.status]),
+    ).toEqual([
+      [0, "butler", "waiting"],
+      [1, "challenger", "waiting"],
+      [2, "main", "waiting"],
     ]);
-    expect(read.running[0]?.ran).toEqual({
+    const challenger = read.running.find((stage) => stage.stage === 1);
+    expect(challenger?.ran).toEqual({
       instanceId: "claude-code",
       providerId: "openai",
       modelId: "gpt",
       thinking: "high",
     });
-    expect(read.running[0]?.messageChars).toBe("the message".length);
+    expect(challenger?.messageChars).toBe("the message".length);
     // The round row names the stage that is live, so the startup sweep asks about it.
     expect(read.round?.harnessSessionId).toBe("ses_1");
     expect(read.after.map((stage) => stage.status)).toEqual([
+      "not_run",
       "interrupted",
       "not_run",
     ]);
     expect(read.message).toBe("the message");
+  });
+
+  test("the butler's row is the definition and the pill its round's settings resolve to: the main agent's pill unless the butler names its own; a round whose snapshot has no butler gets no such row", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* openGoal(store, "g");
+        const settings = builtInGoalSettings();
+        const main = settings.plannerChain.at(-1);
+        const inherits = roundChainOf({
+          ...settings,
+          plannerChain: [
+            {
+              definitionId: main?.definitionId ?? "",
+              brief: "",
+              pill: { harness: "pi", model: "glm", thinking: "high" },
+            },
+          ],
+          butler: {
+            definitionId: "my-butler",
+            pill: { harness: null, model: null, thinking: "low" },
+          },
+        });
+        yield* openRound(store, "g", "r1", inherits);
+        const first = yield* store.roundStages("r1");
+        yield* store.settleRound("r1", "settled", { _tag: "supervisor" });
+        // A round from before the butler: its snapshot names none.
+        const older = Object.fromEntries(
+          Object.entries(roundChainOf(settings)).filter(
+            ([key]) => key !== "butler",
+          ),
+        ) as RoundChain;
+        yield* openRound(store, "g", "r2", older);
+        const second = yield* store.roundStages("r2");
+        yield* store.settleRound("r2", "settled", { _tag: "supervisor" });
+        // The butler's stage finishes like any other, and is listed as a butler's session.
+        yield* openRound(store, "g", "r3", {
+          ...roundChainOf(settings),
+          butler: {
+            definitionId: "butler",
+            pill: { harness: "claude-code", model: "haiku", thinking: null },
+          },
+        });
+        yield* store.startStage("r3", BUTLER_STAGE, {
+          harnessSessionId: "ses_butler",
+          instanceId: "claude-code",
+          providerId: "anthropic",
+          modelId: "haiku",
+          thinking: null,
+          message: "its inbox",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+        yield* store.finishStage("r3", BUTLER_STAGE, "done", null);
+        return {
+          first,
+          second,
+          third: yield* store.roundStages("r3"),
+          sessions: yield* store.stageSessionsForTarget(TARGET, 10),
+          message: yield* store.stageMessage("r3", BUTLER_STAGE),
+        };
+      }),
+    );
+    expect(read.first[0]).toMatchObject({
+      stage: 0,
+      kind: "butler",
+      definitionId: "my-butler",
+      brief: "",
+      requested: { harness: "pi", model: "glm", thinking: "low" },
+    });
+    expect(read.second.map((stage) => stage.kind)).toEqual(["main"]);
+    expect(read.third[0]).toMatchObject({
+      stage: 0,
+      kind: "butler",
+      status: "done",
+      requested: { harness: "claude-code", model: "haiku", thinking: null },
+    });
+    expect(
+      read.sessions.map((each) => [each.harnessSessionId, each.role]),
+    ).toEqual([["ses_butler", "butler"]]);
+    expect(read.message).toBe("its inbox");
   });
 });
 
