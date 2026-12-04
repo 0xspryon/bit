@@ -57,7 +57,7 @@ const runtime = ManagedRuntime.make(
     Layer.provideMerge(store),
   ),
 );
-const grants = Effect.runSync(Scope.make());
+const grants = Scope.makeUnsafe();
 
 const withStore = <A, E>(
   use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
