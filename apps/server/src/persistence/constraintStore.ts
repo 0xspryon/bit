@@ -57,6 +57,14 @@ import { DatabaseError, asDatabaseError } from "./sql";
 import type { OrderedNode, SurfaceOperations } from "./surfaceStore";
 
 /**
+ * The remark on a proposal its goal's butler never judged, handed to the operator when the
+ * goal ends (ST3c, ST3b-2 review 1 L6) — or proposed after it ended, by a worker still in
+ * the goal's wind-down (ST3c fix 1, RV-L6). A paused goal's proposals wait for its butler.
+ */
+export const GOAL_ENDED_PROPOSAL_REMARK =
+  "its goal ended before its butler judged it";
+
+/**
  * A constraint write this store declined, in words the caller can act on.
  *
  * - `conflict` — an `operation_id` reused with different input;
@@ -1169,10 +1177,20 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               "a behavioural constraint says how the target behaves, so it cites what showed that: at least one observation (observation_id) or stored request (caido_id) in evidence. Record what you saw with record_observation first if you have not. Nothing was saved.",
             );
           const goal = yield* inTx(
-            sql<{ goal_id: string | null }>`SELECT goal_id FROM intents
-                WHERE id = ${writer.intentId}`,
+            sql<{
+              goal_id: string | null;
+              goal_status: string | null;
+            }>`SELECT i.goal_id AS goal_id, g.status AS goal_status
+                FROM intents AS i LEFT JOIN goals AS g ON g.id = i.goal_id
+                WHERE i.id = ${writer.intentId}`,
           );
           const goalId = goal[0]?.goal_id ?? null;
+          // A worker still in its ended goal's wind-down (ST3c fix 1, RV-L6): no butler of
+          // that goal will judge it, so it goes to the operator as the goal's end sends one.
+          const goalEnded =
+            goalId !== null &&
+            goal[0]?.goal_status !== "running" &&
+            goal[0]?.goal_status !== "paused";
           // What it cites is its own goal's to cite (ST3c, L2): an observation of this goal,
           // and a request one of this target's observations stored. The first one that is
           // not is named.
@@ -1214,13 +1232,17 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
           }
           const nodeId = yield* nodeOf(writer.targetId, id, input.nodePath);
           const now = yield* Clock.currentTimeMillis;
+          const status = goalEnded ? "operator_review" : "pending";
           yield* inTx(sql`INSERT INTO constraints (
                 id, target_id, node_id, kind, rule, why, status, created_by, goal_id,
-                intent_id, attempt_id, caller_scope, operation_id, created_at
+                intent_id, attempt_id, caller_scope, operation_id, created_at,
+                remark, sent_by
               ) VALUES (
                 ${id}, ${writer.targetId}, ${nodeId}, ${input.kind}, ${input.rule},
-                ${input.why}, 'pending', 'worker', ${goalId}, ${writer.intentId},
-                ${writer.attemptId}, ${writer.callerScope}, ${input.operationId}, ${now}
+                ${input.why}, ${status}, 'worker', ${goalId}, ${writer.intentId},
+                ${writer.attemptId}, ${writer.callerScope}, ${input.operationId}, ${now},
+                ${goalEnded ? GOAL_ENDED_PROPOSAL_REMARK : null},
+                ${goalEnded ? "goal_end" : null}
               )`);
           for (const [position, each] of input.evidence.entries()) {
             yield* inTx(sql`INSERT INTO constraint_evidence
@@ -1258,7 +1280,7 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
               recordedAt: now,
             }),
           );
-          return { id, status: "pending" as const, replayed: false };
+          return { id, status, replayed: false };
         }),
       );
     },
@@ -1688,6 +1710,9 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
           { ...constraint, from: reach.pathOf(row.node_id), revision },
           now,
         );
+        // The node it left is held by one rule fewer, as retire, reject and delete leave it
+        // (ST3c fix 1, RV-L5): pruned when nothing else holds it.
+        yield* deps.surface.releaseNode(row.node_id);
         return { id, revision, constraint, notices } satisfies ConstraintChange;
       }),
     );

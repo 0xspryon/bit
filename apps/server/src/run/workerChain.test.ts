@@ -12406,6 +12406,39 @@ describe("a worker is given the constraints that reach its intent, and is told w
     }
   });
 
+  test("a worker winding down for its goal that ends constraint_prohibited ends its chain too: no later worker is held for, and the history says why (ST3c fix 1, RV-T1: R5)", async () => {
+    const world = newWorld();
+    try {
+      // A chain of two workers, its goal paused while worker 1 runs.
+      const intentId = await seed(world, 1);
+      const a = await write(world, A);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        inconclusiveReason: "constraint_prohibited",
+        constraintId: a.id,
+        handoffSummary: SUMMARY,
+      });
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_inconclusive",
+      );
+      // Concluded, not put back to open for worker 2 to take when the goal resumes.
+      expect(done?.status).toBe("completed_inconclusive");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      expect((await historyOf(world, intentId)).join("\n")).toContain(
+        `the chain ended early: its worker ended inconclusive because constraint ${a.id} prohibits the only way on`,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("an inconclusive end for another reason still hands on to the next worker (ST3c, item 13)", async () => {
     const world = newWorld();
     try {

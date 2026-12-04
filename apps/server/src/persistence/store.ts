@@ -167,6 +167,7 @@ import {
 import { makeFactOperations, type FactOperations } from "./factStore";
 import { makeSurfaceOperations, type SurfaceOperations } from "./surfaceStore";
 import {
+  GOAL_ENDED_PROPOSAL_REMARK,
   makeConstraintOperations,
   type ConstraintChange,
   type ConstraintOperations,
@@ -1088,13 +1089,6 @@ export type AttemptTerminalStatus = Exclude<AttemptExecutionStatus, "running">;
  */
 /** Why a note still waiting is closed when its goal ends (ST3c, item 16): what Overview shows. */
 export const GOAL_ENDED_NOTE_REASON = "The goal ended before it was acted on.";
-
-/**
- * The remark on a proposal its goal's butler never judged, handed to the operator when the
- * goal ends (ST3c, ST3b-2 review 1 L6). A paused goal's proposals wait for its butler.
- */
-export const GOAL_ENDED_PROPOSAL_REMARK =
-  "its goal ended before its butler judged it";
 
 export const FINAL_ATTEMPT_STATUSES = [
   "succeeded",

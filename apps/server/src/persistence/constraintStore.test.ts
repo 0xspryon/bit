@@ -1127,7 +1127,7 @@ describe("the tree keeps its constraints", () => {
     expect(read.told).toEqual([TEMPLATE]);
 
     const each: Record<string, unknown> = {};
-    for (const how of ["retire", "delete", "reject"] as const)
+    for (const how of ["retire", "delete", "reject", "move"] as const)
       each[how] = await withSeeded((store, sql) =>
         Effect.gen(function* () {
           yield* orders(store);
@@ -1141,6 +1141,9 @@ describe("the tree keeps its constraints", () => {
           if (how === "retire") yield* store.retireConstraint(T, id);
           if (how === "delete") yield* store.deleteConstraint(T, id);
           if (how === "reject") yield* store.rejectConstraint(T, id, "no");
+          // ST3c fix 1, RV-L5: moved off the node it alone held, it leaves it to go.
+          if (how === "move")
+            yield* store.moveConstraint(T, id, `${HOST}/orders/101`);
           return {
             held,
             after: (yield* paths(store)).includes(TEMPLATE),
@@ -1160,7 +1163,46 @@ describe("the tree keeps its constraints", () => {
         after: false,
         row: `rejected node=- path=${TEMPLATE}`,
       },
+      move: { held: true, after: false, row: "approved node=set path=-" },
     });
+  });
+
+  test("a gRPC method a rule alone held goes when the rule is retired, with the chain above it nothing else holds (ST3c fix 1, RV-T1: R2)", async () => {
+    // A gateway serves the method under a tenant: three tenants make a template, and a split
+    // leaves the template's method held by its rule alone.
+    const asGrpc = (store: Store, tenant: string) =>
+      store.recordAsset(caller(), {
+        operationId: nextOperation(),
+        kind: "endpoint",
+        url: `${BASE}/t/${tenant}/acme.v1.Orders/Get`,
+        method: "POST",
+        note: "found while testing",
+        operation: { protocol: "grpc", key: "/acme.v1.Orders/Get" },
+      });
+    const METHOD = `${HOST}/t/{id} grpc:/acme.v1.Orders/Get`;
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        for (const tenant of ["101", "102", "103"])
+          yield* asGrpc(store, tenant);
+        const rule = yield* write(store, METHOD, "Never Get order 0.");
+        yield* store.splitSurfaceTemplate(T, {
+          path: `${HOST}/t/{id}`,
+          segments: ["101", "102", "103"],
+        });
+        const held = (yield* paths(store)).filter((path) =>
+          path.startsWith(`${HOST}/t/{id}`),
+        );
+        yield* store.retireConstraint(T, rule.id);
+        return {
+          held,
+          after: (yield* paths(store)).filter((path) =>
+            path.startsWith(`${HOST}/t/{id}`),
+          ),
+        };
+      }),
+    );
+    expect(read.held).toContain(METHOD);
+    expect(read.after).toEqual([]);
   });
 
   test("a split leaves a constraint below the template where it is, with its node", async () => {
@@ -1487,6 +1529,69 @@ describe("an attempt that ends constraint_prohibited", () => {
 });
 
 describe("a goal that ends (ST3c, L6 and item 16)", () => {
+  test("a worker still in its ended goal's wind-down proposes: the rule goes to the operator as the goal's end sends one; a paused goal's waits for its butler (ST3c fix 1, RV-L6)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const rowOf = (id: string) =>
+          Effect.map(
+            sql<{
+              status: string;
+              remark: string | null;
+              sent_by: string | null;
+            }>`SELECT status, remark, sent_by FROM constraints WHERE id = ${id}`,
+            (rows) => rows[0],
+          );
+        yield* sql`UPDATE goals SET status = 'paused' WHERE id = ${GOAL}`;
+        const paused = yield* propose(store, { nodePath: null });
+        yield* store.endGoal(
+          { callerScope: "host/shop", targetId: T },
+          {
+            operationId: "op-end",
+            goalId: GOAL,
+            status: "ended",
+            endedBy: "operator",
+            reason: "",
+          },
+        );
+        // Its attempt still runs, winding down.
+        const attempt = yield* sql<{
+          status: string;
+        }>`SELECT status FROM attempts WHERE id = 'attempt-1'`;
+        const late = yield* propose(store, {
+          nodePath: null,
+          rule: "The export is rate limited to one a minute.",
+        });
+        const view = yield* store.constraintsView(T);
+        return {
+          attempt: attempt[0]?.status,
+          paused: paused.status,
+          late,
+          lateRow: yield* rowOf(late.id),
+          waiting: view.waiting.map((row) => [row.id, row.sentBy]),
+          withButler: view.withButler,
+        };
+      }),
+    );
+    expect(read.attempt).toBe("running");
+    expect(read.paused).toBe("pending");
+    expect(read.late).toMatchObject({
+      status: "operator_review",
+      replayed: false,
+    });
+    expect(read.lateRow).toEqual({
+      status: "operator_review",
+      remark: "its goal ended before its butler judged it",
+      sent_by: "goal_end",
+    });
+    // Both reach the operator — the paused one went with the goal's end — and none waits
+    // for a butler that will not come.
+    expect(read.waiting.map(([, sentBy]) => sentBy)).toEqual([
+      "goal_end",
+      "goal_end",
+    ]);
+    expect(read.withButler).toBe(0);
+  });
+
   test("its pending proposals go to the operator, saying why, and its waiting notes close; a paused goal's wait, and nothing else moves", async () => {
     const read = await withSeeded((store, sql) =>
       Effect.gen(function* () {

@@ -3476,6 +3476,27 @@ const constraintSentBy = statements(
 );
 
 /**
+ * `0046`: **an already-ended goal's undecided proposals go to the operator** (surface tree
+ * ST3c fix 1, RV-M1b).
+ *
+ * Since ST3c a goal's end hands its `pending` proposals to the operator in the same
+ * transaction (`endGoalWithin`), and 0044 closed an already-ended goal's waiting notes — but
+ * nothing handed on the proposals of a goal that ended before this code ran. They would wait
+ * for a butler that never comes, counted "with its goal's butler" forever, and the operator
+ * cannot delete a `pending` row. They are handed on now as the goal's end hands one: the same
+ * remark, `sent_by = 'goal_end'`. A paused goal's proposals wait for its butler, as at a
+ * pause.
+ */
+const endedGoalProposals = statements(
+  `UPDATE constraints
+      SET status = 'operator_review',
+          remark = 'its goal ended before its butler judged it',
+          sent_by = 'goal_end'
+    WHERE status = 'pending'
+      AND goal_id IN (SELECT id FROM goals WHERE status NOT IN ('running', 'paused'))`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3539,6 +3560,7 @@ export const MIGRATIONS: Record<
   "0043_constraint_node_path": constraintNodePath,
   "0044_planner_note_outcomes": plannerNoteOutcomes,
   "0045_constraint_sent_by": constraintSentBy,
+  "0046_ended_goal_proposals": endedGoalProposals,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
