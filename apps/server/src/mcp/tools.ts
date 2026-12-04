@@ -47,6 +47,7 @@ import {
   proposeConstraintFor,
   readConstraintsHandler,
 } from "./constraintTools";
+import { ReadFacts, readFactsHandler } from "./factTools";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
@@ -66,8 +67,8 @@ import {
   RecordObservationResultWire,
 } from "@bit/contracts";
 import { Effect, Option, PubSub, Schema } from "effect";
-import type { ConstraintChange } from "../persistence/constraintStore";
-import { AttemptEnds, ConstraintNotices } from "../run/steering";
+import type { TreeChange } from "../persistence/surfaceStore";
+import { AttemptEnds, ConstraintNotices, FactNotices } from "../run/steering";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
@@ -595,6 +596,7 @@ export const WorkerToolkit = roleToolkit("worker", {
   // tree ST3b-2), and the approved ones by node.
   propose_constraint: ProposeConstraint,
   read_constraints: ReadConstraints,
+  read_facts: ReadFacts,
   list_assets: ListAssets,
   // Its own intent, and the exploration intents a finding intent builds on (findings
   // loop F5): the read the read gate waits for.
@@ -790,30 +792,39 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
     // checked before its call returns. Without it — a suite with no harness — a positive is
     // recorded as it was before triage existed.
     const triage = yield* Effect.serviceOption(Triage);
-    // Where a constraint that followed a gRPC re-declaration is told, after the write's
-    // commit (ST3b-2 review 1, M1), when this process runs workers.
+    // Where a constraint or a fact (surface tree ST4) that followed a gRPC re-declaration
+    // is told, after the write's commit (ST3b-2 review 1, M1), when this process runs
+    // workers.
     const notices = yield* Effect.serviceOption(ConstraintNotices);
+    const factNotices = yield* Effect.serviceOption(FactNotices);
     /** Tells what a record write moved, and answers the write's result without it. */
     const told = <A extends object>(
       targetId: string,
       written: A & {
-        readonly constraintChanges?: readonly ConstraintChange[] | undefined;
+        readonly treeChanges?: readonly TreeChange[] | undefined;
       },
     ): Effect.Effect<A> =>
       Effect.gen(function* () {
-        const { constraintChanges, ...result } = written;
-        if (Option.isSome(notices))
-          for (const change of constraintChanges ?? [])
-            yield* notices.value
-              .tell(targetId, change)
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning(
-                    "a constraint that followed a gRPC declaration could not be told to the workers it reaches",
-                    { targetId, constraintId: change.id, cause },
-                  ),
+        const { treeChanges, ...result } = written;
+        for (const change of treeChanges ?? []) {
+          const telling =
+            "constraint" in change
+              ? Option.isSome(notices)
+                ? notices.value.tell(targetId, change)
+                : undefined
+              : Option.isSome(factNotices)
+                ? factNotices.value.tell(targetId, change)
+                : undefined;
+          if (telling !== undefined)
+            yield* telling.pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  "a rule or fact that followed a gRPC declaration could not be told to the workers it reaches",
+                  { targetId, id: change.id, cause },
                 ),
-              );
+              ),
+            );
+        }
         return result as unknown as A;
       });
     /**
@@ -878,7 +889,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           ? { ...settled.result, replayed: true }
           : yield* told(caller.targetId, {
               ...settled.result,
-              constraintChanges: settled.constraintChanges,
+              treeChanges: settled.treeChanges,
             });
       });
     /**
@@ -942,6 +953,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         read_node_observations: surface.read_node_observations,
         read_ancestor_observations: surface.read_ancestor_observations,
         read_constraints: readConstraintsHandler(stores),
+        read_facts: readFactsHandler(stores),
         // A proposal is a write: behind the task gate and a finding intent's read gate,
         // like record_asset (surface tree ST3b-2).
         propose_constraint: Effect.fn("propose_constraint")(function* (input) {

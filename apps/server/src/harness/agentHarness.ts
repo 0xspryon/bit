@@ -849,11 +849,13 @@ export type NarrationDetail =
        * transcript holds the message, and a replay draws it from there.
        *
        * `sender` names who sent it — the operator, the goal chat, the planner, or bit's
-       * constraint notice (ST3c, item 14) — and `text` is what the bubble shows: the
-       * operator's words, or the sender's line (`Planner: …`, `Constraints: …`).
+       * constraint notice (ST3c, item 14) or fact notice (surface tree ST4) — and `text` is what
+       * the bubble shows: the operator's words, or the sender's line (`Planner: …`,
+       * `Constraints: …`, `Facts: …`).
        */
       readonly _tag: "sent";
-      readonly sender: "operator" | "goal_chat" | "planner" | "constraints";
+      readonly sender:
+        "operator" | "goal_chat" | "planner" | "constraints" | "facts";
       readonly text: string;
       readonly messageId: string;
     }

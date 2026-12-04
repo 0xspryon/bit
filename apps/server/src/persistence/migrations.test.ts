@@ -371,6 +371,7 @@ describe("a fresh database", () => {
       "finding_intent_markers",
       "goal_critical_actions",
       "goal_defaults",
+      "goal_reads",
       "goal_sessions",
       "goals",
       "host_scope_labels",
@@ -1475,6 +1476,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [44, "planner_note_outcomes"],
       [45, "constraint_sent_by"],
       [46, "ended_goal_proposals"],
+      [47, "fact_nodes_goal_reads"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3468,12 +3470,14 @@ describe("0032: the operator's skills, and the skills an intent's workers get (f
         };
       }),
     );
-    // As they were; 0036 makes every older intent an exploration one, with no statement.
+    // As they were; 0036 makes every older intent an exploration one, with no statement,
+    // and 0047 one that tests no fact.
     expect(after.intents).toEqual(
       intentsBefore.map((row) => ({
         ...row,
         kind: "exploration",
         statement: null,
+        fact_id: null,
       })),
     );
     expect(after.counts).toEqual([

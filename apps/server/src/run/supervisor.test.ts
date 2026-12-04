@@ -46,7 +46,6 @@ import {
   untagged,
   taskReadyMessage,
   workerBriefText,
-  factsBlock,
 } from "@bit/prompts";
 import { Database } from "bun:sqlite";
 import {
@@ -107,6 +106,7 @@ import {
   type RunInput,
 } from "./supervisor";
 import { openStartedGoal } from "../persistence/fixtures";
+import { bodiesBlock, idsOut } from "../fixture/factBodies";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -1478,7 +1478,9 @@ describe("carrying an interrupted attempt on", () => {
       observed.rows.old?.facts_revision,
       observed.rows.fresh?.facts_revision,
     ]).toEqual([1, 1]);
-    expect(recorder.systemPrompts[1]).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(recorder.systemPrompts[1] ?? "")).toContain(
+      bodiesBlock(["FACT ONE."], 0),
+    );
     expect(recorder.systemPrompts[1]).not.toContain("FACT TWO.");
 
     // And the log says a replacement was opened rather than a run started from nothing.

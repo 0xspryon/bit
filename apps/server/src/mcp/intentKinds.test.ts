@@ -642,6 +642,115 @@ describe("one creation tool per kind", () => {
     expect(blank.data["reason"]).toBe("statement");
   });
 
+  test("create_fact_check_intent names an approved operator fact by fact_id, or none; any other id is refused and nothing is created (surface tree ST4)", async () => {
+    const [kept, retired] = await withStore((store) =>
+      Effect.gen(function* () {
+        const one = yield* store.writeFact(TARGET, "Invoices are in cents.");
+        const two = yield* store.writeFact(TARGET, "Gone by now.");
+        yield* store.retireFact(TARGET, two.id);
+        return [one.id, two.id] as const;
+      }),
+    );
+    const make = (factId: string) =>
+      planner("create_fact_check_intent", {
+        operation_id: op("fact"),
+        statement: "Invoice totals are stored in cents.",
+        question: "Read one invoice's total and its rendered amount.",
+        fact_id: factId,
+      });
+    const unknown = await make("fact_nope");
+    expect(unknown.data["reason"]).toBe("fact");
+    expect(String(unknown.data["detail"])).toContain(
+      "fact_id 'fact_nope' is not an approved fact of this target",
+    );
+    expect((await make(retired)).data["reason"]).toBe("fact");
+    const made = await make(kept);
+    expect(made.isError).toBe(false);
+    const row = new Database(databaseFile, { readonly: true });
+    try {
+      expect(
+        row
+          .query("SELECT fact_id FROM intents WHERE id = ?")
+          .get(String(made.data["intent_id"])),
+      ).toEqual({ fact_id: kept });
+    } finally {
+      row.close();
+    }
+  });
+
+  test("read_facts gives the planner every approved fact by node, with its id; a path that names no node is refused (surface tree ST4)", async () => {
+    const written = await withStore((store) =>
+      store.writeFact(TARGET, "The lab resets at midnight."),
+    );
+    const all = await planner("read_facts", {});
+    expect(all.isError).toBe(false);
+    expect(all.data["path"]).toBeNull();
+    expect(all.data["applying"]).toContain("On the whole target:");
+    expect(all.data["applying"]).toContain(
+      `- [${written.id}] The lab resets at midnight.`,
+    );
+    expect(all.data["below_count"]).toBe(0);
+    const nowhere = await planner("read_facts", { path: "nowhere.test/x" });
+    expect(nowhere.isError).toBe(true);
+    expect(nowhere.data["reason"]).toBe("unknown_path");
+    await withStore((store) => store.retireFact(TARGET, written.id));
+  });
+
+  test("read_observation reads a goal the planner's goal is linked to read, naming that goal; unlinked, it reads as unknown (surface tree ST4)", async () => {
+    const observationId = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: OTHER_GOAL,
+          goal: "Coupons are single use.",
+          intentId: "intent-other-linked",
+          question: "Can a coupon be used twice?",
+          attemptId: "att-other-linked",
+          workerId: "worker-1",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: "ses_att-other-linked",
+        });
+        const recorded = yield* store.recordObservation(
+          {
+            _tag: "attempt",
+            callerScope: `${TARGET}/att-other-linked`,
+            targetId: TARGET,
+            intentId: "intent-other-linked",
+            attemptId: "att-other-linked",
+            harnessSessionId: "ses_att-other-linked",
+            workerId: "worker-1",
+            attemptFence: 0,
+          },
+          multiCaseInput({ operationId: "op-other-linked" }),
+        );
+        return recorded.observationId;
+      }),
+    );
+    const before = await planner("read_observation", {
+      observation_id: observationId,
+    });
+    expect(before.isError).toBe(true);
+    await withStore((store) => store.linkGoalRead(TARGET, GOAL, OTHER_GOAL));
+    try {
+      const linked = await planner("read_observation", {
+        observation_id: observationId,
+      });
+      expect(linked.isError).toBe(false);
+      expect(linked.data["goal_id"]).toBe(OTHER_GOAL);
+    } finally {
+      await withStore((store) =>
+        store.unlinkGoalRead(TARGET, GOAL, OTHER_GOAL),
+      );
+    }
+    const after = await planner("read_observation", {
+      observation_id: observationId,
+    });
+    expect(after.isError).toBe(true);
+  });
+
   test("the round's budget counts every kind, and an operation id is one intent whichever tool it was sent to", async () => {
     const base = await explored("Does the summary honour ?account=?");
     const operationId = op("shared");

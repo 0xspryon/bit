@@ -295,6 +295,13 @@ export const LIVE_ITEM_KINDS = [
   "fact.written",
   "fact.edited",
   "fact.retired",
+  // Surface tree ST4: a fact moved to another node, kept as is, or marked by a check.
+  "fact.moved",
+  "fact.kept",
+  "fact.contradicted",
+  // Surface tree ST4: a goal's links to the goals it reads from changed.
+  "goal.reads.linked",
+  "goal.reads.unlinked",
   /**
    * A target's constraints moved (surface tree ST3b-2): a worker proposed one, a goal's
    * butler judged one, or the operator wrote, approved, rejected, edited, moved, retired

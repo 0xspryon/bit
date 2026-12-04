@@ -129,7 +129,14 @@ export const BUTLERS: Readonly<Record<string, StageMessageInput>> = {
       budget: 3,
       briefing: "INBOX",
       scopeBlock: SCOPE,
-      facts: ["There are two test accounts."],
+      facts: [
+        {
+          id: "fact_golden",
+          body: "There are two test accounts.",
+          nodePath: null,
+          contradicted: null,
+        },
+      ],
     },
     drafts: "",
   },

@@ -69,7 +69,8 @@
  * Constraints (surface tree ST3b-2): a worker proposes one (`propose_constraint`), its
  * goal's butler judges it (`judge_constraint`: approve, to the operator, or a duplicate),
  * and every role but the importer and the triager reads the approved ones by node
- * (`read_constraints`). Nobody but a worker and the operator writes one.
+ * (`read_constraints`). Nobody but a worker and the operator writes one. The operator's
+ * facts are read the same way (`read_facts`, surface tree ST4); only the operator writes one.
  *
  * Browser-safe: no imports beyond the contracts.
  */
@@ -89,6 +90,7 @@ export const ROLE_TOOLS = {
     "get_goal_briefing",
     "read_graph",
     "read_constraints",
+    "read_facts",
     "list_intents",
     "read_intent",
     "list_attempts",
@@ -121,6 +123,7 @@ export const ROLE_TOOLS = {
     "list_harnesses",
     "read_attempt",
     "read_constraints",
+    "read_facts",
   ],
   worker: [
     "read_task",
@@ -129,6 +132,7 @@ export const ROLE_TOOLS = {
     "propose_constraint",
     "list_assets",
     "read_constraints",
+    "read_facts",
     "read_intent",
     "list_attempts",
     "read_attempt",
@@ -151,6 +155,7 @@ export const ROLE_TOOLS = {
     "read_ancestor_observations",
     "list_open_questions",
     "read_constraints",
+    "read_facts",
   ],
   triager: ["submit_verdict"],
   butler: [
@@ -162,6 +167,7 @@ export const ROLE_TOOLS = {
     "resolve_planner_note",
     "judge_constraint",
     "read_constraints",
+    "read_facts",
     "read_observation",
     "read_node_observations",
     "read_ancestor_observations",

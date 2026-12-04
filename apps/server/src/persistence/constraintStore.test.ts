@@ -1289,7 +1289,7 @@ describe("the tree keeps its constraints", () => {
         const declared = yield* asGrpc(store, "POST");
         const changes = (
           declared as {
-            readonly constraintChanges?: readonly {
+            readonly treeChanges?: readonly {
               readonly id: string;
               readonly revision: number;
               readonly constraint: { readonly nodePath: string | null };
@@ -1299,7 +1299,7 @@ describe("the tree keeps its constraints", () => {
               }[];
             }[];
           }
-        ).constraintChanges;
+        ).treeChanges;
         return {
           method,
           rule: rule.id,

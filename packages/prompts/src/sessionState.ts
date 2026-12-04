@@ -37,6 +37,7 @@ import {
 } from "@bit/contracts";
 
 import { constraintsAfterCompactionLines } from "./constraints";
+import { factsAfterCompactionLines } from "./facts";
 import { text, type TemplateSpec } from "./template";
 
 /* ── The intent's kind, as its worker reads it (findings loop F5) ──────────── */
@@ -231,6 +232,12 @@ export interface SessionState {
    * absent: nothing did.
    */
   readonly constraintChanges?: readonly string[] | undefined;
+  /**
+   * What changed between the facts a worker's system prompt holds and those that reach its
+   * intent now (surface tree ST4), as `factChangeLines` prints it. Empty or absent: nothing
+   * did.
+   */
+  readonly factChanges?: readonly string[] | undefined;
 }
 
 /** One thing a session must not lose: when it is said, and its lines for a session. */
@@ -394,16 +401,20 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
         : [],
   },
   {
+    // A goal agent's whole current set; a worker's difference since its attempt started,
+    // which it was told in a message a compaction can drop (surface tree ST4).
     id: "facts",
     at: ["after-compaction"],
     lines: (session) =>
-      session.role !== "goal-agent" || blank(session.facts)
-        ? []
-        : [
-            "The operator's approved facts about this target, as they stand now. This list replaces every earlier one, the one in your system prompt included:",
-            "",
-            session.facts ?? "",
-          ],
+      session.role === "worker"
+        ? factsAfterCompactionLines(session.factChanges ?? [])
+        : blank(session.facts)
+          ? []
+          : [
+              "The operator's approved facts about this target, as they stand now. This list replaces every earlier one, the one in your system prompt included:",
+              "",
+              session.facts ?? "",
+            ],
   },
 ];
 

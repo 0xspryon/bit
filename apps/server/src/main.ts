@@ -182,6 +182,7 @@ import {
   AttemptSettlements,
   LoopSignals,
   ConstraintNotices,
+  FactNotices,
   WorkerSteering,
   WorkerStopping,
 } from "./run/steering";
@@ -1128,6 +1129,10 @@ const endpoint = Layer.unwrap(
           // same supervisor (surface tree ST3b-2).
           Layer.succeed(ConstraintNotices, {
             tell: Context.get(shared, RunSupervisor).tellConstraintChange,
+          }),
+          // A fact that followed a gRPC re-declaration, the same way (surface tree ST4).
+          Layer.succeed(FactNotices, {
+            tell: Context.get(shared, RunSupervisor).tellFactChange,
           }),
           Layer.succeed(LoopSignals, Context.get(shared, LoopSignals)),
           // `end_attempt` announces its committed end on the hub the supervisor reads (M1).

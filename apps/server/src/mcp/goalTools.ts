@@ -54,6 +54,7 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadConstraints, readConstraintsHandler } from "./constraintTools";
+import { ReadFacts, readFactsHandler } from "./factTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   FollowUpStatus,
@@ -1113,6 +1114,7 @@ export const GoalToolkit = roleToolkit("goal", {
   read_surface: ReadSurface,
   // The approved constraints by node (surface tree ST3b-2).
   read_constraints: ReadConstraints,
+  read_facts: ReadFacts,
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -1829,6 +1831,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
 
           read_surface: surface.read_surface,
           read_constraints: readConstraintsHandler(stores),
+          read_facts: readFactsHandler(stores),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
 

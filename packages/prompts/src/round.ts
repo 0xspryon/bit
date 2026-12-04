@@ -50,7 +50,7 @@
  * - `directive` (main agent only) — the goal agent's instruction, when the round was opened
  *   to carry one out (decision 12).
  */
-import type { PromptTemplate } from "@bit/contracts";
+import type { GivenFact, PromptTemplate } from "@bit/contracts";
 
 import {
   BUTLER_CONSTRAINTS_RULE,
@@ -1104,9 +1104,9 @@ export interface RoundPromptInput {
   readonly workerSkills?: readonly WorkerSkillLine[] | undefined;
   /**
    * The target's approved facts as they stand when this stage's prompt is built (findings
-   * loop F2), oldest first. Absent reads as none.
+   * loop F2), by node in tree order (surface tree ST4). Absent reads as none.
    */
-  readonly facts?: readonly string[] | undefined;
+  readonly facts?: readonly GivenFact[] | undefined;
 }
 
 /** The main agent's opening values for one round. */
@@ -1136,7 +1136,7 @@ export interface ChallengerPromptInput {
   readonly challengerBrief: string;
   readonly scopeBlock?: string | undefined;
   /** As {@link RoundPromptInput.facts}. */
-  readonly facts?: readonly string[] | undefined;
+  readonly facts?: readonly GivenFact[] | undefined;
 }
 
 /** A challenger's opening values for one stage. */
@@ -1161,7 +1161,7 @@ export interface ButlerPromptInput {
   readonly goalId: string;
   readonly scopeBlock?: string | undefined;
   /** As {@link RoundPromptInput.facts}. */
-  readonly facts?: readonly string[] | undefined;
+  readonly facts?: readonly GivenFact[] | undefined;
 }
 
 /** The butler's opening values for one round. */

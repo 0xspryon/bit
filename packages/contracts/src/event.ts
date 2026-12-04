@@ -253,6 +253,22 @@ export const EventKind = Schema.Literals([
   "fact.edited",
   "fact.retired",
   /*
+   * Surface tree ST4: the operator moved a fact to another node (`nodePath`, `from`) or kept
+   * one a check contradicted as it reads (`fact.kept`), and a `fact_check` attempt that
+   * ended disagreeing marked its fact (`fact.contradicted`: `attemptId`, `intentId`,
+   * `reason`). Each with the `body` and the `revision` it produced.
+   */
+  "fact.moved",
+  "fact.kept",
+  "fact.contradicted",
+  /*
+   * Surface tree ST4: the operator let one goal read another's observations
+   * (`goal.reads.linked`) or stopped it (`goal.reads.unlinked`), under the reader goal:
+   * `readerGoalId`, `sourceGoalId`.
+   */
+  "goal.reads.linked",
+  "goal.reads.unlinked",
+  /*
    * The operator's corrections to the surface tree (surface tree ST1), under
    * `<targetId>/operator`: path segments merged into one template (`merged`, `into`), and
    * raw segments taken back out of one (`template`, `segments`, `into`).

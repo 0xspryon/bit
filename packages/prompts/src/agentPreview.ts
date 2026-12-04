@@ -252,7 +252,7 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
       scenario: "Sample attempt · a worker claims int-8",
       systemPrompt: systemPromptOf(body, {
         role: "worker",
-        facts: SAMPLE_FACTS,
+        facts: { given: SAMPLE_FACTS, below: 0 },
       }),
       opening: taskReadyMessage("worker-attempt"),
       task: {

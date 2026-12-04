@@ -255,6 +255,9 @@ export const REFUSAL_TAGS = new Set([
   "ConstraintNotFound",
   "ConstraintMoveRefused",
   "ConstraintReasonRequired",
+  // A goal link that cannot be made or removed (surface tree ST4): to itself, to a goal
+  // not of this target, one that exists, or an unlink of one that does not.
+  "GoalLinkRefused",
   // A pending positive's action that was not taken, or a claim or check session that is
   // not this target's (findings loop F4): the card says why in the server's sentence.
   "TriageNotFound",
@@ -855,11 +858,41 @@ export const server = {
         api.fleet.facts({ params: { targetId } }),
       ),
     ),
-  /** The operator writes a fact: approved on save. */
-  writeFact: (baseUrl: string, targetId: string, body: string) =>
+  /** The operator writes a fact: approved on save, on a node or the whole target (ST4). */
+  writeFact: (
+    baseUrl: string,
+    targetId: string,
+    body: string,
+    nodePath: string | null = null,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.writeFact({ params: { targetId }, payload: { body } }),
+        api.fleet.writeFact({
+          params: { targetId },
+          payload: { body, nodePath },
+        }),
+      ),
+    ),
+  /** Moves an approved fact to another node, or to the whole target (surface tree ST4). */
+  moveFact: (
+    baseUrl: string,
+    targetId: string,
+    factId: string,
+    nodePath: string | null,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.moveFact({
+          params: { targetId, factId },
+          payload: { nodePath },
+        }),
+      ),
+    ),
+  /** *Keep as is*: keeps a fact a check contradicted, and clears its mark (ST4). */
+  keepFact: (baseUrl: string, targetId: string, factId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.keepFact({ params: { targetId, factId } }),
       ),
     ),
   /** Changes an approved fact's text. */
@@ -877,6 +910,43 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.retireFact({ params: { targetId, factId } }),
+      ),
+    ),
+
+  /** The goals one goal reads (surface tree ST4), and those it could. */
+  goalReads: (baseUrl: string, targetId: string, goalId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.goalReads({ params: { targetId, goalId } }),
+      ),
+    ),
+  /** Links a goal to read another's observations (ST4). */
+  linkGoalRead: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    sourceGoalId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.linkGoalRead({
+          params: { targetId, goalId },
+          payload: { sourceGoalId },
+        }),
+      ),
+    ),
+  /** Removes a goal's link to another (ST4). */
+  unlinkGoalRead: (
+    baseUrl: string,
+    targetId: string,
+    goalId: string,
+    sourceGoalId: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.unlinkGoalRead({
+          params: { targetId, goalId, sourceGoalId },
+        }),
       ),
     ),
 

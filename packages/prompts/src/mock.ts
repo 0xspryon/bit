@@ -7,7 +7,7 @@
  * built with the **same** value builders the server sends with, from mock inputs, so the
  * preview cannot drift from what is sent: only the inputs are invented.
  */
-import type { PromptBriefId, PromptMoment } from "@bit/contracts";
+import type { GivenFact, PromptBriefId, PromptMoment } from "@bit/contracts";
 
 import {
   BUTLER_DEFINITION_ID,
@@ -59,10 +59,23 @@ export const SAMPLE_GOAL =
   "A single-use coupon can be redeemed only once. Find out whether SAVE10 can be applied twice to one order or to two orders by the same buyer.";
 
 /** A scope block in the renderer's own shape, for a sample target. */
-/** Two approved facts, for the preview's facts block (findings loop F2). */
-export const SAMPLE_FACTS: readonly string[] = [
-  "There are two test accounts: alice@bit-demo.test and bob@bit-demo.test, both with the password Correct-Horse-42.",
-  "The app allows about 20 requests a second. A 429 means wait 10 seconds and retry; it is never evidence that a hypothesis is wrong.",
+/**
+ * Two approved facts, for the preview's facts block (findings loop F2): one on the whole
+ * target, one on a host (surface tree ST4).
+ */
+export const SAMPLE_FACTS: readonly GivenFact[] = [
+  {
+    id: "fact_sample_accounts",
+    body: "There are two test accounts: alice@bit-demo.test and bob@bit-demo.test, both with the password Correct-Horse-42.",
+    nodePath: null,
+    contradicted: null,
+  },
+  {
+    id: "fact_sample_rate",
+    body: "The app allows about 20 requests a second. A 429 means wait 10 seconds and retry; it is never evidence that a hypothesis is wrong.",
+    nodePath: "shop.bit-demo.test:443",
+    contradicted: null,
+  },
 ];
 
 export const SAMPLE_SCOPE_BLOCK = [

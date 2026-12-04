@@ -56,7 +56,14 @@ import {
   BriefNotFound,
 } from "./briefFiles";
 import { SkillFolderView } from "./skillFiles";
-import { FactDraft, FactMoveRefused, FactNotFound, FactsView } from "./facts";
+import {
+  FactDraft,
+  FactEdit,
+  FactMove,
+  FactMoveRefused,
+  FactNotFound,
+  FactsView,
+} from "./facts";
 import {
   ConstraintApproval,
   ConstraintDraft,
@@ -113,6 +120,7 @@ import {
   SaveAsDefaultsDraft,
   SaveAsDefaultsResult,
 } from "./goalSettings";
+import { GoalLinkDraft, GoalLinkRefused, GoalReadsView } from "./goalReads";
 import {
   GoalConversationRefused,
   GoalConversationView,
@@ -2536,17 +2544,40 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: FactsView,
       error: [TargetNotFound, TargetUnavailable],
     }),
-    /** The operator writes a fact: approved on save. */
+    /**
+     * The operator writes a fact: approved on save, on a node of the surface tree or (no
+     * path) on the whole target (surface tree ST4). A path that names no node is `409` with
+     * the nearest that exist; nothing was written.
+     */
     HttpApiEndpoint.post("writeFact", "/targets/:targetId/facts", {
       params: { targetId: Schema.String },
       payload: FactDraft,
       success: FactsView,
-      error: [TargetNotFound, TargetUnavailable],
+      error: [FactMoveRefused, TargetNotFound, TargetUnavailable],
     }),
-    /** Changes an approved fact's text. It stays approved. */
+    /**
+     * Changes an approved fact's text. It stays approved, and a contradicted mark on it is
+     * cleared: the operator has decided (ST4).
+     */
     HttpApiEndpoint.patch("editFact", "/targets/:targetId/facts/:factId", {
       params: { targetId: Schema.String, factId: Schema.String },
-      payload: FactDraft,
+      payload: FactEdit,
+      success: FactsView,
+      error: [FactNotFound, FactMoveRefused, TargetNotFound, TargetUnavailable],
+    }),
+    /** Moves an approved fact to another node, or (no path) to the whole target (ST4). */
+    HttpApiEndpoint.post("moveFact", "/targets/:targetId/facts/:factId/move", {
+      params: { targetId: Schema.String, factId: Schema.String },
+      payload: FactMove,
+      success: FactsView,
+      error: [FactNotFound, FactMoveRefused, TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * *Keep as is* (ST4): the operator keeps a fact a check contradicted, as it reads, and
+     * its mark is cleared. A fact without a mark is `409`.
+     */
+    HttpApiEndpoint.post("keepFact", "/targets/:targetId/facts/:factId/keep", {
+      params: { targetId: Schema.String, factId: Schema.String },
       success: FactsView,
       error: [FactNotFound, FactMoveRefused, TargetNotFound, TargetUnavailable],
     }),
@@ -2790,6 +2821,53 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [
           BriefNotFound,
           BriefDeleteRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * The goals one goal reads (surface tree ST4): their observations reach it as its own.
+     * With the goals that read it and the target's others it could read.
+     */
+    HttpApiEndpoint.get("goalReads", "/targets/:targetId/goals/:goalId/reads", {
+      params: { targetId: Schema.String, goalId: Schema.String },
+      success: GoalReadsView,
+      error: [GoalNotFound, TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * Links a goal to read another's observations. A goal to itself, one not of this target,
+     * or a link that exists is `409`, and nothing changed. Takes effect at the next read.
+     */
+    HttpApiEndpoint.post(
+      "linkGoalRead",
+      "/targets/:targetId/goals/:goalId/reads",
+      {
+        params: { targetId: Schema.String, goalId: Schema.String },
+        payload: GoalLinkDraft,
+        success: GoalReadsView,
+        error: [
+          GoalLinkRefused,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /** Removes a link: the goal stops reading the other's observations at its next read. */
+    HttpApiEndpoint.post(
+      "unlinkGoalRead",
+      "/targets/:targetId/goals/:goalId/reads/:sourceGoalId/unlink",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          sourceGoalId: Schema.String,
+        },
+        success: GoalReadsView,
+        error: [
+          GoalLinkRefused,
+          GoalNotFound,
           TargetNotFound,
           TargetUnavailable,
         ],

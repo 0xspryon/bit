@@ -37,6 +37,7 @@ import {
   goalGlance,
   claudeCodeToolName,
   type FactsView,
+  type GoalReadsView,
   type ConstraintsView,
 } from "@bit/contracts";
 import { BRIEF_MOMENTS, BUILT_IN_AGENTS, briefBodyText } from "@bit/prompts";
@@ -1831,6 +1832,7 @@ export class FakeServer implements ServerClient {
     targetId: "acme-corp",
     revision: 0,
     approved: [],
+    nodePaths: [],
   };
   onFacts: (...args: Parameters<ServerClient["facts"]>) => Answer<"facts"> = (
     _baseUrl,
@@ -1848,6 +1850,34 @@ export class FakeServer implements ServerClient {
     ...args: Parameters<ServerClient["retireFact"]>
   ) => Answer<"retireFact"> = (_baseUrl, targetId) =>
     ok({ ...this.factsPage, targetId });
+  onMoveFact: (
+    ...args: Parameters<ServerClient["moveFact"]>
+  ) => Answer<"moveFact"> = (_baseUrl, targetId) =>
+    ok({ ...this.factsPage, targetId });
+  onKeepFact: (
+    ...args: Parameters<ServerClient["keepFact"]>
+  ) => Answer<"keepFact"> = (_baseUrl, targetId) =>
+    ok({ ...this.factsPage, targetId });
+
+  /** A goal's Reads from (surface tree ST4): a test replaces it, or its writes. */
+  goalReadsView: GoalReadsView = {
+    goalId: "",
+    readsFrom: [],
+    readBy: [],
+    others: [],
+  };
+  onGoalReads: (
+    ...args: Parameters<ServerClient["goalReads"]>
+  ) => Answer<"goalReads"> = (_baseUrl, _targetId, goalId) =>
+    ok({ ...this.goalReadsView, goalId });
+  onLinkGoalRead: (
+    ...args: Parameters<ServerClient["linkGoalRead"]>
+  ) => Answer<"linkGoalRead"> = (_baseUrl, _targetId, goalId) =>
+    ok({ ...this.goalReadsView, goalId });
+  onUnlinkGoalRead: (
+    ...args: Parameters<ServerClient["unlinkGoalRead"]>
+  ) => Answer<"unlinkGoalRead"> = (_baseUrl, _targetId, goalId) =>
+    ok({ ...this.goalReadsView, goalId });
 
   /** The target's Constraints view (surface tree ST3b-2): a test replaces it, or a write. */
   constraintsPage: ConstraintsView = {
@@ -2487,6 +2517,16 @@ export class FakeServer implements ServerClient {
     this.record("editFact", args, () => this.onEditFact(...args));
   retireFact = (...args: Parameters<ServerClient["retireFact"]>) =>
     this.record("retireFact", args, () => this.onRetireFact(...args));
+  moveFact = (...args: Parameters<ServerClient["moveFact"]>) =>
+    this.record("moveFact", args, () => this.onMoveFact(...args));
+  keepFact = (...args: Parameters<ServerClient["keepFact"]>) =>
+    this.record("keepFact", args, () => this.onKeepFact(...args));
+  goalReads = (...args: Parameters<ServerClient["goalReads"]>) =>
+    this.record("goalReads", args, () => this.onGoalReads(...args));
+  linkGoalRead = (...args: Parameters<ServerClient["linkGoalRead"]>) =>
+    this.record("linkGoalRead", args, () => this.onLinkGoalRead(...args));
+  unlinkGoalRead = (...args: Parameters<ServerClient["unlinkGoalRead"]>) =>
+    this.record("unlinkGoalRead", args, () => this.onUnlinkGoalRead(...args));
   constraints = (...args: Parameters<ServerClient["constraints"]>) =>
     this.record("constraints", args, () => this.onConstraints(...args));
   writeConstraint = (...args: Parameters<ServerClient["writeConstraint"]>) =>

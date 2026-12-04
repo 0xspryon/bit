@@ -3497,6 +3497,46 @@ const endedGoalProposals = statements(
 );
 
 /**
+ * `0047`: **facts on nodes, the contradicted mark, goal links** (surface tree ST4).
+ *
+ * - **`facts.node_id`**: the node of the surface tree a fact holds on, inherited down it as
+ *   a constraint is; null is the whole target, which every fact written before this is.
+ *   Only an approved fact holds its node: retiring one releases it, and a retired fact
+ *   whose node is pruned loses the reference.
+ * - **`fact_history.node_id`** and **`fact_history.contradicted_by` /
+ *   `contradicted_reason`**: where the fact sat and whether a check had contradicted it,
+ *   at each revision that changed it — so the set of any revision is rebuilt with the node
+ *   each fact sat on then and the mark it carried. No foreign key: a node a merge folds away
+ *   is renamed here as on the fact (the place was renamed, not the fact).
+ * - **`facts.contradicted_by` / `contradicted_reason` / `contradicted_at`**: the attempt of a
+ *   `fact_check` intent that ended disagreeing with the fact, and its one-line reason. Set
+ *   with the attempt's end, cleared only by the operator (an edit or *Keep as is*).
+ * - **`intents.fact_id`**: the operator fact a `fact_check` intent tests, when it names one.
+ * - **`goal_reads`**: goal B reads goal A's observations as its own (F8's link). One-way,
+ *   same target (the store checks it), never a goal to itself, one row per pair. Removing a
+ *   link deletes its row.
+ */
+const factNodesAndGoalReads = statements(
+  `ALTER TABLE facts ADD COLUMN node_id TEXT REFERENCES surface_nodes(id)`,
+  `CREATE INDEX facts_by_node ON facts (node_id)`,
+  `ALTER TABLE facts ADD COLUMN contradicted_by TEXT`,
+  `ALTER TABLE facts ADD COLUMN contradicted_reason TEXT`,
+  `ALTER TABLE facts ADD COLUMN contradicted_at INTEGER`,
+  `ALTER TABLE fact_history ADD COLUMN node_id TEXT`,
+  `ALTER TABLE fact_history ADD COLUMN contradicted_by TEXT`,
+  `ALTER TABLE fact_history ADD COLUMN contradicted_reason TEXT`,
+  `ALTER TABLE intents ADD COLUMN fact_id TEXT REFERENCES facts(id)`,
+  `CREATE TABLE goal_reads (
+     reader_goal_id TEXT NOT NULL REFERENCES goals(id),
+     source_goal_id TEXT NOT NULL REFERENCES goals(id),
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (reader_goal_id, source_goal_id),
+     CHECK (reader_goal_id <> source_goal_id)
+   )`,
+  `CREATE INDEX goal_reads_by_source ON goal_reads (source_goal_id)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3561,6 +3601,7 @@ export const MIGRATIONS: Record<
   "0044_planner_note_outcomes": plannerNoteOutcomes,
   "0045_constraint_sent_by": constraintSentBy,
   "0046_ended_goal_proposals": endedGoalProposals,
+  "0047_fact_nodes_goal_reads": factNodesAndGoalReads,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -1,8 +1,15 @@
 <script lang="ts">
   /**
-   * A target's facts (A11 F1–F7, findings loop F2): what every agent on the target is told,
+   * A target's facts (A11 F1–F7, findings loop F2): what agents on the target are told,
    * word for word. The locked prompt block as a list, newest first: each fact with who
    * wrote it, an Edit in place and a Retire that asks once. There is no retired list.
+   *
+   * By node (surface tree ST4): a fact sits on a node of the surface tree, or on the whole
+   * target, and is given to every agent whose intent names that node or one below it. The
+   * list is grouped by node in tree order, the whole target first, as the Constraints view
+   * is; a fact moves to another node from its menu. A fact a fact check disagreed with
+   * carries the check's mark — its attempt and reason — until the operator edits it or
+   * keeps it as is.
    *
    * Only the operator writes a fact (surface tree ST3b-2): agents save none, so nothing
    * waits here for review. A fact an agent saved and the operator approved before that
@@ -13,12 +20,14 @@
   import {
     FACT_PROPAGATION_COPY,
     MAX_FACT_CHARS,
+    WHOLE_TARGET_LABEL,
     type FactView,
   } from "@bit/contracts";
   import Banner from "../components/Banner.svelte";
   import Button from "../components/Button.svelte";
   import MenuButton from "../components/MenuButton.svelte";
   import Modal from "../components/Modal.svelte";
+  import NodeField from "../components/NodeField.svelte";
   import When from "../components/When.svelte";
   import {
     IconEllipsisH,
@@ -29,8 +38,9 @@
   } from "../icons";
   import {
     approvalWords,
+    factNodeOf,
     factStart,
-    matchingFacts,
+    matchingGroups,
     savedBy,
   } from "../factsText";
   import { applyPlace, pathOf, type Place } from "../place";
@@ -41,11 +51,15 @@
 
   const facts = $derived(app.facts);
   const view = $derived(facts.view);
-  const approved = $derived(view?.approved ?? []);
-  const empty = $derived(view !== undefined && approved.length === 0);
+  const groups = $derived(view?.approved ?? []);
+  const nodePaths = $derived(view?.nodePaths ?? []);
+  const approvedCount = $derived(
+    groups.reduce((sum, group) => sum + group.facts.length, 0),
+  );
+  const empty = $derived(view !== undefined && approvedCount === 0);
 
   let query = $state("");
-  const approvedShown = $derived(matchingFacts(approved, query));
+  const groupsShown = $derived(matchingGroups(groups, query));
 
   /** "What belongs here": the empty state shows it; later it opens from the subtitle. */
   let guideOpen = $state(false);
@@ -53,28 +67,63 @@
   /* ── Writing a fact ────────────────────────────────────────────────────── */
   let composing = $state(false);
   let draft = $state("");
+  let draftNode = $state("");
   const openComposer = () => {
+    facts.forget();
     composing = true;
     draft = "";
+    draftNode = "";
     editingId = "";
   };
   const closeComposer = () => {
     composing = false;
     draft = "";
+    draftNode = "";
   };
   const saveDraft = async () => {
-    if (await facts.write(draft.trim())) closeComposer();
+    if (await facts.write(draft.trim(), factNodeOf(draftNode))) closeComposer();
   };
 
   /* ── An approved fact: edit in place, retire ───────────────────────────── */
   let editingId = $state("");
   let editText = $state("");
   let retiring = $state<FactView | undefined>(undefined);
+  let moving = $state<FactView | undefined>(undefined);
+  let moveNode = $state("");
 
   const startEdit = (fact: FactView) => {
+    facts.forget();
     editingId = fact.id;
     editText = fact.body;
     composing = false;
+  };
+  const startMove = (fact: FactView) => {
+    facts.forget();
+    moving = fact;
+    moveNode = fact.nodePath ?? "";
+  };
+  const move = async () => {
+    const fact = moving;
+    if (fact === undefined) return;
+    if (await facts.move(fact.id, factNodeOf(moveNode))) moving = undefined;
+  };
+  const keep = (fact: FactView) => {
+    facts.forget();
+    void facts.keep(fact.id);
+  };
+  const pickAction = (id: string, fact: FactView) => {
+    if (id === "edit") startEdit(fact);
+    else if (id === "move") startMove(fact);
+    else if (id === "keep") keep(fact);
+    else {
+      facts.forget();
+      retiring = fact;
+    }
+  };
+  /** A node the last refusal offered: into whichever node field is open. */
+  const takeNearest = (path: string) => {
+    if (moving !== undefined) moveNode = path;
+    else if (composing) draftNode = path;
   };
   const saveEdit = async () => {
     if (await facts.edit(editingId, editText.trim())) editingId = "";
@@ -116,6 +165,20 @@
           ...(fact.agent.intentId === null
             ? {}
             : { intentId: fact.agent.intentId }),
+        };
+  const checkPlace = (fact: FactView): Place | undefined =>
+    fact.contradicted === null
+      ? undefined
+      : {
+          kind: "attempt",
+          targetId: app.viewTargetId,
+          attemptId: fact.contradicted.attemptId,
+          ...(fact.contradicted.goalId === null
+            ? {}
+            : { goalId: fact.contradicted.goalId }),
+          ...(fact.contradicted.intentId === null
+            ? {}
+            : { intentId: fact.contradicted.intentId }),
         };
   const sourcePlace = (fact: FactView): Place | undefined =>
     fact.source === null
@@ -200,9 +263,72 @@
   </p>
 {/snippet}
 
+<!-- A fact a check disagreed with (ST4): the check's attempt and its one-line reason, and
+     the operator's two ways to decide — edit the fact, or keep it as is. -->
+{#snippet mark(fact: FactView)}
+  {@const place = checkPlace(fact)}
+  {#if fact.contradicted !== null && place !== undefined}
+    <div class="mark" data-part="contradicted">
+      <p class="mark-text">
+        <span class="mark-k">Contradicted by a check</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <a href={pathOf(place)} onclick={(event) => follow(place, event)}
+          ><span class="mono">{fact.contradicted.attemptId}</span></a
+        >
+        {#if fact.contradicted.goalTitle !== null}
+          <span class="sep" aria-hidden="true">·</span>
+          <span class="mark-goal" title={fact.contradicted.goalTitle}
+            >{fact.contradicted.goalTitle}</span
+          >
+        {/if}
+        <span class="sep" aria-hidden="true">·</span>
+        <When at={fact.contradicted.at} />
+      </p>
+      <p class="mark-reason">{fact.contradicted.reason}</p>
+      <p class="mark-foot">
+        <span
+          >Agents are told the check disagrees until you decide: edit the fact,
+          or keep it as it reads.</span
+        >
+        <Button
+          size="sm"
+          variant="quiet"
+          disabled={facts.busy}
+          onclick={() => keep(fact)}>Keep as is</Button
+        >
+      </p>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet refusal()}
+  {#if facts.detail !== ""}
+    <div class="notice" data-part="refusal">
+      <Banner tone="danger">{facts.detail}</Banner>
+      {#if facts.nearest.length > 0}
+        <p class="nearest">
+          Closest nodes:
+          {#each facts.nearest as path (path)}
+            <button class="near mono" onclick={() => takeNearest(path)}
+              >{path}</button
+            >
+          {/each}
+        </p>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet composer()}
   <section class="card compose" aria-label="New fact">
-    <label class="field-label" for="fact-new">New fact</label>
+    <label class="field-label" for="fact-node">Where it applies</label>
+    <NodeField
+      id="fact-node"
+      bind:value={draftNode}
+      paths={nodePaths}
+      disabled={facts.busy}
+    />
+    <label class="field-label second" for="fact-new">New fact</label>
     <!-- svelte-ignore a11y_autofocus -->
     <textarea
       id="fact-new"
@@ -293,14 +419,17 @@
         <h1>Facts</h1>
         {#if empty}
           <p class="sub">
-            What every agent on this target is told, word for word, in every
-            prompt: every goal agent, planner and worker gets the same set. Only
-            you write them. On a new target, start by writing your test accounts
-            and the limits you know: that is how a target is set up.
+            What agents on this target are told, word for word, in every prompt.
+            A fact sits on the whole target or on one node of its surface: the
+            goal agent and every planner stage get them all, and a worker gets
+            those on its intent's nodes, above them and on the whole target.
+            Only you write them. On a new target, start by writing your test
+            accounts and the limits you know: that is how a target is set up.
           </p>
         {:else}
           <p class="sub">
-            What every agent on this target is told, word for word.
+            What agents on this target are told, word for word: a fact on a node
+            reaches the agents working on it or below it.
             <button
               class="link"
               aria-expanded={guideOpen}
@@ -333,9 +462,7 @@
       </div>
     </header>
 
-    {#if facts.detail !== ""}
-      <div class="notice"><Banner tone="danger">{facts.detail}</Banner></div>
-    {/if}
+    {#if moving === undefined}{@render refusal()}{/if}
 
     {#if view === undefined}
       {#if facts.readState === "failed"}
@@ -354,8 +481,8 @@
             <h2>No facts yet</h2>
             <p>
               Start with your test accounts and the limits you know. A fact you
-              write is approved as you save it, and every agent on this target
-              is given it.
+              write is approved as you save it, and given to every agent where
+              it applies.
             </p>
           </div>
           <Button size="page" variant="primary" onclick={() => openComposer()}>
@@ -368,87 +495,150 @@
       {#if guideOpen}{@render guide()}{/if}
 
       <h2 class="caps count">
-        Approved <span class="n">{approved.length}</span>
+        Approved <span class="n">{approvedCount}</span>
       </h2>
 
       {#if composing}{@render composer()}{/if}
-      {#if approved.length === 0}
-        <p class="quiet none">
-          No approved facts yet: agents on this target are told there are none.
-        </p>
-      {:else if approvedShown.length === 0}
+      {#if groupsShown.length === 0}
         <p class="quiet none">No approved fact matches “{query}”.</p>
       {:else}
-        <ul class="list" aria-label="Approved facts">
-          {#each approvedShown as fact (fact.id)}
-            <li class={["fact", editingId === fact.id && "editing"]}>
-              {#if editingId === fact.id}
-                <label class="field-label" for="fact-edit">Edit fact</label>
-                <!-- svelte-ignore a11y_autofocus -->
-                <textarea
-                  id="fact-edit"
-                  class="prose"
-                  rows="3"
-                  autofocus
-                  maxlength={MAX_FACT_CHARS}
-                  bind:value={editText}
-                  disabled={facts.busy}></textarea>
-                <p class="note with-icon">
-                  <IconInfoCircle width="13" height="13" />
-                  <span
-                    >Saving updates what every agent on this target is told.
-                    {FACT_PROPAGATION_COPY} The old wording goes to the Event log.</span
-                  >
-                </p>
-                <div class="foot">
-                  {@render attribution(fact)}
-                  <div class="buttons">
-                    <Button
-                      size="sm"
-                      variant="quiet"
-                      onclick={() => (editingId = "")}>Cancel</Button
+        {#each groupsShown as group (group.nodePath ?? "")}
+          <h2 class="node" data-part="node">
+            {#if group.nodePath === null}
+              <span class="k">{WHOLE_TARGET_LABEL}</span>
+              <span class="inherit"
+                >· given to every agent on {app.selected?.name ??
+                  "this target"}</span
+              >
+            {:else}
+              <span class="path mono" title={group.nodePath}
+                >{group.nodePath}</span
+              >
+              <span class="inherit">· and everything under it</span>
+            {/if}
+          </h2>
+          <ul class="list" aria-label={group.nodePath ?? WHOLE_TARGET_LABEL}>
+            {#each group.facts as fact (fact.id)}
+              <li
+                class={[
+                  "fact",
+                  editingId === fact.id && "editing",
+                  fact.contradicted !== null && "contradicted",
+                ]}
+              >
+                {#if editingId === fact.id}
+                  <label class="field-label" for="fact-edit">Edit fact</label>
+                  <!-- svelte-ignore a11y_autofocus -->
+                  <textarea
+                    id="fact-edit"
+                    class="prose"
+                    rows="3"
+                    autofocus
+                    maxlength={MAX_FACT_CHARS}
+                    bind:value={editText}
+                    disabled={facts.busy}></textarea>
+                  <p class="note with-icon">
+                    <IconInfoCircle width="13" height="13" />
+                    <span
+                      >Saving updates what agents where it applies are told.
+                      {FACT_PROPAGATION_COPY}
+                      {fact.contradicted === null
+                        ? ""
+                        : "It clears the check's mark: you have decided. "}The
+                      old wording goes to the Event log.</span
                     >
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={facts.busy}
-                      disabled={blank(editText) ||
-                        tooLong(editText) ||
-                        editText.trim() === fact.body}
-                      onclick={() => void saveEdit()}>Save</Button
-                    >
+                  </p>
+                  <div class="foot">
+                    {@render attribution(fact)}
+                    <div class="buttons">
+                      <Button
+                        size="sm"
+                        variant="quiet"
+                        onclick={() => (editingId = "")}>Cancel</Button
+                      >
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        loading={facts.busy}
+                        disabled={blank(editText) ||
+                          tooLong(editText) ||
+                          (editText.trim() === fact.body &&
+                            fact.contradicted === null)}
+                        onclick={() => void saveEdit()}>Save</Button
+                      >
+                    </div>
                   </div>
-                </div>
-              {:else}
-                <div class="row">
-                  <p class="body">{fact.body}</p>
-                  <MenuButton
-                    label="Actions for this fact"
-                    triggerClass="more"
-                    align="end"
-                    width={160}
-                    items={[
-                      { id: "edit", label: "Edit" },
-                      { id: "retire", label: "Retire…" },
-                    ]}
-                    onpick={(id) =>
-                      id === "edit" ? startEdit(fact) : (retiring = fact)}
-                  >
-                    {#snippet trigger()}<IconEllipsisH
-                        width="14"
-                        height="14"
-                      />{/snippet}
-                  </MenuButton>
-                </div>
-                {@render attribution(fact)}
-              {/if}
-            </li>
-          {/each}
-        </ul>
+                {:else}
+                  <div class="row">
+                    <p class="body">{fact.body}</p>
+                    <MenuButton
+                      label="Actions for this fact"
+                      triggerClass="more"
+                      align="end"
+                      width={200}
+                      items={[
+                        { id: "edit", label: "Edit" },
+                        { id: "move", label: "Move to another node…" },
+                        ...(fact.contradicted === null
+                          ? []
+                          : [{ id: "keep", label: "Keep as is" }]),
+                        { id: "retire", label: "Retire…" },
+                      ]}
+                      onpick={(id) => pickAction(id, fact)}
+                    >
+                      {#snippet trigger()}<IconEllipsisH
+                          width="14"
+                          height="14"
+                        />{/snippet}
+                    </MenuButton>
+                  </div>
+                  {@render mark(fact)}
+                  {@render attribution(fact)}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/each}
       {/if}
     {/if}
   </div>
 </div>
+
+{#if moving !== undefined}
+  <Modal
+    title="Move this fact?"
+    width={520}
+    onclose={() => (moving = undefined)}
+  >
+    {#snippet body()}
+      <p class="quote">{factStart(moving?.body ?? "")}</p>
+      <label class="field-label" for="fact-move-node">Move it to</label>
+      <NodeField
+        id="fact-move-node"
+        bind:value={moveNode}
+        paths={nodePaths}
+        disabled={facts.busy}
+      />
+      <p class="retire-copy">
+        Agents on the new node and below are given it from now on, and agents
+        only the old node reached no longer are. Workers running at either place
+        are told.
+      </p>
+      {@render refusal()}
+    {/snippet}
+    {#snippet footer()}
+      <Button variant="quiet" onclick={() => (moving = undefined)}
+        >Cancel</Button
+      >
+      <Button
+        variant="primary"
+        loading={facts.busy}
+        disabled={factNodeOf(moveNode) === (moving?.nodePath ?? null)}
+        onclick={() => void move()}>Move</Button
+      >
+    {/snippet}
+  </Modal>
+{/if}
 
 {#if retiring !== undefined}
   <Modal
@@ -459,11 +649,11 @@
     {#snippet body()}
       <p class="quote">{factStart(retiring?.body ?? "")}</p>
       <p class="retire-copy">
-        It disappears from this page and from what every agent on this target is
+        It disappears from this page and from what agents on this target are
         told. New planner rounds, goal-agent turns and workers stop getting it
-        from now on. Workers already running keep the facts they started with.
-        Retired facts are not kept anywhere you can browse; to bring it back,
-        write it again.
+        from now on, and workers running where it applies are told it no longer
+        does. Retired facts are not kept anywhere you can browse; to bring it
+        back, write it again.
       </p>
     {/snippet}
     {#snippet footer()}
@@ -845,6 +1035,110 @@
   }
   .obs {
     font-size: 11px;
+  }
+
+  /* ── By node (ST4), as the Constraints view groups its rules ─────────────── */
+  .node {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    margin: 18px 0 6px;
+    color: var(--text-muted);
+    font: 500 12px/18px var(--font-mono);
+  }
+  .count + .node {
+    margin-top: 0;
+  }
+  .node .k {
+    color: var(--text-faint);
+    font: 600 10px/14px var(--font-sans);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .node .path {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .inherit {
+    flex: none;
+    color: var(--text-faint);
+    font: 400 11px/18px var(--font-sans);
+  }
+  .field-label.second {
+    margin: 14px 0 6px;
+  }
+  .compose > .field-label:first-child {
+    margin-bottom: 6px;
+  }
+  .nearest {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin: 8px 0 0;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .near {
+    padding: 0 6px;
+    border: 1px solid var(--border-base);
+    border-radius: var(--radius-sm);
+    background: var(--bg-layer-02);
+    color: var(--text-base);
+    font-size: 11px;
+    line-height: 18px;
+    cursor: pointer;
+  }
+
+  /* ── The contradicted mark (ST4) ───────────────────────────────────────── */
+  .mark {
+    max-width: 720px;
+    margin: 10px 0 0;
+    padding: 8px 12px;
+    border-left: 2px solid var(--state-border-warning);
+    border-radius: var(--radius-sm);
+    background: var(--bg-layer-02);
+  }
+  .mark p {
+    margin: 0;
+  }
+  .mark p + p {
+    margin-top: 4px;
+  }
+  .mark-text {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 6px;
+    color: var(--text-muted);
+    font: 400 11px/16px var(--font-sans);
+  }
+  .mark-k {
+    color: var(--state-fg-warning);
+    font-weight: 600;
+  }
+  .mark-goal {
+    display: inline-block;
+    max-width: 220px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+  }
+  .mark-reason {
+    color: var(--text-base);
+    font: 400 12px/18px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .mark-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-sans);
   }
 
   /* ── The retire dialog ─────────────────────────────────────────────────── */

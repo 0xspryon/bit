@@ -105,11 +105,12 @@ the only requests in your inbox.
 
 FACTS ABOUT THIS TARGET
 
-The operator approved every fact below. Each is true of this target and
-binds you: work from them, do what they say and leave alone what they say not to
-touch. Do not spend a test on re-checking one.
+The operator approved every fact below. Each is true of this target on its
+node and everything under it, and binds you: work from them, do what they say and
+leave alone what they say not to touch. Do not spend a test on re-checking one.
 
-1. There are two test accounts.
+On the whole target:
+- [fact_golden] There are two test accounts.
 
 [Authorized testing scope — highest priority]
 In scope: acme.test and every subdomain

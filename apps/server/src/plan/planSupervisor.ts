@@ -1247,7 +1247,7 @@ const make = Effect.fnUntraced(function* (options?: {
             queuedSteers,
             // The index of worker skills is for the stage that creates intents.
             workerSkills: plan.kind === "butler" ? [] : ctx.workerSkills,
-            facts: earlier.success.facts.facts.map((fact) => fact.body),
+            facts: earlier.success.facts.facts,
             // The round's opening is the briefing's first section (goal port G2), not a
             // block before it.
             roundOpening: undefined,

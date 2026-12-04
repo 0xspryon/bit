@@ -34,6 +34,8 @@ CREATE INDEX events_kind_idx ON events(kind)
 CREATE UNIQUE INDEX events_sequence_idx ON events(sequence)
 ## index events_subject_idx (on events)
 CREATE INDEX events_subject_idx ON events(subject_id, sequence)
+## index facts_by_node (on facts)
+CREATE INDEX facts_by_node ON facts (node_id)
 ## index facts_by_target (on facts)
 CREATE INDEX facts_by_target ON facts (target_id, status)
 ## index finding_intent_links_by_exploration (on finding_intent_links)
@@ -42,6 +44,8 @@ CREATE INDEX finding_intent_links_by_exploration ON finding_intent_links (explor
 CREATE INDEX goal_critical_actions_attempt_idx ON goal_critical_actions(attempt_id, requested_at)
 ## index goal_critical_actions_goal_idx (on goal_critical_actions)
 CREATE INDEX goal_critical_actions_goal_idx ON goal_critical_actions(goal_id, state)
+## index goal_reads_by_source (on goal_reads)
+CREATE INDEX goal_reads_by_source ON goal_reads (source_goal_id)
 ## index goal_sessions_goal_idx (on goal_sessions)
 CREATE INDEX goal_sessions_goal_idx ON goal_sessions(goal_id, last_active_at)
 ## index goal_sessions_target_idx (on goal_sessions)
@@ -161,11 +165,11 @@ CREATE TABLE "effect_sql_migrations" ( migration_id integer PRIMARY KEY NOT NULL
 ## table events (on events)
 CREATE TABLE events ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, caller_scope TEXT, intent_id TEXT REFERENCES intents(id), attempt_id TEXT REFERENCES attempts(id), operation TEXT NOT NULL, operation_id TEXT, subject_id TEXT NOT NULL, recorded_at INTEGER NOT NULL )
 ## table fact_history (on fact_history)
-CREATE TABLE fact_history ( fact_id TEXT NOT NULL REFERENCES facts(id), revision INTEGER NOT NULL CHECK (revision > 0), body TEXT CHECK (body IS NULL OR length(body) > 0), at INTEGER NOT NULL, PRIMARY KEY (fact_id, revision) )
+CREATE TABLE fact_history ( fact_id TEXT NOT NULL REFERENCES facts(id), revision INTEGER NOT NULL CHECK (revision > 0), body TEXT CHECK (body IS NULL OR length(body) > 0), at INTEGER NOT NULL, node_id TEXT, contradicted_by TEXT, contradicted_reason TEXT, PRIMARY KEY (fact_id, revision) )
 ## table fact_revisions (on fact_revisions)
 CREATE TABLE fact_revisions ( target_id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK (revision > 0) )
 ## table facts (on facts)
-CREATE TABLE facts ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, body TEXT NOT NULL CHECK (length(body) > 0), status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'retired', 'declined')), created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'agent')), agent_role TEXT CHECK (agent_role IS NULL OR agent_role IN ('goal', 'main', 'worker', 'challenger')), caller_scope TEXT, operation_id TEXT, goal_id TEXT, intent_id TEXT, attempt_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, why TEXT, source_observation_id TEXT, saved_body TEXT, decline_reason TEXT, created_at INTEGER NOT NULL, decided_at INTEGER, edited_at INTEGER, retired_at INTEGER, CHECK ((created_by = 'agent') = (agent_role IS NOT NULL)), CHECK ((status = 'declined') = (decline_reason IS NOT NULL)) )
+CREATE TABLE facts ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, body TEXT NOT NULL CHECK (length(body) > 0), status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'retired', 'declined')), created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'agent')), agent_role TEXT CHECK (agent_role IS NULL OR agent_role IN ('goal', 'main', 'worker', 'challenger')), caller_scope TEXT, operation_id TEXT, goal_id TEXT, intent_id TEXT, attempt_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, why TEXT, source_observation_id TEXT, saved_body TEXT, decline_reason TEXT, created_at INTEGER NOT NULL, decided_at INTEGER, edited_at INTEGER, retired_at INTEGER, node_id TEXT REFERENCES surface_nodes(id), contradicted_by TEXT, contradicted_reason TEXT, contradicted_at INTEGER, CHECK ((created_by = 'agent') = (agent_role IS NOT NULL)), CHECK ((status = 'declined') = (decline_reason IS NOT NULL)) )
 ## table finding_intent_links (on finding_intent_links)
 CREATE TABLE finding_intent_links ( finding_intent_id TEXT NOT NULL REFERENCES intents(id), exploration_intent_id TEXT NOT NULL REFERENCES intents(id), position INTEGER NOT NULL, PRIMARY KEY (finding_intent_id, position), UNIQUE (finding_intent_id, exploration_intent_id) )
 ## table finding_intent_markers (on finding_intent_markers)
@@ -174,6 +178,8 @@ CREATE TABLE finding_intent_markers ( intent_id TEXT NOT NULL REFERENCES intents
 CREATE TABLE goal_critical_actions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')), attempt_id TEXT NOT NULL REFERENCES attempts(id), intent_id TEXT NOT NULL REFERENCES intents(id), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT, why TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed', 'withdrawn')), outcome TEXT, requested_at INTEGER NOT NULL, settled_at INTEGER, claim TEXT CHECK (claim IS NULL OR claim IN ('approving', 'stopping')), claimed_at INTEGER, agent_told_at INTEGER, CHECK ((kind = 'message') = (message IS NOT NULL)), CHECK ((state = 'pending') = (settled_at IS NULL)), UNIQUE (caller_scope, operation_id) )
 ## table goal_defaults (on goal_defaults)
 CREATE TABLE goal_defaults ( target_id TEXT PRIMARY KEY, settings TEXT NOT NULL, version INTEGER NOT NULL CHECK (version >= 1), updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL CHECK (length(updated_by) > 0) )
+## table goal_reads (on goal_reads)
+CREATE TABLE goal_reads ( reader_goal_id TEXT NOT NULL REFERENCES goals(id), source_goal_id TEXT NOT NULL REFERENCES goals(id), created_at INTEGER NOT NULL, PRIMARY KEY (reader_goal_id, source_goal_id), CHECK (reader_goal_id <> source_goal_id) )
 ## table goal_sessions (on goal_sessions)
 CREATE TABLE "goal_sessions" ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, harness_session_id TEXT NOT NULL, harness_instance_id TEXT, model TEXT, model_options TEXT, opened_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, ended_at INTEGER, ended_reason TEXT CHECK (ended_reason IN ('operator', 'goal_ended')), system_prompt TEXT, facts_revision INTEGER, CHECK ((ended_at IS NULL) = (ended_reason IS NULL)) )
 ## table goals (on goals)
@@ -189,7 +195,7 @@ CREATE TABLE intent_nodes ( intent_id TEXT NOT NULL REFERENCES intents(id), node
 ## table intent_skills (on intent_skills)
 CREATE TABLE intent_skills ( intent_id TEXT NOT NULL REFERENCES intents(id), position INTEGER NOT NULL, skill_name TEXT NOT NULL CHECK (length(skill_name) > 0), PRIMARY KEY (intent_id, position), UNIQUE (intent_id, skill_name) )
 ## table intents (on intents)
-CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT , promotion TEXT, workers TEXT, closure TEXT, rejection TEXT, suggested_workers TEXT, chain_run INTEGER NOT NULL DEFAULT 0, chain_next INTEGER, completed_at INTEGER, kind TEXT NOT NULL DEFAULT 'exploration' CHECK (kind IN ('exploration', 'finding', 'fact_check', 'verification')), statement TEXT)
+CREATE TABLE intents ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, question TEXT NOT NULL, created_at INTEGER NOT NULL, addresses_dimension TEXT REFERENCES observation_dimensions(id), status TEXT NOT NULL DEFAULT 'open', claimed_by_attempt_id TEXT, suggested_instance_id TEXT, suggested_model TEXT, suggested_model_options TEXT , promotion TEXT, workers TEXT, closure TEXT, rejection TEXT, suggested_workers TEXT, chain_run INTEGER NOT NULL DEFAULT 0, chain_next INTEGER, completed_at INTEGER, kind TEXT NOT NULL DEFAULT 'exploration' CHECK (kind IN ('exploration', 'finding', 'fact_check', 'verification')), statement TEXT, fact_id TEXT REFERENCES facts(id))
 ## table observation_assets (on observation_assets)
 CREATE TABLE observation_assets ( observation_id TEXT NOT NULL REFERENCES observations(id), asset_id TEXT NOT NULL REFERENCES assets(id), relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')), created_at INTEGER NOT NULL, position INTEGER, PRIMARY KEY (observation_id, asset_id, relation) )
 ## table observation_dimension_links (on observation_dimension_links)
@@ -510,7 +516,10 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
 ## columns fact_history
   at INTEGER notnull=1 default=- pk=0
   body TEXT notnull=0 default=- pk=0
+  contradicted_by TEXT notnull=0 default=- pk=0
+  contradicted_reason TEXT notnull=0 default=- pk=0
   fact_id TEXT notnull=1 default=- pk=1
+  node_id TEXT notnull=0 default=- pk=0
   revision INTEGER notnull=1 default=- pk=2
 ## columns fact_revisions
   revision INTEGER notnull=1 default=- pk=0
@@ -520,6 +529,9 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   attempt_id TEXT notnull=0 default=- pk=0
   body TEXT notnull=1 default=- pk=0
   caller_scope TEXT notnull=0 default=- pk=0
+  contradicted_at INTEGER notnull=0 default=- pk=0
+  contradicted_by TEXT notnull=0 default=- pk=0
+  contradicted_reason TEXT notnull=0 default=- pk=0
   created_at INTEGER notnull=1 default=- pk=0
   created_by TEXT notnull=1 default=- pk=0
   decided_at INTEGER notnull=0 default=- pk=0
@@ -530,6 +542,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   harness_session_id TEXT notnull=0 default=- pk=0
   id TEXT notnull=0 default=- pk=1
   intent_id TEXT notnull=0 default=- pk=0
+  node_id TEXT notnull=0 default=- pk=0
   operation_id TEXT notnull=0 default=- pk=0
   retired_at INTEGER notnull=0 default=- pk=0
   saved_body TEXT notnull=0 default=- pk=0
@@ -571,6 +584,10 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   updated_at INTEGER notnull=1 default=- pk=0
   updated_by TEXT notnull=1 default=- pk=0
   version INTEGER notnull=1 default=- pk=0
+## columns goal_reads
+  created_at INTEGER notnull=1 default=- pk=0
+  reader_goal_id TEXT notnull=1 default=- pk=1
+  source_goal_id TEXT notnull=1 default=- pk=2
 ## columns goal_sessions
   ended_at INTEGER notnull=0 default=- pk=0
   ended_reason TEXT notnull=0 default=- pk=0
@@ -649,6 +666,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   closure TEXT notnull=0 default=- pk=0
   completed_at INTEGER notnull=0 default=- pk=0
   created_at INTEGER notnull=1 default=- pk=0
+  fact_id TEXT notnull=0 default=- pk=0
   goal_id TEXT notnull=1 default=- pk=0
   id TEXT notnull=0 default=- pk=1
   kind TEXT notnull=1 default='exploration' pk=0
@@ -1065,8 +1083,10 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
 ## structure fact_revisions
   index sqlite_autoindex_fact_revisions_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure facts
+  index facts_by_node unique=0 origin=c partial=0 cols=node_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index facts_by_target unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_facts_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure finding_intent_links
   index finding_intent_links_by_exploration unique=0 origin=c partial=0 cols=exploration_intent_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_finding_intent_links_1 unique=1 origin=pk partial=0 cols=finding_intent_id/asc/BINARY/key|position/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -1087,6 +1107,11 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goal_defaults
   index sqlite_autoindex_goal_defaults_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|rowid/asc/BINARY/incl
+## structure goal_reads
+  index goal_reads_by_source unique=0 origin=c partial=0 cols=source_goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_goal_reads_1 unique=1 origin=pk partial=0 cols=reader_goal_id/asc/BINARY/key|source_goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk reader_goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk source_goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goal_sessions
   index goal_sessions_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|last_active_at/asc/BINARY/key|rowid/asc/BINARY/incl
   index goal_sessions_target_idx unique=0 origin=c partial=0 cols=target_id/asc/BINARY/key|last_active_at/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -1119,6 +1144,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index intents_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index intents_goal_status_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_intents_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk fact_id -> facts.id update=NO ACTION delete=NO ACTION match=NONE
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
   fk addresses_dimension -> observation_dimensions.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure observation_assets

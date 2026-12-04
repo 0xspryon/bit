@@ -6,8 +6,10 @@ import type { FactAgentView, FactView } from "@bit/contracts";
 import {
   agentName,
   approvalWords,
+  factNodeOf,
   factStart,
   matchingFacts,
+  matchingGroups,
   savedBy,
 } from "../src/lib/factsText";
 
@@ -29,6 +31,8 @@ const agent = (over: Partial<FactAgentView>): FactAgentView => ({
 const fact = (over: Partial<FactView>): FactView => ({
   id: "f",
   body: "The tenant is the X-Org header.",
+  nodePath: null,
+  contradicted: null,
   agent: null,
   why: null,
   source: null,
@@ -86,5 +90,58 @@ describe("quoting and searching", () => {
     expect(ids("written by you")).toEqual(["1"]);
     expect(ids("account isolation void")).toEqual(["2"]);
     expect(ids("tenant cents")).toEqual([]);
+  });
+});
+
+describe("facts by node (surface tree ST4)", () => {
+  const groups = [
+    { nodePath: null, facts: [fact({ id: "w" })] },
+    {
+      nodePath: "shop.test:8080/api/users",
+      facts: [
+        fact({
+          id: "u",
+          body: "Users are numbered.",
+          nodePath: "shop.test:8080/api/users",
+        }),
+        fact({
+          id: "m",
+          body: "Ids are sequential.",
+          nodePath: "shop.test:8080/api/users",
+          contradicted: {
+            attemptId: "att_9",
+            intentId: "int_2",
+            goalId: "g",
+            goalTitle: "Account isolation",
+            reason: "User 7 has a UUID.",
+            at: 5,
+          },
+        }),
+      ],
+    },
+  ];
+  const kept = (query: string) =>
+    matchingGroups(groups, query).map((group) => [
+      group.nodePath,
+      group.facts.map((each) => each.id),
+    ]);
+
+  test("a search reads the node and the mark, and drops a node none of whose facts match", () => {
+    expect(kept("")).toEqual([
+      [null, ["w"]],
+      ["shop.test:8080/api/users", ["u", "m"]],
+    ]);
+    expect(kept("api/users")).toEqual([
+      ["shop.test:8080/api/users", ["u", "m"]],
+    ]);
+    expect(kept("contradicted uuid")).toEqual([
+      ["shop.test:8080/api/users", ["m"]],
+    ]);
+    expect(kept("tenant")).toEqual([[null, ["w"]]]);
+  });
+
+  test("a blank node field is the whole target", () => {
+    expect(factNodeOf("   ")).toBeNull();
+    expect(factNodeOf(" shop.test:8080 ")).toBe("shop.test:8080");
   });
 });

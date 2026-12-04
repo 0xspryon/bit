@@ -305,10 +305,20 @@ describe("what a worker is told after a compaction", () => {
       ).toContain(words);
   });
 
-  test("a goal agent is told the facts and nothing of a worker's; a worker is never told them", () => {
+  test("a goal agent is told the facts and nothing of a worker's; a worker is told only what changed (surface tree ST4)", () => {
     const facts = factsBlock([
-      "Use account alice.",
-      "Coupons are per account.",
+      {
+        id: "f1",
+        body: "Use account alice.",
+        nodePath: null,
+        contradicted: null,
+      },
+      {
+        id: "f2",
+        body: "Coupons are per account.",
+        nodePath: null,
+        contradicted: null,
+      },
     ]);
     const state = sessionStateText(
       { role: "goal-agent", facts },
@@ -320,6 +330,15 @@ describe("what a worker is told after a compaction", () => {
     expect(
       sessionStateText({ role: "worker", facts }, "after-compaction"),
     ).toBe("");
+    const changed = sessionStateText(
+      {
+        role: "worker",
+        factChanges: ["No longer applies to you:", "- [f1] x"],
+      },
+      "after-compaction",
+    );
+    expect(changed).toContain("Your facts changed since your attempt started");
+    expect(changed).toContain("- [f1] x");
   });
 });
 

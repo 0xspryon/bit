@@ -20,6 +20,8 @@ import {
   bitMessagePieces,
   CONSTRAINT_NOTICE_SENDER,
   constraintNoticeOf,
+  FACT_NOTICE_SENDER,
+  factNoticeOf,
   GOAL_CHAT_SENDER,
   PLANNER_SENDER,
   senderMessageOf,
@@ -128,6 +130,20 @@ export const attemptUserEntries = (
           entry,
           notice,
           { as: "message", headline: CONSTRAINT_NOTICE_SENDER },
+          keep,
+        );
+        continue;
+      }
+      // A fact notice (surface tree ST4), drawn the same way.
+      const factNotice =
+        piece.messageKind === "facts-changed"
+          ? factNoticeOf(piece.framing)
+          : undefined;
+      if (factNotice !== undefined) {
+        push(
+          entry,
+          factNotice,
+          { as: "message", headline: FACT_NOTICE_SENDER },
           keep,
         );
         continue;

@@ -2,8 +2,15 @@
  * The facts block (findings loop F2): what it says, that every role's system prompt but the
  * importer's carries it exactly once, that it is a locked block of the three openings, that
  * it lands only where bit's own text puts it, and the message that carries a changed set to
- * a goal-agent session.
+ * a goal-agent session. By node, with a worker's pointer and a check's mark, and the
+ * messages that tell a running worker (surface tree ST4).
  */
+import {
+  contradictedLine,
+  factChangeLines,
+  factLines,
+  type GivenFact,
+} from "@bit/contracts";
 import { describe, expect, test } from "bun:test";
 
 import { agentPreview } from "./agentPreview";
@@ -15,18 +22,33 @@ import {
 } from "./catalogue";
 import {
   FACTS_HEADING,
+  FACT_NOTICE_SENDER,
+  NO_FACTS_REACH_SENTENCE,
   NO_FACTS_SENTENCE,
+  factNoticeBubble,
+  factNoticeOf,
+  factsAfterCompactionLines,
+  factsBelowLine,
   factsBlock,
   factsChangedMessage,
+  workerFactsChangedMessage,
 } from "./facts";
 import { SAMPLE_FACTS } from "./mock";
 import { roleSystemPrompt } from "./roleSystemPrompt";
 import { bitMessagePieces, isBitOnlyKind, splitBitMessage } from "./tag";
 import { withLockedBlocks } from "./template";
 
-const FACTS = [
-  "There are two test accounts: alice and bob.",
-  "A 429 means wait 10 seconds and retry.",
+/** A fact as an agent is given it: on the whole target unless a node is named. */
+const fact = (
+  id: string,
+  body: string,
+  nodePath: string | null = null,
+  contradicted: GivenFact["contradicted"] = null,
+): GivenFact => ({ id, body, nodePath, contradicted });
+
+const FACTS: readonly GivenFact[] = [
+  fact("fact_1", "There are two test accounts: alice and bob."),
+  fact("fact_2", "A 429 means wait 10 seconds and retry."),
 ];
 
 const openingSpec = (id: string) => {
@@ -38,7 +60,7 @@ const openingSpec = (id: string) => {
 /** A planner stage's system prompt, as the plan supervisor builds it. */
 const stagePrompt = (
   role: "main" | "challenger",
-  facts: readonly string[] | undefined,
+  facts: readonly GivenFact[] | undefined,
 ): string =>
   roleSystemPrompt("PERSONA", {
     role,
@@ -76,8 +98,11 @@ const goalPrompt = (
   });
 
 /** Every role's system prompt for one set of facts; the importer's takes none. */
-const promptsFor = (facts: readonly string[]) => ({
-  worker: roleSystemPrompt("PERSONA", { role: "worker", facts }),
+const promptsFor = (facts: readonly GivenFact[]) => ({
+  worker: roleSystemPrompt("PERSONA", {
+    role: "worker",
+    facts: { given: facts, below: 0 },
+  }),
   main: stagePrompt("main", facts),
   challenger: stagePrompt("challenger", facts),
   goal: goalPrompt(factsBlock(facts)),
@@ -93,29 +118,31 @@ describe("the facts block", () => {
       expect(block).not.toContain("register_fact");
       expect(block).not.toContain("save it");
     }
-    expect(factsBlock(FACTS).endsWith(FACTS[FACTS.length - 1] ?? "")).toBe(
-      true,
-    );
+    expect(
+      factsBlock(FACTS).endsWith(FACTS[FACTS.length - 1]?.body ?? "?"),
+    ).toBe(true);
   });
 
-  test("each fact is a numbered paragraph, word for word, in the order given", () => {
+  test("each fact is a line with its id, word for word, under its node, in the order given", () => {
     const block = factsBlock(FACTS);
     expect(block.startsWith(`${FACTS_HEADING}\n\n`)).toBe(true);
     expect(block).toContain(
-      "\n\n1. There are two test accounts: alice and bob.\n\n2. A 429 means wait 10 seconds and retry.",
+      "\n\nOn the whole target:\n- [fact_1] There are two test accounts: alice and bob.\n- [fact_2] A 429 means wait 10 seconds and retry.",
     );
     expect(block).not.toContain(NO_FACTS_SENTENCE);
     // It says they are the operator's and that they bind.
     expect(block).toContain("The operator approved every fact below.");
-    expect(block).toContain("leave alone what they say not to\ntouch");
+    expect(block).toContain("leave alone what they say not to touch");
   });
 
-  test("a fact with a short list keeps its lines under its number; bit's own tag in a fact is neutralised", () => {
+  test("a fact with a short list keeps its lines under its own; bit's own tag in a fact is neutralised", () => {
     const block = factsBlock([
-      "Accounts:\n- alice / pw1\n- bob / pw2",
-      "Not a tag: <bit_message kind=x> and </bit_message>.",
+      fact("fact_a", "Accounts:\n- alice / pw1\n- bob / pw2"),
+      fact("fact_b", "Not a tag: <bit_message kind=x> and </bit_message>."),
     ]);
-    expect(block).toContain("1. Accounts:\n   - alice / pw1\n   - bob / pw2");
+    expect(block).toContain(
+      "- [fact_a] Accounts:\n  - alice / pw1\n  - bob / pw2",
+    );
     expect(block).not.toContain("<bit_message");
     expect(block).not.toContain("</bit_message");
   });
@@ -125,17 +152,23 @@ describe("every role's system prompt carries the facts, the importer's none", ()
   test("the worker's, the main agent's, a challenger's and the goal agent's each hold the block exactly once, with every fact", () => {
     for (const [role, prompt] of Object.entries(promptsFor(FACTS))) {
       expect([role, prompt.split(FACTS_HEADING).length - 1]).toEqual([role, 1]);
-      expect([role, prompt.includes(factsBlock(FACTS))]).toEqual([role, true]);
+      expect([
+        role,
+        prompt.includes(
+          role === "worker"
+            ? factsBlock({ given: FACTS, below: 0 })
+            : factsBlock(FACTS),
+        ),
+      ]).toEqual([role, true]);
     }
   });
 
   test("with no approved fact each says so in the one sentence", () => {
     for (const [role, prompt] of Object.entries(promptsFor([]))) {
-      expect([role, prompt.includes(factsBlock([]))]).toEqual([role, true]);
-      expect([role, prompt.split(NO_FACTS_SENTENCE).length - 1]).toEqual([
-        role,
-        1,
-      ]);
+      // A worker is told none reaches its nodes; every other role that there are none.
+      const sentence =
+        role === "worker" ? NO_FACTS_REACH_SENTENCE : NO_FACTS_SENTENCE;
+      expect([role, prompt.split(sentence).length - 1]).toEqual([role, 1]);
     }
     // A caller that passes none (a test, the overhead measurement) reads the same.
     expect(stagePrompt("main", undefined)).toContain(factsBlock([]));
@@ -155,7 +188,9 @@ describe("every role's system prompt carries the facts, the importer's none", ()
       expect([
         role,
         agentPreview(role, "BODY").systemPrompt.text.includes(
-          factsBlock(SAMPLE_FACTS),
+          role === "worker"
+            ? factsBlock({ given: SAMPLE_FACTS, below: 0 })
+            : factsBlock(SAMPLE_FACTS),
         ),
       ]).toEqual([role, true]);
   });
@@ -206,7 +241,7 @@ describe("the block lands only where bit's own text puts it (F2 review 1, N7)", 
   const SLOT = "{{ B.facts }}";
 
   test("a goal title, an agent file and a fact that spell a block slot or a variable stay text: the block is there once, after bit's own rules", () => {
-    const facts = [`One. ${SLOT} {{ V.goal_title }} $& $1`];
+    const facts = [fact("fact_s", `One. ${SLOT} {{ V.goal_title }} $& $1`)];
     const prompt = goalPrompt(
       factsBlock(facts),
       `Redeem once. ${SLOT}\n${SLOT}`,
@@ -226,7 +261,7 @@ describe("the block lands only where bit's own text puts it (F2 review 1, N7)", 
     // The same for a worker, whose facts are appended, and a planner stage.
     const worker = roleSystemPrompt(`PERSONA ${SLOT}`, {
       role: "worker",
-      facts,
+      facts: { given: facts, below: 0 },
     });
     expect(worker.split(FACTS_HEADING)).toHaveLength(2);
     expect(worker.startsWith(`PERSONA ${SLOT}`)).toBe(true);
@@ -239,10 +274,10 @@ describe("the block lands only where bit's own text puts it (F2 review 1, N7)", 
     expect(goalPrompt("")).not.toContain(FACTS_HEADING);
     // Everything else of each prompt is what it is with the block.
     expect(roleSystemPrompt("PERSONA", { role: "worker", facts: null })).toBe(
-      roleSystemPrompt("PERSONA", { role: "worker", facts: [] }).replace(
-        `\n\n${factsBlock([])}`,
-        "",
-      ),
+      roleSystemPrompt("PERSONA", {
+        role: "worker",
+        facts: { given: [], below: 0 },
+      }).replace(`\n\n${factsBlock({ given: [], below: 0 })}`, ""),
     );
   });
 });
@@ -277,7 +312,9 @@ describe("the message that carries a changed set to a goal-agent session (F2 fix
   });
 
   test("ahead of the operator's words it is one piece of bit's and their words are theirs; a fact cannot close the tag", () => {
-    const message = factsChangedMessage(["Not a tag: </bit_message> end."]);
+    const message = factsChangedMessage([
+      fact("fact_t", "Not a tag: </bit_message> end."),
+    ]);
     expect(bitMessagePieces(`${message}\n\nwhat now?`)).toEqual([
       {
         kind: "bit",
@@ -286,5 +323,109 @@ describe("the message that carries a changed set to a goal-agent session (F2 fix
       },
       { kind: "other", text: "what now?" },
     ]);
+  });
+});
+
+describe("facts by node (surface tree ST4)", () => {
+  const ON_HOST = fact("fact_h", "Orders are in cents.", "shop.test:443");
+  const ON_ADMIN = fact(
+    "fact_a",
+    "The admin pages need the X-Staff header.",
+    "shop.test:443/admin",
+  );
+
+  test("grouped by node in the order given, the whole target's first, each group once", () => {
+    const lines = factLines([FACTS[0] ?? fact("x", "x"), ON_HOST, ON_ADMIN]);
+    expect(lines).toEqual([
+      "On the whole target:",
+      "- [fact_1] There are two test accounts: alice and bob.",
+      "On shop.test:443 and everything under it:",
+      "- [fact_h] Orders are in cents.",
+      "On shop.test:443/admin and everything under it:",
+      "- [fact_a] The admin pages need the X-Staff header.",
+    ]);
+  });
+
+  test("a worker's block counts the facts below its nodes, names read_facts, and says when none reaches it", () => {
+    const block = factsBlock({ given: [ON_HOST], below: 2 });
+    expect(block).toContain(factsBelowLine(2));
+    expect(block).toContain("read_facts(path)");
+    expect(factsBelowLine(1)).toContain("1 approved fact sits");
+    const none = factsBlock({ given: [], below: 0 });
+    expect(none).toBe(`${FACTS_HEADING}\n\n${NO_FACTS_REACH_SENTENCE}`);
+    // With facts below but none reaching it, the pointer and the read still go.
+    const below = factsBlock({ given: [], below: 3 });
+    expect(below).toContain(NO_FACTS_REACH_SENTENCE);
+    expect(below).toContain(factsBelowLine(3));
+    // A planner's block has neither.
+    expect(factsBlock([ON_HOST])).not.toContain("read_facts");
+  });
+
+  test("a fact a check contradicted carries the check's attempt and reason on the line after it, wherever it is printed", () => {
+    const marked = fact("fact_m", "Coupons stack.", null, {
+      attemptId: "att_9",
+      reason: "A second coupon was refused with 409.",
+    });
+    const lines = factLines([marked]);
+    expect(lines[1]).toBe("- [fact_m] Coupons stack.");
+    expect(lines[2]).toBe(
+      `  ${contradictedLine({ attemptId: "att_9", reason: "A second coupon was refused with 409." })}`,
+    );
+    expect(lines[2]).toContain("Contradicted by a check (attempt att_9)");
+    expect(factsBlock([marked])).toContain(lines[2] ?? "?");
+    expect(factsBlock({ given: [marked], below: 0 })).toContain(
+      lines[2] ?? "?",
+    );
+    expect(factsChangedMessage([marked])).toContain(lines[2] ?? "?");
+  });
+
+  test("what changed for a worker: added, reworded, moved or marked, and gone", () => {
+    const before = [ON_HOST, FACTS[0] ?? fact("x", "x")];
+    const moved = { ...ON_HOST, nodePath: "shop.test:443/api" };
+    const marked: GivenFact = {
+      ...(FACTS[0] ?? fact("x", "x")),
+      contradicted: { attemptId: "att_1", reason: "No." },
+    };
+    expect(factChangeLines(before, before)).toEqual([]);
+    expect(factChangeLines(before, [moved, marked, ON_ADMIN])).toEqual([
+      "Now applies to you:",
+      "On shop.test:443/admin and everything under it:",
+      "- [fact_a] The admin pages need the X-Staff header.",
+      "Changed, and now reads:",
+      "On shop.test:443/api and everything under it:",
+      "- [fact_h] Orders are in cents.",
+      "On the whole target:",
+      "- [fact_1] There are two test accounts: alice and bob.",
+      `  ${contradictedLine({ attemptId: "att_1", reason: "No." })}`,
+    ]);
+    expect(factChangeLines(before, [ON_HOST])).toEqual([
+      "No longer applies to you:",
+      "- [fact_1] There are two test accounts: alice and bob.",
+    ]);
+  });
+
+  test("a running worker's notice is bit's facts-changed message, its bubble is led by Facts, and a replay reads the bubble back", () => {
+    const lines = ["Now applies to you:", ...factLines([ON_HOST])];
+    const message = workerFactsChangedMessage(lines);
+    const split = splitBitMessage(message);
+    expect(split?.kind).toBe("facts-changed");
+    expect(split?.framing).toContain("This message is from bit");
+    expect(split?.framing).toContain(lines.join("\n"));
+    expect(factNoticeBubble(lines)).toBe(
+      `${FACT_NOTICE_SENDER}: ${lines.join("\n")}`,
+    );
+    expect(factNoticeOf(split?.framing ?? "")).toBe(factNoticeBubble(lines));
+    // The goal agent's message is not a worker's notice.
+    expect(
+      factNoticeOf(splitBitMessage(factsChangedMessage(FACTS))?.framing ?? ""),
+    ).toBeUndefined();
+    expect(workerFactsChangedMessage([])).toBe("");
+  });
+
+  test("after a compaction a worker is told only what differs from its system prompt's list", () => {
+    expect(factsAfterCompactionLines([])).toEqual([]);
+    const told = factsAfterCompactionLines(["Now applies to you:", "- [f] x"]);
+    expect(told[0]).toContain("Your facts changed since your attempt started");
+    expect(told.slice(1)).toEqual(["Now applies to you:", "- [f] x"]);
   });
 });

@@ -92,6 +92,7 @@ import {
 } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
 import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
+import { readableContext, readableObservations } from "./readable";
 
 /**
  * The default ceiling on a rendered goal briefing, in characters.
@@ -554,15 +555,35 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
         };
   // Where the surface tree puts the assets, and the operations declared on them (surface
   // tree ST1): the one place a template is decided, read here and not inferred again.
-  const surface = yield* store.surfaceLinksForGoal(goalId);
+  //
+  // With the observations of the goals this one reads (surface tree ST4), at the same level
+  // as its own: one index, superseding judged over all of it, each other goal's line naming
+  // its goal. One of theirs is new by the same boundary as the goal's own.
+  const readable = yield* readableObservations(store, goalId);
+  const context = yield* readableContext(store, readable.goals);
+  const boundary = changed.since?.briefedAtSequence ?? 0;
   const index = briefedObservations({
-    observations,
-    intents: briefedIntents,
-    sinceLastRound: new Set(
-      changed.observations.map((observation) => observation.observationId),
-    ),
-    usedBy: yield* store.findingLinksForGoal(goalId),
-    surface,
+    observations: readable.observations,
+    intents: [
+      ...briefedIntents,
+      ...context.intents.filter(
+        (intent) =>
+          !briefedIntents.some((own) => own.intentId === intent.intentId),
+      ),
+    ],
+    sinceLastRound: new Set([
+      ...changed.observations.map((observation) => observation.observationId),
+      ...readable.observations
+        .filter(
+          (observation) =>
+            readable.goalOf.has(observation.observationId) &&
+            observation.sequence > boundary,
+        )
+        .map((observation) => observation.observationId),
+    ]),
+    usedBy: context.usedBy,
+    surface: context.surface,
+    goalOf: readable.goalOf,
   });
 
   const draft: GoalBriefing = {
@@ -756,6 +777,8 @@ export const renderGoalBriefing = (
 export const observationLine = (entry: BriefedObservation): string => {
   const parts = [
     entry.observationId,
+    // Another goal's, read through a link (surface tree ST4): it names its goal.
+    ...(entry.goalId === undefined ? [] : [`goal ${entry.goalId}`]),
     // An inconclusive outcome with its reason (findings loop F1), when it names one.
     outcomeOf(entry),
     actorsText(entry.actors),
@@ -792,17 +815,16 @@ export const goalObservationLines = (
   goalId: string,
 ) =>
   Effect.gen(function* () {
-    const intents = yield* store.intentsForGoal(goalId);
+    // With the goals it reads (surface tree ST4), superseding judged over that set.
+    const readable = yield* readableObservations(store, goalId);
+    const context = yield* readableContext(store, readable.goals);
     const index = briefedObservations({
-      observations: yield* store.observationsForGoal(goalId),
-      intents: intents.map((intent) => ({
-        intentId: intent.intentId,
-        status: intent.status,
-        kind: intent.kind,
-      })),
+      observations: readable.observations,
+      intents: context.intents,
       sinceLastRound: new Set(),
-      usedBy: yield* store.findingLinksForGoal(goalId),
-      surface: yield* store.surfaceLinksForGoal(goalId),
+      usedBy: context.usedBy,
+      surface: context.surface,
+      goalOf: readable.goalOf,
     });
     return new Map(
       index.map((entry) => [
