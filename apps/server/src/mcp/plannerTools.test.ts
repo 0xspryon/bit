@@ -25,6 +25,7 @@
  */
 import { seedTestAgents, testWorker } from "../agent/testAgents";
 import { derivedMessageId } from "../harness/messageId";
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -61,6 +62,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
+import { CONSTRAINT_PROPOSED_GOAL_ENDED_NOTE } from "./constraintTools";
 import { STRUCTURE_MAX_LINES } from "../briefing/goalBriefing";
 import { NODE_READ_MAX } from "./surfaceReads";
 import { McpCallCounter } from "./server";
@@ -1099,6 +1101,41 @@ describe("constraints: a worker proposes, the butler judges, every role reads th
     });
     expect(asPolicy.data).toMatchObject({ status: "pending" });
     policy = String(asPolicy.data["constraint_id"]);
+  });
+
+  test("a worker whose goal has ended is told its proposal went to the operator (ST4b, ST3c review 2 O3)", async () => {
+    // A second connection on the test's file: the store's client is not in this layer.
+    const db = new Database(databaseFile);
+    const statusOf = () =>
+      db
+        .query<{ status: string }, [string]>(
+          "SELECT status FROM goals WHERE id = ?",
+        )
+        .get(GOAL)?.status;
+    const before = statusOf() ?? "";
+    expect(before).toBe("running");
+    db.query("UPDATE goals SET status = 'completed_met' WHERE id = ?").run(
+      GOAL,
+    );
+    try {
+      const proposed = await callWorker("propose_constraint", {
+        operation_id: "con-ended",
+        kind: "behavioural",
+        rule: "The session cookie outlives a logout by 5 minutes.",
+        why: "Seen once, after a logout.",
+        evidence: [{ observation_id: observationId }],
+      });
+      expect(proposed.isError).toBe(false);
+      expect(proposed.data).toMatchObject({
+        status: "operator_review",
+        replayed: false,
+      });
+      expect(proposed.data["note"]).toBe(CONSTRAINT_PROPOSED_GOAL_ENDED_NOTE);
+    } finally {
+      db.query("UPDATE goals SET status = ? WHERE id = ?").run(before, GOAL);
+    }
+    expect(statusOf()).toBe("running");
+    db.close();
   });
 
   test("a pending proposal is in nobody's read_constraints, the worker that proposed it included", async () => {
