@@ -16,6 +16,7 @@ import {
   buildGoalBriefing,
   goalObservationLines,
 } from "../briefing/goalBriefing";
+import { SIDE_QUEST_RULE } from "@bit/prompts";
 import { LINKED_GOAL_LINE, readableObservations } from "../briefing/readable";
 import { readGoalObservation } from "../mcp/plannerTools";
 import { multiCaseInput, openStartedGoal } from "./fixtures";
@@ -355,10 +356,12 @@ describe("what is new to a reader (surface tree ST4 fix 1, RV-L4: the review's m
     expect(read.line).toMatch(/ · new$/u);
     // What "goal <id>" means is said once, under the heading, where such a line is
     // (ST4b, RV2-N1); a briefing with none says nothing of it.
+    // The side-quest rule follows it, beside what the goal reads (findings loop F8b).
     expect(read.rendered).toContain(
-      `## Observations (2)\n\n${LINKED_GOAL_LINE}\n\n- `,
+      `## Observations (2)\n\n${LINKED_GOAL_LINE}\n\n${SIDE_QUEST_RULE}\n\n- `,
     );
     expect(read.ownOnly).not.toContain(LINKED_GOAL_LINE);
+    expect(read.ownOnly).not.toContain(SIDE_QUEST_RULE);
   });
 
   test("the what-changed count is the index's · new marks: it counts a linked goal's new observation, and the source's own count does not take the reader's (ST4b, RV2-L2)", async () => {

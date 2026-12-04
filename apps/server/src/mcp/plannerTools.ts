@@ -76,7 +76,12 @@ import {
   optionalNone,
   optionalNoneId,
 } from "@bit/contracts";
-import { InconclusiveReason, IntentKind } from "@bit/contracts";
+import {
+  InconclusiveReason,
+  IntentKind,
+  isDeclinedProposal,
+  isSideQuest,
+} from "@bit/contracts";
 import { ReadIntent, goalReadIntent } from "./intentRead";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
@@ -627,6 +632,84 @@ const createdIntentFields = {
   approval_reason: optionalNone(Schema.String),
 };
 
+/**
+ * `propose_intent` (findings loop F8b): a side-quest for the operator. The rule it carries is
+ * the briefing's (`SIDE_QUEST_RULE` in @bit/prompts); this says how to send one and what comes back.
+ */
+export const PROPOSE_INTENT_DESCRIPTION = [
+  "Propose a SIDE-QUEST to the operator: one exploration intent that is OUTSIDE this goal's",
+  "objective but worth testing — typically something a goal this goal reads shows you. It",
+  "is not run: it waits as proposed until the operator approves it (it then opens in this",
+  "goal) or declines it with a reason. Use it instead of creating such a direction as this",
+  "goal's own intent, and instead of dropping it. For a direction inside the objective,",
+  "use create_exploration_intent.",
+  "",
+  "why says, in a sentence or two, why it is outside this goal's objective and why it is",
+  "worth testing anyway. The operator reads it when deciding.",
+  "",
+  "A question this goal already has — a side-quest proposed or declined, or an intent",
+  "proposed, open, running or rejected, compared ignoring case, spacing and trailing",
+  "punctuation — is not proposed twice: the answer names that intent with existing: true,",
+  "its status and, for a rejected one, the operator's reason, and nothing is created.",
+  "Do not propose it again in other words.",
+  "",
+  "A new proposal counts against this round's intent limit, as any intent does.",
+  "",
+  ...INTENT_NODES_LINES,
+  "",
+  "anchor_observation_ids may name the observations, of this goal or of a goal it reads,",
+  "that showed it to you, each read with read_observation in this round. Leave it empty",
+  "otherwise.",
+  "",
+  "operation_id is yours: reuse it to retry safely; a retry answers what the first call",
+  "answered. A new value for a genuinely new proposal.",
+].join("\n");
+
+export const ProposeIntentArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused as a conflict.",
+  }),
+  question: Schema.NonEmptyString.annotate({
+    description:
+      "The side-quest, as a question a bounded test could speak to. Not a task list.",
+  }),
+  why: Schema.NonEmptyString.annotate({
+    description:
+      "Why it is outside this goal's objective, and why it is worth testing anyway. The operator reads it.",
+  }),
+  nodes: NODES_PARAMETER,
+  anchor_observation_ids: optionalNone(Schema.Array(Schema.String), {
+    description:
+      "Observations, of this goal or a goal it reads, that showed it to you; each read this round. Omit for none.",
+  }),
+});
+
+export const ProposeIntentOutcome = Schema.Struct({
+  intent_id: Schema.String,
+  /** `proposed` for a new one; an existing intent's own status. */
+  status: IntentStatus,
+  /** True when the question was already there: nothing was created. */
+  existing: Schema.Boolean,
+  /** An existing intent's question, verbatim; the proposal's own for a new one. */
+  question: Schema.String,
+  /** A rejected existing intent's reason from the operator; null otherwise. */
+  rejection_reason: Schema.NullOr(Schema.String),
+  nodes: Schema.Array(Schema.String),
+  replayed: Schema.Boolean,
+  budget: Schema.Int,
+  intents_added: Schema.Int,
+  intents_remaining: Schema.Int,
+});
+
+export const ProposeIntent = Tool.make("propose_intent", {
+  description: PROPOSE_INTENT_DESCRIPTION,
+  parameters: ProposeIntentArgs,
+  success: ProposeIntentOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 export const CREATE_FINDING_INTENT_DESCRIPTION = [
   "Create one FINDING intent: a claim you want confirmed, or shown not to hold,",
   "against markers you declare now, before any worker runs. Use it when exploration",
@@ -849,6 +932,13 @@ export const PlannerIntentWire = Schema.Struct({
   kind: IntentKind,
   /** The surface-tree nodes it names, by path as the tree stands now (surface tree ST2). */
   nodes: Schema.Array(Schema.String),
+  /**
+   * A side-quest (findings loop F8b): the main agent's why. Absent for any other intent. A
+   * side-quest the operator approved is an ordinary intent that still carries it.
+   */
+  side_quest_why: Schema.optionalKey(Schema.String),
+  /** A declined proposal's reason from the operator (F8b). Absent otherwise. */
+  declined_reason: Schema.optionalKey(Schema.String),
 });
 
 /** What a page of `list_intents` takes after `include_finished` (ST4b, item 1). */
@@ -1722,6 +1812,8 @@ export const PlannerToolkit = roleToolkit("main", {
   create_exploration_intent: CreateExplorationIntent,
   create_finding_intent: CreateFindingIntent,
   create_fact_check_intent: CreateFactCheckIntent,
+  // A side-quest for the operator (findings loop F8b).
+  propose_intent: ProposeIntent,
   close_draft: CloseDraft,
   read_drafts: ReadDrafts,
   record_round_disposition: RecordRoundDisposition,
@@ -2247,6 +2339,13 @@ export const plannerIntentList = (
         worker_skills: intent.workerSkills,
         kind: intent.kind,
         nodes: nodes.get(intent.intentId) ?? [],
+        // A side-quest and a declined proposal say so (findings loop F8b).
+        ...(isSideQuest(intent)
+          ? { side_quest_why: intent.promotion?.approvalReason ?? "" }
+          : {}),
+        ...(isDeclinedProposal(intent)
+          ? { declined_reason: intent.rejection?.reason ?? "" }
+          : {}),
       })),
       finished_omitted: all.length - page.total,
     };
@@ -2770,6 +2869,72 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             },
           ),
 
+          /*
+           * A side-quest for the operator (findings loop F8b): always proposed, never
+           * claimed until approved. A question the goal already has is answered with that
+           * intent, before the read checks — telling the planner it exists is more use than
+           * telling it to read a node for a proposal that would write nothing.
+           */
+          propose_intent: Effect.fn("propose_intent")(function* (input) {
+            const caller = yield* roundCaller();
+            const anchors = input.anchor_observation_ids ?? [];
+            const already = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                Effect.all({
+                  carriedOut: store.intent(
+                    derivedIntentId(caller.callerScope, input.operation_id),
+                  ),
+                  match: store.sideQuestMatch(caller.goalId, input.question),
+                }),
+            );
+            if (
+              already.carriedOut === undefined &&
+              already.match === undefined
+            ) {
+              yield* refuseUnreadAnchors(stores, reads, caller, anchors);
+              yield* refuseUnreadNodes(stores, reads, caller, input.nodes);
+            }
+            const proposed = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.proposeRoundIntent(
+                  caller,
+                  {
+                    operationId: input.operation_id,
+                    goalId: caller.goalId,
+                    // Derived, never minted: see `derivedIntentId`.
+                    intentId: derivedIntentId(
+                      caller.callerScope,
+                      input.operation_id,
+                    ),
+                    question: input.question,
+                    anchorObservationIds: anchors,
+                    addressesDimension: null,
+                    nodes: input.nodes,
+                  },
+                  input.why,
+                ),
+            );
+            return {
+              intent_id: proposed.intentId,
+              status: proposed.status,
+              existing: proposed.existing,
+              question: proposed.question,
+              rejection_reason: proposed.rejectionReason,
+              nodes: proposed.nodes,
+              replayed: proposed.replayed,
+              budget: proposed.budget,
+              intents_added: proposed.intentsAdded,
+              intents_remaining: Math.max(
+                0,
+                proposed.budget - proposed.intentsAdded,
+              ),
+            };
+          }),
+
           // A claim to confirm against markers declared now (findings loop F5). Its
           // rules — a marker of each kind, links to this goal's exploration intents
           // with an observation each — are the store's, inside the write.
@@ -3001,6 +3166,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           "create_exploration_intent",
           "create_finding_intent",
           "create_fact_check_intent",
+          "propose_intent",
           "close_draft",
           "record_round_disposition",
           "resolve_planner_note",

@@ -27,6 +27,7 @@ export * from "./constraints";
 export * from "./importer";
 export * from "./goalAgent";
 export * from "./round";
+export * from "./sideQuest";
 export * from "./channels";
 export * from "./sessionState";
 export * from "./worker";

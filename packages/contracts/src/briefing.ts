@@ -213,6 +213,17 @@ export const GoalBriefingIntent = Schema.Struct({
   /** For a rejected intent (goal-loop slice 5a): the operator's reason. */
   rejectionReason: Schema.optionalKey(Schema.String),
   /**
+   * Rejected while it was still proposed (findings loop F8b): a **declined** proposal.
+   * Absent for any other intent, and for a rejection written before F8b.
+   */
+  declined: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * A side-quest (findings loop F8b): proposed with `propose_intent` as outside the goal's
+   * objective, with the main agent's why. Absent for any other intent. A proposed or declined
+   * one is listed on one line under "Side-quests"; an approved one is an ordinary intent.
+   */
+  sideQuest: Schema.optionalKey(Schema.Struct({ why: Schema.String })),
+  /**
    * For a completed intent (bug-forge C3): how each of its workers that called end_attempt
    * ended its attempt — the verdict (null: none, while the goal wound down) and the reason.
    */
@@ -440,6 +451,11 @@ export const GoalBriefing = Schema.Struct({
   intents: Schema.Array(GoalBriefingIntent),
   /** Every observation of the goal as the briefing names it, ascending by sequence. */
   index: Schema.Array(BriefedObservation),
+  /**
+   * The goals this goal reads (surface tree ST4), by id: when there is one, the briefing
+   * carries the side-quest rule beside the observations (findings loop F8b). Absent: none.
+   */
+  readsGoals: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
    * The API structure (surface tree ST2): the target's surface tree, one entry per node,
    * parents before their children, each with what **this goal** has on it. What "Coverage by

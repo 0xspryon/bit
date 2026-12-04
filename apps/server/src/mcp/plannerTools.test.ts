@@ -699,6 +699,8 @@ describe("the tool surface matches the authority", () => {
       "list_intents",
       "list_observations",
       "list_open_questions",
+      // A side-quest for the operator (findings loop F8b): the main agent's alone.
+      "propose_intent",
       // What is recorded on a node of the surface tree, and above it (surface tree ST2).
       "read_ancestor_observations",
       "read_attempt",

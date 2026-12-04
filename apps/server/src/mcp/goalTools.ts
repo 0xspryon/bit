@@ -59,6 +59,8 @@ import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   FollowUpStatus,
   IntentStatus,
+  isDeclinedProposal,
+  isSideQuest,
   PLANNER_NOTE_MAX_CHARS,
   PlanRefused,
   optionalNone,
@@ -702,6 +704,13 @@ export const goalIntentList = (
         worker_skills: intent.workerSkills,
         kind: intent.kind,
         nodes: nodes.get(intent.intentId) ?? [],
+        // A side-quest and a declined proposal say so (findings loop F8b).
+        ...(isSideQuest(intent)
+          ? { side_quest_why: intent.promotion?.approvalReason ?? "" }
+          : {}),
+        ...(isDeclinedProposal(intent)
+          ? { declined_reason: intent.rejection?.reason ?? "" }
+          : {}),
       })),
     };
   });
@@ -749,6 +758,10 @@ export const GoalIntentWire = Schema.Struct({
   worker_skills: Schema.Array(Schema.String),
   /** The surface-tree nodes it names, by path as the tree stands now (surface tree ST2). */
   nodes: Schema.Array(Schema.String),
+  /** A side-quest (findings loop F8b): the main agent's why. Absent for any other intent. */
+  side_quest_why: Schema.optionalKey(Schema.String),
+  /** A declined proposal's reason from the operator (F8b). Absent otherwise. */
+  declined_reason: Schema.optionalKey(Schema.String),
 });
 
 export const ListIntentsArgs = Schema.Struct(INTENT_PAGE_ARGS);
@@ -766,7 +779,11 @@ export const ListIntents = Tool.make("list_intents", {
   description: [
     "Every intent under this goal, oldest first, with the state of the work on each.",
     "",
-    "  proposed — created and nobody has run it yet.",
+    "  proposed — waiting for the operator's approval. One with side_quest_why is a",
+    "             SIDE-QUEST: a round's main agent proposed it as outside this goal's",
+    "             objective, saying why. Only the operator approves one (it then opens",
+    "             here) or declines it with a reason (declined_reason): you cannot. Tell",
+    "             the operator what waits for them when it bears on what they ask.",
     "  open     — available to run.",
     "  claimed  — an attempt is holding it right now.",
     "  answered — an attempt succeeded and recorded something under it. Whether that",
