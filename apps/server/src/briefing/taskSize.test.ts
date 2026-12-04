@@ -159,15 +159,15 @@ const workerSized = (prefix: string, i: number, j: number) => {
 const SOURCE = "goal-source";
 
 /** Every page of a list read, from the first: their JSON sizes and their entries. */
-const allPages = <P, E>(
-  first: () => Effect.Effect<P, unknown>,
-  next: (page: P) => (() => Effect.Effect<P, unknown>) | undefined,
+const allPages = <P, E, Failure>(
+  first: () => Effect.Effect<P, Failure>,
+  next: (page: P) => (() => Effect.Effect<P, Failure>) | undefined,
   entries: (page: P) => readonly E[],
 ) =>
   Effect.gen(function* () {
     const sizes: number[] = [];
     const all: E[] = [];
-    let read: (() => Effect.Effect<P, unknown>) | undefined = first;
+    let read: (() => Effect.Effect<P, Failure>) | undefined = first;
     while (read !== undefined) {
       const page: P = yield* read();
       sizes.push(JSON.stringify(page).length);
