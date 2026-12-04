@@ -102,7 +102,11 @@ import {
 import { LoopSignals, announce } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf, raisedDimensionLines } from "../briefing/briefing";
-import { readableObservations } from "../briefing/readable";
+import {
+  readableIndex,
+  readableObservations,
+  readerFields,
+} from "../briefing/readable";
 import {
   CLOSURE_REASON_LINE_MAX,
   observationRecord,
@@ -869,6 +873,13 @@ export const ListIntents = Tool.make("list_intents", {
 
 export const PlannerObservationWire = Schema.Struct({
   observation_id: Schema.String,
+  /**
+   * The goal it was recorded under, when that is a goal this one reads (surface tree ST4):
+   * absent for the goal's own.
+   */
+  goal_id: Schema.optionalKey(Schema.String),
+  /** The later observation that supersedes it, judged over what this goal reads; absent: none. */
+  superseded_by: Schema.optionalKey(Schema.String),
   /** The graph's own order. Higher is later. */
   sequence: Schema.Int,
   intent_id: Schema.String,
@@ -898,9 +909,10 @@ export const ListObservationsOutcome = Schema.Struct({
 
 export const ListObservations = Tool.make("list_observations", {
   description: [
-    "Every observation recorded under the goal you are planning, oldest first, as a",
-    "digest: what was tested, how it came out, what the worker read into it, and the",
-    "untested dimensions it left with their addresses.",
+    "Every observation recorded under the goal you are planning, and under each goal it",
+    "reads, oldest first, as a digest: what was tested, how it came out, what the worker",
+    "read into it, and the untested dimensions it left with their addresses. Another",
+    "goal's names it in goal_id; superseded_by names a later one that supersedes it.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
     "per-action counts — is one read_observation call away. Use this tool to read the",
@@ -1944,6 +1956,32 @@ export const observationWire = (
 });
 
 /**
+ * `list_observations`' answer for any role scoped to one goal (surface tree ST4 fix 1,
+ * RV-M1): the goal's observations and those of the goals it reads, at the same level,
+ * oldest first — sorted here rather than trusted from the statement, so "oldest first",
+ * which is what a reader reads the sequence numbers against, is a property of this read.
+ * Each other goal's names its goal; superseding is judged over the reader's set. What a
+ * fitted briefing's left-out line points at, so it lists what the briefing cut.
+ */
+export const listReadableObservations = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
+  Effect.gen(function* () {
+    const { readable, entries } = yield* readableIndex(store, goalId);
+    return {
+      goal_id: goalId,
+      graph_sequence: yield* store.currentSequence,
+      observations: [...readable.observations]
+        .sort((left, right) => left.sequence - right.sequence)
+        .map((observation) => ({
+          ...observationWire(observation),
+          ...readerFields(entries, observation.observationId),
+        })),
+    };
+  });
+
+/**
  * The handlers.
  *
  * `TargetStores` and {@link PlannerHarnesses} are yielded once, here, at layer
@@ -2001,22 +2039,9 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
 
   list_observations: Effect.fn("list_observations")(function* () {
     const caller = yield* planningCaller();
-    const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-      Effect.all({
-        observations: store.observationsForGoal(caller.goalId),
-        sequence: store.currentSequence,
-      }),
+    return yield* onCallersStore(stores, caller.targetId, (store) =>
+      listReadableObservations(store, caller.goalId),
     );
-    return {
-      goal_id: caller.goalId,
-      graph_sequence: read.sequence,
-      // Sorted here rather than trusted from the statement, so "oldest first" — which
-      // is what a planner reads the sequence numbers against — is a property of this
-      // handler.
-      observations: [...read.observations]
-        .sort((left, right) => left.sequence - right.sequence)
-        .map(observationWire),
-    };
   }),
 
   read_observation: Effect.fn("read_observation")(function* (

@@ -1736,3 +1736,85 @@ describe("the goal agent reads the surface tree (surface tree ST2)", () => {
     ).toEqual([ORDERS]);
   });
 });
+
+describe("the goal agent reads the goals its goal reads (surface tree ST4 fix 1, RV-M1)", () => {
+  const SOURCE = "goal-linked-source";
+  const LINKED_ASSET = {
+    url: "http://linked.test:8080/api/coupons/9",
+    method: "GET",
+    relation: "tested",
+  } as const;
+  const seedIn = (goalId: string, suffix: string) =>
+    readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId,
+          goal: `Coupons in ${goalId}.`,
+          intentId: `intent-${suffix}`,
+          question: "Can a coupon be used twice?",
+          attemptId: `attempt-${suffix}`,
+          workerId: ATTEMPT.workerId,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: `ses_${suffix}`,
+        });
+        const recorded = yield* store.recordObservation(
+          {
+            ...ATTEMPT,
+            callerScope: `${TARGET}/attempt-${suffix}`,
+            intentId: `intent-${suffix}`,
+            attemptId: `attempt-${suffix}`,
+            harnessSessionId: `ses_${suffix}`,
+          },
+          multiCaseInput({
+            operationId: `op-${suffix}`,
+            assets: [LINKED_ASSET],
+          }),
+        );
+        return recorded.observationId;
+      }),
+    );
+  const listed = async (name: "list_observations" | "read_graph") =>
+    (
+      (await callGoal(name)).data["observations"] as Array<
+        Record<string, unknown>
+      >
+    ).map((each) => ({
+      id: each["observation_id"],
+      goal: each["goal_id"],
+      supersededBy: each["superseded_by"],
+    }));
+
+  test("list_observations and read_graph list a linked goal's observations beside its own, each naming its goal, superseded per reader; an unlink takes them away", async () => {
+    const theirs = await seedIn(SOURCE, "linked-source");
+    await readStore((store) => store.linkGoalRead(TARGET, GOAL, SOURCE));
+    try {
+      // The same claim on the same asset under the same actors, later, in the reader.
+      const mine = await seedIn(GOAL, "linked-own");
+      for (const name of ["list_observations", "read_graph"] as const) {
+        const rows = await listed(name);
+        expect(rows.find((row) => row.id === theirs)).toEqual({
+          id: theirs,
+          goal: SOURCE,
+          supersededBy: mine,
+        });
+        expect(rows.find((row) => row.id === mine)).toEqual({
+          id: mine,
+          goal: undefined,
+          supersededBy: undefined,
+        });
+        // The goal's own seeded observation is still there, naming no goal.
+        expect(rows.find((row) => row.id === observationId)?.goal).toBe(
+          undefined,
+        );
+      }
+    } finally {
+      await readStore((store) => store.unlinkGoalRead(TARGET, GOAL, SOURCE));
+    }
+    for (const name of ["list_observations", "read_graph"] as const)
+      expect((await listed(name)).map((row) => row.id)).not.toContain(theirs);
+  });
+});

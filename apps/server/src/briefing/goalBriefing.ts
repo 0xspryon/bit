@@ -92,7 +92,11 @@ import {
 } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
 import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
-import { readableContext, readableObservations } from "./readable";
+import {
+  readableContext,
+  readableIndex,
+  readableObservations,
+} from "./readable";
 
 /**
  * The default ceiling on a rendered goal briefing, in characters.
@@ -424,14 +428,22 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     });
   }
 
-  // The in-scope endpoints no observation of this goal linked as tested (goal port G1).
-  // Only once the goal has an observation (goal port G2): on an empty goal the list was
-  // all the briefing had, and a planner built its first intent from it (G1 review).
+  // The goal's observations and those of the goals it reads (surface tree ST4), at the same
+  // level as its own.
+  const readable = yield* readableObservations(store, goalId);
+
+  // The in-scope endpoints no observation it reads linked as tested (goal port G1; ST4 fix
+  // 1, RV-M1: a linked goal's count as its own). Only once there is an observation (goal
+  // port G2): on an empty goal the list was all the briefing had, and a planner built its
+  // first intent from it (G1 review).
   const estate =
-    observations.length === 0
+    readable.observations.length === 0
       ? []
       : yield* store.assetsWithScope(goal.targetId);
-  const tested = yield* store.testedAssetsForGoal(goalId);
+  const tested = new Set<string>();
+  for (const each of readable.goals)
+    for (const assetId of yield* store.testedAssetsForGoal(each))
+      tested.add(assetId);
   const inScope = estate.filter(
     (entry) => entry.asset.kind === "endpoint" && entry.scope.state === "in",
   );
@@ -559,7 +571,6 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   // With the observations of the goals this one reads (surface tree ST4), at the same level
   // as its own: one index, superseding judged over all of it, each other goal's line naming
   // its goal. One of theirs is new by the same boundary as the goal's own.
-  const readable = yield* readableObservations(store, goalId);
   const context = yield* readableContext(store, readable.goals);
   const boundary = changed.since?.briefedAtSequence ?? 0;
   const index = briefedObservations({
@@ -816,16 +827,7 @@ export const goalObservationLines = (
 ) =>
   Effect.gen(function* () {
     // With the goals it reads (surface tree ST4), superseding judged over that set.
-    const readable = yield* readableObservations(store, goalId);
-    const context = yield* readableContext(store, readable.goals);
-    const index = briefedObservations({
-      observations: readable.observations,
-      intents: context.intents,
-      sinceLastRound: new Set(),
-      usedBy: context.usedBy,
-      surface: context.surface,
-      goalOf: readable.goalOf,
-    });
+    const { index } = yield* readableIndex(store, goalId);
     return new Map(
       index.map((entry) => [
         entry.observationId,

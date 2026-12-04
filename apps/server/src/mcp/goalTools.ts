@@ -84,11 +84,12 @@ import {
   PlannerQuestionWire,
   ReadObservationArgs,
   ReadObservationOutcome,
-  observationWire,
+  listReadableObservations,
   questionWire,
   readGoalObservation,
 } from "./plannerTools";
 import { openQuestionsOf } from "../briefing/briefing";
+import { readableIndex, readerFields } from "../briefing/readable";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
@@ -832,9 +833,10 @@ export const ListObservationsOutcome = Schema.Struct({
 
 export const ListObservations = Tool.make("list_observations", {
   description: [
-    "Every observation recorded under this goal, oldest first, as a digest: what was",
-    "tested, how it came out, what the worker read into it, and the untested dimensions",
-    "it left behind.",
+    "Every observation recorded under this goal, and under each goal it reads, oldest",
+    "first, as a digest: what was tested, how it came out, what the worker read into it,",
+    "and the untested dimensions it left behind. Another goal's names it in goal_id;",
+    "superseded_by names a later one that supersedes it.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
     "per-action counts — is in get_goal_briefing. Use this when you want the shape of",
@@ -1028,6 +1030,10 @@ export const GraphIntentWire = Schema.Struct({
 
 export const GraphObservationWire = Schema.Struct({
   observation_id: Schema.String,
+  /** The goal it was recorded under, when that is a goal this one reads (surface tree ST4). */
+  goal_id: Schema.optionalKey(Schema.String),
+  /** The later observation that supersedes it, judged over what this goal reads. */
+  superseded_by: Schema.optionalKey(Schema.String),
   intent_id: Schema.NullOr(Schema.String),
   tested_claim: Schema.String,
   outcome: Schema.String,
@@ -1071,8 +1077,10 @@ export const ReadGraphOutcome = Schema.Struct({
 export const ReadGraph = Tool.make("read_graph", {
   description: [
     "One read of this goal's graph: its intents (status, anchors, the dimension each",
-    "addresses, its chain of workers), its observations (claim, outcome, conditions) and",
-    "its attempts (status, worker, definition). Read-only. Held to the same ceiling as",
+    "addresses, its chain of workers), its observations and those of each goal it reads",
+    "(claim, outcome, conditions; another goal's names it in goal_id, superseded_by names",
+    "a later one that supersedes it) and its attempts (status, worker, definition).",
+    "Read-only. Held to the same ceiling as",
     "get_goal_briefing: a goal whose graph is over it is refused briefing_too_large, and",
     "then list_intents, list_observations and list_attempts read it in parts.",
   ].join("\n"),
@@ -1960,7 +1968,8 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 Effect.all({
                   goal: store.loadGoal(caller.goalId),
                   intents: store.intentsForGoal(caller.goalId),
-                  observations: store.observationsForGoal(caller.goalId),
+                  // With the goals it reads (surface tree ST4 fix 1, RV-M1).
+                  readable: readableIndex(store, caller.goalId),
                   attempts: store.attemptsForGoal(caller.goalId),
                   // What triage dismissed (findings loop F4): a dismissed positive is no
                   // attempt's result here either (F4 review 1, L1).
@@ -1981,6 +1990,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                   ),
                 ),
             );
+            const observations = read.readable.readable.observations;
             const numbers = new Map<string, number>();
             const attempts: AttemptWire[] = read.attempts.map((row) => {
               const number = (numbers.get(row.intent_id) ?? 0) + 1;
@@ -1988,7 +1998,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               return attemptWire(
                 row,
                 number,
-                read.observations.filter(
+                observations.filter(
                   (observation) => observation.provenance.attemptId === row.id,
                 ),
                 read.attempts.filter(
@@ -2017,9 +2027,15 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
                 chain_next: intent.chainNext,
                 worker_skills: intent.workerSkills,
               })),
-              observations: [...read.observations]
+              observations: [...observations]
                 .sort((left, right) => left.sequence - right.sequence)
-                .map(graphObservationWire),
+                .map((observation) => ({
+                  ...graphObservationWire(observation),
+                  ...readerFields(
+                    read.readable.entries,
+                    observation.observationId,
+                  ),
+                })),
               attempts,
             };
             const size = JSON.stringify(answer).length;
@@ -2034,25 +2050,9 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
 
           list_observations: Effect.fn("list_observations")(function* () {
             const caller = yield* goalCaller();
-            const read = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                Effect.all({
-                  observations: store.observationsForGoal(caller.goalId),
-                  sequence: store.currentSequence,
-                }),
+            return yield* onCallersStore(stores, caller.targetId, (store) =>
+              listReadableObservations(store, caller.goalId),
             );
-            return {
-              goal_id: caller.goalId,
-              graph_sequence: read.sequence,
-              observations: [...read.observations]
-                .sort(
-                  (left: Observation, right: Observation) =>
-                    left.sequence - right.sequence,
-                )
-                .map(observationWire),
-            };
           }),
 
           read_observation: Effect.fn("read_observation")(function* (input) {

@@ -12,11 +12,14 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { goalObservationLines } from "../briefing/goalBriefing";
+import {
+  buildGoalBriefing,
+  goalObservationLines,
+} from "../briefing/goalBriefing";
 import { readableObservations } from "../briefing/readable";
-import { multiCaseInput } from "./fixtures";
+import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
-import { ObservationStore, type AttemptCaller } from "./store";
+import { ObservationStore, operatorScope, type AttemptCaller } from "./store";
 
 type Store = ObservationStore["Service"];
 
@@ -92,7 +95,9 @@ const observe = (store: Store, by: AttemptCaller, resultLine: string) =>
   );
 
 const withStore = <A, E>(
-  use: (store: Store) => Effect.Effect<A, E, SqlClient.SqlClient>,
+  use: (
+    store: Store,
+  ) => Effect.Effect<A, E, SqlClient.SqlClient | ObservationStore>,
 ): Promise<A> =>
   Effect.runPromise(
     Effect.scoped(
@@ -252,5 +257,98 @@ describe("what a reader reads", () => {
       rows: [read.fromB],
       lines: [read.fromB],
     });
+  });
+});
+
+describe("what a reader is told is untested (surface tree ST4 fix 1, RV-M1)", () => {
+  test("an endpoint a linked goal tested is not untested for the reader, whose briefing lists the hint once the linked goal has an observation", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        const host = { callerScope: operatorScope(T), targetId: T };
+        yield* store.addScopeEntry(host, {
+          effect: "in",
+          kind: "host",
+          value: "shop.test",
+          source: "operator",
+        });
+        // Opened by name first: a briefing needs the goal row a bare seed does not write.
+        for (const goalId of [A, B])
+          yield* openStartedGoal(store, host, {
+            operationId: `open-${goalId}`,
+            goalId,
+            title: `Title of ${goalId}`,
+          });
+        const a = yield* attempt(store, A);
+        yield* attempt(store, B);
+        for (const path of ["/api/v2/invoices/7", "/api/v2/refunds"])
+          yield* store.recordAsset(a, {
+            operationId: `asset-${path}`,
+            kind: "endpoint",
+            url: `http://shop.test:8080${path}`,
+            method: "GET",
+            note: "from the route table",
+          });
+        yield* observe(store, a, "A saw a 403.");
+        const before = yield* buildGoalBriefing(B);
+        yield* store.linkGoalRead(T, B, A);
+        const after = yield* buildGoalBriefing(B);
+        return {
+          before: before.briefing.untestedEndpoints,
+          after: after.briefing.untestedEndpoints,
+        };
+      }),
+    );
+    // Alone, B has no observation, so no hint.
+    expect(read.before).toBeUndefined();
+    expect(read.after?.inScope).toBe(2);
+    expect(read.after?.shown.map((each) => each.identity)).toEqual([
+      "GET http://shop.test:8080/api/v2/refunds",
+    ]);
+  });
+});
+
+describe("what is new to a reader (surface tree ST4 fix 1, RV-L4: the review's mutant r6)", () => {
+  test("a linked goal's observation recorded since the reader's last round was briefed is new in the reader's briefing — the one the goal agent's get_goal_briefing serves — and one recorded before it is not", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        const host = { callerScope: operatorScope(T), targetId: T };
+        for (const goalId of [A, B])
+          yield* openStartedGoal(store, host, {
+            operationId: `open-${goalId}`,
+            goalId,
+            title: `Title of ${goalId}`,
+          });
+        const a = yield* attempt(store, A);
+        yield* store.linkGoalRead(T, B, A);
+        const before = yield* observe(store, a, "A saw a 403.");
+        yield* store.openRound(host, {
+          goalId: B,
+          roundId: "round-b-1",
+          budget: 1,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          briefedAt: { sequence: yield* store.currentSequence, at: Date.now() },
+        });
+        yield* store.settleRound("round-b-1", "settled", {
+          _tag: "supervisor",
+        });
+        const since = yield* observe(store, a, "A saw a 401 later.");
+        const briefing = yield* buildGoalBriefing(B);
+        const entry = (id: string) =>
+          briefing.briefing.index.find((each) => each.observationId === id);
+        return {
+          before: [entry(before)?.goalId, entry(before)?.isNew],
+          since: [entry(since)?.goalId, entry(since)?.isNew],
+          line: briefing.rendered
+            .split("\n")
+            .find((line) => line.startsWith(`- ${since} `)),
+        };
+      }),
+    );
+    expect(read.before).toEqual([A, false]);
+    expect(read.since).toEqual([A, true]);
+    expect(read.line).toMatch(/ · new$/u);
   });
 });

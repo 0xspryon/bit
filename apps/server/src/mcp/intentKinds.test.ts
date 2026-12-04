@@ -696,7 +696,7 @@ describe("one creation tool per kind", () => {
     await withStore((store) => store.retireFact(TARGET, written.id));
   });
 
-  test("read_observation reads a goal the planner's goal is linked to read, naming that goal; unlinked, it reads as unknown (surface tree ST4)", async () => {
+  test("read_observation and list_observations read a goal the planner's goal is linked to read, naming that goal; unlinked, it reads as unknown and is not listed (surface tree ST4; list_observations since fix 1, RV-M1)", async () => {
     const observationId = await withStore((store) =>
       Effect.gen(function* () {
         yield* store.seedAttempt({
@@ -729,10 +729,19 @@ describe("one creation tool per kind", () => {
         return recorded.observationId;
       }),
     );
+    const listedGoalOf = async () =>
+      (
+        (await planner("list_observations", {})).data["observations"] as Array<
+          Record<string, unknown>
+        >
+      )
+        .filter((each) => each["observation_id"] === observationId)
+        .map((each) => each["goal_id"]);
     const before = await planner("read_observation", {
       observation_id: observationId,
     });
     expect(before.isError).toBe(true);
+    expect(await listedGoalOf()).toEqual([]);
     await withStore((store) => store.linkGoalRead(TARGET, GOAL, OTHER_GOAL));
     try {
       const linked = await planner("read_observation", {
@@ -740,6 +749,9 @@ describe("one creation tool per kind", () => {
       });
       expect(linked.isError).toBe(false);
       expect(linked.data["goal_id"]).toBe(OTHER_GOAL);
+      // What a fitted briefing's left-out line sends the planner to: it lists the linked
+      // goal's observations too, each naming its goal.
+      expect(await listedGoalOf()).toEqual([OTHER_GOAL]);
     } finally {
       await withStore((store) =>
         store.unlinkGoalRead(TARGET, GOAL, OTHER_GOAL),
@@ -749,6 +761,7 @@ describe("one creation tool per kind", () => {
       observation_id: observationId,
     });
     expect(after.isError).toBe(true);
+    expect(await listedGoalOf()).toEqual([]);
   });
 
   test("the round's budget counts every kind, and an operation id is one intent whichever tool it was sent to", async () => {
