@@ -90,16 +90,17 @@ import {
   PAGE_FIELDS,
   ReadObservationArgs,
   ReadObservationOutcome,
-  intentPage,
-  intentPageArgs,
+  intentWholeRead,
   listReadableObservations,
   nextPageWords,
-  observationPageArgs,
   openQuestionList,
+  pageArgs,
   readGoalObservation,
   unknownAddressRefusal,
   unknownAfterRefusal,
+  unknownCursorRefusal,
 } from "./plannerTools";
+import { pageAfter } from "./paging";
 import {
   readableIndex,
   readerFields,
@@ -672,7 +673,9 @@ export const goalIntentList = (
   Effect.gen(function* () {
     const intents = yield* store.intentsForGoal(goalId);
     const nodes = yield* store.intentNodesForGoal(goalId);
-    const page = intentPage(intents, () => true, args);
+    const page = pageAfter(intents, (intent) => intent.intentId, args, {
+      wholeRead: intentWholeRead,
+    });
     if (page === undefined) return undefined;
     return {
       goal_id: goalId,
@@ -1864,7 +1867,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
 
           list_intents: Effect.fn("list_intents")(function* (input) {
             const caller = yield* goalCaller();
-            const args = intentPageArgs(input);
+            const args = pageArgs(input);
             if ("refusal" in args)
               return yield* refused("invalid", args.refusal);
             const answer = yield* onCallersStore(
@@ -2095,12 +2098,20 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
 
           list_observations: Effect.fn("list_observations")(function* (input) {
             const caller = yield* goalCaller();
-            const args = observationPageArgs(input);
+            const args = pageArgs(input);
             if ("refusal" in args)
               return yield* refused("invalid", args.refusal);
-            return yield* onCallersStore(stores, caller.targetId, (store) =>
-              listReadableObservations(store, caller.goalId, args),
+            const answer = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => listReadableObservations(store, caller.goalId, args),
             );
+            if (answer === undefined)
+              return yield* refused(
+                "invalid",
+                unknownCursorRefusal(args.after ?? "", caller.goalId),
+              );
+            return answer;
           }),
 
           read_observation: Effect.fn("read_observation")(function* (input) {
@@ -2126,7 +2137,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
           list_open_questions: Effect.fn("list_open_questions")(
             function* (input) {
               const caller = yield* goalCaller();
-              const args = intentPageArgs(input);
+              const args = pageArgs(input);
               if ("refusal" in args)
                 return yield* refused("invalid", args.refusal);
               const answer = yield* onCallersStore(

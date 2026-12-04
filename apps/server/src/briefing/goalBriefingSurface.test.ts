@@ -1006,14 +1006,14 @@ describe("a briefing handed to an agent fits what Claude Code reads whole (ST3c,
       `## Observations (180; ${String(shown)} listed here)`,
     );
     expect(fitted.rendered).toContain(
-      `… ${String(180 - shown)} more observations are not listed here, so that this task reaches you in one piece: list_observations() lists every one, oldest first, a page at a time: call it again with since set to the cursor each page answers until remaining is 0. read_observation(observation_id) reads one in full.`,
+      `… ${String(180 - shown)} more observations are not listed here, so that this task reaches you in one piece: list_observations() lists every one, oldest first, a page at a time: call it again with after set to the cursor each page answers until remaining is 0. read_observation(observation_id) reads one in full.`,
     );
     const questions = listed.questionAddresses.length;
     expect(fitted.rendered).toContain(
       `## Open questions carried forward (180; ${String(questions)} listed here)`,
     );
     expect(fitted.rendered).toContain(
-      `more open questions are not listed here, so that this task reaches you in one piece: list_open_questions() lists every one with its address, a page at a time: call it again with after set to the next_after each page answers until remaining is 0.`,
+      `more open questions are not listed here, so that this task reaches you in one piece: list_open_questions() lists every one with its address, oldest first, a page at a time: call it again with after set to the next_after each page answers until remaining is 0.`,
     );
     expect(fitted.rendered).toContain(
       `Observations named: ${String(shown)} of 180.`,

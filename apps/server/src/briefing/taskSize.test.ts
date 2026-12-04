@@ -335,14 +335,11 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
         );
         // Every page, from the first, as each tool answers it (ST4b, item 1).
         const observationPages = yield* allPages(
-          () => listReadableObservations(store, GOAL),
+          () => observationPage(store, {}),
           (page) =>
             page.remaining === 0
               ? undefined
-              : () =>
-                  listReadableObservations(store, GOAL, {
-                    since: page.cursor,
-                  }),
+              : () => observationPage(store, { after: page.cursor ?? "" }),
           (page) => page.observations.map((each) => each.observation_id),
         );
         const plannerIntentPages = (finished: boolean) =>
@@ -437,7 +434,12 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
           plannerAll: yield* plannerIntentPages(true),
           goalIntentPages,
           questionPages,
-          allQuestions: questions.map((each) => each.address),
+          // In the order list_open_questions pages them: oldest first (ST4b fix 1, RV-M1).
+          allQuestions: [...questions]
+            .sort(
+              (left, right) => left.raisedBy.sequence - right.raisedBy.sequence,
+            )
+            .map((each) => each.address),
           // Unpaged, for the report: what one answer would have been.
           openQuestionsChars: JSON.stringify(questions).length,
         };
@@ -468,6 +470,16 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
 const expectedPage = (): never => {
   throw new Error("after named no intent of the goal");
 };
+
+/** One page of `list_observations` for {@link GOAL}; a cursor it refuses fails the test. */
+const observationPage = (
+  store: ObservationStore["Service"],
+  page: { readonly after?: string; readonly limit?: number },
+) =>
+  Effect.map(
+    listReadableObservations(store, GOAL, page),
+    (answer) => answer ?? expectedPage(),
+  );
 
 type Sizes = Awaited<ReturnType<typeof sizesAt>>;
 
@@ -552,7 +564,7 @@ const holdsEverywhere = (sizes: Sizes) => {
   // A cut observation list names the read and the arguments that page through it.
   if (listed !== undefined && listed.observationIds.length < sizes.observations)
     expect(sizes.rendered).toContain(
-      `… ${String(sizes.observations - listed.observationIds.length)} more observations are not listed here, so that this task reaches you in one piece: list_observations() lists every one, oldest first, a page at a time: call it again with since set to the cursor each page answers until remaining is 0.`,
+      `… ${String(sizes.observations - listed.observationIds.length)} more observations are not listed here, so that this task reaches you in one piece: list_observations() lists every one, oldest first, a page at a time: call it again with after set to the cursor each page answers until remaining is 0.`,
     );
   // The drafts of two challengers do not fit whole beside a fitted briefing: one line each.
   if (sizes.main.includes("DRAFTS FROM EARLIER STAGES"))
@@ -689,24 +701,19 @@ describe("list_observations and list_intents answer in pages that each arrive wh
           }
           yield* sql`UPDATE attempts SET status = 'succeeded', ended_at = 10`;
           yield* sql`UPDATE intents SET status = 'completed_negative', claimed_by_attempt_id = NULL`;
-          const first = yield* listReadableObservations(store, GOAL);
-          const second = yield* listReadableObservations(store, GOAL, {
-            since: first.cursor,
+          const first = yield* observationPage(store, {});
+          const second = yield* observationPage(store, {
+            after: first.cursor ?? "",
             limit: 3,
           });
           // The most a page holds: the size stops it before the count does.
-          const widest = yield* listReadableObservations(store, GOAL, {
-            limit: 100,
-          });
+          const widest = yield* observationPage(store, { limit: 100 });
           const all = yield* allPages(
-            () => listReadableObservations(store, GOAL),
+            () => observationPage(store, {}),
             (page) =>
               page.remaining === 0
                 ? undefined
-                : () =>
-                    listReadableObservations(store, GOAL, {
-                      since: page.cursor,
-                    }),
+                : () => observationPage(store, { after: page.cursor ?? "" }),
             (page) => page.observations,
           );
           const intentPages = yield* allPages(
@@ -807,17 +814,17 @@ describe("list_observations and list_intents answer in pages that each arrive wh
       expect(read.first.returned).toBe(read.first.observations.length);
       expect(read.first.remaining).toBe(total - read.first.returned);
       expect(read.first.next).toBe(
-        `${String(read.first.remaining)} more observations after this page: call list_observations(since: ${String(read.first.cursor)}) for the next page.`,
+        `${String(read.first.remaining)} more observations after this page: call list_observations(after: "${String(read.first.cursor)}") for the next page.`,
       );
+      // The cursor is the last listed observation's id (ST4b fix 1, RV-L2).
       expect(read.first.cursor).toBe(
-        read.first.observations.at(-1)?.sequence ?? -1,
+        read.first.observations.at(-1)?.observation_id ?? "",
       );
       // A limit is kept, and the next page starts after the cursor.
       expect(read.second.returned).toBe(3);
+      const lastFirst = read.first.observations.at(-1)?.sequence ?? 0;
       expect(
-        read.second.observations.every(
-          (each) => each.sequence > read.first.cursor,
-        ),
+        read.second.observations.every((each) => each.sequence > lastFirst),
       ).toBe(true);
       expect(read.second.next).toContain(", limit: 3)");
       // limit: 100 over worker-size observations: the page stops at its size, still whole,
