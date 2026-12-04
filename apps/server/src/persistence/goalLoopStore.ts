@@ -577,6 +577,11 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
    * ended and the observations recorded, each with its id. `before` is the round being
    * opened, which is excluded.
    *
+   * **The observations include those of the goals it reads** (`goal_reads`, surface tree
+   * ST4; ST4b, RV2-L2), by the same boundary: the briefing's index marks each of them
+   * `· new`, and the block's count says how many are so marked. The intents and attempts
+   * stay its own: another goal's work is not the reader's to plan around.
+   *
    * **Measured from the previous round's briefing, not its end** (goal port G2 fix 2, G2
    * review 2 M1). That round's planner read a briefing prepared as it started; anything
    * recorded while it ran — a worker the loop let run beside it — was in no briefing it
@@ -702,7 +707,9 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
             observations.tested_claim AS tested_claim,
             observations.sequence AS sequence
           FROM counted_observations AS observations JOIN intents ON intents.id = observations.intent_id
-          WHERE intents.goal_id = ${goalId}
+          WHERE (intents.goal_id = ${goalId}
+              OR intents.goal_id IN (SELECT source_goal_id FROM goal_reads
+                WHERE reader_goal_id = ${goalId}))
             AND observations.sequence > ${fromSequence}
           ORDER BY observations.sequence`,
       );

@@ -352,6 +352,40 @@ describe("what is new to a reader (surface tree ST4 fix 1, RV-L4: the review's m
     expect(read.since).toEqual([A, true]);
     expect(read.line).toMatch(/ · new$/u);
   });
+
+  test("the what-changed count is the index's · new marks: it counts a linked goal's new observation, and the source's own count does not take the reader's (ST4b, RV2-L2)", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        const host = { callerScope: operatorScope(T), targetId: T };
+        for (const goalId of [A, B])
+          yield* openStartedGoal(store, host, {
+            operationId: `open-${goalId}`,
+            goalId,
+            title: `Title of ${goalId}`,
+          });
+        const a = yield* attempt(store, A);
+        const b = yield* attempt(store, B);
+        yield* store.linkGoalRead(T, B, A);
+        const theirs = yield* observe(store, a, "A saw a 403.");
+        const own = yield* observe(store, b, "B saw a 404.");
+        const briefing = yield* buildGoalBriefing(B);
+        const reader = yield* store.whatChangedSince(B);
+        const source = yield* store.whatChangedSince(A);
+        return {
+          theirs,
+          own,
+          reader: reader.observations.map((each) => each.observationId),
+          source: source.observations.map((each) => each.observationId),
+          marked: briefing.briefing.index
+            .filter((entry) => entry.isNew)
+            .map((entry) => entry.observationId),
+        };
+      }),
+    );
+    expect(read.reader).toEqual([read.theirs, read.own]);
+    expect([...read.marked].sort()).toEqual([...read.reader].sort());
+    expect(read.source).toEqual([read.theirs]);
+  });
 });
 
 describe("what a refused link says (surface tree ST4 fix 1, RV-L2 and RV-N4)", () => {
