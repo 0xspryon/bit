@@ -281,6 +281,13 @@ const SUPERVISED: RunningAttempt = {
 /** Every input the route has handed `start` in this suite, in order. */
 const startedWith: RunInput[] = [];
 
+/** Every fact change a write handed the supervisor to tell (surface tree ST4), in order. */
+const factChangesTold: {
+  readonly targetId: string;
+  readonly id: string;
+  readonly notices: number;
+}[] = [];
+
 /**
  * A supervisor that refuses every start and reports {@link SUPERVISED} as running.
  *
@@ -342,6 +349,16 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
       ),
     // No worker runs in this suite: nobody to tell of a constraint change. What it was
     // handed is kept, so a test can say which writes reach it.
+    // The same for a fact change (surface tree ST4).
+    tellFactChange: (targetId, change) =>
+      Effect.sync(() => {
+        factChangesTold.push({
+          targetId,
+          id: change.id,
+          notices: change.notices.length,
+        });
+        return 0;
+      }),
     tellConstraintChange: (targetId, change) =>
       Effect.sync(() => {
         constraintChangesTold.push({
@@ -9235,8 +9252,17 @@ describe("a target's facts (findings loop F2)", () => {
     agent: { role: string } | null;
     why: string | null;
   };
-  const page = (body: Record<string, unknown>) =>
-    body as unknown as { revision: number; approved: Fact[] };
+  /** The page with its groups (surface tree ST4) read as one list. */
+  const page = (body: Record<string, unknown>) => {
+    const view = body as unknown as {
+      revision: number;
+      approved: { nodePath: string | null; facts: Fact[] }[];
+    };
+    return {
+      revision: view.revision,
+      approved: view.approved.flatMap((group) => group.facts),
+    };
+  };
   /**
    * A fact an agent saved while agents saved them, as rows: the only way one still exists
    * (surface tree ST3b-2). `approved` takes the next revision; `pending` is what nothing
@@ -9287,7 +9313,12 @@ describe("a target's facts (findings loop F2)", () => {
   test("the whole life of the page: empty, a written fact, an agent's fact approved long ago, an edit, a retire — and no pending list, approval or decline", async () => {
     const empty = await facts();
     expect(empty.status).toBe(200);
-    expect(empty.body).toEqual({ targetId: T, revision: 0, approved: [] });
+    expect(empty.body).toEqual({
+      targetId: T,
+      revision: 0,
+      approved: [],
+      nodePaths: [],
+    });
 
     // A fact the operator writes is approved on save: trimmed, revision 1.
     const written = await post("", {
@@ -9313,6 +9344,7 @@ describe("a target's facts (findings loop F2)", () => {
     expect(page(listed.body).revision).toBe(2);
     expect(Object.keys(listed.body).sort()).toEqual([
       "approved",
+      "nodePaths",
       "revision",
       "targetId",
     ]);
@@ -9341,7 +9373,10 @@ describe("a target's facts (findings loop F2)", () => {
     // And a row nobody decided takes no move: 409, nothing changed.
     const stuck = await facts("/fact_b", {
       method: "PATCH",
-      body: { body: "Checkout answers 429 above 5 a second." },
+      body: {
+        body: "Checkout answers 429 above 5 a second.",
+        answersMark: null,
+      },
     });
     expect([stuck.status, stuck.body["_tag"]]).toEqual([
       409,
@@ -9355,7 +9390,7 @@ describe("a target's facts (findings loop F2)", () => {
       (
         await facts(`/${ownId}`, {
           method: "PATCH",
-          body: { body: "f".repeat(2001) },
+          body: { body: "f".repeat(2001), answersMark: null },
         })
       ).status,
     ).toBe(400);
@@ -9363,7 +9398,10 @@ describe("a target's facts (findings loop F2)", () => {
     // Edit an approved fact: it stays approved, the revision moves.
     const edited = await facts(`/${ownId}`, {
       method: "PATCH",
-      body: { body: "Three test accounts: alice, bob, carol." },
+      body: {
+        body: "Three test accounts: alice, bob, carol.",
+        answersMark: null,
+      },
     });
     expect(edited.status).toBe(200);
     expect(page(edited.body).revision).toBe(3);
@@ -9371,8 +9409,12 @@ describe("a target's facts (findings loop F2)", () => {
     expect(own?.body).toBe("Three test accounts: alice, bob, carol.");
     expect(own?.editedAt).not.toBeNull();
     expect(
-      (await facts(`/${ownId}`, { method: "PATCH", body: { body: " " } }))
-        .status,
+      (
+        await facts(`/${ownId}`, {
+          method: "PATCH",
+          body: { body: " ", answersMark: null },
+        })
+      ).status,
     ).toBe(400);
 
     // Retire it: gone from the page, with no restore.
@@ -9412,6 +9454,280 @@ describe("a target's facts (findings loop F2)", () => {
       404,
       "TargetNotFound",
     ]);
+  });
+});
+
+describe("facts by node and goal links (surface tree ST4)", () => {
+  const T = "facts-nodes";
+  const HOST = "shop.test:8080";
+  const goals: string[] = [];
+  const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
+
+  type Fact = {
+    id: string;
+    body: string;
+    nodePath: string | null;
+    contradicted: { attemptId: string; reason: string } | null;
+  };
+  type Page = {
+    revision: number;
+    approved: { nodePath: string | null; facts: Fact[] }[];
+    nodePaths: string[];
+  };
+  const page = (body: Record<string, unknown>) => body as unknown as Page;
+  const facts = (path = "", options?: { method?: string; body?: unknown }) =>
+    signedIn(`/targets/${T}/facts${path}`, options).then(read);
+  const post = (path: string, body: unknown = {}) =>
+    facts(path, { method: "POST", body });
+  const groupsOf = (body: Record<string, unknown>) =>
+    page(body).approved.map((group) => [
+      group.nodePath,
+      group.facts.map((each) => each.body),
+    ]);
+  const toldSince = (from: number) =>
+    factChangesTold.slice(from).map((each) => [each.targetId, each.id]);
+  const reads = (
+    goalId: string,
+    path = "",
+    options?: { method?: string; body?: unknown },
+  ) =>
+    signedIn(`/targets/${T}/goals/${goalId}/reads${path}`, options).then(read);
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, T), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, T), name: T, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    for (const title of ["Orders are private.", "Coupons are single use."]) {
+      const goal = await read(
+        await signedIn(`/targets/${T}/goals`, {
+          method: "POST",
+          body: { title },
+        }),
+      );
+      goals.push(String(goal.body["goalId"]));
+    }
+    // The tree's nodes come from what a worker records: a store over the same file stands
+    // in for it.
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* ObservationStore;
+          yield* store.seedAttempt({
+            targetId: T,
+            goalId: goals[0] ?? "",
+            goal: "g",
+            intentId: "int_fact",
+            question: "Can one account read another's orders?",
+            attemptId: "att_fact",
+            workerId: "wk_fact",
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: null,
+          });
+          yield* store.recordAsset(
+            {
+              _tag: "attempt",
+              callerScope: `${T}/att_fact`,
+              targetId: T,
+              intentId: "int_fact",
+              attemptId: "att_fact",
+              harnessSessionId: "ses_fact",
+              workerId: "wk_fact",
+              attemptFence: 0,
+            },
+            {
+              operationId: "fact-asset-0",
+              kind: "endpoint",
+              url: `http://${HOST}/api/users/list`,
+              method: "GET",
+              note: "found while testing",
+            },
+          );
+        }).pipe(Effect.provide(ObservationStore.layer(hunt()))),
+      ),
+    );
+  });
+
+  test("a fact is written on a node or the whole target, grouped by node, moved, told after commit; a path that names no node is refused with the nearest", async () => {
+    const empty = await facts();
+    expect(page(empty.body).nodePaths).toContain(`${HOST}/api/users`);
+    const from = factChangesTold.length;
+    const onNode = await post("", {
+      body: "Users are numbered.",
+      nodePath: `${HOST}/api/users`,
+    });
+    expect(onNode.status).toBe(200);
+    const whole = await post("", { body: "The lab resets at midnight." });
+    expect(groupsOf(whole.body)).toEqual([
+      [null, ["The lab resets at midnight."]],
+      [`${HOST}/api/users`, ["Users are numbered."]],
+    ]);
+    const id = page(whole.body).approved[1]?.facts[0]?.id ?? "missing fact id";
+    expect(toldSince(from).map((each) => each[0])).toEqual([T, T]);
+
+    const nowhere = await post("", {
+      body: "Somewhere else.",
+      nodePath: `${HOST}/api/user`,
+    });
+    expect([nowhere.status, nowhere.body["_tag"]]).toEqual([
+      409,
+      "FactMoveRefused",
+    ]);
+    expect(nowhere.body["nearest"]).toContain(`${HOST}/api/users`);
+    const badMove = await post(`/${id}/move`, { nodePath: `${HOST}/api/user` });
+    expect([badMove.status, badMove.body["_tag"]]).toEqual([
+      409,
+      "FactMoveRefused",
+    ]);
+
+    const moved = await post(`/${id}/move`, { nodePath: HOST });
+    expect(moved.status).toBe(200);
+    expect(groupsOf(moved.body)).toEqual([
+      [null, ["The lab resets at midnight."]],
+      [HOST, ["Users are numbered."]],
+    ]);
+    expect(toldSince(from)).toHaveLength(3);
+    expect(page(moved.body).revision).toBe(3);
+    expect(
+      (await post("/fact_none/move", { nodePath: null })).body["_tag"],
+    ).toBe("FactNotFound");
+  });
+
+  test("Keep as is clears the check's mark it names and is told; on a fact no check contradicted it is refused, and so is one naming an older mark (ST4 fix 1, RV-L1); an edit clears the mark it names too", async () => {
+    const written = await post("", { body: "Ids are sequential." });
+    const id =
+      page(written.body)
+        .approved.flatMap((group) => group.facts)
+        .find((each) => each.body === "Ids are sequential.")?.id ?? "";
+    const unmarked = await post(`/${id}/keep`, { answersMark: "att_fact" });
+    expect([unmarked.status, unmarked.body["_tag"]]).toEqual([
+      409,
+      "FactMoveRefused",
+    ]);
+    // A Keep that names no mark is not a request.
+    expect((await post(`/${id}/keep`)).status).toBe(400);
+    const mark = (by = "att_fact") => {
+      const database = new Database(hunt());
+      try {
+        database.run(
+          `UPDATE facts SET contradicted_by = ?,
+             contradicted_reason = 'User 7 has a UUID.', contradicted_at = 5
+           WHERE id = ?`,
+          [by, id],
+        );
+      } finally {
+        database.close();
+      }
+    };
+    // The page showed att_old's mark; att_fact's landed since. Keeping or editing over
+    // att_old's is refused, naming the newer check, and nothing changes.
+    mark();
+    const stale = await post(`/${id}/keep`, { answersMark: "att_old" });
+    expect([stale.status, stale.body["_tag"]]).toEqual([
+      409,
+      "FactMoveRefused",
+    ]);
+    expect(String(stale.body["detail"])).toBe(
+      `a newer check (att_fact) has marked fact ${id} since you read it: read its reason before deciding. Nothing was kept.`,
+    );
+    const staleEdit = await facts(`/${id}`, {
+      method: "PATCH",
+      body: { body: "Ids are UUIDs.", answersMark: null },
+    });
+    expect([staleEdit.status, String(staleEdit.body["detail"])]).toEqual([
+      409,
+      `a newer check (att_fact) has marked fact ${id} since you read it: read its reason before deciding. Nothing was saved.`,
+    ]);
+    const shown = page((await facts()).body)
+      .approved.flatMap((group) => group.facts)
+      .find((each) => each.id === id);
+    expect(shown?.contradicted).toMatchObject({
+      attemptId: "att_fact",
+      reason: "User 7 has a UUID.",
+    });
+    const from = factChangesTold.length;
+    const kept = await post(`/${id}/keep`, { answersMark: "att_fact" });
+    expect(kept.status).toBe(200);
+    expect(
+      page(kept.body)
+        .approved.flatMap((group) => group.facts)
+        .find((each) => each.id === id)?.contradicted,
+    ).toBeNull();
+    expect(toldSince(from)).toEqual([[T, id]]);
+    mark();
+    const edited = await facts(`/${id}`, {
+      method: "PATCH",
+      body: { body: "Ids are UUIDs.", answersMark: "att_fact" },
+    });
+    expect(
+      page(edited.body)
+        .approved.flatMap((group) => group.facts)
+        .find((each) => each.id === id)?.contradicted,
+    ).toBeNull();
+  });
+
+  test("a goal's Reads from: link, refuse a self link, a duplicate, another target's goal and an unknown reader; unlink, and refuse one not there", async () => {
+    const [b = "", a = ""] = goals;
+    const before = await reads(b);
+    expect(before.status).toBe(200);
+    expect(before.body).toMatchObject({ goalId: b, readsFrom: [], readBy: [] });
+    expect(
+      (before.body["others"] as { goalId: string }[]).map(
+        (each) => each.goalId,
+      ),
+    ).toEqual([a]);
+
+    const linked = await reads(b, "", {
+      method: "POST",
+      body: { sourceGoalId: a },
+    });
+    expect(linked.status).toBe(200);
+    expect(
+      (linked.body["readsFrom"] as { goalId: string; title: string }[]).map(
+        (each) => [each.goalId, each.title],
+      ),
+    ).toEqual([[a, "Coupons are single use."]]);
+    expect(linked.body["others"]).toEqual([]);
+    const readBy = await reads(a);
+    expect(
+      (readBy.body["readBy"] as { goalId: string }[]).map(
+        (each) => each.goalId,
+      ),
+    ).toEqual([b]);
+
+    const refusal = async (goalId: string, sourceGoalId: string) => {
+      const answer = await reads(goalId, "", {
+        method: "POST",
+        body: { sourceGoalId },
+      });
+      return [answer.status, answer.body["_tag"], answer.body["reason"]];
+    };
+    expect(await refusal(b, b)).toEqual([409, "GoalLinkRefused", "self"]);
+    expect(await refusal(b, a)).toEqual([409, "GoalLinkRefused", "duplicate"]);
+    expect(await refusal(b, "goal_elsewhere")).toEqual([
+      409,
+      "GoalLinkRefused",
+      "other_target",
+    ]);
+    expect((await refusal("goal_none", a)).slice(0, 2)).toEqual([
+      404,
+      "GoalNotFound",
+    ]);
+    expect((await reads("goal_none")).status).toBe(404);
+
+    const unlinked = await reads(b, `/${a}/unlink`, { method: "POST" });
+    expect(unlinked.status).toBe(200);
+    expect(unlinked.body["readsFrom"]).toEqual([]);
+    const again = await reads(b, `/${a}/unlink`, { method: "POST" });
+    expect([again.status, again.body["reason"]]).toEqual([409, "not_linked"]);
+    expect((await call(`/targets/${T}/goals/${b}/reads`)).status).toBe(401);
   });
 });
 

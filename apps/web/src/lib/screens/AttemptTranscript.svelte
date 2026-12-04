@@ -28,7 +28,11 @@
    * harness's own transcript after a reload. Disabled once the attempt ended ("This attempt
    * has ended") or a Pause or End wind-down reached it.
    */
-  import type { IntentView, LiveItem } from "@bit/contracts";
+  import {
+    outdatedFactLine,
+    type IntentView,
+    type LiveItem,
+  } from "@bit/contracts";
 
   import AgentPill from "../components/AgentPill.svelte";
   import AttemptChip from "../components/AttemptChip.svelte";
@@ -110,6 +114,12 @@
     kind: "section",
     targetId: app.viewTargetId,
     section: "constraints",
+  });
+  /** The target's Facts page: where a fact a check disagreed with is kept. */
+  let factsPlace = $derived<Place>({
+    kind: "section",
+    targetId: app.viewTargetId,
+    section: "facts",
   });
 
   /** Ticks while it runs, so the elapsed time moves. */
@@ -648,6 +658,25 @@
                 event.preventDefault();
                 void applyPlace(app, constraintsPlace);
               }}>Constraints</a
+            >
+          </dd>
+        {/if}
+        <!--
+          A fact check that disagreed with an earlier version of its fact (surface tree ST4
+          fix 1): the operator changed the fact while it ran, so the fact is not marked.
+        -->
+        {#if ended.outdatedFactId !== undefined}
+          <dt>Fact</dt>
+          <dd data-part="end-outdated-fact">
+            {outdatedFactLine(ended.outdatedFactId)}
+            <a
+              class="end-constraints"
+              href={pathOf(factsPlace)}
+              onclick={(event) => {
+                if (!routedInApp(event)) return;
+                event.preventDefault();
+                void applyPlace(app, factsPlace);
+              }}>Facts</a
             >
           </dd>
         {/if}

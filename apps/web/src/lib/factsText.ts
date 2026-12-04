@@ -2,7 +2,7 @@
  * The words of the Facts page (A11, findings loop F2): who saved a fact, and which facts a
  * search keeps. Pure, so the page and its tests read the same strings.
  */
-import type { FactAgentView, FactView } from "@bit/contracts";
+import type { FactAgentView, FactGroup, FactView } from "@bit/contracts";
 
 /** The agent as the page names it: "Worker 2", "the planner", "a challenger", "the goal agent". */
 export const agentName = (agent: FactAgentView): string => {
@@ -51,9 +51,31 @@ export const matchingFacts = (
       fact.agent === null ? "written by you" : agentName(fact.agent),
       fact.agent?.goalTitle ?? "",
       fact.agent?.intentQuestion ?? "",
+      fact.nodePath ?? "",
+      fact.contradicted === null
+        ? ""
+        : `contradicted ${fact.contradicted.reason}`,
     ]
       .join("\n")
       .toLowerCase();
     return words.every((word) => text.includes(word));
   });
+};
+
+/** The groups a search keeps (surface tree ST4): each node's matching facts, empty nodes dropped. */
+export const matchingGroups = (
+  groups: readonly FactGroup[],
+  query: string,
+): readonly FactGroup[] =>
+  groups
+    .map((group) => ({
+      nodePath: group.nodePath,
+      facts: matchingFacts(group.facts, query),
+    }))
+    .filter((group) => group.facts.length > 0);
+
+/** A node field's text as the request's node: blank is the whole target. */
+export const factNodeOf = (text: string): string | null => {
+  const trimmed = text.trim();
+  return trimmed === "" ? null : trimmed;
 };

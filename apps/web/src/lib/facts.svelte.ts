@@ -1,6 +1,7 @@
 /**
- * A target's facts (A11, findings loop F2): the approved set as the server last said, and
- * the operator's writes on it. Only the operator writes one (surface tree ST3b-2).
+ * A target's facts (A11, findings loop F2): the approved set as the server last said, by
+ * node (surface tree ST4), and the operator's writes on it. Only the operator writes one
+ * (surface tree ST3b-2).
  *
  * Server-fed, one target at a time; a late answer for a target the operator has left is
  * dropped. Every write answers with the whole page, so nothing here is merged by hand.
@@ -13,6 +14,11 @@ import type { Call } from "./client";
 export type FactsReadState = "idle" | "loading" | "ready" | "failed";
 
 const UNREACHABLE = "No server answered at this address.";
+
+const nearestOf = (error: object): readonly string[] =>
+  "nearest" in error && Array.isArray(error.nearest)
+    ? error.nearest.filter((each): each is string => typeof each === "string")
+    : [];
 
 const detailOf = (error: object, fallback: string): string =>
   "detail" in error && typeof error.detail === "string"
@@ -31,6 +37,8 @@ export class FactsState {
   readState = $state<FactsReadState>("idle");
   /** Why the last read or write could not be done; "" when it was. */
   detail = $state("");
+  /** The nearest node paths a refused node path came with (ST4); empty otherwise. */
+  nearest = $state<readonly string[]>([]);
   /** A write in flight: the page's buttons wait for it. */
   busy = $state(false);
 
@@ -39,7 +47,14 @@ export class FactsState {
     this.targetId = "";
     this.readState = "idle";
     this.detail = "";
+    this.nearest = [];
     this.busy = false;
+  }
+
+  /** Drops the last refusal: the operator moved on. */
+  forget(): void {
+    this.detail = "";
+    this.nearest = [];
   }
 
   /** Takes a call's answer; true when it was the page. */
@@ -51,6 +66,7 @@ export class FactsState {
     if (this.#host.viewTargetId !== targetId) return false;
     if (call._tag === "Unreachable") {
       this.detail = UNREACHABLE;
+      this.nearest = [];
       if (this.view === undefined) this.readState = "failed";
       return false;
     }
@@ -60,12 +76,14 @@ export class FactsState {
         return false;
       }
       this.detail = detailOf(call.error, fallback);
+      this.nearest = nearestOf(call.error);
       if (this.view === undefined) this.readState = "failed";
       return false;
     }
     this.view = call.value;
     this.readState = "ready";
     this.detail = "";
+    this.nearest = [];
     return true;
   }
 
@@ -101,6 +119,7 @@ export class FactsState {
       // another tab): show what is there now beside the server's sentence.
       if (!done && this.#host.viewTargetId === targetId) {
         const detail = this.detail;
+        const nearest = this.nearest;
         const again = await this.#host.client.facts(
           this.#host.serverUrl,
           targetId,
@@ -109,6 +128,7 @@ export class FactsState {
           this.view = again.value;
           this.readState = "ready";
           this.detail = detail;
+          this.nearest = nearest;
         }
       }
       return done;
@@ -117,17 +137,40 @@ export class FactsState {
     }
   }
 
-  write(body: string): Promise<boolean> {
+  write(body: string, nodePath: string | null = null): Promise<boolean> {
     return this.#write(
-      (url, targetId) => this.#host.client.writeFact(url, targetId, body),
+      (url, targetId) =>
+        this.#host.client.writeFact(url, targetId, body, nodePath),
       "The fact could not be saved.",
     );
   }
 
-  edit(factId: string, body: string): Promise<boolean> {
+  move(factId: string, nodePath: string | null): Promise<boolean> {
     return this.#write(
       (url, targetId) =>
-        this.#host.client.editFact(url, targetId, factId, body),
+        this.#host.client.moveFact(url, targetId, factId, nodePath),
+      "The fact could not be moved.",
+    );
+  }
+
+  /** *Keep as is*, answering the mark the page shows (ST4 fix 1, RV-L1). */
+  keep(factId: string, answersMark: string): Promise<boolean> {
+    return this.#write(
+      (url, targetId) =>
+        this.#host.client.keepFact(url, targetId, factId, answersMark),
+      "The fact could not be kept as is.",
+    );
+  }
+
+  /** An edit, answering the mark the page showed when it began, or none. */
+  edit(
+    factId: string,
+    body: string,
+    answersMark: string | null,
+  ): Promise<boolean> {
+    return this.#write(
+      (url, targetId) =>
+        this.#host.client.editFact(url, targetId, factId, body, answersMark),
       "The fact could not be saved.",
     );
   }

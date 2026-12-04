@@ -100,6 +100,9 @@ import {
   type WorkerObservations,
   constraintChangeLines,
   constraintLines,
+  factChangeLines,
+  factLines,
+  type GivenFact,
   shownToolName,
 } from "@bit/contracts";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -183,6 +186,8 @@ import {
   attemptStopMessage,
   constraintNoticeBubble,
   constraintsChangedMessage,
+  factNoticeBubble,
+  workerFactsChangedMessage,
   endAttemptReminderMessage,
   GOAL_CHAT_SENDER,
   goalAgentWorkerMessage,
@@ -221,6 +226,7 @@ import { narratesOnSharedBus, RunNarrations } from "./narration";
 import { WorkerActivity, makeWorkerActivity } from "./workerActivity";
 import { AttemptMessageRefused } from "@bit/contracts";
 import type { ConstraintChange } from "../persistence/constraintStore";
+import type { FactChange } from "../persistence/factStore";
 import {
   AttemptEnds,
   AttemptSettlements,
@@ -630,6 +636,14 @@ interface Dispatch extends RunInput {
   /** The facts revision `systemPrompt` was rendered from, stamped on the attempt (F2). */
   readonly factsRevision?: number | undefined;
   /**
+   * The facts `systemPrompt` holds, reached from its intent's nodes (surface tree ST4): what
+   * the start compares with what reaches the intent once its opening is in, as
+   * {@link constraintsSent}. Absent: its prompt has no facts block.
+   */
+  readonly factsSent?:
+    | { readonly revision: number; readonly facts: readonly GivenFact[] }
+    | undefined;
+  /**
    * The constraints `systemPrompt` holds and the revision the attempt starts at, stamped on
    * the attempt (surface tree ST3b-2): what a later change is compared against.
    */
@@ -782,6 +796,8 @@ interface Supervised extends RunningAttempt {
    * L1), set under {@link lock}: a notice of a change at or below it is already in.
    */
   constraintsTold: number | undefined;
+  /** The same for the target's facts revision (surface tree ST4). */
+  factsTold: number | undefined;
 }
 
 /**
@@ -944,6 +960,14 @@ export class RunSupervisor extends Context.Service<
     readonly tellConstraintChange: (
       targetId: string,
       change: ConstraintChange,
+    ) => Effect.Effect<number>;
+    /**
+     * Tells the running attempts a committed fact change names (surface tree ST4), as
+     * {@link tellConstraintChange}: one `facts-changed` message each.
+     */
+    readonly tellFactChange: (
+      targetId: string,
+      change: FactChange,
     ) => Effect.Effect<number>;
     /**
      * A goal-agent session's message into a running attempt of its own goal (goal-loop
@@ -1169,6 +1193,7 @@ export class RunSupervisor extends Context.Service<
         ),
       // No harness, so no worker runs here: nobody to tell.
       tellConstraintChange: () => Effect.succeed(0),
+      tellFactChange: () => Effect.succeed(0),
       goalMessage: (input) =>
         Effect.fail(
           new AttemptSteerRefused({
@@ -2276,14 +2301,22 @@ const make = Effect.fnUntraced(function* (options?: {
     yield* Effect.forkScoped(
       Effect.forever(
         Effect.flatMap(PubSub.take(subscription), (end) =>
-          supervised.get(end.attemptId)?.targetId === end.targetId
-            ? Effect.asVoid(
-                Effect.forkIn(
-                  noticeWorkerEnd(end.attemptId, "write"),
-                  serviceScope,
-                ),
-              )
-            : Effect.void,
+          Effect.andThen(
+            // A fact check that disagreed marked its fact (surface tree ST4): the workers
+            // the fact reaches are told, now that the end committed.
+            Effect.forkIn(
+              tellContradiction(end.targetId, end.attemptId),
+              serviceScope,
+            ),
+            supervised.get(end.attemptId)?.targetId === end.targetId
+              ? Effect.asVoid(
+                  Effect.forkIn(
+                    noticeWorkerEnd(end.attemptId, "write"),
+                    serviceScope,
+                  ),
+                )
+              : Effect.void,
+          ),
         ),
       ),
     );
@@ -2393,6 +2426,24 @@ const make = Effect.fnUntraced(function* (options?: {
             held.attemptId,
             held.intentId,
           );
+          // The same for its facts (surface tree ST4): the set its stamp names, reached from
+          // its intent's nodes, against what reaches them now. No stamp, no facts block.
+          const stamped = (yield* store.loadAttempt(
+            held.attemptId,
+            held.targetId,
+          ))?.facts_revision;
+          const factChanges =
+            stamped === null || stamped === undefined
+              ? []
+              : factChangeLines(
+                  (yield* store.factsForIntent(
+                    held.targetId,
+                    held.intentId,
+                    stamped,
+                  )).given,
+                  (yield* store.factsForIntent(held.targetId, held.intentId))
+                    .given,
+                );
           return {
             contested: contested.map((line) => `- ${line}`).join("\n"),
             dismissed: dismissed.join("\n"),
@@ -2400,6 +2451,7 @@ const make = Effect.fnUntraced(function* (options?: {
               constraints.prompt,
               constraints.now.given,
             ),
+            factChanges,
           };
         }),
       ),
@@ -2407,13 +2459,14 @@ const make = Effect.fnUntraced(function* (options?: {
       Effect.catchCause((cause) =>
         Effect.as(
           Effect.logWarning(
-            "what bit holds for a compacted attempt could not be read in full; its message goes without the contested and dismissed notes and its changed constraints",
+            "what bit holds for a compacted attempt could not be read in full; its message goes without the contested and dismissed notes and its changed constraints and facts",
             { attemptId: held.attemptId, cause },
           ),
           {
             contested: "",
             dismissed: "",
             constraintChanges: [] as readonly string[],
+            factChanges: [] as readonly string[],
           },
         ),
       ),
@@ -2428,6 +2481,7 @@ const make = Effect.fnUntraced(function* (options?: {
       contested: { lines: read.contested, heading: CONTESTED_NOW_HEADING },
       dismissed: read.dismissed,
       constraintChanges: read.constraintChanges,
+      factChanges: read.factChanges,
       windDown:
         held.windingDown === undefined
           ? undefined
@@ -3738,6 +3792,7 @@ const make = Effect.fnUntraced(function* (options?: {
           handOffRequests: new Map(),
           handOffAsked: false,
           constraintsTold: undefined,
+          factsTold: undefined,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -3776,6 +3831,7 @@ const make = Effect.fnUntraced(function* (options?: {
           Effect.gen(function* () {
             entry.started = true;
             yield* catchUpConstraints(entry, input.constraintsSent);
+            yield* catchUpFacts(entry, input.factsSent);
           }),
         );
         // Whether its one end_attempt reminder went out (bug-forge C3).
@@ -4617,8 +4673,10 @@ const make = Effect.fnUntraced(function* (options?: {
                   carriesOn === undefined
                     ? undefined
                     : yield* store.loadAttempt(carriesOn, input.targetId);
-                return yield* store.approvedFactsAt(
+                // Those that reach its intent's nodes (surface tree ST4), at that revision.
+                return yield* store.factsForIntent(
                   input.targetId,
+                  claim.intentId,
                   before !== undefined &&
                     (start.continuation !== undefined ||
                       before.chain_index === start.mode.index)
@@ -4707,7 +4765,10 @@ const make = Effect.fnUntraced(function* (options?: {
         // builder Target settings' preview renders part 1 with (bug-forge D fix 1, L3).
         const systemPrompt = roleSystemPrompt(agent.success.persona, {
           role: "worker",
-          facts: facts.success?.facts.map((fact) => fact.body) ?? null,
+          facts:
+            facts.success === undefined
+              ? null
+              : { given: facts.success.given, below: facts.success.below },
           pulledNodes: pulledNodes?.success,
           constraints: constraints.success.prompt,
         });
@@ -4745,6 +4806,15 @@ const make = Effect.fnUntraced(function* (options?: {
           },
           systemPrompt,
           factsRevision: facts.success?.revision,
+          // What its start compares with what reaches it then (ST4): a carried-on attempt,
+          // told an older revision, learns at once what changed since.
+          factsSent:
+            facts.success === undefined
+              ? undefined
+              : {
+                  revision: facts.success.revision,
+                  facts: facts.success.given,
+                },
           constraints: constraints.success.stamp,
           constraintsSent: constraints.success.sent,
           workerObservations,
@@ -6492,12 +6562,166 @@ const make = Effect.fnUntraced(function* (options?: {
     );
 
   /**
+   * The start's catch-up for facts (surface tree ST4), as {@link catchUpConstraints}: what
+   * reaches its intent now against what its system prompt holds, told as one notice when
+   * they differ. A carried-on attempt, whose prompt holds the revision the attempt it
+   * carries on was told (F2), learns here what changed since.
+   */
+  const catchUpFacts = (
+    held: Supervised,
+    sent: Dispatch["factsSent"],
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (sent === undefined) return;
+      const now = yield* Effect.result(
+        Effect.scoped(
+          Effect.flatMap(stores.open(held.targetId), (store) =>
+            store.factsForIntent(held.targetId, held.intentId),
+          ),
+        ),
+      );
+      if (now._tag === "Failure") {
+        yield* Effect.logWarning(
+          "a starting attempt's facts could not be read again; a change since its dispatch reaches it at its next compaction",
+          { attemptId: held.attemptId, cause: String(now.failure) },
+        );
+        return;
+      }
+      const lines =
+        now.success.revision === sent.revision
+          ? []
+          : factChangeLines(sent.facts, now.success.given);
+      if (lines.length > 0) {
+        const messageId = derivedMessageId(
+          `${held.attemptId}/fact`,
+          `start:${String(now.success.revision)}`,
+        );
+        const accepted = yield* Effect.result(
+          held.harness.prompt(
+            held.harnessSessionId,
+            workerFactsChangedMessage(lines),
+            { _tag: "steer", urgency: "preemptive", messageId },
+          ),
+        );
+        if (accepted._tag === "Failure") {
+          yield* Effect.logWarning(
+            "a harness would not take a starting attempt's fact catch-up; its next compaction covers it",
+            { attemptId: held.attemptId, detail: accepted.failure.message },
+          );
+          return;
+        }
+        yield* publishSent(held, "facts", factNoticeBubble(lines), messageId);
+        yield* Effect.logInfo(
+          "a starting worker was told the fact changes since its dispatch",
+          {
+            attemptId: held.attemptId,
+            from: sent.revision,
+            to: now.success.revision,
+          },
+        );
+      }
+      held.factsTold = now.success.revision;
+    });
+
+  /** The mark an ended attempt put on a fact, told to the workers it reaches (ST4). */
+  const tellContradiction = (
+    targetId: string,
+    attemptId: string,
+  ): Effect.Effect<void> =>
+    Effect.scoped(
+      Effect.flatMap(stores.open(targetId), (store) =>
+        store.contradictionBy(targetId, attemptId),
+      ),
+    ).pipe(
+      Effect.flatMap((change) =>
+        change === undefined
+          ? Effect.void
+          : Effect.asVoid(tellFactChange(targetId, change)),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          "a fact a check contradicted could not be told to the workers it reaches; their next compaction covers it",
+          { attemptId, cause },
+        ),
+      ),
+    );
+
+  /**
+   * A fact added, edited, moved, retired, marked or kept (surface tree ST4): one notice to
+   * each running worker it reached or reaches, as {@link tellConstraintChange}.
+   */
+  const tellFactChange: RunSupervisor["Service"]["tellFactChange"] = Effect.fn(
+    "RunSupervisor.tellFactChange",
+  )(function* (targetId, change) {
+    const one = `- [${change.fact.id}] ${change.fact.body.replace(/\s+/gu, " ").trim()}`;
+    const linesFor = {
+      applies: ["Now applies to you:", ...factLines([change.fact])],
+      changed: ["Changed, and now reads:", ...factLines([change.fact])],
+      lifted: ["No longer applies to you:", one],
+    } as const;
+    let told = 0;
+    for (const notice of change.notices) {
+      const held = supervised.get(notice.attemptId);
+      if (held === undefined || held.targetId !== targetId) continue;
+      // One id per attempt and revision: a change told twice is dropped by the harness.
+      const messageId = derivedMessageId(
+        `${notice.attemptId}/fact`,
+        `${change.id}:${String(change.revision)}`,
+      );
+      const taken = yield* held.lock.withPermit(
+        Effect.gen(function* () {
+          if (held.ending || held.runOver || !held.started) return false;
+          // Its start already told it this change, with everything up to its revision.
+          if (held.factsTold !== undefined && change.revision <= held.factsTold)
+            return false;
+          if (yield* endRecorded(held)) return false;
+          const accepted = yield* Effect.result(
+            held.harness.prompt(
+              held.harnessSessionId,
+              workerFactsChangedMessage(linesFor[notice.what]),
+              { _tag: "steer", urgency: "preemptive", messageId },
+            ),
+          );
+          if (accepted._tag === "Failure") {
+            yield* Effect.logWarning(
+              "a harness would not take a fact notice into a running attempt; its next compaction covers it",
+              {
+                attemptId: notice.attemptId,
+                factId: change.id,
+                detail: accepted.failure.message,
+              },
+            );
+            return false;
+          }
+          yield* publishSent(
+            held,
+            "facts",
+            factNoticeBubble(linesFor[notice.what]),
+            messageId,
+          );
+          return true;
+        }),
+      );
+      if (taken) {
+        told += 1;
+        yield* Effect.logInfo("a worker was told of a fact change", {
+          attemptId: notice.attemptId,
+          factId: change.id,
+          what: notice.what,
+          revision: change.revision,
+        });
+      }
+    }
+    return told;
+  });
+
+  /**
    * A message bit put into a running attempt's session, on the live stream (bug-forge C3):
    * the bubble a watched worker transcript draws. Published only, never stored.
    */
   const publishSent = (
     held: Supervised,
-    sender: "operator" | "goal_chat" | "planner" | "constraints",
+    sender: "operator" | "goal_chat" | "planner" | "constraints" | "facts",
     text: string,
     messageId: string,
   ): Effect.Effect<void> =>
@@ -7233,6 +7457,7 @@ const make = Effect.fnUntraced(function* (options?: {
     resume,
     steer,
     tellConstraintChange,
+    tellFactChange,
     goalMessage,
     operatorMessage,
     untakenMessages,

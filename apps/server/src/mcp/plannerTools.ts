@@ -58,6 +58,7 @@
  */
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadConstraints, readConstraintsHandler } from "./constraintTools";
+import { ReadFacts, readFactsHandler } from "./factTools";
 import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   ModelOptionSelection,
@@ -101,6 +102,11 @@ import {
 import { LoopSignals, announce } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
 import { openQuestionsOf, raisedDimensionLines } from "../briefing/briefing";
+import {
+  readableIndex,
+  readableObservations,
+  readerFields,
+} from "../briefing/readable";
 import {
   CLOSURE_REASON_LINE_MAX,
   observationRecord,
@@ -178,6 +184,8 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "linked_intents",
       /** A fact-check intent has no statement to check (findings loop F5). */
       "statement",
+      /** A fact-check intent names a fact that is not an approved fact (surface tree ST4). */
+      "fact",
       "question_limit",
       "duplicate_question",
       "unknown_note",
@@ -681,9 +689,10 @@ export const CreateFindingIntent = Tool.make("create_finding_intent", {
 }).addDependency(McpInvocation);
 
 /**
- * `create_fact_check_intent`, as far as it goes before the planner is shown pending facts
- * (F2b): the planner states what is to be checked itself. F2b adds the pending fact's id,
- * so a confirmed check the triager rules valid approves that fact.
+ * `create_fact_check_intent`: the planner states what is to be checked itself, and names the
+ * operator fact it tests when it tests one (`fact_id`, surface tree ST4). A check approves
+ * nothing; one that disagrees with the fact it names marks that fact contradicted until the
+ * operator decides.
  *
  * It says what a statement is **held to** (F5 review 2, N7). The triager checks every
  * clause of the statement against the stored requests the worker cites, and a planner
@@ -710,8 +719,12 @@ export const CREATE_FACT_CHECK_INTENT_DESCRIPTION = [
   "result is checked by a triager against the requests the worker cites before it",
   "counts. The briefing lists each fact check on one line with what came of it;",
   "read_intent gives the rest. A confirmed check changes nothing by itself: no agent",
-  "saves a fact. The operator reads the result on the goal's page and writes the",
-  "statement as a fact when every agent should be told it.",
+  "saves a fact.",
+  "",
+  "fact_id names the operator fact the statement tests, by its id as the FACTS block",
+  "or read_facts prints it; leave it out when the statement is not one of them. A",
+  "check of that fact which ends not_confirmed with verdict negative marks the fact",
+  "contradicted for every agent until the operator decides.",
   "",
   ...INTENT_NODES_LINES,
   "",
@@ -725,6 +738,10 @@ export const CreateFactCheckIntentArgs = Schema.Struct({
   statement: Schema.NonEmptyString.annotate({
     description:
       "What is to be checked, as one measurable sentence about how the target behaves: only what a stored request can show, since every clause of it is checked.",
+  }),
+  fact_id: Schema.optional(Schema.String).annotate({
+    description:
+      "The operator fact this statement tests, by its id as the FACTS block or read_facts prints it. Leave it out when the statement is not one of the operator's facts.",
   }),
   question: Schema.NonEmptyString.annotate({
     description:
@@ -856,6 +873,13 @@ export const ListIntents = Tool.make("list_intents", {
 
 export const PlannerObservationWire = Schema.Struct({
   observation_id: Schema.String,
+  /**
+   * The goal it was recorded under, when that is a goal this one reads (surface tree ST4):
+   * absent for the goal's own.
+   */
+  goal_id: Schema.optionalKey(Schema.String),
+  /** The later observation that supersedes it, judged over what this goal reads; absent: none. */
+  superseded_by: Schema.optionalKey(Schema.String),
   /** The graph's own order. Higher is later. */
   sequence: Schema.Int,
   intent_id: Schema.String,
@@ -885,9 +909,10 @@ export const ListObservationsOutcome = Schema.Struct({
 
 export const ListObservations = Tool.make("list_observations", {
   description: [
-    "Every observation recorded under the goal you are planning, oldest first, as a",
-    "digest: what was tested, how it came out, what the worker read into it, and the",
-    "untested dimensions it left with their addresses.",
+    "Every observation recorded under the goal you are planning, and under each goal it",
+    "reads, oldest first, as a digest: what was tested, how it came out, what the worker",
+    "read into it, and the untested dimensions it left with their addresses. Another",
+    "goal's names it in goal_id; superseded_by names a later one that supersedes it.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
     "per-action counts — is one read_observation call away. Use this tool to read the",
@@ -1016,18 +1041,28 @@ export const PlannerReadAttempt = Tool.make("read_attempt", {
 
 /**
  * `read_observation`'s answer, for any role scoped to one goal: the observation if it is
- * the goal's, else `undefined` — an id of another goal reads exactly like an unknown one.
+ * the goal's or a goal's it reads (surface tree ST4), else `undefined` — an id of any other
+ * goal reads exactly like an unknown one. `goal_id` names the goal it was recorded under.
  */
 export const readGoalObservation = (
   store: ObservationStore["Service"],
-  goalId: string,
+  readerGoalId: string,
   observationId: string,
 ) =>
   Effect.gen(function* () {
-    const observations = yield* store.observationsForGoal(goalId);
-    const found = observations.find(
-      (observation) => observation.observationId === observationId,
-    );
+    let goalId = readerGoalId;
+    let observations: readonly Observation[] = [];
+    let found: Observation | undefined;
+    for (const each of yield* store.readableGoals(readerGoalId)) {
+      observations = yield* store.observationsForGoal(each);
+      found = observations.find(
+        (observation) => observation.observationId === observationId,
+      );
+      if (found !== undefined) {
+        goalId = each;
+        break;
+      }
+    }
     if (found === undefined) return undefined;
     // The goal's whole frontier, by the briefing's own derivation: a question's state is a
     // join over every observation, link and schedule of the goal, not this one's rows.
@@ -1557,6 +1592,7 @@ export const PlannerToolkit = roleToolkit("main", {
   read_surface: ReadSurface,
   // The approved constraints by node (surface tree ST3b-2).
   read_constraints: ReadConstraints,
+  read_facts: ReadFacts,
   read_node_observations: PlannerReadNodeObservations,
   read_ancestor_observations: PlannerReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -1674,7 +1710,8 @@ const asRefusal = (error: {
       return refused(
         error.reason === "markers" ||
           error.reason === "linked_intents" ||
-          error.reason === "statement"
+          error.reason === "statement" ||
+          error.reason === "fact"
           ? error.reason
           : "invalid",
         error.detail ?? error.message ?? "that intent was refused",
@@ -1919,6 +1956,32 @@ export const observationWire = (
 });
 
 /**
+ * `list_observations`' answer for any role scoped to one goal (surface tree ST4 fix 1,
+ * RV-M1): the goal's observations and those of the goals it reads, at the same level,
+ * oldest first — sorted here rather than trusted from the statement, so "oldest first",
+ * which is what a reader reads the sequence numbers against, is a property of this read.
+ * Each other goal's names its goal; superseding is judged over the reader's set. What a
+ * fitted briefing's left-out line points at, so it lists what the briefing cut.
+ */
+export const listReadableObservations = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
+  Effect.gen(function* () {
+    const { readable, entries } = yield* readableIndex(store, goalId);
+    return {
+      goal_id: goalId,
+      graph_sequence: yield* store.currentSequence,
+      observations: [...readable.observations]
+        .sort((left, right) => left.sequence - right.sequence)
+        .map((observation) => ({
+          ...observationWire(observation),
+          ...readerFields(entries, observation.observationId),
+        })),
+    };
+  });
+
+/**
  * The handlers.
  *
  * `TargetStores` and {@link PlannerHarnesses} are yielded once, here, at layer
@@ -1976,22 +2039,9 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
 
   list_observations: Effect.fn("list_observations")(function* () {
     const caller = yield* planningCaller();
-    const read = yield* onCallersStore(stores, caller.targetId, (store) =>
-      Effect.all({
-        observations: store.observationsForGoal(caller.goalId),
-        sequence: store.currentSequence,
-      }),
+    return yield* onCallersStore(stores, caller.targetId, (store) =>
+      listReadableObservations(store, caller.goalId),
     );
-    return {
-      goal_id: caller.goalId,
-      graph_sequence: read.sequence,
-      // Sorted here rather than trusted from the statement, so "oldest first" — which
-      // is what a planner reads the sequence numbers against — is a property of this
-      // handler.
-      observations: [...read.observations]
-        .sort((left, right) => left.sequence - right.sequence)
-        .map(observationWire),
-    };
   }),
 
   read_observation: Effect.fn("read_observation")(function* (
@@ -2048,13 +2098,16 @@ const refuseUnreadAnchors = (
   Effect.gen(function* () {
     const unread = reads.unread(caller, "observation", anchorIds);
     if (unread.length === 0) return;
+    // Its own goal's and those of the goals it reads (surface tree ST4).
     const goalObservations = yield* onCallersStore(
       stores,
       caller.targetId,
-      (store) => store.observationsForGoal(caller.goalId),
+      (store) => readableObservations(store, caller.goalId),
     );
     const known = new Set(
-      goalObservations.map((observation) => observation.observationId),
+      goalObservations.observations.map(
+        (observation) => observation.observationId,
+      ),
     );
     const toRead = unread.filter((id) => known.has(id));
     if (toRead.length === 0) return;
@@ -2194,6 +2247,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
         }[];
         readonly linkedIntentIds?: readonly string[];
         readonly statement?: string;
+        readonly factId?: string;
         readonly draftId?: string | null;
         readonly note?: string | null;
         readonly needsApproval: boolean;
@@ -2305,6 +2359,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 ...(input.statement === undefined
                   ? {}
                   : { statement: input.statement }),
+                ...(input.factId === undefined ? {} : { factId: input.factId }),
               },
               {
                 draftId: input.draftId ?? null,
@@ -2434,6 +2489,9 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                 question: input.question,
                 nodes: input.nodes,
                 statement: input.statement,
+                ...(input.fact_id === undefined
+                  ? {}
+                  : { factId: input.fact_id }),
                 needsApproval: input.needs_approval ?? false,
                 approvalReason: input.approval_reason ?? null,
                 workerDefinition: input.worker_definition,
@@ -2579,6 +2637,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
 
           read_surface: surface.read_surface,
           read_constraints: readConstraintsHandler(stores),
+          read_facts: readFactsHandler(stores),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
 

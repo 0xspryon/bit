@@ -36,7 +36,10 @@ const ascending = (text: string, pieces: readonly string[]): boolean => {
 
 describe("roleSystemPrompt", () => {
   test("a worker: the body, the task protocol, what its observations link, the read_task pointer", () => {
-    const text = roleSystemPrompt(BODY, { role: "worker", facts: [] });
+    const text = roleSystemPrompt(BODY, {
+      role: "worker",
+      facts: { given: [], below: 0 },
+    });
     const pieces = [
       BODY,
       TASK_PROTOCOL,
@@ -50,7 +53,10 @@ describe("roleSystemPrompt", () => {
   });
 
   test("a worker that pulls its observations: the reads it makes first sit after the task protocol and before what its observations link; pushed, the default, adds nothing (surface tree ST2)", () => {
-    const pushed = roleSystemPrompt(BODY, { role: "worker", facts: [] });
+    const pushed = roleSystemPrompt(BODY, {
+      role: "worker",
+      facts: { given: [], below: 0 },
+    });
     expect(pushed).not.toContain(WORKER_PULLED_READS_HEADING);
     const nodes = [
       "GET shop.test:8080/api/orders/{id}",
@@ -58,7 +64,7 @@ describe("roleSystemPrompt", () => {
     ];
     const pulled = roleSystemPrompt(BODY, {
       role: "worker",
-      facts: [],
+      facts: { given: [], below: 0 },
       pulledNodes: nodes,
     });
     const pieces = [
@@ -161,7 +167,10 @@ describe("the preview's part 1 is the server's", () => {
       expect(part.pointer).toBe(role === "importer" ? "" : TASK_POINTER);
     }
     expect(agentPreview("worker", BODY).systemPrompt.text).toBe(
-      roleSystemPrompt(BODY, { role: "worker", facts: SAMPLE_FACTS }),
+      roleSystemPrompt(BODY, {
+        role: "worker",
+        facts: { given: SAMPLE_FACTS, below: 0 },
+      }),
     );
     expect(agentPreview("worker", BODY).systemPrompt.roleRules).toContain(
       WORKER_ASSET_LINKS_PROTOCOL.trim(),

@@ -94,6 +94,11 @@ const KIND_LABELS: Record<string, string | undefined> = {
   /** A target's facts moved (findings loop F2): the body says what happened to which. */
   "fact.written": "Fact written",
   "fact.edited": "Fact edited",
+  "fact.moved": "Fact moved",
+  "fact.kept": "Fact kept as is",
+  "fact.contradicted": "Fact contradicted",
+  "goal.reads.linked": "Goal reads from another",
+  "goal.reads.unlinked": "Goal stopped reading from another",
   /** A target's constraints moved (surface tree ST3b-2): the body says which and how. */
   "constraint.proposed": "Constraint proposed",
   "constraint.judged": "Constraint judged",

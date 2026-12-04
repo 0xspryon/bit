@@ -17,7 +17,7 @@ import {
   workerConstraintsBlock,
   type WorkerConstraintsInput,
 } from "./constraints";
-import { factsBlock } from "./facts";
+import { factsBlock, type FactsBlockInput } from "./facts";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
 import { TASK_PROTOCOL } from "./task";
@@ -34,13 +34,13 @@ export type RoleProtocolInput =
   | {
       readonly role: "worker";
       /**
-       * The target's approved facts at the revision the attempt is stamped with (findings
-       * loop F2), oldest first: the same set on a resume and in a reopened session. A
-       * planner stage's and the goal agent's facts are in their openings' `facts` block.
-       * `null`: no block at all — a session opened before facts existed and reopened since,
-       * which was never told any (F2 review 1, L3).
+       * The approved facts that reach its intent's nodes at the revision the attempt is
+       * stamped with (findings loop F2; by node, surface tree ST4), and how many sit below
+       * them. A planner stage's and the goal agent's facts are in their openings' `facts`
+       * block. `null`: no block at all — a session opened before facts existed and reopened
+       * since, which was never told any (F2 review 1, L3).
        */
-      readonly facts: readonly string[] | null;
+      readonly facts: FactsBlockInput | null;
       /**
        * Its intent's node paths when its goal's *Workers' observations* is **pulled**
        * (surface tree ST2): the worker is told to read them itself. Absent — pushed, the

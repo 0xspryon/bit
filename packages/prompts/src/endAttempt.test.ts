@@ -26,7 +26,10 @@ import {
 describe("end_attempt in the worker's protocol", () => {
   test("is a worker tool, and every worker's system prompt says how to end with it", () => {
     expect(ROLE_TOOLS.worker).toContain("end_attempt");
-    const protocol = roleProtocolText({ role: "worker", facts: [] });
+    const protocol = roleProtocolText({
+      role: "worker",
+      facts: { given: [], below: 0 },
+    });
     expect(protocol).toContain(WORKER_END_PROTOCOL);
     expect(protocol).toContain("A positive verdict completes the intent.");
     expect(protocol).toContain("a verdict is optional");

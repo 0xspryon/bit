@@ -377,6 +377,11 @@ export const BriefedObservation = Schema.Struct({
    * unknown, is never superseded.
    */
   supersededBy: Schema.NullOr(Schema.String),
+  /**
+   * The goal it was recorded under, when that is a goal the reader reads (surface tree ST4)
+   * and not the reader's own. Absent for the reader's own observations.
+   */
+  goalId: Schema.optionalKey(Schema.String),
   /** Whether its intent is finished — completed with any outcome, closed by a planner, or rejected. */
   intentSettled: Schema.Boolean,
   /**

@@ -72,8 +72,16 @@ import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import type { ConstraintChange, ConstraintNotice } from "./constraintStore";
+import type { FactChange } from "./factStore";
 import { prefixed } from "./identifier";
 import { DatabaseError, asDatabaseError } from "./sql";
+
+/**
+ * What a write that moved a node's rules or facts with it (a gRPC re-declaration) hands its
+ * caller to tell running workers after its commit: a constraint's change or a fact's
+ * (surface tree ST4). Told apart by `constraint` / `fact`.
+ */
+export type TreeChange = ConstraintChange | FactChange;
 
 /**
  * A surface read or correction this store declined, in words the caller can act on.
@@ -311,6 +319,13 @@ const normalisedPath = (path: string): string =>
 
 export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
+  /**
+   * The goals whose observations a goal reads (surface tree ST4): itself, then the goals it
+   * is linked to read — `goalReadsStore.ts`'s one query (ST4 fix 1, RV-N1).
+   */
+  readonly readableGoals: (
+    goalId: string,
+  ) => Effect.Effect<readonly string[], DatabaseError>;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -410,8 +425,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * How much hangs on one node: a node with none of the first four is empty. `constraints`
    * counts the live constraints on it — pending, waiting for the operator or approved
    * (surface tree ST3b-2; ST3c, L5): a rule is about a place, and the place stays while the
-   * rule can still bind someone. A retired or rejected one does not hold it. `intents` is
-   * how many intents name it, which does not keep a node — see {@link pruneUp}.
+   * rule can still bind someone. A retired or rejected one does not hold it. `facts`
+   * counts the approved facts on it (surface tree ST4), which hold it the same way. `intents`
+   * is how many intents name it, which does not keep a node — see {@link pruneUp}.
    */
   const selectNodeLoad = SqlSchema.findOne({
     Request: Schema.String,
@@ -420,6 +436,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       assets: Schema.Int,
       observations: Schema.Int,
       constraints: Schema.Int,
+      facts: Schema.Int,
       intents: Schema.Int,
     }),
     execute: (nodeId) =>
@@ -430,11 +447,16 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
               AS observations,
             (SELECT COUNT(*) FROM constraints WHERE node_id = ${nodeId}
                 AND status IN ('pending', 'operator_review', 'approved')) AS constraints,
+            (SELECT COUNT(*) FROM facts WHERE node_id = ${nodeId}
+                AND status = 'approved') AS facts,
             (SELECT COUNT(*) FROM intent_nodes WHERE node_id = ${nodeId}) AS intents`,
   });
 
-  /** How many live constraints sit on one node or anywhere below it. */
-  const constraintsUnder = (nodeId: string) =>
+  /**
+   * How many live constraints and approved facts (surface tree ST4) sit on one node or
+   * anywhere below it.
+   */
+  const rulesUnder = (nodeId: string) =>
     inTx(
       sql<{ count: number }>`WITH RECURSIVE below(id) AS (
             SELECT ${nodeId}
@@ -442,9 +464,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             SELECT child.id FROM surface_nodes child
               JOIN below ON child.parent_id = below.id
           )
-          SELECT COUNT(*) AS count FROM constraints
-           WHERE node_id IN (SELECT id FROM below)
-             AND status IN ('pending', 'operator_review', 'approved')`,
+          SELECT (SELECT COUNT(*) FROM constraints
+                   WHERE node_id IN (SELECT id FROM below)
+                     AND status IN ('pending', 'operator_review', 'approved'))
+               + (SELECT COUNT(*) FROM facts
+                   WHERE node_id IN (SELECT id FROM below) AND status = 'approved')
+                 AS count`,
     ).pipe(Effect.map((rows) => Number(rows[0]?.count ?? 0)));
 
   const selectTargetNodes = SqlSchema.findAll({
@@ -478,13 +503,16 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
            ORDER BY p.asset_id`,
   });
 
+  const readableGoalIds = deps.readableGoals;
+
   /**
-   * A goal's observations on some nodes: one row per (observation, node), by sequence. An
-   * observation is on the nodes it **tested**. One that only passed through a node — every
-   * observation logs in — is not on it, or the login node would hold the whole goal.
+   * The observations of some goals (a goal and those it reads) on some nodes: one row per
+   * (observation, node), by sequence. An observation is on the nodes it **tested**. One that
+   * only passed through a node — every observation logs in — is not on it, or the login node
+   * would hold the whole goal.
    */
   const selectGoalObservationsOnNodes = (
-    goalId: string,
+    goalIds: readonly string[],
     nodeIds: readonly string[],
   ) =>
     sql<{
@@ -496,23 +524,26 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
          FROM observation_nodes n
          JOIN counted_observations o ON o.id = n.observation_id
          JOIN intents i ON i.id = o.intent_id
-        WHERE i.goal_id = ${goalId} AND n.relation = 'tested'
+        WHERE i.goal_id IN ${sql.in(goalIds)} AND n.relation = 'tested'
           AND n.node_id IN ${sql.in(nodeIds)}
         ORDER BY o.sequence, n.node_id`;
 
-  /** Every (node, observation) pair of one goal: tested links, dismissed observations left out. */
+  /**
+   * Every (node, observation) pair of some goals (a goal and those it reads, ST4): tested
+   * links, dismissed observations left out.
+   */
   const selectGoalNodeObservations = SqlSchema.findAll({
-    Request: Schema.String,
+    Request: Schema.Array(Schema.String),
     Result: Schema.Struct({
       node_id: Schema.String,
       observation_id: Schema.String,
     }),
-    execute: (goalId) =>
+    execute: (goalIds) =>
       sql`SELECT DISTINCT n.node_id AS node_id, n.observation_id AS observation_id
             FROM observation_nodes n
             JOIN counted_observations o ON o.id = n.observation_id
             JOIN intents i ON i.id = o.intent_id
-           WHERE i.goal_id = ${goalId} AND n.relation = 'tested'`,
+           WHERE i.goal_id IN ${sql.in(goalIds)} AND n.relation = 'tested'`,
   });
 
   /** The nodes a goal's intents name, with each intent's status, in each intent's order. */
@@ -821,7 +852,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * A node that holds a live constraint is never deleted (surface tree ST3b-2), nor is
    * anything above it: the rule is given to every agent on that node and below, and it must
    * still be there when the next asset lands under it. A retired or rejected one on a node
-   * that goes keeps the node's path and loses the reference (ST3c, L5).
+   * that goes keeps the node's path and loses the reference (ST3c, L5). An approved fact
+   * holds its node the same way (surface tree ST4); a retired one loses the reference.
    */
   const pruneUp = Effect.fnUntraced(function* (start: string | null) {
     let nodeId = start;
@@ -830,7 +862,11 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       if (Option.isNone(node)) return;
       const load = yield* inTx(selectNodeLoad(nodeId));
       if (
-        load.children + load.assets + load.observations + load.constraints >
+        load.children +
+          load.assets +
+          load.observations +
+          load.constraints +
+          load.facts >
         0
       )
         return;
@@ -846,6 +882,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       yield* inTx(
         sql`UPDATE constraints SET node_path = ${path}, node_id = NULL
              WHERE node_id = ${nodeId}`,
+      );
+      // A retired fact on it loses the reference (surface tree ST4): it is on no list.
+      yield* inTx(
+        sql`UPDATE facts SET node_id = NULL WHERE node_id = ${nodeId}`,
       );
       yield* inTx(sql`DELETE FROM surface_nodes WHERE id = ${nodeId}`);
       nodeId = node.value.parent_id;
@@ -904,6 +944,115 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
              AND n.node_id IN (SELECT id FROM below)
            ORDER BY a.started_at, a.id`,
     );
+
+  /**
+   * Moves a merged node's facts to the node that survives, in the caller's transaction
+   * (surface tree ST4): an approved one sits on `to` from now on, and every revision that put
+   * a fact on `from` reads `to` — the place was renamed, not the fact — so a revision's set
+   * is rebuilt on the tree as it stands. No revision and no notice: the intents that named
+   * `from` name `to` now, so the fact reaches the same workers. A retired fact keeps neither
+   * and loses the reference.
+   */
+  const factsFollow = Effect.fnUntraced(function* (from: string, to: string) {
+    yield* inTx(
+      sql`UPDATE facts SET node_id = ${to}
+           WHERE node_id = ${from} AND status = 'approved'`,
+    );
+    yield* inTx(sql`UPDATE facts SET node_id = NULL WHERE node_id = ${from}`);
+    yield* inTx(
+      sql`UPDATE fact_history SET node_id = ${to} WHERE node_id = ${from}`,
+    );
+  });
+
+  /**
+   * Moves a node's facts to the gRPC method its endpoint turned out to be, in the caller's
+   * transaction (surface tree ST4), as {@link constraintsFollow} moves its rules: every fact
+   * goes (a retired one loses the reference), and an approved one is a new revision of the
+   * target, on the method from that revision on, told to the running attempts it reaches
+   * now and did not before ("applies") or no longer reaches ("lifted"). Unlike a merge the
+   * history is not renamed: the method is another place, and a revision before this one put
+   * the fact where it was then. Call it **before** the intents move, and run the answer once
+   * they have.
+   */
+  const factsFollowDeclared = Effect.fnUntraced(function* (
+    targetId: string,
+    from: string,
+  ) {
+    const approved = yield* inTx(
+      sql<{
+        id: string;
+        body: string;
+        contradicted_by: string | null;
+        contradicted_reason: string | null;
+      }>`SELECT id, body, contradicted_by, contradicted_reason
+            FROM facts WHERE node_id = ${from} AND status = 'approved'
+           ORDER BY decided_at, id`,
+    );
+    const before =
+      approved.length === 0 ? [] : yield* runningUnder(targetId, from);
+    return Effect.fnUntraced(function* (to: string, at: number) {
+      yield* inTx(
+        sql`UPDATE facts SET node_id = ${to}
+             WHERE node_id = ${from} AND status = 'approved'`,
+      );
+      yield* inTx(sql`UPDATE facts SET node_id = NULL WHERE node_id = ${from}`);
+      if (approved.length === 0) return [] as readonly FactChange[];
+      const after = yield* runningUnder(targetId, to);
+      const was = new Set(before.map((row) => row.attempt_id));
+      const is = new Set(after.map((row) => row.attempt_id));
+      const notices: ConstraintNotice[] = [
+        ...after
+          .filter((row) => !was.has(row.attempt_id))
+          .map((row) => ({
+            attemptId: row.attempt_id,
+            intentId: row.intent_id,
+            what: "applies" as const,
+          })),
+        ...before
+          .filter((row) => !is.has(row.attempt_id))
+          .map((row) => ({
+            attemptId: row.attempt_id,
+            intentId: row.intent_id,
+            what: "lifted" as const,
+          })),
+      ];
+      // One revision for the move, as `factStore`'s `changeApprovedSet` keeps it.
+      const bumped = yield* inTx(
+        sql<{
+          revision: number;
+        }>`INSERT INTO fact_revisions (target_id, revision)
+            VALUES (${targetId}, 1)
+            ON CONFLICT (target_id) DO UPDATE SET revision = revision + 1
+            RETURNING revision`,
+      );
+      const revision = Number(bumped[0]?.revision ?? 1);
+      for (const row of approved)
+        yield* inTx(sql`INSERT INTO fact_history (
+              fact_id, revision, body, at, node_id, contradicted_by, contradicted_reason
+            ) VALUES (
+              ${row.id}, ${revision}, ${row.body}, ${at}, ${to},
+              ${row.contradicted_by}, ${row.contradicted_reason}
+            )`);
+      const path = yield* nodePath(to);
+      return approved.map((row): FactChange => ({
+        id: row.id,
+        revision,
+        fact: {
+          id: row.id,
+          body: row.body,
+          nodePath: path,
+          contradicted:
+            row.contradicted_by === null
+              ? null
+              : {
+                  attemptId: row.contradicted_by,
+                  reason: row.contradicted_reason ?? "",
+                },
+        },
+        notices,
+      }));
+    });
+  });
 
   /**
    * Moves a node's constraints to the node its asset and intents moved to, in the caller's
@@ -1174,11 +1323,16 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         // Its constraints go where its intents go (ST3b-2 review 1, M1): a rule left on a
         // node nothing hangs on any more would reach no worker on the method.
         const left = yield* inTx(selectNodeLoad(own.id));
-        let changes: readonly ConstraintChange[] = [];
+        let changes: readonly TreeChange[] = [];
         if (left.assets === 0) {
           const follow = yield* constraintsFollow(targetId, own.id);
+          // Its facts go with its intents too, as its rules do (surface tree ST4).
+          const followFacts = yield* factsFollowDeclared(targetId, own.id);
           yield* moveIntentRows(own.id, methodNodeId);
-          changes = yield* follow(methodNodeId);
+          changes = [
+            ...(yield* follow(methodNodeId)),
+            ...(yield* followFacts(methodNodeId, at)),
+          ];
         } else yield* addIntentRows(own.id, methodNodeId);
         yield* pruneUp(own.id);
         return {
@@ -1224,8 +1378,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     return {
       nodeId: placed.nodeId,
       recordedOn: placed.recordedOn,
-      /** Constraints that followed a gRPC re-declaration: the caller tells them after its commit. */
-      constraintChanges: placed.changes ?? [],
+      /** Constraints and facts that followed a gRPC re-declaration: the caller tells them after its commit. */
+      treeChanges: placed.changes ?? [],
     };
   });
 
@@ -1249,7 +1403,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     /** The hosts of this observation's links, in the order sent: all, and the tested ones. */
     const hosts: string[] = [];
     const tested: string[] = [];
-    const constraintChanges: ConstraintChange[] = [];
+    const treeChanges: TreeChange[] = [];
     let position = 0;
     for (const link of input.links) {
       const declared: readonly (OperationIdentity | undefined)[] =
@@ -1263,7 +1417,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           at: input.at,
         });
         hosts.push(placed.hostNodeId);
-        constraintChanges.push(...(placed.changes ?? []));
+        treeChanges.push(...(placed.changes ?? []));
         if (link.relation === "tested") tested.push(placed.hostNodeId);
         yield* inTx(sql`INSERT OR IGNORE INTO observation_nodes
             (observation_id, node_id, relation, position, asset_id)
@@ -1277,9 +1431,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     // is not one of them, whichever link came first (ST2 review 2, F1).
     if (first)
       yield* nameFirstHosts(input.targetId, tested.length > 0 ? tested : hosts);
-    // Constraints that followed a gRPC re-declaration (ST3b-2 review 1, M1): the caller
-    // tells them after its commit.
-    return constraintChanges as readonly ConstraintChange[];
+    // Constraints and facts that followed a gRPC re-declaration (ST3b-2 review 1, M1;
+    // ST4): the caller tells them after its commit.
+    return treeChanges as readonly TreeChange[];
   });
 
   /* ── Reads ─────────────────────────────────────────────────────────────── */
@@ -1565,6 +1719,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       }
       const rows = yield* query(selectGoalObservationNodes(goalId));
       const operations = new Map<string, string[]>();
+      // Only the goal's own: `briefing/readable.ts` merges a linked goal's links in.
       for (const row of rows) {
         const own = ownNode.get(row.asset_id);
         // A row on the asset's own node declared nothing.
@@ -1702,15 +1857,18 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   ]);
 
   /**
-   * A loaded tree as one goal sees it: every node with the goal's own counts, parents before
-   * their children and siblings by path, and where each node is in that list.
+   * A loaded tree as one goal sees it: every node with the goal's counts, parents before
+   * their children and siblings by path, and where each node is in that list. Its
+   * observation counts take the goals it reads too (surface tree ST4), as its own; its
+   * intent counts are its own intents', which are what it plans.
    */
   const structureOf = Effect.fnUntraced(function* (
     tree: LoadedTree,
     goalId: string,
   ) {
     const observationsOn = new Map<string, Set<string>>();
-    for (const row of yield* query(selectGoalNodeObservations(goalId))) {
+    const readable = yield* readableGoalIds(goalId);
+    for (const row of yield* query(selectGoalNodeObservations(readable))) {
       const set = observationsOn.get(row.node_id) ?? new Set<string>();
       set.add(row.observation_id);
       observationsOn.set(row.node_id, set);
@@ -1854,8 +2012,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * What one goal has recorded on a node, or on its ancestors (see {@link NodeObservations}):
-   * the two read tools' one query. An observation another goal recorded is not in it, nor is
-   * one that was dismissed. `depth` bounds an ancestor read — 1 is the parent alone.
+   * the two read tools' one query. An observation another goal recorded is not in it —
+   * unless the goal reads that goal (surface tree ST4) — nor is one that was dismissed. `depth` bounds an ancestor read — 1 is the parent alone.
    */
   const nodeObservations = Effect.fn("SurfaceStore.nodeObservations")(
     function* (input: {
@@ -1890,7 +2048,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           ? []
           : yield* query(
               selectGoalObservationsOnNodes(
-                input.goalId,
+                yield* readableGoalIds(input.goalId),
                 read.map((each) => each.nodeId),
               ),
             );
@@ -1991,6 +2149,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         sql`UPDATE constraints SET node_path = ${fromPath}, node_id = NULL
              WHERE node_id = ${from}`,
       );
+      // Its facts, as its rules: the place was renamed (surface tree ST4).
+      yield* factsFollow(from, into);
       // The rules under it move with it; where the other has its own, that one stands.
       yield* inTx(
         sql`UPDATE OR IGNORE surface_segment_rules SET parent_id = ${into}
@@ -2415,9 +2575,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             for (const [nodeId, copy] of copies) {
               const load = yield* inTx(selectNodeLoad(nodeId));
               if (load.assets > 0) continue;
-              // A node that holds a constraint, or has one below it, stays where it is with
-              // what it holds (surface tree ST3b-2): a split leaves a rule on the template.
-              if ((yield* constraintsUnder(nodeId)) > 0) continue;
+              // A node that holds a constraint or a fact, or has one below it, stays where it
+              // is with what it holds (surface tree ST3b-2, ST4): a split leaves a rule or a
+              // fact on the template.
+              if ((yield* rulesUnder(nodeId)) > 0) continue;
               // Its last asset left: what was declared below it goes with that asset.
               const parent = tree.nodes.get(nodeId)?.parentId ?? null;
               yield* mergeInto(targetId, nodeId, copy);

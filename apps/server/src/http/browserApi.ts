@@ -113,6 +113,8 @@ import {
   TriageRunNotFound,
   type TriageSessionView,
   type FactsView,
+  GoalLinkRefused,
+  type GoalReadsView,
   type TargetSummary,
   goalGlance,
   SPECIFIC_REASON_REFUSAL,
@@ -176,7 +178,8 @@ import {
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { SurfaceRefused } from "../persistence/surfaceStore";
-import type { FactWriteRefused } from "../persistence/factStore";
+import type { FactChange, FactWriteRefused } from "../persistence/factStore";
+import type { GoalLinkWriteRefused } from "../persistence/goalReadsStore";
 import type {
   ConstraintChange,
   ConstraintWriteRefused,
@@ -689,18 +692,29 @@ export const attemptRecordsOf = (
 });
 
 /**
- * One fact write, then the Facts page as it stands (findings loop F2). A fact that is not
- * on the page is `404`; one in the wrong state for the move is `409`; neither changed
- * anything. Any other failure is a defect.
+ * One fact write, then the Facts page as it stands (findings loop F2), told to the workers
+ * running where it reaches once it committed (surface tree ST4), as a constraint's is
+ * ({@link constraintsAfter}). A fact that is not on the page is `404`; one in the wrong state
+ * for the move, or a node path that names no node, is `409`; neither changed anything. Any
+ * other failure is a defect.
  */
 const factsAfter = <E extends { readonly _tag: string }>(
   stores: TargetStores["Service"],
+  tell: (targetId: string, change: FactChange) => Effect.Effect<number>,
   targetId: string,
   write: (store: ObservationStore["Service"]) => Effect.Effect<unknown, E>,
 ): Effect.Effect<FactsView, FactNotFound | FactMoveRefused> =>
-  withTargetStore(stores, targetId, (store) =>
-    Effect.andThen(write(store), store.factsForTarget(targetId)),
-  ).pipe(
+  withTargetStore(stores, targetId, (store) => write(store)).pipe(
+    Effect.tap((written) =>
+      typeof written === "object" && written !== null && "notices" in written
+        ? tell(targetId, written as FactChange)
+        : Effect.void,
+    ),
+    Effect.andThen(
+      withTargetStore(stores, targetId, (store) =>
+        store.factsForTarget(targetId),
+      ),
+    ),
     Effect.catch((error) => {
       const refused = error as unknown as FactWriteRefused;
       if (error._tag !== "FactWriteRefused") return Effect.die(error);
@@ -710,9 +724,54 @@ const factsAfter = <E extends { readonly _tag: string }>(
           : new FactMoveRefused({
               factId: refused.factId,
               detail: refused.detail,
+              ...(refused.nearest === undefined
+                ? {}
+                : { nearest: refused.nearest }),
             }),
       );
     }),
+  );
+
+/**
+ * One goal-link write, then that goal's Reads from as it stands (surface tree ST4). Nothing
+ * is told: reads are pull-only, so a link takes effect at the next read. A goal that is not
+ * this target's is `404`; a link that cannot be made or removed is `409`; neither changed
+ * anything. Any other failure is a defect.
+ */
+const goalReadsAfter = <E extends { readonly _tag: string }>(
+  stores: TargetStores["Service"],
+  targetId: string,
+  goalId: string,
+  write: (store: ObservationStore["Service"]) => Effect.Effect<unknown, E>,
+): Effect.Effect<GoalReadsView, GoalNotFound | GoalLinkRefused> =>
+  withTargetStore(stores, targetId, (store) =>
+    Effect.andThen(write(store), store.goalReads(targetId, goalId)),
+  ).pipe(
+    Effect.catch((error) => {
+      const refused = error as unknown as GoalLinkWriteRefused;
+      if (error._tag !== "GoalLinkWriteRefused") return Effect.die(error);
+      return Effect.fail(
+        refused.reason === "unknown_goal"
+          ? new GoalNotFound({
+              targetId,
+              goalId: refused.goalId,
+              detail: refused.detail,
+            })
+          : new GoalLinkRefused({
+              reason: refused.reason,
+              detail: refused.detail,
+            }),
+      );
+    }),
+    Effect.filterOrFail(
+      <V>(view: V | undefined): view is V => view !== undefined,
+      () =>
+        new GoalNotFound({
+          targetId,
+          goalId,
+          detail: `no goal '${goalId}' is recorded in this target`,
+        }),
+    ),
   );
 
 /**
@@ -3746,33 +3805,85 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
-      /** A target's facts: the approved set (findings F2). */
+      /** A target's facts: the approved set by node (findings F2, surface tree ST4). */
       facts: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         // A read: nothing here can be refused.
-        return yield* factsAfter(stores, row.targetId, () => Effect.void).pipe(
-          Effect.orDie,
-        );
+        return yield* factsAfter(
+          stores,
+          supervisor.tellFactChange,
+          row.targetId,
+          () => Effect.void,
+        ).pipe(Effect.orDie);
       }),
 
       writeFact: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* factsAfter(stores, row.targetId, (store) =>
-          store.writeFact(row.targetId, payload.body),
-        ).pipe(Effect.orDie);
+        return yield* factsAfter(
+          stores,
+          supervisor.tellFactChange,
+          row.targetId,
+          (store) =>
+            store.writeFact(
+              row.targetId,
+              payload.body,
+              constraintNodePath(payload.nodePath ?? null),
+            ),
+        ).pipe(
+          // A new fact has no id to be missing: only its node path can be refused.
+          Effect.catchTag("FactNotFound", Effect.die),
+        );
       }),
 
       editFact: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* factsAfter(stores, row.targetId, (store) =>
-          store.editFact(row.targetId, params.factId, payload.body),
+        return yield* factsAfter(
+          stores,
+          supervisor.tellFactChange,
+          row.targetId,
+          (store) =>
+            store.editFact(
+              row.targetId,
+              params.factId,
+              payload.body,
+              payload.answersMark,
+            ),
+        );
+      }),
+
+      moveFact: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* factsAfter(
+          stores,
+          supervisor.tellFactChange,
+          row.targetId,
+          (store) =>
+            store.moveFact(
+              row.targetId,
+              params.factId,
+              constraintNodePath(payload.nodePath),
+            ),
+        );
+      }),
+
+      keepFact: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* factsAfter(
+          stores,
+          supervisor.tellFactChange,
+          row.targetId,
+          (store) =>
+            store.keepFact(row.targetId, params.factId, payload.answersMark),
         );
       }),
 
       retireFact: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
-        return yield* factsAfter(stores, row.targetId, (store) =>
-          store.retireFact(row.targetId, params.factId),
+        return yield* factsAfter(
+          stores,
+          supervisor.tellFactChange,
+          row.targetId,
+          (store) => store.retireFact(row.targetId, params.factId),
         );
       }),
 
@@ -4046,6 +4157,47 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /** One goal's settings, where they came from and what changed since. */
+      /** The goals one goal reads (surface tree ST4), and those it could. */
+      goalReads: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* goalReadsAfter(
+          stores,
+          row.targetId,
+          params.goalId,
+          () => Effect.void,
+        ).pipe(Effect.catchTag("GoalLinkRefused", Effect.die));
+      }),
+
+      linkGoalRead: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* goalReadsAfter(
+          stores,
+          row.targetId,
+          params.goalId,
+          (store) =>
+            store.linkGoalRead(
+              row.targetId,
+              params.goalId,
+              payload.sourceGoalId,
+            ),
+        );
+      }),
+
+      unlinkGoalRead: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* goalReadsAfter(
+          stores,
+          row.targetId,
+          params.goalId,
+          (store) =>
+            store.unlinkGoalRead(
+              row.targetId,
+              params.goalId,
+              params.sourceGoalId,
+            ),
+        );
+      }),
+
       goalSettings: Effect.fn(function* ({ params }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const read = yield* keepGoalNotFound(

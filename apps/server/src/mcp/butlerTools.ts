@@ -61,6 +61,7 @@ import {
   judgeConstraintFor,
   readConstraintsHandler,
 } from "./constraintTools";
+import { ReadFacts, readFactsHandler } from "./factTools";
 import { ListAttemptsOutcome, goalAttemptsOf } from "./goalTools";
 import { McpInvocation } from "./invocation";
 import {
@@ -181,6 +182,7 @@ export const ButlerToolkit = roleToolkit("butler", {
   // Its goal's proposals, judged (surface tree ST3b-2), and the approved ones by node.
   judge_constraint: JudgeConstraint,
   read_constraints: ReadConstraints,
+  read_facts: ReadFacts,
   read_observation: ButlerReadObservation,
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
@@ -255,6 +257,7 @@ export const ButlerToolkitLayer = ButlerToolkit.toLayer(
                   },
                 ),
                 read_constraints: readConstraintsHandler(stores),
+                read_facts: readFactsHandler(stores),
 
                 steer_attempt: Effect.fn("steer_attempt")(function* (input) {
                   const caller = yield* McpInvocation;

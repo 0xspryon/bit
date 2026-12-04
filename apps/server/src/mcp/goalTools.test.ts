@@ -616,7 +616,7 @@ const readStore = <A>(
 /* ── The toolkit this role is actually given ─────────────────────────────────── */
 
 describe("the goal agent's tool surface", () => {
-  test("it is offered exactly its twenty tools (read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2; register_fact went with ST3b-2) and neither write the other roles have", async () => {
+  test("it is offered exactly its twenty-one tools (read_task since goal port slice F, read_observation since G2, read_intent since F5, the three surface reads since ST2, read_constraints since ST3b-2, read_facts since ST4; register_fact went with ST3b-2) and neither write the other roles have", async () => {
     const names = await toolNames(goalUrl, goalToken);
     expect(names).toEqual([
       "answer_planner_question",
@@ -630,6 +630,7 @@ describe("the goal agent's tool surface", () => {
       "read_ancestor_observations",
       "read_attempt",
       "read_constraints",
+      "read_facts",
       "read_graph",
       // One intent in full (findings loop F5): what the briefing folds.
       "read_intent",
@@ -1733,5 +1734,140 @@ describe("the goal agent reads the surface tree (surface tree ST2)", () => {
         (each) => each["intent_id"] === "intent-tree-named",
       )?.["nodes"],
     ).toEqual([ORDERS]);
+  });
+});
+
+describe("the goal agent reads the goals its goal reads (surface tree ST4 fix 1, RV-M1)", () => {
+  const SOURCE = "goal-linked-source";
+  const LINKED_ASSET = {
+    url: "http://linked.test:8080/api/coupons/9",
+    method: "GET",
+    relation: "tested",
+  } as const;
+  const seedIn = (goalId: string, suffix: string) =>
+    readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId,
+          goal: `Coupons in ${goalId}.`,
+          intentId: `intent-${suffix}`,
+          question: "Can a coupon be used twice?",
+          attemptId: `attempt-${suffix}`,
+          workerId: ATTEMPT.workerId,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: `ses_${suffix}`,
+        });
+        const recorded = yield* store.recordObservation(
+          {
+            ...ATTEMPT,
+            callerScope: `${TARGET}/attempt-${suffix}`,
+            intentId: `intent-${suffix}`,
+            attemptId: `attempt-${suffix}`,
+            harnessSessionId: `ses_${suffix}`,
+          },
+          multiCaseInput({
+            operationId: `op-${suffix}`,
+            assets: [LINKED_ASSET],
+          }),
+        );
+        return recorded.observationId;
+      }),
+    );
+  const listed = async (name: "list_observations" | "read_graph") =>
+    (
+      (await callGoal(name)).data["observations"] as Array<
+        Record<string, unknown>
+      >
+    ).map((each) => ({
+      id: each["observation_id"],
+      goal: each["goal_id"],
+      supersededBy: each["superseded_by"],
+    }));
+
+  test("list_observations and read_graph list a linked goal's observations beside its own, each naming its goal, superseded per reader; an unlink takes them away", async () => {
+    const theirs = await seedIn(SOURCE, "linked-source");
+    await readStore((store) => store.linkGoalRead(TARGET, GOAL, SOURCE));
+    try {
+      // The same claim on the same asset under the same actors, later, in the reader.
+      const mine = await seedIn(GOAL, "linked-own");
+      for (const name of ["list_observations", "read_graph"] as const) {
+        const rows = await listed(name);
+        expect(rows.find((row) => row.id === theirs)).toEqual({
+          id: theirs,
+          goal: SOURCE,
+          supersededBy: mine,
+        });
+        expect(rows.find((row) => row.id === mine)).toEqual({
+          id: mine,
+          goal: undefined,
+          supersededBy: undefined,
+        });
+        // The goal's own seeded observation is still there, naming no goal.
+        expect(rows.find((row) => row.id === observationId)?.goal).toBe(
+          undefined,
+        );
+      }
+    } finally {
+      await readStore((store) => store.unlinkGoalRead(TARGET, GOAL, SOURCE));
+    }
+    for (const name of ["list_observations", "read_graph"] as const)
+      expect((await listed(name)).map((row) => row.id)).not.toContain(theirs);
+  });
+});
+
+describe("the goal agent's read_facts reads the set it is sent (surface tree ST4 fix 1, RV-L3)", () => {
+  test("with no path it leaves out a fact on a host the scope rules out, as its pushed facts do", async () => {
+    const written = await readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.recordAsset(ATTEMPT, {
+          operationId: "asset-outside",
+          kind: "endpoint",
+          url: "http://outside.test:8080/api/x",
+          method: "GET",
+          note: "out of scope",
+        });
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "tree.test",
+          source: "operator",
+        });
+        const outside = yield* store.writeFact(
+          TARGET,
+          "The outside host is a mirror.",
+          "outside.test:8080",
+        );
+        const everywhere = yield* store.writeFact(
+          TARGET,
+          "Every host speaks HTTP/1.1.",
+        );
+        const pushed = yield* store.factsForGoalAgent(TARGET);
+        return {
+          outside: outside.id,
+          everywhere: everywhere.id,
+          pushed: pushed.facts.map((fact) => fact.id),
+        };
+      }),
+    );
+    try {
+      const read = await callGoal("read_facts");
+      const lines = (read.data["applying"] as string[]).join("\n");
+      expect(lines).toContain(`[${written.everywhere}]`);
+      expect(lines).not.toContain(written.outside);
+      expect(written.pushed).toContain(written.everywhere);
+      expect(written.pushed).not.toContain(written.outside);
+      expect(read.data["applying_count"]).toBe(written.pushed.length);
+    } finally {
+      await readStore((store) =>
+        Effect.all([
+          store.retireFact(TARGET, written.outside),
+          store.retireFact(TARGET, written.everywhere),
+        ]),
+      );
+    }
   });
 });

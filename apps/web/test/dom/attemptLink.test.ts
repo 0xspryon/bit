@@ -626,6 +626,27 @@ describe("the stream (A12 W1–W3)", () => {
     expect(head).not.toContain("Missing account");
   });
 
+  test("a fact check that disagreed with an earlier version of its fact says so on the card, with the Facts page linked (ST4 fix 1, RV-M2)", async () => {
+    await arrived({
+      attempt: {
+        result: "negative",
+        end: {
+          verdict: "negative",
+          result: "not_confirmed",
+          reason: "User 7 exists; ids run past 9.",
+          summary: "Checked users 1 to 12.",
+          at: AT + 2_000,
+          outdatedFactId: "fact_users",
+        },
+      },
+    });
+    const line = page()?.querySelector('[data-part="end-outdated-fact"]');
+    expect((line?.textContent ?? "").replace(/\s+/g, " ").trim()).toBe(
+      "It disagreed with an earlier version of fact fact_users: the operator changed the fact while this check ran, so the fact is not marked. Facts",
+    );
+    expect(line?.querySelector("a")?.getAttribute("href")).toContain("/facts");
+  });
+
   test("a Positive card has no handoff summary", async () => {
     await arrived({
       attempt: {

@@ -371,6 +371,7 @@ describe("a fresh database", () => {
       "finding_intent_markers",
       "goal_critical_actions",
       "goal_defaults",
+      "goal_reads",
       "goal_sessions",
       "goals",
       "host_scope_labels",
@@ -1475,6 +1476,8 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [44, "planner_note_outcomes"],
       [45, "constraint_sent_by"],
       [46, "ended_goal_proposals"],
+      [47, "fact_nodes_goal_reads"],
+      [48, "fact_check_revision"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2937,7 +2940,8 @@ describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
                 name !== "end_inconclusive_reason" &&
                 name !== "end_result" &&
                 name !== "end_marker_results" &&
-                name !== "end_constraint_id",
+                name !== "end_constraint_id" &&
+                name !== "end_outdated_fact_id",
             ),
           kept,
           fresh,
@@ -3468,12 +3472,14 @@ describe("0032: the operator's skills, and the skills an intent's workers get (f
         };
       }),
     );
-    // As they were; 0036 makes every older intent an exploration one, with no statement.
+    // As they were; 0036 makes every older intent an exploration one, with no statement,
+    // and 0047 one that tests no fact.
     expect(after.intents).toEqual(
       intentsBefore.map((row) => ({
         ...row,
         kind: "exploration",
         statement: null,
+        fact_id: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -3600,6 +3606,9 @@ describe("0033: a target's facts (findings loop F2)", () => {
         // 0042's: nor given a constraint, nor ended on one.
         constraints_revision: null,
         end_constraint_id: null,
+        // 0048's: nor started on a named fact's revision, nor ended on an older one.
+        fact_revision: null,
+        end_outdated_fact_id: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -4002,6 +4011,9 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         // 0042's, the same.
         constraints_revision: null,
         end_constraint_id: null,
+        // 0048's, the same.
+        fact_revision: null,
+        end_outdated_fact_id: null,
       })),
     );
     expect(after.attempts.map((row) => row["wind_down_why"])).toEqual([
@@ -5213,6 +5225,9 @@ describe("0042: constraints (surface tree ST3b-2)", () => {
         ...row,
         constraints_revision: null,
         end_constraint_id: null,
+        // 0048's, which the whole chain adds after this migration.
+        fact_revision: null,
+        end_outdated_fact_id: null,
       })),
     );
     expect(after.counts).toEqual([

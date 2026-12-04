@@ -107,13 +107,12 @@ import {
   TASK_POINTER,
   FACTS_HEADING,
   NO_FACTS_SENTENCE,
-  factsBlock,
-  factsChangedMessage,
 } from "@bit/prompts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { CONTINUATION_FIRST_LINE } from "./goalNarration";
 import { RESTART_WITHDRAWN_OUTCOME } from "./criticalQuestion";
 import { openStartedGoal } from "../persistence/fixtures";
+import { bodiesBlock, bodiesChanged, idsOut } from "../fixture/factBodies";
 
 /** The operator's words after bit's tag, as the replay splits them. */
 const operatorTextOf = (text: string): string | undefined =>
@@ -535,8 +534,10 @@ const world = (options?: {
               open: (targetId) =>
                 Effect.map(real.open(targetId), (store) => ({
                   ...store,
-                  approvedFactsAt: (
-                    ...read: Parameters<typeof store.approvedFactsAt>
+                  // The goal agent's read of the facts (surface tree ST4: the set minus
+                  // the hosts its scope rules out).
+                  factsForGoalAgent: (
+                    ...read: Parameters<typeof store.factsForGoalAgent>
                   ) =>
                     Effect.andThen(
                       Effect.suspend(() => {
@@ -548,7 +549,7 @@ const world = (options?: {
                           Deferred.await(arm.gate),
                         );
                       }),
-                      store.approvedFactsAt(...read),
+                      store.factsForGoalAgent(...read),
                     ),
                 })),
             }),
@@ -1384,8 +1385,9 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     inStore(runtime, (store) => store.writeFact(TARGET, body));
   const rowOf = (runtime: ChatRuntime) =>
     inStore(runtime, (store) => store.goalSessionById(GOAL));
+  // Fact ids read as `[id]` (surface tree ST4): the facts are written by their words.
   const lastPrompt = (process: { recorder: Recorder }) =>
-    process.recorder.prompts.at(-1)?.text ?? "";
+    idsOut(process.recorder.prompts.at(-1)?.text ?? "");
   const resumable = (root: string): SessionContinuation => ({
     _tag: "resumable",
     directory: join(root, "targets", TARGET, "goal", GOAL),
@@ -1398,7 +1400,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await writeFact(first.runtime, "FACT ONE.");
     await sending(first.runtime, "what is happening?");
     const opened = first.recorder.created[0]?.systemPrompt ?? "";
-    expect(opened).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(opened)).toContain(bodiesBlock(["FACT ONE."]));
     expect(opened.split(FACTS_HEADING)).toHaveLength(2);
     const row = await rowOf(first.runtime);
     // As sent, facts and all: what a resume sends again.
@@ -1426,7 +1428,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     expect(second.recorder.created[0]?.systemPrompt).toBe(opened);
     expect(second.recorder.created[0]?.systemPrompt).not.toContain("FACT TWO.");
     const carried = lastPrompt(second);
-    const block = factsChangedMessage(["FACT ONE.", "FACT TWO."]);
+    const block = bodiesChanged(["FACT ONE.", "FACT TWO."]);
     expect(carried.startsWith(`${block}\n\n<bit_message`)).toBe(true);
     expect(carried).toContain("This conversation has been reconnected");
     expect(carried.endsWith("\n\nare you still there?")).toBe(true);
@@ -1484,7 +1486,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     expect(first.recorder.prompts).toHaveLength(2);
     await sending(first.runtime, "carry on");
     expect(lastPrompt(first)).toBe(
-      `${factsChangedMessage(["FACT ONE."])}\n\ncarry on`,
+      `${bodiesChanged(["FACT ONE."])}\n\ncarry on`,
     );
     // Accepted is not taken (F2 review 2, L1): the row moves when the harness takes it.
     expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
@@ -1500,7 +1502,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     const two = await writeFact(first.runtime, "FACT TWO.");
     await sending(first.runtime, "go on");
     expect(lastPrompt(first)).toBe(
-      `${factsChangedMessage(["FACT ONE, REWORDED.", "FACT TWO."])}\n\ngo on`,
+      `${bodiesChanged(["FACT ONE, REWORDED.", "FACT TWO."])}\n\ngo on`,
     );
     take();
     expect(await toldIs(first.runtime, 3)).toBe(true);
@@ -1509,9 +1511,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await inStore(first.runtime, (store) => store.retireFact(TARGET, one.id));
     await inStore(first.runtime, (store) => store.retireFact(TARGET, two.id));
     await sending(first.runtime, "still there?");
-    expect(lastPrompt(first)).toBe(
-      `${factsChangedMessage([])}\n\nstill there?`,
-    );
+    expect(lastPrompt(first)).toBe(`${bodiesChanged([])}\n\nstill there?`);
     expect(lastPrompt(first)).toContain(NO_FACTS_SENTENCE);
     take();
     expect(await toldIs(first.runtime, 5)).toBe(true);
@@ -1536,18 +1536,14 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await writeFact(first.runtime, "FACT ONE.");
     // Queued behind a running turn: the harness accepted it and has not taken it.
     await sending(first.runtime, "one");
-    expect(lastPrompt(first)).toBe(
-      `${factsChangedMessage(["FACT ONE."])}\n\none`,
-    );
+    expect(lastPrompt(first)).toBe(`${bodiesChanged(["FACT ONE."])}\n\none`);
     const queued = steerIds.at(-1) ?? "";
     Queue.offerUnsafe(events, takenNarration(["someone-else"]));
     await Effect.runPromise(Effect.sleep("40 millis"));
     expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
     // Lost with its process, as far as bit can tell: the next message carries the set again.
     await sending(first.runtime, "two");
-    expect(lastPrompt(first)).toBe(
-      `${factsChangedMessage(["FACT ONE."])}\n\ntwo`,
-    );
+    expect(lastPrompt(first)).toBe(`${bodiesChanged(["FACT ONE."])}\n\ntwo`);
     expect((await rowOf(first.runtime))?.factsRevision).toBe(0);
     // Taken at last: told, once, and the message after it carries nothing.
     Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
@@ -1583,9 +1579,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     const after = await sending(process.runtime, "two");
     expect(after.conversation).toBe("resumed");
     expect(
-      lastPrompt(process).startsWith(
-        `${factsChangedMessage(["FACT ONE."])}\n\n`,
-      ),
+      lastPrompt(process).startsWith(`${bodiesChanged(["FACT ONE."])}\n\n`),
     ).toBe(true);
     expect((await rowOf(process.runtime))?.factsRevision).toBe(1);
     await process.runtime.dispose();
@@ -1613,7 +1607,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     const third = make({ continuation: resumable(root) });
     await sending(third.runtime, "two");
     expect(
-      lastPrompt(third).startsWith(`${factsChangedMessage(["FACT ONE."])}\n\n`),
+      lastPrompt(third).startsWith(`${bodiesChanged(["FACT ONE."])}\n\n`),
     ).toBe(true);
     expect((await rowOf(third.runtime))?.factsRevision).toBe(1);
     await third.runtime.dispose();
@@ -1644,9 +1638,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
       "PERSONA AND RULES, FROM BEFORE FACTS",
     );
     const carried = lastPrompt(second);
-    expect(carried.startsWith(`${factsChangedMessage([], true)}\n\n`)).toBe(
-      true,
-    );
+    expect(carried.startsWith(`${bodiesChanged([], true)}\n\n`)).toBe(true);
     expect(carried).not.toContain("changed since you were last told");
     expect((await rowOf(second.runtime))?.factsRevision).toBe(0);
     await sending(second.runtime, "and now?");
@@ -1692,7 +1684,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     const prompt = first.recorder.created.at(-1)?.systemPrompt ?? "";
     // The block once, word for word, the fact's own spellings included.
     expect(prompt.split(FACTS_HEADING)).toHaveLength(2);
-    expect(prompt).toContain(factsBlock([FACT]));
+    expect(idsOut(prompt)).toContain(bodiesBlock([FACT]));
     // The title as typed: nothing filled a slot or a variable it spells.
     expect(prompt).toContain(TITLE);
     // And the block sits where bit's text has it, after the title — not at a spelling.
@@ -1724,7 +1716,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     expect(prompt).not.toContain(FACTS_HEADING);
     expect(
       lastPrompt(second).startsWith(
-        `${factsChangedMessage(["FACT ONE."], true)}\n\n`,
+        `${bodiesChanged(["FACT ONE."], true)}\n\n`,
       ),
     ).toBe(true);
     expect((await rowOf(second.runtime))?.factsRevision).toBe(1);
@@ -1743,7 +1735,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     const after = await sending(second.runtime, "are you still there?");
     expect(after.conversation).toBe("opened");
     const prompt = second.recorder.created[0]?.systemPrompt ?? "";
-    expect(prompt).toContain(factsBlock(["FACT ONE.", "FACT TWO."]));
+    expect(idsOut(prompt)).toContain(bodiesBlock(["FACT ONE.", "FACT TWO."]));
     expect(lastPrompt(second)).not.toContain(FACTS_HEADING);
     const row = await rowOf(second.runtime);
     expect(row?.factsRevision).toBe(2);
@@ -1770,7 +1762,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await sending(first.runtime, "carry on when you can");
     const carried = lastPrompt(first);
     expect(carried).toBe(
-      `${factsChangedMessage(["FACT ONE."])}\n\n${taskRevisionMessage(2)}\n\ncarry on when you can`,
+      `${bodiesChanged(["FACT ONE."])}\n\n${taskRevisionMessage(2)}\n\ncarry on when you can`,
     );
     await first.runtime.dispose();
 
@@ -1858,7 +1850,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
       '<bit_message kind="after-compaction">\nbit: your harness compacted this conversation.\n\n',
     );
     expect(carried).toContain(
-      `${AFTER_COMPACTION_FACTS}\n\n${factsBlock(["FACT ONE."])}`,
+      `${AFTER_COMPACTION_FACTS}\n\n${bodiesBlock(["FACT ONE."])}`,
     );
     expect(carried).toEndWith("</bit_message>\n\ncarry on");
     // Accepted is not taken: the mark stays until the harness takes the message.
@@ -1889,7 +1881,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     const sent = lastPrompt(first);
     // bit's message alone: no operator words ride on it.
     expect(bitMessagePieces(sent)).toHaveLength(1);
-    expect(sent).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(sent)).toContain(bodiesBlock(["FACT ONE."]));
     expect((await compactionsOf(first.runtime)).owed).toBe(1);
     Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
     expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
@@ -1921,7 +1913,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     };
     Queue.offerUnsafe(events, compactedNarration("cmp-1", false));
     expect(await sentBy(2)).toBe(2);
-    expect(lastPrompt(first)).toContain(factsBlock(["FACT ONE."]));
+    expect(lastPrompt(first)).toContain(bodiesBlock(["FACT ONE."]));
     const answer = steerIds.at(-1) ?? "";
     // Accepted, not taken: it waits behind the tool call in flight, and the mark is owed.
     expect((await compactionsOf(first.runtime)).owed).toBe(1);
@@ -1945,7 +1937,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await writeFact(first.runtime, "FACT TWO.");
     await sending(first.runtime, "and now?");
     expect(lastPrompt(first)).toBe(
-      `${factsChangedMessage(["FACT ONE.", "FACT TWO."])}\n\nand now?`,
+      `${bodiesChanged(["FACT ONE.", "FACT TWO."])}\n\nand now?`,
     );
     const changed = steerIds.at(-1) ?? "";
 
@@ -2001,8 +1993,8 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
       "after-compaction",
     ]);
     expect(bitMessagePieces(answer?.text ?? "")).toHaveLength(1);
-    expect(answer?.text).toContain(
-      `${AFTER_COMPACTION_FACTS}\n\n${factsBlock(["FACT ONE."])}`,
+    expect(idsOut(answer?.text ?? "")).toContain(
+      `${AFTER_COMPACTION_FACTS}\n\n${bodiesBlock(["FACT ONE."])}`,
     );
     expect(await compactionsOf(second.runtime)).toEqual({ count: 1, owed: 1 });
 
@@ -2046,7 +2038,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await sending(first.runtime, "carry on");
     const carried = lastPrompt(first);
     expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
-    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(carried)).toContain(bodiesBlock(["FACT ONE."]));
     expect(carried).toEndWith("</bit_message>\n\ncarry on");
     Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
     expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
@@ -2078,7 +2070,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await sending(first.runtime, "carry on");
     const carried = lastPrompt(first);
     expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
-    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(carried)).toContain(bodiesBlock(["FACT ONE."]));
     expect(carried).toEndWith("</bit_message>\n\ncarry on");
     expect((await compactionsOf(first.runtime)).owed).toBe(1);
     Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
@@ -2115,7 +2107,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     expect(after.conversation).toBe("resumed");
     const carried = lastPrompt(second);
     expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
-    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(carried)).toContain(bodiesBlock(["FACT ONE."]));
     expect(carried).toEndWith("\n\ncarry on");
     await second.runtime.dispose();
   });
@@ -2163,7 +2155,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     expect(after.conversation).toBe("resumed");
     const carried = lastPrompt(first);
     expect(carried).toStartWith('<bit_message kind="after-compaction">\n');
-    expect(carried).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(carried)).toContain(bodiesBlock(["FACT ONE."]));
     expect(carried).toEndWith("\n\ncarry on");
     await first.runtime.dispose();
   });
@@ -2198,7 +2190,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
     await Effect.runPromise(Deferred.succeed(gate, undefined));
     expect(await promptsOf(first, 3)).toBe(3);
     expect(first.recorder.prompts[2]?.slot).toBe("after-compaction");
-    expect(lastPrompt(first)).toContain(factsBlock(["FACT ONE."]));
+    expect(lastPrompt(first)).toContain(bodiesBlock(["FACT ONE."]));
     Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
     expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
       0,
@@ -2260,9 +2252,7 @@ describe("a goal-agent session and the target's facts (F2 fix 1)", () => {
       1,
     );
     await sending(first.runtime, "go on");
-    expect(lastPrompt(first)).toBe(
-      `${factsChangedMessage(["FACT ONE."])}\n\ngo on`,
-    );
+    expect(lastPrompt(first)).toBe(`${bodiesChanged(["FACT ONE."])}\n\ngo on`);
     Queue.offerUnsafe(events, takenNarration([steerIds.at(-1) ?? ""]));
     expect(await toldIs(first.runtime, 1)).toBe(true);
     expect((await waitFor(first.runtime, (read) => read.owed === 0)).owed).toBe(
@@ -5050,7 +5040,7 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
       const one = await sending(first.runtime, "first words");
       await Effect.runPromise(harness.waitForIdle(one.harnessSessionId));
       const opened = sent.at(-1)?.systemPrompt ?? "";
-      expect(opened).toContain(inJson(factsBlock(["FACT ONE."])));
+      expect(idsOut(opened)).toContain(inJson(bodiesBlock(["FACT ONE."])));
       await approve(first.runtime, "FACT TWO.");
       await first.runtime.dispose();
       const second = make({ harness });
@@ -5058,8 +5048,8 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
       expect(after.conversation).toBe("resumed");
       await Effect.runPromise(harness.waitForIdle(after.harnessSessionId));
       expect(sent.at(-1)?.systemPrompt).toBe(opened);
-      expect(lastSent(sent)).toContain(
-        inJson(factsChangedMessage(["FACT ONE.", "FACT TWO."])),
+      expect(idsOut(lastSent(sent))).toContain(
+        inJson(bodiesChanged(["FACT ONE.", "FACT TWO."])),
       );
       expect(lastSent(sent)).toContain("are you back?");
       await second.runtime.dispose();
@@ -5081,7 +5071,7 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
             ?.messages.filter((message) => message.role !== "user")
             .map((message) => message.text)
             .join("\n") ?? "";
-        expect(systemOf()).toContain(factsBlock(["FACT ONE."]));
+        expect(idsOut(systemOf())).toContain(bodiesBlock(["FACT ONE."]));
         await approve(first.runtime, "FACT TWO.");
         await first.runtime.dispose();
         const second = make({ harness });
@@ -5095,10 +5085,12 @@ describe("a goal session's reopen says what happened to it, on the real drivers 
             ?.messages.find((message) => message.role === "system")?.text ??
           model.requests.at(-1)?.messages[0]?.text ??
           "";
-        expect(system).toContain(factsBlock(["FACT ONE."]));
+        expect(idsOut(system)).toContain(bodiesBlock(["FACT ONE."]));
         expect(system).not.toContain("FACT TWO.");
         const text = lastUserText(model);
-        expect(text).toContain(factsChangedMessage(["FACT ONE.", "FACT TWO."]));
+        expect(idsOut(text)).toContain(
+          bodiesChanged(["FACT ONE.", "FACT TWO."]),
+        );
         expect(text).toContain("are you back?");
         await second.runtime.dispose();
       });

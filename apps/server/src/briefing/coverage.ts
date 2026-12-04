@@ -42,6 +42,13 @@
  * An observation is new when it was recorded after the goal's previous round's planner was
  * briefed (G2 fix 2's boundary): while that round ran, or since it ended. Every observation
  * is new to a goal's first round.
+ *
+ * ## Across a goal link
+ *
+ * A goal that reads another (surface tree ST4) is given that goal's observations with its
+ * own, and superseding is judged over what the reader reads — so per reader: its own
+ * observation may supersede the other goal's, and the other goal, which does not read it,
+ * still sees its own as current. Each line of another goal's names that goal.
  */
 import type {
   BriefedObservation,
@@ -385,6 +392,11 @@ export const briefedObservations = (input: {
    * declared (surface tree ST1): what a flow's steps are named from. Absent: raw paths.
    */
   readonly surface?: SurfaceLinks | undefined;
+  /**
+   * Another goal's observation → its goal (surface tree ST4): what the reader reads from a
+   * goal it is linked to. Each such line names its goal. Absent: every one is the reader's.
+   */
+  readonly goalOf?: ReadonlyMap<string, string> | undefined;
 }): readonly BriefedObservation[] => {
   /*
    * Supersession is the exploration lines' alone (findings loop F5). An observation
@@ -425,6 +437,9 @@ export const briefedObservations = (input: {
         isNew: input.sinceLastRound.has(id),
         actors: actorRoles(observation) ?? [],
         supersededBy: superseded.get(id) ?? null,
+        ...(input.goalOf?.get(id) === undefined
+          ? {}
+          : { goalId: input.goalOf.get(id) ?? "" }),
         intentSettled: settledIntents.has(observation.provenance.intentId),
         flow: flowOf(observation, input.surface ?? NO_SURFACE_LINKS),
         // A positive that could not be checked yet (findings loop F4).

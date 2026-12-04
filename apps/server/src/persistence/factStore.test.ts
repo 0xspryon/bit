@@ -11,6 +11,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { FactsView } from "@bit/contracts";
 import { Effect } from "effect";
 
 import { multiCaseInput } from "./fixtures";
@@ -123,6 +124,10 @@ const seedAgentFact = async (
   }
 };
 
+/** The page's facts, group by group. */
+const listed = (page: FactsView) =>
+  page.approved.flatMap((group) => group.facts);
+
 const bodiesAt = (store: Store, revision?: number) =>
   Effect.map(store.approvedFactsAt(T, revision), (set) => ({
     revision: set.revision,
@@ -154,7 +159,7 @@ describe("a target's facts", () => {
     expect(read).toEqual({
       revision: 0,
       set: { revision: 0, facts: [] },
-      page: { targetId: T, revision: 0, approved: [] },
+      page: { targetId: T, revision: 0, approved: [], nodePaths: [] },
     });
   });
 
@@ -189,18 +194,18 @@ describe("a target's facts", () => {
       ],
     });
     // The page's order: newest first.
-    expect(read.page.approved.map((fact) => fact.body)).toEqual([
+    expect(listed(read.page).map((fact) => fact.body)).toEqual([
       "Do not touch password reset.",
       "Two test accounts: alice, bob.",
     ]);
-    expect(read.page.approved[0]).toMatchObject({
+    expect(listed(read.page)[0]).toMatchObject({
       agent: null,
       why: null,
       source: null,
       approvedWithEdits: false,
       editedAt: null,
     });
-    expect(read.page.approved[0]?.approvedAt).not.toBeNull();
+    expect(listed(read.page)[0]?.approvedAt).not.toBeNull();
     expect(read.events.map((event) => [event.kind, event.scope])).toEqual([
       ["fact.written", `${T}/operator`],
       ["fact.written", `${T}/operator`],
@@ -231,12 +236,12 @@ describe("a target's facts", () => {
           edited: edited.revision,
           set: yield* bodiesAt(store),
           retired: (yield* store.retireFact(T, "fact_agent")).revision,
-          after: (yield* store.factsForTarget(T)).approved,
+          after: listed(yield* store.factsForTarget(T)),
         };
       }),
     );
-    expect(read.page.approved).toHaveLength(1);
-    expect(read.page.approved[0]).toMatchObject({
+    expect(listed(read.page)).toHaveLength(1);
+    expect(listed(read.page)[0]).toMatchObject({
       id: "fact_agent",
       body: "The tenant is the X-Org header.",
       agent: {
@@ -291,7 +296,12 @@ describe("a target's facts", () => {
         };
       }),
     );
-    expect(read.page).toEqual({ targetId: T, revision: 0, approved: [] });
+    expect(read.page).toEqual({
+      targetId: T,
+      revision: 0,
+      approved: [],
+      nodePaths: [],
+    });
     expect(read.set).toEqual({ revision: 0, bodies: [] });
     expect(read.moves).toEqual([
       "not_approved",
@@ -344,10 +354,10 @@ describe("a target's facts", () => {
       revision: 4,
       bodies: ["The limit is 20 a second."],
     });
-    expect(read.page.approved.map((fact) => fact.body)).toEqual([
+    expect(listed(read.page).map((fact) => fact.body)).toEqual([
       "The limit is 20 a second.",
     ]);
-    expect(read.page.approved[0]?.editedAt).not.toBeNull();
+    expect(listed(read.page)[0]?.editedAt).not.toBeNull();
     expect(
       read.events
         .filter((event) => event.kind !== "fact.written")

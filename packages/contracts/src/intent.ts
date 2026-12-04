@@ -253,6 +253,12 @@ export const AddIntentInput = Schema.Struct({
   /** What a fact-check intent checks: the statement, in the planner's words. */
   statement: Schema.optional(Schema.String),
   /**
+   * The operator fact a fact-check intent tests (surface tree ST4), by its id: an approved
+   * fact of the target. A check of it that ends disagreeing marks the fact contradicted.
+   * Absent: the statement is not one of the operator's facts.
+   */
+  factId: Schema.optional(Schema.String),
+  /**
    * The surface nodes the intent is about (surface tree ST2), each by its path as bit prints
    * it (`contracts/surface.ts`), in order. A host is a node. A path that names no node is
    * refused with the nearest that exist and nothing is written; an asset's raw path

@@ -16,7 +16,7 @@ import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import Facts from "../../src/lib/screens/Facts.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, liveCursor, liveItem, refused } from "../fakeServer";
+import { FakeServer, liveCursor, liveItem, ok, refused } from "../fakeServer";
 
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -25,6 +25,8 @@ const AT = 1_795_000_000_000;
 const fact = (id: string, over: Partial<FactView> = {}): FactView => ({
   id,
   body: `Fact ${id}.`,
+  nodePath: null,
+  contradicted: null,
   agent: null,
   why: null,
   source: null,
@@ -60,12 +62,31 @@ const byWorker = (
     ...over,
   });
 
-const pageOf = (over: Partial<FactsView> = {}): FactsView => ({
-  targetId: "acme-corp",
-  revision: 0,
-  approved: [],
-  ...over,
-});
+/**
+ * A page from its facts in the order given: consecutive facts on one node are one group, as
+ * the server groups them (whole target first, then the tree's order).
+ */
+const pageOf = (
+  over: {
+    readonly revision?: number;
+    readonly approved?: readonly FactView[];
+    readonly nodePaths?: readonly string[];
+  } = {},
+): FactsView => {
+  const groups: { nodePath: string | null; facts: FactView[] }[] = [];
+  for (const each of over.approved ?? []) {
+    const last = groups.at(-1);
+    if (last !== undefined && last.nodePath === each.nodePath)
+      last.facts.push(each);
+    else groups.push({ nodePath: each.nodePath, facts: [each] });
+  }
+  return {
+    targetId: "acme-corp",
+    revision: over.revision ?? 0,
+    approved: groups,
+    nodePaths: over.nodePaths ?? [],
+  };
+};
 
 let mounted: Mounted | undefined;
 afterEach(() => {
@@ -261,8 +282,9 @@ describe("an empty target", () => {
     });
     click(button("Save fact"));
     await settle();
+    // No node typed: the whole target.
     expect(callsTo(fake, "writeFact")).toEqual([
-      '["acme-corp","Two test accounts: alice, bob."]',
+      '["acme-corp","Two test accounts: alice, bob.",null]',
     ]);
     // The composer closes and the fact is the list.
     expect(document.querySelector(".compose")).toBeNull();
@@ -287,7 +309,7 @@ describe("approved facts", () => {
   test("the list is the block: each fact word for word, its attribution, and no masking", async () => {
     await show(APPROVED);
     expect(text(".sub")).toBe(
-      "What every agent on this target is told, word for word. What belongs here",
+      "What agents on this target are told, word for word: a fact on a node reaches the agents working on it or below it. What belongs here",
     );
     expect(text(".count")).toBe("Approved 2");
     expect(all(".list .body")).toEqual([
@@ -340,11 +362,16 @@ describe("approved facts", () => {
     const { fake } = await show(APPROVED);
     click(document.querySelectorAll<HTMLElement>(".list .more")[1]!);
     await settle();
-    expect(all('[role="menuitem"]')).toEqual(["Edit", "Retire…"]);
+    // No check contradicted it: nothing to keep as is.
+    expect(all('[role="menuitem"]')).toEqual([
+      "Edit",
+      "Move to another node…",
+      "Retire…",
+    ]);
     click(button("Edit"));
     await settle();
     expect(text(".fact.editing")).toContain(
-      `Saving updates what every agent on this target is told. ${FACT_PROPAGATION_COPY} The old wording goes to the Event log.`,
+      `Saving updates what agents where it applies are told. ${FACT_PROPAGATION_COPY} The old wording goes to the Event log.`,
     );
     // Unchanged text is nothing to save.
     expect(button("Save").disabled).toBe(true);
@@ -352,7 +379,7 @@ describe("approved facts", () => {
     click(button("Save"));
     await settle();
     expect(callsTo(fake, "editFact")).toEqual([
-      '["acme-corp","mine","alice is a customer of account A; bob of B."]',
+      '["acme-corp","mine","alice is a customer of account A; bob of B.",null]',
     ]);
     expect(document.querySelector(".fact.editing")).toBeNull();
   });
@@ -367,7 +394,7 @@ describe("approved facts", () => {
     expect(dialog).toContain("Retire this fact?");
     expect(dialog).toContain("A 429 means wait 10 seconds and retry.");
     expect(dialog).toContain(
-      "New planner rounds, goal-agent turns and workers stop getting it from now on. Workers already running keep the facts they started with.",
+      "New planner rounds, goal-agent turns and workers stop getting it from now on, and workers running where it applies are told it no longer does.",
     );
     expect(dialog).toContain("to bring it back, write it again");
     expect(callsTo(fake, "retireFact")).toEqual([]);
@@ -416,5 +443,205 @@ describe("no fact waits for review (surface tree ST3b-2)", () => {
     expect(text('[role="status"]')).toContain(
       "fact mine is not approved, so there is nothing to retire.",
     );
+  });
+});
+
+describe("facts by node (surface tree ST4)", () => {
+  const HOST = "shop.test:8080";
+  const MARK = {
+    attemptId: "att_check",
+    intentId: "int_check",
+    goalId: "goal_1",
+    goalTitle: "Account isolation",
+    reason: "User 7 is named by a UUID, not a number.",
+    at: AT,
+  };
+  const BY_NODE = pageOf({
+    revision: 4,
+    approved: [
+      fact("whole", { body: "Two test accounts: alice, bob." }),
+      fact("host", {
+        body: "The host answers 429 above 20/s.",
+        nodePath: HOST,
+      }),
+      fact("users", {
+        body: "Users are numbered.",
+        nodePath: `${HOST}/api/users`,
+        contradicted: MARK,
+      }),
+    ],
+    nodePaths: [HOST, `${HOST}/api`, `${HOST}/api/users`],
+  });
+
+  test("the list is grouped by node in the order the server gives, the whole target first, each heading saying where it reaches", async () => {
+    await show(BY_NODE);
+    expect(all('[data-part="node"]')).toEqual([
+      "Whole target · given to every agent on acme-corp",
+      `${HOST} · and everything under it`,
+      `${HOST}/api/users · and everything under it`,
+    ]);
+    expect(all(".list .body")).toEqual([
+      "Two test accounts: alice, bob.",
+      "The host answers 429 above 20/s.",
+      "Users are numbered.",
+    ]);
+    expect(text(".count")).toBe("Approved 3");
+    // A search that keeps one node's fact drops the other headings.
+    await type('input[type="search"]', "numbered");
+    expect(all('[data-part="node"]')).toEqual([
+      `${HOST}/api/users · and everything under it`,
+    ]);
+  });
+
+  test("a contradicted fact carries the check's mark: its attempt, goal, reason and Keep as is, which sends keepFact", async () => {
+    const { fake } = await show(BY_NODE);
+    const marks = all('[data-part="contradicted"]');
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toContain("Contradicted by a check");
+    expect(marks[0]).toContain("att_check");
+    expect(marks[0]).toContain("Account isolation");
+    expect(marks[0]).toContain("User 7 is named by a UUID, not a number.");
+    expect(marks[0]).toContain(
+      "Agents are told the check disagrees until you decide: edit the fact, or keep it as it reads.",
+    );
+    expect(
+      document
+        .querySelector('[data-part="contradicted"] a')
+        ?.getAttribute("href"),
+    ).toBe("/t/acme-corp/goals/goal_1/intents/int_check/attempts/att_check");
+    // The menu of a marked fact offers Keep as is; an unmarked one's does not.
+    click(document.querySelectorAll<HTMLElement>(".list .more")[2]!);
+    await settle();
+    expect(all('[role="menuitem"]')).toEqual([
+      "Edit",
+      "Move to another node…",
+      "Keep as is",
+      "Retire…",
+    ]);
+    click(document.querySelectorAll<HTMLElement>(".list .more")[2]!);
+    await settle();
+    click(button("Keep as is", '[data-part="contradicted"]'));
+    await settle();
+    // It names the mark it answers (ST4 fix 1, RV-L1).
+    expect(callsTo(fake, "keepFact")).toEqual([
+      '["acme-corp","users","att_check"]',
+    ]);
+  });
+
+  test("Keep as is over a mark a newer check replaced is refused: the page re-reads and shows the newer mark beside the server's sentence (ST4 fix 1, RV-L1)", async () => {
+    const { fake } = await show(BY_NODE);
+    fake.onKeepFact = () =>
+      refused(
+        new FactMoveRefused({
+          factId: "users",
+          detail:
+            "a newer check (att_newer) has marked fact users since you read it: read its reason before deciding. Nothing was kept.",
+        }),
+      );
+    fake.factsPage = pageOf({
+      revision: 5,
+      approved: [
+        fact("users", {
+          body: "Users are numbered.",
+          nodePath: `${HOST}/api/users`,
+          contradicted: {
+            ...MARK,
+            attemptId: "att_newer",
+            reason: "User 0 is the admin.",
+          },
+        }),
+      ],
+      nodePaths: [HOST, `${HOST}/api`, `${HOST}/api/users`],
+    });
+    const readsBefore = callsTo(fake, "facts").length;
+    click(button("Keep as is", '[data-part="contradicted"]'));
+    await settle();
+    expect(callsTo(fake, "keepFact")).toEqual([
+      '["acme-corp","users","att_check"]',
+    ]);
+    expect(callsTo(fake, "facts").length).toBe(readsBefore + 1);
+    expect(text('[role="status"]')).toContain(
+      "a newer check (att_newer) has marked fact users since you read it",
+    );
+    expect(text('[data-part="contradicted"]')).toContain(
+      "User 0 is the admin.",
+    );
+  });
+
+  test("the page shows a mark's reason whole, however long: only what agents read is cut (ST4 fix 1, ruling 3)", async () => {
+    const long = `${"The check walked every user id. ".repeat(20)}The last one was a UUID.`;
+    await show(
+      pageOf({
+        revision: 4,
+        approved: [
+          fact("users", {
+            body: "Users are numbered.",
+            nodePath: `${HOST}/api/users`,
+            contradicted: { ...MARK, reason: long },
+          }),
+        ],
+        nodePaths: [HOST, `${HOST}/api`, `${HOST}/api/users`],
+      }),
+    );
+    expect(text(".mark-reason")).toBe(long.trim());
+    expect(text(".mark-reason")).not.toContain("reason cut");
+  });
+
+  test("editing a marked fact says it clears the mark, and Save is open with the words unchanged", async () => {
+    await show(BY_NODE);
+    click(document.querySelectorAll<HTMLElement>(".list .more")[2]!);
+    await settle();
+    click(button("Edit"));
+    await settle();
+    expect(text(".fact.editing")).toContain(
+      "It clears the check's mark: you have decided.",
+    );
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  test("New fact takes a node; Move to another node… moves one, and a refused path offers the nearest nodes into the field", async () => {
+    const { fake } = await show(BY_NODE);
+    click(button("New fact"));
+    await settle();
+    await type("#fact-node", `${HOST}/api`);
+    await type("#fact-new", "The API is versioned.");
+    click(button("Save fact"));
+    await settle();
+    expect(callsTo(fake, "writeFact")).toEqual([
+      `["acme-corp","The API is versioned.","${HOST}/api"]`,
+    ]);
+
+    click(document.querySelectorAll<HTMLElement>(".list .more")[1]!);
+    await settle();
+    click(button("Move to another node…"));
+    await settle();
+    expect(text('[role="dialog"]')).toContain("Move this fact?");
+    // Where it sits now is nothing to move to.
+    expect(button("Move", '[role="dialog"]').disabled).toBe(true);
+    fake.onMoveFact = () =>
+      refused(
+        new FactMoveRefused({
+          factId: "host",
+          detail: `'${HOST}/api/user' names no node of this target. Nothing was saved.`,
+          nearest: [`${HOST}/api/users`],
+        }),
+      );
+    await type("#fact-move-node", `${HOST}/api/user`);
+    click(button("Move", '[role="dialog"]'));
+    await settle();
+    expect(text('[role="dialog"]')).toContain("names no node of this target");
+    click(button(`${HOST}/api/users`, '[role="dialog"]'));
+    await settle();
+    expect(
+      document.querySelector<HTMLInputElement>("#fact-move-node")?.value,
+    ).toBe(`${HOST}/api/users`);
+    fake.onMoveFact = (_baseUrl, targetId) => ok({ ...BY_NODE, targetId });
+    click(button("Move", '[role="dialog"]'));
+    await settle();
+    expect(callsTo(fake, "moveFact")).toEqual([
+      `["acme-corp","host","${HOST}/api/user"]`,
+      `["acme-corp","host","${HOST}/api/users"]`,
+    ]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

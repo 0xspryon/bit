@@ -22,6 +22,7 @@
   import Banner from "./Banner.svelte";
   import Button from "./Button.svelte";
   import ConfirmAction from "./ConfirmAction.svelte";
+  import GoalReadsFrom from "./GoalReadsFrom.svelte";
   import GoalSettingsForm from "./GoalSettingsForm.svelte";
   import { IconCopy, IconWarning } from "../icons";
   import type { App } from "../app.svelte";
@@ -177,6 +178,9 @@
           .join(", ")}.
       </p>
     {/if}
+
+    <!-- Not a versioned setting (surface tree ST4): each link acts at once. -->
+    <GoalReadsFrom {app} {editable} />
 
     {#key `${view.goalId}:${String(view.version)}`}
       <GoalSettingsForm

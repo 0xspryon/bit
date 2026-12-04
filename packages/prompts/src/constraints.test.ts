@@ -123,7 +123,17 @@ describe("a worker's constraints block", () => {
     for (const pulledNodes of [undefined, ["shop.test/admin"]]) {
       const protocol = roleProtocolText({
         role: "worker",
-        facts: ["The staging host resets nightly."],
+        facts: {
+          given: [
+            {
+              id: "fact_s",
+              body: "The staging host resets nightly.",
+              nodePath: null,
+              contradicted: null,
+            },
+          ],
+          below: 0,
+        },
         pulledNodes,
         constraints: { given: [ADMIN], below: 2 },
       });

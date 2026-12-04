@@ -53,8 +53,19 @@ import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { prefixed } from "./identifier";
+import {
+  type Notice,
+  type NoticeKind,
+  type Reach,
+  noticesAmong,
+  reachOf,
+  reaches,
+  runningAttemptsOf,
+  selectRunningAttemptRows,
+  sitsBelow,
+} from "./reach";
 import { DatabaseError, asDatabaseError } from "./sql";
-import type { OrderedNode, SurfaceOperations } from "./surfaceStore";
+import type { SurfaceOperations } from "./surfaceStore";
 
 /**
  * The remark on a proposal its goal's butler never judged, handed to the operator when the
@@ -115,14 +126,10 @@ type AppendEvent = (input: {
 }) => Effect.Effect<unknown, unknown>;
 
 /** What a running attempt is told of one changed constraint. */
-export type ConstraintNoticeKind = "applies" | "changed" | "lifted";
+export type ConstraintNoticeKind = NoticeKind;
 
 /** One running attempt to tell, and what. */
-export interface ConstraintNotice {
-  readonly attemptId: string;
-  readonly intentId: string;
-  readonly what: ConstraintNoticeKind;
-}
+export type ConstraintNotice = Notice;
 
 /** What a write that changed what agents are given answers. */
 export interface ConstraintChange {
@@ -246,63 +253,6 @@ const ConstraintRow = Schema.Struct({
   edited_at: Schema.NullOr(Schema.Finite),
 });
 type ConstraintRow = typeof ConstraintRow.Type;
-
-/** A tree as the constraints read it: each node's path, place and parents. */
-interface Reach {
-  readonly order: readonly OrderedNode[];
-  readonly pathOf: (nodeId: string | null) => string | null;
-  /** Where a node stands in tree order; the whole target is before every node. */
-  readonly rankOf: (nodeId: string | null) => number;
-  /** A node and everything above it. */
-  readonly chainOf: (nodeId: string) => ReadonlySet<string>;
-}
-
-const reachOf = (order: readonly OrderedNode[]): Reach => {
-  const byId = new Map(
-    order.map((node, index) => [node.nodeId, { node, index }]),
-  );
-  const chains = new Map<string, ReadonlySet<string>>();
-  const chainOf = (nodeId: string): ReadonlySet<string> => {
-    const known = chains.get(nodeId);
-    if (known !== undefined) return known;
-    const chain = new Set<string>();
-    let next: string | null = nodeId;
-    while (next !== null && !chain.has(next)) {
-      chain.add(next);
-      next = byId.get(next)?.node.parentId ?? null;
-    }
-    chains.set(nodeId, chain);
-    return chain;
-  };
-  return {
-    order,
-    pathOf: (nodeId) =>
-      nodeId === null ? null : (byId.get(nodeId)?.node.path ?? nodeId),
-    rankOf: (nodeId) =>
-      nodeId === null ? -1 : (byId.get(nodeId)?.index ?? order.length),
-    chainOf,
-  };
-};
-
-/** Whether a constraint on `nodeId` reaches an intent that names `intentNodes`. */
-const reaches = (
-  reach: Reach,
-  nodeId: string | null,
-  intentNodes: readonly string[],
-): boolean =>
-  nodeId === null ||
-  intentNodes.some((named) => reach.chainOf(named).has(nodeId));
-
-/** Whether a constraint on `nodeId` sits strictly below one of an intent's nodes. */
-const sitsBelow = (
-  reach: Reach,
-  nodeId: string | null,
-  intentNodes: readonly string[],
-): boolean =>
-  nodeId !== null &&
-  intentNodes.some(
-    (named) => named !== nodeId && reach.chainOf(nodeId).has(named),
-  );
 
 const givenOf = (reach: Reach, row: ConstraintRow): GivenConstraint => ({
   id: row.id,
@@ -453,55 +403,12 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
            ORDER BY position`,
   });
 
-  /** Every running attempt of a target, with the nodes its intent names. */
-  const selectRunning = SqlSchema.findAll({
-    Request: Schema.String,
-    Result: Schema.Struct({
-      attempt_id: Schema.String,
-      intent_id: Schema.String,
-      goal_id: Schema.NullOr(Schema.String),
-      node_id: Schema.NullOr(Schema.String),
-    }),
-    execute: (targetId) =>
-      sql`SELECT a.id AS attempt_id, a.intent_id AS intent_id, i.goal_id AS goal_id,
-                 n.node_id AS node_id
-            FROM attempts AS a
-            JOIN intents AS i ON i.id = a.intent_id
-            LEFT JOIN intent_nodes AS n ON n.intent_id = a.intent_id
-           WHERE a.target_id = ${targetId} AND a.status = 'running'
-           ORDER BY a.started_at, a.id, n.position`,
-  });
-
-  interface RunningAttempt {
-    readonly attemptId: string;
-    readonly intentId: string;
-    readonly goalId: string | null;
-    readonly nodes: string[];
-  }
-
   const runningAttempts = (targetId: string) =>
-    inTx(selectRunning(targetId)).pipe(
-      Effect.map((rows) => {
-        const by = new Map<string, RunningAttempt>();
-        for (const row of rows) {
-          const attempt = by.get(row.attempt_id) ?? {
-            attemptId: row.attempt_id,
-            intentId: row.intent_id,
-            goalId: row.goal_id,
-            nodes: [],
-          };
-          if (row.node_id !== null) attempt.nodes.push(row.node_id);
-          by.set(row.attempt_id, attempt);
-        }
-        return [...by.values()];
-      }),
+    inTx(selectRunningAttemptRows(sql, targetId)).pipe(
+      Effect.map(runningAttemptsOf),
     );
 
-  /**
-   * Who to tell of one change: the attempts running where the rule reached (`before`) and
-   * where it reaches now (`after`); `undefined` is "nowhere". One that is reached by both
-   * is told only when the wording changed.
-   */
+  /** Who to tell of one change ({@link noticesAmong}), among the target's running attempts. */
   const noticesFor = Effect.fnUntraced(function* (
     targetId: string,
     reach: Reach,
@@ -509,28 +416,13 @@ export const makeConstraintOperations = Effect.fnUntraced(function* (deps: {
     after: { readonly nodeId: string | null } | undefined,
     reworded: boolean,
   ) {
-    const notices: ConstraintNotice[] = [];
-    for (const attempt of yield* runningAttempts(targetId)) {
-      const was =
-        before !== undefined && reaches(reach, before.nodeId, attempt.nodes);
-      const is =
-        after !== undefined && reaches(reach, after.nodeId, attempt.nodes);
-      const what: ConstraintNoticeKind | undefined =
-        is && !was
-          ? "applies"
-          : was && !is
-            ? "lifted"
-            : is && was && reworded
-              ? "changed"
-              : undefined;
-      if (what !== undefined)
-        notices.push({
-          attemptId: attempt.attemptId,
-          intentId: attempt.intentId,
-          what,
-        });
-    }
-    return notices;
+    return noticesAmong(
+      reach,
+      yield* runningAttempts(targetId),
+      before,
+      after,
+      reworded,
+    );
   });
 
   /* ── What agents read ──────────────────────────────────────────────────── */

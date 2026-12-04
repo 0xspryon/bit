@@ -89,7 +89,7 @@ import {
 } from "@bit/contracts";
 import type { RecordedEvent } from "@bit/contracts";
 import { inconclusiveReasonWords } from "@bit/contracts";
-import { CONSTRAINT_NOTICE_SENDER } from "@bit/prompts";
+import { CONSTRAINT_NOTICE_SENDER, FACT_NOTICE_SENDER } from "@bit/prompts";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
@@ -917,9 +917,28 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     // is a few sentences, and the Event log is where a decline's sentence is kept.
     case "fact.written":
     case "fact.edited":
-    case "fact.retired": {
+    case "fact.retired":
+    case "fact.moved":
+    case "fact.kept":
+    case "fact.contradicted": {
       const fact = `“${text(event.payload, "body")}”`;
+      const where = (key: string): string => {
+        const path = text(event.payload, key);
+        return path === "" ? "the whole target" : path;
+      };
       const words: Record<typeof event.kind, readonly [string, string]> = {
+        "fact.moved": [
+          "Fact moved",
+          `The operator moved a fact from ${where("from")} to ${where("nodePath")}: ${fact}`,
+        ],
+        "fact.kept": [
+          "Fact kept",
+          `The operator kept a fact a check contradicted, as it reads: ${fact}`,
+        ],
+        "fact.contradicted": [
+          "Fact contradicted",
+          `Attempt ${text(event.payload, "attemptId")}, checking it, disagreed with a fact: ${fact} Its reason: ${text(event.payload, "reason")}`,
+        ],
         "fact.written": ["Fact written", `The operator wrote a fact: ${fact}`],
         "fact.edited": [
           "Fact edited",
@@ -932,6 +951,22 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       };
       const [headline, body] = words[event.kind];
       return { ...base, kind: event.kind, headline, body, outcome: null };
+    }
+    // A goal's links to the goals it reads (surface tree ST4).
+    case "goal.reads.linked":
+    case "goal.reads.unlinked": {
+      const linked = event.kind === "goal.reads.linked";
+      return {
+        ...base,
+        kind: event.kind,
+        headline: linked
+          ? "Goal reads another"
+          : "Goal stopped reading another",
+        body: linked
+          ? `The operator let goal ${text(event.payload, "readerGoalId")} read the observations of goal ${text(event.payload, "sourceGoalId")} as its own.`
+          : `The operator stopped goal ${text(event.payload, "readerGoalId")} reading the observations of goal ${text(event.payload, "sourceGoalId")}.`,
+        outcome: null,
+      };
     }
     // A target's constraints (surface tree ST3b-2): each move in words, under its own
     // kind, so a reader re-reads the constraints on it. The rule is quoted whole.
@@ -1809,7 +1844,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
               ? "Goal chat"
               : detail.sender === "constraints"
                 ? CONSTRAINT_NOTICE_SENDER
-                : "Planner",
+                : detail.sender === "facts"
+                  ? FACT_NOTICE_SENDER
+                  : "Planner",
         body: truncateNarration(detail.text),
         tool: null,
         toolName: null,

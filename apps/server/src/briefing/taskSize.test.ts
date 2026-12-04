@@ -32,6 +32,7 @@ import {
   type AttemptCaller,
 } from "../persistence/store";
 import { buildGoalBriefing, TASK_BRIEFING_MAX_CHARS } from "./goalBriefing";
+import { listReadableObservations } from "../mcp/plannerTools";
 
 /** Claude Code's inline limit for a tool answer (`R0`, agent-sdk 0.3.310). */
 const CLAUDE_CODE_INLINE_MAX = 50_000;
@@ -80,7 +81,14 @@ const tested = (path: string): ObservationAssetInput => ({
   relation: "tested",
 });
 
-const sizesAt = (intents: number, observationsEach: number) =>
+/** The large goal a linked reader reads (surface tree ST4 fix 1, RV-M1). */
+const SOURCE = "goal-source";
+
+/**
+ * The tasks at `intents` intents of `observationsEach` observations. Linked: those are the
+ * source goal's, and the reader has 5 intents of 2 of its own and reads the source.
+ */
+const sizesAt = (intents: number, observationsEach: number, linked = false) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -91,53 +99,74 @@ const sizesAt = (intents: number, observationsEach: number) =>
           goalId: GOAL,
           title: OBJECTIVE,
         });
-        for (let i = 0; i < intents; i += 1) {
-          const intentId = `intent-${String(i)}`;
-          yield* store.seedAttempt({
-            targetId: TARGET,
-            goalId: GOAL,
-            goal: OBJECTIVE,
-            intentId,
-            question: QUESTIONS[i % QUESTIONS.length] ?? "",
-            attemptId: `attempt-${intentId}`,
-            workerId: "worker-1",
-            harnessInstanceId: "claude-code",
-            providerId: "anthropic",
-            modelId: "claude-haiku-4-5",
-            modelOptions: null,
-            harnessSessionId: `ses_attempt-${intentId}`,
+        if (linked)
+          yield* openStartedGoal(store, HOST, {
+            operationId: "open-goal-source",
+            goalId: SOURCE,
+            title: "A large goal the reader reads.",
           });
-          const caller: AttemptCaller = {
-            _tag: "attempt",
-            callerScope: `${TARGET}/attempt-${intentId}`,
-            targetId: TARGET,
-            intentId,
-            attemptId: `attempt-${intentId}`,
-            harnessSessionId: `ses_attempt-${intentId}`,
-            workerId: "worker-1",
-            attemptFence: 0,
-          };
-          for (let j = 0; j < observationsEach; j += 1)
-            yield* store.recordObservation(
-              caller,
-              multiCaseInput({
-                operationId: `op-${String(i)}-${String(j)}`,
-                testedClaim: `The server recomputes the price of item ${String(j)} of intent ${String(i)} rather than trusting the cart body field.`,
-                outcome: j % 2 === 0 ? "negative" : "inconclusive",
-                resultLine: `result of op-${String(i)}-${String(j)}`,
-                untestedDimensions:
-                  j === 0
-                    ? [`Whether coupon ${String(i)} stacks with a sale price`]
-                    : [],
-                assets: [tested(`/cart/items/${String(i * 100 + j)}`)],
-              }),
-            );
-        }
-        yield* sql`UPDATE attempts SET status = 'succeeded', ended_at = 10`;
-        for (let i = 0; i < intents; i += 1)
-          yield* sql`UPDATE intents SET status = ${STATUSES[i % STATUSES.length] ?? "open"},
+        const seed = (
+          goalId: string,
+          prefix: string,
+          count: number,
+          each: number,
+        ) =>
+          Effect.gen(function* () {
+            for (let i = 0; i < count; i += 1) {
+              const intentId = `${prefix}intent-${String(i)}`;
+              yield* store.seedAttempt({
+                targetId: TARGET,
+                goalId,
+                goal: OBJECTIVE,
+                intentId,
+                question: QUESTIONS[i % QUESTIONS.length] ?? "",
+                attemptId: `attempt-${intentId}`,
+                workerId: "worker-1",
+                harnessInstanceId: "claude-code",
+                providerId: "anthropic",
+                modelId: "claude-haiku-4-5",
+                modelOptions: null,
+                harnessSessionId: `ses_attempt-${intentId}`,
+              });
+              const caller: AttemptCaller = {
+                _tag: "attempt",
+                callerScope: `${TARGET}/attempt-${intentId}`,
+                targetId: TARGET,
+                intentId,
+                attemptId: `attempt-${intentId}`,
+                harnessSessionId: `ses_attempt-${intentId}`,
+                workerId: "worker-1",
+                attemptFence: 0,
+              };
+              for (let j = 0; j < each; j += 1)
+                yield* store.recordObservation(
+                  caller,
+                  multiCaseInput({
+                    operationId: `${prefix}op-${String(i)}-${String(j)}`,
+                    testedClaim: `The server recomputes the price of item ${String(j)} of intent ${String(i)} rather than trusting the cart body field.`,
+                    outcome: j % 2 === 0 ? "negative" : "inconclusive",
+                    resultLine: `result of op-${String(i)}-${String(j)}`,
+                    untestedDimensions:
+                      j === 0
+                        ? [
+                            `Whether coupon ${String(i)} stacks with a sale price`,
+                          ]
+                        : [],
+                    assets: [tested(`/cart/items/${String(i * 100 + j)}`)],
+                  }),
+                );
+            }
+            yield* sql`UPDATE attempts SET status = 'succeeded', ended_at = 10`;
+            for (let i = 0; i < count; i += 1)
+              yield* sql`UPDATE intents SET status = ${STATUSES[i % STATUSES.length] ?? "open"},
                 claimed_by_attempt_id = NULL
-              WHERE id = ${`intent-${String(i)}`}`;
+              WHERE id = ${`${prefix}intent-${String(i)}`}`;
+          });
+        if (linked) {
+          yield* seed(SOURCE, "source-", intents, observationsEach);
+          yield* seed(GOAL, "", 5, 2);
+          yield* store.linkGoalRead(TARGET, GOAL, SOURCE);
+        } else yield* seed(GOAL, "", intents, observationsEach);
         // As the supervisor builds it: at the default ceiling, fitted.
         const built = yield* buildGoalBriefing(GOAL, undefined, {
           opening: OPENING,
@@ -196,6 +225,10 @@ const sizesAt = (intents: number, observationsEach: number) =>
           },
           rendered: built.rendered,
           listed: built.briefing.listed,
+          index: built.briefing.index.map((entry) => entry.observationId),
+          // What the left-out line sends the planner to (ST4 fix 1, RV-M1).
+          listObservations: (yield* listReadableObservations(store, GOAL))
+            .observations,
           observations: built.briefing.index.length,
           questions: built.briefing.openQuestions.length,
         };
@@ -275,6 +308,41 @@ describe("a planner's and a goal agent's task fit what Claude Code reads whole (
             `… ${String(intents - goalIntents)} more intents are not listed here`,
           ),
         });
+    }, 120_000);
+  }
+});
+
+describe("a reader linked to a large goal: its tasks still fit, and list_observations lists what its briefing left out (surface tree ST4 fix 1, RV-M1)", () => {
+  for (const [intents, observationsEach] of [
+    [20, 2],
+    [150, 2],
+    [400, 1],
+  ] as const) {
+    test(`source at ${String(intents)} intents`, async () => {
+      const sizes = await sizesAt(intents, observationsEach, true);
+      expect(sizes.main.length).toBeLessThan(CLAUDE_CODE_INLINE_MAX);
+      expect(sizes.challenger.length).toBeLessThan(CLAUDE_CODE_INLINE_MAX);
+      expect(sizes.goal.length).toBeLessThan(CLAUDE_CODE_INLINE_MAX);
+      expect(sizes.observations).toBe(intents * observationsEach + 10);
+      const listed = new Set(sizes.listed?.observationIds ?? sizes.index);
+      const cut = sizes.index.filter((id) => !listed.has(id));
+      if (intents >= 150) {
+        expect(cut.length).toBeGreaterThan(0);
+        expect(sizes.rendered).toContain(
+          `… ${String(cut.length)} more observations are not listed here, so that this task reaches you in one piece: list_observations lists every one`,
+        );
+      }
+      // Every observation the briefing indexes — the cut ones included — is in the read its
+      // left-out line names, and the source goal's each name the source.
+      const read = new Map(
+        sizes.listObservations.map((each) => [each.observation_id, each]),
+      );
+      expect(sizes.index.filter((id) => !read.has(id))).toEqual([]);
+      expect(read.size).toBe(sizes.index.length);
+      const fromSource = [...read.values()].filter(
+        (each) => each.goal_id === SOURCE,
+      );
+      expect(fromSource.length).toBe(intents * observationsEach);
     }, 120_000);
   }
 });

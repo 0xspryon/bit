@@ -163,8 +163,18 @@ export const AttemptEndView = Schema.Struct({
   result: Schema.optionalKey(AttemptResult),
   /** What it saw of each declared marker, for a finding intent's end that reported them. */
   markerResults: Schema.optionalKey(Schema.Array(MarkerResult)),
+  /**
+   * The operator fact this end disagreed with an earlier version of (surface tree ST4 fix 1):
+   * the fact's words changed while the check ran, so the fact was not marked. Absent for
+   * any other end.
+   */
+  outdatedFactId: Schema.optionalKey(Schema.String),
 });
 export type AttemptEndView = typeof AttemptEndView.Type;
+
+/** What an end that disagreed with an earlier version of a fact says of it (ST4 fix 1). */
+export const outdatedFactLine = (factId: string): string =>
+  `It disagreed with an earlier version of fact ${factId}: the operator changed the fact while this check ran, so the fact is not marked.`;
 
 const LAST_WORDS =
   "Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call.";

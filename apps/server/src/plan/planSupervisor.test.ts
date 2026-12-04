@@ -96,7 +96,6 @@ import {
 } from "@bit/prompts";
 import {
   FACTS_HEADING,
-  factsBlock,
   renderScopeBlock,
   BUTLER_UNFINISHED_LINE,
   roundOpeningSection,
@@ -104,6 +103,7 @@ import {
   taskReadyMessage,
 } from "@bit/prompts";
 import { openStartedGoal } from "../persistence/fixtures";
+import { bodiesBlock, idsOut } from "../fixture/factBodies";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -3292,10 +3292,14 @@ describe("a round runs its chain", () => {
     // Every stage's system prompt holds the target's facts as they stood when it was built
     // (findings loop F2): the first challenger the one approved before the round, the later
     // stages the one approved while it ran as well. Exactly once each.
-    expect(recorder.systemPrompts[0]).toContain(factsBlock(["FACT ONE."]));
+    expect(idsOut(recorder.systemPrompts[0] ?? "")).toContain(
+      bodiesBlock(["FACT ONE."]),
+    );
     expect(recorder.systemPrompts[0]).not.toContain("FACT TWO.");
     for (const later of recorder.systemPrompts.slice(1)) {
-      expect(later).toContain(factsBlock(["FACT ONE.", "FACT TWO."]));
+      expect(idsOut(later ?? "")).toContain(
+        bodiesBlock(["FACT ONE.", "FACT TWO."]),
+      );
       expect((later ?? "").split(FACTS_HEADING)).toHaveLength(2);
     }
     // Each stage on its own endpoint: two challengers, then the planner endpoint.

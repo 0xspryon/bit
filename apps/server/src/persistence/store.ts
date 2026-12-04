@@ -165,11 +165,18 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
-import { makeSurfaceOperations, type SurfaceOperations } from "./surfaceStore";
+import {
+  makeGoalReadsOperations,
+  type GoalReadsOperations,
+} from "./goalReadsStore";
+import {
+  makeSurfaceOperations,
+  type SurfaceOperations,
+  type TreeChange,
+} from "./surfaceStore";
 import {
   GOAL_ENDED_PROPOSAL_REMARK,
   makeConstraintOperations,
-  type ConstraintChange,
   type ConstraintOperations,
 } from "./constraintStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
@@ -355,11 +362,13 @@ export class RoundIntentRefused extends Schema.TaggedError<RoundIntentRefused>()
  * - `linked_intents` — a finding intent that links no exploration intent, one that is not
  *   an exploration intent of this goal, or one with no observation yet.
  * - `statement` — a fact-check intent with nothing to check.
+ * - `fact` — a fact-check intent naming a fact that is not an approved fact of the target
+ *   (surface tree ST4).
  */
 export class IntentKindRefused extends Schema.TaggedError<IntentKindRefused>()(
   "IntentKindRefused",
   {
-    reason: Schema.Literals(["markers", "linked_intents", "statement"]),
+    reason: Schema.Literals(["markers", "linked_intents", "statement", "fact"]),
     detail: Schema.String,
   },
 ) {
@@ -1787,11 +1796,11 @@ export type TriageSettled = {
       readonly _tag: "recorded";
       readonly result: RecordObservationResult;
       /**
-       * Constraints that followed a gRPC re-declaration when this settlement recorded the
-       * observation (ST3b-2 review 1, M1): told once by whoever waits on the triage. Absent
-       * on a replay, which wrote nothing.
+       * Constraints and facts (surface tree ST4) that followed a gRPC re-declaration when
+       * this settlement recorded the observation (ST3b-2 review 1, M1): told once by whoever
+       * waits on the triage. Absent on a replay, which wrote nothing.
        */
-      readonly constraintChanges?: readonly ConstraintChange[];
+      readonly treeChanges?: readonly TreeChange[];
     }
   /** A positive result's triage (findings loop F5): the attempt's end, as it was written. */
   | { readonly _tag: "ended"; readonly result: EndAttemptResult }
@@ -2541,6 +2550,18 @@ const AttemptRow = Schema.Struct({
    * deletes the constraint: the row then names one that no longer exists.
    */
   end_constraint_id: Schema.NullOr(Schema.String),
+  /**
+   * The revision of the fact its `fact_check` intent names, as the fact stood when it
+   * started (surface tree ST4 fix 1, migration 0048): what a disagreeing end is checked
+   * against before it marks the fact. Null when its intent names no fact, and for an
+   * attempt started before it.
+   */
+  fact_revision: Schema.NullOr(Schema.Int),
+  /**
+   * The fact a disagreeing end did not mark because its words had changed since the attempt
+   * started (0048): the end disagreed with an earlier version. Null otherwise.
+   */
+  end_outdated_fact_id: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -3203,7 +3224,7 @@ const makeStore = Effect.fnUntraced(function* () {
               chain_run, chain_index, worker, resumed_from, definition_id,
               started_automatically, folder, continues_attempt_id, reopen_refused,
               facts_revision, compaction_resend, compaction_handoff_after,
-              worker_observations)
+              worker_observations, fact_revision)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -3216,7 +3237,11 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.folder ?? null}, ${input.continuesAttemptId ?? null},
                     ${input.reopenRefused ?? null}, ${input.factsRevision ?? null},
                     ${compaction.resendState ? 1 : 0}, ${compaction.handOffAfter},
-                    ${input.workerObservations ?? null})
+                    ${input.workerObservations ?? null},
+                    -- The fact its fact_check intent names, as it stands now (ST4 fix 1).
+                    (SELECT MAX(h.revision) FROM fact_history AS h
+                       JOIN intents AS i ON i.fact_id = h.fact_id
+                      WHERE i.id = ${input.intentId}))
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -3454,8 +3479,6 @@ const makeStore = Effect.fnUntraced(function* () {
   const briefSetOperations = yield* makeBriefSetOperations({ appendEvent });
   /** This target's skills (`skillSetStore.ts`, findings loop F3). */
   const skillSetOperations = yield* makeSkillSetOperations();
-  /** This target's facts (`factStore.ts`, findings loop F2). */
-  const factOperations = yield* makeFactOperations({ appendEvent });
   /** Triage reads, runs and the operator's actions (`triageStore.ts`, findings loop F4). */
   const triageOperations = yield* makeTriageOperations({ appendEvent });
   /** A planner round's stages, drafts and suggestions (`chainStore.ts`). */
@@ -3479,12 +3502,24 @@ const makeStore = Effect.fnUntraced(function* () {
   const windDownOperations = yield* makeWindDownOperations({ appendEvent });
   /** A session's compactions, recorded once each (`compactionStore.ts`, findings loop PC). */
   const compactionOperations = yield* makeCompactionOperations();
+  /** Which goals' observations a goal reads as its own (`goalReadsStore.ts`, ST4). */
+  const goalReadsOperations = yield* makeGoalReadsOperations({ appendEvent });
   /** The surface tree: nodes, operations and templates (`surfaceStore.ts`, surface tree ST1). */
-  const surfaceOperations = yield* makeSurfaceOperations({ appendEvent });
+  const surfaceOperations = yield* makeSurfaceOperations({
+    appendEvent,
+    readableGoals: goalReadsOperations.readableGoals,
+  });
   /** This target's constraints (`constraintStore.ts`, surface tree ST3b-2). */
   const constraintOperations = yield* makeConstraintOperations({
     appendEvent,
     surface: surfaceOperations,
+  });
+  /** This target's facts (`factStore.ts`, findings loop F2; on nodes, surface tree ST4). */
+  const factOperations = yield* makeFactOperations({
+    appendEvent,
+    surface: surfaceOperations,
+    // Declared further down this generator; called only once the store is built.
+    targetScope: (targetId) => targetScope(targetId),
   });
 
   /**
@@ -4301,7 +4336,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
     // Its asset links (goal port G1), after the observation row for the foreign
     // key: an asset not yet recorded is recorded here, with its discovery.
-    const { linked, constraintChanges } = yield* linkObservationAssets(
+    const { linked, treeChanges } = yield* linkObservationAssets(
       { ...worker, _tag: "attempt", attemptFence: 0 },
       {
         observationId,
@@ -4383,7 +4418,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
     // Constraints that followed a gRPC re-declaration (ST3b-2 review 1, M1) ride beside the
     // result, never in it: the receipt replays the result, and the caller tells them once.
-    return { result, constraintChanges };
+    return { result, treeChanges };
   });
 
   /** One call's receipt, in the transaction that made its result. */
@@ -4446,7 +4481,7 @@ const makeStore = Effect.fnUntraced(function* () {
             yield* checkAttemptAuthority(worker);
             yield* refuseContradictingOperations(worker, input);
 
-            const { result, constraintChanges } = yield* insertObservation(
+            const { result, treeChanges } = yield* insertObservation(
               worker,
               input,
               recordedAt,
@@ -4459,9 +4494,9 @@ const makeStore = Effect.fnUntraced(function* () {
               result,
               recordedAt,
             });
-            return constraintChanges.length === 0
+            return treeChanges.length === 0
               ? result
-              : { ...result, constraintChanges };
+              : { ...result, treeChanges };
           }),
         )
         .pipe(
@@ -4754,7 +4789,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   cause: outcome.cause,
                   detail: triagePendingDetail(outcome.cause),
                 };
-          const { result, constraintChanges } = yield* insertObservation(
+          const { result, treeChanges } = yield* insertObservation(
             {
               callerScope: row.caller_scope,
               targetId: row.target_id,
@@ -4808,7 +4843,7 @@ const makeStore = Effect.fnUntraced(function* () {
             _tag: "recorded" as const,
             triageId,
             result,
-            constraintChanges,
+            treeChanges,
             ...base,
           };
         }),
@@ -5261,6 +5296,43 @@ const makeStore = Effect.fnUntraced(function* () {
       ${write.key}, ${worker.callerScope}, 'end_attempt', ${input.operationId},
       ${write.requestHash}, ${JSON.stringify(result)}, ${write.endedAt}
     )`.pipe(Effect.mapError(asDatabaseError("transaction")));
+    /*
+     * A check of an operator fact that disagreed with it (surface tree ST4): `not_confirmed`
+     * with a negative verdict — an inconclusive one could not decide — marks the fact the
+     * intent names contradicted, in this end's transaction, with the end's reason as its
+     * one line. Nothing else follows from a result: a confirmed check approves nothing and
+     * clears no mark; the operator decides. The workers the fact reaches are told once the
+     * end is announced (`RunSupervisor`, from `AttemptEnds`).
+     */
+    if (checked.result === "not_confirmed" && verdict === "negative") {
+      const named = yield* sql<{
+        fact_id: string | null;
+        fact_revision: number | null;
+      }>`SELECT i.fact_id AS fact_id, a.fact_revision AS fact_revision
+          FROM intents AS i JOIN attempts AS a ON a.intent_id = i.id
+          WHERE a.id = ${worker.attemptId}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      const factId = named[0]?.fact_id ?? null;
+      // Only the words it checked (ST4 fix 1, RV-M2): a fact the operator edited while the
+      // check ran is not marked, and the end records that it disagreed with an earlier one.
+      if (factId !== null) {
+        const marked = yield* factOperations.markContradictedWithin({
+          targetId: worker.targetId,
+          factId,
+          attemptId: worker.attemptId,
+          intentId: worker.intentId,
+          reason: checked.reason,
+          at: write.endedAt,
+          checkedRevision: named[0]?.fact_revision ?? null,
+        });
+        if (marked === "outdated")
+          yield* sql`UPDATE attempts SET end_outdated_fact_id = ${factId}
+              WHERE id = ${worker.attemptId}`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+      }
+    }
     // The intent's history line (subject: the intent), as the chain's events are.
     yield* appendEvent({
       kind: "intent.attempt_ended",
@@ -6023,7 +6095,7 @@ const makeStore = Effect.fnUntraced(function* () {
       if (input.links.length === 0)
         return {
           linked: [] as LinkedAssetResult[],
-          constraintChanges: [] as readonly ConstraintChange[],
+          treeChanges: [] as readonly TreeChange[],
         };
       const assets = new Map<
         string,
@@ -6162,7 +6234,7 @@ const makeStore = Effect.fnUntraced(function* () {
       }
       // The nodes it is recorded on (surface tree ST1): each link's declared operations, or
       // the node its asset hangs on. In this transaction, like the links above.
-      const constraintChanges = yield* surfaceOperations.linkObservationNodes({
+      const treeChanges = yield* surfaceOperations.linkObservationNodes({
         targetId: worker.targetId,
         observationId: input.observationId,
         links: input.links.flatMap((link) => {
@@ -6182,7 +6254,7 @@ const makeStore = Effect.fnUntraced(function* () {
         }),
         at: input.recordedAt,
       });
-      return { linked, constraintChanges };
+      return { linked, treeChanges };
     });
 
   /**
@@ -6648,9 +6720,9 @@ const makeStore = Effect.fnUntraced(function* () {
           });
 
           // Beside the result, never in the receipt (ST3b-2 review 1, M1).
-          return placed.constraintChanges.length === 0
+          return placed.treeChanges.length === 0
             ? result
-            : { ...result, constraintChanges: placed.constraintChanges };
+            : { ...result, treeChanges: placed.treeChanges };
         }),
       )
       .pipe(
@@ -7157,10 +7229,18 @@ const makeStore = Effect.fnUntraced(function* () {
             detail: `anchor '${anchorId}' is ${what} and cannot anchor an intent. Only a recorded observation may anchor one, never an intent, a goal or a hint, because an intent anchored to another intent is speculation about speculation. Leave anchorObservationIds empty for a new top-level direction.`,
           });
         }
-        if (kinds.as_observation_goal !== input.goalId) {
+        // Its own goal's, or a goal it reads (surface tree ST4): a linked goal's
+        // observations are the reader's at the same level as its own, and anchoring an
+        // intent of the reader on one writes nothing of the other goal's.
+        const readable =
+          kinds.as_observation_goal === input.goalId ||
+          (yield* goalReadsOperations.readableGoals(input.goalId)).includes(
+            kinds.as_observation_goal ?? "",
+          );
+        if (!readable) {
           return yield* new MutationError({
             reason: "invalid",
-            detail: `anchor '${anchorId}' is an observation under goal ${kinds.as_observation_goal}, and this intent is under goal ${input.goalId}; an intent anchors to evidence from its own goal`,
+            detail: `anchor '${anchorId}' is an observation under goal ${kinds.as_observation_goal}, and this intent is under goal ${input.goalId}; an intent anchors to evidence from its own goal or a goal it reads`,
           });
         }
       }
@@ -7217,17 +7297,31 @@ const makeStore = Effect.fnUntraced(function* () {
       const kind: IntentKind = input.kind ?? "exploration";
       const statement =
         kind === "fact_check" ? (input.statement ?? "").trim() : "";
+      // The operator fact a fact check tests (surface tree ST4), checked by `checkIntentKind`.
+      const factId =
+        kind === "fact_check" ? (input.factId ?? "").trim() || null : null;
+      // The host's path has no kind check of its own: a fact id that is not an approved
+      // fact here is refused, not left to the foreign key (a round's add never gets here
+      // with one: `checkIntentKind` refused it first).
+      if (
+        factId !== null &&
+        !(yield* factOperations.isApprovedFact(host.targetId, factId))
+      )
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: `fact_id '${factId}' is not an approved fact of this target; nothing was created`,
+        });
       yield* sql`INSERT INTO intents (
               id, goal_id, target_id, question, created_at, addresses_dimension,
               status, suggested_instance_id, suggested_model, suggested_model_options,
-              kind, statement
+              kind, statement, fact_id
             ) VALUES (
               ${input.intentId}, ${input.goalId}, ${host.targetId},
               ${input.question}, ${createdAt}, ${addressesDimensionId},
               'open', ${input.suggestedInstanceId ?? null},
               ${input.suggestedModel ?? null},
               ${suggestedOptions === null ? null : JSON.stringify(suggestedOptions)},
-              ${kind}, ${statement === "" ? null : statement}
+              ${kind}, ${statement === "" ? null : statement}, ${factId}
             )`.pipe(Effect.mapError(asDatabaseError("transaction")));
       // What a finding intent declares before any worker runs: its markers, in order, and
       // the exploration intents it builds on. Written once, here; no path edits them.
@@ -7763,11 +7857,13 @@ const makeStore = Effect.fnUntraced(function* () {
    *   Closure is not required: a finding intent may build on an exploration that is still
    *   open, but never on one nothing was recorded under — there would be nothing to build
    *   on. Links to another goal's intents arrive with reads across goals (F8).
-   * - **fact_check** — a statement to check.
+   * - **fact_check** — a statement to check, and, when it names one, an approved fact of
+   *   this target (surface tree ST4).
    * - any other kind carries nothing more.
    */
   const checkIntentKind = Effect.fnUntraced(function* (
     goalId: string,
+    targetId: string,
     input: AddIntentInput,
   ) {
     const kind = input.kind ?? "exploration";
@@ -7777,6 +7873,15 @@ const makeStore = Effect.fnUntraced(function* () {
           reason: "statement",
           detail:
             "statement is empty: say what is to be checked as one statement a worker can confirm or fail to confirm with a handful of requests. Nothing was created",
+        });
+      const factId = (input.factId ?? "").trim();
+      if (
+        factId !== "" &&
+        !(yield* factOperations.isApprovedFact(targetId, factId))
+      )
+        return yield* new IntentKindRefused({
+          reason: "fact",
+          detail: `fact_id '${factId}' is not an approved fact of this target: name one by its id as your FACTS block or read_facts prints it, or leave fact_id out when the statement is not one of the operator's facts. Nothing was created`,
         });
       return;
     }
@@ -7896,7 +8001,7 @@ const makeStore = Effect.fnUntraced(function* () {
             });
           }
           // What its kind must carry (findings loop F5), before anything is written.
-          yield* checkIntentKind(planner.goalId, input);
+          yield* checkIntentKind(planner.goalId, planner.targetId, input);
         }),
         afterDimension: (addressesDimensionId) =>
           Effect.gen(function* () {
@@ -9340,7 +9445,8 @@ const makeStore = Effect.fnUntraced(function* () {
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
               chain_run, chain_index, worker, definition_id, folder, facts_revision,
-              compaction_resend, compaction_handoff_after, worker_observations)
+              compaction_resend, compaction_handoff_after, worker_observations,
+              fact_revision)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -9353,7 +9459,10 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.factsRevision ?? null},
                     ${replacementCompaction.resendState ? 1 : 0},
                     ${replacementCompaction.handOffAfter},
-                    ${input.workerObservations ?? null})`.pipe(
+                    ${input.workerObservations ?? null},
+                    (SELECT MAX(h.revision) FROM fact_history AS h
+                       JOIN intents AS i ON i.fact_id = h.fact_id
+                      WHERE i.id = ${replaced.intent_id}))`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           if (input.constraints !== undefined)
@@ -14187,6 +14296,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...briefSetOperations,
     ...skillSetOperations,
     ...factOperations,
+    ...goalReadsOperations,
     ...constraintOperations,
     surfaceNodeOrder: surfaceOperations.surfaceNodeOrder,
     surfaceTree: surfaceOperations.surfaceTree,
@@ -14458,6 +14568,7 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
+    GoalReadsOperations &
     ConstraintOperations &
     Omit<
       SurfaceOperations,

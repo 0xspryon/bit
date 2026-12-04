@@ -31,6 +31,7 @@ export * from "./intentKind";
 export * from "./inconclusiveReason";
 export * from "./goal";
 export * from "./goalSettings";
+export * from "./goalReads";
 export * from "./plan";
 export * from "./plannerChannels";
 export * from "./goalAgent";

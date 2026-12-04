@@ -131,7 +131,6 @@ import {
   WORKER_BRIEF,
   WORKER_ASSET_LINKS_PROTOCOL,
   FACTS_HEADING,
-  factsBlock,
   WORKER_DATA_RULE,
   attemptSteerMessage,
   renderWhatChanged,
@@ -147,6 +146,7 @@ import {
   WORKER_READ_FIRST,
   workerPulledReads,
 } from "@bit/prompts";
+import { bodiesBlock, idsOut } from "../fixture/factBodies";
 
 const directories: string[] = [];
 /** bit's skill folders are read-only (`skills/skillStore.ts`): writable again, to remove. */
@@ -9366,8 +9366,9 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
 describe("a worker is told the facts its attempt started under (findings loop F2)", () => {
   const write = (world: World, body: string) =>
     onStore(world, (store) => store.writeFact(TARGET, body));
+  // Fact ids read as `[id]` (surface tree ST4): the facts are written by their words.
   const promptOf = (world: World, sessionId: string) =>
-    world.fake.session(sessionId).systemPrompt ?? "";
+    idsOut(world.fake.session(sessionId).systemPrompt ?? "");
   const stampsOf = async (world: World, intentId: string) =>
     (await attemptsOf(world, intentId)).map((row) => row.facts_revision);
 
@@ -9378,7 +9379,9 @@ describe("a worker is told the facts its attempt started under (findings loop F2
       const bare = await world.run(
         Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
       );
-      expect(promptOf(world, bare.harnessSessionId)).toContain(factsBlock([]));
+      expect(promptOf(world, bare.harnessSessionId)).toContain(
+        bodiesBlock([], 0),
+      );
       expect(await stampsOf(world, intentId)).toEqual([0]);
       await world.run(
         Effect.flatMap(RunSupervisor, (s) => s.stop(bare.attemptId, "Enough.")),
@@ -9394,7 +9397,7 @@ describe("a worker is told the facts its attempt started under (findings loop F2
         Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
       );
       expect(promptOf(world, next.harnessSessionId)).toContain(
-        factsBlock(["FACT ONE.", "FACT TWO."]),
+        bodiesBlock(["FACT ONE.", "FACT TWO."], 0),
       );
       expect(await stampsOf(world, intentId)).toEqual([0, 2]);
     } finally {
@@ -9415,7 +9418,7 @@ describe("a worker is told the facts its attempt started under (findings loop F2
         await write(world, "FACT ONE.");
         const paused = await pausedAttempt(world, intentId);
         expect(promptOf(world, paused.harnessSessionId)).toContain(
-          factsBlock(["FACT ONE."]),
+          bodiesBlock(["FACT ONE."], 0),
         );
         // Approved while it was held: the target moves on, the attempt's premises do not.
         await write(world, "FACT TWO.");
@@ -9424,7 +9427,7 @@ describe("a worker is told the facts its attempt started under (findings loop F2
           reopenable,
         );
         const prompt = promptOf(world, resumed.harnessSessionId);
-        expect(prompt).toContain(factsBlock(["FACT ONE."]));
+        expect(prompt).toContain(bodiesBlock(["FACT ONE."], 0));
         expect(prompt).not.toContain("FACT TWO.");
         expect(await stampsOf(world, intentId)).toEqual([1, 1]);
         expect(
@@ -9508,7 +9511,7 @@ describe("a worker is told the facts its attempt started under (findings loop F2
           expect(copied.facts_revision).toBeNull();
         } else {
           // A new session reads the prompt it is given: the current set, stamped.
-          expect(prompt).toContain(factsBlock(["FACT ONE."]));
+          expect(prompt).toContain(bodiesBlock(["FACT ONE."], 0));
           expect(await stampsOf(world, intentId)).toEqual([null, 1]);
           expect(copied.facts_revision).toBe(1);
         }
@@ -9530,7 +9533,7 @@ describe("a worker is told the facts its attempt started under (findings loop F2
         workerIndex: 1,
       });
       expect(promptOf(world, other.harnessSessionId)).toContain(
-        factsBlock(["FACT ONE.", "FACT TWO."]),
+        bodiesBlock(["FACT ONE.", "FACT TWO."], 0),
       );
       expect(await stampsOf(world, intentId)).toEqual([1, 2]);
     } finally {
@@ -9554,9 +9557,177 @@ describe("a worker is told the facts its attempt started under (findings loop F2
       );
       const resumed = await resumedOk(world, intentId, paused.attemptId);
       expect(promptOf(world, resumed.harnessSessionId)).toContain(
-        factsBlock(["FACT ONE.", "FACT TWO."]),
+        bodiesBlock(["FACT ONE.", "FACT TWO."], 0),
       );
       expect(await stampsOf(world, intentId)).toEqual([2, 2]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});
+
+describe("a worker is told when a fact that reaches it changes, and when a check contradicts one (surface tree ST4)", () => {
+  const changedOf = (world: World, sessionId: string) =>
+    world.fake
+      .session(sessionId)
+      .prompts.filter((prompt) => prompt.text.includes('kind="facts-changed"'));
+  const tell = (
+    world: World,
+    change: Parameters<RunSupervisor["Service"]["tellFactChange"]>[1],
+  ) =>
+    world.run(
+      Effect.flatMap(RunSupervisor, (s) => s.tellFactChange(TARGET, change)),
+    );
+
+  test("a fact written, edited and retired while it runs is one preemptive message each, saying what now holds", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const one = await onStore(world, (store) =>
+        store.writeFact(TARGET, "FACT ONE."),
+      );
+      expect(one.notices).toEqual([
+        { attemptId: started.attemptId, intentId, what: "applies" },
+      ]);
+      expect(await tell(world, one)).toBe(1);
+      const edited = await onStore(world, (store) =>
+        store.editFact(TARGET, one.id, "FACT ONE, EDITED."),
+      );
+      expect(await tell(world, edited)).toBe(1);
+      const retired = await onStore(world, (store) =>
+        store.retireFact(TARGET, one.id),
+      );
+      expect(await tell(world, retired)).toBe(1);
+      const sent = changedOf(world, started.harnessSessionId);
+      expect(sent).toHaveLength(3);
+      expect(sent[0]?.text).toContain(
+        `Now applies to you:\nOn the whole target:\n- [${one.id}] FACT ONE.`,
+      );
+      expect(sent[1]?.text).toContain(
+        `Changed, and now reads:\nOn the whole target:\n- [${one.id}] FACT ONE, EDITED.`,
+      );
+      expect(sent[2]?.text).toContain(
+        `No longer applies to you:\n- [${one.id}] FACT ONE, EDITED.`,
+      );
+      expect(sent[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a change its start already covered is not told again: the worker began with that revision (ST4 fix 1, RV-L4: the review's mutant r4)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      // Written before the attempt starts: its instructions carry it.
+      const one = await onStore(world, (store) =>
+        store.writeFact(TARGET, "FACT ONE."),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // The same change arriving late, as if its notice had raced the start.
+      expect(
+        await tell(world, {
+          ...one,
+          notices: [
+            { attemptId: started.attemptId, intentId, what: "applies" },
+          ],
+        }),
+      ).toBe(0);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(0);
+      // A later change is told.
+      const edited = await onStore(world, (store) =>
+        store.editFact(TARGET, one.id, "FACT ONE, EDITED."),
+      );
+      expect(await tell(world, edited)).toBe(1);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(1);
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a fact check that ends disagreeing marks the fact it names, and a running worker the fact reaches is told the mark once the end is announced", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const fact = await onStore(world, (store) =>
+        store.writeFact(TARGET, "Users are numbered."),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // A fact check of the same goal, run elsewhere: its attempt is not this world's.
+      await onStore(world, (store) =>
+        store.seedAttempt({
+          targetId: TARGET,
+          goalId: "goal-1",
+          goal: "Coupons are single use.",
+          intentId: "int-check",
+          question: "Are users numbered?",
+          attemptId: "att-check",
+          workerId: "worker-check",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt",
+          modelOptions: null,
+          harnessSessionId: "ses_check",
+        }),
+      );
+      const database = new Database(huntPath(world));
+      database
+        .query(
+          "UPDATE intents SET kind = 'fact_check', statement = 'Users are numbered.', fact_id = ? WHERE id = 'int-check'",
+        )
+        .run(fact.id);
+      database.close();
+      const ended = await onStore(world, (store) =>
+        Effect.result(
+          store.recordAttemptEnd(
+            {
+              _tag: "attempt",
+              callerScope: callerScopeOf({
+                _tag: "attempt",
+                targetId: TARGET,
+                attemptId: "att-check",
+              }),
+              targetId: TARGET,
+              intentId: "int-check",
+              attemptId: "att-check",
+              harnessSessionId: "ses_check",
+              workerId: "worker-check",
+              attemptFence: 0,
+            },
+            {
+              operationId: "end-att-check",
+              verdict: "negative",
+              factCheckResult: "not_confirmed",
+              reason: "User 7 is named by a UUID.",
+              handoffSummary: "Read three users.",
+            },
+          ),
+        ),
+      );
+      expect(ended._tag).toBe("Success");
+      // Nothing is told before the end is announced, after its commit.
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(0);
+      await announceEnd(world, "att-check");
+      const told = await until(
+        async () => changedOf(world, started.harnessSessionId),
+        (sent) => sent.length === 1,
+      );
+      expect(told[0]?.text).toContain(
+        `Changed, and now reads:\nOn the whole target:\n- [${fact.id}] Users are numbered.\n  Contradicted by a check (attempt att-check): User 7 is named by a UUID.`,
+      );
+      await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }

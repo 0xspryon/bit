@@ -10,6 +10,7 @@
 import { Context, Effect, Layer, Option, PubSub, Schema } from "effect";
 
 import type { ConstraintChange } from "../persistence/constraintStore";
+import type { FactChange } from "../persistence/factStore";
 
 /** A steer into a running attempt (goal-loop slice 5a, decision 4). */
 export interface AttemptSteerInput {
@@ -361,3 +362,20 @@ export class ConstraintNotices extends Context.Service<
     ) => Effect.Effect<number>;
   }
 >()("bit/run/ConstraintNotices") {}
+
+/**
+ * Where a committed fact change the MCP side made is told to the workers it reaches (surface
+ * tree ST4): today one write, the facts a node holds following its endpoint to the gRPC
+ * method it turned out to be, as {@link ConstraintNotices} carries its rules. The operator's
+ * own fact writes are told by the HTTP routes, which hold the supervisor already.
+ */
+export class FactNotices extends Context.Service<
+  FactNotices,
+  {
+    /** Tells every running attempt the change names; answers how many took the message. */
+    readonly tell: (
+      targetId: string,
+      change: FactChange,
+    ) => Effect.Effect<number>;
+  }
+>()("bit/run/FactNotices") {}

@@ -1051,7 +1051,7 @@ const make = Effect.fnUntraced(function* () {
       Effect.flatMap((store) =>
         Effect.gen(function* () {
           const row = yield* store.goalSessionById(goalSessionId);
-          const facts = yield* store.approvedFactsAt(targetId);
+          const facts = yield* store.factsForGoalAgent(targetId);
           // Compactions of its harness session whose message is still to go (PC).
           const owed =
             row === undefined
@@ -1082,10 +1082,10 @@ const make = Effect.fnUntraced(function* () {
             ),
           ),
         );
-        const bodies = facts.facts.map((fact) => fact.body);
+        const given = facts.facts;
         if (row.factsRevision !== facts.revision)
           return Effect.succeed({
-            text: factsChangedMessage(bodies, row.factsRevision === null),
+            text: factsChangedMessage(given, row.factsRevision === null),
             revision: facts.revision,
             // The changed set, whole, is what a compaction owed it too.
             told: Effect.andThen(
@@ -1114,7 +1114,7 @@ const make = Effect.fnUntraced(function* () {
         const text = afterCompactionMessage(template, {
           session: {
             role: "goal-agent",
-            facts: bodies.length === 0 ? undefined : factsBlock(bodies),
+            facts: given.length === 0 ? undefined : factsBlock(given),
           },
           resendState: true,
         });
@@ -1981,7 +1981,7 @@ const make = Effect.fnUntraced(function* () {
                     resume !== undefined &&
                     (recorded?.factsRevision ?? null) === null
                       ? Effect.succeed(undefined)
-                      : store.approvedFactsAt(
+                      : store.factsForGoalAgent(
                           input.targetId,
                           resume === undefined
                             ? undefined
@@ -2011,10 +2011,7 @@ const make = Effect.fnUntraced(function* () {
               goalId: input.goalId,
               targetName,
               objective: goal.title,
-              factsBlock:
-                facts === undefined
-                  ? ""
-                  : factsBlock(facts.facts.map((fact) => fact.body)),
+              factsBlock: facts === undefined ? "" : factsBlock(facts.facts),
             },
           });
         }
