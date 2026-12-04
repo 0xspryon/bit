@@ -16,7 +16,14 @@ import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import Facts from "../../src/lib/screens/Facts.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, liveCursor, liveItem, ok, refused } from "../fakeServer";
+import {
+  FakeServer,
+  liveCursor,
+  liveItem,
+  ok,
+  refused,
+  unreachable,
+} from "../fakeServer";
 
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -677,6 +684,28 @@ describe("facts by node (surface tree ST4)", () => {
       '["acme-corp","users","att_newer"]',
     );
     expect(text('[role="status"]')).not.toContain("att_newer");
+  });
+
+  test("a Keep that reached no server loses its sentence at the next live re-read that answers: only the server's refusal is kept (ST4b fix 1, RV-L4)", async () => {
+    const { fake, clock } = await show(BY_NODE);
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    fake.onKeepFact = () => unreachable("connection refused");
+    click(button("Keep as is", '[data-part="contradicted"]'));
+    await settle();
+    expect(text('[role="status"]')).toContain(
+      "No server answered at this address.",
+    );
+    // A fact's record arrives, and the re-read it sets off answers: the server is there.
+    const reads = fake.countOf("facts");
+    fake.watch.send(
+      liveItem({ id: "record:m1", sequence: 1, kind: "fact.edited" }),
+    );
+    await settle();
+    clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS)[0]?.fire();
+    await settle();
+    expect(fake.countOf("facts")).toBe(reads + 1);
+    expect(text('[role="status"]')).not.toContain("No server answered");
   });
 
   test("the page shows a mark's reason whole, however long: only what agents read is cut (ST4 fix 1, ruling 3)", async () => {
