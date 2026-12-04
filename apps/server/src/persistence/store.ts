@@ -1181,6 +1181,8 @@ export interface StoredGoal {
   readonly pendingCriticalActions: number;
   /** Positives of the goal whose triage is pending (findings loop F4). */
   readonly triagePending: number;
+  /** Side-quests of the goal still proposed: the operator's to approve or decline (F8b). */
+  readonly sideQuestsWaiting: number;
   /**
    * Open intents whose newest attempt ended `uncertain` (bug-forge C1 fix 1, M1): nothing
    * has superseded an outcome bit could not learn, so they wait on the operator's look.
@@ -1213,19 +1215,25 @@ export interface StoredWindDown {
  * goal header, the Chat tab's dot and Agent sessions' Needs you all read
  * {@link StoredGoal.attention}, which is this, and nothing derives it again.
  *
- * Today it is on when more than half of the goal's open intents — `proposed`, `open` or
- * `claimed`, the ones not yet settled — are `proposed` and so await the operator's approval.
- * Approvals count only on a **running** goal (A8: "a running goal can also be waiting on
- * you"): a paused goal starts nothing, and an ended one never will. A planner question and a
- * critical action count on a **paused** goal too (bug-forge B fix 1, settled): each is the
- * operator's to answer whether the goal runs or not, and the goal chat stays open on a pause.
+ * It is on when more than half of the goal's open intents — `proposed`, `open` or `claimed`,
+ * the ones not yet settled — are `proposed` and so await the operator's approval. Approvals
+ * count only on a **running** goal (A8: "a running goal can also be waiting on you"): a paused
+ * goal starts nothing, and an ended one never will. A side-quest is not one of them, on
+ * either side of the count: it is not the goal's own work.
  *
- * It is also on while a **planner question** waits on the operator (goal-loop slice 4b): a
- * round's main agent asked with `ask_operator` and nobody has answered yet. A question holds
- * nothing back, but it is the operator's to answer, so it asks for attention.
+ * It is also on, on a running or a **paused** goal (bug-forge B fix 1, settled), while any of
+ * these waits on the operator — each is the operator's to answer whether the goal runs or not:
  *
- * Later slices add their reasons here, and only here: a goal-agent critical-action question
- * (slice 6).
+ * - a **planner question** (goal-loop slice 4b): a round's main agent asked with
+ *   `ask_operator` and nobody has answered yet;
+ * - a **critical action** a goal-agent session asked for (slice 6a);
+ * - a **positive whose triage is pending** (findings loop F4);
+ * - a **side-quest still proposed** (findings loop F8b fix 1, RV-M2), whatever its share of
+ *   the goal's intents: nothing but the operator moves it — the planner does not — so a
+ *   single one beside many open intents still asks. An ended goal's never does: like any
+ *   ended goal it needs nothing, and its side-quest stays in its Intents tab, proposed, where
+ *   the operator may only decline it (0046's rule: what an ended goal leaves undecided is the
+ *   operator's, and nothing is run under it).
  */
 export const goalAttention = (
   status: GoalStatus,
@@ -1234,12 +1242,15 @@ export const goalAttention = (
   pendingCriticalActions = 0,
   /** Positives whose triage is pending (findings loop F4): the operator's to settle. */
   triagePending = 0,
+  /** Side-quests still proposed (findings loop F8b fix 1): the operator's to answer. */
+  sideQuestsWaiting = 0,
 ): GoalAttention => {
   if (status !== "running" && status !== "paused")
     return { needed: false, reasons: [] };
   const reasons: GoalAttention["reasons"][number][] = [];
-  const open = counts.proposed + counts.open + counts.claimed;
-  if (status === "running" && open > 0 && counts.proposed * 2 > open)
+  const proposed = counts.proposed - sideQuestsWaiting;
+  const open = proposed + counts.open + counts.claimed;
+  if (status === "running" && open > 0 && proposed * 2 > open)
     reasons.push("approvals");
   if (openPlannerQuestions > 0) reasons.push("planner_questions");
   // A critical action a goal-agent session asked for (slice 6a), until it is answered.
@@ -1247,6 +1258,8 @@ export const goalAttention = (
   // A positive the triager could not check (findings loop F4): bit does not retry on its
   // own, so this is the only thing that surfaces it, running or paused.
   if (triagePending > 0) reasons.push("triage_pending");
+  // A side-quest waiting for the operator (F8b fix 1, RV-M2), running or paused.
+  if (sideQuestsWaiting > 0) reasons.push("side_quests");
   return { needed: reasons.length > 0, reasons };
 };
 
@@ -2134,6 +2147,7 @@ const GoalRow = Schema.Struct({
   open_questions_count: Schema.Int,
   pending_critical_count: Schema.Int,
   triage_pending_count: Schema.Int,
+  side_quest_count: Schema.Int,
   unknown_outcome_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
@@ -2198,6 +2212,10 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        INNER JOIN intents AS held ON held.id = observation_triage.intent_id
       WHERE held.goal_id = goals.id
         AND observation_triage.status = 'pending') AS triage_pending_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'proposed'
+       AND json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
+    ) AS side_quest_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status IN ('open', 'claimed')
        AND (SELECT latest.status FROM attempts AS latest
@@ -2273,10 +2291,12 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
       row.open_questions_count,
       row.pending_critical_count,
       row.triage_pending_count,
+      row.side_quest_count,
     ),
     openPlannerQuestions: row.open_questions_count,
     pendingCriticalActions: row.pending_critical_count,
     triagePending: row.triage_pending_count,
+    sideQuestsWaiting: row.side_quest_count,
     unknownOutcomes: row.unknown_outcome_count,
     updatedAt: row.updated_at,
   };
@@ -11555,6 +11575,8 @@ const makeStore = Effect.fnUntraced(function* () {
     open_count: Schema.Int,
     claimed_count: Schema.Int,
     open_questions_count: Schema.Int,
+    /** The goal's side-quests still proposed (F8b fix 1). */
+    side_quest_count: Schema.Int,
     /** The goal's critical actions waiting on the operator, every session's. */
     goal_critical_count: Schema.Int,
     /** This session's own. */
@@ -11587,6 +11609,10 @@ const makeStore = Effect.fnUntraced(function* () {
                  (SELECT COUNT(*) FROM planner_questions
                    WHERE planner_questions.goal_id = g.id
                      AND planner_questions.state = 'open') AS open_questions_count,
+                 (SELECT COUNT(*) FROM intents WHERE intents.goal_id = g.id
+                    AND intents.status = 'proposed'
+                    AND json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
+                 ) AS side_quest_count,
                  (SELECT COUNT(*) FROM goal_critical_actions c
                    WHERE c.goal_id = g.id AND c.state = 'pending') AS goal_critical_count,
                  (SELECT COUNT(*) FROM goal_critical_actions c
@@ -11645,6 +11671,8 @@ const makeStore = Effect.fnUntraced(function* () {
             },
             row.open_questions_count,
             row.goal_critical_count,
+            0,
+            row.side_quest_count,
           )
         : { needed: false, reasons: [] },
     }));

@@ -1,14 +1,16 @@
 /**
  * Side-quests on the Intents tab (findings loop F8b), drawn: the side-quest mark on the row
  * with the planner's why, the proposal's Decline… (the one closing word of a proposal), the
- * decline dialog, the Declined status, the widen-definition hint on an approved one, and an
- * ended goal's proposal left to the operator to decline.
+ * decline dialog, the Declined status, the widen-definition hint on an approved one, an
+ * ended goal's proposal left to the operator to decline, and — fix 1, RV-M2 — the side-quests
+ * waiting named in Needs your attention and counted on the Intents tab.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { SIDE_QUEST_WIDEN_HINT, type IntentView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
+import { attentionLine } from "../../src/lib/goalFormat";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import { FakeServer, goalView, intentView, ok } from "../fakeServer";
@@ -209,5 +211,79 @@ describe("after the operator's answer", () => {
     );
     expect(await menuEntries("i-sq")).toEqual(["Decline…"]);
     expect(row("i-open").querySelector(".row-menu")).toBeNull();
+  });
+});
+
+describe("Needs your attention (F8b fix 1, RV-M2)", () => {
+  test("the attention line names the side-quests waiting for you, not a proposed count", () => {
+    expect(
+      attentionLine({ openPlannerQuestions: 0, sideQuestsWaiting: 1 }),
+    ).toBe("Needs your attention · 1 side-quest waiting for you");
+    expect(
+      attentionLine({ openPlannerQuestions: 1, sideQuestsWaiting: 2 }),
+    ).toBe("Needs your attention · 1 question · 2 side-quests waiting for you");
+  });
+
+  test("the Goals list says so on a running and a paused goal; an ended goal's row says nothing", async () => {
+    const fake = new FakeServer();
+    const waiting = {
+      attention: { needed: true, reasons: ["side_quests" as const] },
+      sideQuestsWaiting: 1,
+    };
+    const goals = [
+      goalView({ goalId: "g_run", status: "running", ...waiting }),
+      goalView({ goalId: "g_pause", status: "paused", ...waiting }),
+      goalView({ goalId: "g_end", status: "ended", sideQuestsWaiting: 1 }),
+    ];
+    fake.onGoals = () => ok({ goals });
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    // An ended goal's row may be filtered out of the list: then it says nothing either.
+    const rowText = (goalId: string) =>
+      text(
+        document.querySelector(`#goal-title-${goalId}`)?.closest("tr") ?? null,
+      );
+    expect(rowText("g_run")).toContain(
+      "Needs your attention · 1 side-quest waiting for you",
+    );
+    expect(rowText("g_pause")).toContain(
+      "Needs your attention · 1 side-quest waiting for you",
+    );
+    expect(rowText("g_end")).not.toContain("Needs your attention");
+  });
+
+  test("on the goal, the Intents tab counts the side-quests waiting; the Chat tab has no dot for them", async () => {
+    const fake = new FakeServer();
+    const goal = goalView({
+      goalId: "goal_1",
+      status: "running",
+      attention: { needed: true, reasons: ["side_quests"] },
+      sideQuestsWaiting: 1,
+      counts: { intents: 1, attempts: 0, observations: 0 },
+    });
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onIntents = () => ok({ intents: [sideQuest()] });
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "intents");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    const intentsTab = document.querySelector("#goal-tab-intents");
+    expect(
+      intentsTab?.querySelector(".count.waiting")?.getAttribute("aria-label"),
+    ).toBe("1 side-quest waiting for you");
+    expect(document.querySelector("#goal-tab-chat .dot")).toBeNull();
   });
 });

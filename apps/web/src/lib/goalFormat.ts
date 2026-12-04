@@ -1025,7 +1025,12 @@ export const sessionName = (
 
 export const attentionLine = (
   goal: Pick<GoalView, "openPlannerQuestions"> &
-    Partial<Pick<GoalView, "pendingCriticalActions" | "triagePending">>,
+    Partial<
+      Pick<
+        GoalView,
+        "pendingCriticalActions" | "triagePending" | "sideQuestsWaiting"
+      >
+    >,
 ): string => {
   const parts = [
     ...(goal.openPlannerQuestions > 0
@@ -1043,6 +1048,12 @@ export const attentionLine = (
     ...((goal.triagePending ?? 0) > 0
       ? [
           `${String(goal.triagePending)} ${goal.triagePending === 1 ? "positive" : "positives"} waiting for triage`,
+        ]
+      : []),
+    // A side-quest the planner proposed (findings loop F8b fix 1): only you move it.
+    ...((goal.sideQuestsWaiting ?? 0) > 0
+      ? [
+          `${String(goal.sideQuestsWaiting)} ${goal.sideQuestsWaiting === 1 ? "side-quest" : "side-quests"} waiting for you`,
         ]
       : []),
   ];

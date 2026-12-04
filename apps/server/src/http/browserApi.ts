@@ -928,6 +928,10 @@ const goalViewOf = (
   unknownOutcomes: goal.unknownOutcomes,
   // Positives only the operator moves (findings loop F4): the Intents tab's waiting count.
   ...(goal.triagePending > 0 ? { triagePending: goal.triagePending } : {}),
+  // Side-quests only the operator moves (findings loop F8b fix 1).
+  ...(goal.sideQuestsWaiting > 0
+    ? { sideQuestsWaiting: goal.sideQuestsWaiting }
+    : {}),
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,
