@@ -160,6 +160,8 @@ export class PlanRefused extends Schema.TaggedError<PlanRefused>()(
       "agent_unavailable",
       // Stop butler on a round whose butler stage is not running here (ST3c, B).
       "butler_not_running",
+      // Stop butler that lost the race to the butler's own end: nothing was stopped (fix 1).
+      "butler_already_ended",
     ]),
     detail: Schema.String,
   },

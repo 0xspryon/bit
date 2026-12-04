@@ -600,9 +600,11 @@ export class PlanSupervisor extends Context.Service<
      * interrupted and its row recorded `interrupted` with {@link STAGE_BUTLER_STOPPED} — not
      * finished — and the round carries on to its chain, whose main agent is told the butler
      * did not finish, so the notes wait for the next round's butler. Answers once the stage
-     * has ended. A stop racing the butler's own end is harmless: the stage's row is written
-     * once, by whichever came first. Refuses `butler_not_running` when no butler stage of
-     * that round is running in this process.
+     * has ended, from the moment the stage starts — its session opening or its tools being
+     * registered included (fix 1, RV-B1). A stop racing the butler's own end is harmless:
+     * the stage's row is written once, by whichever came first, and a stop that came second
+     * refuses `butler_already_ended` (fix 1, RV-N2). Refuses `butler_not_running` when no
+     * butler stage of that round is running in this process.
      */
     readonly stopButler: (roundId: string) => Effect.Effect<void, PlanRefused>;
   }
@@ -811,11 +813,19 @@ const make = Effect.fnUntraced(function* (options?: {
   /** Rounds a Stop round is interrupting, so a stage can say who stopped it. */
   const stopping = new Set<string>();
   /**
-   * Stop butler (ST3c, B): the butler stage's own fiber, by round, while it runs, and the
-   * rounds whose butler the operator stopped — what its stage's finalizer records.
+   * Stop butler (ST3c, B): the butler stage's own fiber, by round, while it runs, and
+   * whether the operator stopped it — what its stage's records read.
    */
-  const butlerFibers = new Map<string, Fiber.Fiber<StageResult, never>>();
-  const butlerStopped = new Set<string>();
+  const butlers = new Map<
+    string,
+    {
+      readonly fiber: Fiber.Fiber<StageResult, never>;
+      readonly store: ObservationStore["Service"];
+      stopped: boolean;
+    }
+  >();
+  const butlerStopped = (roundId: string): boolean =>
+    butlers.get(roundId)?.stopped === true;
 
   const goalClaim = (
     goalId: string,
@@ -1379,20 +1389,25 @@ const make = Effect.fnUntraced(function* (options?: {
       const serverName = bitMcpServerName(stageId);
       const registered = yield* Effect.result(
         Effect.acquireRelease(
-          harness.registerMcpServer(session.id, serverName, {
-            url:
-              plan.kind === "main"
-                ? urls.plannerMcp
-                : plan.kind === "butler"
-                  ? urls.butlerMcp
-                  : urls.challengerMcp,
-            headers: {
-              authorization: Redacted.make(
-                `Bearer ${Redacted.value(credential.token)}`,
-              ),
-            },
-            directory: planning,
-          }),
+          // Interruptible, unlike an acquire's default (ST3c fix 1, RV-B1): a stop while a
+          // harness is slow to take the registration ends the stage then — its session is
+          // ended and the credential behind the registration revoked either way.
+          Effect.interruptible(
+            harness.registerMcpServer(session.id, serverName, {
+              url:
+                plan.kind === "main"
+                  ? urls.plannerMcp
+                  : plan.kind === "butler"
+                    ? urls.butlerMcp
+                    : urls.challengerMcp,
+              headers: {
+                authorization: Redacted.make(
+                  `Bearer ${Redacted.value(credential.token)}`,
+                ),
+              },
+              directory: planning,
+            }),
+          ),
           () =>
             harness
               .unregisterMcpServer(session.id, serverName)
@@ -1442,7 +1457,7 @@ const make = Effect.fnUntraced(function* (options?: {
                     ? STAGE_FORCE_STOPPED
                     : stopping.has(roundId)
                       ? STAGE_STOPPED_BY_OPERATOR
-                      : plan.kind === "butler" && butlerStopped.has(roundId)
+                      : plan.kind === "butler" && butlerStopped(roundId)
                         ? STAGE_BUTLER_STOPPED
                         : STAGE_STOPPED_BY_SERVER,
                 ),
@@ -2040,7 +2055,6 @@ const make = Effect.fnUntraced(function* (options?: {
               );
               stopping.delete(roundId);
               forced.delete(roundId);
-              butlerStopped.delete(roundId);
               contexts.delete(roundId);
               supervised.delete(roundId);
               yield* releaseGoal(input.goalId, roundId);
@@ -2118,7 +2132,7 @@ const make = Effect.fnUntraced(function* (options?: {
           const run = runStage(ctx, store, authority, plan, current, answer);
           const result =
             plan.kind === "butler"
-              ? yield* runButlerStage(roundId, run)
+              ? yield* runButlerStage(roundId, plan.stage, store, run)
               : yield* run;
           // A stage skipped before it was prompted still answers the caller: the round has
           // begun, and the next stage carries on.
@@ -2511,18 +2525,41 @@ const make = Effect.fnUntraced(function* (options?: {
 
   /**
    * The butler's stage in a fiber of its own (ST3c, B), so Stop butler can interrupt it and
-   * nothing else. Interrupted by Stop butler, it answers as skipped and the chain carries on:
-   * the stage's finalizer has asked the harness to interrupt its session and recorded the
-   * row. Any other interruption — Stop round, a shutdown, a force-stop — is the round's, and
-   * goes on up; a failure was already turned into a skip by the stage itself.
+   * nothing else. Interrupted by Stop butler, it answers as skipped and the chain carries on.
+   * Its row reads stopped from the moment the stage starts (fix 1, RV-B1): a stop that lands
+   * while its session is opening or registering its tools — before the stage's own
+   * finalizer exists — is recorded here, around the whole stage, once its scope has closed
+   * (the session, if it opened, ended and its credential revoked). The stage's finalizer,
+   * once installed, has already recorded it and asked the harness to interrupt; a row
+   * already ended keeps its end. Any other interruption — Stop round, a shutdown, a
+   * force-stop — is the round's, and goes on up; a failure was already turned into a skip
+   * by the stage itself.
    */
   const runButlerStage = (
     roundId: string,
+    stage: number,
+    store: ObservationStore["Service"],
     run: Effect.Effect<StageResult, never, never>,
   ): Effect.Effect<StageResult> =>
     Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(run);
-      butlerFibers.set(roundId, fiber);
+      const fiber = yield* Effect.forkChild(
+        run.pipe(
+          Effect.onInterrupt(() =>
+            butlerStopped(roundId)
+              ? Effect.ignore(
+                  store.finishStage(
+                    roundId,
+                    stage,
+                    "interrupted",
+                    STAGE_BUTLER_STOPPED,
+                  ),
+                )
+              : Effect.void,
+          ),
+        ),
+      );
+      const entry = { fiber, store, stopped: false };
+      butlers.set(roundId, entry);
       const exit = yield* Fiber.await(fiber).pipe(
         // The round's own stop, a shutdown or a force-stop: the stage ends first, as it
         // did when it ran in the round's fiber, so its row is recorded under the round's
@@ -2530,13 +2567,12 @@ const make = Effect.fnUntraced(function* (options?: {
         Effect.onInterrupt(() => Fiber.interrupt(fiber)),
         Effect.ensuring(
           Effect.sync(() => {
-            if (butlerFibers.get(roundId) === fiber)
-              butlerFibers.delete(roundId);
+            if (butlers.get(roundId) === entry) butlers.delete(roundId);
           }),
         ),
       );
       if (Exit.isSuccess(exit)) return exit.value;
-      if (butlerStopped.has(roundId) && Cause.hasInterruptsOnly(exit.cause)) {
+      if (entry.stopped && Cause.hasInterruptsOnly(exit.cause)) {
         yield* Effect.logInfo(
           "the operator stopped a round's butler; the round carries on to its chain",
           { roundId },
@@ -2549,16 +2585,32 @@ const make = Effect.fnUntraced(function* (options?: {
   const stopButler: PlanSupervisor["Service"]["stopButler"] = Effect.fn(
     "PlanSupervisor.stopButler",
   )(function* (roundId) {
-    const fiber = butlerFibers.get(roundId);
-    if (fiber === undefined)
+    const butler = butlers.get(roundId);
+    if (butler === undefined)
       return yield* new PlanRefused({
         reason: "butler_not_running",
         detail: `no butler stage of ${roundId} is running in this process: it has ended — finished, skipped or stopped — or the round is not this server's. Nothing was stopped.`,
       });
-    butlerStopped.add(roundId);
-    // Waits for the stage's finalizer: its session asked to stop, its row recorded. A
-    // butler that ended on its own a moment before keeps its own record.
-    yield* Fiber.interrupt(fiber);
+    butler.stopped = true;
+    // Waits for the stage's records: its session asked to stop, its row written.
+    yield* Fiber.interrupt(butler.fiber);
+    // A butler that ended on its own a moment before keeps its own record, and the stop
+    // says so rather than answering as if it had stopped something (fix 1, RV-N2).
+    const stages = yield* Effect.result(butler.store.roundStages(roundId));
+    const own =
+      stages._tag === "Success"
+        ? stages.success.find((stage) => stage.kind === "butler")
+        : undefined;
+    if (
+      own !== undefined &&
+      own.status !== "waiting" &&
+      own.status !== "running" &&
+      own.failure !== STAGE_BUTLER_STOPPED
+    )
+      return yield* new PlanRefused({
+        reason: "butler_already_ended",
+        detail: "The butler had already ended on its own; nothing was stopped.",
+      });
   });
 
   const stop: PlanSupervisor["Service"]["stop"] = Effect.fn(

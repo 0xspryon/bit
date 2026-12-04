@@ -1506,7 +1506,7 @@ export const server = {
   /**
    * Stop butler (ST3c, B): ends a running round's butler stage and nothing else, answered
    * with the round's row once the stage has ended. `PlanRefused` `butler_not_running` when it
-   * had already ended.
+   * had already ended, `butler_already_ended` when the stop lost the race to its own end.
    */
   stopButler: (
     baseUrl: string,

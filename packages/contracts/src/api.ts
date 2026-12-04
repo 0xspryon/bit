@@ -3552,7 +3552,9 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      * `STAGE_BUTLER_STOPPED` ("stopped" in the stage list). Answers with the round's row,
      * re-read once the stage has ended. `PlanRefused` `butler_not_running`: no butler stage of
      * that round runs in this process — it ended, on its own or by an earlier stop, and the
-     * record holds that end once. Stop round is unchanged.
+     * record holds that end once. `PlanRefused` `butler_already_ended`: the stop raced the
+     * butler's own end and lost — the end recorded first stands and nothing was stopped
+     * (fix 1, RV-N2). Stop round is unchanged.
      */
     HttpApiEndpoint.post(
       "stopButler",

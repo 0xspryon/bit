@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
+  PlanRefused,
   STAGE_BUTLER_STOPPED,
   STAGE_NOT_NEEDED,
   type GoalView,
@@ -25,6 +26,7 @@ import {
   intentView,
   ok,
   planRoundView,
+  refused,
   replayItem,
   roundNarration,
   harnessInstance,
@@ -947,6 +949,50 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
     for (let index = 0; index < 3; index += 1) await settle();
     expect(text(document.querySelector("#stage-panel") ?? document)).toContain(
       "Stopped with Stop butler. The round went on to its planners; the notes wait for the next round's butler.",
+    );
+  });
+
+  test("Stop butler that lost the race to the butler's own end says so in one line (ST3c fix 1, RV-N2)", async () => {
+    const live = round(
+      "rnd_live",
+      5,
+      butler({ status: "running", endedAt: null }),
+      {
+        status: "running",
+        endedAt: null,
+        intentsAdded: 0,
+        stages: [
+          butler({ status: "running", endedAt: null }),
+          main({ status: "waiting", startedAt: null, ran: null }),
+        ],
+      },
+    );
+    const { app, fake } = await openWith([live]);
+    fake.onRounds = () => ok([runningRound({ roundId: "rnd_live", stage: 0 })]);
+    fake.onStopButler = () =>
+      refused(
+        new PlanRefused({
+          reason: "butler_already_ended",
+          detail:
+            "The butler had already ended on its own; nothing was stopped.",
+        }),
+      );
+    await app.loadRunningRounds();
+    for (let index = 0; index < 3; index += 1) await settle();
+    click(
+      document.querySelector<HTMLElement>(
+        '[aria-label="Stop the butler of round 5"]',
+      ) as HTMLElement,
+    );
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    click(button("Stop butler", dialog ?? document));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const said = [...document.querySelectorAll('[role="alert"]')].map((each) =>
+      text(each),
+    );
+    expect(said).toContain(
+      "The butler had already ended on its own; nothing was stopped.",
     );
   });
 
