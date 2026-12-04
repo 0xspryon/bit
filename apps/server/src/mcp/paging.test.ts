@@ -153,17 +153,16 @@ const seed = (
   });
 
 /** Every page of a read from the first, the entries in the order the pages gave them. */
-const pageThrough = <P>(
-  first: Effect.Effect<P | undefined, unknown>,
-  next: (page: P) => Effect.Effect<P | undefined, unknown> | undefined,
-  between: (step: number) => Effect.Effect<unknown, unknown> = () =>
-    Effect.void,
+const pageThrough = <P, E>(
+  first: Effect.Effect<P | undefined, E>,
+  next: (page: P) => Effect.Effect<P | undefined, E> | undefined,
+  between: (step: number) => Effect.Effect<unknown, E> = () => Effect.void,
 ) =>
   Effect.gen(function* () {
     const pages: P[] = [];
-    let read: Effect.Effect<P | undefined, unknown> | undefined = first;
+    let read: Effect.Effect<P | undefined, E> | undefined = first;
     while (read !== undefined) {
-      const page = yield* read;
+      const page: P | undefined = yield* read;
       if (page === undefined) throw new Error("a page was refused");
       pages.push(page);
       yield* between(pages.length);
