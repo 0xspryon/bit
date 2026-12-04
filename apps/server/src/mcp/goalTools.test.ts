@@ -1818,3 +1818,56 @@ describe("the goal agent reads the goals its goal reads (surface tree ST4 fix 1,
       expect((await listed(name)).map((row) => row.id)).not.toContain(theirs);
   });
 });
+
+describe("the goal agent's read_facts reads the set it is sent (surface tree ST4 fix 1, RV-L3)", () => {
+  test("with no path it leaves out a fact on a host the scope rules out, as its pushed facts do", async () => {
+    const written = await readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.recordAsset(ATTEMPT, {
+          operationId: "asset-outside",
+          kind: "endpoint",
+          url: "http://outside.test:8080/api/x",
+          method: "GET",
+          note: "out of scope",
+        });
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "tree.test",
+          source: "operator",
+        });
+        const outside = yield* store.writeFact(
+          TARGET,
+          "The outside host is a mirror.",
+          "outside.test:8080",
+        );
+        const everywhere = yield* store.writeFact(
+          TARGET,
+          "Every host speaks HTTP/1.1.",
+        );
+        const pushed = yield* store.factsForGoalAgent(TARGET);
+        return {
+          outside: outside.id,
+          everywhere: everywhere.id,
+          pushed: pushed.facts.map((fact) => fact.id),
+        };
+      }),
+    );
+    try {
+      const read = await callGoal("read_facts");
+      const lines = (read.data["applying"] as string[]).join("\n");
+      expect(lines).toContain(`[${written.everywhere}]`);
+      expect(lines).not.toContain(written.outside);
+      expect(written.pushed).toContain(written.everywhere);
+      expect(written.pushed).not.toContain(written.outside);
+      expect(read.data["applying_count"]).toBe(written.pushed.length);
+    } finally {
+      await readStore((store) =>
+        Effect.all([
+          store.retireFact(TARGET, written.outside),
+          store.retireFact(TARGET, written.everywhere),
+        ]),
+      );
+    }
+  });
+});

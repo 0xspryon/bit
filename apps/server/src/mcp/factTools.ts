@@ -8,6 +8,7 @@ import { factLines, optionalNone } from "@bit/contracts";
 import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
+import { factsInScope } from "../persistence/factStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { McpInvocation } from "./invocation";
 
@@ -91,7 +92,18 @@ export const readFactsHandler = (stores: TargetStores["Service"]) =>
         ? undefined
         : input.path;
     const read = yield* withTargetStore(stores, caller.targetId, (store) =>
-      store.readFacts(caller.targetId, path),
+      Effect.gen(function* () {
+        const facts = yield* store.readFacts(caller.targetId, path);
+        if (caller._tag !== "goal") return facts;
+        // The goal agent reads the set it is sent (ST4 fix 1, RV-L3): none on a host the
+        // target's scope rules out (design §7).
+        const scope = yield* store.targetScope(caller.targetId);
+        return {
+          ...facts,
+          applying: factsInScope(facts.applying, scope),
+          below: factsInScope(facts.below, scope),
+        };
+      }),
     ).pipe(
       Effect.catch((error: { readonly _tag: string }) => {
         const refused = error as {
