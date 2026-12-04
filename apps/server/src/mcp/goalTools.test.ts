@@ -1870,4 +1870,44 @@ describe("the goal agent's read_facts reads the set it is sent (surface tree ST4
       );
     }
   });
+
+  test("with a path it leaves out a fact below it on a host the scope rules out, too (ST4b, RV2-L5: the review's mutant v3)", async () => {
+    const written = await readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.recordAsset(ATTEMPT, {
+          operationId: "asset-outside-below",
+          kind: "endpoint",
+          url: "http://outside.test:8080/api/x",
+          method: "GET",
+          note: "out of scope",
+        });
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "tree.test",
+          source: "operator",
+        });
+        const below = yield* store.writeFact(
+          TARGET,
+          "The outside API mirrors the shop.",
+          "outside.test:8080/api/x",
+        );
+        return { below: below.id };
+      }),
+    );
+    try {
+      const all = await readStore((store) =>
+        store.readFacts(TARGET, "outside.test:8080"),
+      );
+      // Unscoped, the store lists it below the host: the goal agent's read must not.
+      expect(all.below.map((fact) => fact.id)).toContain(written.below);
+      const read = await callGoal("read_facts", { path: "outside.test:8080" });
+      expect((read.data["below"] as string[]).join("\n")).not.toContain(
+        written.below,
+      );
+      expect(read.data["below_count"]).toBe(0);
+    } finally {
+      await readStore((store) => store.retireFact(TARGET, written.below));
+    }
+  });
 });

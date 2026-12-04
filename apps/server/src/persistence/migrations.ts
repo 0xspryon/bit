@@ -3553,6 +3553,21 @@ const factCheckRevision = statements(
 );
 
 /**
+ * `0049`: **drops `attempts.fact_revision`** (ST4b, ST4 review 2 RV2-L1 and N3).
+ *
+ * The words a fact check checked are derived from `attempts.facts_revision` — the facts
+ * revision the attempt was told, which a Resume, a continuation and a replacement keep from
+ * the attempt they carry on — as the fact's newest `fact_history` row at or below it. The
+ * column `0048` stamped at each insert gave a carried-on check the words as they stood when
+ * *it* started, not those it was told, and nothing reads it now. Nothing references it (no
+ * index, key or view), so SQLite drops it in place; every other row and column is untouched.
+ * `end_outdated_fact_id` stays.
+ */
+const dropFactCheckRevision = statements(
+  `ALTER TABLE attempts DROP COLUMN fact_revision`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3619,6 +3634,7 @@ export const MIGRATIONS: Record<
   "0046_ended_goal_proposals": endedGoalProposals,
   "0047_fact_nodes_goal_reads": factNodesAndGoalReads,
   "0048_fact_check_revision": factCheckRevision,
+  "0049_drop_fact_check_revision": dropFactCheckRevision,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -53,7 +53,12 @@ const caller = (
   attemptFence: 0,
 });
 
-const seed = (store: Store, attemptId: string, intentId: string) =>
+const seed = (
+  store: Store,
+  attemptId: string,
+  intentId: string,
+  factsRevision?: number,
+) =>
   store.seedAttempt({
     targetId: T,
     goalId: GOAL,
@@ -67,6 +72,7 @@ const seed = (store: Store, attemptId: string, intentId: string) =>
     modelId: "gpt-5.6-luna",
     modelOptions: null,
     harnessSessionId: `ses_${attemptId}`,
+    ...(factsRevision === undefined ? {} : { factsRevision }),
   });
 
 /** A store on a fresh file with one running attempt, and the file's own client. */
@@ -443,8 +449,9 @@ describe("the goal agent's facts", () => {
 describe("the contradicted mark", () => {
   /**
    * A fact-check intent of the goal naming the fact, with its own running attempt — started
-   * after the intent names the fact, as a round's intent is, so the attempt records the
-   * fact's revision as it starts (ST4 fix 1).
+   * after the intent names the fact, as a round's intent is, and told the target's facts
+   * revision as it starts, as the supervisor tells a fresh attempt (`facts_revision`, which
+   * the mark reads the checked words at: ST4b, RV2-L1).
    */
   const check = (
     store: Store,
@@ -459,7 +466,7 @@ describe("the contradicted mark", () => {
             kind, statement, fact_id)
           VALUES (${intentId}, ${GOAL}, ${T}, ${`Question of ${intentId}?`}, 1,
                   'fact_check', 'The statement.', ${factId ?? null})`;
-      yield* seed(store, attemptId, intentId);
+      yield* seed(store, attemptId, intentId, yield* store.factsRevision(T));
       yield* name(store, sql, intentId, nodes);
       return caller(attemptId, intentId);
     });
@@ -607,7 +614,7 @@ describe("the contradicted mark", () => {
         );
         const stale = yield* check(store, sql, "check-stale", fact.id, [HOST]);
         const startedAt = (yield* store.loadAttempt(stale.attemptId, T))
-          ?.fact_revision;
+          ?.facts_revision;
         yield* store.editFact(T, fact.id, "Users are UUIDs.");
         const revisionBefore = yield* store.factsRevision(T);
         yield* end(store, stale, "negative", "User 7 exists; ids run past 9.");
@@ -630,7 +637,7 @@ describe("the contradicted mark", () => {
         };
       }),
     );
-    // The revision of the fact's write, recorded as the attempt started.
+    // The facts revision it was told: the fact's write.
     expect(read.startedAt).toBe(1);
     expect(read.mark).toBeNull();
     expect(read.revisionMoved).toBe(false);
@@ -642,6 +649,108 @@ describe("the contradicted mark", () => {
     expect(read.verdict).toBe("negative");
     expect(read.outdated).toBe(read.fact);
     expect(read.end?.outdatedFactId).toBe(read.fact);
+  });
+
+  test("a check started after an edit checks the edited words, and marks them (ST4b, RV2-L5: the review's mutant v2)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* tree(store);
+        const fact = yield* store.writeFact(
+          T,
+          "Users are numbered 1..9.",
+          `${HOST}/api/users`,
+        );
+        // Edited twice before the check is told the facts: it checks the newest words.
+        yield* store.editFact(T, fact.id, "Users are numbered 1..99.");
+        yield* store.editFact(T, fact.id, "Users are UUIDs.");
+        const later = yield* check(store, sql, "check-later", fact.id, [HOST]);
+        yield* end(store, later, "negative", "User 7 is a number.");
+        const row = yield* store.loadAttempt(later.attemptId, T);
+        return {
+          told: row?.facts_revision,
+          mark: yield* markOf(sql, fact.id),
+          outdated: row?.end_outdated_fact_id,
+        };
+      }),
+    );
+    expect(read.told).toBe(3);
+    expect(read.mark).toBe("att-check-later");
+    expect(read.outdated).toBeNull();
+  });
+
+  test("a check carried on in another attempt checks the words its predecessor was told: an edit between the two starts is not marked (ST4b, RV2-L1; the review's mutant v1)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* tree(store);
+        const fact = yield* store.writeFact(
+          T,
+          "Users are numbered 1..9.",
+          `${HOST}/api/users`,
+        );
+        const first = yield* check(store, sql, "check-carried", fact.id, [
+          HOST,
+        ]);
+        const told = (yield* store.loadAttempt(first.attemptId, T))
+          ?.facts_revision;
+        // The process is lost; the operator corrects the fact; a replacement carries the
+        // check on with its predecessor's premises, as the supervisor opens one.
+        yield* sql`UPDATE attempts SET status = 'uncertain', ended_at = 5
+          WHERE id = ${first.attemptId}`;
+        yield* store.editFact(T, fact.id, "Users are UUIDs.");
+        yield* store.openReplacementAttempt({
+          replacesAttemptId: first.attemptId,
+          targetId: T,
+          intentId: first.intentId,
+          attemptId: "att-check-carried-2",
+          workerId: "worker-1",
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: "ses_att-check-carried-2",
+          ...(told === null || told === undefined
+            ? {}
+            : { factsRevision: told }),
+        });
+        const second = caller("att-check-carried-2", first.intentId);
+        yield* end(store, second, "negative", "User 7 exists; ids run past 9.");
+        // A Resume in the same chain worker, told its predecessor's revision, the same.
+        const resumed = yield* check(store, sql, "check-resumed", fact.id, [
+          HOST,
+        ]);
+        yield* sql`UPDATE attempts SET status = 'interrupted', ended_at = 6
+          WHERE id = ${resumed.attemptId}`;
+        const toldResumed = (yield* store.loadAttempt(resumed.attemptId, T))
+          ?.facts_revision;
+        yield* store.editFact(T, fact.id, "Users are UUIDs, version 4.");
+        yield* seed(
+          store,
+          "att-check-resumed-2",
+          resumed.intentId,
+          toldResumed ?? undefined,
+        );
+        yield* end(
+          store,
+          caller("att-check-resumed-2", resumed.intentId),
+          "negative",
+          "Still a number.",
+        );
+        return {
+          told,
+          mark: yield* markOf(sql, fact.id),
+          outdated: [
+            (yield* store.loadAttempt("att-check-carried-2", T))
+              ?.end_outdated_fact_id,
+            (yield* store.loadAttempt("att-check-resumed-2", T))
+              ?.end_outdated_fact_id,
+          ],
+          fact: fact.id,
+        };
+      }),
+    );
+    expect(read.told).toBe(1);
+    expect(read.mark).toBeNull();
+    expect(read.outdated).toEqual([read.fact, read.fact]);
   });
 
   test("a change that is not to its words — another fact edited, the fact moved or kept — does not stop a check marking it (ST4 fix 1, RV-M2)", async () => {
