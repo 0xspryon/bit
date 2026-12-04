@@ -52,6 +52,38 @@ import { Context, Effect, Layer } from "effect";
 
 import type { CallerContext } from "../persistence/store";
 
+/**
+ * The most characters a tool's answer reaches a Claude Code agent whole (ST3c, item 9):
+ * past it the CLI writes the answer to a file and hands the model a 2,000-character preview
+ * (`R0`, CLI 0.3.310). `briefing/goalBriefing.ts`' `TASK_BRIEFING_MAX_CHARS` keeps a
+ * planner's task under it; this is what the log measures against.
+ */
+export const CLAUDE_CODE_INLINE_MAX_CHARS = 50_000;
+
+/**
+ * Every task read, logged with its size (ST3c, item 9), so a round planned from a preview
+ * can be told from one planned from the task: over {@link CLAUDE_CODE_INLINE_MAX_CHARS} it
+ * is a warning. The size is of the answer's JSON, which is what the agent's harness gets.
+ */
+const logTaskSize = (
+  session: TaskSession,
+  answer: { readonly revision: number; readonly task: unknown },
+): Effect.Effect<void> => {
+  const chars = JSON.stringify(answer).length;
+  const fields = {
+    key: session.key,
+    role: session.role,
+    revision: answer.revision,
+    chars,
+  };
+  return chars > CLAUDE_CODE_INLINE_MAX_CHARS
+    ? Effect.logWarning(
+        "a session read a task over Claude Code's inline limit: on Claude Code it reaches the agent as a 2,000-character preview",
+        { ...fields, limit: CLAUDE_CODE_INLINE_MAX_CHARS },
+      )
+    : Effect.logInfo("a session read its task", fields);
+};
+
 /** What a task read answers, before bit adds the revision. */
 export interface TaskContent {
   /** The task as the agent reads it (JSON). */
@@ -207,7 +239,9 @@ export class SessionTasks extends Context.Service<
         const content = yield* contentOf(state);
         observe(state, content.fingerprint);
         state.readRevision = state.revision;
-        return { revision: state.revision, task: content.task };
+        const answer = { revision: state.revision, task: content.task };
+        yield* logTaskSize(state.session, answer);
+        return answer;
       });
 
     const gated = <A, E, R>(key: string, write: Effect.Effect<A, E, R>) =>

@@ -188,6 +188,8 @@ export const attemptEndNext = (
   verdict: AttemptVerdict | null,
   awaitingTriage = 0,
   windDownWhy: string | null = null,
+  /** It ended inconclusive `constraint_prohibited`: its chain ends here (ST3c, item 13). */
+  prohibited = false,
 ): string => {
   const held =
     awaitingTriage <= 0
@@ -201,6 +203,8 @@ export const attemptEndNext = (
     return windDownWhy === "compactions"
       ? `Your attempt has ended without a verdict: bit ended it because your session compacted again after bit asked you to hand off. The goal is not winding down: the next worker on this intent, if there is one, starts now in a fresh session and continues from your summary. ${LAST_WORDS}`
       : `Your attempt has ended without a verdict while the goal winds down: it ends Paused, and the worker that resumes it starts from your summary. ${LAST_WORDS}`;
+  if (verdict === "inconclusive" && prohibited)
+    return `Your attempt has ended Inconclusive: a constraint prohibits the way on. No later worker on this intent runs while it stands — each would meet the same rule — so ${held === undefined ? "the intent takes its outcome now" : `the intent takes its outcome once checked. ${held}`}. ${LAST_WORDS}`;
   return `Your attempt has ended ${verdict === "negative" ? "Negative" : "Inconclusive"}. ${
     held === undefined
       ? "The next worker on this intent, if there is one, continues from your summary."

@@ -221,6 +221,13 @@ export const ProposeConstraintOutcome = Schema.Struct({
 export const CONSTRAINT_PROPOSED_NOTE =
   "Proposed. It is not in force and binds nobody yet: the goal's butler judges it in the next planner round, and a policy constraint goes on to the operator. bit tells you if it starts to apply to you. Nothing waits on this: carry on.";
 
+/**
+ * What a worker is told when its goal had already ended (ST3c fix 1, RV-L6): no butler will
+ * judge it, so it went to the operator.
+ */
+export const CONSTRAINT_PROPOSED_GOAL_ENDED_NOTE =
+  "Proposed, but this goal has ended, so no butler will judge it: it went to the operator, who decides. It is not in force and binds nobody yet. Nothing waits on this: carry on.";
+
 const PROPOSAL_REPLAY_NOTES: Readonly<Record<string, string>> = {
   pending: CONSTRAINT_PROPOSED_NOTE,
   operator_review:
@@ -330,7 +337,9 @@ export const proposeConstraintFor = (
       status: proposed.status,
       note: proposed.replayed
         ? (PROPOSAL_REPLAY_NOTES[proposed.status] ?? CONSTRAINT_PROPOSED_NOTE)
-        : CONSTRAINT_PROPOSED_NOTE,
+        : proposed.status === "operator_review"
+          ? CONSTRAINT_PROPOSED_GOAL_ENDED_NOTE
+          : CONSTRAINT_PROPOSED_NOTE,
       replayed: proposed.replayed,
     };
   });

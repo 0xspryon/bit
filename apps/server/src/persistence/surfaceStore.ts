@@ -71,6 +71,7 @@ import {
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
+import type { ConstraintChange, ConstraintNotice } from "./constraintStore";
 import { prefixed } from "./identifier";
 import { DatabaseError, asDatabaseError } from "./sql";
 
@@ -407,9 +408,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
 
   /**
    * How much hangs on one node: a node with none of the first four is empty. `constraints`
-   * counts every constraint that sits on it, whatever its status (surface tree ST3b-2): a
-   * rule is about a place, and the place stays while the rule's row does. `intents` is how
-   * many intents name it, which does not keep a node — see {@link pruneUp}.
+   * counts the live constraints on it — pending, waiting for the operator or approved
+   * (surface tree ST3b-2; ST3c, L5): a rule is about a place, and the place stays while the
+   * rule can still bind someone. A retired or rejected one does not hold it. `intents` is
+   * how many intents name it, which does not keep a node — see {@link pruneUp}.
    */
   const selectNodeLoad = SqlSchema.findOne({
     Request: Schema.String,
@@ -426,11 +428,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
             (SELECT COUNT(*) FROM surface_node_assets WHERE node_id = ${nodeId}) AS assets,
             (SELECT COUNT(*) FROM observation_nodes WHERE node_id = ${nodeId})
               AS observations,
-            (SELECT COUNT(*) FROM constraints WHERE node_id = ${nodeId}) AS constraints,
+            (SELECT COUNT(*) FROM constraints WHERE node_id = ${nodeId}
+                AND status IN ('pending', 'operator_review', 'approved')) AS constraints,
             (SELECT COUNT(*) FROM intent_nodes WHERE node_id = ${nodeId}) AS intents`,
   });
 
-  /** How many constraints sit on one node or anywhere below it. */
+  /** How many live constraints sit on one node or anywhere below it. */
   const constraintsUnder = (nodeId: string) =>
     inTx(
       sql<{ count: number }>`WITH RECURSIVE below(id) AS (
@@ -440,7 +443,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
               JOIN below ON child.parent_id = below.id
           )
           SELECT COUNT(*) AS count FROM constraints
-           WHERE node_id IN (SELECT id FROM below)`,
+           WHERE node_id IN (SELECT id FROM below)
+             AND status IN ('pending', 'operator_review', 'approved')`,
     ).pipe(Effect.map((rows) => Number(rows[0]?.count ?? 0)));
 
   const selectTargetNodes = SqlSchema.findAll({
@@ -814,9 +818,10 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
    * the nearest node that still exists, and one whose reads its worker was told to make
    * anyway. A host has no parent, so a host an intent names is kept.
    *
-   * A node that holds a constraint is never deleted (surface tree ST3b-2), nor is anything
-   * above it: the rule is given to every agent on that node and below, and it must still
-   * be there when the next asset lands under it.
+   * A node that holds a live constraint is never deleted (surface tree ST3b-2), nor is
+   * anything above it: the rule is given to every agent on that node and below, and it must
+   * still be there when the next asset lands under it. A retired or rejected one on a node
+   * that goes keeps the node's path and loses the reference (ST3c, L5).
    */
   const pruneUp = Effect.fnUntraced(function* (start: string | null) {
     let nodeId = start;
@@ -837,11 +842,30 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         sql`DELETE FROM surface_segment_rules
              WHERE node_id = ${nodeId} OR parent_id = ${nodeId}`,
       );
+      const path = yield* nodePath(nodeId);
+      yield* inTx(
+        sql`UPDATE constraints SET node_path = ${path}, node_id = NULL
+             WHERE node_id = ${nodeId}`,
+      );
       yield* inTx(sql`DELETE FROM surface_nodes WHERE id = ${nodeId}`);
       nodeId = node.value.parent_id;
       if (nodeId !== null && node.value.inferred_template === 1)
         yield* adoptInference(nodeId);
     }
+  });
+
+  /**
+   * A node a constraint stopped holding — retired, rejected or deleted (ST3c, L5) — goes if
+   * nothing else holds it, in the caller's transaction. A declared operation node (one of a
+   * protocol other than REST and gRPC) is never deleted for being empty; see the header.
+   */
+  const releaseNode = Effect.fnUntraced(function* (nodeId: string | null) {
+    if (nodeId === null) return;
+    const node = yield* inTx(selectNode(nodeId));
+    if (Option.isNone(node)) return;
+    const protocol = node.value.protocol;
+    if (protocol !== null && protocol !== "rest" && protocol !== "grpc") return;
+    yield* pruneUp(nodeId);
   });
 
   /** Moves one asset's observation rows from one node to another. */
@@ -859,6 +883,97 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       sql`DELETE FROM observation_nodes
            WHERE asset_id = ${assetId} AND node_id = ${from}`,
     );
+  });
+
+  /** The running attempts of a target whose intent names one node or a node below it. */
+  const runningUnder = (targetId: string, nodeId: string) =>
+    inTx(
+      sql<{
+        attempt_id: string;
+        intent_id: string;
+      }>`WITH RECURSIVE below(id) AS (
+            SELECT ${nodeId}
+            UNION ALL
+            SELECT child.id FROM surface_nodes child
+              JOIN below ON child.parent_id = below.id
+          )
+          SELECT DISTINCT a.id AS attempt_id, a.intent_id AS intent_id
+            FROM attempts AS a
+            JOIN intent_nodes AS n ON n.intent_id = a.intent_id
+           WHERE a.target_id = ${targetId} AND a.status = 'running'
+             AND n.node_id IN (SELECT id FROM below)
+           ORDER BY a.started_at, a.id`,
+    );
+
+  /**
+   * Moves a node's constraints to the node its asset and intents moved to, in the caller's
+   * transaction, as `constraintStore`'s move does it (ST3b-2 review 1, M1): every live row
+   * goes (a retired or rejected one stays to be detached when the node is pruned, ST3c
+   * L5), and an approved one is a new revision of the target and tells the running
+   * attempts it reaches now and did not before ("applies") or no longer reaches
+   * ("lifted"). Call it **before** the intents move — what it answers reads where they
+   * stood — and run the answer once they have.
+   */
+  const constraintsFollow = Effect.fnUntraced(function* (
+    targetId: string,
+    from: string,
+  ) {
+    const approved = yield* inTx(
+      sql<{ id: string; kind: string; rule: string }>`SELECT id, kind, rule
+            FROM constraints WHERE node_id = ${from} AND status = 'approved'
+           ORDER BY decided_at, id`,
+    );
+    const before =
+      approved.length === 0 ? [] : yield* runningUnder(targetId, from);
+    return Effect.fnUntraced(function* (to: string) {
+      yield* inTx(
+        sql`UPDATE constraints SET node_id = ${to}
+             WHERE node_id = ${from}
+               AND status IN ('pending', 'operator_review', 'approved')`,
+      );
+      if (approved.length === 0) return [] as readonly ConstraintChange[];
+      const after = yield* runningUnder(targetId, to);
+      const was = new Set(before.map((row) => row.attempt_id));
+      const is = new Set(after.map((row) => row.attempt_id));
+      const notices: ConstraintNotice[] = [
+        ...after
+          .filter((row) => !was.has(row.attempt_id))
+          .map((row) => ({
+            attemptId: row.attempt_id,
+            intentId: row.intent_id,
+            what: "applies" as const,
+          })),
+        ...before
+          .filter((row) => !is.has(row.attempt_id))
+          .map((row) => ({
+            attemptId: row.attempt_id,
+            intentId: row.intent_id,
+            what: "lifted" as const,
+          })),
+      ];
+      // The revision moves as `constraintStore`'s `bumpRevision` moves it: one per write.
+      const bumped = yield* inTx(
+        sql<{
+          revision: number;
+        }>`INSERT INTO constraint_revisions (target_id, revision)
+            VALUES (${targetId}, 1)
+            ON CONFLICT (target_id) DO UPDATE SET revision = revision + 1
+            RETURNING revision`,
+      );
+      const revision = Number(bumped[0]?.revision ?? 1);
+      const nodePath_ = yield* nodePath(to);
+      return approved.map((row): ConstraintChange => ({
+        id: row.id,
+        revision,
+        constraint: {
+          id: row.id,
+          kind: row.kind === "policy" ? "policy" : "behavioural",
+          rule: row.rule,
+          nodePath: nodePath_,
+        },
+        notices,
+      }));
+    });
   });
 
   /** A node's path, read up its parents: for a write, which has no tree loaded. */
@@ -1056,10 +1171,22 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         // the endpoint's node still holds another asset — a template two orders hang
         // on, one of them now a gRPC method — the intent is about that one too: it
         // keeps the node and gains the method's (ST2 review 1, L6).
+        // Its constraints go where its intents go (ST3b-2 review 1, M1): a rule left on a
+        // node nothing hangs on any more would reach no worker on the method.
         const left = yield* inTx(selectNodeLoad(own.id));
-        if (left.assets === 0) yield* moveIntentRows(own.id, methodNodeId);
-        else yield* addIntentRows(own.id, methodNodeId);
+        let changes: readonly ConstraintChange[] = [];
+        if (left.assets === 0) {
+          const follow = yield* constraintsFollow(targetId, own.id);
+          yield* moveIntentRows(own.id, methodNodeId);
+          changes = yield* follow(methodNodeId);
+        } else yield* addIntentRows(own.id, methodNodeId);
         yield* pruneUp(own.id);
+        return {
+          nodeId: methodNodeId,
+          recordedOn: methodNodeId,
+          hostNodeId,
+          changes,
+        };
       }
       return { nodeId: methodNodeId, recordedOn: methodNodeId, hostNodeId };
     }
@@ -1094,7 +1221,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     const first = !(yield* hasHost(input.targetId));
     const placed = yield* placeOne(input);
     if (first) yield* nameFirstHosts(input.targetId, [placed.hostNodeId]);
-    return { nodeId: placed.nodeId, recordedOn: placed.recordedOn };
+    return {
+      nodeId: placed.nodeId,
+      recordedOn: placed.recordedOn,
+      /** Constraints that followed a gRPC re-declaration: the caller tells them after its commit. */
+      constraintChanges: placed.changes ?? [],
+    };
   });
 
   /**
@@ -1117,6 +1249,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     /** The hosts of this observation's links, in the order sent: all, and the tested ones. */
     const hosts: string[] = [];
     const tested: string[] = [];
+    const constraintChanges: ConstraintChange[] = [];
     let position = 0;
     for (const link of input.links) {
       const declared: readonly (OperationIdentity | undefined)[] =
@@ -1130,6 +1263,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           at: input.at,
         });
         hosts.push(placed.hostNodeId);
+        constraintChanges.push(...(placed.changes ?? []));
         if (link.relation === "tested") tested.push(placed.hostNodeId);
         yield* inTx(sql`INSERT OR IGNORE INTO observation_nodes
             (observation_id, node_id, relation, position, asset_id)
@@ -1143,6 +1277,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     // is not one of them, whichever link came first (ST2 review 2, F1).
     if (first)
       yield* nameFirstHosts(input.targetId, tested.length > 0 ? tested : hosts);
+    // Constraints that followed a gRPC re-declaration (ST3b-2 review 1, M1): the caller
+    // tells them after its commit.
+    return constraintChanges as readonly ConstraintChange[];
   });
 
   /* ── Reads ─────────────────────────────────────────────────────────────── */
@@ -1841,10 +1978,18 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       );
       yield* inTx(sql`DELETE FROM observation_nodes WHERE node_id = ${from}`);
       yield* moveIntentRows(from, into);
-      // Its constraints sit on the node that survives (surface tree ST3b-2). Nothing else
-      // changes for them — no revision, no steer: the place was renamed, not the rule.
+      // Its live constraints sit on the node that survives (surface tree ST3b-2). Nothing
+      // else changes for them — no revision, no steer: the place was renamed, not the rule.
+      // A retired or rejected one keeps the path it had and loses the node (ST3c, L5).
       yield* inTx(
-        sql`UPDATE constraints SET node_id = ${into} WHERE node_id = ${from}`,
+        sql`UPDATE constraints SET node_id = ${into}
+             WHERE node_id = ${from}
+               AND status IN ('pending', 'operator_review', 'approved')`,
+      );
+      const fromPath = yield* nodePath(from);
+      yield* inTx(
+        sql`UPDATE constraints SET node_path = ${fromPath}, node_id = NULL
+             WHERE node_id = ${from}`,
       );
       // The rules under it move with it; where the other has its own, that one stands.
       yield* inTx(
@@ -2303,6 +2448,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     declarationConflict,
     /** One node's path; inside the caller's transaction. */
     nodePath,
+    /** Prunes a node a constraint stopped holding; inside the caller's transaction. */
+    releaseNode,
     /** Writes the nodes one observation is recorded on; inside the caller's transaction. */
     linkObservationNodes,
     surfaceTree,

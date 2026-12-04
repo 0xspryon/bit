@@ -716,6 +716,7 @@ const newWorld = (
             running: Effect.succeed([]),
             windDown: () => Effect.succeed(undefined),
             forceStop: () => Effect.void,
+            stopButler: () => Effect.die(new Error("no rounds in this world")),
           }),
         ),
       ),
@@ -6467,6 +6468,8 @@ const endIt = (
     readonly inconclusiveReason?: InconclusiveReason | null;
     readonly reason?: string;
     readonly handoffSummary?: string | null;
+    /** The constraint a `constraint_prohibited` end cites (surface tree ST3b-2). */
+    readonly constraintId?: string;
   },
 ) =>
   world.run(
@@ -6504,6 +6507,9 @@ const endIt = (
                       ? { inconclusiveReason: "out_of_time" as const }
                       : {}),
                 reason: input.reason ?? "Twelve routes refuse it; two do not.",
+                ...(input.constraintId === undefined
+                  ? {}
+                  : { constraintId: input.constraintId }),
                 ...(input.handoffSummary === undefined
                   ? {}
                   : { handoffSummary: input.handoffSummary }),
@@ -12266,8 +12272,8 @@ describe("a worker is given the constraints that reach its intent, and is told w
       const deleted = await onStore(world, (store) =>
         store.deleteConstraint(TARGET, b.id),
       );
-      expect(deleted.notices).toEqual([]);
-      expect(await tell(world, deleted)).toBe(0);
+      // A deletion answers no change: there is nothing to tell (ST3c, simplicity).
+      expect("notices" in deleted).toBe(false);
       expect(changedOf(world, started.harnessSessionId)).toHaveLength(2);
       await compacted(world, started.harnessSessionId, "cmp-con-2");
       const later = await until(
@@ -12276,6 +12282,182 @@ describe("a worker is given the constraints that reach its intent, and is told w
       );
       expect(later[1]?.text).not.toContain(b.id);
       await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a notice is its own bubble in the worker's live transcript, as a steer is, under the id it was sent with (ST3c, item 14)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const live = world.runtime.runPromise(
+        Effect.flatMap(RunNarrations, (narrations) =>
+          Stream.runHead(
+            Stream.filter(
+              narrations.subscribe({ attemptId: started.attemptId }),
+              (item) => item.entry.detail._tag === "sent",
+            ),
+          ),
+        ),
+      );
+      await Bun.sleep(20);
+      const b = await write(world, B);
+      expect(await tell(world, b)).toBe(1);
+      const bubble = await live;
+      const sent = changedOf(world, started.harnessSessionId)[0];
+      expect(bubble._tag === "Some" && bubble.value.entry.detail).toEqual({
+        _tag: "sent",
+        sender: "constraints",
+        text: `Constraints: Now applies to you:\nOn the whole target:\n- [${b.id} · policy] ${B}`,
+        messageId:
+          (sent?.delivery as { messageId: string } | undefined)?.messageId ??
+          "none sent",
+      });
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a change between its dispatch and its start is told once its opening is in, before the start answers, and not again (ST3c, L1)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      const a = await write(world, A);
+      const park = Deferred.makeUnsafe<void>();
+      world.fake.knobs.createParked = Deferred.makeUnsafe<void>();
+      world.fake.knobs.parkCreate = park;
+      const starting = startsIn(world, intentId);
+      await Effect.runPromise(Deferred.await(world.fake.knobs.createParked));
+      // Approved while its session is being made: its prompt's list was read already, and
+      // there is no running session to tell.
+      const b = await write(world, B);
+      expect(await tell(world, b)).toBe(0);
+      await Effect.runPromise(Deferred.succeed(park, undefined));
+      const started = await starting;
+      if (started._tag !== "Success") throw new Error("the start failed");
+      const sessionId = started.success.harnessSessionId;
+      expect(promptOf(world, sessionId)).not.toContain(b.id);
+      const changed = changedOf(world, sessionId);
+      expect(changed).toHaveLength(1);
+      expect(changed[0]?.text).toContain(
+        `Now applies to you:\nOn the whole target:\n- [${b.id} · policy] ${B}`,
+      );
+      expect(changed[0]?.text).not.toContain(a.id);
+      expect(changed[0]?.delivery).toMatchObject({
+        _tag: "steer",
+        urgency: "preemptive",
+      });
+      // The store's notice for it, told late, is not told a second time…
+      expect(await tell(world, b)).toBe(0);
+      expect(changedOf(world, sessionId)).toHaveLength(1);
+      // …and a change after the start is told as before.
+      const retired = await onStore(world, (store) =>
+        store.retireConstraint(TARGET, a.id),
+      );
+      expect(await tell(world, retired)).toBe(1);
+      expect(changedOf(world, sessionId)).toHaveLength(2);
+      await release(world, sessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a worker that ends inconclusive because a constraint prohibits the way on ends its chain: no later worker runs, and the history says why (ST3c, item 13)", async () => {
+    const world = newWorld();
+    try {
+      // A chain of two workers.
+      const intentId = await seed(world, 1);
+      const a = await write(world, A);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const ended = await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        inconclusiveReason: "constraint_prohibited",
+        constraintId: a.id,
+        handoffSummary: SUMMARY,
+      });
+      expect(ended._tag).toBe("Success");
+      // Its answer says the chain ends, not that a next worker continues.
+      if (ended._tag === "Success") {
+        expect(ended.success.next).toContain(
+          "No later worker on this intent runs while it stands",
+        );
+        expect(ended.success.next).not.toContain("continues from your summary");
+      }
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_inconclusive",
+      );
+      expect(done?.status).toBe("completed_inconclusive");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      const history = (await historyOf(world, intentId)).join("\n");
+      expect(history).toContain(
+        `the chain ended early: its worker ended inconclusive because constraint ${a.id} prohibits the only way on, and every later worker would meet the same rule (1 of 2 workers ran)`,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a worker winding down for its goal that ends constraint_prohibited ends its chain too: no later worker is held for, and the history says why (ST3c fix 1, RV-T1: R5)", async () => {
+    const world = newWorld();
+    try {
+      // A chain of two workers, its goal paused while worker 1 runs.
+      const intentId = await seed(world, 1);
+      const a = await write(world, A);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        inconclusiveReason: "constraint_prohibited",
+        constraintId: a.id,
+        handoffSummary: SUMMARY,
+      });
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_inconclusive",
+      );
+      // Concluded, not put back to open for worker 2 to take when the goal resumes.
+      expect(done?.status).toBe("completed_inconclusive");
+      expect(await attemptsOf(world, intentId)).toHaveLength(1);
+      expect((await historyOf(world, intentId)).join("\n")).toContain(
+        `the chain ended early: its worker ended inconclusive because constraint ${a.id} prohibits the only way on`,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an inconclusive end for another reason still hands on to the next worker (ST3c, item 13)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await endIt(world, started.attemptId, {
+        verdict: "inconclusive",
+        inconclusiveReason: "out_of_time",
+        handoffSummary: SUMMARY,
+      });
+      await release(world, started.harnessSessionId);
+      const rows = await until(
+        () => attemptsOf(world, intentId),
+        (each) => each.length === 2,
+      );
+      expect(rows).toHaveLength(2);
+      await release(world, rows[1]?.harness_session_id ?? "");
     } finally {
       await world.runtime.dispose();
     }

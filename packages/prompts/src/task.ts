@@ -120,37 +120,145 @@ export const butlerTaskBody = (input: {
   briefing: input.briefing,
 });
 
-/** A planner stage's task: the whole graph's intents and the stage's briefing. */
+/**
+ * A planner stage's task: its goal, its round and the stage's briefing.
+ *
+ * **No intent list beside the briefing** (ST3c fix 1, RV-9): the briefing lists the goal's
+ * intents already, and listing them twice put a realistic goal's task past what Claude Code
+ * reads whole. The one list is the briefing's, fitted with its other long lists; the task
+ * is one revision for the whole stage, and `list_intents` reads the graph live.
+ */
 export const plannerTaskBody = (input: {
   readonly role: "main" | "challenger";
   readonly goal: TaskGoal;
   readonly roundId: string;
   readonly stage: number;
   readonly briefing: string;
-  readonly intents: readonly TaskIntent[];
 }) => ({
   role: input.role,
   goal: input.goal,
   round: { id: input.roundId, stage: input.stage },
   briefing: input.briefing,
-  graph: { intents: input.intents },
 });
+
+/* ── One short line an intent (ST3c fix 1, RV-9) ───────────────────────────────
+ * How an intent is listed where a goal's whole list must fit what an agent reads in one
+ * piece: a fitted planner briefing, and a goal agent's task. One line each — id, kind,
+ * status, node, the question cut short — open and recent ones first; the full intent is a
+ * read away.
+ */
+
+/** How long an intent's question may run on its one line. */
+export const INTENT_LINE_QUESTION_MAX = 160;
+
+/**
+ * The most `bit_read_task`'s text may be for a task cut to fit (ST3c fix 1, RV-9): Claude
+ * Code writes a tool answer over 50,000 characters to a file and shows the model a
+ * 2,000-character preview of it, so a task is kept a margin below that.
+ */
+export const TASK_TEXT_MAX_CHARS = 48_000;
+
+/** What an intent's one line is made of. */
+export interface IntentLineInput {
+  readonly id: string;
+  /** `exploration` when absent. */
+  readonly kind?: string | undefined;
+  /** As the caller words it: a completed-inconclusive one may carry its reason. */
+  readonly status: string;
+  readonly nodes?: readonly string[] | undefined;
+  readonly question: string;
+  /** Held open by a positive nobody has checked yet (findings loop F4). */
+  readonly heldOpen?: boolean | undefined;
+}
+
+/** `text` on one line, cut at a word to `max` characters with an ellipsis. */
+const cutToLine = (text: string, max: number): string => {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const points = Array.from(line);
+  if (points.length <= max) return line;
+  const cut = points.slice(0, max).join("");
+  const space = cut.lastIndexOf(" ");
+  return `${(space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+};
+
+/**
+ * `- <id> · <kind> · <status> · <first node (+n more)> · <question, cut>`; the node part
+ * only when it names one.
+ */
+export const intentShortLine = (intent: IntentLineInput): string => {
+  const nodes = intent.nodes ?? [];
+  const first = nodes[0];
+  return [
+    `- ${intent.id}`,
+    intent.kind ?? "exploration",
+    intent.status,
+    ...(first === undefined
+      ? []
+      : [
+          nodes.length === 1
+            ? first
+            : `${first} (+${String(nodes.length - 1)} more)`,
+        ]),
+    ...(intent.heldOpen === true ? ["held open: triage pending"] : []),
+    cutToLine(intent.question, INTENT_LINE_QUESTION_MAX),
+  ].join(" · ");
+};
+
+/** The statuses whose work is not concluded: listed first. */
+const LIVE_INTENT_STATUSES: ReadonlySet<string> = new Set([
+  "proposed",
+  "open",
+  "claimed",
+]);
+
+/**
+ * Intents in the order a fitted list shows them: open ones (proposed, open, claimed) first,
+ * then the rest, newest first within each. `intents` is oldest first, as the store reads it.
+ */
+export const rankIntents = <T extends { readonly status: string }>(
+  intents: readonly T[],
+): readonly T[] =>
+  intents
+    .map((intent, at) => ({ intent, at }))
+    .sort(
+      (a, b) =>
+        Number(LIVE_INTENT_STATUSES.has(b.intent.status)) -
+          Number(LIVE_INTENT_STATUSES.has(a.intent.status)) || b.at - a.at,
+    )
+    .map(({ intent }) => intent);
+
+/**
+ * The line that counts the intents a fitted list left out and names the read that lists
+ * them, in the words every other cut list uses.
+ */
+export const intentsLeftOutLine = (count: number): string =>
+  `… ${String(count)} more intent${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents lists them with their state (a planner passes include_finished: true for the finished ones).`;
 
 /** What a goal agent's task says it is for. */
 export const GOAL_TASK_BRIEFING =
-  "You hold this goal's long view with the operator. Read the record with your tools before you answer; the intents below are where the goal stands now.";
+  "You hold this goal's long view with the operator. Read the record with your tools before you answer; the intents below are where the goal stands now, one line each, open and recent ones first.";
 
-/** A goal agent's task: its goal, and the goal's intents. */
+/**
+ * A goal agent's task: its goal, and the goal's intents one line each
+ * ({@link intentShortLine}), as many as fit ({@link TASK_TEXT_MAX_CHARS}); `notListed`
+ * counts the rest (ST3c fix 1, RV-9).
+ */
 export const goalTaskBody = (input: {
   readonly targetName: string;
   readonly goal: TaskGoal;
-  readonly intents: readonly TaskIntent[];
+  readonly intents: readonly string[];
+  readonly notListed?: number | undefined;
 }) => ({
   role: "goal",
   target: input.targetName,
   goal: input.goal,
   briefing: GOAL_TASK_BRIEFING,
-  graph: { intents: input.intents },
+  graph: {
+    intents: input.intents,
+    ...(input.notListed === undefined || input.notListed === 0
+      ? {}
+      : { not_listed: intentsLeftOutLine(input.notListed) }),
+  },
 });
 
 /** `bit_read_task`'s answer as text: what the session reads. */

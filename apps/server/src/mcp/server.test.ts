@@ -1143,3 +1143,31 @@ describe("record_observation over MCP", () => {
     expect(served).toBeGreaterThan(0);
   });
 });
+
+describe("one answer form for every tool (ST3c, item 11)", () => {
+  // Last in the file: it records an observation, which the counts above do not expect.
+  test("no tool advertises an output schema, and an answer is its JSON once, in one text block, with no structured copy", async () => {
+    const page = (await rpc("tools/list", {})).body?.["result"] as
+      { tools: Record<string, unknown>[] } | undefined;
+    const listed = page?.tools ?? [];
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed.filter((tool) => "outputSchema" in tool)).toEqual([]);
+
+    const answered = await callTool(args({ operation_id: "op-form" }));
+    const result = answered.body?.["result"] as Record<string, unknown> & {
+      readonly content: readonly {
+        readonly type: string;
+        readonly text: string;
+      }[];
+    };
+    expect(result["isError"]).not.toBe(true);
+    expect("structuredContent" in result).toBe(false);
+    expect(result.content).toHaveLength(1);
+    expect(result.content[0]?.type).toBe("text");
+    const json = JSON.parse(result.content[0]?.text ?? "") as Record<
+      string,
+      unknown
+    >;
+    expect(typeof json["observation_id"]).toBe("string");
+  });
+});

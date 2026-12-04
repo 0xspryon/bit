@@ -420,38 +420,49 @@ const authMiddlewareFor = (serves: CallerContext["_tag"]) =>
   ).layer;
 
 /**
- * The tools whose answer goes out **once** (ST2 review 2, F2).
+ * **The one answer form of every bit tool: its JSON, once, in one text block** (ST3c, item
+ * 11; ST2 review 2 F2, review 3 R6 and R8).
  *
- * `McpServer.registerToolkit` writes every successful result twice into one MCP result: as
- * `structuredContent`, and again as its JSON in `content[0].text`
- * (`effect/src/ai/McpServer.ts`, `toolResultContent`). That is every bit tool's form, and
- * each harness reads one half of it — Claude Code `structuredContent`, which its MCP client
- * also requires of a tool that declares an output schema, and Pi's bit extension the text —
- * so a model never saw an answer twice, but the wire carried it twice: `read_surface` on
- * 3,611 nodes was 243 KB of JSON in a 493 KB answer.
+ * `McpServer.registerToolkit` advertises each tool's success schema as its `outputSchema`
+ * and writes a success twice: as `structuredContent`, and again as its JSON in
+ * `content[0].text` (`effect/src/ai/McpServer.ts`, `toolResultContent`). Each harness read
+ * one half — Claude Code `structuredContent`, Pi's bit extension the text — so the wire
+ * carried every answer twice (`read_surface` on 3,611 nodes: 243 KB of JSON in a 493 KB
+ * answer). ST2 then sent `read_surface` as `structuredContent` alone, which a client that
+ * reads only `content` cannot see at all.
  *
- * For a tool named here the text copy is dropped and `structuredContent` is the answer.
- * Claude Code reads that as before; `piBitTools.extension.ts` prints the same JSON from it
- * when `content` is empty. A refusal is untouched: it has only ever been sent as text.
+ * So every tool now says no `outputSchema` and answers with `content` alone:
+ * - **Sent once.** One copy of the JSON, the same bytes the text half always carried.
+ * - **Every client reads it.** `content` is the one field of a tool result that every MCP
+ *   client reads. MCP's "SHOULD also return the serialized JSON in a text block" applies to
+ *   structured results. A server MUST send `structuredContent` only for a tool that
+ *   declares an `outputSchema`, and Claude Code's client enforces that. A tool that
+ *   declares none answers in text and conforms.
+ * - **Claude Code** gives the model the text, and that text is what its inline limit
+ *   counts (`agent/sessionTasks.ts`). **Pi's extension** (`piBitTools.extension.ts`)
+ *   prints the text, as it always did.
  *
- * Only `read_surface`, the one answer that was large enough to measure. Every other tool
- * keeps both halves until the same change has been watched on each harness's worker,
- * triager and importer too.
+ * A refusal is untouched: it has only ever been text, with `isError`.
  */
-export const SENT_ONCE: ReadonlySet<string> = new Set(["read_surface"]);
+const textOnlyTool = (tool: McpSchema.Tool): McpSchema.Tool => {
+  if (tool.outputSchema === undefined) return tool;
+  // The spread is meant: a copy of the tool's own fields, without its output schema.
+  // oxlint-disable-next-line typescript/no-misused-spread
+  return new McpSchema.Tool({ ...tool, outputSchema: undefined });
+};
 
-const structuredOnly = <A>(result: A): A | McpSchema.CallToolResult =>
+/** A result with its `structuredContent` dropped: the text block already holds its JSON. */
+export const textOnlyResult = <A>(result: A): A | McpSchema.CallToolResult =>
   result instanceof McpSchema.CallToolResult &&
-  result.isError !== true &&
   result.structuredContent !== undefined
     ? // The spread is meant: it takes the result's own fields, and the constructor it is
-      // handed to makes a CallToolResult of them again — a copy with `content` emptied.
+      // handed to makes a CallToolResult of them again — a copy without the structured half.
       // oxlint-disable-next-line typescript/no-misused-spread
-      new McpSchema.CallToolResult({ ...result, content: [] })
+      new McpSchema.CallToolResult({ ...result, structuredContent: undefined })
     : result;
 
 /**
- * `McpServer.toolkit`, with {@link SENT_ONCE} applied where a tool is added to the
+ * `McpServer.toolkit`, with the text-only form ({@link textOnlyResult}) applied where a tool is added to the
  * registry. The same shared `McpServer.layer` value underneath, which is what
  * {@link roleEndpoint}'s `Layer.fresh` relies on.
  */
@@ -467,15 +478,12 @@ const toolkitRegistration = <Tools extends Record<string, Tool.Any>>(
           McpServer.McpServer.of({
             ...registry,
             addTool: (options) =>
-              registry.addTool(
-                SENT_ONCE.has(options.tool.name)
-                  ? {
-                      ...options,
-                      handle: (payload) =>
-                        Effect.map(options.handle(payload), structuredOnly),
-                    }
-                  : options,
-              ),
+              registry.addTool({
+                ...options,
+                tool: textOnlyTool(options.tool),
+                handle: (payload) =>
+                  Effect.map(options.handle(payload), textOnlyResult),
+              }),
           }),
         ),
       );

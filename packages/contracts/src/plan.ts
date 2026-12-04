@@ -158,6 +158,10 @@ export class PlanRefused extends Schema.TaggedError<PlanRefused>()(
       "unknown_round",
       // A chain's main agent is not in the target's loaded agent set (goal port slice F).
       "agent_unavailable",
+      // Stop butler on a round whose butler stage is not running here (ST3c, B).
+      "butler_not_running",
+      // Stop butler that lost the race to the butler's own end: nothing was stopped (fix 1).
+      "butler_already_ended",
     ]),
     detail: Schema.String,
   },
@@ -167,6 +171,17 @@ export class PlanRefused extends Schema.TaggedError<PlanRefused>()(
     return `${this.reason}: ${this.detail}`;
   }
 }
+
+/**
+ * What `POST …/goals/:goalId/plan` may carry (ST3c, item 12): an instruction for the round's
+ * main agent, said in its opening the way a goal agent's `steer_planner` opens a round when
+ * none is live. Nothing else — a round's directory, harness and model stay the server's.
+ * A blank directive is none, and so is no body at all: a bare POST still opens a round.
+ */
+export const PlanDraft = Schema.Struct({
+  directive: Schema.optional(Schema.String),
+});
+export type PlanDraft = typeof PlanDraft.Type;
 
 /** What a started round answers with. */
 export const PlanRoundStarted = Schema.Struct({
@@ -287,6 +302,12 @@ export type StageRan = typeof StageRan.Type;
  * port P4, P3 review nit) without a column of its own.
  */
 export const STAGE_STOPPED_BY_OPERATOR = "Stop round";
+/**
+ * A butler stage the operator ended with **Stop butler** (ST3c, B): `interrupted` with this
+ * `failure`, so it reads "stopped" and counts as not finished (`butlerDidNotFinish`), and the
+ * round carries on to its chain. Stop round is unchanged.
+ */
+export const STAGE_BUTLER_STOPPED = "Stop butler";
 export const STAGE_STOPPED_BY_SERVER =
   "the server stopped while this stage ran";
 /**

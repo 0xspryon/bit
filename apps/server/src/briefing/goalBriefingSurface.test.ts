@@ -21,7 +21,11 @@ import {
   type AttemptCaller,
 } from "../persistence/store";
 import { sqliteLayer } from "../persistence/sql";
-import { buildGoalBriefing } from "./goalBriefing";
+import {
+  buildGoalBriefing,
+  renderGoalBriefing,
+  TASK_BRIEFING_MAX_CHARS,
+} from "./goalBriefing";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -943,5 +947,102 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
       "- shop.test:8080 · no observations here, 1 below · 1 intent",
       "- GET shop.test:8080/api/orders/{order} · 1 observation",
     ]);
+  });
+});
+
+describe("a briefing handed to an agent fits what Claude Code reads whole (ST3c, item 9)", () => {
+  /** 180 observations over 6 intents, each with an untested dimension: about 54,000 characters. */
+  const large = (fitChars?: number) =>
+    withGoal((store) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 6; i += 1) {
+          const caller = yield* seedIntent(
+            store,
+            `intent-${String(i)}`,
+            `Does the checkout trust field ${String(i)} from the client?`,
+          );
+          for (let j = 0; j < 30; j += 1)
+            yield* observe(
+              store,
+              caller,
+              `op-${String(i)}-${String(j)}`,
+              `The server recomputes the price of item ${String(j)} rather than trusting the field the client sends in the cart body.`,
+              j % 3 === 0 ? "negative" : "inconclusive",
+              [tested(`/cart/items/${String(i * 100 + j)}`)],
+              [
+                `Whether coupon ${String(j)} stacks with a sale price on item ${String(i)}`,
+              ],
+            );
+        }
+        return yield* buildGoalBriefing(GOAL, undefined, {
+          opening: OPENING,
+          challengerOpening: `${OPENING} (challenger)`,
+          ...(fitChars === undefined ? {} : { fitChars }),
+        });
+      }),
+    );
+
+  test("over the budget, the two long lists keep their most useful entries and count the rest with the read that lists them; the rest of the briefing is whole", async () => {
+    const whole = await large();
+    expect(whole.rendered.length).toBeGreaterThan(TASK_BRIEFING_MAX_CHARS);
+    expect(whole.briefing.listed).toBeUndefined();
+
+    const fitted = await large(TASK_BRIEFING_MAX_CHARS);
+    expect(fitted.rendered.length).toBeLessThanOrEqual(TASK_BRIEFING_MAX_CHARS);
+    expect(fitted.challengerRendered?.length ?? 0).toBeLessThanOrEqual(
+      TASK_BRIEFING_MAX_CHARS,
+    );
+    // Not much less either: the largest share that fits.
+    expect(fitted.rendered.length).toBeGreaterThan(
+      TASK_BRIEFING_MAX_CHARS - 1_000,
+    );
+    const listed = fitted.briefing.listed;
+    if (listed === undefined) throw new Error("expected a fitted briefing");
+    const shown = listed.observationIds.length;
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(180);
+    expect(fitted.rendered).toContain(
+      `## Observations (180; ${String(shown)} listed here)`,
+    );
+    expect(fitted.rendered).toContain(
+      `… ${String(180 - shown)} more observations are not listed here, so that this task reaches you in one piece: list_observations lists every one, and read_observation(observation_id) reads one.`,
+    );
+    const questions = listed.questionAddresses.length;
+    expect(fitted.rendered).toContain(
+      `## Open questions carried forward (180; ${String(questions)} listed here)`,
+    );
+    expect(fitted.rendered).toContain(
+      `more open questions are not listed here, so that this task reaches you in one piece: list_open_questions lists every one with its address.`,
+    );
+    expect(fitted.rendered).toContain(
+      `Observations named: ${String(shown)} of 180.`,
+    );
+    // Newest first: the last observation recorded is listed, the first one is not.
+    const lines = fitted.rendered.split("\n");
+    const last = whole.briefing.index.at(-1)?.observationId ?? "";
+    const first = whole.briefing.index[0]?.observationId ?? "";
+    expect(lines.some((line) => line.startsWith(`- ${last} ·`))).toBe(true);
+    expect(lines.some((line) => line.startsWith(`- ${first} ·`))).toBe(false);
+    // Everything else is whole: the intents section is the same text in both.
+    const section = (text: string) =>
+      text.slice(
+        text.indexOf("## Intents already under this goal"),
+        text.indexOf(
+          "\n## ",
+          text.indexOf("## Intents already under this goal") + 1,
+        ),
+      );
+    expect(section(fitted.rendered)).toBe(section(whole.rendered));
+    // The text is what the briefing renders to.
+    expect(renderGoalBriefing(fitted.briefing, { running: "detail" })).toBe(
+      fitted.rendered,
+    );
+  });
+
+  test("under the budget nothing is cut and nothing is said", async () => {
+    const fits = await large(1_000_000);
+    expect(fits.briefing.listed).toBeUndefined();
+    expect(fits.rendered).toBe((await large()).rendered);
+    expect(fits.rendered).not.toContain("listed here");
   });
 });

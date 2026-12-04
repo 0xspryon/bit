@@ -8,6 +8,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
+  PlanRefused,
+  STAGE_BUTLER_STOPPED,
   STAGE_NOT_NEEDED,
   type GoalView,
   type PlanRoundView,
@@ -24,9 +26,11 @@ import {
   intentView,
   ok,
   planRoundView,
+  refused,
   replayItem,
   roundNarration,
   harnessInstance,
+  runningRound,
 } from "../fakeServer";
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -875,6 +879,121 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
       "main agent only",
       "butler + main agent · 1 skipped",
     ]);
+  });
+
+  test("Stop butler sits under the running Butler step, asks in one line, and stops the butler alone (ST3c, B)", async () => {
+    const live = round(
+      "rnd_live",
+      5,
+      butler({ status: "running", endedAt: null }),
+      {
+        status: "running",
+        endedAt: null,
+        intentsAdded: 0,
+        stages: [
+          butler({ status: "running", endedAt: null }),
+          stage({ stage: 1, status: "waiting", startedAt: null, ran: null }),
+          main({ status: "waiting", startedAt: null, ran: null }),
+        ],
+      },
+    );
+    const stopped: PlanRoundView = {
+      ...live,
+      stages: [
+        butler({ status: "interrupted", failure: STAGE_BUTLER_STOPPED }),
+        stage({ stage: 1, status: "running", endedAt: null }),
+        main({ status: "waiting", startedAt: null, ran: null }),
+      ],
+    };
+    let after = false;
+    const { app, fake } = await openWith([live]);
+    fake.onGoalRounds = () => ok({ rounds: [after ? stopped : live] });
+    fake.onRounds = () => ok([runningRound({ roundId: "rnd_live", stage: 0 })]);
+    fake.onStopButler = () => {
+      after = true;
+      return ok(stopped);
+    };
+    await app.loadRunningRounds();
+    for (let index = 0; index < 3; index += 1) await settle();
+    const control = () =>
+      document.querySelector<HTMLElement>(
+        '[aria-label="Stop the butler of round 5"]',
+      );
+    expect(control()).not.toBeNull();
+    // Under the steps, not one of them: the stepper is a tablist of tabs only.
+    expect(control()?.closest(".stepper")).toBeNull();
+    expect(control()?.closest(".butler-stop")).not.toBeNull();
+    expect(
+      document.querySelector('[aria-label="Stop round 5"]'),
+    ).not.toBeNull();
+    click(control() as HTMLElement);
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(text(dialog ?? document)).toContain("Stop the butler?");
+    expect(text(dialog ?? document)).toContain(
+      "The round goes on to its planners; your notes wait for the next round's butler.",
+    );
+    expect(fake.calls.some((each) => each.method === "stopButler")).toBe(false);
+    click(button("Stop butler", dialog ?? document));
+    for (let index = 0; index < 4; index += 1) await settle();
+    expect(
+      fake.calls
+        .filter((each) => each.method === "stopButler")
+        .map((each) => each.args.slice(1)),
+    ).toEqual([["acme-corp", "goal_1", "rnd_live"]]);
+    expect(fake.calls.some((each) => each.method === "stopRound")).toBe(false);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(control()).toBeNull();
+    expect(steps()[0]).toContain("· stopped");
+    click(button("Butler"));
+    for (let index = 0; index < 3; index += 1) await settle();
+    expect(text(document.querySelector("#stage-panel") ?? document)).toContain(
+      "Stopped with Stop butler. The round went on to its planners; the notes wait for the next round's butler.",
+    );
+  });
+
+  test("Stop butler that lost the race to the butler's own end says so in one line (ST3c fix 1, RV-N2)", async () => {
+    const live = round(
+      "rnd_live",
+      5,
+      butler({ status: "running", endedAt: null }),
+      {
+        status: "running",
+        endedAt: null,
+        intentsAdded: 0,
+        stages: [
+          butler({ status: "running", endedAt: null }),
+          main({ status: "waiting", startedAt: null, ran: null }),
+        ],
+      },
+    );
+    const { app, fake } = await openWith([live]);
+    fake.onRounds = () => ok([runningRound({ roundId: "rnd_live", stage: 0 })]);
+    fake.onStopButler = () =>
+      refused(
+        new PlanRefused({
+          reason: "butler_already_ended",
+          detail:
+            "The butler had already ended on its own; nothing was stopped.",
+        }),
+      );
+    await app.loadRunningRounds();
+    for (let index = 0; index < 3; index += 1) await settle();
+    click(
+      document.querySelector<HTMLElement>(
+        '[aria-label="Stop the butler of round 5"]',
+      ) as HTMLElement,
+    );
+    await settle();
+    const dialog = document.querySelector('[role="dialog"]');
+    click(button("Stop butler", dialog ?? document));
+    for (let index = 0; index < 4; index += 1) await settle();
+    const said = [...document.querySelectorAll('[role="alert"]')].map((each) =>
+      text(each),
+    );
+    expect(said).toContain(
+      "The butler had already ended on its own; nothing was stopped.",
+    );
   });
 
   test("while the butler runs the round list says Butler, not a place in the chain", async () => {

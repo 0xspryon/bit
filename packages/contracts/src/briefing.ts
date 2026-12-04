@@ -543,5 +543,21 @@ export const GoalBriefing = Schema.Struct({
       more: Schema.Int,
     }),
   ),
+  /**
+   * Present when the briefing was fitted to the size an agent reads in one piece (ST3c,
+   * item 9): the observations and the open questions its two long lists show, the rest
+   * counted under each with the read that lists them. Absent: every one is listed.
+   *
+   * `intentIds` (ST3c fix 1, RV-9): present when even that did not fit — the intents are then
+   * one list, one short line each, and these are the ones it shows, in the order it shows
+   * them; the rest are counted with the read that lists them.
+   */
+  listed: Schema.optionalKey(
+    Schema.Struct({
+      observationIds: Schema.Array(Schema.String),
+      questionAddresses: Schema.Array(Schema.String),
+      intentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
 });
 export type GoalBriefing = typeof GoalBriefing.Type;

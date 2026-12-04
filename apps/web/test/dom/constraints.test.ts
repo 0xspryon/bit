@@ -44,6 +44,7 @@ const rule = (
   proposer: null,
   evidence: [],
   remark: null,
+  sentBy: null,
   duplicateOf: null,
   decidedBy: "operator",
   decidedAt: AT,
@@ -566,6 +567,37 @@ describe("the Waiting for you tab", () => {
     await settle();
     expect(callsTo(fake, "rejectConstraint")).toEqual([
       '["acme-corp","admin","The admin panel is in scope."]',
+    ]);
+  });
+
+  test("one its goal's end sent says so, and never credits the butler with the goal's remark (ST3c, L6)", async () => {
+    await show(
+      pageOf({
+        revision: 5,
+        waiting: [
+          rule("ended", {
+            status: "operator_review",
+            rule: "Read a profile only with a bearer token.",
+            nodePath: "shop.test:8080/api/users",
+            proposer: proposer({ attemptNumber: 1 }),
+            remark: "its goal ended before its butler judged it",
+            sentBy: "goal_end",
+            decidedBy: null,
+            decidedAt: null,
+          }),
+        ],
+        approved: APPROVED.approved,
+      }),
+    );
+    const card = '[data-constraint="ended"]';
+    expect(text(`${card} [data-part="remark"]`)).toBe(
+      "Its goal ended before its butler judged it, so it came to you to decide.",
+    );
+    expect(document.querySelector(`${card} .butler-remark`)).toBeNull();
+    expect(all(`${card} .card-foot button`)).toEqual([
+      "Reject…",
+      "Edit and approve",
+      "Approve",
     ]);
   });
 

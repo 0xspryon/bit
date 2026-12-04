@@ -82,6 +82,22 @@ describe("a round's notes", () => {
     ]);
   });
 
+  test("a note the goal's end closed did not go on to a next round: the line says the goal ended (ST3c, item 16)", () => {
+    const closed = {
+      noteId: "d",
+      number: 5,
+      state: "goal_ended" as const,
+      resolvedHere: false,
+    };
+    expect(carriedLine([closed])).toBe(
+      "Note #5 was not resolved in this round; the goal ended before it was acted on.",
+    );
+    expect(carriedLine([closed])).not.toContain("next round");
+    expect(carriedLine([notes[2]!, closed])).toBe(
+      "Note #4 was not resolved in this round and went on to the next round. Note #5 was not resolved in this round; the goal ended before it was acted on.",
+    );
+  });
+
   test("its line counts and says where a waiting note is", () => {
     expect(carriedLine([notes[1]!])).toBe(
       "Note #3 was not resolved in this round and went on to the next round, where it waits to be resolved.",
@@ -130,13 +146,43 @@ describe("a note's state in words (fix 1, M1)", () => {
     );
   });
 
-  test("an ended goal's waiting note was never resolved", () => {
+  test("an ended goal's waiting note was never acted on, and a note its end closed says so whatever the goal reads (ST3c, item 16)", () => {
     for (const status of [
       "ended",
       "completed_met",
       "completed_not_met",
     ] as const)
-      expect(noteState(note(), status, []).pill).toBe("Never resolved");
+      expect(noteState(note(), status, []).pill).toBe("Never acted on");
+    const closed = noteState(note({ state: "goal_ended" }), undefined, []);
+    expect(closed.pill).toBe("Never acted on");
+    expect(closed.detail).toBe("The goal ended before it was acted on.");
+  });
+
+  test("a note the butler carried out reads done, with its intents, not the main agent's adoption (ST3c, item 17)", () => {
+    const resolution = {
+      reason: "Steered the worker on int-3.",
+      intentIds: ["int-3"],
+      roundId: "r",
+      roundNumber: 2,
+      resolvedAt: 1,
+    };
+    const done = noteState(
+      note({ state: "done", resolution: { ...resolution, outcome: "done" } }),
+      "running",
+      [],
+    );
+    expect(done.pill).toBe("Done");
+    expect(done.tone).toBe("adopted");
+    expect(
+      noteState(
+        note({
+          state: "adopted",
+          resolution: { ...resolution, outcome: "adopted" },
+        }),
+        "running",
+        [],
+      ).pill,
+    ).toBe("Adopted");
   });
 
   test("a running round that took it is resolving it; a settled one is not", () => {

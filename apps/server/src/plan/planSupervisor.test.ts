@@ -52,8 +52,10 @@ import {
 } from "effect";
 import {
   MAIN_AGENT_DEFINITION_ID,
+  STAGE_BUTLER_STOPPED,
   STAGE_FORCE_STOPPED,
   STAGE_NOT_NEEDED,
+  butlerDidNotFinish,
 } from "@bit/contracts";
 
 import {
@@ -294,6 +296,16 @@ interface Faults {
     readonly entered: Deferred.Deferred<void>;
     readonly gate: Deferred.Deferred<void>;
   };
+  /**
+   * Parks the `at`-th `registerMcpServer` call (1-based) the same way, after recording the
+   * registration (its bearer included). ST3c fix 1, RV-B1: Stop butler while the butler's
+   * tools are being registered.
+   */
+  readonly parkRegister?: {
+    readonly at: number;
+    readonly entered: Deferred.Deferred<void>;
+    readonly gate: Deferred.Deferred<void>;
+  };
 }
 
 const fakeClient = (
@@ -313,6 +325,7 @@ const fakeClient = (
    */
   const created = new Set<string>();
   let creates = 0;
+  let registers = 0;
   return Layer.succeed(
     AgentHarness,
     stubHarness({
@@ -360,16 +373,28 @@ const fakeClient = (
           return Effect.succeed({ id });
         }),
       registerMcpServer: (_sessionId, name, config) =>
-        Effect.sync(() => {
-          recorder.order.push(`register:${name}`);
-          recorder.registrations.push({
-            name,
-            url: config.url,
-            bearer: Redacted.value(
-              config.headers["authorization"] ?? Redacted.make(""),
-            ),
-          });
-        }),
+        Effect.andThen(
+          Effect.sync(() => {
+            registers += 1;
+            recorder.order.push(`register:${name}`);
+            recorder.registrations.push({
+              name,
+              url: config.url,
+              bearer: Redacted.value(
+                config.headers["authorization"] ?? Redacted.make(""),
+              ),
+            });
+          }),
+          Effect.suspend(() => {
+            const park = faults.parkRegister;
+            return park !== undefined && park.at === registers
+              ? Effect.andThen(
+                  Deferred.succeed(park.entered, undefined),
+                  Deferred.await(park.gate),
+                )
+              : Effect.void;
+          }),
+        ),
       unregisterMcpServer: (sessionId, name) =>
         Effect.sync(() => {
           recorder.unregistrations.push({ sessionId, name });
@@ -4846,6 +4871,229 @@ describe("a round's butler (surface tree ST3b-1)", () => {
       ["main", "not_run"],
     ]);
     expect(recorder.prompts).toEqual([taskReadyMessage("planner-butler")]);
+    await runtime.dispose();
+  });
+
+  test("Stop butler ends its stage only (ST3c, B): its session is interrupted, its row reads stopped and counts as not finished, and the round carries on to its main agent, told the butler did not finish", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_stop_butler");
+        yield* seedRunningWorker(activity, "goal_stop_butler");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        yield* planner.stopButler(started.roundId);
+        // Answered once its stage has ended: the row is recorded already.
+        const butler = (yield* allStages(started.roundId))[0];
+        const mainStage = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        // A second stop finds no butler running: refused, and nothing changes.
+        const again = yield* Effect.result(planner.stopButler(started.roundId));
+        yield* release(mainStage[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return {
+          started,
+          butler,
+          main: main ?? "",
+          again: again._tag === "Failure" ? again.failure.reason : again._tag,
+          stages: yield* allStages(started.roundId),
+          round: yield* onStore((store) => store.loadRound(started.roundId)),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(recorder.interrupts).toEqual([
+      outcome.started.harnessSessionId ?? "",
+    ]);
+    expect(outcome.butler).toMatchObject({
+      kind: "butler",
+      status: "interrupted",
+      failure: STAGE_BUTLER_STOPPED,
+    });
+    expect(butlerDidNotFinish(outcome.stages)).toBe(true);
+    expect(outcome.main).toContain(BUTLER_UNFINISHED_LINE);
+    expect(outcome.again).toBe("butler_not_running");
+    expect(outcome.stages.map((stage) => [stage.kind, stage.status])).toEqual([
+      ["butler", "interrupted"],
+      ["main", "done"],
+    ]);
+    // The round itself was not stopped: it ran on to its end.
+    expect(outcome.round?.status).not.toBe("interrupted");
+    await runtime.dispose();
+  });
+
+  /**
+   * ST3c fix 1, RV-B1: Stop butler from the moment the stage starts. Parked at each harness
+   * call before the butler's turn — its session opening, its tools being registered — the
+   * stop ends the stage as it does mid-turn: the row reads stopped and counts as not
+   * finished while the main agent runs, the main agent is told, a session that opened is
+   * ended and the credential it was handed no longer resolves.
+   */
+  for (const at of ["opening", "registering"] as const) {
+    test(`Stop butler while the butler's session is ${at} ends the stage as it does mid-turn (ST3c fix 1, RV-B1)`, async () => {
+      const recorder = emptyRecorder();
+      const { scriptFor, release } = scripts({
+        narration: [],
+        status: "succeeded",
+      });
+      const activity = makeWorkerActivity();
+      const entered = Effect.runSync(Deferred.make<void>());
+      const gate = Effect.runSync(Deferred.make<void>());
+      const park = { at: 1, entered, gate };
+      const { root, workspace, runtime, ready, registry } = world(
+        scriptFor,
+        recorder,
+        {
+          activity,
+          askTimeout: "10 millis",
+          faults:
+            at === "opening" ? { parkCreate: park } : { parkRegister: park },
+        },
+      );
+      await ready;
+      const goalId = `goal_stop_${at}`;
+      const outcome = await runtime.runPromise(
+        Effect.gen(function* () {
+          const input = yield* goal(root, workspace, goalId);
+          yield* seedRunningWorker(activity, goalId);
+          const planner = yield* PlanSupervisor;
+          const starting = yield* Effect.forkChild(planner.start(input));
+          yield* Deferred.await(entered);
+          const roundId = (yield* planner.running)[0]?.roundId ?? "";
+          const butlerSession =
+            (yield* allStages(roundId))[0]?.harnessSessionId ?? "";
+          yield* planner.stopButler(roundId);
+          // Answered once the stage has ended: the row is recorded already.
+          const afterStop = (yield* allStages(roundId))[0];
+          const mainStage = yield* waitFor(
+            onStore((store) => chainStagesOf(store, roundId)),
+            (rows) => rows[0]?.harnessSessionId != null,
+          );
+          const main = yield* onStore((store) =>
+            store.stageMessage(roundId, 1),
+          );
+          const whileMainRan = yield* allStages(roundId);
+          yield* release(mainStage[0]?.harnessSessionId ?? null);
+          yield* Fiber.join(starting).pipe(Effect.ignore);
+          yield* awaitSettled(roundId);
+          return {
+            butlerSession,
+            afterStop,
+            main: main ?? "",
+            whileMainRan,
+            final: yield* allStages(roundId),
+          };
+        }).pipe(Effect.orDie),
+      );
+      expect(outcome.afterStop).toMatchObject({
+        kind: "butler",
+        status: "interrupted",
+        failure: STAGE_BUTLER_STOPPED,
+      });
+      expect(
+        outcome.whileMainRan.map((stage) => [stage.kind, stage.status]),
+      ).toEqual([
+        ["butler", "interrupted"],
+        ["main", "running"],
+      ]);
+      expect(butlerDidNotFinish(outcome.whileMainRan)).toBe(true);
+      expect(outcome.main).toContain(BUTLER_UNFINISHED_LINE);
+      expect(
+        outcome.final.map((stage) => [stage.kind, stage.status, stage.failure]),
+      ).toEqual([
+        ["butler", "interrupted", STAGE_BUTLER_STOPPED],
+        ["main", "done", null],
+      ]);
+      // The butler's session was never prompted.
+      expect(recorder.prompts).toEqual([taskReadyMessage("planner-round")]);
+      if (at === "registering") {
+        // It had opened: it is ended, and the bearer it was being handed is revoked.
+        expect(recorder.ended).toContain(outcome.butlerSession);
+        const bearer = (recorder.registrations[0]?.bearer ?? "").replace(
+          "Bearer ",
+          "",
+        );
+        expect(bearer).not.toBe("");
+        const credentials = await registry;
+        expect(
+          await runtime.runPromise(credentials.resolve(bearer)),
+        ).toBeUndefined();
+      }
+      await runtime.dispose();
+    });
+  }
+
+  test("Stop butler racing the butler's own end is harmless (ST3c, B): the end recorded first stands, once, the stop says the butler had already ended (fix 1, RV-N2), and the round goes on as one whose butler finished", async () => {
+    const recorder = emptyRecorder();
+    const { scriptFor, release } = scripts({
+      narration: [],
+      status: "succeeded",
+    });
+    const activity = makeWorkerActivity();
+    const { root, workspace, runtime, ready } = world(scriptFor, recorder, {
+      activity,
+      askTimeout: "10 millis",
+    });
+    await ready;
+    const outcome = await runtime.runPromise(
+      Effect.gen(function* () {
+        const input = yield* goal(root, workspace, "goal_butler_race");
+        yield* seedRunningWorker(activity, "goal_butler_race");
+        const planner = yield* PlanSupervisor;
+        const started = yield* planner.start(input);
+        // The butler's own end is recorded, and the stop lands before its fiber is gone:
+        // the stop's record is not written over it.
+        yield* onStore((store) =>
+          store.finishStage(started.roundId, 0, "done", null),
+        );
+        const stopped = yield* Effect.result(
+          planner.stopButler(started.roundId),
+        );
+        const mainStage = yield* waitFor(
+          onStore((store) => chainStagesOf(store, started.roundId)),
+          (rows) => rows[0]?.harnessSessionId != null,
+        );
+        const main = yield* onStore((store) =>
+          store.stageMessage(started.roundId, 1),
+        );
+        yield* release(mainStage[0]?.harnessSessionId ?? null);
+        yield* awaitSettled(started.roundId);
+        return {
+          stopped:
+            stopped._tag === "Failure"
+              ? [stopped.failure.reason, stopped.failure.detail]
+              : stopped._tag,
+          main: main ?? "",
+          stages: yield* allStages(started.roundId),
+        };
+      }).pipe(Effect.orDie),
+    );
+    expect(outcome.stages[0]).toMatchObject({
+      kind: "butler",
+      status: "done",
+      failure: null,
+    });
+    expect(butlerDidNotFinish(outcome.stages)).toBe(false);
+    expect(outcome.main).not.toContain(BUTLER_UNFINISHED_LINE);
+    // Nothing was stopped, and the answer says so rather than a plain OK.
+    expect(outcome.stopped).toEqual([
+      "butler_already_ended",
+      "The butler had already ended on its own; nothing was stopped.",
+    ]);
     await runtime.dispose();
   });
 

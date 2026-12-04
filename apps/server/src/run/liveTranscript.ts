@@ -89,6 +89,7 @@ import {
 } from "@bit/contracts";
 import type { RecordedEvent } from "@bit/contracts";
 import { inconclusiveReasonWords } from "@bit/contracts";
+import { CONSTRAINT_NOTICE_SENDER } from "@bit/prompts";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
@@ -723,14 +724,27 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       const number = count(event.payload, "number");
       const outcome = text(event.payload, "outcome");
       const reason = text(event.payload, "reason");
+      // Who acted (ST3c, item 17): the butler's `done`, or its decline, is not the main
+      // agent's. A record from before names no one and was the main agent's.
+      const who =
+        text(event.payload, "by") === "butler"
+          ? "The butler"
+          : "The main agent";
+      const intents =
+        (
+          (event.payload as { intentIds?: unknown } | null)?.intentIds as
+            string[] | undefined
+        )?.join(", ") ?? "intents";
       return {
         ...base,
         kind: "plan.note.resolved",
-        headline: `Note #${String(number)} ${outcome === "adopted" ? "adopted" : "declined"}`,
+        headline: `Note #${String(number)} ${outcome === "adopted" ? "adopted" : outcome === "done" ? "done" : "declined"}`,
         body:
           outcome === "adopted"
-            ? `The main agent adopted note #${String(number)} as ${((event.payload as { intentIds?: unknown } | null)?.intentIds as string[] | undefined)?.join(", ") ?? "intents"}.${reason === "" ? "" : ` ${reason}`}`
-            : `The main agent declined note #${String(number)}: ${reason}`,
+            ? `${who} adopted note #${String(number)} as ${intents}.${reason === "" ? "" : ` ${reason}`}`
+            : outcome === "done"
+              ? `${who} did note #${String(number)}, through ${intents}.${reason === "" ? "" : ` ${reason}`}`
+              : `${who} declined note #${String(number)}: ${reason}`,
         outcome: outcome === "" ? null : outcome,
       };
     }
@@ -1779,8 +1793,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
     case "sent":
       /*
        * A message bit delivered into a worker's session (bug-forge C3, A12 W2): the
-       * operator's, the goal chat's or the planner's, drawn as a message bubble the moment
-       * the harness took it. `headline` names the sender — "You", "Goal chat" or "Planner" —
+       * operator's, the goal chat's, the planner's or a constraint notice (ST3c, item 14),
+       * drawn as a message bubble the moment the harness took it. `headline` names the
+       * sender — "You", "Goal chat", "Planner" or "Constraints" —
        * and the body is what the bubble shows. Live only: the harness's transcript holds the
        * message, and a replay draws the same bubble from it.
        */
@@ -1792,7 +1807,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
             ? "You"
             : detail.sender === "goal_chat"
               ? "Goal chat"
-              : "Planner",
+              : detail.sender === "constraints"
+                ? CONSTRAINT_NOTICE_SENDER
+                : "Planner",
         body: truncateNarration(detail.text),
         tool: null,
         toolName: null,

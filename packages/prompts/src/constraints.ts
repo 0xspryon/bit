@@ -72,9 +72,11 @@ worker can follow, and why it holds.
 - policy: what must not be tested or done. Any rule that reduces what may be tested —
   a path, an operation, a method, an account, a host left out — is policy, whatever
   its reason. Only the operator approves a policy constraint.
-A proposal is not in force. The goal's butler or the operator decides, and bit tells
-you when a rule starts to apply to you. Carry on with your task meanwhile, and do not
-propose what a constraint above already says. What you found out about the target is
+A proposal is pending, not in force, until the goal's butler or the operator judges
+it; bit tells you when a rule starts to apply to you. Do not hand it on as a rule: in
+your summary and your result, say only that you proposed it and that it is pending.
+Carry on with your task meanwhile, and do not propose what a constraint above already
+says. What you found out about the target is
 still an observation: record it with record_observation as always.`;
 
 /**
@@ -129,6 +131,36 @@ export const constraintsChangedMessage = (
           `What is listed here replaces what your instructions' CONSTRAINTS list says of the same constraint: follow a rule that now applies from this message on; one that no longer applies no longer binds you. ${CONSTRAINT_PROHIBITED_SENTENCE}`,
         ].join("\n\n"),
       });
+
+/**
+ * The word a constraint notice's bubble is led by in the worker transcript (ST3c, item 14),
+ * as a steer's is by `Planner:` or `Goal chat:`: bit sent it, and it is about constraints.
+ */
+export const CONSTRAINT_NOTICE_SENDER = "Constraints";
+
+/**
+ * A constraint notice as the worker transcript's bubble draws it (ST3c, item 14): its sender's
+ * word and what changed — `Constraints: Now applies to you:` and the rule lines — never bit's
+ * fixed sentences around them. The live stream publishes it when the harness took the notice;
+ * a replay makes the same text from the stored message ({@link constraintNoticeOf}).
+ */
+export const constraintNoticeBubble = (lines: readonly string[]): string =>
+  `${CONSTRAINT_NOTICE_SENDER}: ${lines.map(neutraliseTag).join("\n")}`;
+
+/**
+ * The bubble text of a stored `constraints-changed` message's framing, or `undefined` for a
+ * framing this build did not write: its second paragraph is the change lines, after one of
+ * the openings above.
+ */
+export const constraintNoticeOf = (framing: string): string | undefined => {
+  const [opening, lines] = framing.split("\n\n");
+  return lines === undefined ||
+    !(Object.values(CHANGED_OPENINGS) as readonly string[]).includes(
+      opening ?? "",
+    )
+    ? undefined
+    : `${CONSTRAINT_NOTICE_SENDER}: ${lines}`;
+};
 
 /**
  * What a worker is told of its constraints after a compaction: only what differs from its

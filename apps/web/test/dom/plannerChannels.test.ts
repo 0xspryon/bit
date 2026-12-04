@@ -12,6 +12,7 @@ import type {
   GoalPlannerChannelsView,
   GoalView,
   PendingQuestion,
+  PlannerNoteView,
   PlanRoundView,
 } from "@bit/contracts";
 
@@ -411,6 +412,48 @@ describe("Overview's Notes to the planner (H1)", () => {
   });
 });
 
+describe("a note the butler did, and one the goal's end closed (ST3c, items 16 and 17)", () => {
+  test("Overview says who did it, and keeps a closed note in view, never acted on", async () => {
+    const [waiting, adopted, declined] = CHANNELS.notes as [
+      PlannerNoteView,
+      PlannerNoteView,
+      PlannerNoteView,
+    ];
+    await openGoal("overview", {
+      goal: goalView({ goalId: "goal_1", status: "ended", endedAt: AT + 1 }),
+      channels: {
+        ...CHANNELS,
+        notes: [
+          { ...waiting, state: "goal_ended" },
+          {
+            ...adopted,
+            state: "done",
+            resolution: { ...adopted.resolution!, outcome: "done" },
+          },
+          declined,
+        ],
+      },
+    });
+    const section = document.querySelector(
+      'section[aria-labelledby="planner-notes"]',
+    );
+    expect(text(section)).toContain("1 never acted on");
+    expect(text(section)).toContain(
+      "#3 Test whether the export route takes the account from the header.",
+    );
+    expect(text(section)).toContain(
+      "Never acted on The goal ended before it was acted on.",
+    );
+    click(button("2 resolved", section ?? document));
+    await settle();
+    expect(text(section)).toContain(
+      "Done → Does the admin page accept an account in the body?",
+    );
+    expect(text(section)).toContain("round 2 · butler");
+    expect(text(section)).not.toContain("round 2 · main agent");
+  });
+});
+
 describe("the Planner tab's notes (H3)", () => {
   test("the round names the notes it took, each linking to Overview, and says which went on; the footer points to notes", async () => {
     const { app } = await openGoal("planner");
@@ -503,26 +546,24 @@ describe("the goal chat (H2e)", () => {
     expect(cards()[0]).not.toContain("Plan next");
   });
 
-  test("on an ended goal Overview counts the note as never resolved, not waiting", async () => {
+  test("on an ended goal Overview counts the note as never acted on, not waiting", async () => {
     await openGoal("overview", {
       goal: goalView({ goalId: "goal_1", status: "ended", endedAt: AT + 1 }),
     });
     const section = document.querySelector(
       'section[aria-labelledby="planner-notes"]',
     );
-    expect(text(section)).toContain("1 never resolved");
+    expect(text(section)).toContain("1 never acted on");
     expect(text(section)).not.toContain("1 waiting");
     expect(text(section)).not.toContain("Plan next");
   });
 
-  test("on an ended goal a waiting note was never resolved, and nothing promises a round", async () => {
+  test("on an ended goal a waiting note was never acted on, and nothing promises a round", async () => {
     await chatWith([3], {
       goal: goalView({ goalId: "goal_1", status: "ended", endedAt: AT + 1 }),
     });
-    expect(cards()[0]).toContain("Note #3 · Never resolved");
-    expect(cards()[0]).toContain(
-      "The goal ended before a planner round resolved this note.",
-    );
+    expect(cards()[0]).toContain("Note #3 · Never acted on");
+    expect(cards()[0]).toContain("The goal ended before it was acted on.");
     expect(cards()[0]).not.toContain("Plan next");
     expect(cards()[0]).not.toContain("Waiting");
   });

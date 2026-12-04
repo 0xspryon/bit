@@ -277,13 +277,25 @@ describe("what each CLI is given", () => {
           },
           signal: new AbortController().signal,
         });
-        return base.sdk.query(args);
+        const inner = base.sdk.query(args);
+        // The turn ends only once the stand-in has written what it was given (ST3c, item
+        // 15). The session's close kills its CLI's process group, so a turn that ended
+        // first — the script's one message is instant — raced the shell under load, and the
+        // file was never written; the old 5 s wait after the turn was also bun's own test
+        // timeout.
+        return {
+          ...inner,
+          [Symbol.asyncIterator]: async function* () {
+            const deadline = Date.now() + 20_000;
+            while (!existsSync(out) && Date.now() < deadline)
+              await Bun.sleep(20);
+            yield* inner;
+          },
+        };
       },
     };
     try {
       await withHarness({ ...ZAI, sdk }, (harness) => turn(harness, "sonnet"));
-      const deadline = Date.now() + 5_000;
-      while (!existsSync(out) && Date.now() < deadline) await Bun.sleep(20);
       const names = readFileSync(out, "utf8")
         .split("\n")
         .map((line) => line.split("=")[0] ?? "");
@@ -294,7 +306,7 @@ describe("what each CLI is given", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("an instance with neither leaves the SDK's default environment alone", async () => {
     const { sdk, launched } = scriptedSdk({ messages: [success] });

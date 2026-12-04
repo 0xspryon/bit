@@ -191,6 +191,15 @@ const AnswerRow = Schema.Struct({
   reopened_at: Schema.NullOr(Schema.Finite),
 });
 
+/** `planner_notes.state` as 0044 stores it: `done` is the butler's, `goal_ended` the goal's end. */
+const NoteStateColumn = Schema.Literals([
+  "waiting",
+  "adopted",
+  "declined",
+  "done",
+  "goal_ended",
+]);
+
 const NoteRow = Schema.Struct({
   id: Schema.String,
   goal_id: Schema.String,
@@ -199,7 +208,7 @@ const NoteRow = Schema.Struct({
   intent_ids: Schema.String,
   harness_session_id: Schema.NullOr(Schema.String),
   sent_at: Schema.Finite,
-  state: Schema.Literals(["waiting", "adopted", "declined"]),
+  state: NoteStateColumn,
   outcome_reason: Schema.NullOr(Schema.String),
   resolved_intent_ids: Schema.NullOr(Schema.String),
   resolved_round_id: Schema.NullOr(Schema.String),
@@ -918,6 +927,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
     state: row.state,
     resolution:
       row.state === "waiting" ||
+      row.state === "goal_ended" ||
       row.resolved_round_id === null ||
       row.resolved_at === null
         ? null
@@ -1082,7 +1092,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
       note_id: Schema.String,
       number: Schema.Int,
       text: Schema.String,
-      state: Schema.Literals(["waiting", "adopted", "declined"]),
+      state: NoteStateColumn,
       resolved_round_id: Schema.NullOr(Schema.String),
     }),
     execute: (roundId) =>
@@ -1100,7 +1110,7 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
       round_id: Schema.String,
       note_id: Schema.String,
       number: Schema.Int,
-      state: Schema.Literals(["waiting", "adopted", "declined"]),
+      state: NoteStateColumn,
       resolved_round_id: Schema.NullOr(Schema.String),
     }),
     execute: (roundIds) =>
@@ -1199,7 +1209,11 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           // The note's state as the row holds it now, never the one asked for (fix 1, M3).
           const left = yield* unresolvedRoundNotes(writer.roundId);
           const row = yield* inTx(NoteById(input.noteId));
-          if (Option.isNone(row) || row.value.state === "waiting") {
+          if (
+            Option.isNone(row) ||
+            row.value.state === "waiting" ||
+            row.value.state === "goal_ended"
+          ) {
             return yield* new ChannelWriteRefused({
               reason: "conflict",
               detail: `this operation_id's resolution of ${input.noteId} is not what the record holds now, so nothing is reported as resolved. Resolve the note again with a NEW operation_id.`,
@@ -1208,7 +1222,11 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           return {
             noteId: input.noteId,
             number: row.value.number,
-            outcome: row.value.state,
+            // What was asked: the butler's `adopted` is stored `done` (ST3c, item 17).
+            outcome:
+              row.value.state === "done"
+                ? ("adopted" as const)
+                : row.value.state,
             replayed: true,
             unresolved: left,
           };
@@ -1264,8 +1282,14 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
           `note #${String(note.number)}'s resolution`,
         );
         const now = yield* Clock.currentTimeMillis;
+        // Who acted, in the record (ST3c, item 17): a note the butler carried out is `done`,
+        // never the main agent's `adopted`.
+        const stored =
+          by === "butler" && input.outcome === "adopted"
+            ? "done"
+            : input.outcome;
         yield* inTx(sql`UPDATE planner_notes
-            SET state = ${input.outcome}, outcome_reason = ${input.reason},
+            SET state = ${stored}, outcome_reason = ${input.reason},
                 resolved_intent_ids = ${JSON.stringify(
                   input.outcome === "adopted" ? input.intentIds : [],
                 )},
@@ -1293,7 +1317,8 @@ export const makePlannerChannelOperations = Effect.fnUntraced(function* (deps: {
             noteId: note.id,
             goalId: writer.goalId,
             number: note.number,
-            outcome: input.outcome,
+            outcome: stored,
+            by,
             reason: input.reason,
             intentIds: input.outcome === "adopted" ? input.intentIds : [],
             roundId: writer.roundId,

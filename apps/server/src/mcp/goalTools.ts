@@ -91,6 +91,7 @@ import { openQuestionsOf } from "../briefing/briefing";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
+  TASK_BRIEFING_MAX_CHARS,
 } from "../briefing/goalBriefing";
 import { derivedMessageId } from "../harness/messageId";
 import { ObservationStore } from "../persistence/store";
@@ -548,8 +549,15 @@ export const SendPlannerNoteOutcome = Schema.Struct({
   note_id: Schema.String,
   /** "Note #3": its number in this goal. */
   number: Schema.Int,
-  /** Always `waiting` when sent: only a round's butler or main agent resolves a note. */
-  state: Schema.Literals(["waiting", "adopted", "declined"]),
+  /** Always `waiting` when sent: only a round's butler or main agent resolves a note. A
+   * replay says what it is now, `done` (the butler's) and `goal_ended` included. */
+  state: Schema.Literals([
+    "waiting",
+    "adopted",
+    "declined",
+    "done",
+    "goal_ended",
+  ]),
   /** A round running now, which will NOT see this note; null when none runs. */
   running_round_number: Schema.NullOr(Schema.Int),
   replayed: Schema.Boolean,
@@ -1757,9 +1765,10 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               (store) =>
                 // The **configured** ceiling, not the default: see {@link GoalBriefingCeiling}
                 // for the two ways reading the wrong one was visible to an operator.
-                buildGoalBriefing(caller.goalId, briefingCeiling.maxChars).pipe(
-                  Effect.provideService(ObservationStore, store),
-                ),
+                // Fitted to what an agent reads whole (ST3c, item 9): this is a tool's answer.
+                buildGoalBriefing(caller.goalId, briefingCeiling.maxChars, {
+                  fitChars: TASK_BRIEFING_MAX_CHARS,
+                }).pipe(Effect.provideService(ObservationStore, store)),
             );
             const steers = yield* onCallersStore(
               stores,

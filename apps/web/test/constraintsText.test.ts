@@ -32,6 +32,7 @@ const constraint = (over: Partial<ConstraintView> = {}): ConstraintView => ({
   proposer: null,
   evidence: [],
   remark: null,
+  sentBy: null,
   duplicateOf: null,
   decidedBy: "operator",
   decidedAt: AT,
@@ -88,6 +89,16 @@ describe("who proposed a constraint and how it was decided", () => {
       "Sent to you because it is a policy rule: only you approve those.",
     );
     expect(waitingReason(constraint())).toBe(
+      "The butler sent it to you to decide.",
+    );
+    // A goal's end before its butler judged it is not the butler's doing (ST3c, L6),
+    // whatever else the rule is.
+    expect(
+      waitingReason(constraint({ sentBy: "goal_end", kind: "policy" })),
+    ).toBe(
+      "Its goal ended before its butler judged it, so it came to you to decide.",
+    );
+    expect(waitingReason(constraint({ sentBy: "butler" }))).toBe(
       "The butler sent it to you to decide.",
     );
     expect(

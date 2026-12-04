@@ -167,7 +167,9 @@ import {
 import { makeFactOperations, type FactOperations } from "./factStore";
 import { makeSurfaceOperations, type SurfaceOperations } from "./surfaceStore";
 import {
+  GOAL_ENDED_PROPOSAL_REMARK,
   makeConstraintOperations,
+  type ConstraintChange,
   type ConstraintOperations,
 } from "./constraintStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
@@ -1085,6 +1087,9 @@ export type AttemptTerminalStatus = Exclude<AttemptExecutionStatus, "running">;
  * definite answer is allowed to refine it. Refining "we could not tell" into "it
  * failed" is new knowledge; overwriting "it succeeded" would be regression.
  */
+/** Why a note still waiting is closed when its goal ends (ST3c, item 16): what Overview shows. */
+export const GOAL_ENDED_NOTE_REASON = "The goal ended before it was acted on.";
+
 export const FINAL_ATTEMPT_STATUSES = [
   "succeeded",
   "failed",
@@ -1778,7 +1783,16 @@ export type TriageSettled = {
   readonly intentId: string;
   readonly attemptId: string;
 } & (
-  | { readonly _tag: "recorded"; readonly result: RecordObservationResult }
+  | {
+      readonly _tag: "recorded";
+      readonly result: RecordObservationResult;
+      /**
+       * Constraints that followed a gRPC re-declaration when this settlement recorded the
+       * observation (ST3b-2 review 1, M1): told once by whoever waits on the triage. Absent
+       * on a replay, which wrote nothing.
+       */
+      readonly constraintChanges?: readonly ConstraintChange[];
+    }
   /** A positive result's triage (findings loop F5): the attempt's end, as it was written. */
   | { readonly _tag: "ended"; readonly result: EndAttemptResult }
   | {
@@ -4287,7 +4301,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
     // Its asset links (goal port G1), after the observation row for the foreign
     // key: an asset not yet recorded is recorded here, with its discovery.
-    const linked = yield* linkObservationAssets(
+    const { linked, constraintChanges } = yield* linkObservationAssets(
       { ...worker, _tag: "attempt", attemptFence: 0 },
       {
         observationId,
@@ -4367,7 +4381,9 @@ const makeStore = Effect.fnUntraced(function* () {
       enqueuedAt: recordedAt,
     });
 
-    return result;
+    // Constraints that followed a gRPC re-declaration (ST3b-2 review 1, M1) ride beside the
+    // result, never in it: the receipt replays the result, and the caller tells them once.
+    return { result, constraintChanges };
   });
 
   /** One call's receipt, in the transaction that made its result. */
@@ -4430,7 +4446,11 @@ const makeStore = Effect.fnUntraced(function* () {
             yield* checkAttemptAuthority(worker);
             yield* refuseContradictingOperations(worker, input);
 
-            const result = yield* insertObservation(worker, input, recordedAt);
+            const { result, constraintChanges } = yield* insertObservation(
+              worker,
+              input,
+              recordedAt,
+            );
             yield* insertObservationReceipt({
               key,
               callerScope: worker.callerScope,
@@ -4439,7 +4459,9 @@ const makeStore = Effect.fnUntraced(function* () {
               result,
               recordedAt,
             });
-            return result;
+            return constraintChanges.length === 0
+              ? result
+              : { ...result, constraintChanges };
           }),
         )
         .pipe(
@@ -4732,7 +4754,7 @@ const makeStore = Effect.fnUntraced(function* () {
                   cause: outcome.cause,
                   detail: triagePendingDetail(outcome.cause),
                 };
-          const result = yield* insertObservation(
+          const { result, constraintChanges } = yield* insertObservation(
             {
               callerScope: row.caller_scope,
               targetId: row.target_id,
@@ -4782,7 +4804,13 @@ const makeStore = Effect.fnUntraced(function* () {
             },
             recordedAt: at,
           });
-          return { _tag: "recorded" as const, triageId, result, ...base };
+          return {
+            _tag: "recorded" as const,
+            triageId,
+            result,
+            constraintChanges,
+            ...base,
+          };
         }),
       )
       .pipe(
@@ -5220,7 +5248,12 @@ const makeStore = Effect.fnUntraced(function* () {
       verdict,
       endedAt: write.endedAt,
       replayed: false,
-      next: attemptEndNext(verdict, awaitingTriage, checked.windDownWhy),
+      next: attemptEndNext(
+        verdict,
+        awaitingTriage,
+        checked.windDownWhy,
+        input.inconclusiveReason === "constraint_prohibited",
+      ),
     };
     yield* sql`INSERT INTO command_receipts (
       key, caller_scope, operation, operation_id, request_hash, result, created_at
@@ -5987,7 +6020,11 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   ) =>
     Effect.gen(function* () {
-      if (input.links.length === 0) return [] as LinkedAssetResult[];
+      if (input.links.length === 0)
+        return {
+          linked: [] as LinkedAssetResult[],
+          constraintChanges: [] as readonly ConstraintChange[],
+        };
       const assets = new Map<
         string,
         { readonly assetId: string; readonly created: boolean }
@@ -6125,7 +6162,7 @@ const makeStore = Effect.fnUntraced(function* () {
       }
       // The nodes it is recorded on (surface tree ST1): each link's declared operations, or
       // the node its asset hangs on. In this transaction, like the links above.
-      yield* surfaceOperations.linkObservationNodes({
+      const constraintChanges = yield* surfaceOperations.linkObservationNodes({
         targetId: worker.targetId,
         observationId: input.observationId,
         links: input.links.flatMap((link) => {
@@ -6145,7 +6182,7 @@ const makeStore = Effect.fnUntraced(function* () {
         }),
         at: input.recordedAt,
       });
-      return linked;
+      return { linked, constraintChanges };
     });
 
   /**
@@ -6610,7 +6647,10 @@ const makeStore = Effect.fnUntraced(function* () {
             enqueuedAt: recordedAt,
           });
 
-          return result;
+          // Beside the result, never in the receipt (ST3b-2 review 1, M1).
+          return placed.constraintChanges.length === 0
+            ? result
+            : { ...result, constraintChanges: placed.constraintChanges };
         }),
       )
       .pipe(
@@ -8251,6 +8291,19 @@ const makeStore = Effect.fnUntraced(function* () {
           detail: `goal ${input.goalId} was ended by another call before this one could be recorded`,
         });
       }
+      // What the goal leaves undecided, closed with it (ST3c, items 7 and 16): a note still
+      // waiting will be taken by no round, and a proposal its butler never judged would
+      // otherwise wait for a butler that never comes — both said so, both visible.
+      const closedNotes = yield* sql<{ id: string }>`UPDATE planner_notes
+            SET state = 'goal_ended', resolved_at = ${endedAt},
+                outcome_reason = ${GOAL_ENDED_NOTE_REASON}
+            WHERE goal_id = ${input.goalId} AND state = 'waiting'
+            RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
+      const handedOn = yield* sql<{ id: string }>`UPDATE constraints
+            SET status = 'operator_review', remark = ${GOAL_ENDED_PROPOSAL_REMARK},
+                sent_by = 'goal_end'
+            WHERE goal_id = ${input.goalId} AND status = 'pending'
+            RETURNING id`.pipe(Effect.mapError(asDatabaseError("transaction")));
       // The wind-down (slice 6d), in the same transaction: what runs is asked to wrap up.
       // Ending during a pause's wind-down escalates it and keeps its clock.
       yield* startWindDownWithin(input.goalId, endedAt, {
@@ -8289,6 +8342,8 @@ const makeStore = Effect.fnUntraced(function* () {
           endedBy: input.endedBy,
           reason: input.reason,
           roundId: input.roundId ?? null,
+          notesClosed: closedNotes.map((row) => row.id),
+          proposalsToOperator: handedOn.map((row) => row.id),
         },
         recordedAt: endedAt,
       });
@@ -14410,6 +14465,7 @@ export class ObservationStore extends Context.Service<
       | "linkObservationNodes"
       | "declarationConflict"
       | "nodePath"
+      | "releaseNode"
       | "writeIntentNodes"
       | "copyIntentNodes"
     > &

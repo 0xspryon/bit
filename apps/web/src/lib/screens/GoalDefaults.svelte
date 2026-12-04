@@ -274,9 +274,11 @@
   }
   .actions {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
+    min-width: 0;
   }
   .version {
     color: var(--text-faint);
@@ -291,6 +293,8 @@
     min-height: 0;
     padding: 20px var(--edge) 0;
     overflow: auto;
+    /* The run limit stacks as the form's rows do (ST3c, item 18). */
+    container: defaults-body / inline-size;
   }
   .quiet {
     margin: 0;
@@ -304,6 +308,12 @@
     align-items: start;
     padding: 4px 0 14px;
     border-bottom: 1px solid var(--border-muted);
+  }
+  @container defaults-body (max-width: 624px) {
+    .run-limit {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
   }
   .run-limit h3 {
     margin: 0;

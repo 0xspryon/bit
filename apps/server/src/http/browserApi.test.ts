@@ -101,7 +101,7 @@ import { RunNarrations } from "../run/narration";
 import { GoalConversations } from "../plan/goalConversation";
 import { GoalWindDowns } from "../plan/goalWindDown";
 import { GoalCriticalActions } from "../plan/criticalActions";
-import { PlanSupervisor } from "../plan/planSupervisor";
+import { PlanSupervisor, type PlanInput } from "../plan/planSupervisor";
 import {
   AttemptSteerRefused,
   RunSupervisor,
@@ -441,6 +441,24 @@ const bitMessagesSent: {
   newSession: boolean;
 }[] = [];
 
+/** Every round the plan route asked for, before `PlanSupervisor.unavailable` refused it. */
+const plansAsked: PlanInput[] = [];
+
+/** `PlanSupervisor.unavailable`, with each start's input recorded (ST3c, item 12). */
+const plannerRecordingStarts = Layer.effect(
+  PlanSupervisor,
+  Effect.map(PlanSupervisor, (base) =>
+    PlanSupervisor.of({
+      ...base,
+      start: (input) =>
+        Effect.suspend(() => {
+          plansAsked.push(input);
+          return base.start(input);
+        }),
+    }),
+  ),
+).pipe(Layer.provide(PlanSupervisor.unavailable));
+
 /**
  * `GoalConversations.unavailable`, with each `close` recorded — and a message of bit's
  * (Answer's brief) accepted and recorded rather than refused, so the route can be read.
@@ -577,8 +595,9 @@ const endpoint = Layer.unwrap(
         Layer.provide(supervisorHolding),
         // No harness, so every `POST .../plan` is refused `no_harness` by name — which is
         // what a server without one really answers, and what the goal screen's control
-        // has to render. A real plan supervisor would need an agent to drive.
-        Layer.provide(PlanSupervisor.unavailable),
+        // has to render. A real plan supervisor would need an agent to drive. Each start's
+        // input is recorded, so the route's directive can be read (ST3c, item 12).
+        Layer.provide(plannerRecordingStarts),
         // And no conversation either, for the same reason: `GoalConversations.unavailable`
         // refuses every message `no_harness` — which is what a server without a harness
         // really answers — and still replays, so a goal nobody has talked to reads as
@@ -6439,9 +6458,10 @@ describe("opening a planner round over HTTP", () => {
     return goalId;
   };
 
-  test("there is no payload: the route takes a target and a goal and nothing else", async () => {
+  test("no payload but a directive: the route takes a target and a goal and nothing else", async () => {
     // Asserted by sending a body that names a harness, a model and a directory, and
-    // getting the *same* refusal as sending nothing. A round's directory and its harness
+    // getting the *same* refusal as sending nothing (ST3c, item 12: a directive is the one
+    // field it reads, and the test above holds it). A round's directory and its harness
     // are the server's; a route that read them from a browser would be letting a browser
     // choose where an agent runs.
     const targetId = await freshTarget();
@@ -6462,6 +6482,35 @@ describe("opening a planner round over HTTP", () => {
     );
     expect(bare.status).toBe(stuffed.status);
     expect(bare.body["reason"]).toBe(stuffed.body["reason"]);
+  });
+
+  test("a directive is the one field it reads: trimmed, it reaches the round's start; blank or absent is none (ST3c, item 12)", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const path = `/targets/${targetId}/goals/${goalId}/plan`;
+    const asked = (): PlanInput[] =>
+      plansAsked.filter((input) => input.goalId === goalId);
+
+    await signedIn(path, {
+      method: "POST",
+      body: { directive: "  Map the admin API first.  ", workspace: "/etc" },
+    });
+    await signedIn(path, { method: "POST", body: { directive: "   " } });
+    await signedIn(path, { method: "POST" });
+    expect(asked().map((input) => input.directive ?? null)).toEqual([
+      "Map the admin API first.",
+      null,
+      null,
+    ]);
+    // Nothing else of the body reaches the start: the directory is still the target's.
+    expect(asked()[0]?.workspace).not.toBe("/etc");
+    // Not a string: refused before anything is asked.
+    const wrong = await signedIn(path, {
+      method: "POST",
+      body: { directive: 7 },
+    });
+    expect(wrong.status).toBe(400);
+    expect(asked()).toHaveLength(3);
   });
 
   test("a server with no harness refuses by name, as a 409 a client can read", async () => {
@@ -6591,6 +6640,45 @@ describe("opening a planner round over HTTP", () => {
     expect(String(response.body["detail"])).toContain("rnd_nonesuch");
   });
 
+  test("Stop butler (ST3c, B): a round this goal does not hold is a 404; a recorded round whose butler is not running here is a 409 that says so", async () => {
+    const targetId = await freshTarget();
+    const goalId = await newGoal(targetId);
+    const missing = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/rounds/rnd_nonesuch/butler/stop`,
+        { method: "POST" },
+      ),
+    );
+    expect(missing.status).toBe(404);
+    expect(missing.body).toMatchObject({
+      _tag: "RoundNotFound",
+      roundId: "rnd_nonesuch",
+    });
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO planner_rounds (id, goal_id, target_id, status, started_at_sequence, budget, started_at, ended_at)
+         VALUES ('rnd_butler', ?, ?, 'settled', 0, 3, 1, 2)`,
+        [goalId, targetId],
+      );
+    } finally {
+      database.close();
+    }
+    const settled = await read(
+      await signedIn(
+        `/targets/${targetId}/goals/${goalId}/rounds/rnd_butler/butler/stop`,
+        { method: "POST" },
+      ),
+    );
+    expect(settled.status).toBe(409);
+    expect(settled.body).toMatchObject({
+      _tag: "PlanRefused",
+      reason: "butler_not_running",
+    });
+  });
+
   test("the planner routes are behind the session guard, like every other fleet route", async () => {
     const targetId = await freshTarget();
     const goalId = await newGoal(targetId);
@@ -6598,6 +6686,7 @@ describe("opening a planner round over HTTP", () => {
       [`/targets/${targetId}/goals/${goalId}/plan`, "POST"],
       [`/targets/${targetId}/goals/${goalId}/rounds`, "GET"],
       [`/targets/${targetId}/goals/${goalId}/rounds/rnd_1/stop`, "POST"],
+      [`/targets/${targetId}/goals/${goalId}/rounds/rnd_1/butler/stop`, "POST"],
       ["/rounds", "GET"],
     ] as const) {
       const response = await read(await call(path, { method }));
@@ -10477,15 +10566,13 @@ describe("a target's constraints (surface tree ST3b-2)", () => {
     ).toBe(false);
 
     // Each write that changed what agents are given was handed on, once and in order; a
-    // refused one was not. A deletion is handed on with nobody to tell.
+    // refused one was not. A deletion is not: it answers no change to tell (ST3c).
     expect(toldSince(from)).toEqual([
       [T, "con_wait_2"],
       [T, "con_wait_2"],
       [T, "con_wait_2"],
       [T, "con_wait_2"],
-      [T, whole?.id ?? ""],
     ]);
-    expect(constraintChangesTold.at(-1)?.notices).toBe(0);
   });
 
   test("the routes need a session, and a target that exists", async () => {

@@ -73,15 +73,17 @@ export const editNote = (constraint: ConstraintView): string =>
     : `Saving changes what ${reachWords(constraint.nodePath)} is given, and tells the ${workers(constraint.runningReached)} running there.`;
 
 /**
- * Why a rule waits for the operator: the butler marked it a duplicate, it is a policy rule,
- * or the butler was not sure of it.
+ * Why a rule waits for the operator: its goal ended before its butler judged it (ST3c, L6),
+ * the butler marked it a duplicate, it is a policy rule, or the butler was not sure of it.
  */
 export const waitingReason = (constraint: ConstraintView): string =>
-  constraint.duplicateOf !== null
-    ? "The butler judged this a duplicate of an approved rule and marked it for you to discard."
-    : constraint.kind === "policy"
-      ? "Sent to you because it is a policy rule: only you approve those."
-      : "The butler sent it to you to decide.";
+  constraint.sentBy === "goal_end"
+    ? "Its goal ended before its butler judged it, so it came to you to decide."
+    : constraint.duplicateOf !== null
+      ? "The butler judged this a duplicate of an approved rule and marked it for you to discard."
+      : constraint.kind === "policy"
+        ? "Sent to you because it is a policy rule: only you approve those."
+        : "The butler sent it to you to decide.";
 
 /** The reason a discarded duplicate is rejected with: the route requires one. */
 export const duplicateReason = (constraint: ConstraintView): string =>

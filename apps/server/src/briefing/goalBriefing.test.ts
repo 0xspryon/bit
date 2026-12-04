@@ -1213,6 +1213,16 @@ describe("constraints in the briefing and in the butler's inbox (surface tree ST
           method: "GET",
           note: "found while testing",
         });
+        // The stored request the proposal cites (ST3c, L2: a request one of the target's
+        // observations stored).
+        yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-request-1188",
+            outcome: "negative",
+            requests: [{ caidoId: "1188", kind: "sent" }],
+          }),
+        );
         const none = (yield* buildGoalBriefing(GOAL)).briefing;
         const rule = yield* store.writeConstraint(TARGET, {
           nodePath: "shop.test:8080/admin",

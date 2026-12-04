@@ -85,7 +85,7 @@ const run = <A, E>(
 };
 
 describe("the butler's task (surface tree ST3b-1)", () => {
-  test("it is the goal and its inbox, with no intent list; the main agent's over the same goal lists the graph", async () => {
+  test("it is the goal and its inbox, with no intent list; the main agent's has none beside its briefing either (ST3c fix 1, RV-9)", async () => {
     const outcome = await run((store) =>
       Effect.gen(function* () {
         const butler = yield* butlerTask(store, {
@@ -111,10 +111,16 @@ describe("the butler's task (surface tree ST3b-1)", () => {
       briefing: INBOX,
     });
     expect(JSON.stringify(outcome.butler)).not.toContain("intent-1");
-    expect(JSON.stringify(outcome.main)).toContain("intent-1");
+    // The main agent's intents are its briefing's one list: none beside it.
+    expect(outcome.main).toEqual({
+      role: "main",
+      goal: { id: GOAL, objective: "Coupons apply once.", status: "running" },
+      round: { id: ROUND, stage: 1 },
+      briefing: "the briefing",
+    });
   });
 
-  test("it stays at one revision while the graph moves under it, so a call after its own stop is not refused; the main agent's becomes revision 2", async () => {
+  test("it stays at one revision while the graph moves under it, so a call after its own stop is not refused; so does the main agent's (ST3c fix 1, RV-9)", async () => {
     const outcome = await run((store, tasks) =>
       Effect.gen(function* () {
         yield* tasks.register({
@@ -158,7 +164,7 @@ describe("the butler's task (surface tree ST3b-1)", () => {
     );
     expect(outcome.first).toEqual({ butler: 1, main: 1 });
     expect(outcome.butler).toEqual({ _tag: "ran", value: "written" });
-    expect(outcome.main._tag).toBe("refused");
+    expect(outcome.main).toEqual({ _tag: "ran", value: "written" });
     expect(outcome.after).toBe(1);
   });
 });

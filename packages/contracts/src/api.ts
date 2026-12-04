@@ -141,6 +141,7 @@ import {
 import { API_PREFIX, apiPath } from "./http";
 import {
   PlanRefused,
+  PlanDraft,
   PlanRoundStarted,
   PlanRoundView,
   RoundDraftView,
@@ -3068,12 +3069,15 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     /**
      * Opens one planner round on a goal, and answers without waiting for it.
      *
-     * **No payload at all, and that is the interesting part of this endpoint.** A round's
-     * directory and the engagement folder it must not sit inside are facts about this installation's filesystem layout; a browser
-     * that could name any of them would be choosing where an agent runs. Even the harness
-     * and the model are absent, unlike `startRun`: nothing but the operator has an opinion
-     * about where planning happens, and that opinion is server configuration today rather
-     * than a per-round pick.
+     * **One optional field, and nothing about where the round runs.** A round's directory
+     * and the engagement folder it must not sit inside are facts about this installation's
+     * filesystem layout; a browser that could name any of them would be choosing where an
+     * agent runs. Even the harness and the model are absent, unlike `startRun`: nothing but
+     * the operator has an opinion about where planning happens, and that opinion is server
+     * configuration today rather than a per-round pick. The one thing it may carry is a
+     * `directive` for the round's main agent ({@link PlanDraft}, ST3c item 12), which goes
+     * into its opening exactly as a goal agent's `steer_planner` directive does when no
+     * round is live. Any other field is ignored.
      *
      * The prompt is the goal's objective plus the goal briefing, assembled server-side. It
      * answers as soon as the round is durable and prompted, exactly as {@link startRun}
@@ -3088,6 +3092,10 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
      */
     HttpApiEndpoint.post("plan", "/targets/:targetId/goals/:goalId/plan", {
       params: { targetId: Schema.String, goalId: Schema.String },
+      // Two payloads, so an empty body is no directive rather than a 400: HttpApi decodes an
+      // empty JSON body as `null` only when a payload's encoded form is `null`, and the JSON
+      // codec of `Schema.Undefined` is.
+      payload: [PlanDraft, Schema.Undefined],
       success: PlanRoundStarted.pipe(HttpApiSchema.status(201)),
       error: [
         PlanRefused,
@@ -3521,6 +3529,36 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     HttpApiEndpoint.post(
       "stopRound",
       "/targets/:targetId/goals/:goalId/rounds/:roundId/stop",
+      {
+        params: {
+          targetId: Schema.String,
+          goalId: Schema.String,
+          roundId: Schema.String,
+        },
+        success: PlanRoundView,
+        error: [
+          PlanRefused,
+          RoundNotFound,
+          GoalNotFound,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * **Stop butler** (ST3c, B): ends one round's butler stage and nothing else. The round
+     * carries on to its chain as a round whose butler did not finish — its main agent is told
+     * so, and the notes wait for the next round's butler. The stage reads `interrupted` with
+     * `STAGE_BUTLER_STOPPED` ("stopped" in the stage list). Answers with the round's row,
+     * re-read once the stage has ended. `PlanRefused` `butler_not_running`: no butler stage of
+     * that round runs in this process — it ended, on its own or by an earlier stop, and the
+     * record holds that end once. `PlanRefused` `butler_already_ended`: the stop raced the
+     * butler's own end and lost — the end recorded first stands and nothing was stopped
+     * (fix 1, RV-N2). Stop round is unchanged.
+     */
+    HttpApiEndpoint.post(
+      "stopButler",
+      "/targets/:targetId/goals/:goalId/rounds/:roundId/butler/stop",
       {
         params: {
           targetId: Schema.String,

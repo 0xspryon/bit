@@ -151,7 +151,7 @@ CREATE TABLE constraint_evidence ( constraint_id TEXT NOT NULL REFERENCES constr
 ## table constraint_revisions (on constraint_revisions)
 CREATE TABLE constraint_revisions ( target_id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK (revision > 0) )
 ## table constraints (on constraints)
-CREATE TABLE constraints ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, node_id TEXT REFERENCES surface_nodes(id), kind TEXT NOT NULL CHECK (kind IN ('behavioural', 'policy')), rule TEXT NOT NULL CHECK (length(rule) > 0), why TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'operator_review', 'approved', 'rejected', 'retired')), created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'worker')), goal_id TEXT, intent_id TEXT, attempt_id TEXT, caller_scope TEXT, operation_id TEXT, remark TEXT, duplicate_of TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('operator', 'butler')), reject_reason TEXT, created_at INTEGER NOT NULL, decided_at INTEGER, edited_at INTEGER, retired_at INTEGER, CHECK ((created_by = 'worker') = (attempt_id IS NOT NULL)) )
+CREATE TABLE constraints ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, node_id TEXT REFERENCES surface_nodes(id), kind TEXT NOT NULL CHECK (kind IN ('behavioural', 'policy')), rule TEXT NOT NULL CHECK (length(rule) > 0), why TEXT, status TEXT NOT NULL CHECK (status IN ('pending', 'operator_review', 'approved', 'rejected', 'retired')), created_by TEXT NOT NULL CHECK (created_by IN ('operator', 'worker')), goal_id TEXT, intent_id TEXT, attempt_id TEXT, caller_scope TEXT, operation_id TEXT, remark TEXT, duplicate_of TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('operator', 'butler')), reject_reason TEXT, created_at INTEGER NOT NULL, decided_at INTEGER, edited_at INTEGER, retired_at INTEGER, node_path TEXT, sent_by TEXT CHECK (sent_by IS NULL OR sent_by IN ('butler', 'goal_end')), CHECK ((created_by = 'worker') = (attempt_id IS NOT NULL)) )
 ## table conversation_turns (on conversation_turns)
 CREATE TABLE conversation_turns ( harness_session_id TEXT PRIMARY KEY CHECK (length(harness_session_id) > 0), target_id TEXT NOT NULL, opened_at INTEGER NOT NULL )
 ## table draft_suggestions (on draft_suggestions)
@@ -209,7 +209,7 @@ CREATE TABLE outbox ( id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, target_id 
 ## table planner_lineages (on planner_lineages)
 CREATE TABLE planner_lineages ( goal_id TEXT PRIMARY KEY REFERENCES goals(id), harness_session_id TEXT NOT NULL, created_at INTEGER NOT NULL )
 ## table planner_notes (on planner_notes)
-CREATE TABLE planner_notes ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), text TEXT NOT NULL CHECK (length(text) > 0), intent_ids TEXT NOT NULL DEFAULT '[]', harness_session_id TEXT, sent_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'adopted', 'declined')), outcome_reason TEXT, resolved_intent_ids TEXT, resolved_round_id TEXT REFERENCES planner_rounds(id), resolved_at INTEGER, CHECK ((state = 'waiting') = (resolved_round_id IS NULL)), CHECK ((state = 'waiting') = (resolved_at IS NULL)), CHECK (state <> 'declined' OR length(trim(coalesce(outcome_reason, ''))) > 0), UNIQUE (goal_id, number) )
+CREATE TABLE "planner_notes" ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), text TEXT NOT NULL CHECK (length(text) > 0), intent_ids TEXT NOT NULL DEFAULT '[]', harness_session_id TEXT, sent_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'adopted', 'declined', 'done', 'goal_ended')), outcome_reason TEXT, resolved_intent_ids TEXT, resolved_round_id TEXT REFERENCES planner_rounds(id), resolved_at INTEGER, CHECK ((state IN ('waiting', 'goal_ended')) = (resolved_round_id IS NULL)), CHECK ((state = 'waiting') = (resolved_at IS NULL)), CHECK (state NOT IN ('declined', 'goal_ended') OR length(trim(coalesce(outcome_reason, ''))) > 0), UNIQUE (goal_id, number) )
 ## table planner_question_answers (on planner_question_answers)
 CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NOT NULL REFERENCES planner_questions(id), answer TEXT NOT NULL CHECK (length(answer) > 0), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), harness_session_id TEXT, answered_at INTEGER NOT NULL, reopened_at INTEGER )
 ## table planner_questions (on planner_questions)
@@ -469,11 +469,13 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   intent_id TEXT notnull=0 default=- pk=0
   kind TEXT notnull=1 default=- pk=0
   node_id TEXT notnull=0 default=- pk=0
+  node_path TEXT notnull=0 default=- pk=0
   operation_id TEXT notnull=0 default=- pk=0
   reject_reason TEXT notnull=0 default=- pk=0
   remark TEXT notnull=0 default=- pk=0
   retired_at INTEGER notnull=0 default=- pk=0
   rule TEXT notnull=1 default=- pk=0
+  sent_by TEXT notnull=0 default=- pk=0
   status TEXT notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
   why TEXT notnull=0 default=- pk=0

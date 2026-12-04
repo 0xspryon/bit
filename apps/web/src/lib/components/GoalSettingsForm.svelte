@@ -840,6 +840,9 @@
     flex-direction: column;
     max-width: 900px;
     padding-bottom: 24px;
+    /* Rows stack when the form is narrow (ST3c, item 18), whatever the window: at 768 px
+       Target settings leaves the form about 270 px beside the rail and its own nav. */
+    container: settings-form / inline-size;
   }
   section {
     padding: 20px 0 4px;
@@ -872,6 +875,13 @@
   .chain-field + .field,
   h2 + .field {
     border-top: 0;
+  }
+  /* Too narrow for the 248 px label column: the label above its controls. */
+  @container settings-form (max-width: 560px) {
+    .field {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
   }
   .about {
     display: flex;

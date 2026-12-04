@@ -66,7 +66,8 @@ import {
   RecordObservationResultWire,
 } from "@bit/contracts";
 import { Effect, Option, PubSub, Schema } from "effect";
-import { AttemptEnds } from "../run/steering";
+import type { ConstraintChange } from "../persistence/constraintStore";
+import { AttemptEnds, ConstraintNotices } from "../run/steering";
 import { Tool } from "effect/ai";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { ListAttempts, ReadAttempt, attemptReads } from "./attemptReads";
@@ -789,6 +790,32 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
     // checked before its call returns. Without it — a suite with no harness — a positive is
     // recorded as it was before triage existed.
     const triage = yield* Effect.serviceOption(Triage);
+    // Where a constraint that followed a gRPC re-declaration is told, after the write's
+    // commit (ST3b-2 review 1, M1), when this process runs workers.
+    const notices = yield* Effect.serviceOption(ConstraintNotices);
+    /** Tells what a record write moved, and answers the write's result without it. */
+    const told = <A extends object>(
+      targetId: string,
+      written: A & {
+        readonly constraintChanges?: readonly ConstraintChange[] | undefined;
+      },
+    ): Effect.Effect<A> =>
+      Effect.gen(function* () {
+        const { constraintChanges, ...result } = written;
+        if (Option.isSome(notices))
+          for (const change of constraintChanges ?? [])
+            yield* notices.value
+              .tell(targetId, change)
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    "a constraint that followed a gRPC declaration could not be told to the workers it reaches",
+                    { targetId, constraintId: change.id, cause },
+                  ),
+                ),
+              );
+        return result as unknown as A;
+      });
     /**
      * A positive's `record_observation`: the claim is persisted as triage running, its
      * triage runs (or the one already in flight for this operation id is joined), and the
@@ -849,7 +876,10 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         // A call that joined a triage already in flight wrote nothing itself.
         return begun._tag === "running"
           ? { ...settled.result, replayed: true }
-          : settled.result;
+          : yield* told(caller.targetId, {
+              ...settled.result,
+              constraintChanges: settled.constraintChanges,
+            });
       });
     /**
      * The read gate of a finding intent (findings loop F5): its worker must have read each
@@ -1054,6 +1084,10 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                             new RecordObservationRefused(refusal),
                         },
                         (store) => store.recordObservation(caller, input),
+                      ).pipe(
+                        Effect.flatMap((written) =>
+                          told(caller.targetId, written),
+                        ),
                       ),
               (detail) =>
                 new RecordObservationRefused({ reason: "task_unread", detail }),
@@ -1080,6 +1114,8 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                   refuse: (refusal) => new RecordAssetRefused(refusal),
                 },
                 (store) => store.recordAsset(caller, input),
+              ).pipe(
+                Effect.flatMap((written) => told(caller.targetId, written)),
               ),
               (detail) =>
                 new RecordAssetRefused({ reason: "task_unread", detail }),

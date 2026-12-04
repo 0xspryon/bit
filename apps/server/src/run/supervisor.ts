@@ -181,6 +181,7 @@ import {
   sessionPermissions,
   attemptSteerMessage,
   attemptStopMessage,
+  constraintNoticeBubble,
   constraintsChangedMessage,
   endAttemptReminderMessage,
   GOAL_CHAT_SENDER,
@@ -634,6 +635,14 @@ interface Dispatch extends RunInput {
    */
   readonly constraints?: AttemptConstraintsInput | undefined;
   /**
+   * What its session holds of its constraints once its opening is in (ST3c, L1): the list
+   * that reached its intent when the dispatch read it — its system prompt's, or, for a
+   * reopened session, the old prompt's plus what its first message says changed. A change
+   * that lands before the harness takes the opening finds no running session to tell, so
+   * the start compares this against what reaches the intent then and tells the difference.
+   */
+  readonly constraintsSent?: AttemptConstraintsInput | undefined;
+  /**
    * Whether `systemPrompt` tells it to read the surface tree itself, stamped on the attempt
    * (surface tree ST2).
    */
@@ -768,6 +777,11 @@ interface Supervised extends RunningAttempt {
    * compaction rows (`handOffAskedAt`).
    */
   handOffAsked: boolean;
+  /**
+   * The target's constraint revision its session was brought up to when it started (ST3c,
+   * L1), set under {@link lock}: a notice of a change at or below it is already in.
+   */
+  constraintsTold: number | undefined;
 }
 
 /**
@@ -2383,7 +2397,7 @@ const make = Effect.fnUntraced(function* (options?: {
             contested: contested.map((line) => `- ${line}`).join("\n"),
             dismissed: dismissed.join("\n"),
             constraintChanges: constraintChangeLines(
-              constraints.promptStanding,
+              constraints.prompt,
               constraints.now.given,
             ),
           };
@@ -3723,6 +3737,7 @@ const make = Effect.fnUntraced(function* (options?: {
           stateBase: input.stateBase,
           handOffRequests: new Map(),
           handOffAsked: false,
+          constraintsTold: undefined,
         };
         supervised.set(ids.attemptId, entry);
         yield* activity.begin({
@@ -3754,8 +3769,15 @@ const make = Effect.fnUntraced(function* (options?: {
           return;
         }
 
-        // Its opening prompt is in: from here a wind-down asks rather than stops it.
-        entry.started = true;
+        // Its opening prompt is in: from here a wind-down asks rather than stops it, and a
+        // constraint notice is told. A change since the dispatch read its list was told to
+        // nobody: it is caught up first, under the lock a notice takes (ST3c, L1).
+        yield* entry.lock.withPermit(
+          Effect.gen(function* () {
+            entry.started = true;
+            yield* catchUpConstraints(entry, input.constraintsSent);
+          }),
+        );
         // Whether its one end_attempt reminder went out (bug-forge C3).
         let reminded = false;
         yield* Deferred.succeed(gate, started_);
@@ -4656,11 +4678,13 @@ const make = Effect.fnUntraced(function* (options?: {
                       revision: held.now.revision,
                       constraints: held.prompt,
                     },
+                    // Its first message tells it what changed: it then holds today's list.
+                    sent: {
+                      revision: held.now.revision,
+                      constraints: held.now.given,
+                    },
                     prompt: { given: held.prompt, below: held.now.below },
-                    changes: constraintChangeLines(
-                      held.promptStanding,
-                      held.now.given,
-                    ),
+                    changes: constraintChangeLines(held.prompt, held.now.given),
                   };
                 }
                 const now = yield* store.constraintsForIntent(
@@ -4669,6 +4693,7 @@ const make = Effect.fnUntraced(function* (options?: {
                 );
                 return {
                   stamp: { revision: now.revision, constraints: now.given },
+                  sent: { revision: now.revision, constraints: now.given },
                   prompt: { given: now.given, below: now.below },
                   changes: [] as readonly string[],
                 };
@@ -4721,6 +4746,7 @@ const make = Effect.fnUntraced(function* (options?: {
           systemPrompt,
           factsRevision: facts.success?.revision,
           constraints: constraints.success.stamp,
+          constraintsSent: constraints.success.sent,
           workerObservations,
           fallback: choice.fallback,
           chain: {
@@ -4969,6 +4995,17 @@ const make = Effect.fnUntraced(function* (options?: {
         const outcomes = yield* store.attemptOutcomes(attempt.id);
         // Its worker's own end (bug-forge C3, `end_attempt`), when it called it.
         const ended = attemptEndOf(attempt);
+        /*
+         * It ended inconclusive because a constraint stands in the way (ST3c, item 13): the
+         * chain ends here. Every later worker of the intent gets the same constraints and
+         * would meet the same rule; the intent takes its outcome now, and the planner may
+         * ask again once the constraint is retired.
+         */
+        const prohibitedBy =
+          ended?.verdict === "inconclusive" &&
+          ended.inconclusiveReason === "constraint_prohibited"
+            ? (ended.constraint?.id ?? "")
+            : undefined;
 
         /*
          * 0. A positive nobody has checked yet holds the intent open (findings loop F4): an
@@ -5172,7 +5209,10 @@ const make = Effect.fnUntraced(function* (options?: {
           // chain is held at the next worker, or, after the last, the intent reaches its
           // outcome. Without one it is a paused-stop, as before.
           const after = (attempt.chain_index ?? 0) + 1;
-          if (ended?.verdict != null && after >= chain.length) {
+          if (
+            ended?.verdict != null &&
+            (after >= chain.length || prohibitedBy !== undefined)
+          ) {
             if (unchecked.length > 0) return yield* holdForTriage;
             yield* store.recordHandoff(attempt.id, {
               state: "stored",
@@ -5180,7 +5220,13 @@ const make = Effect.fnUntraced(function* (options?: {
               reason: null,
             });
             yield* endAttemptSession(attempt);
-            yield* finish(store, intent, attempt.id, attempt.chain_run);
+            yield* finish(
+              store,
+              intent,
+              attempt.id,
+              attempt.chain_run,
+              prohibitedBy,
+            );
             return;
           }
           if (!handedOff) {
@@ -5271,9 +5317,9 @@ const make = Effect.fnUntraced(function* (options?: {
           });
         }
 
-        // 3. The last worker ended.
+        // 3. The last worker ended — or one a constraint stopped (ST3c, item 13).
         const next = (attempt.chain_index ?? 0) + 1;
-        if (next >= chain.length) {
+        if (next >= chain.length || prohibitedBy !== undefined) {
           if (unchecked.length > 0) return yield* holdForTriage;
           if (!plannerStopped && !voided && !handedOff)
             yield* store.recordHandoff(
@@ -5287,7 +5333,13 @@ const make = Effect.fnUntraced(function* (options?: {
                   },
             );
           yield* endAttemptSession(attempt);
-          yield* finish(store, intent, attempt.id, attempt.chain_run);
+          yield* finish(
+            store,
+            intent,
+            attempt.id,
+            attempt.chain_run,
+            prohibitedBy,
+          );
           return;
         }
 
@@ -5701,6 +5753,11 @@ const make = Effect.fnUntraced(function* (options?: {
     heldBy: string,
     /** The chain run that reached its end (fix 3, F2). */
     chainRun: number,
+    /**
+     * The constraint that ended the chain early (ST3c, item 13): its worker ended
+     * inconclusive `constraint_prohibited` citing it. `""` when it cited none.
+     */
+    prohibitedBy?: string,
   ) {
     // Only the chain run that holds the claim ends it (fix 3, F2): a claim that moved on —
     // to another run, another attempt — is not this step's to settle.
@@ -5772,6 +5829,9 @@ const make = Effect.fnUntraced(function* (options?: {
       of: chain.length,
       skipped,
       failed,
+      ...(prohibitedBy === undefined
+        ? {}
+        : { constraintProhibited: prohibitedBy }),
     });
   });
 
@@ -5794,6 +5854,8 @@ const make = Effect.fnUntraced(function* (options?: {
         readonly index: number;
         readonly reason: string | null;
       }[];
+      /** The constraint that ended the chain before its last worker (ST3c, item 13). */
+      readonly constraintProhibited?: string;
     },
   ) {
     const done = yield* Effect.result(
@@ -6281,6 +6343,78 @@ const make = Effect.fnUntraced(function* (options?: {
     );
   });
 
+  /**
+   * The start's catch-up (ST3c, ST3b-2 review 1 L1), under the attempt's lock: what reaches
+   * its intent now against what its session was sent, told as one notice when they differ.
+   * A change committed between the dispatch's read and this one was told to nobody — the
+   * attempt was not running yet — so without this it would reach the worker only at its
+   * next compaction, while the butler's inbox already lists it as given.
+   */
+  const catchUpConstraints = (
+    held: Supervised,
+    sent: AttemptConstraintsInput | undefined,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (sent === undefined) return;
+      const now = yield* Effect.result(
+        Effect.scoped(
+          Effect.flatMap(stores.open(held.targetId), (store) =>
+            store.constraintsForIntent(held.targetId, held.intentId),
+          ),
+        ),
+      );
+      if (now._tag === "Failure") {
+        yield* Effect.logWarning(
+          "a starting attempt's constraints could not be read again; a change since its dispatch reaches it at its next compaction",
+          { attemptId: held.attemptId, cause: String(now.failure) },
+        );
+        return;
+      }
+      const lines =
+        now.success.revision === sent.revision
+          ? []
+          : constraintChangeLines(sent.constraints, now.success.given);
+      if (lines.length > 0) {
+        const messageId = derivedMessageId(
+          `${held.attemptId}/constraint`,
+          `start:${String(now.success.revision)}`,
+        );
+        const accepted = yield* Effect.result(
+          held.harness.prompt(
+            held.harnessSessionId,
+            constraintsChangedMessage(lines),
+            {
+              _tag: "steer",
+              urgency: "preemptive",
+              messageId,
+            },
+          ),
+        );
+        if (accepted._tag === "Failure") {
+          yield* Effect.logWarning(
+            "a harness would not take a starting attempt's constraint catch-up; its next compaction and the next round's butler cover it",
+            { attemptId: held.attemptId, detail: accepted.failure.message },
+          );
+          return;
+        }
+        yield* publishSent(
+          held,
+          "constraints",
+          constraintNoticeBubble(lines),
+          messageId,
+        );
+        yield* Effect.logInfo(
+          "a starting worker was told the constraint changes since its dispatch",
+          {
+            attemptId: held.attemptId,
+            from: sent.revision,
+            to: now.success.revision,
+          },
+        );
+      }
+      held.constraintsTold = now.success.revision;
+    });
+
   const tellConstraintChange: RunSupervisor["Service"]["tellConstraintChange"] =
     Effect.fn("RunSupervisor.tellConstraintChange")(
       function* (targetId, change) {
@@ -6308,6 +6442,12 @@ const make = Effect.fnUntraced(function* (options?: {
           const taken = yield* held.lock.withPermit(
             Effect.gen(function* () {
               if (held.ending || held.runOver || !held.started) return false;
+              // Its start already told it this change, with everything up to its revision.
+              if (
+                held.constraintsTold !== undefined &&
+                change.revision <= held.constraintsTold
+              )
+                return false;
               if (yield* endRecorded(held)) return false;
               const accepted = yield* Effect.result(
                 held.harness.prompt(
@@ -6327,6 +6467,13 @@ const make = Effect.fnUntraced(function* (options?: {
                 );
                 return false;
               }
+              // Its own bubble in the worker's live transcript, as a steer's (ST3c, item 14).
+              yield* publishSent(
+                held,
+                "constraints",
+                constraintNoticeBubble(linesFor[notice.what]),
+                messageId,
+              );
               return true;
             }),
           );
@@ -6350,7 +6497,7 @@ const make = Effect.fnUntraced(function* (options?: {
    */
   const publishSent = (
     held: Supervised,
-    sender: "operator" | "goal_chat" | "planner",
+    sender: "operator" | "goal_chat" | "planner" | "constraints",
     text: string,
     messageId: string,
   ): Effect.Effect<void> =>

@@ -589,6 +589,12 @@ export const renderOpenQuestions = (
      * returning `undefined` (or omitting the option) keeps the sequence-and-outcome line.
      */
     readonly raisedByContext?: (observationId: string) => string | undefined;
+    /**
+     * How many questions there are when `questions` is a selection of them (ST3c, item 9):
+     * the heading counts both, and a last line counts the rest and names the read that
+     * lists every one. Absent: `questions` is all of them.
+     */
+    readonly total?: number | undefined;
   } = {},
 ): readonly string[] => {
   const explain = options.explain !== false;
@@ -596,11 +602,16 @@ export const renderOpenQuestions = (
     raised
       ? " \u2014 that observation is NOT included above; it is omitted from this briefing, not absent from the graph"
       : " \u2014 omitted from this briefing";
-  if (questions.length === 0) {
+  const total = options.total ?? questions.length;
+  if (total === 0) {
     return [`## Open questions carried forward`, ``, `- none recorded`];
   }
   const lines: string[] = [
-    `## Open questions carried forward (${questions.length})`,
+    `## Open questions carried forward (${
+      total === questions.length
+        ? String(total)
+        : `${String(total)}; ${String(questions.length)} listed here`
+    })`,
   ];
   if (explain)
     lines.push(
@@ -666,8 +677,24 @@ export const renderOpenQuestions = (
       }
     }
   }
+  if (total > questions.length)
+    lines.push(``, leftOutLine(total - questions.length, "open question"));
   return lines;
 };
+
+/**
+ * The line under a list a briefing fitted to a task's size (ST3c, item 9): how many it left
+ * out, why, and the read that lists every one.
+ */
+export const leftOutLine = (
+  count: number,
+  what: "open question" | "observation",
+): string =>
+  `… ${String(count)} more ${what}${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: ${
+    what === "open question"
+      ? "list_open_questions lists every one with its address"
+      : "list_observations lists every one, and read_observation(observation_id) reads one"
+  }.`;
 
 /**
  * An observation's outcome as a briefing line says it (findings loop F1): the word, and for

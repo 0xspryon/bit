@@ -16,6 +16,8 @@ import {
   POLICY_KIND_RULE,
   ROLE_TOOLS,
   bitMessagePieces,
+  constraintNoticeBubble,
+  constraintNoticeOf,
   constraintsChangedMessage,
   isBitOnlyKind,
   renderWhatChanged,
@@ -72,6 +74,14 @@ describe("a worker's constraints block", () => {
     );
     expect(block).toContain("inconclusive_reason constraint_prohibited");
     expect(block).toContain("constraint_id");
+  });
+
+  test("a pending proposal is not handed on as a rule: a summary says only that it was proposed and is pending (ST3c, L3)", () => {
+    const block = oneLine(workerConstraintsBlock());
+    expect(block).toContain("A proposal is pending, not in force");
+    expect(block).toContain(
+      "Do not hand it on as a rule: in your summary and your result, say only that you proposed it and that it is pending.",
+    );
   });
 
   test("the pointer is one line, only when approved constraints sit below the worker's nodes, and it counts them", () => {
@@ -153,6 +163,25 @@ describe("what a session is told when its constraints change", () => {
     expect(split?.framing).toContain("No longer applies to you:");
     expect(split?.framing).toContain("- [con_whole · policy]");
     expect(split?.framing).toContain("from bit, not from the operator");
+  });
+
+  test("its bubble is the change lines under Constraints, the same from the lines as from the stored message, either opening (ST3c, item 14)", () => {
+    const lines = constraintChangeLines([WHOLE], []);
+    for (const why of ["now", "reopened"] as const) {
+      const framing = splitBitMessage(
+        constraintsChangedMessage(lines, why),
+      )?.framing;
+      expect(constraintNoticeOf(framing ?? "")).toBe(
+        constraintNoticeBubble(lines),
+      );
+    }
+    expect(constraintNoticeBubble(lines)).toBe(
+      "Constraints: No longer applies to you:\n- [con_whole · policy] Never change another user's password.",
+    );
+    // A framing this build did not write is not taken for one.
+    expect(constraintNoticeOf("Something else.\n\nNow applies")).toBe(
+      undefined,
+    );
   });
 
   test("nothing changed, no message", () => {
