@@ -9373,7 +9373,10 @@ describe("a target's facts (findings loop F2)", () => {
     // And a row nobody decided takes no move: 409, nothing changed.
     const stuck = await facts("/fact_b", {
       method: "PATCH",
-      body: { body: "Checkout answers 429 above 5 a second." },
+      body: {
+        body: "Checkout answers 429 above 5 a second.",
+        answersMark: null,
+      },
     });
     expect([stuck.status, stuck.body["_tag"]]).toEqual([
       409,
@@ -9387,7 +9390,7 @@ describe("a target's facts (findings loop F2)", () => {
       (
         await facts(`/${ownId}`, {
           method: "PATCH",
-          body: { body: "f".repeat(2001) },
+          body: { body: "f".repeat(2001), answersMark: null },
         })
       ).status,
     ).toBe(400);
@@ -9395,7 +9398,10 @@ describe("a target's facts (findings loop F2)", () => {
     // Edit an approved fact: it stays approved, the revision moves.
     const edited = await facts(`/${ownId}`, {
       method: "PATCH",
-      body: { body: "Three test accounts: alice, bob, carol." },
+      body: {
+        body: "Three test accounts: alice, bob, carol.",
+        answersMark: null,
+      },
     });
     expect(edited.status).toBe(200);
     expect(page(edited.body).revision).toBe(3);
@@ -9403,8 +9409,12 @@ describe("a target's facts (findings loop F2)", () => {
     expect(own?.body).toBe("Three test accounts: alice, bob, carol.");
     expect(own?.editedAt).not.toBeNull();
     expect(
-      (await facts(`/${ownId}`, { method: "PATCH", body: { body: " " } }))
-        .status,
+      (
+        await facts(`/${ownId}`, {
+          method: "PATCH",
+          body: { body: " ", answersMark: null },
+        })
+      ).status,
     ).toBe(400);
 
     // Retire it: gone from the page, with no restore.
@@ -9590,31 +9600,51 @@ describe("facts by node and goal links (surface tree ST4)", () => {
     ).toBe("FactNotFound");
   });
 
-  test("Keep as is clears a check's mark and is told; on a fact no check contradicted it is refused; an edit clears the mark too", async () => {
+  test("Keep as is clears the check's mark it names and is told; on a fact no check contradicted it is refused, and so is one naming an older mark (ST4 fix 1, RV-L1); an edit clears the mark it names too", async () => {
     const written = await post("", { body: "Ids are sequential." });
     const id =
       page(written.body)
         .approved.flatMap((group) => group.facts)
         .find((each) => each.body === "Ids are sequential.")?.id ?? "";
-    const unmarked = await post(`/${id}/keep`);
+    const unmarked = await post(`/${id}/keep`, { answersMark: "att_fact" });
     expect([unmarked.status, unmarked.body["_tag"]]).toEqual([
       409,
       "FactMoveRefused",
     ]);
-    const mark = () => {
+    // A Keep that names no mark is not a request.
+    expect((await post(`/${id}/keep`)).status).toBe(400);
+    const mark = (by = "att_fact") => {
       const database = new Database(hunt());
       try {
         database.run(
-          `UPDATE facts SET contradicted_by = 'att_fact',
+          `UPDATE facts SET contradicted_by = ?,
              contradicted_reason = 'User 7 has a UUID.', contradicted_at = 5
            WHERE id = ?`,
-          [id],
+          [by, id],
         );
       } finally {
         database.close();
       }
     };
+    // The page showed att_old's mark; att_fact's landed since. Keeping or editing over
+    // att_old's is refused, naming the newer check, and nothing changes.
     mark();
+    const stale = await post(`/${id}/keep`, { answersMark: "att_old" });
+    expect([stale.status, stale.body["_tag"]]).toEqual([
+      409,
+      "FactMoveRefused",
+    ]);
+    expect(String(stale.body["detail"])).toBe(
+      `a newer check (att_fact) has marked fact ${id} since you read it: read its reason before deciding. Nothing was kept.`,
+    );
+    const staleEdit = await facts(`/${id}`, {
+      method: "PATCH",
+      body: { body: "Ids are UUIDs.", answersMark: null },
+    });
+    expect([staleEdit.status, String(staleEdit.body["detail"])]).toEqual([
+      409,
+      `a newer check (att_fact) has marked fact ${id} since you read it: read its reason before deciding. Nothing was saved.`,
+    ]);
     const shown = page((await facts()).body)
       .approved.flatMap((group) => group.facts)
       .find((each) => each.id === id);
@@ -9623,7 +9653,7 @@ describe("facts by node and goal links (surface tree ST4)", () => {
       reason: "User 7 has a UUID.",
     });
     const from = factChangesTold.length;
-    const kept = await post(`/${id}/keep`);
+    const kept = await post(`/${id}/keep`, { answersMark: "att_fact" });
     expect(kept.status).toBe(200);
     expect(
       page(kept.body)
@@ -9634,7 +9664,7 @@ describe("facts by node and goal links (surface tree ST4)", () => {
     mark();
     const edited = await facts(`/${id}`, {
       method: "PATCH",
-      body: { body: "Ids are UUIDs." },
+      body: { body: "Ids are UUIDs.", answersMark: "att_fact" },
     });
     expect(
       page(edited.body)

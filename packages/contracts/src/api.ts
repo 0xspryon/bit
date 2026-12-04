@@ -59,6 +59,7 @@ import { SkillFolderView } from "./skillFiles";
 import {
   FactDraft,
   FactEdit,
+  FactKeep,
   FactMove,
   FactMoveRefused,
   FactNotFound,
@@ -2557,7 +2558,8 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     }),
     /**
      * Changes an approved fact's text. It stays approved, and a contradicted mark on it is
-     * cleared: the operator has decided (ST4).
+     * cleared: the operator has decided (ST4). A mark other than the one the edit answers is
+     * `409` (ST4 fix 1, RV-L1).
      */
     HttpApiEndpoint.patch("editFact", "/targets/:targetId/facts/:factId", {
       params: { targetId: Schema.String, factId: Schema.String },
@@ -2574,10 +2576,12 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
     }),
     /**
      * *Keep as is* (ST4): the operator keeps a fact a check contradicted, as it reads, and
-     * its mark is cleared. A fact without a mark is `409`.
+     * its mark is cleared. A fact without a mark is `409`, and so is one whose mark is not
+     * the one the request answers (ST4 fix 1, RV-L1): a newer check marked it since.
      */
     HttpApiEndpoint.post("keepFact", "/targets/:targetId/facts/:factId/keep", {
       params: { targetId: Schema.String, factId: Schema.String },
+      payload: FactKeep,
       success: FactsView,
       error: [FactNotFound, FactMoveRefused, TargetNotFound, TargetUnavailable],
     }),

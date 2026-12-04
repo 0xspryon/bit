@@ -153,17 +153,24 @@ export class FactsState {
     );
   }
 
-  keep(factId: string): Promise<boolean> {
+  /** *Keep as is*, answering the mark the page shows (ST4 fix 1, RV-L1). */
+  keep(factId: string, answersMark: string): Promise<boolean> {
     return this.#write(
-      (url, targetId) => this.#host.client.keepFact(url, targetId, factId),
+      (url, targetId) =>
+        this.#host.client.keepFact(url, targetId, factId, answersMark),
       "The fact could not be kept as is.",
     );
   }
 
-  edit(factId: string, body: string): Promise<boolean> {
+  /** An edit, answering the mark the page showed when it began, or none. */
+  edit(
+    factId: string,
+    body: string,
+    answersMark: string | null,
+  ): Promise<boolean> {
     return this.#write(
       (url, targetId) =>
-        this.#host.client.editFact(url, targetId, factId, body),
+        this.#host.client.editFact(url, targetId, factId, body, answersMark),
       "The fact could not be saved.",
     );
   }

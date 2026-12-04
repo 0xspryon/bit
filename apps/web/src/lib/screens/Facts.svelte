@@ -87,6 +87,8 @@
   /* ── An approved fact: edit in place, retire ───────────────────────────── */
   let editingId = $state("");
   let editText = $state("");
+  /** The mark the fact showed when its edit began: what the edit answers (ST4 fix 1). */
+  let editingMark = $state<string | null>(null);
   let retiring = $state<FactView | undefined>(undefined);
   let moving = $state<FactView | undefined>(undefined);
   let moveNode = $state("");
@@ -95,6 +97,7 @@
     facts.forget();
     editingId = fact.id;
     editText = fact.body;
+    editingMark = fact.contradicted?.attemptId ?? null;
     composing = false;
   };
   const startMove = (fact: FactView) => {
@@ -109,7 +112,8 @@
   };
   const keep = (fact: FactView) => {
     facts.forget();
-    void facts.keep(fact.id);
+    if (fact.contradicted !== null)
+      void facts.keep(fact.id, fact.contradicted.attemptId);
   };
   const pickAction = (id: string, fact: FactView) => {
     if (id === "edit") startEdit(fact);
@@ -126,7 +130,8 @@
     else if (composing) draftNode = path;
   };
   const saveEdit = async () => {
-    if (await facts.edit(editingId, editText.trim())) editingId = "";
+    if (await facts.edit(editingId, editText.trim(), editingMark))
+      editingId = "";
   };
   const retire = async () => {
     const fact = retiring;

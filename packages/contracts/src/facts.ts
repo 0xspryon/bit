@@ -158,9 +158,23 @@ export const FactDraft = Schema.Struct({
 });
 export type FactDraft = typeof FactDraft.Type;
 
+/**
+ * The mark a decision answers (surface tree ST4 fix 1, RV-L1): the attempt of the check whose
+ * mark the operator read on the page, or null when the fact showed none. A newer mark than
+ * that one refuses the decision, so the operator never clears a mark they have not read.
+ */
+const AnswersMark = Schema.NullOr(Schema.String);
+
 /** Changes an approved fact's text. It stays where it is; a check's mark is cleared. */
-export const FactEdit = Schema.Struct({ body: FactBody });
+export const FactEdit = Schema.Struct({
+  body: FactBody,
+  answersMark: AnswersMark,
+});
 export type FactEdit = typeof FactEdit.Type;
+
+/** *Keep as is*: the mark it answers, which must be the fact's mark now. */
+export const FactKeep = Schema.Struct({ answersMark: Schema.String });
+export type FactKeep = typeof FactKeep.Type;
 
 /** Moves an approved fact to another node, or to the whole target. */
 export const FactMove = Schema.Struct({

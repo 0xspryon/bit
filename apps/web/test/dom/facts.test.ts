@@ -379,7 +379,7 @@ describe("approved facts", () => {
     click(button("Save"));
     await settle();
     expect(callsTo(fake, "editFact")).toEqual([
-      '["acme-corp","mine","alice is a customer of account A; bob of B."]',
+      '["acme-corp","mine","alice is a customer of account A; bob of B.",null]',
     ]);
     expect(document.querySelector(".fact.editing")).toBeNull();
   });
@@ -522,7 +522,50 @@ describe("facts by node (surface tree ST4)", () => {
     await settle();
     click(button("Keep as is", '[data-part="contradicted"]'));
     await settle();
-    expect(callsTo(fake, "keepFact")).toEqual(['["acme-corp","users"]']);
+    // It names the mark it answers (ST4 fix 1, RV-L1).
+    expect(callsTo(fake, "keepFact")).toEqual([
+      '["acme-corp","users","att_check"]',
+    ]);
+  });
+
+  test("Keep as is over a mark a newer check replaced is refused: the page re-reads and shows the newer mark beside the server's sentence (ST4 fix 1, RV-L1)", async () => {
+    const { fake } = await show(BY_NODE);
+    fake.onKeepFact = () =>
+      refused(
+        new FactMoveRefused({
+          factId: "users",
+          detail:
+            "a newer check (att_newer) has marked fact users since you read it: read its reason before deciding. Nothing was kept.",
+        }),
+      );
+    fake.factsPage = pageOf({
+      revision: 5,
+      approved: [
+        fact("users", {
+          body: "Users are numbered.",
+          nodePath: `${HOST}/api/users`,
+          contradicted: {
+            ...MARK,
+            attemptId: "att_newer",
+            reason: "User 0 is the admin.",
+          },
+        }),
+      ],
+      nodePaths: [HOST, `${HOST}/api`, `${HOST}/api/users`],
+    });
+    const readsBefore = callsTo(fake, "facts").length;
+    click(button("Keep as is", '[data-part="contradicted"]'));
+    await settle();
+    expect(callsTo(fake, "keepFact")).toEqual([
+      '["acme-corp","users","att_check"]',
+    ]);
+    expect(callsTo(fake, "facts").length).toBe(readsBefore + 1);
+    expect(text('[role="status"]')).toContain(
+      "a newer check (att_newer) has marked fact users since you read it",
+    );
+    expect(text('[data-part="contradicted"]')).toContain(
+      "User 0 is the admin.",
+    );
   });
 
   test("editing a marked fact says it clears the mark, and Save is open with the words unchanged", async () => {

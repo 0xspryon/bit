@@ -888,20 +888,37 @@ export const server = {
         }),
       ),
     ),
-  /** *Keep as is*: keeps a fact a check contradicted, and clears its mark (ST4). */
-  keepFact: (baseUrl: string, targetId: string, factId: string) =>
+  /**
+   * *Keep as is*: keeps a fact a check contradicted, and clears its mark (ST4) — the mark the
+   * operator read, named, so a newer one is refused rather than cleared unread (fix 1, RV-L1).
+   */
+  keepFact: (
+    baseUrl: string,
+    targetId: string,
+    factId: string,
+    answersMark: string,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
-        api.fleet.keepFact({ params: { targetId, factId } }),
+        api.fleet.keepFact({
+          params: { targetId, factId },
+          payload: { answersMark },
+        }),
       ),
     ),
-  /** Changes an approved fact's text. */
-  editFact: (baseUrl: string, targetId: string, factId: string, body: string) =>
+  /** Changes an approved fact's text, answering the mark the operator read, if any. */
+  editFact: (
+    baseUrl: string,
+    targetId: string,
+    factId: string,
+    body: string,
+    answersMark: string | null,
+  ) =>
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.editFact({
           params: { targetId, factId },
-          payload: { body },
+          payload: { body, answersMark },
         }),
       ),
     ),

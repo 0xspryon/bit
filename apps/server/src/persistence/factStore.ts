@@ -80,6 +80,7 @@ export class FactWriteRefused extends Schema.TaggedError<FactWriteRefused>()(
       "not_approved",
       "not_contradicted",
       "unknown_path",
+      "newer_mark",
     ]),
     factId: Schema.String,
     detail: Schema.String,
@@ -608,6 +609,20 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /** An approved fact, or the refusal that says why it is not one. */
+  /**
+   * A decision on a mark the operator has not read (ST4 fix 1, RV-L1): a check marked the fact
+   * after the page they answered from was read. Refused with the newer mark's check named, so
+   * the page re-reads and shows it.
+   */
+  const newerMark = (id: string, by: string, would: "saved" | "kept") =>
+    Effect.fail(
+      new FactWriteRefused({
+        reason: "newer_mark",
+        factId: id,
+        detail: `a newer check (${by}) has marked fact ${id} since you read it: read its reason before deciding. Nothing was ${would}.`,
+      }),
+    );
+
   const approvedFact = (targetId: string, id: string, move: string) =>
     Effect.gen(function* () {
       const found = yield* inTx(selectFact({ targetId, id }));
@@ -804,6 +819,8 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     targetId: string,
     id: string,
     body: string,
+    /** The mark the operator read (ST4 fix 1, RV-L1); absent: whatever mark it has. */
+    answersMark?: string | null,
   ) {
     return yield* transaction(
       Effect.gen(function* () {
@@ -823,6 +840,12 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
             fact: givenNow(reach, id, before),
             notices: [],
           } satisfies FactChange;
+        if (
+          answersMark !== undefined &&
+          fact.contradicted_by !== null &&
+          fact.contradicted_by !== answersMark
+        )
+          return yield* newerMark(id, fact.contradicted_by, "saved");
         const now = yield* Clock.currentTimeMillis;
         yield* inTx(
           sql`UPDATE facts SET body = ${body}, edited_at = ${now},
@@ -982,6 +1005,8 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
   const keepFact = Effect.fn("FactStore.keepFact")(function* (
     targetId: string,
     id: string,
+    /** The mark the operator read (ST4 fix 1, RV-L1); absent: whatever mark it has. */
+    answersMark?: string,
   ) {
     return yield* transaction(
       Effect.gen(function* () {
@@ -992,6 +1017,8 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
             factId: id,
             detail: `no check has contradicted fact ${id}, so there is no mark to clear. Nothing was changed.`,
           });
+        if (answersMark !== undefined && fact.contradicted_by !== answersMark)
+          return yield* newerMark(id, fact.contradicted_by, "kept");
         const now = yield* Clock.currentTimeMillis;
         yield* inTx(
           sql`UPDATE facts SET contradicted_by = NULL, contradicted_reason = NULL,

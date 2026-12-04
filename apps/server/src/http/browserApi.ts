@@ -3841,7 +3841,13 @@ const fleetHandlers = HttpApiBuilder.group(
           stores,
           supervisor.tellFactChange,
           row.targetId,
-          (store) => store.editFact(row.targetId, params.factId, payload.body),
+          (store) =>
+            store.editFact(
+              row.targetId,
+              params.factId,
+              payload.body,
+              payload.answersMark,
+            ),
         );
       }),
 
@@ -3860,13 +3866,14 @@ const fleetHandlers = HttpApiBuilder.group(
         );
       }),
 
-      keepFact: Effect.fn(function* ({ params }) {
+      keepFact: Effect.fn(function* ({ params, payload }) {
         const row = yield* openableTarget(fleet, params.targetId);
         return yield* factsAfter(
           stores,
           supervisor.tellFactChange,
           row.targetId,
-          (store) => store.keepFact(row.targetId, params.factId),
+          (store) =>
+            store.keepFact(row.targetId, params.factId, payload.answersMark),
         );
       }),
 
