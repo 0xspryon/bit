@@ -570,6 +570,62 @@ describe("buildGoalBriefing", () => {
     expect(exact.briefing.sizeChars).toBe(exact.rendered.length);
   });
 
+  test("past the ceiling the tab lists every intent on one short line instead of refusing, and refuses only when that is over too (ST4b, item 3)", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 12; i += 1) {
+          const caller = yield* seedIntent(
+            store,
+            `intent-${String(i)}`,
+            `Per-client limiter ${String(i)}.`,
+          );
+          yield* store.recordObservation(
+            caller,
+            multiCaseInput({ operationId: `op-${String(i)}` }),
+          );
+        }
+        const full = yield* buildGoalBriefing(GOAL);
+        const short = yield* buildGoalBriefing(
+          GOAL,
+          full.briefing.sizeChars - 1,
+        );
+        const refused = yield* Effect.result(
+          buildGoalBriefing(GOAL, short.briefing.sizeChars - 1),
+        );
+        return { full, short, refused };
+      }),
+    );
+    expect(read.full.briefing.listed).toBeUndefined();
+    expect(read.full.rendered).toContain("## Intents already under this goal");
+    // Every intent, one line each; every observation and question still listed.
+    expect(read.short.rendered).toContain(
+      "## Intents (12)\n\nOne line each, open and recent ones first",
+    );
+    expect(read.short.rendered).not.toContain(
+      "## Intents already under this goal",
+    );
+    for (let i = 0; i < 12; i += 1)
+      expect(read.short.rendered).toContain(`- intent-${String(i)} · `);
+    expect(read.short.rendered).not.toContain("not listed here");
+    expect(read.short.briefing.listed?.observationIds.length).toBe(
+      read.full.briefing.index.length,
+    );
+    expect(read.short.briefing.listed?.questionAddresses.length).toBe(
+      read.full.briefing.openQuestions.length,
+    );
+    expect(read.short.briefing.sizeChars).toBe(read.short.rendered.length);
+    expect(read.short.briefing.sizeChars).toBeLessThan(
+      read.full.briefing.sizeChars,
+    );
+    // Over the short form too: the refusal names the size of the form it measured last.
+    expect(Result.isFailure(read.refused)).toBe(true);
+    if (!Result.isFailure(read.refused)) return;
+    expect(read.refused.failure).toMatchObject({
+      _tag: "GoalBriefingTooLarge",
+      sizeChars: read.full.briefing.sizeChars,
+    });
+  });
+
   test("the size is the rendered length, and the render does not depend on it", async () => {
     const prepared = await withGoal((store) =>
       Effect.gen(function* () {

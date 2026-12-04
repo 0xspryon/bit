@@ -281,7 +281,8 @@ const OUTCOME_LABEL: Readonly<Record<string, string>> = {
  * `main.ts` passes what `GOAL_BRIEFING_MAX_CHARS` says. The order of operations is the
  * ruling: assemble everything, render it, measure the text, and only then decide whether
  * to hand it over. There is no path on which a brief over the ceiling is shortened and
- * returned. One handed to an agent as a tool's answer (`fitChars`, ST3c item 9) may list
+ * returned — the one change of form past it lists every intent on one short line and
+ * leaves nothing out ({@link overCeilingForm}, ST4b item 3). One handed to an agent as a tool's answer (`fitChars`, ST3c item 9) may list
  * part of its observation index and its open questions — never silently: each list counts
  * what it left out and names the read that lists every one ({@link fitLists}).
  *
@@ -635,13 +636,14 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
         : renderGoalBriefing({ ...briefing, opening: challengerOpening }, form);
     return { main, challenger };
   };
+  const longest = (briefing: GoalBriefing): number => {
+    const both = renderBoth(briefing);
+    return Math.max(both.main.length, both.challenger?.length ?? 0);
+  };
   const fitted =
     options.fitChars === undefined
-      ? draft
-      : fitLists(draft, options.fitChars, (briefing) => {
-          const both = renderBoth(briefing);
-          return Math.max(both.main.length, both.challenger?.length ?? 0);
-        });
+      ? overCeilingForm(draft, maxChars, longest)
+      : fitLists(draft, options.fitChars, longest);
   const { main: rendered, challenger: challengerRendered } = renderBoth(fitted);
   const sizeChars = rendered.length;
   const largest = Math.max(sizeChars, challengerRendered?.length ?? 0);
@@ -1045,6 +1047,37 @@ const QUESTION_RANK: Readonly<Record<OpenQuestion["status"], number>> = {
   addressedInconclusive: 1,
   scheduled: 2,
   addressedWithEvidence: 3,
+};
+
+/**
+ * The Briefing tab's form past the ceiling (ST4b, item 3): every intent on one short line,
+ * open and recent ones first — the form a fitted task's step 2 uses ({@link fitLists}) —
+ * with every observation and every open question still listed. The briefing as it is when
+ * it fits whole, or when the short form does not fit either: then the ceiling refuses, as
+ * it did before.
+ *
+ * Only the intents change form, and nothing is left out: the short lines name every intent
+ * with its id, kind, status, node and question, and read_intent unfolds one. What the tab
+ * refused at 320 K was the full-entry form of a goal with hundreds of intents, the part
+ * that grows fastest; a planner's task never used that form past its own fit.
+ */
+const overCeilingForm = (
+  briefing: GoalBriefing,
+  maxChars: number,
+  measure: (briefing: GoalBriefing) => number,
+): GoalBriefing => {
+  if (measure(briefing) <= maxChars) return briefing;
+  const short: GoalBriefing = {
+    ...briefing,
+    listed: {
+      observationIds: briefing.index.map((entry) => entry.observationId),
+      questionAddresses: briefing.openQuestions.map(
+        (question) => question.address,
+      ),
+      intentIds: rankIntents(briefing.intents).map((intent) => intent.intentId),
+    },
+  };
+  return measure(short) <= maxChars ? short : briefing;
 };
 
 /**
