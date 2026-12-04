@@ -990,6 +990,8 @@
     background: var(--surface-raised, var(--overlay-hover));
     color: var(--text-base);
     font: 400 13px/20px var(--font-sans);
+    /* Its line breaks are the text's (ST3c fix 1, RV-N1): a constraint notice is a list. */
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .said {
