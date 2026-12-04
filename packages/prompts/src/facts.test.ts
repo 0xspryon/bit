@@ -394,7 +394,10 @@ describe("facts by node (surface tree ST4)", () => {
     expect(said.endsWith("… (reason cut; the operator sees it whole).")).toBe(
       true,
     );
-    const kept = said.replace("… (reason cut; the operator sees it whole).", "");
+    const kept = said.replace(
+      "… (reason cut; the operator sees it whole).",
+      "",
+    );
     expect(kept.length).toBeLessThanOrEqual(MARK_REASON_CAP);
     expect(kept.length).toBeGreaterThan(MARK_REASON_CAP - 12);
     // Cut at a word: what is kept is whole words from the start.
@@ -414,7 +417,9 @@ describe("facts by node (surface tree ST4)", () => {
   test("a reason of 300 characters or fewer reaches the agent whole, on one line", () => {
     const exact = "x".repeat(MARK_REASON_CAP - 5) + "\n end";
     const line = contradictedLine({ attemptId: "att_9", reason: exact });
-    expect(line).toContain(`${"x".repeat(MARK_REASON_CAP - 5)} end The operator`);
+    expect(line).toContain(
+      `${"x".repeat(MARK_REASON_CAP - 5)} end The operator`,
+    );
     expect(line).not.toContain("reason cut");
   });
 
