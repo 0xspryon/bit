@@ -7,8 +7,8 @@
  * - **proposing** (item 2) — `propose_intent` writes an exploration intent held `proposed`
  *   and marked `side_quest` with its why, whatever the goal's approval setting; an exact
  *   retry replays; reused with other input it is a conflict; a question the goal already has
- *   (proposed, declined, open) is answered with that intent and nothing is written; it is
- *   refused under an ended goal;
+ *   (proposed, declined, open; spacing aside) is answered with that intent and nothing is
+ *   written; it is refused under an ended goal;
  * - **the operator's answer** (item 3) — approve opens it in the proposing goal and keeps the
  *   mark; decline is a rejection from `proposed`, kept with its reason;
  * - **the brief** (items 1 and 4) — the rule beside what the goal reads from a linked goal;
@@ -252,11 +252,11 @@ describe("propose_intent (item 2)", () => {
     expect(conflict.data["reason"]).toBe("conflict");
   });
 
-  test("a question already proposed is answered with that intent — case, spacing and trailing punctuation aside — and nothing is written or spent", async () => {
+  test("a question already proposed is answered with that intent — spacing aside — and nothing is written or spent", async () => {
     const before = await intentCount();
     const again = await propose(
       "op-sq-2",
-      "  can a COUPON be redeemed twice   from two tabs ",
+      "  Can a coupon be redeemed twice   from two tabs? ",
     );
     expect(again.isError).toBe(false);
     expect(again.data["existing"]).toBe(true);
@@ -269,7 +269,7 @@ describe("propose_intent (item 2)", () => {
     // A retry of the answered operation answers the same.
     const retry = await propose(
       "op-sq-2",
-      "  can a COUPON be redeemed twice   from two tabs ",
+      "  Can a coupon be redeemed twice   from two tabs? ",
     );
     expect(retry.data["existing"]).toBe(true);
     expect(retry.data["replayed"]).toBe(true);
@@ -285,7 +285,7 @@ describe("propose_intent (item 2)", () => {
     expect(own.isError).toBe(false);
     const proposal = await propose(
       "op-sq-3",
-      "Does GET /orders/{id} return another account's order",
+      "Does GET /orders/{id}  return another account's order?",
     );
     expect(proposal.data["existing"]).toBe(true);
     expect(proposal.data["intent_id"]).toBe(own.data["intent_id"]);

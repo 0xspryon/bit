@@ -87,6 +87,8 @@ import {
   IntentPromotion,
   IntentWorker,
   IntentStatus,
+  isDeclinedProposal,
+  isSideQuest,
   ModelOptionSelection,
   OpenGoalResult,
   ScopeEffect,
@@ -143,7 +145,7 @@ import {
   type GivenConstraint,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
-import { SqlClient, SqlSchema } from "effect/sql";
+import { SqlClient, SqlError, SqlSchema } from "effect/sql";
 import { sideQuestKey } from "@bit/prompts";
 
 import * as identifier from "./identifier";
@@ -7981,22 +7983,17 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
-   * The round's own checks on an intent it adds (§4, decision 10): the goal is the
-   * credential's; the round is running under its fence; the goal is open; the budget is not
-   * spent; the kind carries what it must — and, once its dimension resolved, no live intent
-   * of the goal is out on it. Shared by `addRoundIntent` and `proposeRoundIntent` (F8b).
+   * The round's own checks on an intent it adds (§4, decision 10), in three parts, so that a
+   * side-quest's duplicate answer (findings loop F8b) comes after the first and before the
+   * budget:
+   *
+   * - `authority` — the goal is the credential's; the round is running under its fence; the
+   *   goal is open;
+   * - `allowance` — the budget is not spent; the kind carries what it must;
+   * - `afterDimension` — once its dimension resolved, no live intent of the goal is out on it.
    */
-  const roundIntentChecks = (
-    planner: RoundCaller,
-    input: AddIntentInput,
-  ): RoundIntentChecks<
-    | MutationError
-    | RoundIntentRefused
-    | IntentKindRefused
-    | DatabaseError
-    | StoredRowError
-  > => ({
-    beforeValidation: Effect.gen(function* () {
+  const roundIntentChecks = (planner: RoundCaller, input: AddIntentInput) => ({
+    authority: Effect.gen(function* () {
       if (input.goalId !== planner.goalId) {
         return yield* new MutationError({
           reason: "unauthorized",
@@ -8007,7 +8004,7 @@ const makeStore = Effect.fnUntraced(function* () {
       // its fence is the credential's. Four checks, and the goal's status is
       // deliberately not one of them — see `RoundIntentRefused.goal_ended` for why it
       // is checked here instead.
-      const round = yield* checkRoundAuthority(planner);
+      yield* checkRoundAuthority(planner);
       const goal = yield* goalAuthorityRow(planner.goalId).pipe(
         Effect.mapError(lift("goals", planner.goalId)),
       );
@@ -8019,6 +8016,9 @@ const makeStore = Effect.fnUntraced(function* () {
           detail: `goal ${planner.goalId} is ${goal.value.status}, so no new work is dispatched under it and this intent was NOT created. You may still record this round's disposition; nothing you add now would be run.`,
         });
       }
+    }),
+    allowance: Effect.gen(function* () {
+      const round = yield* checkRoundAuthority(planner);
       const counted = yield* countScopedIntents(planner.callerScope).pipe(
         Effect.mapError(lift("command_receipts", planner.callerScope)),
       );
@@ -8033,7 +8033,7 @@ const makeStore = Effect.fnUntraced(function* () {
       // What its kind must carry (findings loop F5), before anything is written.
       yield* checkIntentKind(planner.goalId, planner.targetId, input);
     }),
-    afterDimension: (addressesDimensionId) =>
+    afterDimension: (addressesDimensionId: string | null) =>
       Effect.gen(function* () {
         if (addressesDimensionId === null) return;
         const clash = yield* findLiveIntentForDimension({
@@ -8049,6 +8049,68 @@ const makeStore = Effect.fnUntraced(function* () {
         });
       }),
   });
+
+  /**
+   * The goal's intents that already ask `question` (findings loop F8b), oldest first: the same
+   * question by {@link sideQuestKey}, and proposed, open, running or rejected — proposed and
+   * declined side-quests, and any intent of the goal still out or ruled out. A completed or
+   * planner-closed one is not among them: its question was answered or closed by evidence,
+   * and asking it again is the planner's call.
+   */
+  const sameQuestion = (goalId: string, question: string) =>
+    Effect.gen(function* () {
+      const key = sideQuestKey(question);
+      const rows = yield* sql<{
+        id: string;
+        question: string;
+        status: IntentStatus;
+        promotion: string | null;
+        rejection: string | null;
+      }>`SELECT id, question, status, promotion, rejection FROM intents
+          WHERE goal_id = ${goalId}
+            AND status IN ('proposed', 'open', 'claimed', 'rejected')
+          ORDER BY created_at, id`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      return rows
+        .filter((row) => sideQuestKey(row.question) === key)
+        .map((row) => ({
+          intentId: row.id,
+          question: row.question,
+          status: row.status,
+          promotion:
+            row.promotion === null
+              ? null
+              : Option.getOrNull(decodePromotion(row.promotion)),
+          rejection:
+            row.rejection === null
+              ? null
+              : Option.getOrNull(decodeRejection(row.rejection)),
+        }));
+    });
+
+  /**
+   * A round's intent whose question the operator declined as a side-quest (findings loop F8b,
+   * review 1 RV-L2) is answered with that decline and its reason, and not created: a declined
+   * side-quest is not run by another door.
+   */
+  const refuseDeclinedSideQuest = (
+    planner: RoundCaller,
+    input: AddIntentInput,
+  ) =>
+    Effect.gen(function* () {
+      const declined = (yield* sameQuestion(
+        planner.goalId,
+        input.question,
+      )).find((each) => isSideQuest(each) && isDeclinedProposal(each));
+      if (declined === undefined) return;
+      return yield* new RoundIntentRefused({
+        reason: "duplicate",
+        roundId: planner.roundId,
+        duplicateOf: declined.intentId,
+        detail: `the operator declined this question as a side-quest (intent ${declined.intentId}, asking: ${declined.question}), for this reason: ${declined.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`,
+      });
+    });
 
   const addRoundIntent = Effect.fn("ObservationStore.addRoundIntent")(
     function* (
@@ -8066,12 +8128,13 @@ const makeStore = Effect.fnUntraced(function* () {
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            const result = yield* addIntentWithin(
-              host,
-              input,
-              createdAt,
-              checks,
-            );
+            const result = yield* addIntentWithin(host, input, createdAt, {
+              beforeValidation: checks.authority.pipe(
+                Effect.andThen(refuseDeclinedSideQuest(planner, input)),
+                Effect.andThen(checks.allowance),
+              ),
+              afterDimension: checks.afterDimension,
+            });
             // What the main agent decided about it (goal-loop slice 4a). Not on a replay:
             // the original write recorded it, and a retry changes nothing.
             if (promotion !== undefined && !result.replayed)
@@ -8139,42 +8202,6 @@ const makeStore = Effect.fnUntraced(function* () {
   );
 
   /**
-   * The intent of a goal a side-quest's question is already (findings loop F8b): the oldest one
-   * whose question is the same by {@link sideQuestKey} and that is proposed, open, running or
-   * rejected — proposed and declined side-quests, and any intent of the goal still out or
-   * ruled out. A completed or planner-closed one is not a match: its question was answered or
-   * closed by evidence, and proposing it again as a side-quest is the planner's call.
-   */
-  const sideQuestMatch = Effect.fn("ObservationStore.sideQuestMatch")(
-    function* (goalId: string, question: string) {
-      const key = sideQuestKey(question);
-      const rows = yield* sql<{
-        id: string;
-        question: string;
-        status: string;
-        rejection: string | null;
-      }>`SELECT id, question, status, rejection FROM intents
-          WHERE goal_id = ${goalId}
-            AND status IN ('proposed', 'open', 'claimed', 'rejected')
-          ORDER BY created_at, id`.pipe(
-        Effect.mapError(asDatabaseError("transaction")),
-      );
-      const row = rows.find((each) => sideQuestKey(each.question) === key);
-      if (row === undefined) return undefined;
-      const rejection =
-        row.rejection === null
-          ? null
-          : Option.getOrNull(decodeRejection(row.rejection));
-      return {
-        intentId: row.id,
-        question: row.question,
-        status: row.status as IntentStatus,
-        rejectionReason: rejection?.reason ?? null,
-      };
-    },
-  );
-
-  /**
    * A round's main agent proposes a side-quest (findings loop F8b): an exploration intent
    * outside the goal's objective, held `proposed` for the operator whatever the goal's
    * approval setting, marked `approvalBy: "side_quest"` with the why as its reason. No worker
@@ -8185,16 +8212,22 @@ const makeStore = Effect.fnUntraced(function* () {
    *
    * 1. Its own receipt (`propose_intent:<operation id>`): an exact retry answers what the first
    *    call answered — a new intent or an existing one — and a different input is `conflict`.
-   * 2. The round's authority and the goal's status, as any add.
-   * 3. **The same question already there** ({@link sideQuestMatch}): answered with that
-   *    intent, nothing created, no budget spent. The receipt is written, so a retry answers
-   *    the same even after the existing one moves on.
-   * 4. Otherwise the ordinary round add (`addIntentWithin` with the round's checks, budget
-   *    included: a proposal counts against the round's limit as any intent does) and the
-   *    side-quest promotion; then the receipt.
+   * 2. The round's authority and the goal's status ({@link roundIntentChecks}' `authority`).
+   * 3. **The same question already there** ({@link sameQuestion}): answered with that intent,
+   *    nothing created, no budget spent. The receipt is written, so a retry answers the same
+   *    even after the existing one moves on.
+   * 4. Otherwise `whenNew` — the caller's own refusal of a new proposal, which the planner
+   *    tool uses for read-before-build, so a known question is answered before it — then the
+   *    ordinary round add with the round's `allowance` (a proposal counts against the round's
+   *    limit as any intent does) and the side-quest promotion; then the receipt.
    */
   const proposeRoundIntent = Effect.fn("ObservationStore.proposeRoundIntent")(
-    function* (caller: CallerContext, input: AddIntentInput, why: string) {
+    function* <E = never>(
+      caller: CallerContext,
+      input: AddIntentInput,
+      why: string,
+      whenNew: Effect.Effect<void, E> = Effect.void,
+    ) {
       const planner = yield* roundCallerOrFail(caller, "propose an intent");
       const createdAt = yield* Clock.currentTimeMillis;
       const host: HostContext = {
@@ -8206,6 +8239,7 @@ const makeStore = Effect.fnUntraced(function* () {
         { callerScope: planner.callerScope, targetId: planner.targetId },
         { input, why },
       );
+      const checks = roundIntentChecks(planner, input);
       const budgetNow = Effect.gen(function* () {
         const round = yield* roundOrFail(planner.roundId);
         const counted = yield* countScopedIntents(planner.callerScope).pipe(
@@ -8236,40 +8270,27 @@ const makeStore = Effect.fnUntraced(function* () {
                 ...(yield* budgetNow),
               } satisfies ProposeIntentResult;
             }
-            if (input.goalId !== planner.goalId)
-              return yield* new MutationError({
-                reason: "unauthorized",
-                detail: `round ${planner.roundId} plans goal ${planner.goalId} and may not propose an intent under goal ${input.goalId}; nothing was recorded`,
-              });
-            yield* checkRoundAuthority(planner);
-            const goal = yield* goalAuthorityRow(planner.goalId).pipe(
-              Effect.mapError(lift("goals", planner.goalId)),
-            );
-            if (Option.isSome(goal) && !goalIsOpen(goal.value.status))
-              return yield* new RoundIntentRefused({
-                reason: "goal_ended",
-                roundId: planner.roundId,
-                duplicateOf: null,
-                detail: `goal ${planner.goalId} is ${goal.value.status}, so nothing is proposed under it and this side-quest was NOT recorded.`,
-              });
-            const match = yield* sideQuestMatch(planner.goalId, input.question);
+            yield* checks.authority;
+            const match = (yield* sameQuestion(
+              planner.goalId,
+              input.question,
+            ))[0];
             let stored: typeof ProposeIntentReceipt.Type;
             if (match !== undefined) {
               stored = {
                 intentId: match.intentId,
                 status: match.status,
                 existing: true,
-                rejectionReason: match.rejectionReason,
+                rejectionReason: match.rejection?.reason ?? null,
                 question: match.question,
                 nodes: yield* surfaceOperations.intentNodePaths(match.intentId),
               };
             } else {
-              const added = yield* addIntentWithin(
-                host,
-                input,
-                createdAt,
-                roundIntentChecks(planner, input),
-              );
+              yield* whenNew;
+              const added = yield* addIntentWithin(host, input, createdAt, {
+                beforeValidation: checks.allowance,
+                afterDimension: checks.afterDimension,
+              });
               if (!added.replayed)
                 yield* applyPromotion(planner, input.intentId, {
                   draftId: null,
@@ -8305,7 +8326,7 @@ const makeStore = Effect.fnUntraced(function* () {
         )
         .pipe(
           Effect.mapError((error) =>
-            error._tag === "SqlError"
+            SqlError.isSqlError(error)
               ? asDatabaseError("transaction")(error)
               : error,
           ),
@@ -14585,7 +14606,6 @@ const makeStore = Effect.fnUntraced(function* () {
     addIntent,
     addRoundIntent,
     proposeRoundIntent,
-    sideQuestMatch,
     openGoal,
     endGoal,
     setGoalPaused,
@@ -14891,33 +14911,24 @@ export class ObservationStore extends Context.Service<
         | DatabaseError
         | StoredRowError
       >;
-      /** A round's side-quest proposal (findings loop F8b). See the implementation. */
-      readonly proposeRoundIntent: (
+      /**
+       * A round's side-quest proposal (findings loop F8b). `whenNew` refuses a proposal that
+       * would be new — after a retry and a known question are answered. See the implementation.
+       */
+      readonly proposeRoundIntent: <E = never>(
         caller: CallerContext,
         input: AddIntentInput,
         why: string,
+        whenNew?: Effect.Effect<void, E>,
       ) => Effect.Effect<
         ProposeIntentResult,
+        | E
         | MutationError
         | RoundIntentRefused
         | IntentKindRefused
         | ChainWriteRefused
         | DatabaseError
         | StoredRowError
-      >;
-      /** The goal's intent a side-quest's question already is, if any (F8b). */
-      readonly sideQuestMatch: (
-        goalId: string,
-        question: string,
-      ) => Effect.Effect<
-        | {
-            readonly intentId: string;
-            readonly question: string;
-            readonly status: IntentStatus;
-            readonly rejectionReason: string | null;
-          }
-        | undefined,
-        DatabaseError
       >;
       /**
        * Creates a goal, receipt-keyed like {@link addIntent}. See the implementation for

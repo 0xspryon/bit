@@ -60,14 +60,9 @@ export const sideQuestsLeftOutLine = (count: number): string =>
   `… ${String(count)} more side-quest${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents(include_finished: true) lists every intent a page at a time, a side-quest with its side_quest_why and a declined one with its declined_reason.`;
 
 /**
- * How a question is compared when a side-quest is proposed (F8b item 2): Unicode NFKC, case
- * folded, whitespace collapsed, trailing punctuation dropped. Two proposals that differ only
- * in those are the same question; any other difference makes them two.
+ * How a question is compared when a side-quest is proposed (F8b item 2; fix 1, RV-N1): spacing
+ * trimmed and collapsed, nothing else. Case is kept — a path is case-sensitive, so
+ * `/api/Admin/Export` and `/api/admin/export` are two questions — and so is punctuation.
  */
 export const sideQuestKey = (question: string): string =>
-  question
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/\s+/gu, " ")
-    .trim()
-    .replace(/[\s.?!;:,]+$/u, "");
+  question.replace(/\s+/gu, " ").trim();

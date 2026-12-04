@@ -648,9 +648,9 @@ export const PROPOSE_INTENT_DESCRIPTION = [
   "worth testing anyway. The operator reads it when deciding.",
   "",
   "A question this goal already has — a side-quest proposed or declined, or an intent",
-  "proposed, open, running or rejected, compared ignoring case, spacing and trailing",
-  "punctuation — is not proposed twice: the answer names that intent with existing: true,",
-  "its status and, for a rejected one, the operator's reason, and nothing is created.",
+  "proposed, open, running or rejected, compared word for word with spacing ignored — is",
+  "not proposed twice: the answer names that intent with existing: true, its status and,",
+  "for a rejected one, the operator's reason, and nothing is created.",
   "Do not propose it again in other words.",
   "",
   "A new proposal counts against this round's intent limit, as any intent does.",
@@ -1929,6 +1929,8 @@ const asRefusal = (error: {
   readonly message?: string;
   readonly duplicateOf?: string | null;
 }): PlannerToolRefused => {
+  // A tool's own refusal handed through the store (`proposeRoundIntent`'s `whenNew`, F8b).
+  if (error instanceof PlannerToolRefused) return error;
   switch (error._tag) {
     case "ChainWriteRefused":
       return refused(
@@ -2871,31 +2873,21 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
 
           /*
            * A side-quest for the operator (findings loop F8b): always proposed, never
-           * claimed until approved. A question the goal already has is answered with that
-           * intent, before the read checks — telling the planner it exists is more use than
-           * telling it to read a node for a proposal that would write nothing.
+           * claimed until approved. Read-before-build is taken here and handed to the store,
+           * which raises it only for a proposal that would be new: a retry, and a question
+           * the goal already has, are answered first — telling the planner it exists is more
+           * use than telling it to read a node for a proposal that would write nothing.
            */
           propose_intent: Effect.fn("propose_intent")(function* (input) {
             const caller = yield* roundCaller();
             const anchors = input.anchor_observation_ids ?? [];
-            const already = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                Effect.all({
-                  carriedOut: store.intent(
-                    derivedIntentId(caller.callerScope, input.operation_id),
-                  ),
-                  match: store.sideQuestMatch(caller.goalId, input.question),
-                }),
+            const unread = yield* Effect.exit(
+              refuseUnreadAnchors(stores, reads, caller, anchors).pipe(
+                Effect.andThen(
+                  refuseUnreadNodes(stores, reads, caller, input.nodes),
+                ),
+              ),
             );
-            if (
-              already.carriedOut === undefined &&
-              already.match === undefined
-            ) {
-              yield* refuseUnreadAnchors(stores, reads, caller, anchors);
-              yield* refuseUnreadNodes(stores, reads, caller, input.nodes);
-            }
             const proposed = yield* onCallersStore(
               stores,
               caller.targetId,
@@ -2916,6 +2908,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                     nodes: input.nodes,
                   },
                   input.why,
+                  unread,
                 ),
             );
             return {
