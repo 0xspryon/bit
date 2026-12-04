@@ -9622,6 +9622,39 @@ describe("a worker is told when a fact that reaches it changes, and when a check
     }
   });
 
+  test("a change its start already covered is not told again: the worker began with that revision (ST4 fix 1, RV-L4: the review's mutant r4)", async () => {
+    const world = newWorld();
+    try {
+      const intentId = await seed(world, 0);
+      // Written before the attempt starts: its instructions carry it.
+      const one = await onStore(world, (store) =>
+        store.writeFact(TARGET, "FACT ONE."),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      // The same change arriving late, as if its notice had raced the start.
+      expect(
+        await tell(world, {
+          ...one,
+          notices: [
+            { attemptId: started.attemptId, intentId, what: "applies" },
+          ],
+        }),
+      ).toBe(0);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(0);
+      // A later change is told.
+      const edited = await onStore(world, (store) =>
+        store.editFact(TARGET, one.id, "FACT ONE, EDITED."),
+      );
+      expect(await tell(world, edited)).toBe(1);
+      expect(changedOf(world, started.harnessSessionId)).toHaveLength(1);
+      await release(world, started.harnessSessionId);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   test("a fact check that ends disagreeing marks the fact it names, and a running worker the fact reaches is told the mark once the end is announced", async () => {
     const world = newWorld();
     try {
