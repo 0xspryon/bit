@@ -26,8 +26,8 @@ Each is listed with its intent, how long it has run, its tool calls, what it has
 recorded, its last actions and the steers it already got. read_attempt(attempt_id)
 reads one in more detail, and list_attempts lists the goal's attempts. To judge a
 worker against what is already known, read the record: read_node_observations(path)
-and read_ancestor_observations(path) for what this goal recorded on a node and above
-it, read_observation(observation_id) for one in full, read_surface(path, depth) for
+and read_ancestor_observations(path) for what this goal and the goals it reads
+recorded on a node and above it, read_observation(observation_id) for one in full, read_surface(path, depth) for
 the API structure. A worker on course needs nothing from you. For one that is not:
 - STEER it, once in this round, with steer_attempt(attempt_id, message) when it can
   still get there: it is missing something the record shows, or is drifting from the

@@ -79,12 +79,21 @@ export interface TaskIntent {
 export const WORKER_READ_FIRST =
   "bit hands you no earlier observations of this goal: you read them yourself. Before the first step of the task below, for each path in nodes, call read_node_observations(path), then read_ancestor_observations(path) — this first time without since, so you get everything a node holds: a read with a cursor returns only what is new. Your instructions say the rest, under READ WHAT IS ALREADY RECORDED.";
 
-/** A worker's task: its intent, its neighbours and its briefing. */
+/**
+ * A worker's task: its intent, its neighbours and its briefing.
+ *
+ * The neighbours — the goal's other intents — are one short line each ({@link
+ * intentShortLine}), those that name one of its intent's nodes first, then open and recent
+ * ones, as many as keep the task whole (ST4b, ST3c review 2 RV2-L3: in full they took a
+ * 50-intent goal's task past what Claude Code reads in one piece). `notListed` counts the
+ * rest ({@link neighboursLeftOutLine}).
+ */
 export const workerTaskBody = (input: {
   readonly goal: TaskGoal;
   readonly intent: TaskIntent | null;
   readonly briefing: string;
-  readonly neighbours: readonly TaskIntent[];
+  readonly neighbours: readonly string[];
+  readonly notListed?: number | undefined;
   /**
    * Its intent's node paths, when the attempt pulls its observations and the intent names
    * any (surface tree ST2). Absent — pushed, the default — and the task is what it was.
@@ -98,8 +107,22 @@ export const workerTaskBody = (input: {
   goal: input.goal,
   intent: input.intent,
   briefing: input.briefing,
-  graph: { neighbours: input.neighbours },
+  graph: {
+    neighbours: input.neighbours,
+    ...(input.notListed === undefined || input.notListed === 0
+      ? {}
+      : { not_listed: neighboursLeftOutLine(input.notListed) }),
+  },
 });
+
+/**
+ * The line that counts the neighbours a worker's task left out. A worker has no read that
+ * lists its goal's intents — they are its orientation, not its work — so the line says that
+ * rather than name one (ST4b decision; `read_intent` reads its own intent and the ones its
+ * finding intent builds on).
+ */
+export const neighboursLeftOutLine = (count: number): string =>
+  `… ${String(count)} more of this goal's intents ${count === 1 ? "is" : "are"} not listed here, so that this task reaches you in one piece. They are other workers' work, listed for orientation: those on your intent's nodes come first, and no read of yours lists the rest.`;
 
 /**
  * The butler's task (surface tree ST3b-1): its goal and its inbox, and **no intent list**. It
@@ -172,7 +195,7 @@ export interface IntentLineInput {
 }
 
 /** `text` on one line, cut at a word to `max` characters with an ellipsis. */
-const cutToLine = (text: string, max: number): string => {
+export const cutToLine = (text: string, max: number): string => {
   const line = text.replace(/\s+/gu, " ").trim();
   const points = Array.from(line);
   if (points.length <= max) return line;
@@ -229,10 +252,11 @@ export const rankIntents = <T extends { readonly status: string }>(
 
 /**
  * The line that counts the intents a fitted list left out and names the read that lists
- * them, in the words every other cut list uses.
+ * them, with its arguments (ST4b, item 1: `list_intents` answers in pages), in the words
+ * every other cut list uses.
  */
 export const intentsLeftOutLine = (count: number): string =>
-  `… ${String(count)} more intent${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents lists them with their state (a planner passes include_finished: true for the finished ones).`;
+  `… ${String(count)} more intent${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the next_after each page answers until remaining is 0. A planner passes include_finished: true for the finished ones too.`;
 
 /** What a goal agent's task says it is for. */
 export const GOAL_TASK_BRIEFING =

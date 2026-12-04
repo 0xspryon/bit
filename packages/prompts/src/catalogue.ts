@@ -99,8 +99,10 @@ import {
   mainOpeningValues,
   roundBriefValues,
   steerText,
+  fitDrafts,
   type ChallengerPromptInput,
   type RoundPromptInput,
+  type StageDrafts,
 } from "./round";
 import {
   ANSWER_QUESTION_BRIEF,
@@ -118,6 +120,7 @@ import {
   wrapBitMessage,
   type BitMessageKind,
 } from "./tag";
+import { TASK_TEXT_MAX_CHARS } from "./task";
 import {
   AFTER_COMPACTION_BRIEF,
   AFTER_COMPACTION_SPEC,
@@ -911,7 +914,40 @@ export const roundMessage = (
     drafts: "",
   });
 
-/** The built-in definition whose opening a stage of each role renders. */
+/**
+ * What a stage's task keeps free beside its brief for the rest of the task — the goal, the
+ * round, the JSON around them — when the drafts are fitted ({@link stageMessageWithDrafts}).
+ */
+export const DRAFTS_TASK_MARGIN = 2_000;
+
+/**
+ * {@link stageMessage} with the earlier stages' drafts fitted to what is left of the task
+ * (ST4b, ST3c review 2 RV2-L1): the brief — the fitted briefing in its stage brief — is
+ * measured as the task carries it, as JSON, and the drafts take what remains under
+ * {@link TASK_TEXT_MAX_CHARS} ({@link fitDrafts}). Before, they were added whole beside a
+ * briefing already fitted to 36,000 characters, and two challengers' drafts took the task
+ * past what Claude Code reads in one piece.
+ */
+export const stageMessageWithDrafts = (
+  templates: {
+    readonly opening: PromptTemplate;
+    readonly brief: PromptTemplate;
+  },
+  input: Omit<StageMessageInput, "drafts">,
+  stages: readonly StageDrafts[],
+): RoundMessage => {
+  const bare = stageMessage(templates, { ...input, drafts: "" });
+  const room =
+    TASK_TEXT_MAX_CHARS -
+    JSON.stringify(bare.brief ?? "").length -
+    DRAFTS_TASK_MARGIN;
+  return stageMessage(templates, {
+    ...input,
+    drafts: fitDrafts(stages, room),
+  });
+};
+
+/** The built-in definition whose opening a stage of each role renders. */ /** The built-in definition whose opening a stage of each role renders. */
 const STAGE_DEFINITION = {
   main: MAIN_AGENT_DEFINITION_ID,
   challenger: CHALLENGER_DEFINITION_ID,
@@ -1033,7 +1069,7 @@ const whyAndWhatChanged = (
   kind: RoundOpeningKind | undefined,
   input: RoundOpeningInput,
 ): string => {
-  const changed = renderWhatChanged(input.whatChanged);
+  const changed = renderWhatChanged(input.whatChanged, input.reader);
   if (kind === undefined) {
     // Plan next or the goal agent (goal port D1, 6c §6): one line says why, then what
     // changed; a challenger, which no opening is chosen for, says so too when it is known.

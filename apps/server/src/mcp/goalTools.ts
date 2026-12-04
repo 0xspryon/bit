@@ -64,7 +64,6 @@ import {
   optionalNone,
   steerNotDeliveredWords,
   type Observation,
-  type OpenQuestion,
 } from "@bit/contracts";
 import { InconclusiveReason } from "@bit/contracts";
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect";
@@ -80,16 +79,33 @@ import {
   surfaceReads,
 } from "./surfaceReads";
 import {
-  PlannerObservationWire,
-  PlannerQuestionWire,
+  INTENT_PAGE_ARGS,
+  LIST_INTENTS_PAGING,
+  LIST_OBSERVATIONS_PAGING,
+  LIST_OPEN_QUESTIONS_PAGING,
+  ListObservationsArgs,
+  ListObservationsOutcome,
+  ListOpenQuestionsArgs,
+  ListOpenQuestionsOutcome,
+  PAGE_FIELDS,
   ReadObservationArgs,
   ReadObservationOutcome,
+  intentWholeRead,
   listReadableObservations,
-  questionWire,
+  nextPageWords,
+  openQuestionList,
+  pageArgs,
   readGoalObservation,
+  unknownAddressRefusal,
+  unknownAfterRefusal,
+  unknownCursorRefusal,
 } from "./plannerTools";
-import { openQuestionsOf } from "../briefing/briefing";
-import { readableIndex, readerFields } from "../briefing/readable";
+import { pageAfter } from "./paging";
+import {
+  readableIndex,
+  readerFields,
+  unreadableObservationDetail,
+} from "../briefing/readable";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
@@ -644,6 +660,52 @@ export const GoalBriefingOutcome = Schema.Struct({
   ),
 });
 
+/**
+ * The goal agent's `list_intents` answer (ST4b, item 1): one page of every intent of the
+ * goal, finished ones too — see `LIVE_INTENT_STATUSES` below on why this does not filter
+ * where the planner's own does — oldest first; undefined when `after` names no intent of it.
+ */
+export const goalIntentList = (
+  store: ObservationStore["Service"],
+  goalId: string,
+  args: { readonly after?: string; readonly limit?: number },
+) =>
+  Effect.gen(function* () {
+    const intents = yield* store.intentsForGoal(goalId);
+    const nodes = yield* store.intentNodesForGoal(goalId);
+    const page = pageAfter(intents, (intent) => intent.intentId, args, {
+      wholeRead: intentWholeRead,
+    });
+    if (page === undefined) return undefined;
+    return {
+      goal_id: goalId,
+      total: page.total,
+      returned: page.listed.length,
+      remaining: page.remaining,
+      next_after: page.nextAfter,
+      next:
+        page.nextAfter === null
+          ? null
+          : nextPageWords(
+              page.remaining,
+              "intent",
+              `list_intents(after: "${page.nextAfter}"${args.limit === undefined ? "" : `, limit: ${String(args.limit)}`})`,
+            ),
+      intents: page.listed.map((intent) => ({
+        intent_id: intent.intentId,
+        question: intent.question,
+        status: intent.status,
+        anchored_to: intent.anchoredTo,
+        addresses_dimension: intent.addressesDimension,
+        attempts: intent.attemptCount,
+        created_at: intent.createdAt,
+        worker_skills: intent.workerSkills,
+        kind: intent.kind,
+        nodes: nodes.get(intent.intentId) ?? [],
+      })),
+    };
+  });
+
 export const GetGoalBriefing = Tool.make("get_goal_briefing", {
   description: [
     "This goal's record, rendered exactly as a planner round is given it: every intent and",
@@ -689,10 +751,15 @@ export const GoalIntentWire = Schema.Struct({
   nodes: Schema.Array(Schema.String),
 });
 
+export const ListIntentsArgs = Schema.Struct(INTENT_PAGE_ARGS);
+
 export const ListIntentsOutcome = Schema.Struct({
   goal_id: Schema.String,
   /** Oldest first. */
   intents: Schema.Array(GoalIntentWire),
+  ...PAGE_FIELDS,
+  /** The last intent id this page lists, to pass as `after`; null on the last page. */
+  next_after: Schema.NullOr(Schema.String),
 });
 
 export const ListIntents = Tool.make("list_intents", {
@@ -710,8 +777,10 @@ export const ListIntents = Tool.make("list_intents", {
     "tell the operator what the planner actually committed to after you steered it.",
     "",
     "You cannot create one of these. If something is missing, steer the planner.",
+    "",
+    ...LIST_INTENTS_PAGING,
   ].join("\n"),
-  parameters: Tool.EmptyParams,
+  parameters: ListIntentsArgs,
   success: ListIntentsOutcome,
   failure: GoalToolRefused,
   failureMode: "return",
@@ -823,19 +892,12 @@ export const ListAttempts = Tool.make("list_attempts", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
-export const ListObservationsOutcome = Schema.Struct({
-  goal_id: Schema.String,
-  /** The graph sequence this read saw. Provenance; the graph can move on. */
-  graph_sequence: Schema.Int,
-  /** Oldest first. */
-  observations: Schema.Array(PlannerObservationWire),
-});
-
 export const ListObservations = Tool.make("list_observations", {
   description: [
     "Every observation recorded under this goal, and under each goal it reads, oldest",
     "first, as a digest: what was tested, how it came out, what the worker read into it,",
     "and the untested dimensions it left behind. Another goal's names it in goal_id;",
+    "its dimensions come without an address, as they are that goal's to take on.",
     "superseded_by names a later one that supersedes it.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
@@ -848,8 +910,10 @@ export const ListObservations = Tool.make("list_observations", {
     "and 'inconclusive' means the test could not decide it, with why in",
     "inconclusive_reason. Repeating either to the",
     "operator as a clean bill of health would be the worst mistake available here.",
+    "",
+    ...LIST_OBSERVATIONS_PAGING,
   ].join("\n"),
-  parameters: Tool.EmptyParams,
+  parameters: ListObservationsArgs,
   success: ListObservationsOutcome,
   failure: GoalToolRefused,
   failureMode: "return",
@@ -866,19 +930,13 @@ export const ReadObservation = Tool.make("read_observation", {
     "limitations — then the untested dimensions it raised, each with its address and",
     "where it stands now. The briefing names each observation on one line; read one here",
     "before you quote it to the operator.",
-    "Only this goal's observations can be read.",
+    "Only observations of this goal and of the goals it reads can be read.",
   ].join("\n"),
   parameters: ReadObservationArgs,
   success: ReadObservationOutcome,
   failure: GoalToolRefused,
   failureMode: "return",
 }).addDependency(McpInvocation);
-
-export const ListOpenQuestionsOutcome = Schema.Struct({
-  goal_id: Schema.String,
-  graph_sequence: Schema.Int,
-  questions: Schema.Array(PlannerQuestionWire),
-});
 
 export const ListOpenQuestions = Tool.make("list_open_questions", {
   description: [
@@ -894,8 +952,10 @@ export const ListOpenQuestions = Tool.make("list_open_questions", {
     "'scheduled' question with work_still_out false is one somebody tried and did not",
     "answer, which is a different thing from one nobody has looked at — and it is the",
     "single most useful thing to tell an operator who is asking what is left.",
+    "",
+    ...LIST_OPEN_QUESTIONS_PAGING,
   ].join("\n"),
-  parameters: Tool.EmptyParams,
+  parameters: ListOpenQuestionsArgs,
   success: ListOpenQuestionsOutcome,
   failure: GoalToolRefused,
   failureMode: "return",
@@ -1805,34 +1865,22 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             };
           }),
 
-          list_intents: Effect.fn("list_intents")(function* () {
+          list_intents: Effect.fn("list_intents")(function* (input) {
             const caller = yield* goalCaller();
-            const { intents, nodes } = yield* onCallersStore(
+            const args = pageArgs(input);
+            if ("refusal" in args)
+              return yield* refused("invalid", args.refusal);
+            const answer = yield* onCallersStore(
               stores,
               caller.targetId,
-              (store) =>
-                Effect.all({
-                  intents: store.intentsForGoal(caller.goalId),
-                  nodes: store.intentNodesForGoal(caller.goalId),
-                }),
+              (store) => goalIntentList(store, caller.goalId, args),
             );
-            return {
-              goal_id: caller.goalId,
-              // Every intent, including the finished ones: see `LIVE_INTENT_STATUSES` above
-              // on why this does not filter where the planner's own `list_intents` does.
-              intents: intents.map((intent) => ({
-                intent_id: intent.intentId,
-                question: intent.question,
-                status: intent.status,
-                anchored_to: intent.anchoredTo,
-                addresses_dimension: intent.addressesDimension,
-                attempts: intent.attemptCount,
-                created_at: intent.createdAt,
-                worker_skills: intent.workerSkills,
-                kind: intent.kind,
-                nodes: nodes.get(intent.intentId) ?? [],
-              })),
-            };
+            if (answer === undefined)
+              return yield* refused(
+                "invalid",
+                unknownAfterRefusal(args.after ?? "", caller.goalId),
+              );
+            return answer;
           }),
 
           read_intent: goalReadIntent(stores),
@@ -2048,11 +2096,22 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             return { ...answer, size_chars: size };
           }),
 
-          list_observations: Effect.fn("list_observations")(function* () {
+          list_observations: Effect.fn("list_observations")(function* (input) {
             const caller = yield* goalCaller();
-            return yield* onCallersStore(stores, caller.targetId, (store) =>
-              listReadableObservations(store, caller.goalId),
+            const args = pageArgs(input);
+            if ("refusal" in args)
+              return yield* refused("invalid", args.refusal);
+            const answer = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) => listReadableObservations(store, caller.goalId, args),
             );
+            if (answer === undefined)
+              return yield* refused(
+                "invalid",
+                unknownCursorRefusal(args.after ?? "", caller.goalId),
+              );
+            return answer;
           }),
 
           read_observation: Effect.fn("read_observation")(function* (input) {
@@ -2066,38 +2125,34 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             if (found === undefined)
               return yield* refused(
                 "invalid",
-                `'${input.observation_id}' is not an observation of goal ${caller.goalId}; nothing was read. get_goal_briefing and list_observations name this goal's observations.`,
+                unreadableObservationDetail(
+                  input.observation_id,
+                  `goal ${caller.goalId}`,
+                  "get_goal_briefing and list_observations name every observation this goal reads.",
+                ),
               );
             return found;
           }),
 
-          list_open_questions: Effect.fn("list_open_questions")(function* () {
-            const caller = yield* goalCaller();
-            const read = yield* onCallersStore(
-              stores,
-              caller.targetId,
-              (store) =>
-                Effect.all({
-                  observations: store.observationsForGoal(caller.goalId),
-                  dimensions: store.dimensionsForGoal(caller.goalId),
-                  links: store.dimensionLinksForGoal(caller.goalId),
-                  schedules: store.dimensionSchedulesForGoal(caller.goalId),
-                  sequence: store.currentSequence,
-                }),
-            );
-            return {
-              goal_id: caller.goalId,
-              graph_sequence: read.sequence,
-              // The briefing's own derivation, reused rather than reimplemented — the same
-              // join the planner's tool uses, for the same reason.
-              questions: openQuestionsOf(
-                read.observations,
-                read.dimensions,
-                read.links,
-                read.schedules,
-              ).map((question: OpenQuestion) => questionWire(question)),
-            };
-          }),
+          list_open_questions: Effect.fn("list_open_questions")(
+            function* (input) {
+              const caller = yield* goalCaller();
+              const args = pageArgs(input);
+              if ("refusal" in args)
+                return yield* refused("invalid", args.refusal);
+              const answer = yield* onCallersStore(
+                stores,
+                caller.targetId,
+                (store) => openQuestionList(store, caller.goalId, args),
+              );
+              if (answer === undefined)
+                return yield* refused(
+                  "invalid",
+                  unknownAddressRefusal(args.after ?? "", caller.goalId),
+                );
+              return answer;
+            },
+          ),
         }),
         [
           "steer_planner",

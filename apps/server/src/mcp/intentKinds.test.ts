@@ -36,7 +36,11 @@ import {
   Scope,
 } from "effect";
 
-import { HELD_RESULT, buildGoalBriefing } from "../briefing/goalBriefing";
+import {
+  HELD_RESULT,
+  buildGoalBriefing,
+  renderGoalBriefing,
+} from "../briefing/goalBriefing";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { intentViewsOf } from "../http/intentViews";
 import {
@@ -1550,6 +1554,22 @@ for (const kind of ["fact_check", "verification"] as const)
         );
         expect(lines[at + 1]).not.toContain("obs_");
       }
+      // Fitted to a task, its one short line keeps the hold (ST4b, ST3c review 2 O4).
+      expect(
+        briefing.briefing.intents.find((each) => each.intentId === intentId)
+          ?.triagePending,
+      ).toBeDefined();
+      const short = renderGoalBriefing({
+        ...briefing.briefing,
+        listed: {
+          observationIds: [],
+          questionAddresses: [],
+          intentIds: [intentId],
+        },
+      })
+        .split("\n")
+        .find((line) => line.startsWith(`- ${intentId} · `));
+      expect(short).toContain(" · held open: triage pending · ");
       // And so does the page's history line of the hold, once the chain has held it.
       expect(HELD_RESULT).toBe("the result its worker ended with");
 

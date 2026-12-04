@@ -301,13 +301,14 @@ describe("a worker's task, through the MCP route (goal port slice F)", () => {
     expect(String(refused.data["detail"])).toContain("revision 2");
     const read = await call("read_task", {});
     expect(read.data["revision"]).toBe(2);
+    // One line each since ST4b (item 2): the line opens with the intent's id.
     expect(
       (
         (read.data["task"] as Record<string, unknown>)["graph"] as {
-          neighbours: { id: string }[];
+          neighbours: string[];
         }
-      ).neighbours.map((each) => each.id),
-    ).toEqual(["intent-2"]);
+      ).neighbours.map((each) => each.split(" · ")[0]),
+    ).toEqual(["- intent-2"]);
     expect((await observe()).isError).toBe(false);
     // Told by the refusal alone: no "revision N is out" was queued into the running worker,
     // where it would have started a turn after its final answer.

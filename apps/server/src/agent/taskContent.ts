@@ -2,8 +2,8 @@
  * What each role's `bit_read_task` returns, and the fingerprint its revision moves on (goal
  * port slice F).
  *
- * - **Worker**: its goal, its intent and the intent's neighbours (the goal's other intents),
- *   and its briefing — the Worker attempt brief or the Next-worker handoff bit used to send as
+ * - **Worker**: its goal, its intent and the intent's neighbours (the goal's other intents,
+ *   one short line each, as many as keep the task whole: ST4b, RV2-L3), and its briefing — the Worker attempt brief or the Next-worker handoff bit used to send as
  *   its first message. A new revision when its intent's question changes or the goal's set
  *   of intents does (an intent added beside it, one taken away).
  * - **Challenger and main agent**: the goal and the stage's briefing (the round brief, or
@@ -52,6 +52,25 @@ const intentView = (intent: StoredIntent) => ({
   anchored_to: intent.anchoredTo,
 });
 
+/**
+ * How many of `total` lines a task built by `body` can list and keep its text within
+ * {@link TASK_TEXT_MAX_CHARS}: every one when they all fit, else the most that do, found
+ * by halving (ST3c fix 1, RV-9; ST4b, RV2-L3).
+ */
+const fittingCount = (total: number, body: (count: number) => unknown) => {
+  const fits = (count: number) =>
+    readTaskText(1, body(count)).length <= TASK_TEXT_MAX_CHARS;
+  if (fits(total)) return total;
+  let fitting = 0;
+  let over = total;
+  while (over - fitting > 1) {
+    const middle = Math.floor((fitting + over) / 2);
+    if (fits(middle)) fitting = middle;
+    else over = middle;
+  }
+  return fitting;
+};
+
 /** A worker's task: its intent, its neighbours and its briefing. */
 export const workerTask = (
   store: Store,
@@ -75,17 +94,38 @@ export const workerTask = (
       input.pulled === true
         ? yield* store.intentNodePaths(input.intentId)
         : undefined;
-    const neighbours = intents.filter(
-      (intent) => intent.intentId !== input.intentId,
+    // The goal's other intents, one short line each: those on one of its intent's nodes
+    // first, then open and recent ones; as many as keep the task whole (ST4b, RV2-L3).
+    const nodes = yield* store.intentNodesForGoal(input.goalId);
+    const mine = new Set(nodes.get(input.intentId) ?? []);
+    const others = rankIntents(
+      intents.filter((intent) => intent.intentId !== input.intentId),
     );
-    return {
-      task: workerTaskBody({
+    const near = (intent: StoredIntent) =>
+      (nodes.get(intent.intentId) ?? []).some((path) => mine.has(path));
+    const lines = [
+      ...others.filter(near),
+      ...others.filter((intent) => !near(intent)),
+    ].map((intent) =>
+      intentShortLine({
+        id: intent.intentId,
+        kind: intent.kind,
+        status: intent.status,
+        nodes: nodes.get(intent.intentId),
+        question: intent.question,
+      }),
+    );
+    const body = (count: number) =>
+      workerTaskBody({
         goal: goalView(goal, input.goalId),
         intent: own === undefined ? null : intentView(own),
         briefing: input.briefing,
-        neighbours: neighbours.map(intentView),
+        neighbours: lines.slice(0, count),
+        notListed: lines.length - count,
         readFirst,
-      }),
+      });
+    return {
+      task: body(fittingCount(lines.length, body)),
       fingerprint: fingerprintOf({
         question: own?.question ?? null,
         intents: intents
@@ -175,22 +215,8 @@ export const goalAgentTask = (
         intents: lines.slice(0, count),
         notListed: lines.length - count,
       });
-    // As many lines as fit, found by halving; every one when they all do.
-    const fits = (count: number) =>
-      readTaskText(1, body(count)).length <= TASK_TEXT_MAX_CHARS;
-    let count = lines.length;
-    if (!fits(count)) {
-      let fitting = 0;
-      let over = lines.length;
-      while (over - fitting > 1) {
-        const middle = Math.floor((fitting + over) / 2);
-        if (fits(middle)) fitting = middle;
-        else over = middle;
-      }
-      count = fitting;
-    }
     return {
-      task: body(count),
+      task: body(fittingCount(lines.length, body)),
       fingerprint: fingerprintOf([goal?.title ?? null, goal?.status ?? null]),
     };
   });

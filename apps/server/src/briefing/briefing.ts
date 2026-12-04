@@ -684,7 +684,8 @@ export const renderOpenQuestions = (
 
 /**
  * The line under a list a briefing fitted to a task's size (ST3c, item 9): how many it left
- * out, why, and the read that lists every one.
+ * out, why, and the read — with its arguments — that lists every one (ST4b, item 1:
+ * `list_observations` answers in pages).
  */
 export const leftOutLine = (
   count: number,
@@ -692,8 +693,8 @@ export const leftOutLine = (
 ): string =>
   `… ${String(count)} more ${what}${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: ${
     what === "open question"
-      ? "list_open_questions lists every one with its address"
-      : "list_observations lists every one, and read_observation(observation_id) reads one"
+      ? "list_open_questions() lists every one with its address, oldest first, a page at a time: call it again with after set to the next_after each page answers until remaining is 0"
+      : "list_observations() lists every one, oldest first, a page at a time: call it again with after set to the cursor each page answers until remaining is 0. read_observation(observation_id) reads one in full"
   }.`;
 
 /**
@@ -729,6 +730,11 @@ const scheduleLine = (
 export const raisedDimensionLines = (
   observationId: string,
   questions: readonly OpenQuestion[],
+  /**
+   * Another goal's observation, read through a link (ST4b, ST4 review 2 RV2-N1): its
+   * dimensions are listed without the address a reader could not take them on by.
+   */
+  ofGoal?: string,
 ): readonly string[] => {
   const raised = questions.filter(
     (question) => question.raisedBy.observationId === observationId,
@@ -738,11 +744,13 @@ export const raisedDimensionLines = (
     STATUS_HEADINGS.map(([status, heading]) => [status, heading] as const),
   );
   const lines = [
-    `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`,
+    ofGoal === undefined
+      ? `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`
+      : `- untested dimensions it raised (${String(raised.length)}), each as it stands now in goal ${ofGoal}, whose to take on they are:`,
   ];
   for (const question of raised) {
     lines.push(
-      `  - [${question.address}] ${question.dimension} — ${headings.get(question.status) ?? question.status}`,
+      `  - ${ofGoal === undefined ? `[${question.address}] ` : ""}${question.dimension} — ${headings.get(question.status) ?? question.status}`,
     );
     for (const addresser of question.addressedBy)
       lines.push(

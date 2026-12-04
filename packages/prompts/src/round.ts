@@ -58,6 +58,7 @@ import {
   MAIN_CONSTRAINTS_RULE,
 } from "./constraints";
 import { FACTS_BLOCK, factsBlock } from "./facts";
+import { cutToLine } from "./task";
 import { block, text, type TemplateSpec } from "./template";
 
 /** The first line of a steer, so a reader and a test can recognise one. */
@@ -93,12 +94,14 @@ const DATA_RULE_BLOCK = {
  */
 export const RECORD_READING_RULES = `HOW TO READ THE RECORD
 
-1. Each line under "Observations" is: id · outcome · actors · result or tested claim ·
-   flow · superseded by · new. The outcome is relative to that observation's tested
-   claim only. An inconclusive outcome, and an intent or attempt that ended
-   inconclusive, is followed by why in brackets when its worker named a reason:
-   rate-limited, missing account, precondition unreachable, tooling failure, out of
-   time or other. "result:" is the worker's own words for what it observed;
+1. Each line under "Observations" is: id · goal · outcome · actors · result or tested
+   claim · flow · superseded by · new. "goal <id>" is on a line of another goal that
+   this goal reads: its record counts here as this goal's own does, its open questions
+   stay that goal's to take on, and a line without it is this goal's. The outcome is
+   relative to that observation's tested claim only. An inconclusive outcome, and an
+   intent or attempt that ended inconclusive, is followed by why in brackets when its
+   worker named a reason: rate-limited, missing account, precondition unreachable,
+   tooling failure, out of time or other. "result:" is the worker's own words for what it observed;
    "tested claim:" means no result line was recorded, and is the claim, not a result.
    "new" means it was recorded since the previous round's planner was briefed.
 2. The full record — setup, cases, actors, ordered actions, interpretation,
@@ -106,14 +109,15 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
    observation, close against it or contradict it.
 3. "API structure" is the target's surface as a tree, one line per node: a host, a
    path under it, an operation (a method on a path, or one operation of a GraphQL,
-   gRPC, JSON-RPC or MCP endpoint). Each line gives how many of this goal's
-   observations are recorded on that node, and how many unfinished intents name it.
+   gRPC, JSON-RPC or MCP endpoint). Each line gives how many observations of this goal
+   and of the goals it reads are recorded on that node, and how many unfinished
+   intents name it.
    A path between two listed lines is a node too. The section lists the hosts, the
-   nodes this goal has an observation or an unfinished intent on, and the nodes above
-   those, as far as its room goes: the nodes directly under one node are listed all
+   nodes with an observation of this goal or of a goal it reads, or an unfinished
+   intent of this goal, and the nodes above those, as far as its room goes: the nodes directly under one node are listed all
    together, or they are one line, "… N nodes under <path>, …", that counts them and
    names the read_surface call that lists them. A line "… N more nodes under <path>"
-   counts nodes this goal has nothing on. read_surface(path, depth 1) lists what is
+   counts nodes with nothing of either. read_surface(path, depth 1) lists what is
    directly under one node, and its after argument continues a list longer than one
    answer. No observation is printed there:
    read_node_observations(path) returns what is recorded on one node, and
@@ -605,8 +609,8 @@ Each is listed with its intent, how long it has run, its tool calls, what it has
 recorded, its last actions and the steers it already got. read_attempt(attempt_id)
 reads one in more detail, and list_attempts lists the goal's attempts. To judge a
 worker against what is already known, read the record: read_node_observations(path)
-and read_ancestor_observations(path) for what this goal recorded on a node and above
-it, read_observation(observation_id) for one in full, read_surface(path, depth) for
+and read_ancestor_observations(path) for what this goal and the goals it reads
+recorded on a node and above it, read_observation(observation_id) for one in full, read_surface(path, depth) for
 the API structure. A worker on course needs nothing from you. For one that is not:
 - STEER it, once in this round, with steer_attempt(attempt_id, message) when it can
   still get there: it is missing something the record shows, or is drifting from the
@@ -761,8 +765,36 @@ export interface WhatChanged {
     | undefined;
 }
 
+/**
+ * How many intents and how many attempts the "what changed" block lists at most (ST4b, ST3c
+ * review 2 RV2-N1): the most recent, with a line that counts the rest and names the reads.
+ * Unbounded, a round after a long gap listed every ended attempt, and the briefing's fit
+ * took that room from the observations and questions.
+ */
+export const WHAT_CHANGED_LIST_MAX = 20;
+
+/** How long a question runs on its "what changed" line. */
+const WHAT_CHANGED_QUESTION_MAX = 300;
+
+/**
+ * Who reads a "what changed" block (ST4b fix 1, RV-N3): its ended-attempts cut line names
+ * only the reads that role has. The main agent has `read_intent` and `read_attempt`; a
+ * challenger only `read_intent`. Neither has a read that lists the goal's ended attempts,
+ * and the line says so rather than name one. The Briefing tab shows the main agent's.
+ */
+export type WhatChangedReader = "main" | "challenger";
+
+const ENDED_ATTEMPTS_READS: Readonly<Record<WhatChangedReader, string>> = {
+  main: "no read of yours lists the goal's ended attempts; read_intent(intent_id) lists one intent's attempts, and read_attempt(attempt_id) reads one.",
+  challenger:
+    "no read of yours lists the goal's ended attempts or reads one; read_intent(intent_id) lists one intent's attempts.",
+};
+
 /** The "what changed" block: bit's data, one line per item, each with its id. */
-export const renderWhatChanged = (changed: WhatChanged): string => {
+export const renderWhatChanged = (
+  changed: WhatChanged,
+  reader: WhatChangedReader = "main",
+): string => {
   const since =
     changed.sinceRound === null
       ? "since the goal began (this is its first round)"
@@ -770,25 +802,32 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
         // fix 2): what was recorded while it ran is new to the planner reading this.
         `since round ${String(changed.sinceRound)} began`;
   const lines: string[] = [`WHAT CHANGED ${since.toUpperCase()}`];
+  // The most recent {@link WHAT_CHANGED_LIST_MAX}, and a line for the rest (ST4b, RV2-N1).
   const section = (
     heading: string,
     items: readonly string[],
     none: string,
+    rest: (count: number) => string,
   ): void => {
     lines.push("", `${heading} (${String(items.length)})`);
     if (items.length === 0) lines.push(`- ${none}`);
-    else lines.push(...items.map((item) => `- ${item}`));
+    const cut = Math.max(0, items.length - WHAT_CHANGED_LIST_MAX);
+    if (cut > 0) lines.push(`- ${rest(cut)}`);
+    lines.push(...items.slice(cut).map((item) => `- ${item}`));
   };
   section(
     "Intents that reached an outcome",
-    changed.intentsCompleted.map((intent) =>
+    changed.intentsCompleted.map((intent) => {
+      const question = cutToLine(intent.question, WHAT_CHANGED_QUESTION_MAX);
       // One vocabulary (F5 review 1, L5): a finding intent is never "Negative" here and
       // "not confirmed · markers absent · 2 workers" in its own section below.
-      intent.kind === undefined
-        ? `${intent.intentId} · Completed · ${intent.outcome} — ${intent.question}`
-        : `${intent.intentId} · ${intent.kind} · ${intent.outcome} — ${intent.question}`,
-    ),
+      return intent.kind === undefined
+        ? `${intent.intentId} · Completed · ${intent.outcome} — ${question}`
+        : `${intent.intentId} · ${intent.kind} · ${intent.outcome} — ${question}`;
+    }),
     "none",
+    (count) =>
+      `… ${String(count)} earlier ${count === 1 ? "one is" : "ones are"} not listed here, so that this task reaches you in one piece: list_intents lists every intent with its state (a planner passes include_finished: true), and read_intent(intent_id) reads one.`,
   );
   section(
     "Attempts that ended",
@@ -797,6 +836,8 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
         `${attempt.attemptId} (intent ${attempt.intentId}) · ${attempt.ended}`,
     ),
     "none",
+    (count) =>
+      `… ${String(count)} earlier ${count === 1 ? "one is" : "ones are"} not listed here, so that this task reaches you in one piece: ${ENDED_ATTEMPTS_READS[reader]}`,
   );
   // Counted, not listed (thin briefing fix 1, L7): the briefing's `## Observations` names
   // each one once and marks the new ones, so a claim here would name them twice.
@@ -867,6 +908,8 @@ export interface RoundOpeningInput {
    * says nothing.
    */
   readonly butlerUnfinished?: boolean | undefined;
+  /** Whose opening it is, for the reads "what changed" names (RV-N3); absent: the main agent's. */
+  readonly reader?: WhatChangedReader | undefined;
 }
 
 /**
@@ -1003,7 +1046,7 @@ const completedWords = (
 /** An opening's values for one round. */
 export const roundOpeningValues = (input: RoundOpeningInput) => ({
   variables: {
-    what_changed: renderWhatChanged(input.whatChanged),
+    what_changed: renderWhatChanged(input.whatChanged, input.reader),
     running_count: String(input.runningCount),
     waiting_count: String(input.waitingCount ?? 0),
     waiting_why:
@@ -1075,6 +1118,65 @@ export const renderDrafts = (stages: readonly StageDrafts[]): string => {
     }
   }
   return lines.join("\n");
+};
+
+/** How long a draft's thesis runs on its one line when the drafts are fitted. */
+export const DRAFT_LINE_THESIS_MAX = 200;
+
+/** What a fitted drafts block says first: why the drafts are short, and where they are whole. */
+export const DRAFTS_SHORT_LINE =
+  "The earlier stages' drafts are listed one line each here, so that this task reaches you in one piece: read_drafts gives every draft in full, with its conditions, its requests and the suggestions on it.";
+
+/**
+ * {@link renderDrafts}, or — when that would take the stage's task past what an agent reads
+ * in one piece (ST4b, ST3c review 2 RV2-L1) — every draft on one line, its id and its thesis
+ * cut short, and when even that is too long as many as fit, counting the rest. `room` is
+ * what the drafts may take as JSON, the form the task reaches the agent in. read_drafts is
+ * the read that gives them whole.
+ */
+export const fitDrafts = (
+  stages: readonly StageDrafts[],
+  room: number,
+): string => {
+  const full = renderDrafts(stages);
+  const fits = (text: string) => JSON.stringify(text).length <= room;
+  if (fits(full)) return full;
+  const total = stages.reduce((sum, stage) => sum + stage.drafts.length, 0);
+  const short = (kept: number): string => {
+    const lines: string[] = [DRAFTS_SHORT_LINE];
+    let left = kept;
+    for (const stage of stages) {
+      lines.push(
+        "",
+        `## Stage ${String(stage.stage)} · ${stage.definitionId} · ${
+          stage.skipped !== undefined
+            ? `skipped: ${stage.skipped}`
+            : `${String(stage.drafts.length)} draft${stage.drafts.length === 1 ? "" : "s"}`
+        }`,
+      );
+      for (const draft of stage.drafts) {
+        if (left <= 0) break;
+        left -= 1;
+        const suggestions = draft.suggestions.length;
+        lines.push(
+          `- ${draft.draftId} · ${cutToLine(draft.thesis, DRAFT_LINE_THESIS_MAX)}${
+            suggestions === 0
+              ? ""
+              : ` · ${String(suggestions)} suggestion${suggestions === 1 ? "" : "s"}`
+          }`,
+        );
+      }
+    }
+    if (kept < total)
+      lines.push(
+        "",
+        `… ${String(total - kept)} more draft${total - kept === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: read_drafts lists every one in full.`,
+      );
+    return lines.join("\n");
+  };
+  let kept = total;
+  while (kept > 0 && !fits(short(kept))) kept -= 1;
+  return short(kept);
 };
 
 /* ── The values ──────────────────────────────────────────────────────────── */

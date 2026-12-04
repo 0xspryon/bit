@@ -1478,6 +1478,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [46, "ended_goal_proposals"],
       [47, "fact_nodes_goal_reads"],
       [48, "fact_check_revision"],
+      [49, "drop_fact_check_revision"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3606,8 +3607,7 @@ describe("0033: a target's facts (findings loop F2)", () => {
         // 0042's: nor given a constraint, nor ended on one.
         constraints_revision: null,
         end_constraint_id: null,
-        // 0048's: nor started on a named fact's revision, nor ended on an older one.
-        fact_revision: null,
+        // 0048's: nor ended on an older version of a fact (0049 drops its other column).
         end_outdated_fact_id: null,
       })),
     );
@@ -4011,8 +4011,7 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         // 0042's, the same.
         constraints_revision: null,
         end_constraint_id: null,
-        // 0048's, the same.
-        fact_revision: null,
+        // 0048's, the same (0049 drops its other column).
         end_outdated_fact_id: null,
       })),
     );
@@ -5225,8 +5224,7 @@ describe("0042: constraints (surface tree ST3b-2)", () => {
         ...row,
         constraints_revision: null,
         end_constraint_id: null,
-        // 0048's, which the whole chain adds after this migration.
-        fact_revision: null,
+        // 0048's, which the whole chain adds after this migration (0049 drops its other).
         end_outdated_fact_id: null,
       })),
     );
@@ -5560,5 +5558,75 @@ describe("0046: an already-ended goal's undecided proposals go to the operator (
         sent_by: "butler",
       },
     ]);
+  });
+});
+
+describe("0049: a fact check's own revision column is dropped (ST4b, RV2-L1 and N3)", () => {
+  test("upgrading a 0048 database keeps every attempt and its told facts revision and outdated fact; only fact_revision goes", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 49,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'Question?', 1)`;
+        yield* sql`INSERT INTO facts (id, target_id, body, status, created_by, created_at)
+          VALUES ('f-1', 't', 'Users are numbered.', 'approved', 'operator', 1)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at, facts_revision, fact_revision,
+            end_outdated_fact_id)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 1, 3, 2, 'f-1'),
+                 ('a-2', 'i-1', 't', 'w', 'p', 'm', 'running', 2, NULL, NULL, NULL)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          rows: yield* sql<{
+            id: string;
+            status: string;
+            facts_revision: number | null;
+            end_outdated_fact_id: string | null;
+          }>`SELECT id, status, facts_revision, end_outdated_fact_id FROM attempts
+            ORDER BY id`,
+          columns: (yield* sql<{
+            name: string;
+          }>`SELECT name FROM pragma_table_info('attempts')`).map(
+            (row) => row.name,
+          ),
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.rows).toEqual([
+      {
+        id: "a-1",
+        status: "succeeded",
+        facts_revision: 3,
+        end_outdated_fact_id: "f-1",
+      },
+      {
+        id: "a-2",
+        status: "running",
+        facts_revision: null,
+        end_outdated_fact_id: null,
+      },
+    ]);
+    expect(after.columns).not.toContain("fact_revision");
+    expect(after.columns).toContain("facts_revision");
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
   });
 });

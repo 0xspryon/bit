@@ -1817,6 +1817,59 @@ describe("the goal agent reads the goals its goal reads (surface tree ST4 fix 1,
     for (const name of ["list_observations", "read_graph"] as const)
       expect((await listed(name)).map((row) => row.id)).not.toContain(theirs);
   });
+
+  test("a linked goal's dimensions come without an address, and an observation of a goal no longer read is refused saying it may be one (ST4b, RV2-N1, RV2-N2)", async () => {
+    const theirs = await seedIn(SOURCE, "linked-source-2");
+    await readStore((store) => store.linkGoalRead(TARGET, GOAL, SOURCE));
+    try {
+      const rows = (await callGoal("list_observations", { limit: 100 })).data[
+        "observations"
+      ] as Array<{
+        observation_id: string;
+        untested_dimensions: Array<Record<string, unknown>>;
+      }>;
+      const linked = rows.find((row) => row.observation_id === theirs);
+      expect(linked?.untested_dimensions).toEqual([
+        { dimension: "The per-account limit was never approached." },
+      ]);
+      // The goal's own keep their addresses.
+      const own = rows.find((row) => row.observation_id === observationId);
+      expect(
+        own?.untested_dimensions.every(
+          (each) => typeof each["address"] === "string",
+        ),
+      ).toBe(true);
+      const read = await callGoal("read_observation", {
+        observation_id: theirs,
+      });
+      expect(read.isError).toBe(false);
+      expect(read.data["goal_id"]).toBe(SOURCE);
+      const dimensions = read.data["untested_dimensions"] as Array<
+        Record<string, unknown>
+      >;
+      expect(dimensions.map((each) => each["dimension"])).toEqual([
+        "The per-account limit was never approached.",
+      ]);
+      expect(dimensions.some((each) => "address" in each)).toBe(false);
+      const record = String(read.data["record"]);
+      expect(record).toContain(
+        `- untested dimensions it raised (1), each as it stands now in goal ${SOURCE}, whose to take on they are:`,
+      );
+      expect(record).not.toContain(`[${theirs}#`);
+      // The goal's own observation still names the address it is taken on by.
+      const mine = await callGoal("read_observation", {
+        observation_id: observationId,
+      });
+      expect(String(mine.data["record"])).toContain(`[${observationId}#u0]`);
+    } finally {
+      await readStore((store) => store.unlinkGoalRead(TARGET, GOAL, SOURCE));
+    }
+    const gone = await callGoal("read_observation", { observation_id: theirs });
+    expect(gone.isError).toBe(true);
+    expect(gone.data["detail"]).toBe(
+      `'${theirs}' is not an observation of goal ${GOAL} or of a goal it reads; nothing was read. It may be one of a goal it no longer reads. get_goal_briefing and list_observations name every observation this goal reads.`,
+    );
+  });
 });
 
 describe("the goal agent's read_facts reads the set it is sent (surface tree ST4 fix 1, RV-L3)", () => {
@@ -1868,6 +1921,46 @@ describe("the goal agent's read_facts reads the set it is sent (surface tree ST4
           store.retireFact(TARGET, written.everywhere),
         ]),
       );
+    }
+  });
+
+  test("with a path it leaves out a fact below it on a host the scope rules out, too (ST4b, RV2-L5: the review's mutant v3)", async () => {
+    const written = await readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.recordAsset(ATTEMPT, {
+          operationId: "asset-outside-below",
+          kind: "endpoint",
+          url: "http://outside.test:8080/api/x",
+          method: "GET",
+          note: "out of scope",
+        });
+        yield* store.addScopeEntry(HOST, {
+          effect: "in",
+          kind: "host",
+          value: "tree.test",
+          source: "operator",
+        });
+        const below = yield* store.writeFact(
+          TARGET,
+          "The outside API mirrors the shop.",
+          "outside.test:8080/api/x",
+        );
+        return { below: below.id };
+      }),
+    );
+    try {
+      const all = await readStore((store) =>
+        store.readFacts(TARGET, "outside.test:8080"),
+      );
+      // Unscoped, the store lists it below the host: the goal agent's read must not.
+      expect(all.below.map((fact) => fact.id)).toContain(written.below);
+      const read = await callGoal("read_facts", { path: "outside.test:8080" });
+      expect((read.data["below"] as string[]).join("\n")).not.toContain(
+        written.below,
+      );
+      expect(read.data["below_count"]).toBe(0);
+    } finally {
+      await readStore((store) => store.retireFact(TARGET, written.below));
     }
   });
 });

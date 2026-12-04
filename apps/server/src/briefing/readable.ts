@@ -117,6 +117,26 @@ export const readableIndex = (
  * is another goal's, `superseded_by` when a later one in the reader's set supersedes it.
  * Absent otherwise, so a goal that reads none lists exactly what it listed before ST4.
  */
+/**
+ * What "goal <id>" on an observation's line means (ST4b, ST4 review 2 RV2-N1), in the
+ * briefing and on every read whose lines carry it.
+ */
+export const LINKED_GOAL_LINE =
+  "A line with \"goal <id>\" is an observation of that goal, which this goal reads: it counts here as this goal's own do, and its open questions stay that goal's to take on. A line without one is this goal's.";
+
+/**
+ * The refusal sentence for an observation id a reader cannot read (ST4b, ST4 review 2
+ * RV2-N2): it is no observation of the goal or of a goal it reads — and may be one of a
+ * goal it no longer reads, which is why a briefing written before an unlink can still name
+ * it. `names` is the reads that name what it can read.
+ */
+export const unreadableObservationDetail = (
+  observationId: string,
+  goal: string,
+  names: string,
+): string =>
+  `'${observationId}' is not an observation of ${goal} or of a goal it reads; nothing was read. It may be one of a goal it no longer reads. ${names}`;
+
 export const readerFields = (
   entries: ReadonlyMap<string, BriefedObservation>,
   observationId: string,

@@ -32,8 +32,9 @@
  *    counts it and names the `read_surface` call that lists it (surface tree ST3a).
  *
  * `read_observation(observation_id)` returns any observation's full record. No intent and
- * no observation is omitted. Above the configured ceiling the build still **refuses** rather
- * than shortening.
+ * no observation is omitted. Above the configured ceiling the build lists intents on short
+ * lines, then fits its lists as a task's are fitted, and **refuses** only past that
+ * ({@link overCeilingForm}).
  *
  * **What G2 gave up: the stable prefix.** The old order put every observation first and
  * every moving part after {@link PREPARATION_HEADING}, so a briefing extended the previous
@@ -93,6 +94,7 @@ import {
 import { briefText } from "../agent/promptTexts";
 import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
 import {
+  LINKED_GOAL_LINE,
   readableContext,
   readableIndex,
   readableObservations,
@@ -280,8 +282,10 @@ const OUTCOME_LABEL: Readonly<Record<string, string>> = {
  * `maxChars` is the ceiling, defaulting to {@link DEFAULT_GOAL_BRIEFING_MAX_CHARS};
  * `main.ts` passes what `GOAL_BRIEFING_MAX_CHARS` says. The order of operations is the
  * ruling: assemble everything, render it, measure the text, and only then decide whether
- * to hand it over. There is no path on which a brief over the ceiling is shortened and
- * returned. One handed to an agent as a tool's answer (`fitChars`, ST3c item 9) may list
+ * to hand it over. Past the ceiling the Briefing tab's form lists every intent on one short
+ * line and leaves nothing out ({@link overCeilingForm}, ST4b item 3); over that too, it is
+ * fitted to the ceiling as below (fix 1, RV-L1), and refused only when even that is over.
+ * One handed to an agent as a tool's answer (`fitChars`, ST3c item 9) may list
  * part of its observation index and its open questions — never silently: each list counts
  * what it left out and names the read that lists every one ({@link fitLists}).
  *
@@ -635,13 +639,14 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
         : renderGoalBriefing({ ...briefing, opening: challengerOpening }, form);
     return { main, challenger };
   };
+  const longest = (briefing: GoalBriefing): number => {
+    const both = renderBoth(briefing);
+    return Math.max(both.main.length, both.challenger?.length ?? 0);
+  };
   const fitted =
     options.fitChars === undefined
-      ? draft
-      : fitLists(draft, options.fitChars, (briefing) => {
-          const both = renderBoth(briefing);
-          return Math.max(both.main.length, both.challenger?.length ?? 0);
-        });
+      ? overCeilingForm(draft, maxChars, longest)
+      : fitLists(draft, options.fitChars, longest);
   const { main: rendered, challenger: challengerRendered } = renderBoth(fitted);
   const sizeChars = rendered.length;
   const largest = Math.max(sizeChars, challengerRendered?.length ?? 0);
@@ -958,6 +963,9 @@ const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {
     ``,
   ];
   if (total === 0) lines.push(`- none recorded yet`);
+  // What a linked goal's line means, once, when there is one (ST4b, RV2-N1).
+  if (shown.some((entry) => entry.goalId !== undefined))
+    lines.push(LINKED_GOAL_LINE, ``);
   for (const entry of shown) lines.push(observationLine(entry));
   if (shown.length < total)
     lines.push(``, leftOutLine(total - shown.length, "observation"));
@@ -1045,6 +1053,48 @@ const QUESTION_RANK: Readonly<Record<OpenQuestion["status"], number>> = {
   addressedInconclusive: 1,
   scheduled: 2,
   addressedWithEvidence: 3,
+};
+
+/**
+ * The Briefing tab's form past the ceiling (ST4b, item 3): every intent on one short line,
+ * open and recent ones first — the form a fitted task's step 2 uses ({@link fitLists}) —
+ * with every observation and every open question still listed. The briefing as it is when
+ * it fits whole.
+ *
+ * Only the intents change form, and nothing is left out: the short lines name every intent
+ * with its id, kind, status, node and question, and read_intent unfolds one. What the tab
+ * refused at 320 K was the full-entry form of a goal with hundreds of intents, the part
+ * that grows fastest; a planner's task never used that form past its own fit.
+ *
+ * **When that is over too** (ST4b fix 1, RV-L1): the briefing fitted to the ceiling as an
+ * agent's is fitted to its task ({@link fitLists}) — observations and open questions cut
+ * and counted, each list's cut line naming the read that lists the rest. With observations
+ * the size workers write, those lists, not the intents, are what passes the ceiling: a goal
+ * of 200 intents with one each was refused at 395 K. The ceiling refuses only what even
+ * that form cannot fit, naming the size of the smallest form it tried.
+ */
+const overCeilingForm = (
+  briefing: GoalBriefing,
+  maxChars: number,
+  measure: (briefing: GoalBriefing) => number,
+): GoalBriefing => {
+  if (measure(briefing) <= maxChars) return briefing;
+  const short: GoalBriefing = {
+    ...briefing,
+    listed: {
+      observationIds: briefing.index.map((entry) => entry.observationId),
+      questionAddresses: briefing.openQuestions.map(
+        (question) => question.address,
+      ),
+      intentIds: rankIntents(briefing.intents).map((intent) => intent.intentId),
+    },
+  };
+  if (measure(short) <= maxChars) return short;
+  // Refused, the smallest form tried is the one whose size the refusal names.
+  return [short, fitLists(briefing, maxChars, measure)].reduce(
+    (smallest, form) => (measure(form) < measure(smallest) ? form : smallest),
+    briefing,
+  );
 };
 
 /**
@@ -1321,9 +1371,12 @@ const fitLevels = (
   const lines: string[] = [];
   let collapsed = 0;
   let printed = 0;
-  /** A collapsed level in words: how wide it is, what the goal has in it, and its call. */
+  /**
+   * A collapsed level in words: how wide it is, what is recorded in it — this goal's and
+   * the goals' it reads, as every count of the structure (ST4b, RV2-N1) — and its call.
+   */
   const levelWords = (each: ShownNode): string =>
-    `… ${String(each.width)} node${each.width === 1 ? "" : "s"} under ${each.node.path}, ${each.node.observationsUnder === 0 ? "no observations of this goal" : `${String(each.node.observationsUnder)} of this goal's observations`} below: read_surface(${each.node.path}, depth 1) lists ${each.width === 1 ? "it" : "them"}`;
+    `… ${String(each.width)} node${each.width === 1 ? "" : "s"} under ${each.node.path}, ${each.node.observationsUnder === 0 ? "no observations" : observationsWord(each.node.observationsUnder)} below: read_surface(${each.node.path}, depth 1) lists ${each.width === 1 ? "it" : "them"}`;
   const print = (index: number): void => {
     const each = shown[index];
     if (each === undefined) return;
@@ -1376,7 +1429,7 @@ const fitLevels = (
  * - **Lines only for** the hosts, the nodes the goal has an observation or an unfinished
  *   intent on, and the nodes above those.
  * - **Every other node is counted**, in one line after what is printed under its parent:
- *   `… N more nodes under <parent>, no observations of this goal`. A whole target another
+ *   `… N more nodes under <parent>, no observations`. A whole target another
  *   goal mapped is then one line a host. `read_surface(path, depth 1)` lists them.
  * - **A node that only leads somewhere is left out**, as before: nothing recorded on it,
  *   no intent naming it, and exactly one node under it — `/api`, then `/api/orders`, on
@@ -1470,7 +1523,7 @@ export const structureListing = (
       under: [],
       more:
         count > 0
-          ? `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${node.path}, no observations of this goal`
+          ? `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${node.path}, no observations`
           : undefined,
       width: children[index] ?? 0,
     });
@@ -1947,10 +2000,24 @@ const renderIntents = (
           `- no exploration intent yet; the ones below are of other kinds`,
         ];
   }
+  // A completed or closed one is listed once, in its own section below (ST4b, ST3c review 2
+  // RV2-N2): listed here too, it took room the fit could give to the observations.
+  const elsewhere = (intent: GoalBriefingIntent): boolean =>
+    OUTCOME_LABEL[intent.status] !== undefined ||
+    (intent.status === "closed_by_planner" && intent.closure !== undefined);
+  const here = intents.filter((intent) => !elsewhere(intent));
   const lines: string[] = [
     `## Intents already under this goal (${String(intents.length)})`,
   ];
-  for (const intent of intents) {
+  const away = intents.length - here.length;
+  if (away > 0)
+    lines.push(
+      ``,
+      here.length === 0
+        ? `${away === 1 ? "It is" : `All ${String(away)} are`} listed under Completed intents or Closed by planner below.`
+        : `${String(away)} of them ${away === 1 ? "is" : "are"} listed under Completed intents or Closed by planner below; the other ${here.length === 1 ? "one is" : `${String(here.length)} are`} here.`,
+    );
+  for (const intent of here) {
     lines.push(
       ``,
       // A completed-inconclusive intent with its worker's reason (findings loop F1).

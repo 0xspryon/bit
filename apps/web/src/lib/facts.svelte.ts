@@ -41,6 +41,14 @@ export class FactsState {
   nearest = $state<readonly string[]>([]);
   /** A write in flight: the page's buttons wait for it. */
   busy = $state(false);
+  /**
+   * The shown refusal is a write's (ST4b, ST4 review 2 RV2-L4b): a background re-read keeps
+   * it. A refused Keep is refused because a newer mark arrived, and that mark's own record
+   * sets off the page's live re-read — which, landing a moment later, used to clear the
+   * sentence and leave the operator a Keep that seemed to do nothing. Cleared by
+   * {@link forget}, by a write that is done, and by leaving the target.
+   */
+  #writeRefused = false;
 
   clear(): void {
     this.view = undefined;
@@ -49,12 +57,14 @@ export class FactsState {
     this.detail = "";
     this.nearest = [];
     this.busy = false;
+    this.#writeRefused = false;
   }
 
   /** Drops the last refusal: the operator moved on. */
   forget(): void {
     this.detail = "";
     this.nearest = [];
+    this.#writeRefused = false;
   }
 
   /** Takes a call's answer; true when it was the page. */
@@ -62,6 +72,7 @@ export class FactsState {
     targetId: string,
     call: Call<FactsView, object & { readonly _tag: string }>,
     fallback: string,
+    background = false,
   ): boolean {
     if (this.#host.viewTargetId !== targetId) return false;
     if (call._tag === "Unreachable") {
@@ -82,8 +93,11 @@ export class FactsState {
     }
     this.view = call.value;
     this.readState = "ready";
-    this.detail = "";
-    this.nearest = [];
+    // A background re-read keeps a write's refusal: it is what the operator just did.
+    if (!(background && this.#writeRefused)) {
+      this.detail = "";
+      this.nearest = [];
+    }
     return true;
   }
 
@@ -95,7 +109,7 @@ export class FactsState {
     }
     if (this.view === undefined) this.readState = "loading";
     const call = await this.#host.client.facts(this.#host.serverUrl, targetId);
-    this.#take(targetId, call, "This target's facts could not be read.");
+    this.#take(targetId, call, "This target's facts could not be read.", true);
   }
 
   /** One write, then the page as the server answers it; true when it was done. */
@@ -110,11 +124,11 @@ export class FactsState {
     if (targetId === "" || this.busy) return false;
     this.busy = true;
     try {
-      const done = this.#take(
-        targetId,
-        await run(this.#host.serverUrl, targetId),
-        fallback,
-      );
+      const call = await run(this.#host.serverUrl, targetId);
+      const done = this.#take(targetId, call, fallback);
+      // The server's refusal, not a lost connection: a read that answers has news for that.
+      this.#writeRefused =
+        call._tag === "Refused" && this.#host.viewTargetId === targetId;
       // A refusal means the page moved under the operator (a fact already decided in
       // another tab): show what is there now beside the server's sentence.
       if (!done && this.#host.viewTargetId === targetId) {

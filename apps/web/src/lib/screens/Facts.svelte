@@ -129,9 +129,22 @@
     if (moving !== undefined) moveNode = path;
     else if (composing) draftNode = path;
   };
+  /** The fact being edited as the page shows it now: its mark may have moved since. */
+  const editedFact = (): FactView | undefined =>
+    groups
+      .flatMap((group) => group.facts)
+      .find((each) => each.id === editingId);
   const saveEdit = async () => {
-    if (await facts.edit(editingId, editText.trim(), editingMark))
+    if (await facts.edit(editingId, editText.trim(), editingMark)) {
       editingId = "";
+      return;
+    }
+    // Refused (ST4b, ST4 review 2 RV2-L4a): the page re-read, and the editor shows the
+    // fact's mark as it is now. The next Save answers that mark — the one on screen — so a
+    // newer check's refusal is met once, with its reason in view, not on every Save until
+    // Cancel → Edit.
+    const now = editedFact();
+    if (now !== undefined) editingMark = now.contradicted?.attemptId ?? null;
   };
   const retire = async () => {
     const fact = retiring;
@@ -270,7 +283,7 @@
 
 <!-- A fact a check disagreed with (ST4): the check's attempt and its one-line reason, and
      the operator's two ways to decide — edit the fact, or keep it as is. -->
-{#snippet mark(fact: FactView)}
+{#snippet mark(fact: FactView, editing = false)}
   {@const place = checkPlace(fact)}
   {#if fact.contradicted !== null && place !== undefined}
     <div class="mark" data-part="contradicted">
@@ -290,18 +303,20 @@
         <When at={fact.contradicted.at} />
       </p>
       <p class="mark-reason">{fact.contradicted.reason}</p>
-      <p class="mark-foot">
-        <span
-          >Agents are told the check disagrees until you decide: edit the fact,
-          or keep it as it reads.</span
-        >
-        <Button
-          size="sm"
-          variant="quiet"
-          disabled={facts.busy}
-          onclick={() => keep(fact)}>Keep as is</Button
-        >
-      </p>
+      <!-- In the editor the mark is what the edit answers: its reason in view, no Keep
+           (ST4b, RV2-L4a). -->
+      {#if !editing}<p class="mark-foot">
+          <span
+            >Agents are told the check disagrees until you decide: edit the
+            fact, or keep it as it reads.</span
+          >
+          <Button
+            size="sm"
+            variant="quiet"
+            disabled={facts.busy}
+            onclick={() => keep(fact)}>Keep as is</Button
+          >
+        </p>{/if}
     </div>
   {/if}
 {/snippet}
@@ -542,6 +557,7 @@
                     maxlength={MAX_FACT_CHARS}
                     bind:value={editText}
                     disabled={facts.busy}></textarea>
+                  {@render mark(fact, true)}
                   <p class="note with-icon">
                     <IconInfoCircle width="13" height="13" />
                     <span

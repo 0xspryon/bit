@@ -155,10 +155,9 @@ import {
 import {
   STAGE_MESSAGE_KIND,
   sessionPermissions,
-  renderDrafts,
+  stageMessageWithDrafts,
   renderScopeBlock,
   roundOpeningSection,
-  stageMessage,
   steerMessage,
   roleSystemPrompt,
   taskReadyMessage,
@@ -1223,7 +1222,8 @@ const make = Effect.fnUntraced(function* (options?: {
         plan.kind === "main"
           ? yield* takeQueuedSteers(input.goalId, roundId)
           : [];
-      const message = stageMessage(
+      // The drafts fitted to what the stage's task has left (ST4b, ST3c review 2 RV2-L1).
+      const message = stageMessageWithDrafts(
         {
           opening: opening.success,
           brief: first ? ctx.briefs.first : ctx.briefs.later,
@@ -1256,8 +1256,8 @@ const make = Effect.fnUntraced(function* (options?: {
             plan.kind === "challenger"
               ? { stage: plan.stage, challengerBrief: plan.agent.brief }
               : undefined,
-          drafts: renderDrafts(handed),
         },
+        handed,
       );
 
       // 4. The row first, then the session it names.
@@ -1448,20 +1448,21 @@ const make = Effect.fnUntraced(function* (options?: {
                       : `could not ask: ${asked.failure.message}`,
                 },
               );
-              yield* Effect.ignore(
-                store.finishStage(
-                  roundId,
-                  plan.stage,
-                  "interrupted",
-                  forced.has(roundId)
-                    ? STAGE_FORCE_STOPPED
-                    : stopping.has(roundId)
-                      ? STAGE_STOPPED_BY_OPERATOR
-                      : plan.kind === "butler" && butlerStopped(roundId)
-                        ? STAGE_BUTLER_STOPPED
-                        : STAGE_STOPPED_BY_SERVER,
-                ),
-              );
+              // A Stop butler alone is recorded in one place, by the butler's own fiber
+              // ({@link runButlerStage}), which also covers a stop before this finalizer
+              // exists (ST4b; ST3c review 2, simplicity). The row then reads it after the
+              // session's close grace, about a second later than this finalizer could.
+              const reason = forced.has(roundId)
+                ? STAGE_FORCE_STOPPED
+                : stopping.has(roundId)
+                  ? STAGE_STOPPED_BY_OPERATOR
+                  : plan.kind === "butler" && butlerStopped(roundId)
+                    ? undefined
+                    : STAGE_STOPPED_BY_SERVER;
+              if (reason !== undefined)
+                yield* Effect.ignore(
+                  store.finishStage(roundId, plan.stage, "interrupted", reason),
+                );
             })
           : Effect.void,
       );
@@ -1891,7 +1892,10 @@ const make = Effect.fnUntraced(function* (options?: {
         // Only the main agent is told that the butler did not finish: it is the stage
         // that resolves the round's notes and records the disposition.
         main: roundOpeningSection(kind, { ...values, butlerUnfinished }),
-        challenger: roundOpeningSection(undefined, values),
+        challenger: roundOpeningSection(undefined, {
+          ...values,
+          reader: "challenger",
+        }),
       };
     });
 

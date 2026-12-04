@@ -16,7 +16,14 @@ import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
 import Sidebar from "../../src/lib/components/Sidebar.svelte";
 import Facts from "../../src/lib/screens/Facts.svelte";
 import { FakeCountdown } from "../fakeCountdown";
-import { FakeServer, liveCursor, liveItem, ok, refused } from "../fakeServer";
+import {
+  FakeServer,
+  liveCursor,
+  liveItem,
+  ok,
+  refused,
+  unreachable,
+} from "../fakeServer";
 
 import { click, mountInto, settle, type Mounted } from "./dom";
 
@@ -566,6 +573,139 @@ describe("facts by node (surface tree ST4)", () => {
     expect(text('[data-part="contradicted"]')).toContain(
       "User 0 is the admin.",
     );
+  });
+
+  /** The page after a newer check marked `users` behind it (ST4 review 2, RV2-L4). */
+  const NEWER = pageOf({
+    revision: 5,
+    approved: [
+      fact("users", {
+        body: "Users are numbered.",
+        nodePath: `${HOST}/api/users`,
+        contradicted: {
+          ...MARK,
+          attemptId: "att_newer",
+          reason: "User 0 is the admin.",
+        },
+      }),
+    ],
+    nodePaths: [HOST, `${HOST}/api`, `${HOST}/api/users`],
+  });
+  const NEWER_SENTENCE =
+    "a newer check (att_newer) has marked fact users since you read it: read its reason before deciding. Nothing was saved.";
+
+  test("an Edit refused over a newer mark shows that mark in the editor, and the next Save answers it (ST4b, RV2-L4a)", async () => {
+    const { fake } = await show(BY_NODE);
+    click(document.querySelectorAll<HTMLElement>(".list .more")[2]!);
+    await settle();
+    click(button("Edit"));
+    await settle();
+    // The mark the edit answers is in view while editing, without Keep as is.
+    expect(text('.fact.editing [data-part="contradicted"]')).toContain(
+      "User 7 is named by a UUID, not a number.",
+    );
+    expect(
+      all(".fact.editing button").filter((each) => each === "Keep as is"),
+    ).toEqual([]);
+    fake.onEditFact = () =>
+      refused(new FactMoveRefused({ factId: "users", detail: NEWER_SENTENCE }));
+    fake.factsPage = NEWER;
+    await type("#fact-edit", "Users are numbered from 1; 0 is the admin.");
+    click(button("Save"));
+    await settle();
+    expect(text('[role="status"]')).toContain(NEWER_SENTENCE);
+    // Still editing, the operator's words kept, and the newer mark's reason in view.
+    expect(
+      document.querySelector<HTMLTextAreaElement>("#fact-edit")?.value,
+    ).toBe("Users are numbered from 1; 0 is the admin.");
+    expect(text('.fact.editing [data-part="contradicted"]')).toContain(
+      "User 0 is the admin.",
+    );
+    fake.onEditFact = (_baseUrl, targetId) => ok({ ...NEWER, targetId });
+    click(button("Save"));
+    await settle();
+    expect(callsTo(fake, "editFact")).toEqual([
+      '["acme-corp","users","Users are numbered from 1; 0 is the admin.","att_check"]',
+      '["acme-corp","users","Users are numbered from 1; 0 is the admin.","att_newer"]',
+    ]);
+    expect(document.querySelector(".fact.editing")).toBeNull();
+  });
+
+  test("a refused Keep as is keeps its sentence through the live re-read its newer mark sets off, until the operator moves on (ST4b, RV2-L4b)", async () => {
+    const { fake, clock } = await show(BY_NODE);
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    fake.onKeepFact = () =>
+      refused(
+        new FactMoveRefused({
+          factId: "users",
+          detail: NEWER_SENTENCE.replace(
+            "Nothing was saved.",
+            "Nothing was kept.",
+          ),
+        }),
+      );
+    fake.factsPage = NEWER;
+    click(button("Keep as is", '[data-part="contradicted"]'));
+    await settle();
+    expect(text('[role="status"]')).toContain("Nothing was kept.");
+    // The newer mark's own record arrives, and the page re-reads behind the sentence.
+    const reads = fake.countOf("facts");
+    fake.watch.send(
+      liveItem({ id: "record:m1", sequence: 1, kind: "fact.edited" }),
+    );
+    await settle();
+    clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS)[0]?.fire();
+    await settle();
+    expect(fake.countOf("facts")).toBe(reads + 1);
+    expect(text('[role="status"]')).toContain(
+      "a newer check (att_newer) has marked fact users since you read it",
+    );
+    expect(text('[data-part="contradicted"]')).toContain(
+      "User 0 is the admin.",
+    );
+    // Keep again answers the mark on screen, and is done: the sentence goes.
+    fake.onKeepFact = (_baseUrl, targetId) =>
+      ok({
+        ...pageOf({
+          revision: 6,
+          approved: [
+            fact("users", {
+              body: "Users are numbered.",
+              nodePath: `${HOST}/api/users`,
+            }),
+          ],
+        }),
+        targetId,
+      });
+    click(button("Keep as is", '[data-part="contradicted"]'));
+    await settle();
+    expect(callsTo(fake, "keepFact").at(-1)).toBe(
+      '["acme-corp","users","att_newer"]',
+    );
+    expect(text('[role="status"]')).not.toContain("att_newer");
+  });
+
+  test("a Keep that reached no server loses its sentence at the next live re-read that answers: only the server's refusal is kept (ST4b fix 1, RV-L4)", async () => {
+    const { fake, clock } = await show(BY_NODE);
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    fake.onKeepFact = () => unreachable("connection refused");
+    click(button("Keep as is", '[data-part="contradicted"]'));
+    await settle();
+    expect(text('[role="status"]')).toContain(
+      "No server answered at this address.",
+    );
+    // A fact's record arrives, and the re-read it sets off answers: the server is there.
+    const reads = fake.countOf("facts");
+    fake.watch.send(
+      liveItem({ id: "record:m1", sequence: 1, kind: "fact.edited" }),
+    );
+    await settle();
+    clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS)[0]?.fire();
+    await settle();
+    expect(fake.countOf("facts")).toBe(reads + 1);
+    expect(text('[role="status"]')).not.toContain("No server answered");
   });
 
   test("the page shows a mark's reason whole, however long: only what agents read is cut (ST4 fix 1, ruling 3)", async () => {

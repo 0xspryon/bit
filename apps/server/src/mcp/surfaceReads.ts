@@ -55,6 +55,7 @@ import {
 import type { CallerContext, ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { McpInvocation } from "./invocation";
+import { LINKED_GOAL_LINE } from "../briefing/readable";
 
 /** How many lines one read returns at most; the rest come with the next cursor. */
 export const NODE_READ_MAX = 100;
@@ -101,7 +102,7 @@ const PATH_DESCRIPTION =
  * the tool advertises: the decoder passes whatever was sent and {@link countOf} answers it,
  * as `worker_skills` does on the creation tools.
  */
-const optionalCount = (description: string) =>
+export const optionalCount = (description: string) =>
   optionalNone(Schema.Union([Schema.Int, Schema.String, Schema.Unknown]), {
     description,
   });
@@ -138,7 +139,7 @@ export const NodeObservationsOutcome = Schema.Struct({
   path: Schema.String,
   /** The nodes whose observations these are: the node itself, or its ancestors nearest first. */
   nodes_read: Schema.Array(Schema.String),
-  /** How many observations of this goal those nodes hold. */
+  /** How many observations of this goal and of the goals it reads those nodes hold. */
   total: Schema.Int,
   /** How many of them are newer than `since`; all of them when no cursor was passed. */
   new_since_cursor: Schema.Int,
@@ -162,10 +163,11 @@ export const NodeObservationsOutcome = Schema.Struct({
 });
 
 const READ_NODE_LINES = [
-  "What this goal has recorded on ONE node of the target's surface tree: the",
-  "observations that tested that node itself, oldest first, one line each. Not what is",
-  "recorded on the nodes under it — below names those that hold something, each with",
-  "how many — and not what is recorded above it: read_ancestor_observations gives that.",
+  "What this goal, and each goal it reads, has recorded on ONE node of the target's",
+  "surface tree: the observations that tested that node itself, oldest first, one",
+  "line each. Not what is recorded on the nodes under it — below names those that hold",
+  "something, each with how many — and not what is recorded above it:",
+  "read_ancestor_observations gives that.",
   "",
   "path is a node's path exactly as bit prints it. A path that names no node is refused",
   "with the nearest paths that exist.",
@@ -186,13 +188,16 @@ const READ_NODE_LINES = [
   "",
   "Each line is a summary. read_observation(observation_id) gives one in full: read it",
   "before you build on it or contradict it.",
+  "",
+  LINKED_GOAL_LINE,
 ];
 
 const READ_ANCESTOR_LINES = [
-  "What this goal has recorded on the ANCESTORS of one node: the observations that",
-  "tested the node's parent, its parent, and so on up to the host — on those nodes",
-  "themselves, never on their other descendants. What holds for /api/orders as a whole,",
-  "or for the host, holds for every node under it, so read this before you test a node.",
+  "What this goal, and each goal it reads, has recorded on the ANCESTORS of one node:",
+  "the observations that tested the node's parent, its parent, and so on up to the",
+  "host — on those nodes themselves, never on their other descendants. What holds for",
+  "/api/orders as a whole, or for the host, holds for every node under it, so read this",
+  "before you test a node.",
   "",
   "depth is how many ancestors to read, nearest first: 1 is the parent alone. Leave it",
   "out to read every ancestor up to the host. nodes_read names the ancestors that were",
@@ -203,6 +208,8 @@ const READ_ANCESTOR_LINES = [
   "this read has its own cursor: keep it apart from the node's. As there, a read with",
   "since shows new observations only: a dismissal, a superseded mark, or what an",
   "operator's merge brought onto an ancestor, needs a read without since.",
+  "",
+  LINKED_GOAL_LINE,
 ];
 
 /**

@@ -25,6 +25,7 @@
  */
 import { seedTestAgents, testWorker } from "../agent/testAgents";
 import { derivedMessageId } from "../harness/messageId";
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -61,6 +62,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
 import { PlannerHarnesses } from "./plannerTools";
+import { CONSTRAINT_PROPOSED_GOAL_ENDED_NOTE } from "./constraintTools";
 import { STRUCTURE_MAX_LINES } from "../briefing/goalBriefing";
 import { NODE_READ_MAX } from "./surfaceReads";
 import { McpCallCounter } from "./server";
@@ -972,6 +974,63 @@ describe("the graph reads", () => {
     ).toBe(true);
     expect(typeof outcome.data["finished_omitted"]).toBe("number");
   });
+
+  test("the list reads page through the MCP route, and refuse a limit or cursor that is none (ST4b, item 1)", async () => {
+    for (const [tool, args] of [
+      ["list_observations", { limit: 1 }],
+      ["list_intents", { include_finished: true, limit: 1 }],
+      ["list_open_questions", { limit: 1 }],
+    ] as const) {
+      const page = await callPlanner(tool, args);
+      expect({ tool, isError: page.isError }).toEqual({ tool, isError: false });
+      expect(page.data["returned"]).toBe(1);
+      expect(page.data["total"]).toBe(
+        Number(page.data["returned"]) + Number(page.data["remaining"]),
+      );
+      // Sent as text, as some models do, and as the word null: the same page.
+      const asText = await callPlanner(tool, { ...args, limit: "1" });
+      expect(asText.data["returned"]).toBe(1);
+      const nullWord = await callPlanner(tool, { ...args, limit: "null" });
+      expect(nullWord.isError).toBe(false);
+      for (const bad of [0, "two", -3]) {
+        const refused = await callPlanner(tool, { ...args, limit: bad });
+        expect({ tool, bad, isError: refused.isError }).toEqual({
+          tool,
+          bad,
+          isError: true,
+        });
+        expect(refused.data["reason"]).toBe("invalid");
+        expect(String(refused.data["detail"])).toContain(
+          "limit is a whole number from 1",
+        );
+      }
+    }
+    const intent = await callPlanner("list_intents", {
+      include_finished: true,
+      after: "no-such-intent",
+    });
+    expect(intent.isError).toBe(true);
+    expect(String(intent.data["detail"])).toContain("'no-such-intent'");
+    const question = await callPlanner("list_open_questions", {
+      after: "no-such-address",
+    });
+    expect(question.isError).toBe(true);
+    expect(String(question.data["detail"])).toBe(
+      "'no-such-address' is not a question of goal goal-1: after takes the next_after the page before answered. Leave it out for the first page. Nothing was read.",
+    );
+    // An observation id, not a number a model can make up (ST4b fix 1, RV-L2).
+    const cursor = await callPlanner("list_observations", { after: "211" });
+    expect(cursor.isError).toBe(true);
+    expect(String(cursor.data["detail"])).toBe(
+      "'211' is not an observation of goal goal-1 or of a goal it reads: after takes the cursor a page answered, and an id cannot be guessed. Leave it out for the first page. Nothing was read.",
+    );
+    // Over 100 is refused, not clamped without a word (RV-N4).
+    const over = await callPlanner("list_observations", { limit: 150 });
+    expect(over.isError).toBe(true);
+    expect(String(over.data["detail"])).toContain(
+      "limit is a whole number from 1 to 100",
+    );
+  });
 });
 
 /* ── Constraints (surface tree ST3b-2) ──────────────────────────────────────── */
@@ -1052,6 +1111,41 @@ describe("constraints: a worker proposes, the butler judges, every role reads th
     });
     expect(asPolicy.data).toMatchObject({ status: "pending" });
     policy = String(asPolicy.data["constraint_id"]);
+  });
+
+  test("a worker whose goal has ended is told its proposal went to the operator (ST4b, ST3c review 2 O3)", async () => {
+    // A second connection on the test's file: the store's client is not in this layer.
+    const db = new Database(databaseFile);
+    const statusOf = () =>
+      db
+        .query<{ status: string }, [string]>(
+          "SELECT status FROM goals WHERE id = ?",
+        )
+        .get(GOAL)?.status;
+    const before = statusOf() ?? "";
+    expect(before).toBe("running");
+    db.query("UPDATE goals SET status = 'completed_met' WHERE id = ?").run(
+      GOAL,
+    );
+    try {
+      const proposed = await callWorker("propose_constraint", {
+        operation_id: "con-ended",
+        kind: "behavioural",
+        rule: "The session cookie outlives a logout by 5 minutes.",
+        why: "Seen once, after a logout.",
+        evidence: [{ observation_id: observationId }],
+      });
+      expect(proposed.isError).toBe(false);
+      expect(proposed.data).toMatchObject({
+        status: "operator_review",
+        replayed: false,
+      });
+      expect(proposed.data["note"]).toBe(CONSTRAINT_PROPOSED_GOAL_ENDED_NOTE);
+    } finally {
+      db.query("UPDATE goals SET status = ? WHERE id = ?").run(before, GOAL);
+    }
+    expect(statusOf()).toBe("running");
+    db.close();
   });
 
   test("a pending proposal is in nobody's read_constraints, the worker that proposed it included", async () => {
@@ -5208,7 +5302,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const wideAt = lines.indexOf(`${WIDE} · no observations`);
     expect(lines.slice(wideAt, wideAt + 2)).toEqual([
       `${WIDE} · no observations`,
-      `… 80 nodes under ${WIDE}, no observations of this goal below: read_surface(${WIDE}, depth 1) lists them`,
+      `… 80 nodes under ${WIDE}, no observations below: read_surface(${WIDE}, depth 1) lists them`,
     ]);
     expect(lines.filter((line) => line.startsWith(`${WIDE}/`))).toEqual([]);
     expect(leftOut).toBe(80 * 3);
@@ -5412,7 +5506,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const wholeLines = whole.data["structure"] as string[];
     expect(wholeLines.filter((line) => line.includes(".field"))).toEqual([]);
     expect(wholeLines).toContain(
-      `… 320 nodes under ${MUTATION}, 1 of this goal's observations below: read_surface(${MUTATION}, depth 1) lists them`,
+      `… 320 nodes under ${MUTATION}, 1 observation below: read_surface(${MUTATION}, depth 1) lists them`,
     );
 
     // after with anything but (path, depth 1): refused, with the rule and what was sent.

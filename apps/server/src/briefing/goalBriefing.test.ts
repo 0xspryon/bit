@@ -523,9 +523,9 @@ describe("buildGoalBriefing", () => {
           multiCaseInput({ operationId: "op-1" }),
         );
         const full = yield* buildGoalBriefing(GOAL);
-        const refused = yield* Effect.result(
-          buildGoalBriefing(GOAL, full.briefing.sizeChars - 1),
-        );
+        // Under what even the fitted form needs (ST4b fix 1, RV-L1: a ceiling just under
+        // the full form now fits it, cut and counted, rather than refusing).
+        const refused = yield* Effect.result(buildGoalBriefing(GOAL, 1_000));
         return { full, refused };
       }),
     );
@@ -537,14 +537,16 @@ describe("buildGoalBriefing", () => {
     expect(failure).toMatchObject({
       _tag: "GoalBriefingTooLarge",
       goalId: GOAL,
-      sizeChars: outcome.full.briefing.sizeChars,
-      maxChars: outcome.full.briefing.sizeChars - 1,
+      maxChars: 1_000,
     });
-    // Both figures are in the sentence, not only in the fields.
-    expect(failure.message).toContain(String(outcome.full.briefing.sizeChars));
-    expect(failure.message).toContain(
-      String(outcome.full.briefing.sizeChars - 1),
+    if (!(failure instanceof GoalBriefingTooLarge)) return;
+    expect(failure.sizeChars).toBeGreaterThan(1_000);
+    expect(failure.sizeChars).toBeLessThanOrEqual(
+      outcome.full.briefing.sizeChars,
     );
+    // Both figures are in the sentence, not only in the fields.
+    expect(failure.message).toContain(String(failure.sizeChars));
+    expect(failure.message).toContain("1000");
     // No briefing rode along with the refusal: there is nothing here a caller could
     // mistake for a shortened brief.
     const keys = Object.keys(failure as object);
@@ -568,6 +570,74 @@ describe("buildGoalBriefing", () => {
       }),
     );
     expect(exact.briefing.sizeChars).toBe(exact.rendered.length);
+  });
+
+  test("past the ceiling the tab lists every intent on one short line instead of refusing; over that too, it is fitted to the ceiling, observations cut and counted; it refuses only what even that cannot fit (ST4b item 3, fix 1 RV-L1)", async () => {
+    const read = await withGoal((store) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 40; i += 1) {
+          const caller = yield* seedIntent(
+            store,
+            `intent-${String(i)}`,
+            `Per-client limiter ${String(i)}.`,
+          );
+          yield* store.recordObservation(
+            caller,
+            multiCaseInput({ operationId: `op-${String(i)}` }),
+          );
+        }
+        const full = yield* buildGoalBriefing(GOAL);
+        const short = yield* buildGoalBriefing(
+          GOAL,
+          full.briefing.sizeChars - 1,
+        );
+        const fitted = yield* buildGoalBriefing(
+          GOAL,
+          short.briefing.sizeChars - 1,
+        );
+        const refused = yield* Effect.result(buildGoalBriefing(GOAL, 2_000));
+        return { full, short, fitted, refused };
+      }),
+    );
+    expect(read.full.briefing.listed).toBeUndefined();
+    expect(read.full.rendered).toContain("## Intents already under this goal");
+    // Every intent, one line each; every observation and question still listed.
+    expect(read.short.rendered).toContain(
+      "## Intents (40)\n\nOne line each, open and recent ones first",
+    );
+    expect(read.short.rendered).not.toContain(
+      "## Intents already under this goal",
+    );
+    for (let i = 0; i < 40; i += 1)
+      expect(read.short.rendered).toContain(`- intent-${String(i)} · `);
+    expect(read.short.rendered).not.toContain("not listed here");
+    expect(read.short.briefing.listed?.observationIds.length).toBe(
+      read.full.briefing.index.length,
+    );
+    expect(read.short.briefing.listed?.questionAddresses.length).toBe(
+      read.full.briefing.openQuestions.length,
+    );
+    expect(read.short.briefing.sizeChars).toBe(read.short.rendered.length);
+    expect(read.short.briefing.sizeChars).toBeLessThan(
+      read.full.briefing.sizeChars,
+    );
+    // Over the short form too: fitted as an agent's briefing is, not refused (RV-L1). The
+    // observations are cut, counted, and their cut line names the read that lists them.
+    const ceiling = read.short.briefing.sizeChars - 1;
+    expect(read.fitted.briefing.sizeChars).toBeLessThanOrEqual(ceiling);
+    expect(read.fitted.briefing.listed?.observationIds.length).toBeLessThan(
+      read.full.briefing.index.length,
+    );
+    expect(read.fitted.rendered).toContain(
+      `more observations are not listed here, so that this task reaches you in one piece: list_observations() lists every one`,
+    );
+    // What even the fitted form cannot fit is refused, naming the size it measured.
+    expect(Result.isFailure(read.refused)).toBe(true);
+    if (!Result.isFailure(read.refused)) return;
+    expect(read.refused.failure).toMatchObject({
+      _tag: "GoalBriefingTooLarge",
+      maxChars: 2_000,
+    });
   });
 
   test("the size is the rendered length, and the render does not depend on it", async () => {
@@ -713,12 +783,12 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(text).toContain(
       [
         "- other.test:8080 · no observations",
-        "- … 2 more nodes under other.test:8080, no observations of this goal",
+        "- … 2 more nodes under other.test:8080, no observations",
         "- shop.test:8080 · no observations here, 1 below · 1 intent",
         "- shop.test:8080/cart · no observations here, 1 below",
         "- POST shop.test:8080/cart/coupon · 1 observation",
-        "- … 2 more nodes under shop.test:8080/cart, no observations of this goal",
-        "- … 2 more nodes under shop.test:8080, no observations of this goal",
+        "- … 2 more nodes under shop.test:8080/cart, no observations",
+        "- … 2 more nodes under shop.test:8080, no observations",
       ].join("\n"),
     );
     // Login was only used, checkout never linked: both untested; the out-of-scope admin
@@ -869,7 +939,7 @@ describe("the untested-endpoints hint is bounded (goal port G1)", () => {
     expect(hint).not.toContain("item-16");
     expect(read.rendered).not.toContain("item-16");
     expect(read.rendered).toMatch(
-      /^- … \d+ more nodes under shop\.test:8080, no observations of this goal$/mu,
+      /^- … \d+ more nodes under shop\.test:8080, no observations$/mu,
     );
   });
 });

@@ -107,13 +107,13 @@ describe("the API structure's lines (surface tree ST2)", () => {
       `- ${HOST}/api · no observations here, 2 below`,
       // Named by an intent: printed, and what is under it is counted.
       `- ${HOST}/api/cart · no observations · 1 intent`,
-      `- … 1 more node under ${HOST}/api/cart, no observations of this goal`,
+      `- … 1 more node under ${HOST}/api/cart, no observations`,
       // /api/orders and /api/orders/{id} only lead to the operation: left out.
       `- GET ${HOST}/api/orders/{id} · 2 observations`,
       // /api/reports and its operation, after everything printed under /api.
-      `- … 2 more nodes under ${HOST}/api, no observations of this goal`,
+      `- … 2 more nodes under ${HOST}/api, no observations`,
       // /admin with its two, and /static: one line for the host, last.
-      `- … 4 more nodes under ${HOST}, no observations of this goal`,
+      `- … 4 more nodes under ${HOST}, no observations`,
     ]);
   });
 
@@ -127,14 +127,14 @@ describe("the API structure's lines (surface tree ST2)", () => {
     mapped.push(node("other.test", 0));
     expect(structureLines(tree(mapped), { briefing: true })).toEqual([
       `- ${HOST} · no observations`,
-      `- … 3600 more nodes under ${HOST}, no observations of this goal`,
+      `- … 3600 more nodes under ${HOST}, no observations`,
       `- other.test · no observations`,
     ]);
     // read_surface's own form: the 1,200 under the host are one level, which does not fit.
     const listing = structureListing(tree(mapped));
     expect(listing.lines).toEqual([
       `- ${HOST} · no observations`,
-      `- … 1200 nodes under ${HOST}, no observations of this goal below: read_surface(${HOST}, depth 1) lists them`,
+      `- … 1200 nodes under ${HOST}, no observations below: read_surface(${HOST}, depth 1) lists them`,
       `- other.test · no observations`,
     ]);
     expect(listing.leftOut).toBe(3600);
@@ -148,11 +148,7 @@ describe("the API structure's lines (surface tree ST2)", () => {
 
 describe("a listing never shows a level in part (surface tree ST3a, rulings 6 and 7)", () => {
   /** The line that stands for a level that did not fit. */
-  const counted = (
-    path: string,
-    width: number,
-    below = "no observations of this goal",
-  ) =>
+  const counted = (path: string, width: number, below = "no observations") =>
     `- … ${String(width)} node${width === 1 ? "" : "s"} under ${path}, ${below} below: read_surface(${path}, depth 1) lists ${width === 1 ? "it" : "them"}`;
 
   test("read_surface: a level that fits is listed whole; one node more and the whole level is one line under its parent that counts it and names the call that lists it", () => {
@@ -249,7 +245,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     const one = structureListing(branches(74));
     expect(one.lines).toContain(counted(`${HOST}/a-nothing`, 74));
     expect(one.lines).toContain(
-      counted(`${HOST}/c-observed`, 74, "1 of this goal's observations"),
+      counted(`${HOST}/c-observed`, 74, "1 observation"),
     );
     expect(one.lines).toContain(
       `- GET ${HOST}/b-intent/item-073 · no observations · 1 intent`,
@@ -324,7 +320,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     const expected = [
       `- ${HOST} · no observations here, 3 below`,
       `- ${HOST}/api · no observations here, 3 below`,
-      counted(`${HOST}/api`, 201, "3 of this goal's observations"),
+      counted(`${HOST}/api`, 201, "3 observations"),
     ];
     const listing = structureListing(wide);
     expect(listing.lines).toEqual(expected);
@@ -339,7 +335,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     ]);
     expect(structureListing(own).lines.slice(1)).toEqual([
       `- ${HOST}/api · 2 observations here, 5 with those below`,
-      counted(`${HOST}/api`, 201, "3 of this goal's observations"),
+      counted(`${HOST}/api`, 201, "3 observations"),
     ]);
     // The briefing prints one node of that level and counts the 200 others: 2 lines, which
     // fit. With 160 such nodes they do not, and the level is the same one line.
@@ -357,7 +353,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     expect(briefing.lines).toEqual([
       `- ${HOST} · no observations here, 160 below`,
       `- ${HOST}/api · no observations here, 160 below`,
-      counted(`${HOST}/api`, 160, "160 of this goal's observations"),
+      counted(`${HOST}/api`, 160, "160 observations"),
       "- … this section stops at 150 lines: 1 level that did not fit is one line above, with the read_surface call that lists it. A level is the nodes directly under one node; read_surface(path, depth 1) lists one whole, and its after continues a level longer than one answer.",
     ]);
     expect(briefing.leftOut).toBe(160);
@@ -383,7 +379,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     // The 150th line is the 150th node, not a count of it; the one node under that has
     // no line left, and is counted there in the collapsed line's own words.
     expect(listing.lines.at(-1)).toBe(
-      `- ${HOST}${"/x".repeat(149)} · no observations · … 1 node under ${HOST}${"/x".repeat(149)}, no observations of this goal below: read_surface(${HOST}${"/x".repeat(149)}, depth 1) lists it`,
+      `- ${HOST}${"/x".repeat(149)} · no observations · … 1 node under ${HOST}${"/x".repeat(149)}, no observations below: read_surface(${HOST}${"/x".repeat(149)}, depth 1) lists it`,
     );
     expect(listing.leftOut).toBe(1);
     // No line of a listing counts a level of one node: that line is always the node's.
@@ -402,7 +398,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     ];
     expect(structureLines(under)).toEqual([
       `- ${HOST}/api · 1 observation`,
-      counted(`${HOST}/api`, 200, "1 of this goal's observations"),
+      counted(`${HOST}/api`, 200, "1 observation"),
     ]);
   });
 
@@ -430,17 +426,17 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
       `- ${HOST} · no observations here, 70 below`,
       `- ${HOST}/r000 · no observations here, 1 below`,
       `- GET ${HOST}/r000 · 1 observation`,
-      `- … 1 more node under ${HOST}/r000, no observations of this goal`,
+      `- … 1 more node under ${HOST}/r000, no observations`,
       `- ${HOST}/r001 · no observations here, 1 below`,
       `- GET ${HOST}/r001 · 1 observation`,
-      `- … 1 more node under ${HOST}/r001, no observations of this goal`,
+      `- … 1 more node under ${HOST}/r001, no observations`,
     ]);
     // The tenth resource on: its own line, and one line for its level of two.
     expect(listing.lines.slice(28, 32)).toEqual([
       `- ${HOST}/r009 · no observations here, 1 below`,
-      counted(`${HOST}/r009`, 2, "1 of this goal's observations"),
+      counted(`${HOST}/r009`, 2, "1 observation"),
       `- ${HOST}/r010 · no observations here, 1 below`,
-      counted(`${HOST}/r010`, 2, "1 of this goal's observations"),
+      counted(`${HOST}/r010`, 2, "1 observation"),
     ]);
     // Every resource has its line: the host's level is whole.
     expect(
@@ -468,10 +464,10 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     const briefing = structureListing(nodes, { briefing: true });
     expect(briefing.lines).toEqual([
       `- ${HOST} · no observations here, 160 below`,
-      counted(HOST, 160, "160 of this goal's observations"),
+      counted(HOST, 160, "160 observations"),
       `- ${LATE} · no observations`,
       `- ${LATE}/cart · no observations · 1 intent`,
-      `- … 1 more node under ${LATE}, no observations of this goal`,
+      `- … 1 more node under ${LATE}, no observations`,
       "- … this section stops at 150 lines: 1 level that did not fit is one line above, with the read_surface call that lists it. A level is the nodes directly under one node; read_surface(path, depth 1) lists one whole, and its after continues a level longer than one answer.",
     ]);
     // The 160 resources and their 160 tested operations.
@@ -481,7 +477,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     const listing = structureListing(nodes);
     expect(listing.lines).toEqual([
       `- ${HOST} · no observations here, 160 below`,
-      counted(HOST, 160, "160 of this goal's observations"),
+      counted(HOST, 160, "160 observations"),
       `- ${LATE} · no observations`,
       `- ${LATE}/cart · no observations · 1 intent`,
       `- ${LATE}/docs · no observations`,
@@ -523,7 +519,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
       `- ${HOST} · no observations here, 160 below`,
       `- ${HOST}/api · no observations here, 160 below`,
       // 161 nodes directly under /api: what read_surface(…/api, depth 1) lists.
-      counted(`${HOST}/api`, 161, "160 of this goal's observations"),
+      counted(`${HOST}/api`, 161, "160 observations"),
     ]);
     expect(collapsed.lines).toHaveLength(4);
   });
@@ -554,7 +550,7 @@ describe("a listing never shows a level in part (surface tree ST3a, rulings 6 an
     expect(some.lines).toHaveLength(150);
     expect(some.lines.slice(0, 2)).toEqual([
       "- h000.test:80 · no observations",
-      "- h000.test:80/api · no observations · … 1 node under h000.test:80/api, no observations of this goal below: read_surface(h000.test:80/api, depth 1) lists it",
+      "- h000.test:80/api · no observations · … 1 node under h000.test:80/api, no observations below: read_surface(h000.test:80/api, depth 1) lists it",
     ]);
     expect(some.leftOut).toBe(75);
     expect(some.lines.join("\n")).not.toContain("nothing under these hosts");
