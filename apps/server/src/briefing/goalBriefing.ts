@@ -93,6 +93,7 @@ import {
 import { briefText } from "../agent/promptTexts";
 import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
 import {
+  LINKED_GOAL_LINE,
   readableContext,
   readableIndex,
   readableObservations,
@@ -960,6 +961,9 @@ const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {
     ``,
   ];
   if (total === 0) lines.push(`- none recorded yet`);
+  // What a linked goal's line means, once, when there is one (ST4b, RV2-N1).
+  if (shown.some((entry) => entry.goalId !== undefined))
+    lines.push(LINKED_GOAL_LINE, ``);
   for (const entry of shown) lines.push(observationLine(entry));
   if (shown.length < total)
     lines.push(``, leftOutLine(total - shown.length, "observation"));
@@ -1354,9 +1358,12 @@ const fitLevels = (
   const lines: string[] = [];
   let collapsed = 0;
   let printed = 0;
-  /** A collapsed level in words: how wide it is, what the goal has in it, and its call. */
+  /**
+   * A collapsed level in words: how wide it is, what is recorded in it — this goal's and
+   * the goals' it reads, as every count of the structure (ST4b, RV2-N1) — and its call.
+   */
   const levelWords = (each: ShownNode): string =>
-    `… ${String(each.width)} node${each.width === 1 ? "" : "s"} under ${each.node.path}, ${each.node.observationsUnder === 0 ? "no observations of this goal" : `${String(each.node.observationsUnder)} of this goal's observations`} below: read_surface(${each.node.path}, depth 1) lists ${each.width === 1 ? "it" : "them"}`;
+    `… ${String(each.width)} node${each.width === 1 ? "" : "s"} under ${each.node.path}, ${each.node.observationsUnder === 0 ? "no observations" : observationsWord(each.node.observationsUnder)} below: read_surface(${each.node.path}, depth 1) lists ${each.width === 1 ? "it" : "them"}`;
   const print = (index: number): void => {
     const each = shown[index];
     if (each === undefined) return;
@@ -1409,7 +1416,7 @@ const fitLevels = (
  * - **Lines only for** the hosts, the nodes the goal has an observation or an unfinished
  *   intent on, and the nodes above those.
  * - **Every other node is counted**, in one line after what is printed under its parent:
- *   `… N more nodes under <parent>, no observations of this goal`. A whole target another
+ *   `… N more nodes under <parent>, no observations`. A whole target another
  *   goal mapped is then one line a host. `read_surface(path, depth 1)` lists them.
  * - **A node that only leads somewhere is left out**, as before: nothing recorded on it,
  *   no intent naming it, and exactly one node under it — `/api`, then `/api/orders`, on
@@ -1503,7 +1510,7 @@ export const structureListing = (
       under: [],
       more:
         count > 0
-          ? `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${node.path}, no observations of this goal`
+          ? `- … ${String(count)} more node${count === 1 ? "" : "s"} under ${node.path}, no observations`
           : undefined,
       width: children[index] ?? 0,
     });

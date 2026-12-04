@@ -1448,20 +1448,21 @@ const make = Effect.fnUntraced(function* (options?: {
                       : `could not ask: ${asked.failure.message}`,
                 },
               );
-              yield* Effect.ignore(
-                store.finishStage(
-                  roundId,
-                  plan.stage,
-                  "interrupted",
-                  forced.has(roundId)
-                    ? STAGE_FORCE_STOPPED
-                    : stopping.has(roundId)
-                      ? STAGE_STOPPED_BY_OPERATOR
-                      : plan.kind === "butler" && butlerStopped(roundId)
-                        ? STAGE_BUTLER_STOPPED
-                        : STAGE_STOPPED_BY_SERVER,
-                ),
-              );
+              // A Stop butler alone is recorded in one place, by the butler's own fiber
+              // ({@link runButlerStage}), which also covers a stop before this finalizer
+              // exists (ST4b; ST3c review 2, simplicity). The row then reads it after the
+              // session's close grace, about a second later than this finalizer could.
+              const reason = forced.has(roundId)
+                ? STAGE_FORCE_STOPPED
+                : stopping.has(roundId)
+                  ? STAGE_STOPPED_BY_OPERATOR
+                  : plan.kind === "butler" && butlerStopped(roundId)
+                    ? undefined
+                    : STAGE_STOPPED_BY_SERVER;
+              if (reason !== undefined)
+                yield* Effect.ignore(
+                  store.finishStage(roundId, plan.stage, "interrupted", reason),
+                );
             })
           : Effect.void,
       );

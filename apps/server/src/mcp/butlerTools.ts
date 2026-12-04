@@ -162,7 +162,7 @@ export const ButlerReadObservation = Tool.make("read_observation", {
     "",
     "Your inbox names the observations a running worker has recorded, and",
     "read_node_observations those on a node: read one here before you judge a worker by",
-    "it. Only this goal's observations can be read.",
+    "it. Only observations of this goal and of the goals it reads can be read.",
   ].join("\n"),
   parameters: ReadObservationArgs,
   success: ReadObservationOutcome,

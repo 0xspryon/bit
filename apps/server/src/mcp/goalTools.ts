@@ -100,7 +100,11 @@ import {
   unknownAddressRefusal,
   unknownAfterRefusal,
 } from "./plannerTools";
-import { readableIndex, readerFields } from "../briefing/readable";
+import {
+  readableIndex,
+  readerFields,
+  unreadableObservationDetail,
+} from "../briefing/readable";
 import {
   DEFAULT_GOAL_BRIEFING_MAX_CHARS,
   buildGoalBriefing,
@@ -890,6 +894,7 @@ export const ListObservations = Tool.make("list_observations", {
     "Every observation recorded under this goal, and under each goal it reads, oldest",
     "first, as a digest: what was tested, how it came out, what the worker read into it,",
     "and the untested dimensions it left behind. Another goal's names it in goal_id;",
+    "its dimensions come without an address, as they are that goal's to take on.",
     "superseded_by names a later one that supersedes it.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
@@ -922,7 +927,7 @@ export const ReadObservation = Tool.make("read_observation", {
     "limitations — then the untested dimensions it raised, each with its address and",
     "where it stands now. The briefing names each observation on one line; read one here",
     "before you quote it to the operator.",
-    "Only this goal's observations can be read.",
+    "Only observations of this goal and of the goals it reads can be read.",
   ].join("\n"),
   parameters: ReadObservationArgs,
   success: ReadObservationOutcome,
@@ -2109,7 +2114,11 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             if (found === undefined)
               return yield* refused(
                 "invalid",
-                `'${input.observation_id}' is not an observation of goal ${caller.goalId}; nothing was read. get_goal_briefing and list_observations name this goal's observations.`,
+                unreadableObservationDetail(
+                  input.observation_id,
+                  `goal ${caller.goalId}`,
+                  "get_goal_briefing and list_observations name every observation this goal reads.",
+                ),
               );
             return found;
           }),

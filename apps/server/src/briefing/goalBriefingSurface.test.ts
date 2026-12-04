@@ -420,7 +420,7 @@ describe("the goal briefing by attack surface (goal port G2)", () => {
       "- POST shop.test:8080/checkout · 1 observation",
       // /login was only ever used, never tested: the goal has nothing on it or on the
       // path node above it, so the two are counted, not printed (ST2 review 1, L1).
-      "- … 2 more nodes under shop.test:8080, no observations of this goal",
+      "- … 2 more nodes under shop.test:8080, no observations",
     ]);
     // Counts only: which observation, and what it found, is one read of the node away.
     for (const id of Object.values(ids))
@@ -822,7 +822,7 @@ describe("the untested-endpoints hint waits for the goal's first observation (go
     // on (ST2 review 1, L1): the endpoint is not printed anywhere, and read_surface lists it.
     expect(read.before.rendered).toContain(
       "- shop.test:8080 · no observations · 1 intent\n" +
-        "- … 2 more nodes under shop.test:8080, no observations of this goal",
+        "- … 2 more nodes under shop.test:8080, no observations",
     );
     expect(read.before.rendered).not.toContain("/login");
     expect(read.after.briefing.untestedEndpoints?.inScope).toBe(1);
@@ -899,7 +899,7 @@ describe("the briefing reads the surface tree (surface tree ST1)", () => {
       // `both` and `query`.
       "- POST shop.test:8080/graphql graphql:Query.orders · 2 observations",
       // /login was only used: it and its operation are counted, not printed.
-      "- … 2 more nodes under shop.test:8080, no observations of this goal",
+      "- … 2 more nodes under shop.test:8080, no observations",
     ]);
     expect(new Set([read.both, read.query, read.plain]).size).toBe(3);
   });

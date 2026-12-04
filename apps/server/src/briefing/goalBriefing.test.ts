@@ -769,12 +769,12 @@ describe("asset links in the goal briefing (goal port G1)", () => {
     expect(text).toContain(
       [
         "- other.test:8080 · no observations",
-        "- … 2 more nodes under other.test:8080, no observations of this goal",
+        "- … 2 more nodes under other.test:8080, no observations",
         "- shop.test:8080 · no observations here, 1 below · 1 intent",
         "- shop.test:8080/cart · no observations here, 1 below",
         "- POST shop.test:8080/cart/coupon · 1 observation",
-        "- … 2 more nodes under shop.test:8080/cart, no observations of this goal",
-        "- … 2 more nodes under shop.test:8080, no observations of this goal",
+        "- … 2 more nodes under shop.test:8080/cart, no observations",
+        "- … 2 more nodes under shop.test:8080, no observations",
       ].join("\n"),
     );
     // Login was only used, checkout never linked: both untested; the out-of-scope admin
@@ -925,7 +925,7 @@ describe("the untested-endpoints hint is bounded (goal port G1)", () => {
     expect(hint).not.toContain("item-16");
     expect(read.rendered).not.toContain("item-16");
     expect(read.rendered).toMatch(
-      /^- … \d+ more nodes under shop\.test:8080, no observations of this goal$/mu,
+      /^- … \d+ more nodes under shop\.test:8080, no observations$/mu,
     );
   });
 });

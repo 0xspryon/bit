@@ -16,7 +16,7 @@ import {
   buildGoalBriefing,
   goalObservationLines,
 } from "../briefing/goalBriefing";
-import { readableObservations } from "../briefing/readable";
+import { LINKED_GOAL_LINE, readableObservations } from "../briefing/readable";
 import { readGoalObservation } from "../mcp/plannerTools";
 import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
@@ -345,12 +345,20 @@ describe("what is new to a reader (surface tree ST4 fix 1, RV-L4: the review's m
           line: briefing.rendered
             .split("\n")
             .find((line) => line.startsWith(`- ${since} `)),
+          rendered: briefing.rendered,
+          ownOnly: (yield* buildGoalBriefing(A)).rendered,
         };
       }),
     );
     expect(read.before).toEqual([A, false]);
     expect(read.since).toEqual([A, true]);
     expect(read.line).toMatch(/ · new$/u);
+    // What "goal <id>" means is said once, under the heading, where such a line is
+    // (ST4b, RV2-N1); a briefing with none says nothing of it.
+    expect(read.rendered).toContain(
+      `## Observations (2)\n\n${LINKED_GOAL_LINE}\n\n- `,
+    );
+    expect(read.ownOnly).not.toContain(LINKED_GOAL_LINE);
   });
 
   test("the what-changed count is the index's · new marks: it counts a linked goal's new observation, and the source's own count does not take the reader's (ST4b, RV2-L2)", async () => {

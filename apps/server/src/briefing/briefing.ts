@@ -730,6 +730,11 @@ const scheduleLine = (
 export const raisedDimensionLines = (
   observationId: string,
   questions: readonly OpenQuestion[],
+  /**
+   * Another goal's observation, read through a link (ST4b, ST4 review 2 RV2-N1): its
+   * dimensions are listed without the address a reader could not take them on by.
+   */
+  ofGoal?: string,
 ): readonly string[] => {
   const raised = questions.filter(
     (question) => question.raisedBy.observationId === observationId,
@@ -739,11 +744,13 @@ export const raisedDimensionLines = (
     STATUS_HEADINGS.map(([status, heading]) => [status, heading] as const),
   );
   const lines = [
-    `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`,
+    ofGoal === undefined
+      ? `- untested dimensions it raised (${String(raised.length)}), each as it stands now:`
+      : `- untested dimensions it raised (${String(raised.length)}), each as it stands now in goal ${ofGoal}, whose to take on they are:`,
   ];
   for (const question of raised) {
     lines.push(
-      `  - [${question.address}] ${question.dimension} — ${headings.get(question.status) ?? question.status}`,
+      `  - ${ofGoal === undefined ? `[${question.address}] ` : ""}${question.dimension} — ${headings.get(question.status) ?? question.status}`,
     );
     for (const addresser of question.addressedBy)
       lines.push(

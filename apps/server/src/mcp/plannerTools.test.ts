@@ -5292,7 +5292,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const wideAt = lines.indexOf(`${WIDE} · no observations`);
     expect(lines.slice(wideAt, wideAt + 2)).toEqual([
       `${WIDE} · no observations`,
-      `… 80 nodes under ${WIDE}, no observations of this goal below: read_surface(${WIDE}, depth 1) lists them`,
+      `… 80 nodes under ${WIDE}, no observations below: read_surface(${WIDE}, depth 1) lists them`,
     ]);
     expect(lines.filter((line) => line.startsWith(`${WIDE}/`))).toEqual([]);
     expect(leftOut).toBe(80 * 3);
@@ -5496,7 +5496,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const wholeLines = whole.data["structure"] as string[];
     expect(wholeLines.filter((line) => line.includes(".field"))).toEqual([]);
     expect(wholeLines).toContain(
-      `… 320 nodes under ${MUTATION}, 1 of this goal's observations below: read_surface(${MUTATION}, depth 1) lists them`,
+      `… 320 nodes under ${MUTATION}, 1 observation below: read_surface(${MUTATION}, depth 1) lists them`,
     );
 
     // after with anything but (path, depth 1): refused, with the rule and what was sent.

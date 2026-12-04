@@ -94,12 +94,14 @@ const DATA_RULE_BLOCK = {
  */
 export const RECORD_READING_RULES = `HOW TO READ THE RECORD
 
-1. Each line under "Observations" is: id · outcome · actors · result or tested claim ·
-   flow · superseded by · new. The outcome is relative to that observation's tested
-   claim only. An inconclusive outcome, and an intent or attempt that ended
-   inconclusive, is followed by why in brackets when its worker named a reason:
-   rate-limited, missing account, precondition unreachable, tooling failure, out of
-   time or other. "result:" is the worker's own words for what it observed;
+1. Each line under "Observations" is: id · goal · outcome · actors · result or tested
+   claim · flow · superseded by · new. "goal <id>" is on a line of another goal that
+   this goal reads: its record counts here as this goal's own does, its open questions
+   stay that goal's to take on, and a line without it is this goal's. The outcome is
+   relative to that observation's tested claim only. An inconclusive outcome, and an
+   intent or attempt that ended inconclusive, is followed by why in brackets when its
+   worker named a reason: rate-limited, missing account, precondition unreachable,
+   tooling failure, out of time or other. "result:" is the worker's own words for what it observed;
    "tested claim:" means no result line was recorded, and is the claim, not a result.
    "new" means it was recorded since the previous round's planner was briefed.
 2. The full record — setup, cases, actors, ordered actions, interpretation,
@@ -107,14 +109,15 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
    observation, close against it or contradict it.
 3. "API structure" is the target's surface as a tree, one line per node: a host, a
    path under it, an operation (a method on a path, or one operation of a GraphQL,
-   gRPC, JSON-RPC or MCP endpoint). Each line gives how many of this goal's
-   observations are recorded on that node, and how many unfinished intents name it.
+   gRPC, JSON-RPC or MCP endpoint). Each line gives how many observations of this goal
+   and of the goals it reads are recorded on that node, and how many unfinished
+   intents name it.
    A path between two listed lines is a node too. The section lists the hosts, the
-   nodes this goal has an observation or an unfinished intent on, and the nodes above
-   those, as far as its room goes: the nodes directly under one node are listed all
+   nodes with an observation of this goal or of a goal it reads, or an unfinished
+   intent of this goal, and the nodes above those, as far as its room goes: the nodes directly under one node are listed all
    together, or they are one line, "… N nodes under <path>, …", that counts them and
    names the read_surface call that lists them. A line "… N more nodes under <path>"
-   counts nodes this goal has nothing on. read_surface(path, depth 1) lists what is
+   counts nodes with nothing of either. read_surface(path, depth 1) lists what is
    directly under one node, and its after argument continues a list longer than one
    answer. No observation is printed there:
    read_node_observations(path) returns what is recorded on one node, and
@@ -606,8 +609,8 @@ Each is listed with its intent, how long it has run, its tool calls, what it has
 recorded, its last actions and the steers it already got. read_attempt(attempt_id)
 reads one in more detail, and list_attempts lists the goal's attempts. To judge a
 worker against what is already known, read the record: read_node_observations(path)
-and read_ancestor_observations(path) for what this goal recorded on a node and above
-it, read_observation(observation_id) for one in full, read_surface(path, depth) for
+and read_ancestor_observations(path) for what this goal and the goals it reads
+recorded on a node and above it, read_observation(observation_id) for one in full, read_surface(path, depth) for
 the API structure. A worker on course needs nothing from you. For one that is not:
 - STEER it, once in this round, with steer_attempt(attempt_id, message) when it can
   still get there: it is missing something the record shows, or is drifting from the

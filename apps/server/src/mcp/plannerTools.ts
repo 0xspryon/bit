@@ -115,6 +115,7 @@ import {
   readableIndex,
   readableObservations,
   readerFields,
+  unreadableObservationDetail,
 } from "../briefing/readable";
 import {
   CLOSURE_REASON_LINE_MAX,
@@ -941,9 +942,16 @@ export const PlannerObservationWire = Schema.Struct({
   result_line: Schema.NullOr(Schema.String),
   interpretation: Schema.String,
   limitations: Schema.Array(Schema.String),
-  /** Each with the exact address `create_exploration_intent`'s `addresses_dimension` takes. */
+  /**
+   * Each with the exact address `create_exploration_intent`'s `addresses_dimension` takes —
+   * for this goal's own. Another goal's come without one (ST4b, ST4 review 2 RV2-N1): only
+   * that goal's planner takes them on.
+   */
   untested_dimensions: Schema.Array(
-    Schema.Struct({ address: Schema.String, dimension: Schema.String }),
+    Schema.Struct({
+      address: Schema.optionalKey(Schema.String),
+      dimension: Schema.String,
+    }),
   ),
 });
 
@@ -985,7 +993,8 @@ export const ListObservations = Tool.make("list_observations", {
     "Every observation recorded under the goal you are planning, and under each goal it",
     "reads, oldest first, as a digest: what was tested, how it came out, what the worker",
     "read into it, and the untested dimensions it left with their addresses. Another",
-    "goal's names it in goal_id; superseded_by names a later one that supersedes it.",
+    "goal's names it in goal_id, and its dimensions come without an address: they are",
+    "that goal's to take on. superseded_by names a later one that supersedes it.",
     "",
     "THIS IS NOT THE RECORD. The full record — cases, actors, ordered actions,",
     "per-action counts — is one read_observation call away. Use this tool to read the",
@@ -1011,6 +1020,22 @@ export const ReadObservationArgs = Schema.Struct({
     description:
       "An observation id of this goal, as the briefing names it (obs_…).",
   }),
+});
+
+/**
+ * An untested dimension as `read_observation` gives it: {@link PlannerQuestionWire}, with no
+ * address on another goal's observation (ST4b, ST4 review 2 RV2-N1) — a reader cannot
+ * take it on, and an address offered is an address tried.
+ */
+const ReadQuestionWire = Schema.Struct({
+  /** What `create_exploration_intent`'s `addresses_dimension` takes; absent for another goal's. */
+  address: Schema.optionalKey(Schema.String),
+  dimension: Schema.String,
+  status: FollowUpStatus,
+  raised_by_observation_id: Schema.String,
+  addressed_by_observation_ids: Schema.Array(Schema.String),
+  scheduled_by_intent_ids: Schema.Array(Schema.String),
+  work_still_out: Schema.Boolean,
 });
 
 export const PlannerQuestionWire = Schema.Struct({
@@ -1045,8 +1070,11 @@ export const ReadObservationOutcome = Schema.Struct({
    * port G2 fix 2) — or a line saying it raised none.
    */
   record: Schema.String,
-  /** The untested dimensions it raised, as `list_open_questions` gives them. */
-  untested_dimensions: Schema.Array(PlannerQuestionWire),
+  /**
+   * The untested dimensions it raised, as `list_open_questions` gives them; another goal's
+   * without an address.
+   */
+  untested_dimensions: Schema.Array(ReadQuestionWire),
   /**
    * Where a positive's triage stands, in one line (findings loop F4): valid, or pending
    * with why it could not be checked — a pending one holds its intent open. Absent for an
@@ -1072,7 +1100,8 @@ const READ_OBSERVATION_LINES = [
   "",
   "The briefing names every observation of the goal on one line and prints no full",
   "record. Read one here before you build on it, close against it or contradict it.",
-  "Only this goal's observations can be read.",
+  "Only observations of this goal and of the goals it reads can be read; another goal's",
+  "untested dimensions come without an address, as they are that goal's to take on.",
 ];
 
 export const ReadObservation = Tool.make("read_observation", {
@@ -1139,6 +1168,8 @@ export const readGoalObservation = (
       }
     }
     if (found === undefined) return undefined;
+    // Another goal's, read through a link: its questions are that goal's (RV2-N1).
+    const linked = goalId !== readerGoalId;
     // The goal's whole frontier, by the briefing's own derivation: a question's state is a
     // join over every observation, link and schedule of the goal, not this one's rows.
     const questions = openQuestionsOf(
@@ -1159,11 +1190,18 @@ export const readGoalObservation = (
         : { inconclusive_reason: found.inconclusiveReason }),
       record: [
         ...observationRecord(found),
-        ...raisedDimensionLines(found.observationId, questions),
+        ...raisedDimensionLines(
+          found.observationId,
+          questions,
+          linked ? goalId : undefined,
+        ),
       ].join("\n"),
       untested_dimensions: questions
         .filter((question) => question.raisedBy.observationId === observationId)
-        .map(questionWire),
+        .map((question) => {
+          const { address, ...rest } = questionWire(question);
+          return linked ? rest : { address, ...rest };
+        }),
       ...evidenceLines(found),
     };
   });
@@ -1172,7 +1210,11 @@ export const readGoalObservation = (
 export const unknownObservation = (observationId: string, goalId: string) =>
   new PlannerToolRefused({
     reason: "invalid",
-    detail: `'${observationId}' is not an observation of goal ${goalId}; nothing was read. The briefing and list_observations name this goal's observations.`,
+    detail: unreadableObservationDetail(
+      observationId,
+      `goal ${goalId}`,
+      "The briefing and list_observations name every observation this goal reads.",
+    ),
     duplicate_of: null,
   });
 
@@ -2079,10 +2121,22 @@ export const listReadableObservations = (
         : all.filter((observation) => observation.sequence > since);
     // In pages that each arrive whole (ST4b, item 1), as the node reads answer.
     const listed = pageOf(
-      after.map((observation) => ({
-        ...observationWire(observation),
-        ...readerFields(entries, observation.observationId),
-      })),
+      after.map((observation) => {
+        const reader = readerFields(entries, observation.observationId);
+        const wire = observationWire(observation);
+        return {
+          ...wire,
+          ...reader,
+          // Another goal's dimensions without the address only its planner takes (RV2-N1).
+          ...(reader.goal_id === undefined
+            ? {}
+            : {
+                untested_dimensions: wire.untested_dimensions.map(
+                  ({ dimension }) => ({ dimension }),
+                ),
+              }),
+        };
+      }),
       page.limit,
     );
     const remaining = after.length - listed.length;

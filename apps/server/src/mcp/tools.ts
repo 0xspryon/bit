@@ -88,6 +88,7 @@ import { HarnessResolver } from "../harness/resolver";
 import { Triage } from "../run/triageApi";
 
 import { McpInvocation } from "./invocation";
+import { unreadableObservationDetail } from "../briefing/readable";
 import {
   ASSET_OBSERVATIONS_BOUND,
   type ObservationStore,
@@ -495,7 +496,7 @@ export const WorkerReadObservation = Tool.make("read_observation", {
     "",
     "read_node_observations and read_ancestor_observations return one line per",
     "observation. Read one here before you repeat its test, build on it or contradict",
-    "it. Only this goal's observations can be read.",
+    "it. Only observations of your goal and of the goals it reads can be read.",
   ].join("\n"),
   parameters: ReadObservationArgs,
   success: ReadObservationOutcome,
@@ -1012,7 +1013,11 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           if (found === undefined)
             return yield* unreadable(
               "invalid",
-              `'${input.observation_id}' is not an observation of your goal; nothing was read. read_node_observations names the observations recorded on a node.`,
+              unreadableObservationDetail(
+                input.observation_id,
+                "your goal",
+                "read_node_observations names the observations recorded on a node.",
+              ),
             );
           return found;
         }),
