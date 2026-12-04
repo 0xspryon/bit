@@ -317,7 +317,7 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
           targetName: "shop",
         });
         // A worker on one of the reader's own open intents.
-        const workerIntent = linked ? "intent-3" : "intent-3";
+        const workerIntent = "intent-3";
         const worker = yield* workerTask(store, {
           goalId: GOAL,
           intentId: workerIntent,
