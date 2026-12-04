@@ -568,6 +568,25 @@ describe("facts by node (surface tree ST4)", () => {
     );
   });
 
+  test("the page shows a mark's reason whole, however long: only what agents read is cut (ST4 fix 1, ruling 3)", async () => {
+    const long = `${"The check walked every user id. ".repeat(20)}The last one was a UUID.`;
+    await show(
+      pageOf({
+        revision: 4,
+        approved: [
+          fact("users", {
+            body: "Users are numbered.",
+            nodePath: `${HOST}/api/users`,
+            contradicted: { ...MARK, reason: long },
+          }),
+        ],
+        nodePaths: [HOST, `${HOST}/api`, `${HOST}/api/users`],
+      }),
+    );
+    expect(text(".mark-reason")).toBe(long.trim());
+    expect(text(".mark-reason")).not.toContain("reason cut");
+  });
+
   test("editing a marked fact says it clears the mark, and Save is open with the words unchanged", async () => {
     await show(BY_NODE);
     click(document.querySelectorAll<HTMLElement>(".list .more")[2]!);

@@ -6,6 +6,7 @@
  * messages that tell a running worker (surface tree ST4).
  */
 import {
+  MARK_REASON_CAP,
   contradictedLine,
   factChangeLines,
   factLines,
@@ -377,6 +378,44 @@ describe("facts by node (surface tree ST4)", () => {
       lines[2] ?? "?",
     );
     expect(factsChangedMessage([marked])).toContain(lines[2] ?? "?");
+  });
+
+  test("a mark's long reason is cut near 300 characters at a word, and says so, in every place an agent reads it (ST4 fix 1, ruling 3)", () => {
+    const words = Array.from({ length: 200 }, (_, n) => `word${n}`);
+    const long = words.join(" ");
+    const marked = fact("fact_m", "Coupons stack.", null, {
+      attemptId: "att_9",
+      reason: `${long}\n\nTAIL-ONLY-ON-THE-PAGE`,
+    });
+    const line = contradictedLine({ attemptId: "att_9", reason: long });
+    const said = line
+      .replace("Contradicted by a check (attempt att_9): ", "")
+      .replace(/ The operator has not decided yet:.*$/u, "");
+    expect(said.endsWith("… (reason cut; the operator sees it whole).")).toBe(
+      true,
+    );
+    const kept = said.replace("… (reason cut; the operator sees it whole).", "");
+    expect(kept.length).toBeLessThanOrEqual(MARK_REASON_CAP);
+    expect(kept.length).toBeGreaterThan(MARK_REASON_CAP - 12);
+    // Cut at a word: what is kept is whole words from the start.
+    expect(long.startsWith(kept)).toBe(true);
+    expect(words).toContain(kept.split(" ").at(-1) ?? "?");
+    for (const text of [
+      factLines([marked]).join("\n"),
+      factsBlock([marked]),
+      factsChangedMessage([marked]),
+    ]) {
+      expect(text).toContain("(reason cut; the operator sees it whole)");
+      expect(text).not.toContain("TAIL-ONLY-ON-THE-PAGE");
+      expect(text).not.toContain(words.at(-1) ?? "?");
+    }
+  });
+
+  test("a reason of 300 characters or fewer reaches the agent whole, on one line", () => {
+    const exact = "x".repeat(MARK_REASON_CAP - 5) + "\n end";
+    const line = contradictedLine({ attemptId: "att_9", reason: exact });
+    expect(line).toContain(`${"x".repeat(MARK_REASON_CAP - 5)} end The operator`);
+    expect(line).not.toContain("reason cut");
   });
 
   test("what changed for a worker: added, reworded, moved or marked, and gone", () => {

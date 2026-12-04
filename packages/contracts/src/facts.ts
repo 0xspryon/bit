@@ -227,12 +227,32 @@ export interface GivenFact {
   } | null;
 }
 
+/**
+ * How much of a mark's reason an agent is given (ST4 fix 1, review 1 ruling 3). A worker writes
+ * its end reason freely, and the mark rides on the fact into every prompt and notice that fact
+ * reaches; past this many characters it is cut at a word, and says so. The Facts page shows it
+ * whole.
+ */
+export const MARK_REASON_CAP = 300;
+
+/** A mark's reason on one line, cut near {@link MARK_REASON_CAP} at a word boundary. */
+export const markReasonForAgents = (reason: string): string => {
+  const line = reason.replace(/\s+/gu, " ").trim();
+  if (line.length <= MARK_REASON_CAP) return line;
+  const head = line.slice(0, MARK_REASON_CAP);
+  const lastSpace = head.lastIndexOf(" ");
+  const cut = (
+    lastSpace > MARK_REASON_CAP / 2 ? head.slice(0, lastSpace) : head
+  ).replace(/[\s.,;:]+$/u, "");
+  return `${cut}… (reason cut; the operator sees it whole).`;
+};
+
 /** What a contradicted fact's mark says to an agent, after the fact. */
 export const contradictedLine = (contradicted: {
   readonly attemptId: string;
   readonly reason: string;
 }): string =>
-  `Contradicted by a check (attempt ${contradicted.attemptId}): ${contradicted.reason.replace(/\s+/gu, " ").trim()} The operator has not decided yet: until they do, do not rely on this fact where the check disagrees with it.`;
+  `Contradicted by a check (attempt ${contradicted.attemptId}): ${markReasonForAgents(contradicted.reason)} The operator has not decided yet: until they do, do not rely on this fact where the check disagrees with it.`;
 
 /** One fact as lines: `- [id] body`, its later lines indented, then its mark. */
 const factEntry = (fact: GivenFact): readonly string[] => {
