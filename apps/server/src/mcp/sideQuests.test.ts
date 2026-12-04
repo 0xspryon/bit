@@ -31,6 +31,7 @@ import {
   renderGoalBriefing,
 } from "../briefing/goalBriefing";
 import { ControlPlaneEndpoint } from "../http/controlPlane";
+import { intentViewsOf } from "../http/intentViews";
 import { openStartedGoal } from "../persistence/fixtures";
 import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
@@ -315,6 +316,10 @@ describe("propose_intent (item 2)", () => {
   });
 });
 
+/** Made by the tests below and read again by the history test after them. */
+let declinedId = "";
+let ownRejectedId = "";
+
 describe("the operator's answer (item 3)", () => {
   test("decline is a rejection from proposed, with its reason; a proposal of that question again is answered with the declined one and its reason", async () => {
     const made = await propose(
@@ -322,6 +327,7 @@ describe("the operator's answer (item 3)", () => {
       "Does the gift-card balance endpoint leak other balances?",
     );
     const intentId = String(made.data["intent_id"]);
+    declinedId = intentId;
     await withStore((store) =>
       store.rejectIntent(HOST, {
         operationId: "op-decline-4",
@@ -367,6 +373,7 @@ describe("the operator's answer (item 3)", () => {
       nodes: [],
     });
     const intentId = String(own.data["intent_id"]);
+    ownRejectedId = intentId;
     await withStore((store) =>
       store.rejectIntent(HOST, {
         operationId: "op-reject-own-2",
@@ -379,6 +386,33 @@ describe("the operator's answer (item 3)", () => {
     expect(stored === undefined ? true : isDeclinedProposal(stored)).toBe(
       false,
     );
+  });
+});
+
+describe("the Intents tab's history (item 3)", () => {
+  test("it says the planner proposed it as a side-quest and you declined it; an open one rejected stays Rejected", async () => {
+    const views = await withStore((store) =>
+      Effect.flatMap(
+        Effect.all([store.intent(declinedId), store.intent(ownRejectedId)]),
+        (stored) =>
+          intentViewsOf(
+            store,
+            stored.filter((each) => each !== undefined),
+          ),
+      ),
+    );
+    const history = (id: string) =>
+      views
+        .find((view) => view.intentId === id)
+        ?.history.map((line) => `${line.who}: ${line.text}`);
+    expect(history(declinedId)).toEqual([
+      "planner: Proposed it as a side-quest.",
+      "you: Declined it: Gift cards belong to the payments team, not this engagement.",
+    ]);
+    expect(history(ownRejectedId)).toEqual([
+      "planner: Promoted it.",
+      "you: Rejected it: Load testing is out of scope here.",
+    ]);
   });
 });
 

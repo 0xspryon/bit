@@ -25,6 +25,7 @@ import {
 } from "@bit/contracts";
 import {
   inconclusiveReasonWords,
+  isSideQuest,
   intentInconclusiveReason,
   settledByResultOnly,
 } from "@bit/contracts";
@@ -124,6 +125,11 @@ export const historyLine = (
    * refused dispatch's line does not promise a next check.
    */
   goalEnded = false,
+  /**
+   * The planner proposed it as a side-quest (findings loop F8b): its adding reads as the
+   * proposal it was, not as a promotion.
+   */
+  sideQuest = false,
 ): IntentHistoryEntry | undefined => {
   const at = event.recordedAt;
   const operator = event.callerScope?.endsWith("/operator") ?? false;
@@ -131,7 +137,11 @@ export const historyLine = (
   switch (event.kind) {
     case "intent.added": {
       if (operator) return { at, who: "you", text: "Added it." };
-      return { at, who: "planner", text: "Promoted it." };
+      return {
+        at,
+        who: "planner",
+        text: sideQuest ? "Proposed it as a side-quest." : "Promoted it.",
+      };
     }
     case "intent.approved":
       return { at, who: "you", text: "Approved it." };
@@ -139,7 +149,8 @@ export const historyLine = (
       return {
         at,
         who: "you",
-        text: `Rejected it: ${text(field(payload, "reason")) ?? "no reason recorded"}`,
+        // Closed while still proposed, it was declined (F8b): the one word for a proposal.
+        text: `${field(payload, "from") === "proposed" ? "Declined" : "Rejected"} it: ${text(field(payload, "reason")) ?? "no reason recorded"}`,
       };
     case "intent.abandoned":
       return {
@@ -987,6 +998,7 @@ const intentViewOf = (
               : `Worker ${String(row.chain_index + 1)}`;
           },
           goal.ended === true,
+          isSideQuest(intent),
         );
         return line === undefined ? [] : [line];
       }),
