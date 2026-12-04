@@ -162,10 +162,14 @@
           {/if}
           <label for="intent-dialog-text">Reason</label>
           <p class="quiet" id="intent-dialog-reason-help">
-            {#if declining}
+            {#if declining && sideQuest !== undefined}
               It closes only this proposal, and the planner reads your reason:
               it will not propose it again. To exclude a whole area, add a scope
               entry.
+            {:else if declining}
+              <!-- Only a side-quest's decline is held against every door (F8b fix 1, RV-L2). -->
+              It closes only this proposal, and the planner reads your reason. To
+              exclude a whole area, add a scope entry.
             {:else}
               It closes only this intent; to exclude a whole area, add a scope
               entry.

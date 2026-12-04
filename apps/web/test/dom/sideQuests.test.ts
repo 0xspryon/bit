@@ -11,6 +11,7 @@ import { SIDE_QUEST_WIDEN_HINT, type IntentView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import { attentionLine } from "../../src/lib/goalFormat";
+import { promotedChip } from "../../src/lib/plannerView.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
 import { FakeServer, goalView, intentView, ok } from "../fakeServer";
@@ -285,5 +286,70 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
       intentsTab?.querySelector(".count.waiting")?.getAttribute("aria-label"),
     ).toBe("1 side-quest waiting for you");
     expect(document.querySelector("#goal-tab-chat .dot")).toBeNull();
+  });
+});
+
+describe("the Planner tab's words (F8b fix 1, RV-L4)", () => {
+  test("a side-quest on the round card was proposed, not promoted", () => {
+    expect(promotedChip(sideQuest())).toBe(
+      "Proposed as a side-quest · waiting for you",
+    );
+    expect(promotedChip(sideQuest({ status: "open" }))).toBe(
+      "Proposed as a side-quest",
+    );
+    expect(
+      promotedChip(
+        sideQuest({
+          status: "rejected",
+          rejection: { reason: "Not ours.", at: AT, from: "proposed" },
+        }),
+      ),
+    ).toBe("Proposed as a side-quest · declined");
+    // Any other promoted intent keeps its words.
+    expect(
+      promotedChip(
+        sideQuest({
+          promotion: {
+            roundId: "rnd-1",
+            draftId: null,
+            note: null,
+            approvalReason: "it changes an order",
+            approvalBy: "main_agent",
+          },
+        }),
+      ),
+    ).toBe("Promoted · needs your approval");
+  });
+});
+
+describe("the decline dialog's promise (F8b fix 1, RV-L2)", () => {
+  test("only a side-quest's decline promises it will not be proposed again", async () => {
+    await openIntents([
+      intentView({
+        intentId: "i-held",
+        status: "proposed",
+        question: "Does PUT /orders/{id} change another account's order?",
+        promotion: {
+          roundId: "rnd-1",
+          draftId: null,
+          note: null,
+          approvalReason: "it changes an order",
+          approvalBy: "main_agent",
+        },
+      }),
+    ]);
+    click(
+      row("i-held").querySelector<HTMLElement>(".row-menu") ?? document.body,
+    );
+    await settle();
+    click(
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (each) => text(each) === "Decline…",
+      ) ?? document.body,
+    );
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(text(dialog)).toContain("Decline this proposal?");
+    expect(text(dialog)).not.toContain("will not propose it again");
   });
 });

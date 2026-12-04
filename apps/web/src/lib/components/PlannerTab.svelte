@@ -28,6 +28,7 @@
   import {
     STAGE_BUTLER_STOPPED,
     goalNeverStarted,
+    isSideQuest,
     stageNotNeeded,
     steerNotDeliveredWords,
   } from "@bit/contracts";
@@ -915,6 +916,11 @@
                         <dd>{draft.requests}</dd>
                         <dt>Why new</dt>
                         <dd>{draft.whyNew}</dd>
+                        {#if draft.sideQuestWhy !== undefined}
+                          <!-- Saved as a side-quest (F8b fix 1): promoted, it is proposed. -->
+                          <dt>Side-quest</dt>
+                          <dd data-draft-side-quest>{draft.sideQuestWhy}</dd>
+                        {/if}
                         {#each draft.suggestions as suggestion (suggestion.suggestionId)}
                           <dt>Challenger {suggestion.stage}</dt>
                           <dd>Suggests: {suggestion.text}</dd>
@@ -971,10 +977,15 @@
                         <dt>Main agent</dt>
                         <dd>
                           {intent.promotion?.note ??
-                            (draft === undefined
-                              ? "Wrote it itself."
-                              : "Promoted it.")}
-                          {#if intent.status === "proposed" && intent.promotion?.approvalReason != null}
+                            (isSideQuest(intent)
+                              ? "Proposed it as a side-quest."
+                              : draft === undefined
+                                ? "Wrote it itself."
+                                : "Promoted it.")}
+                          {#if isSideQuest(intent)}
+                            <!-- Its why, not an approval reason (F8b fix 1, RV-L4). -->
+                            Why: {intent.promotion?.approvalReason ?? ""}
+                          {:else if intent.status === "proposed" && intent.promotion?.approvalReason != null}
                             Needs your approval: {intent.promotion.approvalReason.replace(
                               /[.\s]+$/,
                               "",

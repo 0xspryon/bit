@@ -1239,6 +1239,33 @@ describe("projecting the record", () => {
     }
   });
 
+  test("a side-quest's decline says Side-quest declined; any other proposal's Proposal declined; an open intent's Intent rejected (F8b fix 1, RV-L4)", () => {
+    const rejected = (payload: Record<string, unknown>) =>
+      projectEvent(
+        event({
+          kind: "intent.rejected",
+          subjectId: "int-9",
+          payload: {
+            intentId: "int-9",
+            question: "Does GET /api/users/bob leak bob's address?",
+            reason: "Profiles are another engagement's.",
+            ...payload,
+          },
+        }),
+      );
+    const sideQuest = rejected({ from: "proposed", sideQuest: true });
+    expect(sideQuest.headline).toBe("Side-quest declined");
+    expect(sideQuest.body).toContain("was declined by the operator.");
+    expect(sideQuest.body).toContain("Profiles are another engagement's.");
+    const proposal = rejected({ from: "proposed" });
+    expect(proposal.headline).toBe("Proposal declined");
+    const open = rejected({ from: "open" });
+    expect(open.headline).toBe("Intent rejected");
+    expect(open.body).toContain("was rejected by the operator.");
+    // A rejection written before F8b names no origin: rejected, as it was.
+    expect(rejected({}).headline).toBe("Intent rejected");
+  });
+
   test("an intent being abandoned says so, with the reason and no attempt borrowed from its subject", () => {
     const withReason = projectEvent(
       event({

@@ -9414,6 +9414,13 @@ const makeStore = Effect.fnUntraced(function* () {
               question: row.question,
               reason: input.reason,
               from,
+              // A side-quest's decline (F8b fix 1, RV-L4): the live feed says so.
+              ...(row.promotion !== null &&
+              isSideQuest({
+                promotion: Option.getOrNull(decodePromotion(row.promotion)),
+              })
+                ? { sideQuest: true }
+                : {}),
             },
             recordedAt: at,
           });

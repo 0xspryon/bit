@@ -436,6 +436,16 @@ describe("a declined side-quest is not re-created by another door (RV-L2)", () =
       "Profiles belong to the account-settings engagement.",
     );
     expect(await intentCount()).toBe(before);
+    // Its decline's record says it was a side-quest's, for the live feed (RV-L4).
+    const events = await withStore((store) => store.eventsAfter(0));
+    const record = events.find(
+      (each) =>
+        each.kind === "intent.rejected" && each.subjectId === declinedId,
+    );
+    expect(record?.payload).toMatchObject({
+      from: "proposed",
+      sideQuest: true,
+    });
   });
 
   test("an open intent the operator rejected is not a declined side-quest: its question may be asked again", async () => {

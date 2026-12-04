@@ -1326,10 +1326,7 @@ export const pageOf = <T>(
  */
 export const sideQuestMark = (
   intent: Pick<IntentView, "promotion">,
-): { readonly words: string; readonly why: string } | undefined =>
+): { readonly why: string } | undefined =>
   isSideQuest(intent)
-    ? {
-        words: "side-quest",
-        why: intent.promotion?.approvalReason ?? "",
-      }
+    ? { why: intent.promotion?.approvalReason ?? "" }
     : undefined;
