@@ -1892,7 +1892,10 @@ const make = Effect.fnUntraced(function* (options?: {
         // Only the main agent is told that the butler did not finish: it is the stage
         // that resolves the round's notes and records the disposition.
         main: roundOpeningSection(kind, { ...values, butlerUnfinished }),
-        challenger: roundOpeningSection(undefined, values),
+        challenger: roundOpeningSection(undefined, {
+          ...values,
+          reader: "challenger",
+        }),
       };
     });
 

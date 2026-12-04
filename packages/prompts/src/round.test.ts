@@ -520,10 +520,35 @@ describe("what changed lists the most recent and counts the rest (ST4b, ST3c rev
     );
     expect(rendered).not.toContain("int_2 · Completed");
     expect(rendered).toContain(
-      "Attempts that ended (45)\n- … 25 earlier ones are not listed here, so that this task reaches you in one piece: read_intent(intent_id) lists an intent's attempts, and read_attempt(attempt_id) reads one.\n- att_25 (intent int_25) · succeeded",
+      "Attempts that ended (45)\n- … 25 earlier ones are not listed here, so that this task reaches you in one piece: no read of yours lists the goal's ended attempts; read_intent(intent_id) lists one intent's attempts, and read_attempt(attempt_id) reads one.\n- att_25 (intent int_25) · succeeded",
     );
     expect(rendered).toContain("- att_44 (intent int_44) · succeeded");
     expect(rendered).not.toContain("att_24 ");
+  });
+
+  test("the ended attempts' cut line names only reads its reader has: a challenger has no read_attempt (ST4b fix 1, RV-N3)", () => {
+    const changed = {
+      sinceRound: null,
+      intentsCompleted: [],
+      attemptsEnded: attempts(21),
+      observations: [],
+    };
+    const challenger = renderWhatChanged(changed, "challenger");
+    expect(challenger).toContain(
+      "- … 1 earlier one is not listed here, so that this task reaches you in one piece: no read of yours lists the goal's ended attempts or reads one; read_intent(intent_id) lists one intent's attempts.\n",
+    );
+    expect(challenger).not.toContain("read_attempt");
+    expect(renderWhatChanged(changed)).toContain(
+      "read_attempt(attempt_id) reads one.",
+    );
+    // The opening a challenger is sent says it the challenger's way.
+    expect(
+      roundOpeningSection(undefined, {
+        whatChanged: changed,
+        runningCount: 0,
+        reader: "challenger",
+      }),
+    ).not.toContain("read_attempt");
   });
 
   test("twenty are listed whole, with no cut line; twenty-one cut one, in the singular", () => {

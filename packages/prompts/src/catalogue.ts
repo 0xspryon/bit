@@ -1069,7 +1069,7 @@ const whyAndWhatChanged = (
   kind: RoundOpeningKind | undefined,
   input: RoundOpeningInput,
 ): string => {
-  const changed = renderWhatChanged(input.whatChanged);
+  const changed = renderWhatChanged(input.whatChanged, input.reader);
   if (kind === undefined) {
     // Plan next or the goal agent (goal port D1, 6c §6): one line says why, then what
     // changed; a challenger, which no opening is chosen for, says so too when it is known.

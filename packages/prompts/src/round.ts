@@ -776,8 +776,25 @@ export const WHAT_CHANGED_LIST_MAX = 20;
 /** How long a question runs on its "what changed" line. */
 const WHAT_CHANGED_QUESTION_MAX = 300;
 
+/**
+ * Who reads a "what changed" block (ST4b fix 1, RV-N3): its ended-attempts cut line names
+ * only the reads that role has. The main agent has `read_intent` and `read_attempt`; a
+ * challenger only `read_intent`. Neither has a read that lists the goal's ended attempts,
+ * and the line says so rather than name one. The Briefing tab shows the main agent's.
+ */
+export type WhatChangedReader = "main" | "challenger";
+
+const ENDED_ATTEMPTS_READS: Readonly<Record<WhatChangedReader, string>> = {
+  main: "no read of yours lists the goal's ended attempts; read_intent(intent_id) lists one intent's attempts, and read_attempt(attempt_id) reads one.",
+  challenger:
+    "no read of yours lists the goal's ended attempts or reads one; read_intent(intent_id) lists one intent's attempts.",
+};
+
 /** The "what changed" block: bit's data, one line per item, each with its id. */
-export const renderWhatChanged = (changed: WhatChanged): string => {
+export const renderWhatChanged = (
+  changed: WhatChanged,
+  reader: WhatChangedReader = "main",
+): string => {
   const since =
     changed.sinceRound === null
       ? "since the goal began (this is its first round)"
@@ -820,7 +837,7 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
     ),
     "none",
     (count) =>
-      `… ${String(count)} earlier ${count === 1 ? "one is" : "ones are"} not listed here, so that this task reaches you in one piece: read_intent(intent_id) lists an intent's attempts, and read_attempt(attempt_id) reads one.`,
+      `… ${String(count)} earlier ${count === 1 ? "one is" : "ones are"} not listed here, so that this task reaches you in one piece: ${ENDED_ATTEMPTS_READS[reader]}`,
   );
   // Counted, not listed (thin briefing fix 1, L7): the briefing's `## Observations` names
   // each one once and marks the new ones, so a claim here would name them twice.
@@ -891,6 +908,8 @@ export interface RoundOpeningInput {
    * says nothing.
    */
   readonly butlerUnfinished?: boolean | undefined;
+  /** Whose opening it is, for the reads "what changed" names (RV-N3); absent: the main agent's. */
+  readonly reader?: WhatChangedReader | undefined;
 }
 
 /**
@@ -1027,7 +1046,7 @@ const completedWords = (
 /** An opening's values for one round. */
 export const roundOpeningValues = (input: RoundOpeningInput) => ({
   variables: {
-    what_changed: renderWhatChanged(input.whatChanged),
+    what_changed: renderWhatChanged(input.whatChanged, input.reader),
     running_count: String(input.runningCount),
     waiting_count: String(input.waitingCount ?? 0),
     waiting_why:
