@@ -523,9 +523,9 @@ describe("buildGoalBriefing", () => {
           multiCaseInput({ operationId: "op-1" }),
         );
         const full = yield* buildGoalBriefing(GOAL);
-        const refused = yield* Effect.result(
-          buildGoalBriefing(GOAL, full.briefing.sizeChars - 1),
-        );
+        // Under what even the fitted form needs (ST4b fix 1, RV-L1: a ceiling just under
+        // the full form now fits it, cut and counted, rather than refusing).
+        const refused = yield* Effect.result(buildGoalBriefing(GOAL, 1_000));
         return { full, refused };
       }),
     );
@@ -537,14 +537,16 @@ describe("buildGoalBriefing", () => {
     expect(failure).toMatchObject({
       _tag: "GoalBriefingTooLarge",
       goalId: GOAL,
-      sizeChars: outcome.full.briefing.sizeChars,
-      maxChars: outcome.full.briefing.sizeChars - 1,
+      maxChars: 1_000,
     });
-    // Both figures are in the sentence, not only in the fields.
-    expect(failure.message).toContain(String(outcome.full.briefing.sizeChars));
-    expect(failure.message).toContain(
-      String(outcome.full.briefing.sizeChars - 1),
+    if (!(failure instanceof GoalBriefingTooLarge)) return;
+    expect(failure.sizeChars).toBeGreaterThan(1_000);
+    expect(failure.sizeChars).toBeLessThanOrEqual(
+      outcome.full.briefing.sizeChars,
     );
+    // Both figures are in the sentence, not only in the fields.
+    expect(failure.message).toContain(String(failure.sizeChars));
+    expect(failure.message).toContain("1000");
     // No briefing rode along with the refusal: there is nothing here a caller could
     // mistake for a shortened brief.
     const keys = Object.keys(failure as object);
@@ -570,10 +572,10 @@ describe("buildGoalBriefing", () => {
     expect(exact.briefing.sizeChars).toBe(exact.rendered.length);
   });
 
-  test("past the ceiling the tab lists every intent on one short line instead of refusing, and refuses only when that is over too (ST4b, item 3)", async () => {
+  test("past the ceiling the tab lists every intent on one short line instead of refusing; over that too, it is fitted to the ceiling, observations cut and counted; it refuses only what even that cannot fit (ST4b item 3, fix 1 RV-L1)", async () => {
     const read = await withGoal((store) =>
       Effect.gen(function* () {
-        for (let i = 0; i < 12; i += 1) {
+        for (let i = 0; i < 40; i += 1) {
           const caller = yield* seedIntent(
             store,
             `intent-${String(i)}`,
@@ -589,22 +591,24 @@ describe("buildGoalBriefing", () => {
           GOAL,
           full.briefing.sizeChars - 1,
         );
-        const refused = yield* Effect.result(
-          buildGoalBriefing(GOAL, short.briefing.sizeChars - 1),
+        const fitted = yield* buildGoalBriefing(
+          GOAL,
+          short.briefing.sizeChars - 1,
         );
-        return { full, short, refused };
+        const refused = yield* Effect.result(buildGoalBriefing(GOAL, 2_000));
+        return { full, short, fitted, refused };
       }),
     );
     expect(read.full.briefing.listed).toBeUndefined();
     expect(read.full.rendered).toContain("## Intents already under this goal");
     // Every intent, one line each; every observation and question still listed.
     expect(read.short.rendered).toContain(
-      "## Intents (12)\n\nOne line each, open and recent ones first",
+      "## Intents (40)\n\nOne line each, open and recent ones first",
     );
     expect(read.short.rendered).not.toContain(
       "## Intents already under this goal",
     );
-    for (let i = 0; i < 12; i += 1)
+    for (let i = 0; i < 40; i += 1)
       expect(read.short.rendered).toContain(`- intent-${String(i)} · `);
     expect(read.short.rendered).not.toContain("not listed here");
     expect(read.short.briefing.listed?.observationIds.length).toBe(
@@ -617,12 +621,22 @@ describe("buildGoalBriefing", () => {
     expect(read.short.briefing.sizeChars).toBeLessThan(
       read.full.briefing.sizeChars,
     );
-    // Over the short form too: the refusal names the size of the form it measured last.
+    // Over the short form too: fitted as an agent's briefing is, not refused (RV-L1). The
+    // observations are cut, counted, and their cut line names the read that lists them.
+    const ceiling = read.short.briefing.sizeChars - 1;
+    expect(read.fitted.briefing.sizeChars).toBeLessThanOrEqual(ceiling);
+    expect(read.fitted.briefing.listed?.observationIds.length).toBeLessThan(
+      read.full.briefing.index.length,
+    );
+    expect(read.fitted.rendered).toContain(
+      `more observations are not listed here, so that this task reaches you in one piece: list_observations() lists every one`,
+    );
+    // What even the fitted form cannot fit is refused, naming the size it measured.
     expect(Result.isFailure(read.refused)).toBe(true);
     if (!Result.isFailure(read.refused)) return;
     expect(read.refused.failure).toMatchObject({
       _tag: "GoalBriefingTooLarge",
-      sizeChars: read.full.briefing.sizeChars,
+      maxChars: 2_000,
     });
   });
 

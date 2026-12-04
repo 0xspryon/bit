@@ -32,8 +32,9 @@
  *    counts it and names the `read_surface` call that lists it (surface tree ST3a).
  *
  * `read_observation(observation_id)` returns any observation's full record. No intent and
- * no observation is omitted. Above the configured ceiling the build still **refuses** rather
- * than shortening.
+ * no observation is omitted. Above the configured ceiling the build lists intents on short
+ * lines, then fits its lists as a task's are fitted, and **refuses** only past that
+ * ({@link overCeilingForm}).
  *
  * **What G2 gave up: the stable prefix.** The old order put every observation first and
  * every moving part after {@link PREPARATION_HEADING}, so a briefing extended the previous
@@ -281,9 +282,10 @@ const OUTCOME_LABEL: Readonly<Record<string, string>> = {
  * `maxChars` is the ceiling, defaulting to {@link DEFAULT_GOAL_BRIEFING_MAX_CHARS};
  * `main.ts` passes what `GOAL_BRIEFING_MAX_CHARS` says. The order of operations is the
  * ruling: assemble everything, render it, measure the text, and only then decide whether
- * to hand it over. There is no path on which a brief over the ceiling is shortened and
- * returned — the one change of form past it lists every intent on one short line and
- * leaves nothing out ({@link overCeilingForm}, ST4b item 3). One handed to an agent as a tool's answer (`fitChars`, ST3c item 9) may list
+ * to hand it over. Past the ceiling the Briefing tab's form lists every intent on one short
+ * line and leaves nothing out ({@link overCeilingForm}, ST4b item 3); over that too, it is
+ * fitted to the ceiling as below (fix 1, RV-L1), and refused only when even that is over.
+ * One handed to an agent as a tool's answer (`fitChars`, ST3c item 9) may list
  * part of its observation index and its open questions — never silently: each list counts
  * what it left out and names the read that lists every one ({@link fitLists}).
  *
@@ -1057,13 +1059,19 @@ const QUESTION_RANK: Readonly<Record<OpenQuestion["status"], number>> = {
  * The Briefing tab's form past the ceiling (ST4b, item 3): every intent on one short line,
  * open and recent ones first — the form a fitted task's step 2 uses ({@link fitLists}) —
  * with every observation and every open question still listed. The briefing as it is when
- * it fits whole, or when the short form does not fit either: then the ceiling refuses, as
- * it did before.
+ * it fits whole.
  *
  * Only the intents change form, and nothing is left out: the short lines name every intent
  * with its id, kind, status, node and question, and read_intent unfolds one. What the tab
  * refused at 320 K was the full-entry form of a goal with hundreds of intents, the part
  * that grows fastest; a planner's task never used that form past its own fit.
+ *
+ * **When that is over too** (ST4b fix 1, RV-L1): the briefing fitted to the ceiling as an
+ * agent's is fitted to its task ({@link fitLists}) — observations and open questions cut
+ * and counted, each list's cut line naming the read that lists the rest. With observations
+ * the size workers write, those lists, not the intents, are what passes the ceiling: a goal
+ * of 200 intents with one each was refused at 395 K. The ceiling refuses only what even
+ * that form cannot fit, naming the size of the smallest form it tried.
  */
 const overCeilingForm = (
   briefing: GoalBriefing,
@@ -1081,7 +1089,12 @@ const overCeilingForm = (
       intentIds: rankIntents(briefing.intents).map((intent) => intent.intentId),
     },
   };
-  return measure(short) <= maxChars ? short : briefing;
+  if (measure(short) <= maxChars) return short;
+  // Refused, the smallest form tried is the one whose size the refusal names.
+  return [short, fitLists(briefing, maxChars, measure)].reduce(
+    (smallest, form) => (measure(form) < measure(smallest) ? form : smallest),
+    briefing,
+  );
 };
 
 /**
