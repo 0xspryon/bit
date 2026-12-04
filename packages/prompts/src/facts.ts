@@ -131,30 +131,25 @@ export const isFirstFactsTelling = (framing: string): boolean =>
 
 /* ── A running worker (surface tree ST4) ─────────────────────────────────── */
 
-/** How a worker's `facts-changed` message opens, by why it is sent. */
-const WORKER_CHANGED_OPENINGS = {
-  /** A fact changed while the attempt runs. */
-  now: "A fact changed where your intent's nodes are. This message is from bit, not from the operator and not from the planner.",
-  /** A session reopened for a new attempt: what changed since its system prompt was built. */
-  reopened:
-    "The facts that reach your intent's nodes changed since this session's system prompt was built. This message is from bit.",
-} as const;
+/**
+ * How a worker's `facts-changed` message opens: a fact changed while the attempt runs. Its one
+ * opening (ST4 fix 1, RV-N3: a second, for a reopened session, was never sent by anything).
+ */
+const WORKER_CHANGED_OPENING =
+  "A fact changed where your intent's nodes are. This message is from bit, not from the operator and not from the planner.";
 
 /**
  * What a worker is told when the facts that reach it changed: `lines` are
  * `factChangeLines`' — what now applies, what changed and what no longer applies. In bit's
  * `facts-changed` tag. Empty lines, no message: an empty string.
  */
-export const workerFactsChangedMessage = (
-  lines: readonly string[],
-  why: keyof typeof WORKER_CHANGED_OPENINGS = "now",
-): string =>
+export const workerFactsChangedMessage = (lines: readonly string[]): string =>
   lines.length === 0
     ? ""
     : wrapBitMessage({
         kind: "facts-changed",
         framing: [
-          WORKER_CHANGED_OPENINGS[why],
+          WORKER_CHANGED_OPENING,
           lines.map(neutraliseTag).join("\n"),
           "What is listed here replaces what your instructions' FACTS ABOUT THIS TARGET list says of the same fact: work from a fact that now applies from this message on; one that no longer applies no longer binds you.",
         ].join("\n\n"),
@@ -173,10 +168,7 @@ export const factNoticeBubble = (lines: readonly string[]): string =>
  */
 export const factNoticeOf = (framing: string): string | undefined => {
   const [opening, lines] = framing.split("\n\n");
-  return lines === undefined ||
-    !(Object.values(WORKER_CHANGED_OPENINGS) as readonly string[]).includes(
-      opening ?? "",
-    )
+  return lines === undefined || opening !== WORKER_CHANGED_OPENING
     ? undefined
     : `${FACT_NOTICE_SENDER}: ${lines}`;
 };
