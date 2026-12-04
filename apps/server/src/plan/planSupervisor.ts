@@ -155,10 +155,9 @@ import {
 import {
   STAGE_MESSAGE_KIND,
   sessionPermissions,
-  renderDrafts,
+  stageMessageWithDrafts,
   renderScopeBlock,
   roundOpeningSection,
-  stageMessage,
   steerMessage,
   roleSystemPrompt,
   taskReadyMessage,
@@ -1223,7 +1222,8 @@ const make = Effect.fnUntraced(function* (options?: {
         plan.kind === "main"
           ? yield* takeQueuedSteers(input.goalId, roundId)
           : [];
-      const message = stageMessage(
+      // The drafts fitted to what the stage's task has left (ST4b, ST3c review 2 RV2-L1).
+      const message = stageMessageWithDrafts(
         {
           opening: opening.success,
           brief: first ? ctx.briefs.first : ctx.briefs.later,
@@ -1256,8 +1256,8 @@ const make = Effect.fnUntraced(function* (options?: {
             plan.kind === "challenger"
               ? { stage: plan.stage, challengerBrief: plan.agent.brief }
               : undefined,
-          drafts: renderDrafts(handed),
         },
+        handed,
       );
 
       // 4. The row first, then the session it names.

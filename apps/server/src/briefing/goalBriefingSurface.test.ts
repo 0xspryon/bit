@@ -738,7 +738,8 @@ describe("G2 fix 1 against stored rows (the operator, 2026-11-21)", () => {
       `- ${ids.late} · negative · as bob · result: result of l · new`,
     );
     expect(rendered).not.toContain("## Records");
-    expect(rendered).toContain("- [completed_positive] intent-coupon");
+    // Listed once, in its Completed entry (ST4b, ST3c review 2 RV2-N2).
+    expect(rendered).not.toContain("- [completed_positive] intent-coupon");
     expect(rendered).toContain(
       "Completed · Positive — Coupon reuse? (intent-coupon)",
     );
@@ -1005,14 +1006,14 @@ describe("a briefing handed to an agent fits what Claude Code reads whole (ST3c,
       `## Observations (180; ${String(shown)} listed here)`,
     );
     expect(fitted.rendered).toContain(
-      `… ${String(180 - shown)} more observations are not listed here, so that this task reaches you in one piece: list_observations lists every one, and read_observation(observation_id) reads one.`,
+      `… ${String(180 - shown)} more observations are not listed here, so that this task reaches you in one piece: list_observations() lists every one, oldest first, a page at a time: call it again with since set to the cursor each page answers until remaining is 0. read_observation(observation_id) reads one in full.`,
     );
     const questions = listed.questionAddresses.length;
     expect(fitted.rendered).toContain(
       `## Open questions carried forward (180; ${String(questions)} listed here)`,
     );
     expect(fitted.rendered).toContain(
-      `more open questions are not listed here, so that this task reaches you in one piece: list_open_questions lists every one with its address.`,
+      `more open questions are not listed here, so that this task reaches you in one piece: list_open_questions() lists every one with its address, a page at a time: call it again with after set to the next_after each page answers until remaining is 0.`,
     );
     expect(fitted.rendered).toContain(
       `Observations named: ${String(shown)} of 180.`,

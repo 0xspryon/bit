@@ -12,6 +12,7 @@ import {
   goalTaskBody,
   intentShortLine,
   rankIntents,
+  neighboursLeftOutLine,
   workerTaskBody,
 } from "./task";
 
@@ -135,7 +136,16 @@ describe("an intent's one line (ST3c fix 1, RV-9)", () => {
     expect(cut.graph).toEqual({
       intents: [],
       not_listed:
-        "… 3 more intents are not listed here, so that this task reaches you in one piece: list_intents lists them with their state (a planner passes include_finished: true for the finished ones).",
+        "… 3 more intents are not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the next_after each page answers until remaining is 0. A planner passes include_finished: true for the finished ones too.",
     });
+  });
+
+  test("a worker's neighbours, when cut, count the rest and say no read of the worker's lists them (ST4b, item 2)", () => {
+    expect(neighboursLeftOutLine(1)).toBe(
+      "… 1 more of this goal's intents is not listed here, so that this task reaches you in one piece. They are other workers' work, listed for orientation: those on your intent's nodes come first, and no read of yours lists the rest.",
+    );
+    expect(neighboursLeftOutLine(4)).toContain(
+      "… 4 more of this goal's intents are not listed here",
+    );
   });
 });

@@ -58,6 +58,7 @@ import {
   MAIN_CONSTRAINTS_RULE,
 } from "./constraints";
 import { FACTS_BLOCK, factsBlock } from "./facts";
+import { cutToLine } from "./task";
 import { block, text, type TemplateSpec } from "./template";
 
 /** The first line of a steer, so a reader and a test can recognise one. */
@@ -761,6 +762,17 @@ export interface WhatChanged {
     | undefined;
 }
 
+/**
+ * How many intents and how many attempts the "what changed" block lists at most (ST4b, ST3c
+ * review 2 RV2-N1): the most recent, with a line that counts the rest and names the reads.
+ * Unbounded, a round after a long gap listed every ended attempt, and the briefing's fit
+ * took that room from the observations and questions.
+ */
+export const WHAT_CHANGED_LIST_MAX = 20;
+
+/** How long a question runs on its "what changed" line. */
+const WHAT_CHANGED_QUESTION_MAX = 300;
+
 /** The "what changed" block: bit's data, one line per item, each with its id. */
 export const renderWhatChanged = (changed: WhatChanged): string => {
   const since =
@@ -770,25 +782,32 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
         // fix 2): what was recorded while it ran is new to the planner reading this.
         `since round ${String(changed.sinceRound)} began`;
   const lines: string[] = [`WHAT CHANGED ${since.toUpperCase()}`];
+  // The most recent {@link WHAT_CHANGED_LIST_MAX}, and a line for the rest (ST4b, RV2-N1).
   const section = (
     heading: string,
     items: readonly string[],
     none: string,
+    rest: (count: number) => string,
   ): void => {
     lines.push("", `${heading} (${String(items.length)})`);
     if (items.length === 0) lines.push(`- ${none}`);
-    else lines.push(...items.map((item) => `- ${item}`));
+    const cut = Math.max(0, items.length - WHAT_CHANGED_LIST_MAX);
+    if (cut > 0) lines.push(`- ${rest(cut)}`);
+    lines.push(...items.slice(cut).map((item) => `- ${item}`));
   };
   section(
     "Intents that reached an outcome",
-    changed.intentsCompleted.map((intent) =>
+    changed.intentsCompleted.map((intent) => {
+      const question = cutToLine(intent.question, WHAT_CHANGED_QUESTION_MAX);
       // One vocabulary (F5 review 1, L5): a finding intent is never "Negative" here and
       // "not confirmed · markers absent · 2 workers" in its own section below.
-      intent.kind === undefined
-        ? `${intent.intentId} · Completed · ${intent.outcome} — ${intent.question}`
-        : `${intent.intentId} · ${intent.kind} · ${intent.outcome} — ${intent.question}`,
-    ),
+      return intent.kind === undefined
+        ? `${intent.intentId} · Completed · ${intent.outcome} — ${question}`
+        : `${intent.intentId} · ${intent.kind} · ${intent.outcome} — ${question}`;
+    }),
     "none",
+    (count) =>
+      `… ${String(count)} earlier ${count === 1 ? "one is" : "ones are"} not listed here, so that this task reaches you in one piece: list_intents lists every intent with its state (a planner passes include_finished: true), and read_intent(intent_id) reads one.`,
   );
   section(
     "Attempts that ended",
@@ -797,6 +816,8 @@ export const renderWhatChanged = (changed: WhatChanged): string => {
         `${attempt.attemptId} (intent ${attempt.intentId}) · ${attempt.ended}`,
     ),
     "none",
+    (count) =>
+      `… ${String(count)} earlier ${count === 1 ? "one is" : "ones are"} not listed here, so that this task reaches you in one piece: read_intent(intent_id) lists an intent's attempts, and read_attempt(attempt_id) reads one.`,
   );
   // Counted, not listed (thin briefing fix 1, L7): the briefing's `## Observations` names
   // each one once and marks the new ones, so a claim here would name them twice.
@@ -1075,6 +1096,65 @@ export const renderDrafts = (stages: readonly StageDrafts[]): string => {
     }
   }
   return lines.join("\n");
+};
+
+/** How long a draft's thesis runs on its one line when the drafts are fitted. */
+export const DRAFT_LINE_THESIS_MAX = 200;
+
+/** What a fitted drafts block says first: why the drafts are short, and where they are whole. */
+export const DRAFTS_SHORT_LINE =
+  "The earlier stages' drafts are listed one line each here, so that this task reaches you in one piece: read_drafts gives every draft in full, with its conditions, its requests and the suggestions on it.";
+
+/**
+ * {@link renderDrafts}, or — when that would take the stage's task past what an agent reads
+ * in one piece (ST4b, ST3c review 2 RV2-L1) — every draft on one line, its id and its thesis
+ * cut short, and when even that is too long as many as fit, counting the rest. `room` is
+ * what the drafts may take as JSON, the form the task reaches the agent in. read_drafts is
+ * the read that gives them whole.
+ */
+export const fitDrafts = (
+  stages: readonly StageDrafts[],
+  room: number,
+): string => {
+  const full = renderDrafts(stages);
+  const fits = (text: string) => JSON.stringify(text).length <= room;
+  if (fits(full)) return full;
+  const total = stages.reduce((sum, stage) => sum + stage.drafts.length, 0);
+  const short = (kept: number): string => {
+    const lines: string[] = [DRAFTS_SHORT_LINE];
+    let left = kept;
+    for (const stage of stages) {
+      lines.push(
+        "",
+        `## Stage ${String(stage.stage)} · ${stage.definitionId} · ${
+          stage.skipped !== undefined
+            ? `skipped: ${stage.skipped}`
+            : `${String(stage.drafts.length)} draft${stage.drafts.length === 1 ? "" : "s"}`
+        }`,
+      );
+      for (const draft of stage.drafts) {
+        if (left <= 0) break;
+        left -= 1;
+        const suggestions = draft.suggestions.length;
+        lines.push(
+          `- ${draft.draftId} · ${cutToLine(draft.thesis, DRAFT_LINE_THESIS_MAX)}${
+            suggestions === 0
+              ? ""
+              : ` · ${String(suggestions)} suggestion${suggestions === 1 ? "" : "s"}`
+          }`,
+        );
+      }
+    }
+    if (kept < total)
+      lines.push(
+        "",
+        `… ${String(total - kept)} more draft${total - kept === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: read_drafts lists every one in full.`,
+      );
+    return lines.join("\n");
+  };
+  let kept = total;
+  while (kept > 0 && !fits(short(kept))) kept -= 1;
+  return short(kept);
 };
 
 /* ── The values ──────────────────────────────────────────────────────────── */

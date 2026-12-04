@@ -972,6 +972,53 @@ describe("the graph reads", () => {
     ).toBe(true);
     expect(typeof outcome.data["finished_omitted"]).toBe("number");
   });
+
+  test("the list reads page through the MCP route, and refuse a limit or cursor that is none (ST4b, item 1)", async () => {
+    for (const [tool, args] of [
+      ["list_observations", { limit: 1 }],
+      ["list_intents", { include_finished: true, limit: 1 }],
+      ["list_open_questions", { limit: 1 }],
+    ] as const) {
+      const page = await callPlanner(tool, args);
+      expect({ tool, isError: page.isError }).toEqual({ tool, isError: false });
+      expect(page.data["returned"]).toBe(1);
+      expect(page.data["total"]).toBe(
+        Number(page.data["returned"]) + Number(page.data["remaining"]),
+      );
+      // Sent as text, as some models do, and as the word null: the same page.
+      const asText = await callPlanner(tool, { ...args, limit: "1" });
+      expect(asText.data["returned"]).toBe(1);
+      const nullWord = await callPlanner(tool, { ...args, limit: "null" });
+      expect(nullWord.isError).toBe(false);
+      for (const bad of [0, "two", -3]) {
+        const refused = await callPlanner(tool, { ...args, limit: bad });
+        expect({ tool, bad, isError: refused.isError }).toEqual({
+          tool,
+          bad,
+          isError: true,
+        });
+        expect(refused.data["reason"]).toBe("invalid");
+        expect(String(refused.data["detail"])).toContain(
+          "limit is a whole number from 1",
+        );
+      }
+    }
+    const intent = await callPlanner("list_intents", {
+      include_finished: true,
+      after: "no-such-intent",
+    });
+    expect(intent.isError).toBe(true);
+    expect(String(intent.data["detail"])).toContain("'no-such-intent'");
+    const question = await callPlanner("list_open_questions", {
+      after: "no-such-address",
+    });
+    expect(question.isError).toBe(true);
+    expect(String(question.data["detail"])).toBe(
+      "'no-such-address' is not a question of goal goal-1: after takes the next_after the page before answered. Leave it out for the first page. Nothing was read.",
+    );
+    const since = await callPlanner("list_observations", { since: "x" });
+    expect(since.isError).toBe(true);
+  });
 });
 
 /* ── Constraints (surface tree ST3b-2) ──────────────────────────────────────── */

@@ -1413,6 +1413,13 @@ describe("the briefing after a chain (A9 H5)", () => {
       "   Reason: att-n tested this exact reuse; ## Records buyer-a replayed the same SAVE10 code on a second cart at POST /cart/coupon in the lab and was refused with 409 each of three times, which answers whether one code can be redeemed twice by one buyer. It does not cover other coupon codes.",
     );
     expect(rendered).not.toMatch(/^## Records/mu);
-    expect(rendered).toContain("[closed_by_planner] int-closed");
+    // Listed once (ST4b, ST3c review 2 RV2-N2): the completed and the closed intent are in
+    // their own sections, and the intents list says so instead of naming them again.
+    expect(rendered).not.toContain("[closed_by_planner] int-closed");
+    expect(rendered).not.toContain("] int-n ");
+    expect(rendered.split("(int-closed)").length).toBe(2);
+    expect(rendered).toContain(
+      "All 2 are listed under Completed intents or Closed by planner below.",
+    );
   });
 });

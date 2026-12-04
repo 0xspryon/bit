@@ -1947,10 +1947,24 @@ const renderIntents = (
           `- no exploration intent yet; the ones below are of other kinds`,
         ];
   }
+  // A completed or closed one is listed once, in its own section below (ST4b, ST3c review 2
+  // RV2-N2): listed here too, it took room the fit could give to the observations.
+  const elsewhere = (intent: GoalBriefingIntent): boolean =>
+    OUTCOME_LABEL[intent.status] !== undefined ||
+    (intent.status === "closed_by_planner" && intent.closure !== undefined);
+  const here = intents.filter((intent) => !elsewhere(intent));
   const lines: string[] = [
     `## Intents already under this goal (${String(intents.length)})`,
   ];
-  for (const intent of intents) {
+  const away = intents.length - here.length;
+  if (away > 0)
+    lines.push(
+      ``,
+      here.length === 0
+        ? `${away === 1 ? "It is" : `All ${String(away)} are`} listed under Completed intents or Closed by planner below.`
+        : `${String(away)} of them ${away === 1 ? "is" : "are"} listed under Completed intents or Closed by planner below; the other ${here.length === 1 ? "one is" : `${String(here.length)} are`} here.`,
+    );
+  for (const intent of here) {
     lines.push(
       ``,
       // A completed-inconclusive intent with its worker's reason (findings loop F1).

@@ -11,12 +11,17 @@ import {
 } from "./catalogue";
 import {
   BUTLER_UNFINISHED_LINE,
+  DRAFTS_SHORT_LINE,
   RECORD_READING_RULES,
   STEER_PROMPT_MARKER,
+  WHAT_CHANGED_LIST_MAX,
   WORKER_FILES_RULE,
   WORKER_SKILLS_HEADING,
+  fitDrafts,
   queuedSteersText,
+  renderDrafts,
   renderWhatChanged,
+  type StageDrafts,
   workerSkillsBlock,
   type WorkerSkillLine,
 } from "./round";
@@ -487,5 +492,112 @@ describe("what changed counts new observations and leaves naming them to the bri
     expect(renderWhatChanged({ ...base, observations: [] })).toContain(
       "Observations recorded (0)\n- none",
     );
+  });
+});
+
+describe("what changed lists the most recent and counts the rest (ST4b, ST3c review 2 RV2-N1)", () => {
+  const attempts = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      attemptId: `att_${String(i)}`,
+      intentId: `int_${String(i)}`,
+      ended: "succeeded",
+    }));
+
+  test("at most WHAT_CHANGED_LIST_MAX each, the earlier ones counted with the reads that list them", () => {
+    expect(WHAT_CHANGED_LIST_MAX).toBe(20);
+    const rendered = renderWhatChanged({
+      sinceRound: null,
+      intentsCompleted: Array.from({ length: 23 }, (_, i) => ({
+        intentId: `int_${String(i)}`,
+        outcome: "Negative",
+        question: `Question ${String(i)}?`,
+      })),
+      attemptsEnded: attempts(45),
+      observations: [],
+    });
+    expect(rendered).toContain(
+      "Intents that reached an outcome (23)\n- … 3 earlier ones are not listed here, so that this task reaches you in one piece: list_intents lists every intent with its state (a planner passes include_finished: true), and read_intent(intent_id) reads one.\n- int_3 · Completed · Negative — Question 3?",
+    );
+    expect(rendered).not.toContain("int_2 · Completed");
+    expect(rendered).toContain(
+      "Attempts that ended (45)\n- … 25 earlier ones are not listed here, so that this task reaches you in one piece: read_intent(intent_id) lists an intent's attempts, and read_attempt(attempt_id) reads one.\n- att_25 (intent int_25) · succeeded",
+    );
+    expect(rendered).toContain("- att_44 (intent int_44) · succeeded");
+    expect(rendered).not.toContain("att_24 ");
+  });
+
+  test("twenty are listed whole, with no cut line; twenty-one cut one, in the singular", () => {
+    const at = (count: number) =>
+      renderWhatChanged({
+        sinceRound: null,
+        intentsCompleted: [],
+        attemptsEnded: attempts(count),
+        observations: [],
+      });
+    expect(at(20)).not.toContain("not listed here");
+    expect(at(20)).toContain("- att_0 (intent int_0)");
+    expect(at(21)).toContain("- … 1 earlier one is not listed here");
+  });
+
+  test("a long question is cut on its line", () => {
+    const rendered = renderWhatChanged({
+      sinceRound: null,
+      intentsCompleted: [
+        { intentId: "int_1", outcome: "Negative", question: "x".repeat(900) },
+      ],
+      attemptsEnded: [],
+      observations: [],
+    });
+    const line = rendered
+      .split("\n")
+      .find((each) => each.startsWith("- int_1"));
+    expect(line?.length).toBeLessThan(400);
+  });
+});
+
+describe("earlier stages' drafts fit the task (ST4b, ST3c review 2 RV2-L1)", () => {
+  const stages = (each: number, thesis: number): StageDrafts[] =>
+    [1, 2].map((stage) => ({
+      stage,
+      definitionId: "challenger",
+      drafts: Array.from({ length: each }, (_, i) => ({
+        draftId: `draft_${String(stage)}_${String(i)}`,
+        thesis: `T${String(i)} ${"t".repeat(thesis)}`,
+        conditions: "c".repeat(800),
+        requests: "r".repeat(800),
+        whyNew: "w".repeat(400),
+        suggestions: [{ stage: 2, text: "s".repeat(300) }],
+      })),
+    }));
+
+  test("whole when they fit", () => {
+    const small = stages(1, 10);
+    expect(fitDrafts(small, 1_000_000)).toBe(renderDrafts(small));
+  });
+
+  test("one line each when whole would not fit, with every id and its suggestion count", () => {
+    const large = stages(5, 600);
+    const room = JSON.stringify(renderDrafts(large)).length - 1;
+    const fitted = fitDrafts(large, room);
+    expect(fitted.startsWith(DRAFTS_SHORT_LINE)).toBe(true);
+    for (const stage of [1, 2])
+      for (let i = 0; i < 5; i += 1)
+        expect(fitted).toContain(
+          `- draft_${String(stage)}_${String(i)} · T${String(i)} `,
+        );
+    expect(fitted).toContain(" · 1 suggestion");
+    expect(fitted).not.toContain("cccc");
+    expect(fitted).not.toContain("more drafts are not listed");
+    expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(room);
+  });
+
+  test("as many as fit when one line each is still too long, the rest counted with read_drafts", () => {
+    const large = stages(5, 600);
+    const fitted = fitDrafts(large, 1_200);
+    expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(1_200);
+    expect(fitted).toMatch(
+      /… \d+ more drafts are not listed here, so that this task reaches you in one piece: read_drafts lists every one in full\.$/u,
+    );
+    expect(fitted).toContain("## Stage 2 · challenger · 5 drafts");
   });
 });

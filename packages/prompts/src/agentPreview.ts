@@ -262,7 +262,9 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
             goal: SAMPLE_TASK_GOAL,
             intent: SAMPLE_INTENTS[1] ?? null,
             briefing,
-            neighbours: SAMPLE_INTENTS.slice(0, 1),
+            neighbours: SAMPLE_INTENTS.slice(0, 1).map((intent) =>
+              intentShortLine(intent),
+            ),
           }),
         ),
         briefing,

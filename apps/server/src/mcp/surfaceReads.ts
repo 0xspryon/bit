@@ -101,7 +101,7 @@ const PATH_DESCRIPTION =
  * the tool advertises: the decoder passes whatever was sent and {@link countOf} answers it,
  * as `worker_skills` does on the creation tools.
  */
-const optionalCount = (description: string) =>
+export const optionalCount = (description: string) =>
   optionalNone(Schema.Union([Schema.Int, Schema.String, Schema.Unknown]), {
     description,
   });

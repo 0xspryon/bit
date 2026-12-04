@@ -6653,8 +6653,12 @@ describe("end_attempt: the worker's own verdict (bug-forge C3, A12 W4)", () => {
       expect(briefing.rendered).toContain(
         `${started.attemptId} ended by its worker: inconclusive (out of time) — Twelve routes refuse it; two do not.`,
       );
+      // Its Completed entry is its one line (ST4b, ST3c review 2 RV2-N2).
+      expect(briefing.rendered).not.toContain(
+        `- [completed_inconclusive (out of time)] ${intentId}`,
+      );
       expect(briefing.rendered).toContain(
-        `- [completed_inconclusive (out of time)] ${intentId} — completed: its workers ran out without a positive or a clear negative`,
+        "It is listed under Completed intents or Closed by planner below.",
       );
       expect(briefing.rendered).toContain(
         "1. Completed · Inconclusive (out of time) — ",

@@ -684,7 +684,8 @@ export const renderOpenQuestions = (
 
 /**
  * The line under a list a briefing fitted to a task's size (ST3c, item 9): how many it left
- * out, why, and the read that lists every one.
+ * out, why, and the read — with its arguments — that lists every one (ST4b, item 1:
+ * `list_observations` answers in pages).
  */
 export const leftOutLine = (
   count: number,
@@ -692,8 +693,8 @@ export const leftOutLine = (
 ): string =>
   `… ${String(count)} more ${what}${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: ${
     what === "open question"
-      ? "list_open_questions lists every one with its address"
-      : "list_observations lists every one, and read_observation(observation_id) reads one"
+      ? "list_open_questions() lists every one with its address, a page at a time: call it again with after set to the next_after each page answers until remaining is 0"
+      : "list_observations() lists every one, oldest first, a page at a time: call it again with since set to the cursor each page answers until remaining is 0. read_observation(observation_id) reads one in full"
   }.`;
 
 /**
