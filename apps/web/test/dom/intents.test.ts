@@ -207,9 +207,10 @@ describe("the row actions menu lists only what the status allows (H4e)", () => {
         rejection: { reason: "Out of scope.", at: AT },
       }),
     ]);
+    // A proposal is declined, not rejected (findings loop F8b): one closing word.
     expect(await menuEntries("i-prop")).toEqual([
       "Approve",
-      "Reject…",
+      "Decline…",
       "Suggest a worker…",
     ]);
     expect(await menuEntries("i-open")).toEqual([

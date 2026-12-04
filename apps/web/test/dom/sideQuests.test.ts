@@ -1,0 +1,213 @@
+/**
+ * Side-quests on the Intents tab (findings loop F8b), drawn: the side-quest mark on the row
+ * with the planner's why, the proposal's Decline… (the one closing word of a proposal), the
+ * decline dialog, the Declined status, the widen-definition hint on an approved one, and an
+ * ended goal's proposal left to the operator to decline.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+
+import { SIDE_QUEST_WIDEN_HINT, type IntentView } from "@bit/contracts";
+
+import { App } from "../../src/lib/app.svelte";
+import Target from "../../src/lib/screens/Target.svelte";
+import { FakeCountdown } from "../fakeCountdown";
+import { FakeServer, goalView, intentView, ok } from "../fakeServer";
+import { click, mountInto, press, settle, type Mounted } from "./dom";
+
+let mounted: Mounted[] = [];
+afterEach(() => {
+  for (const each of mounted) each.destroy();
+  mounted = [];
+});
+
+const AT = 1_790_000_000_000;
+const WHY =
+  "Coupons are the other goal's objective, but reuse looked exploitable here.";
+
+const text = (root: ParentNode | null = document.body): string =>
+  (root?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+const sideQuest = (over: Partial<IntentView> = {}): IntentView =>
+  intentView({
+    intentId: "i-sq",
+    status: "proposed",
+    question: "Can a coupon be redeemed twice from two tabs?",
+    promotion: {
+      roundId: "rnd-1",
+      draftId: null,
+      note: null,
+      approvalReason: WHY,
+      approvalBy: "side_quest",
+    },
+    ...over,
+  });
+
+const openIntents = async (
+  intents: readonly IntentView[],
+  status: "running" | "ended" = "running",
+): Promise<{ app: App; fake: FakeServer }> => {
+  const fake = new FakeServer();
+  const goal = goalView({ goalId: "goal_1", status });
+  fake.onGoals = () => ok({ goals: [goal] });
+  fake.onGoal = () => ok(goal);
+  fake.onIntents = () => ok({ intents: [...intents] });
+  const app = new App(fake, new FakeCountdown());
+  app.password = "correct-horse";
+  await app.connect();
+  app.openTarget("acme-corp");
+  await settle();
+  app.openGoal("goal_1", "intents");
+  await settle();
+  mounted.push(mountInto(Target, { app }));
+  await settle();
+  await settle();
+  return { app, fake };
+};
+
+const row = (intentId: string): HTMLElement => {
+  const found = document.querySelector<HTMLElement>(
+    `tr[data-intent="${intentId}"]`,
+  );
+  if (found === null) throw new Error(`no row ${intentId}`);
+  return found;
+};
+
+const menuEntries = async (intentId: string): Promise<string[]> => {
+  const trigger = row(intentId).querySelector<HTMLElement>(".row-menu");
+  if (trigger === null) return [];
+  click(trigger);
+  await settle();
+  const entries = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].map((each) => (each.textContent ?? "").trim());
+  press("Escape");
+  await settle();
+  return entries;
+};
+
+const expand = async (intentId: string): Promise<void> => {
+  click(
+    row(intentId).querySelector<HTMLElement>("button.expand") ?? document.body,
+  );
+  await settle();
+};
+
+describe("a proposed side-quest", () => {
+  test("its row carries the side-quest mark with the planner's why, and its menu Declines it", async () => {
+    await openIntents([sideQuest()]);
+    const chip = row("i-sq").querySelector<HTMLElement>("[data-side-quest]");
+    expect(chip?.textContent?.trim()).toBe("side-quest");
+    expect(chip?.getAttribute("title")).toBe(
+      `Proposed by the planner as outside this goal's objective: ${WHY}`,
+    );
+    expect(text(row("i-sq"))).toContain("Proposed");
+    expect(await menuEntries("i-sq")).toEqual([
+      "Approve",
+      "Decline…",
+      "Suggest a worker…",
+    ]);
+  });
+
+  test("its details say it is a side-quest waiting for approval, with the why", async () => {
+    await openIntents([sideQuest()]);
+    await expand("i-sq");
+    const box = document.querySelector<HTMLElement>("[data-side-quest-box]");
+    expect(text(box)).toContain("Side-quest · waiting for your approval");
+    expect(text(box)).toContain(WHY);
+    expect(document.querySelector("[data-side-quest-widen]")).toBeNull();
+  });
+
+  test("Decline… opens the decline dialog with the why, and sends the reason", async () => {
+    const { fake } = await openIntents([sideQuest()]);
+    fake.onRejectIntent = (_baseUrl, _targetId, intentId, draft) =>
+      ok(
+        sideQuest({
+          intentId,
+          status: "rejected",
+          rejection: { reason: draft.reason, at: AT + 1, from: "proposed" },
+        }),
+      );
+    click(row("i-sq").querySelector<HTMLElement>(".row-menu") ?? document.body);
+    await settle();
+    click(
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (each) => text(each) === "Decline…",
+      ) ?? document.body,
+    );
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(text(dialog)).toContain("Decline this proposal?");
+    expect(
+      text(dialog?.querySelector("[data-side-quest-why]") ?? null),
+    ).toContain(WHY);
+    expect(text(dialog)).toContain("it will not propose it again");
+    const area = document.getElementById(
+      "intent-dialog-text",
+    ) as HTMLTextAreaElement | null;
+    if (area === null) throw new Error("no reason field");
+    area.value = "Coupons belong to the other goal's engagement.";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    (
+      document.getElementById("intent-dialog-form") as HTMLFormElement | null
+    )?.requestSubmit();
+    await settle();
+    await settle();
+    expect(
+      fake.calls.find((call) => call.method === "rejectIntent")?.args[3],
+    ).toEqual({ reason: "Coupons belong to the other goal's engagement." });
+    expect(text(row("i-sq"))).toContain("Declined");
+  });
+});
+
+describe("after the operator's answer", () => {
+  test("a declined side-quest reads Declined, with the reason in its details", async () => {
+    await openIntents([
+      sideQuest({
+        status: "rejected",
+        rejection: {
+          reason: "Coupons belong to the other goal's engagement.",
+          at: AT,
+          from: "proposed",
+        },
+      }),
+      intentView({
+        intentId: "i-rej",
+        status: "rejected",
+        rejection: {
+          reason: "Load testing is out of scope.",
+          at: AT,
+          from: "open",
+        },
+      }),
+    ]);
+    expect(text(row("i-sq"))).toContain("Declined");
+    expect(text(row("i-rej"))).toContain("Rejected");
+    expect(text(row("i-rej"))).not.toContain("Declined");
+    await expand("i-sq");
+    expect(text(document.body)).toContain(
+      "Declined by you · not to be tested · side-quest",
+    );
+    expect(text(document.body)).toContain(
+      "Coupons belong to the other goal's engagement.",
+    );
+  });
+
+  test("an approved side-quest keeps its mark and carries the widen-definition hint", async () => {
+    await openIntents([sideQuest({ status: "open" })]);
+    expect(row("i-sq").querySelector("[data-side-quest]")).not.toBeNull();
+    await expand("i-sq");
+    expect(text(document.querySelector("[data-side-quest-widen]"))).toBe(
+      SIDE_QUEST_WIDEN_HINT,
+    );
+  });
+
+  test("an ended goal's pending side-quest is still the operator's to decline, and only that", async () => {
+    await openIntents(
+      [sideQuest(), intentView({ intentId: "i-open" })],
+      "ended",
+    );
+    expect(await menuEntries("i-sq")).toEqual(["Decline…"]);
+    expect(row("i-open").querySelector(".row-menu")).toBeNull();
+  });
+});
