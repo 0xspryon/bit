@@ -107,7 +107,7 @@ describe("Reads from", () => {
     ]);
   });
 
-  test("a refused link shows the server's sentence and keeps the list", async () => {
+  test("a refused link shows the server's sentence beside the list as it stands now: the page reads it again (ST4 fix 1, RV-L2)", async () => {
     const { fake } = await show(VIEW);
     fake.onLinkGoalRead = () =>
       refused(
@@ -118,12 +118,44 @@ describe("Reads from", () => {
         }),
       );
     await pick("goal_d");
+    // Another tab linked it first.
+    fake.goalReadsView = {
+      ...VIEW,
+      readsFrom: [...VIEW.readsFrom, ...VIEW.others],
+      others: [],
+    };
     click(button("Link"));
     await settle();
     expect(text('.banner[role="status"]')).toContain(
       "this goal already reads “Coupons are single use”. Nothing changed",
     );
+    expect(callsTo(fake, "goalReads")).toHaveLength(2);
     expect(text(".list")).toContain("Account isolation");
+    expect(text(".list")).toContain("Coupons are single use");
+  });
+
+  test("a refused unlink of a goal another tab unlinked: the sentence names it by its title, and it is no longer listed (ST4 fix 1, RV-L2)", async () => {
+    const { fake } = await show(VIEW);
+    fake.onUnlinkGoalRead = () =>
+      refused(
+        new GoalLinkRefused({
+          reason: "not_linked",
+          detail:
+            "this goal does not read “Account isolation”. Nothing changed",
+        }),
+      );
+    fake.goalReadsView = {
+      ...VIEW,
+      readsFrom: [],
+      others: [...VIEW.readsFrom, ...VIEW.others],
+    };
+    click(button("Unlink"));
+    await settle();
+    expect(text('.banner[role="status"]')).toContain(
+      "this goal does not read “Account isolation”. Nothing changed",
+    );
+    expect(text()).toContain("It reads only its own observations.");
+    expect(document.querySelector(".list")).toBeNull();
   });
 
   test("with nothing linked it says so; a goal that cannot be edited has no Link and no Unlink to press", async () => {

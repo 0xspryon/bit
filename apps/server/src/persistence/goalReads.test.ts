@@ -17,6 +17,7 @@ import {
   goalObservationLines,
 } from "../briefing/goalBriefing";
 import { readableObservations } from "../briefing/readable";
+import { readGoalObservation } from "../mcp/plannerTools";
 import { multiCaseInput, openStartedGoal } from "./fixtures";
 import { sqliteLayer } from "./sql";
 import { ObservationStore, operatorScope, type AttemptCaller } from "./store";
@@ -350,5 +351,83 @@ describe("what is new to a reader (surface tree ST4 fix 1, RV-L4: the review's m
     expect(read.before).toEqual([A, false]);
     expect(read.since).toEqual([A, true]);
     expect(read.line).toMatch(/ · new$/u);
+  });
+});
+
+describe("what a refused link says (surface tree ST4 fix 1, RV-L2 and RV-N4)", () => {
+  test("an unlink of a goal not read names it by its title; a goal that has ended cannot be linked to read another, and nothing is written", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* attempt(store, A);
+        yield* attempt(store, B);
+        const notLinked = yield* Effect.flip(store.unlinkGoalRead(T, B, A));
+        yield* sql`UPDATE goals SET status = 'completed_met' WHERE id = ${B}`;
+        const ended = yield* Effect.flip(store.linkGoalRead(T, B, A));
+        return {
+          notLinked: [
+            notLinked._tag,
+            (notLinked as { detail?: string }).detail,
+          ],
+          ended: [
+            (ended as { reason?: string }).reason,
+            (ended as { detail?: string }).detail,
+          ],
+          readable: yield* store.readableGoals(B),
+        };
+      }),
+    );
+    expect(read.notLinked).toEqual([
+      "GoalLinkWriteRefused",
+      `this goal does not read “Title of ${A}”. Nothing changed`,
+    ]);
+    expect(read.ended).toEqual([
+      "reader_ended",
+      `“Title of ${B}” has ended, so it reads nothing more: there is nothing to link. Nothing changed`,
+    ]);
+    expect(read.readable).toEqual([B]);
+  });
+});
+
+describe("an anchor on a linked goal's observation after an unlink (surface tree ST4 fix 1, RV-N4)", () => {
+  test("the reader's intent keeps it and its briefing still names it; read_observation now refuses it as it does any other goal's; nothing errors", async () => {
+    const read = await withStore((store) =>
+      Effect.gen(function* () {
+        const host = { callerScope: operatorScope(T), targetId: T };
+        for (const goalId of [A, B])
+          yield* openStartedGoal(store, host, {
+            operationId: `open-${goalId}`,
+            goalId,
+            title: `Title of ${goalId}`,
+          });
+        const a = yield* attempt(store, A);
+        const fromA = yield* observe(store, a, "A saw a 403.");
+        yield* store.linkGoalRead(T, B, A);
+        yield* store.addIntent(host, {
+          operationId: "op-anchored",
+          intentId: "intent-anchored",
+          goalId: B,
+          question: "Does B's case hold where A's did?",
+          anchorObservationIds: [fromA],
+          addressesDimension: null,
+        });
+        const linked = yield* readGoalObservation(store, B, fromA);
+        yield* store.unlinkGoalRead(T, B, A);
+        const briefing = yield* buildGoalBriefing(B);
+        return {
+          fromA,
+          linked: linked?.goal_id,
+          unlinked: yield* readGoalObservation(store, B, fromA),
+          anchors: (yield* store.intentsForGoal(B)).find(
+            (intent) => intent.intentId === "intent-anchored",
+          )?.anchoredTo,
+          named: briefing.rendered.includes(`anchored to: ${fromA}`),
+        };
+      }),
+    );
+    expect(read.linked).toBe(A);
+    expect(read.unlinked).toBeUndefined();
+    expect(read.anchors).toEqual([read.fromA]);
+    expect(read.named).toBe(true);
   });
 });

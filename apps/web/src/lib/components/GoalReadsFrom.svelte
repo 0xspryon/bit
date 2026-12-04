@@ -63,6 +63,21 @@
     take(call, forGoal, "This goal's links could not be read.");
   };
 
+  /**
+   * A refusal means the list moved under the operator — another tab linked or unlinked (ST4
+   * fix 1, RV-L2): read it again and show what is there now beside the server's sentence, as
+   * the Facts and Constraints pages do.
+   */
+  const reread = async (call: Parameters<typeof take>[0], forGoal: string) => {
+    if (call._tag !== "Refused" || app.openGoalId !== forGoal) return;
+    const said = detail;
+    const again = await app.client.goalReads(app.serverUrl, targetId, forGoal);
+    if (again._tag === "Ok" && app.openGoalId === forGoal) {
+      view = again.value;
+      detail = said;
+    }
+  };
+
   $effect(() => {
     const forGoal = goalId;
     view = undefined;
@@ -82,6 +97,7 @@
         picked,
       );
       if (take(call, forGoal, "The link could not be made.")) picked = "";
+      else await reread(call, forGoal);
     } finally {
       busy = false;
     }
@@ -98,7 +114,8 @@
         forGoal,
         source.goalId,
       );
-      take(call, forGoal, "The link could not be removed.");
+      if (!take(call, forGoal, "The link could not be removed."))
+        await reread(call, forGoal);
     } finally {
       busy = false;
     }

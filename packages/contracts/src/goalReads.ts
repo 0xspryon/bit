@@ -42,7 +42,8 @@ export type GoalLinkDraft = typeof GoalLinkDraft.Type;
 /**
  * A link that cannot be made or removed, and nothing changed: a goal to itself (`self`), a
  * goal that is not one of this target's (`other_target`), a link that exists already
- * (`duplicate`), or an unlink of one that does not (`not_linked`).
+ * (`duplicate`), an unlink of one that does not (`not_linked`), or a link for a goal that
+ * has ended (`reader_ended`, ST4 fix 1).
  */
 export class GoalLinkRefused extends Schema.TaggedError<GoalLinkRefused>()(
   "GoalLinkRefused",
@@ -52,6 +53,7 @@ export class GoalLinkRefused extends Schema.TaggedError<GoalLinkRefused>()(
       "other_target",
       "duplicate",
       "not_linked",
+      "reader_ended",
     ]),
     detail: Schema.String,
   },

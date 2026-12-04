@@ -3502,8 +3502,13 @@ const makeStore = Effect.fnUntraced(function* () {
   const windDownOperations = yield* makeWindDownOperations({ appendEvent });
   /** A session's compactions, recorded once each (`compactionStore.ts`, findings loop PC). */
   const compactionOperations = yield* makeCompactionOperations();
+  /** Which goals' observations a goal reads as its own (`goalReadsStore.ts`, ST4). */
+  const goalReadsOperations = yield* makeGoalReadsOperations({ appendEvent });
   /** The surface tree: nodes, operations and templates (`surfaceStore.ts`, surface tree ST1). */
-  const surfaceOperations = yield* makeSurfaceOperations({ appendEvent });
+  const surfaceOperations = yield* makeSurfaceOperations({
+    appendEvent,
+    readableGoals: goalReadsOperations.readableGoals,
+  });
   /** This target's constraints (`constraintStore.ts`, surface tree ST3b-2). */
   const constraintOperations = yield* makeConstraintOperations({
     appendEvent,
@@ -3516,8 +3521,6 @@ const makeStore = Effect.fnUntraced(function* () {
     // Declared further down this generator; called only once the store is built.
     targetScope: (targetId) => targetScope(targetId),
   });
-  /** Which goals' observations a goal reads as its own (`goalReadsStore.ts`, ST4). */
-  const goalReadsOperations = yield* makeGoalReadsOperations({ appendEvent });
 
   /**
    * Appends one attempt-lifecycle event, in the caller's transaction.

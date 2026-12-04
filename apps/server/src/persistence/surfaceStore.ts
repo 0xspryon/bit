@@ -319,6 +319,13 @@ const normalisedPath = (path: string): string =>
 
 export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
+  /**
+   * The goals whose observations a goal reads (surface tree ST4): itself, then the goals it
+   * is linked to read — `goalReadsStore.ts`'s one query (ST4 fix 1, RV-N1).
+   */
+  readonly readableGoals: (
+    goalId: string,
+  ) => Effect.Effect<readonly string[], DatabaseError>;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -496,21 +503,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
            ORDER BY p.asset_id`,
   });
 
-  /**
-   * The goals whose observations a goal reads (surface tree ST4): itself, then the goals it
-   * is linked to read (`goal_reads`), never followed further.
-   */
-  const readableGoalIds = (goalId: string) =>
-    query(
-      sql<{ source_goal_id: string }>`SELECT source_goal_id FROM goal_reads
-          WHERE reader_goal_id = ${goalId}
-          ORDER BY created_at, source_goal_id`,
-    ).pipe(
-      Effect.map((rows): readonly string[] => [
-        goalId,
-        ...rows.map((row) => row.source_goal_id),
-      ]),
-    );
+  const readableGoalIds = deps.readableGoals;
 
   /**
    * The observations of some goals (a goal and those it reads) on some nodes: one row per

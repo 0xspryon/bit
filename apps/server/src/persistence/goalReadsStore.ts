@@ -26,6 +26,7 @@ export class GoalLinkWriteRefused extends Schema.TaggedError<GoalLinkWriteRefuse
       "other_target",
       "duplicate",
       "not_linked",
+      "reader_ended",
     ]),
     goalId: Schema.String,
     detail: Schema.String,
@@ -128,6 +129,9 @@ export const makeGoalReadsOperations = Effect.fnUntraced(function* (deps: {
     }).pipe(Effect.mapError(failure("query")));
   });
 
+  /** A goal that has ended (its status is no longer running or paused) plans nothing more. */
+  const ended = (status: string) => status !== "running" && status !== "paused";
+
   /** The checks both writes share: the reader is this target's goal. */
   const readerOf = (targetId: string, readerId: string) =>
     Effect.gen(function* () {
@@ -177,7 +181,15 @@ export const makeGoalReadsOperations = Effect.fnUntraced(function* (deps: {
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          yield* readerOf(targetId, readerId);
+          const reader = yield* readerOf(targetId, readerId);
+          // An ended goal plans and reads nothing more (ST4 fix 1, RV-N4): a link would
+          // change nothing, so it is refused as the page already hides the control.
+          if (ended(reader.status))
+            return yield* new GoalLinkWriteRefused({
+              reason: "reader_ended",
+              goalId: readerId,
+              detail: `“${reader.title}” has ended, so it reads nothing more: there is nothing to link. Nothing changed`,
+            });
           if (sourceId === readerId)
             return yield* new GoalLinkWriteRefused({
               reason: "self",
@@ -238,12 +250,17 @@ export const makeGoalReadsOperations = Effect.fnUntraced(function* (deps: {
               RETURNING reader_goal_id`.pipe(
             Effect.mapError(failure("transaction")),
           );
-          if (removed.length === 0)
+          if (removed.length === 0) {
+            // Named by its title, as the page names it (ST4 fix 1, RV-L2).
+            const source = yield* goalRow(sourceId).pipe(
+              Effect.mapError(failure("transaction")),
+            );
             return yield* new GoalLinkWriteRefused({
               reason: "not_linked",
               goalId: sourceId,
-              detail: `this goal does not read '${sourceId}'. Nothing changed`,
+              detail: `this goal does not read ${source === undefined ? `'${sourceId}'` : `“${source.title}”`}. Nothing changed`,
             });
+          }
           const at = yield* Clock.currentTimeMillis;
           yield* event("goal.reads.unlinked", targetId, readerId, sourceId, at);
         }),
