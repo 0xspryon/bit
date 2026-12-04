@@ -5520,6 +5520,9 @@ const fleetHandlers = HttpApiBuilder.group(
             conditions: draft.conditions,
             requests: draft.requests,
             whyNew: draft.whyNew,
+            ...(draft.sideQuestWhy === undefined
+              ? {}
+              : { sideQuestWhy: draft.sideQuestWhy }),
             createdAt: draft.createdAt,
             suggestions: draft.suggestions.map((suggestion) => ({
               suggestionId: suggestion.suggestionId,

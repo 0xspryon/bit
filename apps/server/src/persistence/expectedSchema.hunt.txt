@@ -225,7 +225,7 @@ CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFEREN
 ## table retired_prompt_edits (on retired_prompt_edits)
 CREATE TABLE retired_prompt_edits ( target_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('definition', 'brief')), record_id TEXT NOT NULL, role TEXT, description TEXT, opening TEXT, follow_up TEXT, resume TEXT, text TEXT, archived INTEGER NOT NULL DEFAULT 0, written_at INTEGER, PRIMARY KEY (target_id, kind, record_id) )
 ## table round_drafts (on round_drafts)
-CREATE TABLE round_drafts ( id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, stage INTEGER NOT NULL CHECK (stage >= 1), thesis TEXT NOT NULL, conditions TEXT NOT NULL, requests TEXT NOT NULL, why_new TEXT NOT NULL, created_at INTEGER NOT NULL, intent_id TEXT REFERENCES intents(id) )
+CREATE TABLE round_drafts ( id TEXT PRIMARY KEY, round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, stage INTEGER NOT NULL CHECK (stage >= 1), thesis TEXT NOT NULL, conditions TEXT NOT NULL, requests TEXT NOT NULL, why_new TEXT NOT NULL, created_at INTEGER NOT NULL, intent_id TEXT REFERENCES intents(id) , side_quest_why TEXT)
 ## table round_notes (on round_notes)
 CREATE TABLE round_notes ( round_id TEXT NOT NULL REFERENCES planner_rounds(id), note_id TEXT NOT NULL REFERENCES planner_notes(id), PRIMARY KEY (round_id, note_id) )
 ## table round_stages (on round_stages)
@@ -871,6 +871,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   intent_id TEXT notnull=0 default=- pk=0
   requests TEXT notnull=1 default=- pk=0
   round_id TEXT notnull=1 default=- pk=0
+  side_quest_why TEXT notnull=0 default=- pk=0
   stage INTEGER notnull=1 default=- pk=0
   target_id TEXT notnull=1 default=- pk=0
   thesis TEXT notnull=1 default=- pk=0

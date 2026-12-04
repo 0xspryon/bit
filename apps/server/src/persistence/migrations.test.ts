@@ -1479,6 +1479,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [47, "fact_nodes_goal_reads"],
       [48, "fact_check_revision"],
       [49, "drop_fact_check_revision"],
+      [50, "draft_side_quest"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -5626,6 +5627,55 @@ describe("0049: a fact check's own revision column is dropped (ST4b, RV2-L1 and 
     ]);
     expect(after.columns).not.toContain("fact_revision");
     expect(after.columns).toContain("facts_revision");
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0050: a challenger's draft may be a side-quest (F8b fix 1, RV-M1)", () => {
+  test("upgrading a 0049 database keeps every draft, each with no side-quest mark", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 50,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO planner_rounds (id, target_id, goal_id, status, started_at,
+            started_at_sequence, budget, write_fence)
+          VALUES ('r-1', 't', 'g-1', 'running', 1, 0, 5, 0)`;
+        yield* sql`INSERT INTO round_drafts (id, round_id, goal_id, target_id, stage,
+            thesis, conditions, requests, why_new, created_at, intent_id)
+          VALUES ('d-1', 'r-1', 'g-1', 't', 1, 'Thesis', 'Conditions', 'Requests',
+                  'Why new', 1, NULL)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          rows: yield* sql<{
+            id: string;
+            thesis: string;
+            why_new: string;
+            side_quest_why: string | null;
+          }>`SELECT id, thesis, why_new, side_quest_why FROM round_drafts`,
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.rows).toEqual([
+      { id: "d-1", thesis: "Thesis", why_new: "Why new", side_quest_why: null },
+    ]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

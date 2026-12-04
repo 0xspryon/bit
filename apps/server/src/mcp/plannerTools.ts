@@ -476,6 +476,10 @@ export const CREATE_EXPLORATION_INTENT_DESCRIPTION = [
   "sentence or two, what you kept or changed. needs_approval true holds the intent",
   "as proposed until the operator approves it — say why in approval_reason; the goal",
   "may require approval for every new intent anyway, and then it is held regardless.",
+  "A side-quest draft (one with side_quest_why) is proposed to the operator when you",
+  "promote it, as propose_intent proposes: held as proposed and marked a side-quest",
+  "with the challenger's why, and refused, naming the intent, when this goal already",
+  "has its question.",
   "worker_stages lists, in order, the chain stages whose harness and model run it:",
   "the stage that drafted it, stages that appended a suggestion to it, or your own.",
   "Leave it empty for the goal's default worker.",
@@ -1478,6 +1482,11 @@ export const DraftWire = Schema.Struct({
   conditions: Schema.String,
   requests: Schema.String,
   why_new: Schema.String,
+  /**
+   * Saved as a side-quest (findings loop F8b fix 1): why it is outside the goal's objective.
+   * Absent otherwise. Promoting it proposes it to the operator, as propose_intent does.
+   */
+  side_quest_why: Schema.optionalKey(Schema.String),
   suggestions: Schema.Array(
     Schema.Struct({ stage: Schema.Int, text: Schema.String }),
   ),
@@ -1890,6 +1899,9 @@ export const readDraftsOf = (
         conditions: draft.conditions,
         requests: draft.requests,
         why_new: draft.whyNew,
+        ...(draft.sideQuestWhy === undefined
+          ? {}
+          : { side_quest_why: draft.sideQuestWhy }),
         suggestions: draft.suggestions.map((suggestion) => ({
           stage: suggestion.stage,
           text: suggestion.text,

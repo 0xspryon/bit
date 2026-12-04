@@ -87,6 +87,7 @@ import {
   IntentPromotion,
   IntentWorker,
   IntentStatus,
+  intentStatusWords,
   isDeclinedProposal,
   isSideQuest,
   ModelOptionSelection,
@@ -7533,6 +7534,8 @@ const makeStore = Effect.fnUntraced(function* () {
       const stages = yield* chainOperations.roundStages(planner.roundId);
       const main = stages.find((stage) => stage.kind === "main");
       const allowed = new Set<number>(main === undefined ? [] : [main.stage]);
+      // A challenger's side-quest draft (F8b fix 1, RV-M1): promoted, it is proposed.
+      let draftSideQuestWhy: string | undefined;
       if (promotion.draftId !== null) {
         const drafts = yield* chainOperations.roundDrafts(planner.roundId);
         const draft = drafts.find((each) => each.draftId === promotion.draftId);
@@ -7548,6 +7551,7 @@ const makeStore = Effect.fnUntraced(function* () {
             detail: `draft ${promotion.draftId} was already promoted or closed as intent ${draft.intentId}; a draft becomes at most one intent, and nothing was created`,
           });
         }
+        draftSideQuestWhy = draft.sideQuestWhy;
         allowed.add(draft.stage);
         for (const suggestion of draft.suggestions)
           allowed.add(suggestion.stage);
@@ -7613,8 +7617,10 @@ const makeStore = Effect.fnUntraced(function* () {
           stage: null,
         });
       const bySettings = chain?.requireApproval === true;
-      // A side-quest is held whatever the goal's setting, and says so (findings loop F8b).
-      const sideQuest = promotion.sideQuest === true;
+      // A side-quest is held whatever the goal's setting, and says so (findings loop F8b):
+      // proposed with propose_intent, or a challenger's side-quest draft promoted (fix 1).
+      const sideQuest =
+        promotion.sideQuest === true || draftSideQuestWhy !== undefined;
       const needsApproval = sideQuest || bySettings || promotion.needsApproval;
       const record: IntentPromotion = {
         roundId: planner.roundId,
@@ -7622,7 +7628,8 @@ const makeStore = Effect.fnUntraced(function* () {
         note: promotion.note,
         approvalReason: !needsApproval
           ? null
-          : (promotion.approvalReason ??
+          : (draftSideQuestWhy ??
+            promotion.approvalReason ??
             (bySettings
               ? "the goal asks for approval on every new intent"
               : "the main agent flagged it")),
@@ -8090,25 +8097,47 @@ const makeStore = Effect.fnUntraced(function* () {
     });
 
   /**
-   * A round's intent whose question the operator declined as a side-quest (findings loop F8b,
-   * review 1 RV-L2) is answered with that decline and its reason, and not created: a declined
-   * side-quest is not run by another door.
+   * A round's intent whose question the goal already has, by the side-quest rule (findings
+   * loop F8b fix 1), is refused naming that intent; nothing is created:
+   *
+   * - **a challenger's side-quest draft** promoted is proposed as `propose_intent` proposes
+   *   (RV-M1), so it meets the same duplicate rule: any intent of the goal still proposed, out
+   *   or ruled out that asks it ({@link sameQuestion});
+   * - **any other intent** is refused only when its question is a side-quest the operator
+   *   declined (RV-L2), with the decline's reason: a declined side-quest is not run by another
+   *   door.
    */
-  const refuseDeclinedSideQuest = (
+  const refuseKnownQuestion = (
     planner: RoundCaller,
     input: AddIntentInput,
+    draftId: string | null,
   ) =>
     Effect.gen(function* () {
-      const declined = (yield* sameQuestion(
-        planner.goalId,
-        input.question,
-      )).find((each) => isSideQuest(each) && isDeclinedProposal(each));
-      if (declined === undefined) return;
+      const same = yield* sameQuestion(planner.goalId, input.question);
+      if (same.length === 0) return;
+      const draft =
+        draftId === null
+          ? undefined
+          : (yield* chainOperations.roundDrafts(planner.roundId)).find(
+              (each) => each.draftId === draftId,
+            );
+      const declined = same.find(
+        (each) => isSideQuest(each) && isDeclinedProposal(each),
+      );
+      const known = draft?.sideQuestWhy === undefined ? declined : same[0];
+      if (known === undefined) return;
+      const decline =
+        known.status === "rejected" && known.rejection !== null
+          ? ` The operator ${isDeclinedProposal(known) ? "declined" : "rejected"} it${isSideQuest(known) ? " as a side-quest" : ""}, for this reason: ${known.rejection.reason}`
+          : "";
       return yield* new RoundIntentRefused({
         reason: "duplicate",
         roundId: planner.roundId,
-        duplicateOf: declined.intentId,
-        detail: `the operator declined this question as a side-quest (intent ${declined.intentId}, asking: ${declined.question}), for this reason: ${declined.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`,
+        duplicateOf: known.intentId,
+        detail:
+          known === declined
+            ? `the operator declined this question as a side-quest (intent ${known.intentId}, asking: ${known.question}), for this reason: ${known.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`
+            : `draft ${draftId ?? ""} is a side-quest, and this goal already has its question: intent ${known.intentId} is ${intentStatusWords(known)}, asking: ${known.question}.${decline} So nothing was proposed. Leave the draft, or close it.`,
       });
     });
 
@@ -8130,7 +8159,13 @@ const makeStore = Effect.fnUntraced(function* () {
           Effect.gen(function* () {
             const result = yield* addIntentWithin(host, input, createdAt, {
               beforeValidation: checks.authority.pipe(
-                Effect.andThen(refuseDeclinedSideQuest(planner, input)),
+                Effect.andThen(
+                  refuseKnownQuestion(
+                    planner,
+                    input,
+                    promotion?.draftId ?? null,
+                  ),
+                ),
                 Effect.andThen(checks.allowance),
               ),
               afterDimension: checks.afterDimension,

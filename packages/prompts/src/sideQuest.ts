@@ -20,12 +20,20 @@ import { cutToLine, INTENT_LINE_QUESTION_MAX } from "./task";
 export const SIDE_QUEST_RULE = [
   "SIDE-QUESTS. What this goal reads from the goals it reads is there only to further THIS",
   "goal's objective. Anything you see there, or anywhere in the record, that is outside that",
-  "objective but worth testing is a side-quest: do not draft it or create it as an intent of",
-  "this goal, and do not drop it. The round's main agent proposes it to the operator with",
-  "propose_intent, saying why it is outside the objective and why it is worth testing; a",
-  "challenger names it in its output for the main agent. A side-quest is not run unless the",
-  "operator approves it. Never propose again one listed under Side-quests.",
+  "objective but worth testing is a side-quest: do not make it an ordinary intent of this",
+  "goal, and do not drop it. A challenger saves it as a draft with save_draft, giving",
+  "side_quest_why: why it is outside the objective and why it is worth testing. The round's",
+  "main agent proposes it to the operator with propose_intent, or promotes a side-quest",
+  "draft, which proposes it the same way. A side-quest is not run unless the operator",
+  "approves it. Never propose again one listed under Side-quests.",
 ].join("\n");
+
+/**
+ * A side-quest draft's line in the drafts a main agent is handed (fix 1, RV-M1): what it is,
+ * the challenger's why, and what promoting it does.
+ */
+export const sideQuestDraftLine = (why: string): string =>
+  `Side-quest, outside this goal's objective: ${why} Promoting it proposes it to the operator, as propose_intent does; it is not run unless they approve it.`;
 
 /** How long a declined side-quest's reason may run on its one line. */
 export const SIDE_QUEST_REASON_MAX = 300;

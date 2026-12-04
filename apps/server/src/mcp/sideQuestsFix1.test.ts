@@ -4,6 +4,11 @@
  *
  * What it pins:
  *
+ * - **a challenger's side-quest reaches the operator through a draft** (RV-M1) — saved with
+ *   `side_quest_why`, read back by the main agent, and promoted it lands as a proposed
+ *   side-quest with the challenger's why, as `propose_intent` would: held whatever the goal's
+ *   approval setting, counted against the round's budget, and refused naming the intent when
+ *   the goal already has its question;
  * - **a declined side-quest is not re-created by another door** (RV-L2) —
  *   `create_exploration_intent` with the question of a side-quest the operator declined is
  *   answered with the decline and its reason, and nothing is created;
@@ -41,6 +46,9 @@ const TARGET = "target-1";
 const GOAL = "goal-fix";
 /** A goal whose round may add two intents, for the budget. */
 const GOAL_BUDGET = "goal-budget";
+/** A goal planned by a chain: one challenger, then the main agent; approval off. */
+const GOAL_CHAIN = "goal-chain";
+const ROUND_CHAIN = "rnd-chain";
 const HOST = { callerScope: operatorScope(TARGET), targetId: TARGET } as const;
 
 const SEEDED: AttemptCaller = {
@@ -72,6 +80,8 @@ const withStore = <A, E>(
 ): Promise<A> => runtime.runPromise(Effect.flatMap(ObservationStore, use));
 
 let plannerUrl = "";
+let challengerUrl = "";
+let challengerToken = "";
 let observationId = "";
 const tokens = new Map<string, string>();
 
@@ -132,12 +142,78 @@ beforeAll(async () => {
           modelId: "gpt-5.6-sol",
           harnessSessionId: `ses_${roundId}`,
         });
+      yield* openStartedGoal(store, HOST, {
+        operationId: "op-open-chain",
+        goalId: GOAL_CHAIN,
+        title: "Each account sees only its own orders, planned by a chain.",
+      });
+      yield* store.openRound(HOST, {
+        goalId: GOAL_CHAIN,
+        roundId: ROUND_CHAIN,
+        budget: 3,
+        harnessInstanceId: null,
+        providerId: null,
+        modelId: null,
+        harnessSessionId: null,
+        chain: {
+          plannerChain: [
+            {
+              definitionId: "challenger",
+              brief: "Look for what the record missed.",
+              pill: { harness: "pi", model: "gpt-6.1-terra", thinking: null },
+            },
+            {
+              definitionId: "main-agent",
+              brief: "",
+              pill: { harness: null, model: null, thinking: null },
+            },
+          ],
+          intentsPerRound: 3,
+          requireApproval: false,
+          endAsNotMetAfter: 2,
+          defaultWorker: {
+            definitionId: "worker",
+            pill: { harness: "pi", model: "gpt-5.6-sol", thinking: null },
+          },
+        },
+      });
+      yield* store.startStage(ROUND_CHAIN, 1, {
+        harnessSessionId: "ses_challenger",
+        instanceId: "pi",
+        providerId: "openai",
+        modelId: "gpt-6.1-terra",
+        thinking: null,
+        message: "the stage's message",
+        givenDrafts: 0,
+        givenSuggestions: 0,
+      });
       return recorded.observationId;
     }),
   );
   plannerUrl = await runtime.runPromise(
     Effect.map(ControlPlaneEndpoint, (endpoint) => endpoint.plannerMcpUrl),
   );
+  challengerUrl = await runtime.runPromise(
+    Effect.map(ControlPlaneEndpoint, (endpoint) => endpoint.challengerMcpUrl),
+  );
+  challengerToken = await runtime.runPromise(
+    Effect.flatMap(McpCredentials, (credentials) =>
+      credentials
+        .issue({
+          _tag: "challenger",
+          targetId: TARGET,
+          goalId: GOAL_CHAIN,
+          roundId: ROUND_CHAIN,
+          stage: 1,
+          roundFence: 0,
+        })
+        .pipe(
+          Scope.provide(grants),
+          Effect.map((issued) => Redacted.value(issued.token)),
+        ),
+    ),
+  );
+  tokens.set(GOAL_CHAIN, await issue(GOAL_CHAIN, ROUND_CHAIN));
   tokens.set(GOAL, await issue(GOAL, "rnd-fix"));
   tokens.set(GOAL_BUDGET, await issue(GOAL_BUDGET, "rnd-budget"));
 });
@@ -392,5 +468,123 @@ describe("the duplicate check keeps case (RV-N1)", () => {
     );
     expect(spaced.data["existing"]).toBe(true);
     expect(spaced.data["intent_id"]).toBe(upper.data["intent_id"]);
+  });
+});
+
+describe("a challenger's side-quest reaches the operator through a draft (RV-M1)", () => {
+  const SIDE_QUEST_WHY =
+    "Profiles are not orders, so it is outside this goal; but bob's address leaked to alice.";
+  const draft = (
+    operationId: string,
+    thesis: string,
+    sideQuestWhy?: string | null,
+  ) =>
+    callWith(challengerUrl, challengerToken, "save_draft", {
+      operation_id: operationId,
+      thesis,
+      conditions: "alice signed in, bob's id known",
+      requests: "GET /api/users/bob as alice",
+      why_new: "No intent of this goal touches profiles.",
+      ...(sideQuestWhy === undefined ? {} : { side_quest_why: sideQuestWhy }),
+    });
+  let sideQuestDraftId = "";
+  let knownDraftId = "";
+  let ordinaryDraftId = "";
+
+  test("a challenger saves a side-quest as a draft with its why, and the main agent reads it marked", async () => {
+    const saved = await draft(
+      "op-draft-sq",
+      "GET /api/users/{id} returns another account's profile.",
+      SIDE_QUEST_WHY,
+    );
+    expect(saved.isError).toBe(false);
+    sideQuestDraftId = String(saved.data["draft_id"]);
+    const known = await draft(
+      "op-draft-known",
+      "GET /api/users/{id} returns another account's email.",
+      "Also profiles.",
+    );
+    knownDraftId = String(known.data["draft_id"]);
+    // "null" and a blank why are an ordinary draft (the optional-nulls rule).
+    const ordinary = await draft(
+      "op-draft-plain",
+      "PUT /orders/{id} changes another account's order.",
+      "null",
+    );
+    ordinaryDraftId = String(ordinary.data["draft_id"]);
+
+    const read = await call("read_drafts", {}, GOAL_CHAIN);
+    const drafts = read.data["drafts"] as Array<Record<string, unknown>>;
+    const byId = (id: string) => drafts.find((each) => each["draft_id"] === id);
+    expect(byId(sideQuestDraftId)?.["side_quest_why"]).toBe(SIDE_QUEST_WHY);
+    expect(byId(ordinaryDraftId)).not.toHaveProperty("side_quest_why");
+  });
+
+  test("promoted, it lands as a proposed side-quest with the challenger's why, though the goal asks no approval, and counts against the budget", async () => {
+    const promoted = await call(
+      "create_exploration_intent",
+      {
+        operation_id: "op-promote-sq",
+        question: "Does GET /api/users/bob return bob's profile to alice?",
+        anchor_observation_ids: [],
+        nodes: [],
+        from_draft_id: sideQuestDraftId,
+      },
+      GOAL_CHAIN,
+    );
+    expect(promoted.isError).toBe(false);
+    expect(promoted.data["status"]).toBe("proposed");
+    expect(promoted.data["intents_added"]).toBe(1);
+    const stored = await withStore((store) =>
+      store.intent(String(promoted.data["intent_id"])),
+    );
+    expect(stored?.status).toBe("proposed");
+    expect(stored?.promotion?.approvalBy).toBe("side_quest");
+    expect(stored?.promotion?.approvalReason).toBe(SIDE_QUEST_WHY);
+    expect(stored?.promotion?.draftId).toBe(sideQuestDraftId);
+  });
+
+  test("a side-quest draft whose question the goal already has is refused naming that intent, and the draft stays unused", async () => {
+    const before = await intentCount(GOAL_CHAIN);
+    const again = await call(
+      "create_exploration_intent",
+      {
+        operation_id: "op-promote-known",
+        question: "Does GET /api/users/bob  return bob's profile to alice?",
+        anchor_observation_ids: [],
+        nodes: [],
+        from_draft_id: knownDraftId,
+      },
+      GOAL_CHAIN,
+    );
+    expect(again.isError).toBe(true);
+    expect(again.data["reason"]).toBe("duplicate");
+    expect(String(again.data["detail"])).toContain("proposed side-quest");
+    expect(await intentCount(GOAL_CHAIN)).toBe(before);
+    const read = await call("read_drafts", {}, GOAL_CHAIN);
+    const drafts = read.data["drafts"] as Array<Record<string, unknown>>;
+    expect(
+      drafts.find((each) => each["draft_id"] === knownDraftId)?.["intent_id"],
+    ).toBeNull();
+  });
+
+  test("an ordinary draft promoted is an ordinary open intent", async () => {
+    const promoted = await call(
+      "create_exploration_intent",
+      {
+        operation_id: "op-promote-plain",
+        question: "Does PUT /orders/{id} change another account's order?",
+        anchor_observation_ids: [],
+        nodes: [],
+        from_draft_id: ordinaryDraftId,
+      },
+      GOAL_CHAIN,
+    );
+    expect(promoted.isError).toBe(false);
+    expect(promoted.data["status"]).toBe("open");
+    const stored = await withStore((store) =>
+      store.intent(String(promoted.data["intent_id"])),
+    );
+    expect(stored?.promotion?.approvalBy).toBeNull();
   });
 });
