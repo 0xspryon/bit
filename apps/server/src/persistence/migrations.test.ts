@@ -1477,6 +1477,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [45, "constraint_sent_by"],
       [46, "ended_goal_proposals"],
       [47, "fact_nodes_goal_reads"],
+      [48, "fact_check_revision"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -2939,7 +2940,8 @@ describe("0028: a worker's own end (bug-forge C3, end_attempt)", () => {
                 name !== "end_inconclusive_reason" &&
                 name !== "end_result" &&
                 name !== "end_marker_results" &&
-                name !== "end_constraint_id",
+                name !== "end_constraint_id" &&
+                name !== "end_outdated_fact_id",
             ),
           kept,
           fresh,
@@ -3604,6 +3606,9 @@ describe("0033: a target's facts (findings loop F2)", () => {
         // 0042's: nor given a constraint, nor ended on one.
         constraints_revision: null,
         end_constraint_id: null,
+        // 0048's: nor started on a named fact's revision, nor ended on an older one.
+        fact_revision: null,
+        end_outdated_fact_id: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -4006,6 +4011,9 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         // 0042's, the same.
         constraints_revision: null,
         end_constraint_id: null,
+        // 0048's, the same.
+        fact_revision: null,
+        end_outdated_fact_id: null,
       })),
     );
     expect(after.attempts.map((row) => row["wind_down_why"])).toEqual([
@@ -5217,6 +5225,9 @@ describe("0042: constraints (surface tree ST3b-2)", () => {
         ...row,
         constraints_revision: null,
         end_constraint_id: null,
+        // 0048's, which the whole chain adds after this migration.
+        fact_revision: null,
+        end_outdated_fact_id: null,
       })),
     );
     expect(after.counts).toEqual([

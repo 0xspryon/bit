@@ -26,6 +26,7 @@ import {
   MarkerResult,
   intentResultPhrase,
   markerLines,
+  outdatedFactLine,
   withInconclusiveReason,
   type Observation,
 } from "@bit/contracts";
@@ -60,6 +61,8 @@ const IntentAttemptWire = Schema.Struct({
   inconclusive_reason: Schema.optionalKey(Schema.String),
   /** The constraint an end `constraint_prohibited` named (surface tree ST3b-2). */
   constraint_id: Schema.optionalKey(Schema.String),
+  /** A fact check's end that disagreed with an earlier version of its fact (ST4 fix 1). */
+  fact_changed_since: Schema.optionalKey(Schema.String),
   /** What it saw of each declared marker; absent when it reported none. */
   marker_results: Schema.optionalKey(Schema.Array(MarkerResult)),
   reason: Schema.NullOr(Schema.String),
@@ -223,6 +226,9 @@ export const readIntent = (
         ...(row.end_constraint_id === null
           ? {}
           : { constraint_id: row.end_constraint_id }),
+        ...(row.end_outdated_fact_id === null
+          ? {}
+          : { fact_changed_since: outdatedFactLine(row.end_outdated_fact_id) }),
         ...(markerResults === undefined
           ? {}
           : { marker_results: markerResults }),
@@ -301,7 +307,7 @@ const intentRecord = (input: {
         attempt.verdict === null
           ? "no verdict from its worker"
           : `${attempt.verdict}${attempt.result === undefined ? "" : ` · ${attempt.result}`}${attempt.inconclusive_reason === undefined ? "" : ` (${attempt.inconclusive_reason}${attempt.constraint_id === undefined ? "" : ` by ${attempt.constraint_id}`})`}`
-      }${attempt.reason === null ? "" : ` — ${oneLine(attempt.reason)}`}`,
+      }${attempt.reason === null ? "" : ` — ${oneLine(attempt.reason)}`}${attempt.fact_changed_since === undefined ? "" : ` (${attempt.fact_changed_since})`}`,
     );
     for (const each of attempt.marker_results ?? [])
       lines.push(

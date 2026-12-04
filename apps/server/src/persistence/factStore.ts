@@ -1037,6 +1037,13 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
    * in the caller's transaction — the one that records the end. A fact that is retired, or
    * no longer exists, is left alone; one already marked takes the newer check. A new
    * revision, and who to tell, as an edit.
+   *
+   * Only the words it checked (ST4 fix 1, RV-M2): `checkedRevision` is the fact's revision
+   * when the attempt started (`attempts.fact_revision`). When the fact's words then are not
+   * its words now — the operator edited it while the check ran — nothing is marked and the
+   * answer is `"outdated"`: the end disagreed with an earlier version. A move, a mark or a
+   * *Keep as is* since changes no word, so the fact is still marked. Null (an attempt from
+   * before `0048`): marked as before.
    */
   const markContradictedWithin = Effect.fnUntraced(function* (input: {
     readonly targetId: string;
@@ -1045,6 +1052,7 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     readonly intentId: string;
     readonly reason: string;
     readonly at: number;
+    readonly checkedRevision: number | null;
   }) {
     const found = yield* inTx(
       selectFact({ targetId: input.targetId, id: input.factId }),
@@ -1052,6 +1060,13 @@ export const makeFactOperations = Effect.fnUntraced(function* (deps: {
     if (Option.isNone(found) || found.value.status !== "approved")
       return undefined;
     const fact = found.value;
+    if (input.checkedRevision !== null) {
+      const checked = yield* inTx(
+        sql<{ body: string | null }>`SELECT body FROM fact_history
+            WHERE fact_id = ${input.factId} AND revision = ${input.checkedRevision}`,
+      );
+      if (checked[0]?.body !== fact.body) return "outdated" as const;
+    }
     const reason = input.reason.replace(/\s+/gu, " ").trim();
     yield* inTx(
       sql`UPDATE facts SET contradicted_by = ${input.attemptId},

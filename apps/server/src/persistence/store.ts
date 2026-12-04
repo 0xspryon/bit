@@ -2550,6 +2550,18 @@ const AttemptRow = Schema.Struct({
    * deletes the constraint: the row then names one that no longer exists.
    */
   end_constraint_id: Schema.NullOr(Schema.String),
+  /**
+   * The revision of the fact its `fact_check` intent names, as the fact stood when it
+   * started (surface tree ST4 fix 1, migration 0048): what a disagreeing end is checked
+   * against before it marks the fact. Null when its intent names no fact, and for an
+   * attempt started before it.
+   */
+  fact_revision: Schema.NullOr(Schema.Int),
+  /**
+   * The fact a disagreeing end did not mark because its words had changed since the attempt
+   * started (0048): the end disagreed with an earlier version. Null otherwise.
+   */
+  end_outdated_fact_id: Schema.NullOr(Schema.String),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -3212,7 +3224,7 @@ const makeStore = Effect.fnUntraced(function* () {
               chain_run, chain_index, worker, resumed_from, definition_id,
               started_automatically, folder, continues_attempt_id, reopen_refused,
               facts_revision, compaction_resend, compaction_handoff_after,
-              worker_observations)
+              worker_observations, fact_revision)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -3225,7 +3237,11 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.folder ?? null}, ${input.continuesAttemptId ?? null},
                     ${input.reopenRefused ?? null}, ${input.factsRevision ?? null},
                     ${compaction.resendState ? 1 : 0}, ${compaction.handOffAfter},
-                    ${input.workerObservations ?? null})
+                    ${input.workerObservations ?? null},
+                    -- The fact its fact_check intent names, as it stands now (ST4 fix 1).
+                    (SELECT MAX(h.revision) FROM fact_history AS h
+                       JOIN intents AS i ON i.fact_id = h.fact_id
+                      WHERE i.id = ${input.intentId}))
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -5288,19 +5304,31 @@ const makeStore = Effect.fnUntraced(function* () {
     if (checked.result === "not_confirmed" && verdict === "negative") {
       const named = yield* sql<{
         fact_id: string | null;
-      }>`SELECT fact_id FROM intents WHERE id = ${worker.intentId}`.pipe(
+        fact_revision: number | null;
+      }>`SELECT i.fact_id AS fact_id, a.fact_revision AS fact_revision
+          FROM intents AS i JOIN attempts AS a ON a.intent_id = i.id
+          WHERE a.id = ${worker.attemptId}`.pipe(
         Effect.mapError(asDatabaseError("transaction")),
       );
       const factId = named[0]?.fact_id ?? null;
-      if (factId !== null)
-        yield* factOperations.markContradictedWithin({
+      // Only the words it checked (ST4 fix 1, RV-M2): a fact the operator edited while the
+      // check ran is not marked, and the end records that it disagreed with an earlier one.
+      if (factId !== null) {
+        const marked = yield* factOperations.markContradictedWithin({
           targetId: worker.targetId,
           factId,
           attemptId: worker.attemptId,
           intentId: worker.intentId,
           reason: checked.reason,
           at: write.endedAt,
+          checkedRevision: named[0]?.fact_revision ?? null,
         });
+        if (marked === "outdated")
+          yield* sql`UPDATE attempts SET end_outdated_fact_id = ${factId}
+              WHERE id = ${worker.attemptId}`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
+      }
     }
     // The intent's history line (subject: the intent), as the chain's events are.
     yield* appendEvent({
@@ -9414,7 +9442,8 @@ const makeStore = Effect.fnUntraced(function* () {
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
               chain_run, chain_index, worker, definition_id, folder, facts_revision,
-              compaction_resend, compaction_handoff_after, worker_observations)
+              compaction_resend, compaction_handoff_after, worker_observations,
+              fact_revision)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -9427,7 +9456,10 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${input.factsRevision ?? null},
                     ${replacementCompaction.resendState ? 1 : 0},
                     ${replacementCompaction.handOffAfter},
-                    ${input.workerObservations ?? null})`.pipe(
+                    ${input.workerObservations ?? null},
+                    (SELECT MAX(h.revision) FROM fact_history AS h
+                       JOIN intents AS i ON i.fact_id = h.fact_id
+                      WHERE i.id = ${replaced.intent_id}))`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           if (input.constraints !== undefined)

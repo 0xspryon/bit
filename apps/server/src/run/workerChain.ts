@@ -120,6 +120,7 @@ export const attemptEndOf = (
       | "end_constraint_id"
       | "end_result"
       | "end_marker_results"
+      | "end_outdated_fact_id"
     >
   >,
   /**
@@ -158,6 +159,11 @@ export const attemptEndOf = (
           : {
               markerResults: storedMarkerResults(row.end_marker_results) ?? [],
             }),
+        // It disagreed with an earlier version of the fact (ST4 fix 1, RV-M2).
+        ...(row.end_outdated_fact_id === null ||
+        row.end_outdated_fact_id === undefined
+          ? {}
+          : { outdatedFactId: row.end_outdated_fact_id }),
       };
 
 const isAttemptResult = Schema.is(AttemptResult);

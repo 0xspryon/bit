@@ -26,6 +26,7 @@ import {
   MAX_TRIAGE_DISMISSALS,
   citedRequestWords,
   observationTriageWords,
+  outdatedFactLine,
   type IntentKind,
   type Observation,
 } from "@bit/contracts";
@@ -201,6 +202,12 @@ export const AttemptWire = Schema.Struct({
        * for any other end. read_constraints lists it while it is approved.
        */
       constraint_id: Schema.optionalKey(Schema.String),
+      /**
+       * A fact check's end that disagreed with an earlier version of its fact (surface tree
+       * ST4 fix 1): the operator changed the fact while it ran, so it is not marked. Absent
+       * for any other end.
+       */
+      fact_changed_since: Schema.optionalKey(Schema.String),
       reason: Schema.String,
       handoff_summary: Schema.NullOr(Schema.String),
       at: Schema.String,
@@ -560,6 +567,11 @@ export const attemptWire = (
           ...(row.end_constraint_id === null
             ? {}
             : { constraint_id: row.end_constraint_id }),
+          ...(row.end_outdated_fact_id === null
+            ? {}
+            : {
+                fact_changed_since: outdatedFactLine(row.end_outdated_fact_id),
+              }),
           // The worker's own words, with bit's tag made inert.
           reason: neutraliseTag(row.end_reason ?? ""),
           handoff_summary:

@@ -15,6 +15,7 @@ import { SqlClient } from "effect/sql";
 
 import { factsInScope, type FactChange } from "./factStore";
 import { multiCaseInput } from "./fixtures";
+import { attemptEndOf } from "../run/workerChain";
 import { sqliteLayer } from "./sql";
 import { ObservationStore, operatorScope, type AttemptCaller } from "./store";
 
@@ -440,7 +441,11 @@ describe("the goal agent's facts", () => {
 });
 
 describe("the contradicted mark", () => {
-  /** A fact-check intent of the goal naming the fact, with its own running attempt. */
+  /**
+   * A fact-check intent of the goal naming the fact, with its own running attempt — started
+   * after the intent names the fact, as a round's intent is, so the attempt records the
+   * fact's revision as it starts (ST4 fix 1).
+   */
   const check = (
     store: Store,
     sql: SqlClient.SqlClient,
@@ -450,12 +455,23 @@ describe("the contradicted mark", () => {
   ) =>
     Effect.gen(function* () {
       const attemptId = `att-${intentId}`;
+      yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at,
+            kind, statement, fact_id)
+          VALUES (${intentId}, ${GOAL}, ${T}, ${`Question of ${intentId}?`}, 1,
+                  'fact_check', 'The statement.', ${factId ?? null})`;
       yield* seed(store, attemptId, intentId);
-      yield* sql`UPDATE intents SET kind = 'fact_check', statement = 'The statement.',
-          fact_id = ${factId ?? null} WHERE id = ${intentId}`;
       yield* name(store, sql, intentId, nodes);
       return caller(attemptId, intentId);
     });
+
+  /** The fact's own row: its mark, whatever its status. */
+  const markOf = (sql: SqlClient.SqlClient, factId: string) =>
+    Effect.map(
+      sql<{
+        contradicted_by: string | null;
+      }>`SELECT contradicted_by FROM facts WHERE id = ${factId}`,
+      (rows) => rows[0]?.contradicted_by ?? null,
+    );
 
   const end = (
     store: Store,
@@ -578,6 +594,105 @@ describe("the contradicted mark", () => {
       "fact.contradicted",
       "fact.edited",
     ]);
+  });
+
+  test("a check marks only the words it checked: one the operator edited while it ran is not marked, and its end says it disagreed with an earlier version (ST4 fix 1, RV-M2)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* tree(store);
+        const fact = yield* store.writeFact(
+          T,
+          "Users are numbered 1..9.",
+          `${HOST}/api/users`,
+        );
+        const stale = yield* check(store, sql, "check-stale", fact.id, [HOST]);
+        const startedAt = (yield* store.loadAttempt(stale.attemptId, T))
+          ?.fact_revision;
+        yield* store.editFact(T, fact.id, "Users are UUIDs.");
+        const revisionBefore = yield* store.factsRevision(T);
+        yield* end(store, stale, "negative", "User 7 exists; ids run past 9.");
+        const row = yield* store.loadAttempt(stale.attemptId, T);
+        return {
+          startedAt,
+          mark: yield* markOf(sql, fact.id),
+          revisionMoved: (yield* store.factsRevision(T)) !== revisionBefore,
+          change: yield* store.contradictionBy(T, stale.attemptId),
+          page: (yield* store.factsForTarget(T)).approved
+            .flatMap((group) => group.facts)
+            .find((each) => each.id === fact.id),
+          outdated: row?.end_outdated_fact_id,
+          end: row === undefined ? undefined : attemptEndOf(row),
+          verdict: row?.end_verdict,
+          events: (yield* store.eventsAfter(0))
+            .filter((event) => event.kind.startsWith("fact."))
+            .map((event) => event.kind),
+          fact: fact.id,
+        };
+      }),
+    );
+    // The revision of the fact's write, recorded as the attempt started.
+    expect(read.startedAt).toBe(1);
+    expect(read.mark).toBeNull();
+    expect(read.revisionMoved).toBe(false);
+    expect(read.change).toBeUndefined();
+    expect(read.page?.body).toBe("Users are UUIDs.");
+    expect(read.page?.contradicted).toBeNull();
+    expect(read.events).toEqual(["fact.written", "fact.edited"]);
+    // The end stands as the worker gave it, and says what it disagreed with.
+    expect(read.verdict).toBe("negative");
+    expect(read.outdated).toBe(read.fact);
+    expect(read.end?.outdatedFactId).toBe(read.fact);
+  });
+
+  test("a change that is not to its words — another fact edited, the fact moved or kept — does not stop a check marking it (ST4 fix 1, RV-M2)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* tree(store);
+        const fact = yield* store.writeFact(
+          T,
+          "Users are numbered.",
+          `${HOST}/api/users`,
+        );
+        const other = yield* store.writeFact(T, "Unrelated.");
+        const running = yield* check(store, sql, "check-moved", fact.id, [
+          HOST,
+        ]);
+        yield* store.editFact(T, other.id, "Still unrelated.");
+        yield* store.moveFact(T, fact.id, HOST);
+        yield* end(store, running, "negative", "User 7 is a UUID.");
+        const row = yield* store.loadAttempt(running.attemptId, T);
+        return {
+          mark: yield* markOf(sql, fact.id),
+          outdated: row?.end_outdated_fact_id,
+          end: row === undefined ? undefined : attemptEndOf(row),
+        };
+      }),
+    );
+    expect(read.mark).toBe("att-check-moved");
+    expect(read.outdated).toBeNull();
+    expect(read.end?.outdatedFactId).toBeUndefined();
+  });
+
+  test("a check that ends disagreeing with a fact the operator retired while it ran marks nothing (ST4 fix 1, RV-L4: the review's mutant r3)", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        yield* tree(store);
+        const fact = yield* store.writeFact(T, "Users are numbered.");
+        const running = yield* check(store, sql, "check-retired", fact.id, [
+          HOST,
+        ]);
+        yield* store.retireFact(T, fact.id);
+        yield* end(store, running, "negative", "User 7 is a UUID.");
+        return {
+          mark: yield* markOf(sql, fact.id),
+          events: (yield* store.eventsAfter(0))
+            .filter((event) => event.kind.startsWith("fact."))
+            .map((event) => event.kind),
+        };
+      }),
+    );
+    expect(read.mark).toBeNull();
+    expect(read.events).toEqual(["fact.written", "fact.retired"]);
   });
 
   test("a fact-check intent names only an approved fact of the target", async () => {

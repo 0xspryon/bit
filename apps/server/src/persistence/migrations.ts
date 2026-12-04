@@ -3537,6 +3537,22 @@ const factNodesAndGoalReads = statements(
 );
 
 /**
+ * `0048`: **a fact check marks only the words it checked** (surface tree ST4 fix 1, RV-M2).
+ *
+ * - **`attempts.fact_revision`**: the revision of the operator fact its `fact_check` intent
+ *   names (`intents.fact_id`), as the fact stood when the attempt started — its newest
+ *   `fact_history` row. Null when its intent names no fact, and for every attempt started
+ *   before this.
+ * - **`attempts.end_outdated_fact_id`**: the fact an end that disagreed with it did *not*
+ *   mark, because the operator had changed its words since the attempt started. The end
+ *   says it disagreed with an earlier version; the fact carries nothing new.
+ */
+const factCheckRevision = statements(
+  `ALTER TABLE attempts ADD COLUMN fact_revision INTEGER`,
+  `ALTER TABLE attempts ADD COLUMN end_outdated_fact_id TEXT REFERENCES facts(id)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3602,6 +3618,7 @@ export const MIGRATIONS: Record<
   "0045_constraint_sent_by": constraintSentBy,
   "0046_ended_goal_proposals": endedGoalProposals,
   "0047_fact_nodes_goal_reads": factNodesAndGoalReads,
+  "0048_fact_check_revision": factCheckRevision,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
