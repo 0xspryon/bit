@@ -6,23 +6,29 @@
  *   and its briefing — the Worker attempt brief or the Next-worker handoff bit used to send as
  *   its first message. A new revision when its intent's question changes or the goal's set
  *   of intents does (an intent added beside it, one taken away).
- * - **Challenger and main agent**: the goal, the whole graph's intents with their statuses,
- *   and the stage's briefing (the round brief, or the challenger stage brief with earlier
- *   drafts). A new revision when an intent is added, reworded or changes status — the
- *   session's own writes excepted (`sessionTasks.ts`).
+ * - **Challenger and main agent**: the goal and the stage's briefing (the round brief, or
+ *   the challenger stage brief with earlier drafts), whose intents are the task's one list
+ *   (ST3c fix 1, RV-9: the graph's intents were listed beside it too, and a realistic goal's
+ *   task then passed what Claude Code reads whole). **One revision for the whole stage**:
+ *   nothing in it follows the graph any more; `list_intents` reads the graph live.
  * - **Butler** (surface tree ST3b-1): the goal and its inbox, built once when the round
  *   opened. **One revision for the whole stage**: nothing in it follows the graph, so the
  *   butler's own stop — which puts a worker's intent back to open a moment after the tool
  *   answered — does not close its gate again.
- * - **Goal agent**: its goal, and the goal's intents for orientation. A new revision when the
- *   goal itself changes: its objective or its status.
+ * - **Goal agent**: its goal, and the goal's intents for orientation, one short line each,
+ *   open and recent ones first, as many as fit what Claude Code reads whole (ST3c fix 1,
+ *   RV-9). A new revision when the goal itself changes: its objective or its status.
  *
  * Every read is bit's state now, read outside any transaction.
  */
 import {
   butlerTaskBody,
   goalTaskBody,
+  intentShortLine,
   plannerTaskBody,
+  rankIntents,
+  readTaskText,
+  TASK_TEXT_MAX_CHARS,
   workerTaskBody,
 } from "@bit/prompts";
 import type { StoredGoal, StoredIntent } from "../persistence/store";
@@ -112,7 +118,10 @@ export const butlerTask = (
     };
   });
 
-/** A planner stage's task: the whole graph's intents and the stage's briefing. */
+/**
+ * A planner stage's task: its goal and the stage's briefing, whose intents are its one list;
+ * one revision for the whole stage (this module's header).
+ */
 export const plannerTask = (
   store: Store,
   input: {
@@ -125,7 +134,6 @@ export const plannerTask = (
 ): Effect.Effect<TaskContent, unknown> =>
   Effect.gen(function* () {
     const goal = yield* store.loadGoal(input.goalId);
-    const intents = yield* store.intentsForGoal(input.goalId);
     return {
       task: plannerTaskBody({
         role: input.role,
@@ -133,17 +141,16 @@ export const plannerTask = (
         roundId: input.roundId,
         stage: input.stage,
         briefing: input.briefing,
-        intents: intents.map(intentView),
       }),
-      fingerprint: fingerprintOf(
-        intents
-          .map((intent) => [intent.intentId, intent.question, intent.status])
-          .sort(),
-      ),
+      fingerprint: fingerprintOf([input.role, input.roundId, input.stage]),
     };
   });
 
-/** A goal agent's task: its goal, and the goal's intents. */
+/**
+ * A goal agent's task: its goal, and the goal's intents one short line each, open and recent
+ * ones first, as many as keep the task's text within {@link TASK_TEXT_MAX_CHARS}; the rest
+ * counted with the read that lists them (ST3c fix 1, RV-9).
+ */
 export const goalAgentTask = (
   store: Store,
   input: { readonly goalId: string; readonly targetName: string },
@@ -151,12 +158,39 @@ export const goalAgentTask = (
   Effect.gen(function* () {
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
-    return {
-      task: goalTaskBody({
+    const nodes = yield* store.intentNodesForGoal(input.goalId);
+    const lines = rankIntents(intents).map((intent) =>
+      intentShortLine({
+        id: intent.intentId,
+        kind: intent.kind,
+        status: intent.status,
+        nodes: nodes.get(intent.intentId),
+        question: intent.question,
+      }),
+    );
+    const body = (count: number) =>
+      goalTaskBody({
         targetName: input.targetName,
         goal: goalView(goal, input.goalId),
-        intents: intents.map(intentView),
-      }),
+        intents: lines.slice(0, count),
+        notListed: lines.length - count,
+      });
+    // As many lines as fit, found by halving; every one when they all do.
+    const fits = (count: number) =>
+      readTaskText(1, body(count)).length <= TASK_TEXT_MAX_CHARS;
+    let count = lines.length;
+    if (!fits(count)) {
+      let fitting = 0;
+      let over = lines.length;
+      while (over - fitting > 1) {
+        const middle = Math.floor((fitting + over) / 2);
+        if (fits(middle)) fitting = middle;
+        else over = middle;
+      }
+      count = fitting;
+    }
+    return {
+      task: body(count),
       fingerprint: fingerprintOf([goal?.title ?? null, goal?.status ?? null]),
     };
   });

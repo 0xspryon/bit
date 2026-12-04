@@ -53,7 +53,9 @@ import {
 import {
   goalTaskBody,
   butlerTaskBody,
+  intentShortLine,
   plannerTaskBody,
+  rankIntents,
   readTaskText,
   taskReadyMessage,
   workerTaskBody,
@@ -218,7 +220,6 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
             roundId: "rnd_sample4",
             stage,
             briefing,
-            intents: SAMPLE_INTENTS,
           }),
         ),
         briefing,
@@ -276,7 +277,9 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
     const task = goalTaskBody({
       targetName: SAMPLE_TARGET,
       goal: SAMPLE_TASK_GOAL,
-      intents: SAMPLE_INTENTS,
+      intents: rankIntents(SAMPLE_INTENTS).map((intent) =>
+        intentShortLine(intent),
+      ),
     });
     return {
       scenario: "Sample goal chat · a new session",

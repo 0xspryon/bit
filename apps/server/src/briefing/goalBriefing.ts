@@ -84,7 +84,10 @@ import { attemptPill, pillText } from "../run/workerChain";
 import {
   BRIEFING_CONSTRAINTS_HEADING,
   briefingTime,
+  intentShortLine,
+  intentsLeftOutLine,
   plannerNotesSection,
+  rankIntents,
   renderPlannerNotes,
 } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
@@ -118,13 +121,15 @@ export const DEFAULT_GOAL_BRIEFING_MAX_CHARS: number = literalDefault(
  * `@anthropic-ai/claude-agent-sdk` 0.3.310; measured in ST3a: a 71.6 KB `read_task` came as a
  * preview, a 30 KB one whole). A planner that read a preview planned from the goal's first
  * lines and missed everything after them. The answer is JSON — the briefing's newlines
- * escaped, and a planner's task lists the goal's intents beside it — so the briefing keeps
- * 14,000 characters below the line for those.
+ * escaped, inside the stage brief's own words and, for a challenger, the earlier stages'
+ * drafts — so the briefing keeps 14,000 characters below the line for those. (A planner's
+ * task no longer lists the intents beside the briefing: ST3c fix 1, RV-9.)
  *
- * **What gives way.** Only the two lists that grow with the goal — the observation index
- * and the open questions — and only when the rest does not fit beside them: each lists the
- * entries that matter most to a planner and counts the rest, naming the read that lists
- * every one ({@link fitLists}). The 320,000-character ceiling still refuses what is left.
+ * **What gives way.** Only the lists that grow with the goal — the observation index, the
+ * open questions and the intents — and only when the rest does not fit beside them: each
+ * lists the entries that matter most to a planner and counts the rest, naming the read
+ * that lists every one ({@link fitLists}). The 320,000-character ceiling still refuses
+ * what is left.
  */
 export const TASK_BRIEFING_MAX_CHARS = 36_000;
 
@@ -688,11 +693,16 @@ export const renderGoalBriefing = (
    * not a set of observations to plan from, and read_intent unfolds it.
    */
   const exploration = briefing.intents.filter(isExploration);
-  lines.push(``, ...renderIntents(exploration, briefing.intents.length));
-  lines.push(...renderFindingIntents(briefing.intents));
-  lines.push(...renderFactChecks(briefing.intents));
-  lines.push(...renderCompleted({ ...briefing, intents: exploration }));
-  lines.push(...renderClosed(exploration));
+  if (briefing.listed?.intentIds !== undefined)
+    // Fitted past its other lists (ST3c fix 1, RV-9): the intents are one list, one line each.
+    lines.push(``, ...renderIntentLines(briefing, briefing.listed.intentIds));
+  else {
+    lines.push(``, ...renderIntents(exploration, briefing.intents.length));
+    lines.push(...renderFindingIntents(briefing.intents));
+    lines.push(...renderFactChecks(briefing.intents));
+    lines.push(...renderCompleted({ ...briefing, intents: exploration }));
+    lines.push(...renderClosed(exploration));
+  }
   lines.push(
     ...(options.running === "lines"
       ? renderRunningLines(briefing)
@@ -950,6 +960,61 @@ const listedQuestions = (briefing: GoalBriefing): readonly OpenQuestion[] => {
   );
 };
 
+/**
+ * The goal's intents as one list, one short line each (ST3c fix 1, RV-9): a briefing fitted
+ * past its other lists shows these, in this order, and counts the rest with the read that
+ * lists them. Every kind and every status is in the one list: the line says which.
+ */
+const renderIntentLines = (
+  briefing: GoalBriefing,
+  ids: readonly string[],
+): readonly string[] => {
+  const byId = new Map(
+    briefing.intents.map((intent) => [intent.intentId, intent] as const),
+  );
+  const shown = ids.flatMap((id) => {
+    const intent = byId.get(id);
+    return intent === undefined ? [] : [intent];
+  });
+  const total = briefing.intents.length;
+  const lines: string[] = [
+    `## Intents (${
+      shown.length === total
+        ? String(total)
+        : `${String(total)}; ${String(shown.length)} listed here`
+    })`,
+    ``,
+    `One line each, open and recent ones first: id · kind · status · node · question.`,
+    ``,
+  ];
+  if (total === 0) lines.push(`- none created yet`);
+  for (const intent of shown)
+    lines.push(
+      intentShortLine({
+        id: intent.intentId,
+        kind: intent.kind,
+        status: withInconclusiveReason(
+          intent.status,
+          intent.inconclusiveReason,
+        ),
+        nodes: intent.nodes,
+        question: intent.question,
+        heldOpen: intent.triagePending !== undefined,
+      }),
+    );
+  if (shown.length < total)
+    lines.push(``, intentsLeftOutLine(total - shown.length));
+  return lines;
+};
+
+/**
+ * How many observations and open questions a fitted briefing lists at the least (ST3c fix 1,
+ * RV-9), or every one when it has fewer: the fit never empties them to make room for the
+ * intents.
+ */
+export const OBSERVATION_FLOOR = 30;
+export const QUESTION_FLOOR = 15;
+
 /** Open questions by what a planner most needs listed: open ones first, newest first. */
 const QUESTION_RANK: Readonly<Record<OpenQuestion["status"], number>> = {
   uninvestigated: 0,
@@ -959,16 +1024,25 @@ const QUESTION_RANK: Readonly<Record<OpenQuestion["status"], number>> = {
 };
 
 /**
- * A briefing whose two long lists are cut to fit `maxChars` (ST3c, item 9), or the briefing
- * as it was when it fits whole. `measure` is the length of the longest text it renders to.
+ * A briefing whose long lists are cut to fit `maxChars` (ST3c, item 9), or the briefing as
+ * it was when it fits whole. `measure` is the length of the longest text it renders to.
  *
- * Both lists keep the same share of their entries — the largest share that fits, found by
- * halving — each by rank: an observation new since the last round first, then one held open
- * or contested, then one nothing supersedes, newest first within each; an open question
- * still open first (uninvestigated, then undecided, then scheduled, then the ones addressed
- * with evidence), newest first. Listed entries keep their order. When nothing of either
- * list fits, both list none and the rest of the briefing is what it is: the task's size is
- * logged where it is read (`agent/sessionTasks.ts`).
+ * In three steps, each taken only when the one before cannot fit (ST3c fix 1, RV-9):
+ *
+ * 1. The intents as they are. The observation index and the open questions keep the same
+ *    share of their entries — the largest share that fits, found by halving — and never
+ *    fewer than {@link OBSERVATION_FLOOR} and {@link QUESTION_FLOOR}.
+ * 2. The intents as one list, one short line each, every one listed; the two lists as in 1.
+ * 3. That one list cut, open and recent ones first, to as many as fit beside the two lists
+ *    at their floors.
+ *
+ * Each list keeps its entries by rank: an observation new since the last round first, then
+ * one held open or contested, then one nothing supersedes, newest first within each; an
+ * open question still open first (uninvestigated, then undecided, then scheduled, then the
+ * ones addressed with evidence), newest first; an intent not concluded first, newest first.
+ * Listed observations and questions keep their order. When even step 3 lists no intent and
+ * does not fit, the briefing is what it is: the task's size is logged where it is read
+ * (`agent/sessionTasks.ts`).
  */
 export const fitLists = (
   briefing: GoalBriefing,
@@ -1001,29 +1075,48 @@ export const fitLists = (
         b.at - a.at,
     )
     .map(({ question }) => question.address);
-  const withShare = (share: number): GoalBriefing => ({
+  const intents = rankIntents(briefing.intents).map(
+    (intent) => intent.intentId,
+  );
+  const listedWith = (share: number, intentCount?: number): GoalBriefing => ({
     ...briefing,
     listed: {
       observationIds: observations.slice(
         0,
-        Math.floor(observations.length * share),
+        Math.max(OBSERVATION_FLOOR, Math.floor(observations.length * share)),
       ),
       questionAddresses: questions.slice(
         0,
-        Math.floor(questions.length * share),
+        Math.max(QUESTION_FLOOR, Math.floor(questions.length * share)),
       ),
+      ...(intentCount === undefined
+        ? {}
+        : { intentIds: intents.slice(0, intentCount) }),
     },
   });
-  // The largest share that fits, to one entry in a thousand of the longer list.
-  let fits = 0;
-  let over = 1;
-  const step = 1 / Math.max(1_000, observations.length, questions.length);
-  while (over - fits > step) {
-    const share = (fits + over) / 2;
-    if (measure(withShare(share)) <= maxChars) fits = share;
-    else over = share;
+  const fits = (fitted: GoalBriefing): boolean => measure(fitted) <= maxChars;
+  // Steps 1 and 2: the largest share that fits, to one entry in a thousand of the longer list.
+  for (const intentCount of [undefined, intents.length]) {
+    if (!fits(listedWith(0, intentCount))) continue;
+    let fitting = 0;
+    let over = 1;
+    const step = 1 / Math.max(1_000, observations.length, questions.length);
+    while (over - fitting > step) {
+      const share = (fitting + over) / 2;
+      if (fits(listedWith(share, intentCount))) fitting = share;
+      else over = share;
+    }
+    return listedWith(fitting, intentCount);
   }
-  return withShare(fits);
+  // Step 3: as many intents as fit beside the two lists at their floors.
+  let fitting = 0;
+  let over = intents.length;
+  while (over - fitting > 1) {
+    const count = Math.floor((fitting + over) / 2);
+    if (fits(listedWith(0, count))) fitting = count;
+    else over = count;
+  }
+  return listedWith(0, fitting);
 };
 
 /** "1 observation", "3 observations". */
