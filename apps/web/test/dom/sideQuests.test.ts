@@ -7,7 +7,11 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { SIDE_QUEST_WIDEN_HINT, type IntentView } from "@bit/contracts";
+import {
+  SIDE_QUEST_WIDEN_HINT,
+  type GoalView,
+  type IntentView,
+} from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
 import { attentionLine } from "../../src/lib/goalFormat";
@@ -225,18 +229,10 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     ).toBe("Needs your attention · 1 question · 2 side-quests waiting for you");
   });
 
-  test("the Goals list says so on a running and a paused goal; an ended goal's row says nothing", async () => {
+  /** The Goals list with one goal, as the server sends it; the text of that goal's row. */
+  const goalsListRow = async (goal: GoalView): Promise<string> => {
     const fake = new FakeServer();
-    const waiting = {
-      attention: { needed: true, reasons: ["side_quests" as const] },
-      sideQuestsWaiting: 1,
-    };
-    const goals = [
-      goalView({ goalId: "g_run", status: "running", ...waiting }),
-      goalView({ goalId: "g_pause", status: "paused", ...waiting }),
-      goalView({ goalId: "g_end", status: "ended", sideQuestsWaiting: 1 }),
-    ];
-    fake.onGoals = () => ok({ goals });
+    fake.onGoals = () => ok({ goals: [goal] });
     const app = new App(fake, new FakeCountdown());
     app.password = "correct-horse";
     await app.connect();
@@ -245,18 +241,41 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     mounted.push(mountInto(Target, { app }));
     await settle();
     await settle();
-    // An ended goal's row may be filtered out of the list: then it says nothing either.
-    const rowText = (goalId: string) =>
-      text(
-        document.querySelector(`#goal-title-${goalId}`)?.closest("tr") ?? null,
-      );
-    expect(rowText("g_run")).toContain(
-      "Needs your attention · 1 side-quest waiting for you",
+    const row = document
+      .querySelector(`#goal-title-${goal.goalId}`)
+      ?.closest("tr");
+    // The row must be there: a missing row would say nothing and pass for the wrong reason.
+    expect(row).toBeDefined();
+    expect(row).not.toBeNull();
+    return text(row ?? null);
+  };
+  const waiting = {
+    attention: { needed: true, reasons: ["side_quests" as const] },
+    sideQuestsWaiting: 1,
+  };
+
+  test("a running goal's row says a side-quest is waiting for you", async () => {
+    expect(
+      await goalsListRow(
+        goalView({ goalId: "g_run", status: "running", ...waiting }),
+      ),
+    ).toContain("Needs your attention · 1 side-quest waiting for you");
+  });
+
+  test("a paused goal's row says so too", async () => {
+    expect(
+      await goalsListRow(
+        goalView({ goalId: "g_pause", status: "paused", ...waiting }),
+      ),
+    ).toContain("Needs your attention · 1 side-quest waiting for you");
+  });
+
+  test("an ended goal's row says nothing, though its side-quest is still proposed", async () => {
+    const row = await goalsListRow(
+      goalView({ goalId: "g_end", status: "ended", sideQuestsWaiting: 1 }),
     );
-    expect(rowText("g_pause")).toContain(
-      "Needs your attention · 1 side-quest waiting for you",
-    );
-    expect(rowText("g_end")).not.toContain("Needs your attention");
+    expect(row).toContain("Ended");
+    expect(row).not.toContain("Needs your attention");
   });
 
   test("on the goal, the Intents tab counts the side-quests waiting; the Chat tab has no dot for them", async () => {

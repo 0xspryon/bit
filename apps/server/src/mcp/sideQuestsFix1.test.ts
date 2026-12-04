@@ -602,79 +602,96 @@ describe("a challenger's side-quest reaches the operator through a draft (RV-M1)
   });
 });
 
-describe("a waiting side-quest raises Needs your attention (RV-M2)", () => {
-  const GOAL_ATTENTION = "goal-attention";
-  test("running and paused, beside more open intents than it, it asks for the operator; ended, nothing does and it stays proposed", async () => {
+describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per state", () => {
+  /**
+   * A goal with three intents of its own and one side-quest proposed beside them: the
+   * side-quest is a quarter of what is unsettled, below the half that "approvals" asks for,
+   * so only the side-quest reason can raise the flag. Returns the side-quest's intent id.
+   */
+  const goalWithSideQuest = async (goalId: string): Promise<string> => {
+    const roundId = `rnd-${goalId}`;
     await withStore((store) =>
       Effect.gen(function* () {
         yield* openStartedGoal(store, HOST, {
-          operationId: "op-open-attention",
-          goalId: GOAL_ATTENTION,
+          operationId: `op-open-${goalId}`,
+          goalId,
           title: "A goal with one side-quest beside its own work.",
         });
         yield* store.openRound(HOST, {
-          goalId: GOAL_ATTENTION,
-          roundId: "rnd-attention",
+          goalId,
+          roundId,
           budget: 5,
           harnessInstanceId: "pi",
           providerId: "openai",
           modelId: "gpt-5.6-sol",
-          harnessSessionId: "ses_rnd-attention",
+          harnessSessionId: `ses_${roundId}`,
         });
       }),
     );
-    tokens.set(GOAL_ATTENTION, await issue(GOAL_ATTENTION, "rnd-attention"));
+    tokens.set(goalId, await issue(goalId, roundId));
     for (const [n, question] of [
       [1, "Does GET /orders/{id} return another account's order?"],
       [2, "Does PUT /orders/{id} change another account's order?"],
       [3, "Is the order export limited to the caller?"],
     ] as const)
       expect(
-        (await create(`op-att-${String(n)}`, question, GOAL_ATTENTION)).isError,
+        (await create(`op-${goalId}-${String(n)}`, question, goalId)).isError,
       ).toBe(false);
-    const goalNow = () => withStore((store) => store.loadGoal(GOAL_ATTENTION));
-    expect((await goalNow())?.attention).toEqual({
+    expect((await goalNow(goalId))?.attention).toEqual({
       needed: false,
       reasons: [],
     });
-
     const proposed = await propose(
-      "op-att-sq",
+      `op-${goalId}-sq`,
       "Does GET /api/users/bob return bob's profile to alice?",
-      { goalId: GOAL_ATTENTION },
+      { goalId },
     );
     expect(proposed.data["status"]).toBe("proposed");
-    const running = await goalNow();
+    return String(proposed.data["intent_id"]);
+  };
+  const goalNow = (goalId: string) =>
+    withStore((store) => store.loadGoal(goalId));
+
+  test("running: one side-quest beside three open intents asks for the operator, as side-quests, not approvals", async () => {
+    await goalWithSideQuest("goal-att-running");
+    const running = await goalNow("goal-att-running");
     expect(running?.status).toBe("running");
     expect(running?.sideQuestsWaiting).toBe(1);
     expect(running?.attention).toEqual({
       needed: true,
       reasons: ["side_quests"],
     });
+  });
 
-    await withStore((store) => store.setGoalPaused(HOST, GOAL_ATTENTION, true));
-    const paused = await goalNow();
+  test("paused: the same side-quest still asks for the operator", async () => {
+    await goalWithSideQuest("goal-att-paused");
+    await withStore((store) =>
+      store.setGoalPaused(HOST, "goal-att-paused", true),
+    );
+    const paused = await goalNow("goal-att-paused");
     expect(paused?.status).toBe("paused");
+    expect(paused?.sideQuestsWaiting).toBe(1);
     expect(paused?.attention).toEqual({
       needed: true,
       reasons: ["side_quests"],
     });
+  });
 
+  test("ended: nothing asks for the operator, and the side-quest stays proposed (0046)", async () => {
+    const intentId = await goalWithSideQuest("goal-att-ended");
     await withStore((store) =>
       store.endGoal(HOST, {
-        operationId: "op-end-attention",
-        goalId: GOAL_ATTENTION,
+        operationId: "op-end-goal-att-ended",
+        goalId: "goal-att-ended",
         status: "ended",
         endedBy: "operator",
         reason: "",
       }),
     );
-    const ended = await goalNow();
+    const ended = await goalNow("goal-att-ended");
     expect(ended?.attention).toEqual({ needed: false, reasons: [] });
     expect(ended?.sideQuestsWaiting).toBe(1);
-    const stillProposed = await withStore((store) =>
-      store.intent(String(proposed.data["intent_id"])),
-    );
+    const stillProposed = await withStore((store) => store.intent(intentId));
     expect(stillProposed?.status).toBe("proposed");
   });
 });
