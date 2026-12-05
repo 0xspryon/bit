@@ -30,6 +30,10 @@
  * reader**: an agent that lost its cursor (a compaction) reads without one and gets the
  * whole node, which is correct.
  *
+ * A read returns at most {@link NODE_READ_MAX} lines, the oldest first, and when more
+ * remain its `next` says how many, that they are the newer ones, and the exact call for
+ * them (ST5 F3: readers that stopped at the first page missed the node's newest work).
+ *
  * ## Lines, not records
  *
  * An observation is returned as the one line the planner's briefing names it by
@@ -56,6 +60,7 @@ import type { CallerContext, ObservationStore } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { McpInvocation } from "./invocation";
 import { LINKED_GOAL_LINE } from "../briefing/readable";
+import { morePageLine } from "./paging";
 
 /** How many lines one read returns at most; the rest come with the next cursor. */
 export const NODE_READ_MAX = 100;
@@ -150,6 +155,11 @@ export const NodeObservationsOutcome = Schema.Struct({
    * was returned it is the cursor that was passed, or 0.
    */
   cursor: Schema.Int,
+  /**
+   * When more remain than this answer carries: one line saying how many, that they are the
+   * newer ones, and the exact call that returns them (ST5 F3); null when nothing remains.
+   */
+  next: Schema.NullOr(Schema.String),
   observations: Schema.Array(NodeObservationLine),
   /**
    * A node read only: the nodes directly under this one that hold observations, on them or
@@ -172,11 +182,14 @@ const READ_NODE_LINES = [
   "path is a node's path exactly as bit prints it. A path that names no node is refused",
   "with the nearest paths that exist.",
   "",
-  "The answer gives total (how many the node holds), new_since_cursor, returned, and",
+  "The answer gives total (how many the node holds), new_since_cursor, returned and",
   "cursor. Keep the cursor: pass it as since on your next read of the same path and you",
   "get only what was recorded after it. Without since you get everything, which is also",
-  "what to do when you no longer have the cursor. When returned is less than",
-  "new_since_cursor, read again with since set to the cursor for the next ones.",
+  "what to do when you no longer have the cursor.",
+  "",
+  `One answer carries at most ${String(NODE_READ_MAX)} lines, the OLDEST first. When more remain, next says`,
+  "how many — they are the NEWER observations, the latest work on the node — and gives",
+  "the exact call that returns them; next is null when nothing remains.",
   "",
   "A read with since shows NEW observations and nothing else. It does not show that an",
   "observation you already have was dismissed since, or is now marked superseded, nor",
@@ -204,8 +217,9 @@ const READ_ANCESTOR_LINES = [
   "read; each line names the one it is recorded on. A host has no ancestor: nothing is",
   "returned.",
   "",
-  "total, new_since_cursor, returned and cursor work as in read_node_observations, and",
-  "this read has its own cursor: keep it apart from the node's. As there, a read with",
+  "total, new_since_cursor, returned, cursor and next work as in read_node_observations",
+  "— oldest first, and next names the call for the newer ones that remain — and this",
+  "read has its own cursor: keep it apart from the node's. As there, a read with",
   "since shows new observations only: a dismissal, a superseded mark, or what an",
   "operator's merge brought onto an ancestor, needs a read without since.",
   "",
@@ -541,6 +555,8 @@ export const surfaceReads = (
       const fresh =
         since === undefined ? all : all.filter((row) => row.sequence > since);
       const returned = fresh.slice(0, NODE_READ_MAX);
+      const cursor = returned.at(-1)?.sequence ?? since ?? 0;
+      const remaining = fresh.length - returned.length;
       return {
         goal_id: scope.goalId,
         path: found.node.path,
@@ -548,7 +564,16 @@ export const surfaceReads = (
         total: all.length,
         new_since_cursor: fresh.length,
         returned: returned.length,
-        cursor: returned.at(-1)?.sequence ?? since ?? 0,
+        cursor,
+        // The newer ones a reader that stops here would miss, and the call for them (ST5 F3).
+        next:
+          remaining === 0
+            ? null
+            : morePageLine(
+                remaining,
+                "observation",
+                `${input.ancestors ? "read_ancestor_observations" : "read_node_observations"}(path: ${JSON.stringify(found.node.path)}${depth === undefined ? "" : `, depth: ${String(depth)}`}, since: ${String(cursor)})`,
+              ),
         observations: returned.map((row) => ({
           observation_id: row.observationId,
           sequence: row.sequence,

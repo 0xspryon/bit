@@ -5222,6 +5222,10 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     expect(idsOf(first)).toEqual(ids.slice(0, NODE_READ_MAX));
     const lines = first.data["observations"] as Array<Record<string, unknown>>;
     expect(first.data["cursor"]).toBe(lines.at(-1)?.["sequence"]);
+    // A cut read says so plainly: how many more, that they are newer, the exact call (ST5 F3).
+    expect(first.data["next"]).toBe(
+      `${String(count - NODE_READ_MAX)} more observations are not in this answer, all newer than the ones here (this read lists the oldest first): call read_node_observations(path: "${REPORTS}", since: ${String(first.data["cursor"])}) for the next page.`,
+    );
 
     const second = await callWorker("read_node_observations", {
       path: REPORTS,
@@ -5240,6 +5244,10 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     });
     expect(countsOf(third)).toEqual([count, 5, 5]);
     expect(idsOf(third)).toEqual(ids.slice(NODE_READ_MAX * 2));
+    expect(second.data["next"]).toContain(
+      "5 more observations are not in this answer",
+    );
+    expect(third.data["next"]).toBeNull();
 
     const fourth = await callWorker("read_node_observations", {
       path: REPORTS,
@@ -5255,6 +5263,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       depth: 1,
     });
     expect(countsOf(above)).toEqual([0, 0, 0]);
+    expect(above.data["next"]).toBeNull();
   });
 
   test("read_surface never lists a level in part: the 80 nodes under a host that do not fit are one line that counts them and names the call that lists them, the hosts after it keep their lines, every node is listed or counted, and the answer goes out once (ST2 review 2, F2; surface tree ST3a, ruling 6)", async () => {

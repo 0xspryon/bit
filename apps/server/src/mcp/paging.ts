@@ -79,6 +79,20 @@ export const limitArg = (value: unknown): number | undefined | "invalid" => {
 export const limitRefusal = (value: unknown): string =>
   `limit is a whole number from 1 to ${String(LIST_PAGE_MAX)}, and ${JSON.stringify(value)} is not one; leave it out for a page of ${String(LIST_PAGE_DEFAULT)}. Nothing was read.`;
 
+/**
+ * The one line a read that stopped before the end answers (ST5 F3): how many more there
+ * are, that they are the **newer** ones — every read here lists the oldest first, so what a
+ * reader that stops early misses is the newest work — and the exact call that returns the
+ * next page. ST5 measured every planner and Sonnet 5.5 worker stopping at a node read's
+ * first page while the answer said only `returned` against `new_since_cursor`.
+ */
+export const morePageLine = (
+  remaining: number,
+  what: "observation" | "intent" | "question",
+  call: string,
+): string =>
+  `${String(remaining)} more ${what}${remaining === 1 ? " is" : "s are"} not in this answer, ${remaining === 1 ? "newer" : "all newer"} than the ones here (this read lists the oldest first): call ${call} for the next page.`;
+
 /** Below this a text is not cut to fit a page: the entry is long for another reason. */
 const CUT_LEAST = 400;
 
