@@ -4686,6 +4686,7 @@ describe("what a goal refusal is allowed to claim", () => {
     pendingCriticalActions: 0,
     triagePending: 0,
     sideQuestsWaiting: 0,
+    proposalsDeclined: 0,
     unknownOutcomes: 0,
     intentStatus: {
       proposed: 0,

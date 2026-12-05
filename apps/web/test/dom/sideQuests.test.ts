@@ -270,6 +270,16 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     ).toContain("Needs your attention · 1 side-quest waiting for you");
   });
 
+  test("the Goals list counts a declined proposal as declined, apart from a rejected intent (fix 2, RV2-N3)", async () => {
+    const base = goalView({ goalId: "g_declined" });
+    const row = await goalsListRow({
+      ...base,
+      intentStatus: { ...base.intentStatus, open: 1, rejected: 2 },
+      proposalsDeclined: 1,
+    });
+    expect(row).toContain("1 open · 1 declined · 1 rejected");
+  });
+
   test("an ended goal's row says its side-quest waits for you to decline (fix 2, RV2-M1)", async () => {
     for (const status of ["ended", "completed_met"] as const) {
       const row = await goalsListRow(

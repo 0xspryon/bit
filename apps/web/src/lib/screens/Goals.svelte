@@ -179,7 +179,13 @@
             goal.intentStatus.completedInconclusive +
             goal.intentStatus.completedNegative,
         ],
-        ["rejected", goal.intentStatus.rejected],
+        // A proposal the operator declined is "declined", as its Intents tab row says (F8b
+        // fix 2, RV2-N3); an open intent the operator stopped stays "rejected".
+        ["declined", goal.proposalsDeclined ?? 0],
+        [
+          "rejected",
+          goal.intentStatus.rejected - (goal.proposalsDeclined ?? 0),
+        ],
       ] as const
     )
       .filter(([, count]) => count > 0)

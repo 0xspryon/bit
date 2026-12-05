@@ -932,6 +932,10 @@ const goalViewOf = (
   ...(goal.sideQuestsWaiting > 0
     ? { sideQuestsWaiting: goal.sideQuestsWaiting }
     : {}),
+  // Proposals the operator declined (F8b fix 2): the Goals list's "declined".
+  ...(goal.proposalsDeclined > 0
+    ? { proposalsDeclined: goal.proposalsDeclined }
+    : {}),
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,

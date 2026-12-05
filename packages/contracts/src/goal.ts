@@ -299,6 +299,12 @@ export const GoalView = Schema.Struct({
    */
   sideQuestsWaiting: Schema.optionalKey(Schema.Int),
   /**
+   * Of {@link intentStatus}'s `rejected`, the proposals the operator declined (findings loop
+   * F8b fix 2): rejected while still proposed, a side-quest or not. The Goals list counts
+   * them as "declined", the word the Intents tab gives each. Absent: none.
+   */
+  proposalsDeclined: Schema.optionalKey(Schema.Int),
+  /**
    * Open intents whose newest attempt ended with its outcome unknown (`uncertain`): a
    * server stop or a restart's recovery could not learn how it ended, and nothing has run
    * since. What the Goals list row and the Overview say until the operator resumes or

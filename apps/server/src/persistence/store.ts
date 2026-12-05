@@ -1184,6 +1184,11 @@ export interface StoredGoal {
   /** Side-quests of the goal still proposed: the operator's to approve or decline (F8b). */
   readonly sideQuestsWaiting: number;
   /**
+   * Of the goal's `rejected` intents, those the operator declined while they were proposed
+   * (F8b fix 2, RV2-N3): the Goals list says "declined" for them, as the Intents tab does.
+   */
+  readonly proposalsDeclined: number;
+  /**
    * Open intents whose newest attempt ended `uncertain` (bug-forge C1 fix 1, M1): nothing
    * has superseded an outcome bit could not learn, so they wait on the operator's look.
    */
@@ -2154,6 +2159,7 @@ const GoalRow = Schema.Struct({
   pending_critical_count: Schema.Int,
   triage_pending_count: Schema.Int,
   side_quest_count: Schema.Int,
+  declined_count: Schema.Int,
   unknown_outcome_count: Schema.Int,
   pinned: Schema.Int,
   updated_at: Schema.Finite,
@@ -2222,6 +2228,10 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        AND intents.status = 'proposed'
        AND json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
     ) AS side_quest_count,
+    (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
+       AND intents.status = 'rejected'
+       AND json_extract(intents.rejection, '$.from') = 'proposed'
+    ) AS declined_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status IN ('open', 'claimed')
        AND (SELECT latest.status FROM attempts AS latest
@@ -2303,6 +2313,7 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
     pendingCriticalActions: row.pending_critical_count,
     triagePending: row.triage_pending_count,
     sideQuestsWaiting: row.side_quest_count,
+    proposalsDeclined: row.declined_count,
     unknownOutcomes: row.unknown_outcome_count,
     updatedAt: row.updated_at,
   };

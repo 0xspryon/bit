@@ -1017,3 +1017,53 @@ describe("the duplicate check ignores the punctuation that ends a question (fix 
     expect(other.data["existing"]).toBe(false);
   });
 });
+
+describe("the Goals list's declined count (fix 2, RV2-N3)", () => {
+  test("a proposal declined is counted apart from an open intent rejected", async () => {
+    const goalId = "goal-declined-count";
+    const round = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* openStartedGoal(store, HOST, {
+          operationId: `op-open-${goalId}`,
+          goalId,
+          title: "A goal with a declined side-quest and a rejected intent.",
+        });
+        yield* store.openRound(HOST, {
+          goalId,
+          roundId: `rnd-${goalId}`,
+          budget: 5,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          harnessSessionId: `ses_rnd-${goalId}`,
+        });
+        return `rnd-${goalId}`;
+      }),
+    );
+    tokens.set(goalId, await issue(goalId, round));
+    const own = await create(
+      "op-dc-own",
+      "Is the order list paginated?",
+      goalId,
+    );
+    const side = await propose(
+      "op-dc-side",
+      "Does GET /api/users/erin return erin's phone to alice?",
+      { goalId },
+    );
+    for (const [n, intentId] of [
+      [1, own.data["intent_id"]],
+      [2, side.data["intent_id"]],
+    ] as const)
+      await withStore((store) =>
+        store.rejectIntent(HOST, {
+          operationId: `op-dc-reject-${String(n)}`,
+          intentId: String(intentId),
+          reason: "Not now.",
+        }),
+      );
+    const goal = await withStore((store) => store.loadGoal(goalId));
+    expect(goal?.intentStatus.rejected).toBe(2);
+    expect(goal?.proposalsDeclined).toBe(1);
+  });
+});
