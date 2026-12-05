@@ -10458,6 +10458,36 @@ const makeStore = Effect.fnUntraced(function* () {
     },
   );
 
+  const selectDimensionText = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      observationId: Schema.String,
+      position: Schema.Int,
+    }),
+    Result: Schema.Struct({ text: Schema.String }),
+    execute: (request) =>
+      sql`SELECT text FROM observation_dimensions
+          WHERE observation_id = ${request.observationId}
+            AND position = ${request.position}`,
+  });
+
+  /**
+   * The words of one dimension by its address, whatever has become of the observation that
+   * raised it — dismissed included, which {@link dimensionsForGoal} leaves out (Follow-ups
+   * D, RV-N2): an intent declared for it keeps the question it was made for. `undefined`
+   * for an address that names no dimension.
+   */
+  const dimensionText = Effect.fn("ObservationStore.dimensionText")(function* (
+    address: string,
+  ) {
+    const parsed = parseDimensionAddress(address);
+    if (parsed === undefined) return undefined;
+    const row = yield* selectDimensionText({
+      observationId: parsed.observationId,
+      position: parsed.index,
+    }).pipe(Effect.mapError(lift("observation_dimensions", address)));
+    return Option.isSome(row) ? row.value.text : undefined;
+  });
+
   const selectSchedulesForGoal = SqlSchema.findAll({
     Request: Schema.String,
     Result: Schema.Struct({
@@ -14809,6 +14839,7 @@ const makeStore = Effect.fnUntraced(function* () {
     observationsForGoal,
     dimensionLinksForGoal,
     dimensionsForGoal,
+    dimensionText,
     dimensionSchedulesForGoal,
     currentSequence,
     currentEventSequence,
@@ -15495,6 +15526,9 @@ export class ObservationStore extends Context.Service<
         readonly StoredDimension[],
         DatabaseError | StoredRowError
       >;
+      readonly dimensionText: (
+        address: string,
+      ) => Effect.Effect<string | undefined, DatabaseError | StoredRowError>;
       readonly dimensionSchedulesForGoal: (
         goalId: string,
       ) => Effect.Effect<

@@ -1035,13 +1035,13 @@ describe("the graph reads", () => {
     });
     expect(question.isError).toBe(true);
     expect(String(question.data["detail"])).toBe(
-      "'no-such-address' is not a question of goal goal-1: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.",
+      "'no-such-address' is not a question of goal goal-1: after takes the cursor a page answered, and a cursor cannot be guessed. If a page answered it, what it named has been dismissed since. Leave it out for the first page. Nothing was read.",
     );
     // An observation id, not a number a model can make up (ST4b fix 1, RV-L2).
     const cursor = await callPlanner("list_observations", { after: "211" });
     expect(cursor.isError).toBe(true);
     expect(String(cursor.data["detail"])).toBe(
-      "'211' is not an observation of goal goal-1 or of a goal it reads: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.",
+      "'211' is not an observation of goal goal-1 or of a goal it reads: after takes the cursor a page answered, and a cursor cannot be guessed. If a page answered it, what it named has been dismissed since. Leave it out for the first page. Nothing was read.",
     );
     // Over 100 is refused, not clamped without a word (RV-N4).
     const over = await callPlanner("list_observations", { limit: 150 });
@@ -4672,7 +4672,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const unread = await create("op-nodes-made", [ORDERS]);
     expect(unread.data["reason"]).toBe("unread");
     expect(String(unread.data["detail"])).toBe(
-      `Read ${ORDERS} first: call read_node_observations with that path in this round, then send this call again. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
+      `Read what this node holds first, then send this call again. ${ORDERS}: not read in this round (it holds 2 observations); call read_node_observations(path: "${ORDERS}"). A node counts once every observation on it was returned to you in this round: a read whose since skipped older ones, or a page whose next you did not follow, leaves some unread. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
     );
 
     // A worker's read, and a challenger's, are theirs: neither is this round's.
@@ -4697,7 +4697,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const two = await create("op-nodes-made", [ORDERS, NODE_HOST, CART]);
     expect(two.data["reason"]).toBe("unread");
     expect(String(two.data["detail"])).toContain(
-      `Read ${NODE_HOST}; ${CART} first: call read_node_observations with each of those paths in this round`,
+      `Read what these nodes hold first, then send this call again. ${NODE_HOST}: not read in this round (it holds 1 observation); call read_node_observations(path: "${NODE_HOST}"). ${CART}: not read in this round (it holds 1 observation); call read_node_observations(path: "${CART}"). A node counts once`,
     );
 
     // An ancestor read answers for each ancestor it returned — the host among them — and
@@ -4713,7 +4713,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     expect(afterAbove.isError).toBe(true);
     expect(afterAbove.data["reason"]).toBe("unread");
     expect(String(afterAbove.data["detail"])).toBe(
-      `Read ${CART} first: call read_node_observations with that path in this round, then send this call again. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
+      `Read what this node holds first, then send this call again. ${CART}: not read in this round (it holds 1 observation); call read_node_observations(path: "${CART}"). A node counts once every observation on it was returned to you in this round: a read whose since skipped older ones, or a page whose next you did not follow, leaves some unread. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
     );
     // The node's own read is what it takes.
     await callPlanner("read_node_observations", { path: CART }, token);
@@ -5138,7 +5138,7 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
       for (const tool of [node, above])
         expect(
           (tool?.description ?? "").includes(
-            "An intent can name a node only after read_node_observations returned for that node's path to you in this round. read_ancestor_observations counts for the ancestors it returned (nodes_read), not for the node whose path you passed.",
+            "An intent can name a node only after read_node_observations returned EVERY observation that node holds to you in this round: a read without since, following next until it is null. A since that skipped older ones, or a page whose next you did not follow, leaves the node unread. read_ancestor_observations counts for the ancestors it returned (nodes_read), not for the node whose path you passed.",
           ),
         ).toBe(planner);
       // What a cursor does not show (ST2 review 1, L3), on both reads and on since itself.
@@ -5281,6 +5281,280 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     });
     expect(countsOf(above)).toEqual([0, 0, 0]);
     expect(above.data["next"]).toBeNull();
+  });
+
+  test("a paging argument sent under a name the read does not take is refused naming the one it takes, and nothing is read (Follow-ups D, RV-N1)", async () => {
+    const cases = [
+      [
+        "read_node_observations",
+        { path: ORDERS, cursor: 3 },
+        "cursor",
+        "since",
+        true,
+      ],
+      [
+        "read_ancestor_observations",
+        { path: ORDERS, next_after: "3" },
+        "next_after",
+        "since",
+        false,
+      ],
+      [
+        "read_node_observations",
+        { path: ORDERS, after: 3 },
+        "after",
+        "since",
+        false,
+      ],
+      ["list_intents", { cursor: "int_x" }, "cursor", "after", true],
+      [
+        "list_observations",
+        { next_after: "obs_x" },
+        "next_after",
+        "after",
+        false,
+      ],
+      ["list_open_questions", { since: 4 }, "since", "after", false],
+      [
+        "read_surface",
+        { path: NODE_HOST, depth: 1, next_after: "x" },
+        "next_after",
+        "after",
+        true,
+      ],
+      ["read_surface", { cursor: "x" }, "cursor", "after", false],
+    ] as const;
+    for (const [tool, args, sent, takes, answered] of cases) {
+      const refusal = await callPlanner(tool, { ...args }, token);
+      expect([tool, sent, refusal.isError]).toEqual([tool, sent, true]);
+      expect(refusal.data["reason"]).toBe("invalid");
+      expect(String(refusal.data["detail"])).toBe(
+        `${tool} takes no ${sent} argument: it takes ${takes}. ${
+          answered
+            ? `The ${sent} its answer gives goes back as ${takes}: send the same call with ${takes} in place of ${sent}.`
+            : `Send the same call with ${takes} in place of ${sent}.`
+        } Nothing was read.`,
+      );
+    }
+    // The names the reads take are not touched.
+    expect(
+      (
+        await callPlanner(
+          "read_node_observations",
+          { path: ORDERS, since: 0 },
+          token,
+        )
+      ).isError,
+    ).toBe(false);
+    expect(
+      (await callPlanner("list_intents", { after: null }, token)).isError,
+    ).toBe(false);
+  });
+
+  // After the paging test: it puts observations on nodes of its own and opens a round.
+  test("a node counts as read only when every observation on it was returned this round: a since taken from another node and a cut read not followed leave it unread, the refusal names the node, how many are unread and the exact read; a followed chain and a node with none count (Follow-ups D, RV-M1)", async () => {
+    const REFUND = `POST ${NODE_HOST}/api/refund`;
+    const LINES = `GET ${NODE_HOST}/api/lines`;
+    const LEDGER = `GET ${NODE_HOST}/api/ledger`;
+    const EMPTY = `${NODE_HOST}/api/ledger`;
+    const ROUND_GATE = "rnd-nodes-gate";
+    const { gateToken, refunds } = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const credentials = yield* McpCredentials;
+        let index = 0;
+        const observe = (path: string, method: string) =>
+          Effect.map(
+            store.recordObservation(
+              WORKER,
+              multiCaseInput({
+                operationId: `op-nodes-gate-${String((index += 1))}`,
+                assets: [
+                  {
+                    url: `${BASE}${path}`,
+                    method,
+                    relation: "tested" as const,
+                  },
+                ],
+              }),
+            ),
+            (recorded) => recorded.observationId,
+          );
+        const refunds: string[] = [];
+        // Two on the refund before the lines' one, three after: the lines' cursor skips two.
+        refunds.push(yield* observe("/api/refund", "POST"));
+        refunds.push(yield* observe("/api/refund", "POST"));
+        yield* observe("/api/lines", "GET");
+        for (let each = 0; each < 3; each += 1)
+          refunds.push(yield* observe("/api/refund", "POST"));
+        // A node of 105: one read returns 100.
+        for (let each = 0; each < NODE_READ_MAX + 5; each += 1)
+          yield* observe("/api/ledger", "GET");
+        yield* store.settleRound(ROUND_NODES_NEXT, "settled", {
+          _tag: "supervisor",
+        });
+        const round = yield* store.openRound(HOST, {
+          goalId: GOAL_NODES,
+          roundId: ROUND_GATE,
+          budget: 10,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          harnessSessionId: "ses_nodes_gate",
+        });
+        const issued = yield* credentials
+          .issue({
+            _tag: "round",
+            targetId: TARGET,
+            goalId: GOAL_NODES,
+            roundId: ROUND_GATE,
+            roundFence: round.writeFence,
+          })
+          .pipe(Scope.provide(grantScope));
+        return { gateToken: Redacted.value(issued.token), refunds };
+      }).pipe(Effect.orDie),
+    );
+    const read = (args: Record<string, unknown>) =>
+      callPlanner("read_node_observations", args, gateToken);
+    const TAIL =
+      "A node counts once every observation on it was returned to you in this round: a read whose since skipped older ones, or a page whose next you did not follow, leaves some unread. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.";
+
+    // Never read: the node, how many it holds, the read.
+    const never = await create("op-gate-refund", [REFUND], gateToken);
+    expect(never.data["reason"]).toBe("unread");
+    expect(String(never.data["detail"])).toBe(
+      `Read what this node holds first, then send this call again. ${REFUND}: not read in this round (it holds 5 observations); call read_node_observations(path: "${REFUND}"). ${TAIL}`,
+    );
+
+    // The live case: since set to another node's cursor skips the refund's two oldest.
+    const lines = await read({ path: LINES });
+    const skipped = await read({ path: REFUND, since: lines.data["cursor"] });
+    expect(idsOf(skipped)).toEqual(refunds.slice(2));
+    const partly = await create("op-gate-refund", [REFUND], gateToken);
+    expect(partly.data["reason"]).toBe("unread");
+    expect(String(partly.data["detail"])).toBe(
+      `Read what this node holds first, then send this call again. ${REFUND}: 2 of its 5 observations are unread; call read_node_observations(path: "${REFUND}"). ${TAIL}`,
+    );
+    // The read it names is enough: it returned the two.
+    const whole = await read({ path: REFUND });
+    const refund = await create("op-gate-refund", [REFUND], gateToken);
+    expect(refund.isError ? refund.text : "accepted").toBe("accepted");
+
+    // A cut read whose next is not followed: five unread, and the read is the next page.
+    const first = await read({ path: LEDGER });
+    expect(first.data["next"]).not.toBeNull();
+    const cut = await create("op-gate-ledger", [LEDGER], gateToken);
+    expect(cut.data["reason"]).toBe("unread");
+    expect(String(cut.data["detail"])).toBe(
+      `Read what this node holds first, then send this call again. ${LEDGER}: 5 of its 105 observations are unread; call read_node_observations(path: "${LEDGER}", since: ${String(first.data["cursor"])}). ${TAIL}`,
+    );
+    // Followed, the chain of two pages covers the node.
+    const second = await read({ path: LEDGER, since: first.data["cursor"] });
+    expect(second.data["next"]).toBeNull();
+    const ledger = await create("op-gate-ledger", [LEDGER], gateToken);
+    expect(ledger.isError ? ledger.text : "accepted").toBe("accepted");
+
+    // A node with no observation of its own: one read counts it, and none is not enough.
+    const empty = await create("op-gate-empty", [EMPTY], gateToken);
+    expect(empty.isError).toBe(true);
+    expect(String(empty.data["detail"])).toContain(
+      `${EMPTY}: not read in this round (it holds 0 observations); call read_node_observations(path: "${EMPTY}").`,
+    );
+    const emptyRead = await read({ path: EMPTY });
+    expect(emptyRead.data["total"]).toBe(0);
+    const accepted = await create("op-gate-empty", [EMPTY], gateToken);
+    expect(accepted.isError ? accepted.text : "accepted").toBe("accepted");
+
+    // An observation recorded on a read node since makes it unread again, by one.
+    const later = await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        return (yield* store.recordObservation(
+          WORKER,
+          multiCaseInput({
+            operationId: "op-nodes-gate-later",
+            assets: [
+              {
+                url: `${BASE}/api/refund`,
+                method: "POST",
+                relation: "tested" as const,
+              },
+            ],
+          }),
+        )).observationId;
+      }).pipe(Effect.orDie),
+    );
+    const stale = await create("op-gate-refund-again", [REFUND], gateToken);
+    expect(String(stale.data["detail"])).toContain(
+      `${REFUND}: 1 of its 6 observations is unread; call read_node_observations(path: "${REFUND}", since: ${String(whole.data["cursor"])}).`,
+    );
+    const caughtUp = await read({ path: REFUND, since: whole.data["cursor"] });
+    expect(idsOf(caughtUp)).toEqual([later]);
+    const again = await create("op-gate-refund-again", [REFUND], gateToken);
+    expect(again.isError ? again.text : "accepted").toBe("accepted");
+  });
+
+  test("a cut ancestor read's next names the same read: the path, the depth only when one was sent, and since set to the cursor (Follow-ups D, RV-N3)", async () => {
+    const VAULT = `${NODE_HOST}/api/vault`;
+    const ITEM = `GET ${NODE_HOST}/api/vault/item`;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        // On the host (an asset with no method lands there), and one on an operation under it.
+        for (let index = 0; index < NODE_READ_MAX + 3; index += 1)
+          yield* store.recordObservation(
+            WORKER,
+            multiCaseInput({
+              operationId: `op-nodes-vault-${String(index)}`,
+              assets: [
+                { url: `${BASE}/api/vault`, relation: "tested" as const },
+              ],
+            }),
+          );
+        yield* store.recordObservation(
+          WORKER,
+          multiCaseInput({
+            operationId: "op-nodes-vault-item",
+            assets: [
+              {
+                url: `${BASE}/api/vault/item`,
+                method: "GET",
+                relation: "tested" as const,
+              },
+            ],
+          }),
+        );
+      }).pipe(Effect.orDie),
+    );
+    const withDepth = await callWorker("read_ancestor_observations", {
+      path: ITEM,
+      depth: 4,
+    });
+    // Nearest first, the fourth is the host.
+    expect(withDepth.data["nodes_read"]).toEqual([
+      `${VAULT}/item`,
+      VAULT,
+      `${NODE_HOST}/api`,
+      NODE_HOST,
+    ]);
+    expect(withDepth.data["returned"]).toBe(NODE_READ_MAX);
+    const more = Number(withDepth.data["new_since_cursor"]) - NODE_READ_MAX;
+    expect(withDepth.data["next"]).toBe(
+      `${String(more)} more observations are not in this answer, all newer than the ones here (this read lists the oldest first): call read_ancestor_observations(path: "${ITEM}", depth: 4, since: ${String(withDepth.data["cursor"])}) for the next page.`,
+    );
+    const rest = await callWorker("read_ancestor_observations", {
+      path: ITEM,
+      depth: 4,
+      since: withDepth.data["cursor"],
+    });
+    expect([rest.data["returned"], rest.data["next"]]).toEqual([more, null]);
+    // Without a depth the call it names has none either.
+    const whole = await callWorker("read_ancestor_observations", {
+      path: ITEM,
+    });
+    expect(whole.data["next"]).toBe(
+      `${String(more)} more observations are not in this answer, all newer than the ones here (this read lists the oldest first): call read_ancestor_observations(path: "${ITEM}", since: ${String(whole.data["cursor"])}) for the next page.`,
+    );
   });
 
   test("read_surface never lists a level in part: the 80 nodes under a host that do not fit are one line that counts them and names the call that lists them, the hosts after it keep their lines, every node is listed or counted, and the answer goes out once (ST2 review 2, F2; surface tree ST3a, ruling 6)", async () => {

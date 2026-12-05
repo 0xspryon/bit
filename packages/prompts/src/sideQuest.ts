@@ -79,9 +79,14 @@ export const sideQuestsLeftOutLine = (count: number): string =>
  * it. "Does GET /files/..?" asks about a traversal and "Does GET /files/?" about the
  * directory; stripping the run after the slash made them one key, so the second was answered
  * with the first, and a decline of one refused the other.
+ *
+ * Or after a closing bracket or quote (Follow-ups D, RV-L1): a question that ends with what it
+ * names — "(GET /api/orders/{id})?", "`DELETE /orders/{id}`?", "'root'?" — still ends as a
+ * sentence. 7 of 15 model-written questions ending in `?` in past live databases end with
+ * `)?`. Never after `/` or `.`, which end a path.
  */
 export const sideQuestKey = (question: string): string =>
   question
     .replace(/\s+/gu, " ")
     .trim()
-    .replace(/(?<=[\p{L}\p{N}])\s?[?!.]+$/u, "");
+    .replace(/(?<=[\p{L}\p{N})\]}'"`’”])\s?[?!.]+$/u, "");

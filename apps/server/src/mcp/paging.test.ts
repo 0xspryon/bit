@@ -31,7 +31,12 @@ import {
   type AttemptCaller,
 } from "../persistence/store";
 import { goalIntentList } from "./goalTools";
-import { LIST_PAGE_MAX_CHARS, pageArgs } from "./paging";
+import {
+  LIST_PAGE_MAX_CHARS,
+  listPagingLines,
+  pageArgs,
+  unknownCursorRefusal,
+} from "./paging";
 import {
   listReadableObservations,
   openQuestionList,
@@ -533,4 +538,53 @@ describe("a worker's neighbours (ST4b fix 1, RV-L4)", () => {
       "- far-1",
     ]);
   }, 60_000);
+});
+
+describe("a kept cursor and a dismissal (Follow-ups D, RV-N4)", () => {
+  test("a kept cursor whose observation is dismissed since is refused, and the reads say so where they describe the cursor and in the refusal (Follow-ups D, RV-N4)", async () => {
+    const read = await run(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const sql = yield* SqlClient.SqlClient;
+        yield* seed(store, "A", "a-dismissed", 3);
+        const first = yield* listReadableObservations(store, "A", { limit: 1 });
+        const questions = yield* openQuestionList(store, "A", { limit: 2 });
+        const cursor = first?.cursor ?? "";
+        // Dismissed as an operator's Dismiss of a pending positive leaves it: a triage row.
+        yield* sql`INSERT INTO observation_triage (id, target_id, intent_id, attempt_id,
+            operation_key, operation_id, caller_scope, harness_session_id, worker_id,
+            request_hash, claim_key, tested_claim, result_line, input, requests,
+            observation_id, status, verdict_reason, decided_by, created_at, updated_at)
+          VALUES ('tri_1', ${TARGET}, 'a-dismissed', 'attempt-a-dismissed', 'k1', 'o1',
+            's', 'ses', 'w', 'h', 'c', 't', 'r', '{}', '[]', ${cursor}, 'dismissed',
+            'not real', 'operator', 1, 1)`;
+        return {
+          cursor,
+          observations: yield* listReadableObservations(store, "A", {
+            after: cursor,
+          }),
+          questionCursor: questions?.cursor ?? "",
+          questions: yield* openQuestionList(store, "A", {
+            after: questions?.cursor ?? "",
+          }),
+        };
+      }),
+    );
+    // Both cursors named something of the dismissed observation: both are refused now.
+    expect(read.questionCursor.startsWith(read.cursor)).toBe(true);
+    expect(read.observations).toBeUndefined();
+    expect(read.questions).toBeUndefined();
+    expect(unknownCursorRefusal("observation", read.cursor, "A")).toContain(
+      "If a page answered it, what it named has been dismissed since. Leave it out for the first page.",
+    );
+    expect(listPagingLines("observation").join(" ")).toContain(
+      "A cursor stops working once the observation it names is dismissed: it is refused, and you read again from the first page.",
+    );
+    expect(listPagingLines("question").join(" ")).toContain(
+      "once the observation that raised its question is dismissed",
+    );
+    // An intent is never dismissed: nothing is said of it.
+    expect(listPagingLines("intent").join(" ")).not.toContain("dismissed");
+    expect(unknownCursorRefusal("intent", "x", "A")).not.toContain("dismissed");
+  });
 });

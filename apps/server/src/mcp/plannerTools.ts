@@ -99,6 +99,7 @@ import {
 import { makeRoundReads, type RoundReads } from "./roundReads";
 import {
   PlannerReadAncestorObservations,
+  NODE_READ_MAX,
   PlannerReadNodeObservations,
   READ_NODE_BEFORE_INTENT_RULE,
   ReadSurface,
@@ -420,8 +421,9 @@ export const INTENT_NODES_LINES = [
   "work on the host as a whole. At least one. A path that names no node is refused with",
   "reason 'unknown_node', naming the nearest paths that exist.",
   READ_NODE_BEFORE_INTENT_RULE,
-  "An unread node refuses the whole call with reason 'unread', naming the paths to read;",
-  "read them and send the same call again. While the API structure says the tree has no",
+  "An unread node refuses the whole call with reason 'unread', naming each node, how many",
+  "of its observations are unread and the read to make; make it and send the same call",
+  "again. While the API structure says the tree has no",
   "node yet, pass an empty list: such an intent is about the target as a whole.",
 ];
 
@@ -2515,13 +2517,21 @@ const refuseUnreadAnchors = (
 
 /**
  * Refuses a creation tool whose `nodes` this session has not read this round (surface tree
- * ST2), naming the paths and the read to make; and before that, one whose `nodes` do not
- * resolve — a path that is no node, or none where the tree has nodes — with the resolver's
- * own sentence. Nothing is written either way.
+ * ST2), naming each node, how many of its observations are unread and the exact read to
+ * make; and before that, one whose `nodes` do not resolve — a path that is no node, or none
+ * where the tree has nodes — with the resolver's own sentence. Nothing is written either way.
  *
- * A node is read when `read_node_observations` returned for its path in this round, or an
- * ancestor read returned it as one of the ancestors. The ancestor read of a path is not a
- * read of that path's own node (ST2 review 1, N7): it returns nothing the node holds.
+ * A node is read when a read returned for it this round — `read_node_observations` on its
+ * path, or an ancestor read that returned it as one of the ancestors (the ancestor read of
+ * a path is not a read of that path's own node, ST2 review 1, N7) — **and every observation
+ * it holds now was among the lines returned** (Follow-ups D, RV-M1). The node's
+ * observations are read here as they stand, so a `since` that skipped older ones, a cut
+ * read whose `next` was not followed, or an observation recorded on the node since, each
+ * leaves it unread. A node with no observation is read by one read.
+ *
+ * The read named is the one that returns what is missing: `since` is the newest sequence
+ * up to which the session has seen every observation on the node, so the oldest unread one
+ * comes first; without `since` when the node was never read or its oldest is unread.
  */
 const refuseUnreadNodes = (
   stores: TargetStores["Service"],
@@ -2542,18 +2552,65 @@ const refuseUnreadNodes = (
           : asRefusal(error),
       ),
     );
-    const unread = reads.unread(
-      caller,
-      "node",
-      named.map((node) => node.nodeId),
+    const unique = [
+      ...new Map(named.map((node) => [node.nodeId, node])).values(),
+    ];
+    const held = yield* onCallersStore(stores, caller.targetId, (store) =>
+      Effect.forEach(unique, (node) =>
+        Effect.map(
+          store.nodeObservations({
+            goalId: caller.goalId,
+            path: node.path,
+            ancestors: false,
+          }),
+          (found) => ({
+            path: node.path,
+            touched: reads.unread(caller, "node", [node.nodeId]).length === 0,
+            // Each observation once, oldest first, as the node read returns them.
+            rows: [
+              ...new Map(
+                found.rows.map((row) => [row.observationId, row]),
+              ).values(),
+            ].sort((a, b) => a.sequence - b.sequence),
+          }),
+        ),
+      ),
     );
-    if (unread.length === 0) return;
-    const paths = named
-      .filter((node) => unread.includes(node.nodeId))
-      .map((node) => node.path);
+    const missing = held.flatMap((node) => {
+      const ids = node.rows.map((row) => row.observationId);
+      const notLine = new Set(reads.unread(caller, "line", ids));
+      const unseen = new Set(
+        reads
+          .unread(caller, "observation", ids)
+          .filter((id) => notLine.has(id)),
+      );
+      if (node.touched && unseen.size === 0) return [];
+      const firstUnseen = node.rows.findIndex((row) =>
+        unseen.has(row.observationId),
+      );
+      const since = !node.touched
+        ? undefined
+        : firstUnseen <= 0
+          ? undefined
+          : node.rows[firstUnseen - 1]?.sequence;
+      const call = `read_node_observations(path: ${JSON.stringify(node.path)}${since === undefined ? "" : `, since: ${String(since)}`})`;
+      const count = node.rows.length;
+      // More than one page to read: say to follow next.
+      const pages =
+        node.rows.filter((row) => since === undefined || row.sequence > since)
+          .length > NODE_READ_MAX;
+      return [
+        `${node.path}: ${
+          node.touched
+            ? `${String(unseen.size)} of its ${String(count)} observation${count === 1 ? "" : "s"} ${unseen.size === 1 ? "is" : "are"} unread`
+            : `not read in this round (it holds ${String(count)} observation${count === 1 ? "" : "s"})`
+        }; call ${call}${pages ? " and follow its next until it is null" : ""}.`,
+      ];
+    });
+    if (missing.length === 0) return;
     return yield* refused(
       "unread",
-      `Read ${paths.join("; ")} first: call read_node_observations with ${paths.length === 1 ? "that path" : "each of those paths"} in this round, then send this call again. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
+      `Read what ${missing.length === 1 ? "this node holds" : "these nodes hold"} first, then send this call again. ${missing.join(" ")} A node counts once every observation on it was returned to you in this round: a read whose since skipped older ones, or a page whose next you did not follow, leaves some unread. read_ancestor_observations reads what is above a path, not the node it names, so it does not count for that node. An intent is planned from what its nodes already hold. Nothing was added.`,
     );
   });
 
@@ -2609,9 +2666,10 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
     // The surface reads (surface tree ST2). A read by the round's main agent marks the
     // nodes it returned for, which is what lets an intent name them this round.
     const surface = surfaceReads(stores, {
-      onNodesRead: (caller, nodeIds) => {
+      onNodesRead: (caller, nodeIds, observationIds) => {
         if (caller._tag !== "round") return;
         for (const nodeId of nodeIds) reads.mark(caller, "node", nodeId);
+        for (const id of observationIds) reads.mark(caller, "line", id);
       },
     });
     const attempts = attemptReads(stores, Option.getOrUndefined(resolver));
