@@ -7,6 +7,7 @@
  * after the tool answered, and the task it held listed the goal's intents.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +59,7 @@ const run = <A, E>(
   use: (
     store: ObservationStore["Service"],
     tasks: SessionTasks["Service"],
+    database: string,
   ) => Effect.Effect<A, E>,
 ) => {
   const directory = mkdtempSync(join(tmpdir(), "bit-task-content-"));
@@ -77,7 +79,7 @@ const run = <A, E>(
           },
         );
         yield* seed(store, "intent-1");
-        return yield* use(store, tasks);
+        return yield* use(store, tasks, join(directory, "hunt.sqlite"));
       }).pipe(
         Effect.provide(
           Layer.merge(
@@ -247,5 +249,66 @@ describe("a worker's task carries its intent's declared open question (ST5 F2)",
     expect(outcome.pulled["open_question"]).toEqual(declared);
     expect(OPEN_QUESTION_RULE).toContain("addresses_dimensions");
     expect(Object.keys(outcome.plain)).not.toContain("open_question");
+  });
+
+  test("once the observation that raised it is dismissed, the question keeps its words (Follow-ups D, RV-N2)", async () => {
+    const outcome = await run((store, _tasks, database) =>
+      Effect.gen(function* () {
+        const recorded = yield* store.recordObservation(
+          {
+            _tag: "attempt",
+            callerScope: `${TARGET}/attempt-intent-1`,
+            targetId: TARGET,
+            intentId: "intent-1",
+            attemptId: "attempt-intent-1",
+            harnessSessionId: "ses_intent-1",
+            workerId: "worker-1",
+            attemptFence: 0,
+          },
+          multiCaseInput({
+            operationId: "op-q",
+            untestedDimensions: ["Does bob see carol's orders?"],
+          }),
+        );
+        const address = `${recorded.observationId}#u0`;
+        yield* store.addIntent(
+          { callerScope: operatorScope(TARGET), targetId: TARGET },
+          {
+            operationId: "add-declared",
+            goalId: GOAL,
+            intentId: "intent-declared",
+            question: "Can bob read carol's orders?",
+            anchorObservationIds: [recorded.observationId],
+            addressesDimension: address,
+          },
+        );
+        // Dismissed as an operator's Dismiss of a pending positive leaves it: a triage row.
+        const sqlite = new Database(database);
+        sqlite.run(
+          `INSERT INTO observation_triage (id, target_id, intent_id, attempt_id, operation_key, operation_id, caller_scope, harness_session_id, worker_id, request_hash, claim_key, tested_claim, result_line, input, requests, observation_id, status, verdict_reason, decided_by, created_at, updated_at)
+           VALUES ('tri_1', ?, 'intent-1', 'attempt-intent-1', 'k1', 'o1', 's', 'ses', 'w', 'h', 'c', 't', 'r', '{}', '[]', ?, 'dismissed', 'not real', 'operator', 1, 1)`,
+          [TARGET, recorded.observationId],
+        );
+        sqlite.close();
+        const counted = yield* store.dimensionsForGoal(GOAL);
+        const task = yield* workerTask(store, {
+          goalId: GOAL,
+          intentId: "intent-declared",
+          briefing: "WORKER BRIEF",
+        });
+        return {
+          address,
+          counted: counted.length,
+          intent: (task.task as { intent: Record<string, unknown> }).intent,
+        };
+      }),
+    );
+    // The dimension is no longer counted, and the task still says what it asked.
+    expect(outcome.counted).toBe(0);
+    expect(outcome.intent["open_question"]).toEqual({
+      address: outcome.address,
+      question: "Does bob see carol's orders?",
+      rule: OPEN_QUESTION_RULE,
+    });
   });
 });

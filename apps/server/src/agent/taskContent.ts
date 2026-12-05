@@ -93,13 +93,13 @@ export const workerTask = (
     const intents = yield* store.intentsForGoal(input.goalId);
     const own = intents.find((intent) => intent.intentId === input.intentId);
     // The open question the planner declared it for, with its words (ST5 F2): in both arms,
-    // so a worker can name it without first reading the anchored observation.
+    // so a worker can name it without first reading the anchored observation. From the
+    // dimension's own row, so a dismissal of the observation that raised it does not leave
+    // the question without its words (Follow-ups D, RV-N2).
     const declared =
       own?.addressesDimension === null || own?.addressesDimension === undefined
         ? undefined
-        : (yield* store.dimensionsForGoal(input.goalId)).find(
-            (dimension) => dimension.address === own.addressesDimension,
-          );
+        : yield* store.dimensionText(own.addressesDimension);
     const readFirst =
       input.pulled === true
         ? yield* store.intentNodePaths(input.intentId)
@@ -138,7 +138,7 @@ export const workerTask = (
                   : {
                       open_question: taskOpenQuestion(
                         own.addressesDimension,
-                        declared?.text ?? "",
+                        declared ?? "",
                       ),
                     }),
               },
