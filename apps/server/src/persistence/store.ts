@@ -2358,6 +2358,31 @@ const decodeRejection = Schema.decodeUnknownOption(
 const decodePromotion = Schema.decodeUnknownOption(
   Schema.fromJsonString(IntentPromotion),
 );
+/** An intent row as the side-quest duplicate rule reads it (findings loop F8b). */
+interface KnownIntentRow {
+  readonly id: string;
+  readonly question: string;
+  readonly status: IntentStatus;
+  readonly promotion: string | null;
+  readonly rejection: string | null;
+}
+
+/** An intent of the goal that already asks a question, or that a draft became (F8b). */
+const knownIntent = (row: KnownIntentRow) => ({
+  intentId: row.id,
+  question: row.question,
+  status: row.status,
+  promotion:
+    row.promotion === null
+      ? null
+      : Option.getOrNull(decodePromotion(row.promotion)),
+  rejection:
+    row.rejection === null
+      ? null
+      : Option.getOrNull(decodeRejection(row.rejection)),
+});
+type KnownIntent = ReturnType<typeof knownIntent>;
+
 const decodeWorkers = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(IntentWorker)),
 );
@@ -7654,7 +7679,9 @@ const makeStore = Effect.fnUntraced(function* () {
         note: promotion.note,
         approvalReason: !needsApproval
           ? null
-          : (draftSideQuestWhy ??
+          : // propose_intent's own why (fix 2), then a side-quest draft's (fix 1).
+            ((promotion.sideQuest === true ? promotion.approvalReason : null) ??
+            draftSideQuestWhy ??
             promotion.approvalReason ??
             (bySettings
               ? "the goal asks for approval on every new intent"
@@ -8093,33 +8120,40 @@ const makeStore = Effect.fnUntraced(function* () {
   const sameQuestion = (goalId: string, question: string) =>
     Effect.gen(function* () {
       const key = sideQuestKey(question);
-      const rows = yield* sql<{
-        id: string;
-        question: string;
-        status: IntentStatus;
-        promotion: string | null;
-        rejection: string | null;
-      }>`SELECT id, question, status, promotion, rejection FROM intents
+      const rows =
+        yield* sql<KnownIntentRow>`SELECT id, question, status, promotion, rejection
+          FROM intents
           WHERE goal_id = ${goalId}
             AND status IN ('proposed', 'open', 'claimed', 'rejected')
           ORDER BY created_at, id`.pipe(
-        Effect.mapError(asDatabaseError("transaction")),
-      );
+          Effect.mapError(asDatabaseError("transaction")),
+        );
       return rows
         .filter((row) => sideQuestKey(row.question) === key)
-        .map((row) => ({
-          intentId: row.id,
-          question: row.question,
-          status: row.status,
-          promotion:
-            row.promotion === null
-              ? null
-              : Option.getOrNull(decodePromotion(row.promotion)),
-          rejection:
-            row.rejection === null
-              ? null
-              : Option.getOrNull(decodeRejection(row.rejection)),
-        }));
+        .map(knownIntent);
+    });
+
+  /** The intent a draft became (F8b fix 2, RV2-L1), as {@link sameQuestion} gives one. */
+  const intentADraftBecame = (intentId: string) =>
+    sql<KnownIntentRow>`SELECT id, question, status, promotion, rejection
+        FROM intents WHERE id = ${intentId}`.pipe(
+      Effect.map((rows) => rows.map(knownIntent)[0]),
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+
+  /**
+   * A draft that already became an intent is not promoted again (F8b fix 2, RV2-L1): a draft
+   * is at most one intent, promoted, closed or proposed with `propose_intent`'s
+   * `from_draft_id`. Refused naming that intent, **before the round's allowance**, so a second
+   * try spends no budget and is not told the budget is spent.
+   */
+  const draftUsedRefusal = (draftId: string, intentId: string) =>
+    Effect.gen(function* () {
+      const used: KnownIntent | undefined = yield* intentADraftBecame(intentId);
+      return yield* new ChainWriteRefused({
+        reason: "draft_used",
+        detail: `draft ${draftId} already became intent ${intentId}${used === undefined ? "" : ` (${intentStatusWords(used)}), asking: ${used.question}`}. A draft becomes at most one intent, so nothing was created and no budget was spent: do not promote or propose this draft again, in these words or others.`,
+      });
     });
 
   /**
@@ -8139,18 +8173,23 @@ const makeStore = Effect.fnUntraced(function* () {
     draftId: string | null,
   ) =>
     Effect.gen(function* () {
-      const same = yield* sameQuestion(planner.goalId, input.question);
-      if (same.length === 0) return;
       const draft =
         draftId === null
           ? undefined
           : (yield* chainOperations.roundDrafts(planner.roundId)).find(
               (each) => each.draftId === draftId,
             );
-      const declined = same.find(
-        (each) => isSideQuest(each) && isDeclinedProposal(each),
+      if (draft !== undefined && draft.intentId !== null)
+        return yield* draftUsedRefusal(draft.draftId, draft.intentId);
+      const same = yield* sameQuestion(planner.goalId, input.question);
+      if (same.length === 0) return;
+      // A side-quest the operator has not answered yet, or declined (fix 2, RV2-L2).
+      const sideQuest = same.find(
+        (each) =>
+          isSideQuest(each) &&
+          (each.status === "proposed" || isDeclinedProposal(each)),
       );
-      const known = draft?.sideQuestWhy === undefined ? declined : same[0];
+      const known = draft?.sideQuestWhy === undefined ? sideQuest : same[0];
       if (known === undefined) return;
       const decline =
         known.status === "rejected" && known.rejection !== null
@@ -8161,9 +8200,11 @@ const makeStore = Effect.fnUntraced(function* () {
         roundId: planner.roundId,
         duplicateOf: known.intentId,
         detail:
-          known === declined
-            ? `the operator declined this question as a side-quest (intent ${known.intentId}, asking: ${known.question}), for this reason: ${known.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`
-            : `draft ${draftId ?? ""} is a side-quest, and this goal already has its question: intent ${known.intentId} is ${intentStatusWords(known)}, asking: ${known.question}.${decline} So nothing was proposed. Leave the draft, or close it.`,
+          draft?.sideQuestWhy !== undefined
+            ? `draft ${draftId ?? ""} is a side-quest, and this goal already has its question: intent ${known.intentId} is ${intentStatusWords(known)}, asking: ${known.question}.${decline} So nothing was proposed. Leave the draft, or close it.`
+            : known.status === "proposed"
+              ? `this question is already proposed to the operator as a side-quest (intent ${known.intentId}, asking: ${known.question}), waiting for their answer. So this intent was NOT created: a side-quest is not run unless the operator approves it, and then it opens in this goal. Do not create or propose it again, in these words or others.`
+              : `the operator declined this question as a side-quest (intent ${known.intentId}, asking: ${known.question}), for this reason: ${known.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`,
       });
     });
 
@@ -8281,6 +8322,15 @@ const makeStore = Effect.fnUntraced(function* () {
    *    tool uses for read-before-build, so a known question is answered before it — then the
    *    ordinary round add with the round's `allowance` (a proposal counts against the round's
    *    limit as any intent does) and the side-quest promotion; then the receipt.
+   *
+   * **From a draft** (`draftId`, F8b fix 2, RV2-L1): a draft of this round the side-quest
+   * came from. A new proposal links it, as promoting it would — the draft is used, and the
+   * proposal's `promotion.draftId` names it — so the one direction is one proposal: a later
+   * promotion of the draft is refused naming it ({@link draftUsedRefusal}), and a later
+   * proposal from it is answered with it at step 3, whatever its words. A draft this round
+   * did not save is refused `unknown_draft`. A draft that was already promoted or closed
+   * answers with the intent it became, like a known question; a known question from an
+   * unused draft is answered without linking the draft.
    */
   const proposeRoundIntent = Effect.fn("ObservationStore.proposeRoundIntent")(
     function* <E = never>(
@@ -8288,6 +8338,7 @@ const makeStore = Effect.fnUntraced(function* () {
       input: AddIntentInput,
       why: string,
       whenNew: Effect.Effect<void, E> = Effect.void,
+      draftId: string | null = null,
     ) {
       const planner = yield* roundCallerOrFail(caller, "propose an intent");
       const createdAt = yield* Clock.currentTimeMillis;
@@ -8298,7 +8349,8 @@ const makeStore = Effect.fnUntraced(function* () {
       const key = `${planner.callerScope}:propose_intent:${input.operationId}`;
       const requestHash = hashRequest(
         { callerScope: planner.callerScope, targetId: planner.targetId },
-        { input, why },
+        // A receipt written before `draftId` hashes the same, so its retry still replays.
+        draftId === null ? { input, why } : { input, why, draftId },
       );
       const checks = roundIntentChecks(planner, input);
       const budgetNow = Effect.gen(function* () {
@@ -8332,10 +8384,21 @@ const makeStore = Effect.fnUntraced(function* () {
               } satisfies ProposeIntentResult;
             }
             yield* checks.authority;
-            const match = (yield* sameQuestion(
-              planner.goalId,
-              input.question,
-            ))[0];
+            const draft =
+              draftId === null
+                ? undefined
+                : (yield* chainOperations.roundDrafts(planner.roundId)).find(
+                    (each) => each.draftId === draftId,
+                  );
+            if (draftId !== null && draft === undefined)
+              return yield* new ChainWriteRefused({
+                reason: "unknown_draft",
+                detail: `no draft ${draftId} was saved in round ${planner.roundId}; read_drafts lists this round's drafts, and nothing was proposed`,
+              });
+            const match =
+              draft?.intentId === null || draft?.intentId === undefined
+                ? (yield* sameQuestion(planner.goalId, input.question))[0]
+                : yield* intentADraftBecame(draft.intentId);
             let stored: typeof ProposeIntentReceipt.Type;
             if (match !== undefined) {
               stored = {
@@ -8354,7 +8417,7 @@ const makeStore = Effect.fnUntraced(function* () {
               });
               if (!added.replayed)
                 yield* applyPromotion(planner, input.intentId, {
-                  draftId: null,
+                  draftId: draft?.draftId ?? null,
                   note: null,
                   needsApproval: true,
                   approvalReason: why,
@@ -14996,6 +15059,8 @@ export class ObservationStore extends Context.Service<
         input: AddIntentInput,
         why: string,
         whenNew?: Effect.Effect<void, E>,
+        /** The draft of this round it came from (F8b fix 2): linked to a new proposal. */
+        draftId?: string | null,
       ) => Effect.Effect<
         ProposeIntentResult,
         | E

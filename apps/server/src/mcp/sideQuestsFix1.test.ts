@@ -729,3 +729,291 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
     );
   });
 });
+
+/* ── Fix 2 ────────────────────────────────────────────────────────────────── */
+
+describe("one draft, one proposal (fix 2, RV2-L1)", () => {
+  const GOAL_TWO = "goal-two-doors";
+  const ROUND_TWO = "rnd-two-doors";
+  let challenger = "";
+  const draft = (operationId: string, thesis: string, sideQuestWhy?: string) =>
+    callWith(challengerUrl, challenger, "save_draft", {
+      operation_id: operationId,
+      thesis,
+      conditions: "alice signed in, bob's id known",
+      requests: "GET /api/users/bob as alice",
+      why_new: "No intent of this goal touches profiles.",
+      ...(sideQuestWhy === undefined ? {} : { side_quest_why: sideQuestWhy }),
+    });
+  const promote = (operationId: string, question: string, draftId: string) =>
+    call(
+      "create_exploration_intent",
+      {
+        operation_id: operationId,
+        question,
+        anchor_observation_ids: [],
+        nodes: [],
+        from_draft_id: draftId,
+      },
+      GOAL_TWO,
+    );
+  const proposeFrom = (
+    operationId: string,
+    question: string,
+    draftId: string,
+  ) =>
+    call(
+      "propose_intent",
+      {
+        operation_id: operationId,
+        question,
+        why: "Profiles are not orders: outside this goal, and worth testing.",
+        nodes: [],
+        from_draft_id: draftId,
+      },
+      GOAL_TWO,
+    );
+  const draftsNow = async () =>
+    (await call("read_drafts", {}, GOAL_TWO)).data["drafts"] as Array<
+      Record<string, unknown>
+    >;
+
+  beforeAll(async () => {
+    await withStore((store) =>
+      Effect.gen(function* () {
+        yield* openStartedGoal(store, HOST, {
+          operationId: "op-open-two-doors",
+          goalId: GOAL_TWO,
+          title: "Each account sees only its own orders, by two doors.",
+        });
+        yield* store.openRound(HOST, {
+          goalId: GOAL_TWO,
+          roundId: ROUND_TWO,
+          budget: 2,
+          harnessInstanceId: null,
+          providerId: null,
+          modelId: null,
+          harnessSessionId: null,
+          chain: {
+            plannerChain: [
+              {
+                definitionId: "challenger",
+                brief: "Look for what the record missed.",
+                pill: { harness: "pi", model: "gpt-6.1-terra", thinking: null },
+              },
+              {
+                definitionId: "main-agent",
+                brief: "",
+                pill: { harness: null, model: null, thinking: null },
+              },
+            ],
+            intentsPerRound: 2,
+            requireApproval: false,
+            endAsNotMetAfter: 2,
+            defaultWorker: {
+              definitionId: "worker",
+              pill: { harness: "pi", model: "gpt-5.6-sol", thinking: null },
+            },
+          },
+        });
+        yield* store.startStage(ROUND_TWO, 1, {
+          harnessSessionId: "ses_challenger_two",
+          instanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-6.1-terra",
+          thinking: null,
+          message: "the stage's message",
+          givenDrafts: 0,
+          givenSuggestions: 0,
+        });
+      }),
+    );
+    challenger = await runtime.runPromise(
+      Effect.flatMap(McpCredentials, (credentials) =>
+        credentials
+          .issue({
+            _tag: "challenger",
+            targetId: TARGET,
+            goalId: GOAL_TWO,
+            roundId: ROUND_TWO,
+            stage: 1,
+            roundFence: 0,
+          })
+          .pipe(
+            Scope.provide(grants),
+            Effect.map((issued) => Redacted.value(issued.token)),
+          ),
+      ),
+    );
+    tokens.set(GOAL_TWO, await issue(GOAL_TWO, ROUND_TWO));
+  });
+
+  let proposalId = "";
+  let sideQuestDraftId = "";
+  let ordinaryDraftId = "";
+
+  test("propose_intent with from_draft_id links the draft to the proposal, with the main agent's why", async () => {
+    sideQuestDraftId = String(
+      (
+        await draft(
+          "op-two-sq",
+          "GET /api/users/{id} returns another account's profile.",
+          "Profiles are not orders, but bob's address leaked to alice.",
+        )
+      ).data["draft_id"],
+    );
+    ordinaryDraftId = String(
+      (
+        await draft(
+          "op-two-plain",
+          "GET /api/users/{id} answers alice for bob.",
+        )
+      ).data["draft_id"],
+    );
+    const proposed = await proposeFrom(
+      "op-two-propose",
+      "Does GET /api/users/bob return bob's email, phone and address to alice?",
+      sideQuestDraftId,
+    );
+    expect(proposed.isError).toBe(false);
+    expect(proposed.data["existing"]).toBe(false);
+    expect(proposed.data["status"]).toBe("proposed");
+    expect(proposed.data["intents_added"]).toBe(1);
+    proposalId = String(proposed.data["intent_id"]);
+    // The draft is used: it reads as the proposal's, not "Not promoted.".
+    expect(
+      (await draftsNow()).find(
+        (each) => each["draft_id"] === sideQuestDraftId,
+      )?.["intent_id"],
+    ).toBe(proposalId);
+    const stored = await withStore((store) => store.intent(proposalId));
+    expect(stored?.promotion).toMatchObject({
+      draftId: sideQuestDraftId,
+      approvalBy: "side_quest",
+      approvalReason:
+        "Profiles are not orders: outside this goal, and worth testing.",
+    });
+  });
+
+  test("a later promotion of that draft, reworded, is refused naming the proposal, before the budget: no second slot", async () => {
+    // The round's second and last slot goes to an intent of the goal's own.
+    expect(
+      (await create("op-two-own", "Is the order export limited?", GOAL_TWO))
+        .data["intents_added"],
+    ).toBe(2);
+    const before = await intentCount(GOAL_TWO);
+    const again = await promote(
+      "op-two-promote",
+      "Can alice read bob's profile with GET /api/users/bob?",
+      sideQuestDraftId,
+    );
+    expect(again.isError).toBe(true);
+    expect(again.data["reason"]).toBe("draft_used");
+    const detail = String(again.data["detail"]);
+    expect(detail).toContain(proposalId);
+    expect(detail).toContain("proposed side-quest");
+    expect(detail).toContain("no budget was spent");
+    expect(await intentCount(GOAL_TWO)).toBe(before);
+  });
+
+  test("a later proposal from that draft, in other words, is answered with the proposal", async () => {
+    const again = await proposeFrom(
+      "op-two-propose-again",
+      "Can alice read bob's profile with GET /api/users/bob?",
+      sideQuestDraftId,
+    );
+    expect(again.isError).toBe(false);
+    expect(again.data["existing"]).toBe(true);
+    expect(again.data["intent_id"]).toBe(proposalId);
+    expect(again.data["status"]).toBe("proposed");
+    expect(again.data["intents_added"]).toBe(2);
+  });
+
+  test("a draft this round did not save is refused unknown_draft", async () => {
+    const unknown = await proposeFrom(
+      "op-two-unknown",
+      "Is the profile API rate limited?",
+      "drf_not_saved",
+    );
+    expect(unknown.isError).toBe(true);
+    expect(unknown.data["reason"]).toBe("unknown_draft");
+  });
+
+  test("a waiting side-quest's question is not promoted from an ordinary draft (RV2-L2)", async () => {
+    const before = await intentCount(GOAL_TWO);
+    const promoted = await promote(
+      "op-two-plain-promote",
+      "Does GET /api/users/bob return bob's email, phone and address to alice?",
+      ordinaryDraftId,
+    );
+    expect(promoted.isError).toBe(true);
+    expect(promoted.data["reason"]).toBe("duplicate");
+    expect(promoted.data["duplicate_of"]).toBe(proposalId);
+    expect(await intentCount(GOAL_TWO)).toBe(before);
+  });
+});
+
+describe("a waiting side-quest is not re-created as an open intent (fix 2, RV2-L2)", () => {
+  test("create_exploration_intent with its question is answered with the waiting proposal, and nothing is created", async () => {
+    const made = await propose(
+      "op-waiting-1",
+      "Does GET /api/users/carol return carol's address to alice?",
+    );
+    expect(made.data["status"]).toBe("proposed");
+    const waitingId = String(made.data["intent_id"]);
+    const before = await intentCount();
+    const again = await create(
+      "op-waiting-again",
+      "Does GET  /api/users/carol return carol's address to alice? ",
+    );
+    expect(again.isError).toBe(true);
+    expect(again.data["reason"]).toBe("duplicate");
+    expect(again.data["duplicate_of"]).toBe(waitingId);
+    expect(String(again.data["detail"])).toContain(
+      "already proposed to the operator as a side-quest",
+    );
+    expect(await intentCount()).toBe(before);
+    // Approved, it is an ordinary intent of the goal, and the guard no longer applies to it.
+    await withStore((store) => store.approveIntent(HOST, waitingId));
+    const afterApproval = await create(
+      "op-waiting-approved",
+      "Does GET /api/users/carol return carol's address to alice?",
+    );
+    expect(afterApproval.isError).toBe(false);
+  });
+});
+
+describe("the duplicate check ignores the punctuation that ends a question (fix 2, RV2-N1)", () => {
+  test("'…to alice?' and '…to alice.' are one question; a declined one does not come back by its last character", async () => {
+    const asked = await propose(
+      "op-punct-1",
+      "Does GET /api/users/dave return dave's phone to alice?",
+    );
+    expect(asked.data["existing"]).toBe(false);
+    const stated = await propose(
+      "op-punct-2",
+      "Does GET /api/users/dave return dave's phone to alice.",
+    );
+    expect(stated.data["existing"]).toBe(true);
+    expect(stated.data["intent_id"]).toBe(asked.data["intent_id"]);
+    await withStore((store) =>
+      store.rejectIntent(HOST, {
+        operationId: "op-punct-decline",
+        intentId: String(asked.data["intent_id"]),
+        reason: "Phones belong to another engagement.",
+      }),
+    );
+    const back = await create(
+      "op-punct-back",
+      "Does GET /api/users/dave return dave's phone to alice!",
+    );
+    expect(back.isError).toBe(true);
+    expect(back.data["duplicate_of"]).toBe(asked.data["intent_id"]);
+    // Case inside the question is still kept.
+    const other = await propose(
+      "op-punct-case",
+      "Does GET /api/Users/dave return dave's phone to alice?",
+    );
+    expect(other.data["existing"]).toBe(false);
+  });
+});

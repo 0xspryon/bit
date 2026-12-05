@@ -479,7 +479,8 @@ export const CREATE_EXPLORATION_INTENT_DESCRIPTION = [
   "A side-quest draft (one with side_quest_why) is proposed to the operator when you",
   "promote it, as propose_intent proposes: held as proposed and marked a side-quest",
   "with the challenger's why, and refused, naming the intent, when this goal already",
-  "has its question.",
+  "has its question. A draft already promoted, closed or proposed (propose_intent with",
+  "from_draft_id) is refused naming the intent it became, and spends no budget.",
   "worker_stages lists, in order, the chain stages whose harness and model run it:",
   "the stage that drafted it, stages that appended a suggestion to it, or your own.",
   "Leave it empty for the goal's default worker.",
@@ -652,12 +653,19 @@ export const PROPOSE_INTENT_DESCRIPTION = [
   "worth testing anyway. The operator reads it when deciding.",
   "",
   "A question this goal already has — a side-quest proposed or declined, or an intent",
-  "proposed, open, running or rejected, compared word for word with spacing ignored — is",
-  "not proposed twice: the answer names that intent with existing: true, its status and,",
-  "for a rejected one, the operator's reason, and nothing is created.",
+  "proposed, open, running or rejected, compared word for word, ignoring spacing and the",
+  "punctuation that ends it — is not proposed twice: the answer names that intent with",
+  "existing: true, its status and, for a rejected one, the operator's reason, and nothing",
+  "is created.",
   "Do not propose it again in other words.",
   "",
   "A new proposal counts against this round's intent limit, as any intent does.",
+  "",
+  "from_draft_id: when the side-quest came from a draft an earlier stage saved (read_drafts;",
+  "a challenger's side-quest draft carries side_quest_why), pass that draft's id. The",
+  "draft is then linked to this proposal, as promoting it would link it: a draft is one",
+  "proposal or intent, so proposing it again answers with this one, and promoting it is",
+  "refused naming this one. Omit it for a side-quest no draft named.",
   "",
   ...INTENT_NODES_LINES,
   "",
@@ -686,6 +694,10 @@ export const ProposeIntentArgs = Schema.Struct({
   anchor_observation_ids: optionalNone(Schema.Array(Schema.String), {
     description:
       "Observations, of this goal or a goal it reads, that showed it to you; each read this round. Omit for none.",
+  }),
+  from_draft_id: optionalNoneId(Schema.NonEmptyString, {
+    description:
+      "The draft this side-quest came from, from read_drafts: it is linked to the proposal. Omit when no draft named it.",
   }),
 });
 
@@ -1484,7 +1496,8 @@ export const DraftWire = Schema.Struct({
   why_new: Schema.String,
   /**
    * Saved as a side-quest (findings loop F8b fix 1): why it is outside the goal's objective.
-   * Absent otherwise. Promoting it proposes it to the operator, as propose_intent does.
+   * Absent otherwise. Promoting it, or proposing it with propose_intent and its
+   * from_draft_id, proposes it to the operator once (F8b fix 2).
    */
   side_quest_why: Schema.optionalKey(Schema.String),
   suggestions: Schema.Array(
@@ -2921,6 +2934,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
                   },
                   input.why,
                   unread,
+                  input.from_draft_id ?? null,
                 ),
             );
             return {

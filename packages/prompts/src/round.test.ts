@@ -26,7 +26,12 @@ import {
   workerSkillsBlock,
   type WorkerSkillLine,
 } from "./round";
-import { SIDE_QUEST_RULE, sideQuestDraftLine } from "./sideQuest";
+import {
+  SIDE_QUEST_RULE,
+  SIDE_QUESTS_INTRO,
+  sideQuestDraftLine,
+  sideQuestKey,
+} from "./sideQuest";
 import { withLockedBlocks } from "./template";
 
 /** A built-in definition's opening template. */
@@ -678,8 +683,41 @@ describe("a challenger's side-quest draft (F8b fix 1, RV-M1)", () => {
   test("the rule tells a challenger to draft it and the main agent to propose or promote it", () => {
     expect(SIDE_QUEST_RULE).toContain("A challenger saves it as a draft");
     expect(SIDE_QUEST_RULE).toContain("side_quest_why");
-    expect(SIDE_QUEST_RULE).toContain("promotes a side-quest");
+    expect(SIDE_QUEST_RULE).toContain("promotes the side-quest");
     expect(SIDE_QUEST_RULE).not.toContain("names it in its output");
     expect(challengerOutputFormat(3)).toContain("side_quest_why");
+  });
+
+  test("the main agent passes from_draft_id when the side-quest came from a draft (fix 2, RV2-L1)", () => {
+    // One rule line, unbroken by the wrap: the main agent reads the whole sentence.
+    expect(SIDE_QUEST_RULE.replace(/\n/gu, " ")).toContain(
+      "proposes it to the operator with propose_intent — passing from_draft_id when it came from a draft — or promotes the side-quest draft",
+    );
+    expect(sideQuestDraftLine("Why.")).toContain(
+      "propose it with propose_intent and from_draft_id",
+    );
+    expect(sideQuestDraftLine("Why.")).not.toContain("as propose_intent does");
+  });
+
+  test("the Side-quests header names both ways in (fix 2, RV2-N3)", () => {
+    expect(SIDE_QUESTS_INTRO).toContain("with propose_intent");
+    expect(SIDE_QUESTS_INTRO).toContain("a side-quest draft promoted");
+  });
+
+  test("the duplicate key drops the punctuation that ends a question, and keeps case (fix 2, RV2-N1)", () => {
+    const key = sideQuestKey("Does GET /api/users/bob return it to alice?");
+    expect(sideQuestKey("Does GET /api/users/bob return it to alice.")).toBe(
+      key,
+    );
+    expect(
+      sideQuestKey("  Does GET /api/users/bob  return it to alice ?! "),
+    ).toBe(key);
+    expect(
+      sideQuestKey("Does GET /api/Users/bob return it to alice?"),
+    ).not.toBe(key);
+    // Punctuation inside the question is kept.
+    expect(sideQuestKey("Does GET /api/users/bob/ answer?")).not.toBe(
+      sideQuestKey("Does GET /api/users/bob answer?"),
+    );
   });
 });

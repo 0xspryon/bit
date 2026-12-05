@@ -23,9 +23,10 @@ export const SIDE_QUEST_RULE = [
   "objective but worth testing is a side-quest: do not make it an ordinary intent of this",
   "goal, and do not drop it. A challenger saves it as a draft with save_draft, giving",
   "side_quest_why: why it is outside the objective and why it is worth testing. The round's",
-  "main agent proposes it to the operator with propose_intent, or promotes a side-quest",
-  "draft, which proposes it the same way. A side-quest is not run unless the operator",
-  "approves it. Never propose again one listed under Side-quests.",
+  "main agent proposes it to the operator with propose_intent — passing from_draft_id when",
+  "it came from a draft — or promotes the side-quest draft, which proposes it the same way;",
+  "a draft is proposed once. A side-quest is not run unless the operator approves it. Never",
+  "propose again one listed under Side-quests.",
 ].join("\n");
 
 /**
@@ -33,7 +34,7 @@ export const SIDE_QUEST_RULE = [
  * the challenger's why, and what promoting it does.
  */
 export const sideQuestDraftLine = (why: string): string =>
-  `Side-quest, outside this goal's objective: ${why} Promoting it proposes it to the operator, as propose_intent does; it is not run unless they approve it.`;
+  `Side-quest, outside this goal's objective: ${why} Promote it, or propose it with propose_intent and from_draft_id: either proposes it to the operator, once; it is not run unless they approve it.`;
 
 /** How long a declined side-quest's reason may run on its one line. */
 export const SIDE_QUEST_REASON_MAX = 300;
@@ -61,7 +62,7 @@ export const sideQuestLine = (input: SideQuestLineInput): string =>
 
 /** The lines under the Side-quests heading, before the list. */
 export const SIDE_QUESTS_INTRO =
-  "Proposed to the operator with propose_intent as outside this goal's objective, one line each: id · state · question. A proposed one waits for the operator; a declined one is closed for the reason given. Propose neither again. An approved one is an ordinary intent, listed with the intents.";
+  "Proposed to the operator as outside this goal's objective — with propose_intent, or a side-quest draft promoted — one line each: id · state · question. A proposed one waits for the operator; a declined one is closed for the reason given. Propose neither again. An approved one is an ordinary intent, listed with the intents.";
 
 /** The line that counts the side-quests a fitted briefing left out, and names the read. */
 export const sideQuestsLeftOutLine = (count: number): string =>
@@ -69,8 +70,13 @@ export const sideQuestsLeftOutLine = (count: number): string =>
 
 /**
  * How a question is compared when a side-quest is proposed (F8b item 2; fix 1, RV-N1): spacing
- * trimmed and collapsed, nothing else. Case is kept — a path is case-sensitive, so
- * `/api/Admin/Export` and `/api/admin/export` are two questions — and so is punctuation.
+ * trimmed and collapsed, and (fix 2, RV2-N1) the sentence's closing punctuation dropped, so
+ * "…to alice?" and "…to alice." are one question. Case is kept — a path is case-sensitive, so
+ * `/api/Admin/Export` and `/api/admin/export` are two questions — and so is any punctuation
+ * inside the question, a trailing slash included.
  */
 export const sideQuestKey = (question: string): string =>
-  question.replace(/\s+/gu, " ").trim();
+  question
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(/[\s.?!,;:…]+$/u, "");
