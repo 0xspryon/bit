@@ -313,6 +313,101 @@ export const retiredToolAnswer = (
   };
 };
 
+/**
+ * The paging arguments a read does not take, each with the one it does (Follow-ups D,
+ * RV-N1). An argument a tool's parameters do not name is dropped by the decoder, so a
+ * `cursor:` or `next_after:` sent to a list read answered its first page again, as if the
+ * call had worked. The names are the ones an answer carries (`cursor`, `next_after`) or
+ * another read takes (`since`, `after`).
+ */
+const NODE_READ_MISNAMED = {
+  cursor: "since",
+  after: "since",
+  next_after: "since",
+};
+const LIST_READ_MISNAMED = {
+  cursor: "after",
+  next_after: "after",
+  since: "after",
+};
+export const MISNAMED_ARGUMENTS: Readonly<
+  Record<string, Readonly<Record<string, string>>>
+> = {
+  read_node_observations: NODE_READ_MISNAMED,
+  read_ancestor_observations: NODE_READ_MISNAMED,
+  list_intents: LIST_READ_MISNAMED,
+  list_observations: LIST_READ_MISNAMED,
+  list_open_questions: LIST_READ_MISNAMED,
+  read_surface: { cursor: "after", next_after: "after", since: "after" },
+};
+
+/**
+ * The answer to a `tools/call` of a read that sends a paging argument under a name it does
+ * not take ({@link MISNAMED_ARGUMENTS}), or `undefined` for any other request: a tool
+ * result with `isError`, the read's refusal shape, naming the argument to send instead.
+ * Nothing is read.
+ */
+export const misnamedArgumentAnswer = (
+  body: unknown,
+):
+  | {
+      readonly name: string;
+      readonly argument: string;
+      readonly response: Readonly<Record<string, unknown>>;
+    }
+  | undefined => {
+  if (typeof body !== "object" || body === null || Array.isArray(body))
+    return undefined;
+  const call = body as {
+    readonly method?: unknown;
+    readonly id?: unknown;
+    readonly params?: unknown;
+  };
+  if (call.method !== "tools/call") return undefined;
+  if (typeof call.id !== "string" && typeof call.id !== "number")
+    return undefined;
+  const params =
+    typeof call.params === "object" && call.params !== null
+      ? (call.params as {
+          readonly name?: unknown;
+          readonly arguments?: unknown;
+        })
+      : undefined;
+  const name = params?.name;
+  if (typeof name !== "string" || !Object.hasOwn(MISNAMED_ARGUMENTS, name))
+    return undefined;
+  const args = params?.arguments;
+  if (typeof args !== "object" || args === null || Array.isArray(args))
+    return undefined;
+  const misnamed = MISNAMED_ARGUMENTS[name] ?? {};
+  const argument = Object.keys(args).find((key) =>
+    Object.hasOwn(misnamed, key),
+  );
+  if (argument === undefined) return undefined;
+  const right = misnamed[argument] ?? "";
+  // What the read answers its place in: read_surface `next_after`, every other `cursor`.
+  const answered = name === "read_surface" ? "next_after" : "cursor";
+  const detail = `${name} takes no ${argument} argument: it takes ${right}. ${
+    argument === answered
+      ? `The ${answered} its answer gives goes back as ${right}: send the same call with ${right} in place of ${argument}.`
+      : `Send the same call with ${right} in place of ${argument}.`
+  } Nothing was read.`;
+  return {
+    name,
+    argument,
+    response: {
+      jsonrpc: "2.0",
+      id: call.id,
+      result: {
+        content: [
+          { type: "text", text: JSON.stringify({ reason: "invalid", detail }) },
+        ],
+        isError: true,
+      },
+    },
+  };
+};
+
 const bearerOf = (header: string | undefined): string =>
   header !== undefined && header.toLowerCase().startsWith("bearer ")
     ? header.slice(7).trim()
@@ -398,20 +493,38 @@ const authMiddlewareFor = (serves: CallerContext["_tag"]) =>
         }
         const caller = callerOf(grant);
         yield* counter.increment(caller.callerScope);
-        // A tool this role no longer has is answered here (see `retiredToolAnswer`). The
-        // body read is cached on the request, so the transport reads the same text after.
-        const retired = RETIRED_TOOLS[serves];
-        if (retired !== undefined && request.method === "POST") {
+        // A tool this role no longer has is answered here (see `retiredToolAnswer`), and a
+        // read sent a paging argument under a name it does not take
+        // (`misnamedArgumentAnswer`). The body read is cached on the request, so the
+        // transport reads the same text after.
+        if (request.method === "POST") {
           const body = yield* Effect.option(request.json);
-          const answer = Option.isSome(body)
-            ? retiredToolAnswer(retired, body.value)
-            : undefined;
+          const retired = RETIRED_TOOLS[serves];
+          const answer =
+            Option.isSome(body) && retired !== undefined
+              ? retiredToolAnswer(retired, body.value)
+              : undefined;
           if (answer !== undefined) {
             yield* Effect.logWarning(
               "refused a call of a tool this endpoint's role no longer has",
               { serves, tool: answer.name, callerScope: caller.callerScope },
             );
             return HttpServerResponse.jsonUnsafe(answer.response);
+          }
+          const misnamed = Option.isSome(body)
+            ? misnamedArgumentAnswer(body.value)
+            : undefined;
+          if (misnamed !== undefined) {
+            yield* Effect.logInfo(
+              "refused a read sent a paging argument it does not take",
+              {
+                serves,
+                tool: misnamed.name,
+                argument: misnamed.argument,
+                callerScope: caller.callerScope,
+              },
+            );
+            return HttpServerResponse.jsonUnsafe(misnamed.response);
           }
         }
         return yield* Effect.provideService(httpEffect, McpInvocation, caller);

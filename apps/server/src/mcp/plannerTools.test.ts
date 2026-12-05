@@ -5283,6 +5283,74 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     expect(above.data["next"]).toBeNull();
   });
 
+  test("a paging argument sent under a name the read does not take is refused naming the one it takes, and nothing is read (Follow-ups D, RV-N1)", async () => {
+    const cases = [
+      [
+        "read_node_observations",
+        { path: ORDERS, cursor: 3 },
+        "cursor",
+        "since",
+        true,
+      ],
+      [
+        "read_ancestor_observations",
+        { path: ORDERS, next_after: "3" },
+        "next_after",
+        "since",
+        false,
+      ],
+      [
+        "read_node_observations",
+        { path: ORDERS, after: 3 },
+        "after",
+        "since",
+        false,
+      ],
+      ["list_intents", { cursor: "int_x" }, "cursor", "after", true],
+      [
+        "list_observations",
+        { next_after: "obs_x" },
+        "next_after",
+        "after",
+        false,
+      ],
+      ["list_open_questions", { since: 4 }, "since", "after", false],
+      [
+        "read_surface",
+        { path: NODE_HOST, depth: 1, next_after: "x" },
+        "next_after",
+        "after",
+        true,
+      ],
+      ["read_surface", { cursor: "x" }, "cursor", "after", false],
+    ] as const;
+    for (const [tool, args, sent, takes, answered] of cases) {
+      const refusal = await callPlanner(tool, { ...args }, token);
+      expect([tool, sent, refusal.isError]).toEqual([tool, sent, true]);
+      expect(refusal.data["reason"]).toBe("invalid");
+      expect(String(refusal.data["detail"])).toBe(
+        `${tool} takes no ${sent} argument: it takes ${takes}. ${
+          answered
+            ? `The ${sent} its answer gives goes back as ${takes}: send the same call with ${takes} in place of ${sent}.`
+            : `Send the same call with ${takes} in place of ${sent}.`
+        } Nothing was read.`,
+      );
+    }
+    // The names the reads take are not touched.
+    expect(
+      (
+        await callPlanner(
+          "read_node_observations",
+          { path: ORDERS, since: 0 },
+          token,
+        )
+      ).isError,
+    ).toBe(false);
+    expect(
+      (await callPlanner("list_intents", { after: null }, token)).isError,
+    ).toBe(false);
+  });
+
   // After the paging test: it puts observations on nodes of its own and opens a round.
   test("a node counts as read only when every observation on it was returned this round: a since taken from another node and a cut read not followed leave it unread, the refusal names the node, how many are unread and the exact read; a followed chain and a node with none count (Follow-ups D, RV-M1)", async () => {
     const REFUND = `POST ${NODE_HOST}/api/refund`;
