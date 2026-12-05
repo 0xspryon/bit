@@ -15,6 +15,15 @@
  * the node's id, not its path, so a path printed two ways (a template, an asset's raw
  * path) is one read.
  *
+ * And a node counts only once **every observation on it** was returned to the session
+ * (Follow-ups D, RV-M1): a node read marks the node (`"node"`) and each observation line it
+ * returned (`"line"`). Live, a Sonnet planner read both refund nodes with `since` set to
+ * another node's cursor, got 100 of 131 lines, never followed `next`, and was let build on
+ * both. So the gate compares the node's observations as they stand with the lines this
+ * session was given — a `since` that skipped older ones, or a cut read not followed, leaves
+ * some unread — rather than trusting the read's arguments. An observation
+ * `read_observation` returned in full counts as seen too.
+ *
  * ## Keyed by the round credential
  *
  * A session is the round's caller scope (`<target>/round/<round>`) plus its write fence.
@@ -35,7 +44,12 @@ import type { CallerContext } from "../persistence/store";
 /** The round caller, as the planner endpoint narrows it. */
 export type RoundCallerContext = Extract<CallerContext, { _tag: "round" }>;
 
-export type RoundReadKind = "observation" | "attempt" | "node";
+/**
+ * `observation` and `attempt`: a full record `read_observation` / `read_attempt` returned.
+ * `node`: a node a surface read returned for. `line`: an observation's one line a surface
+ * read returned.
+ */
+export type RoundReadKind = "observation" | "attempt" | "node" | "line";
 
 /** How many round sessions are remembered before the oldest is forgotten. */
 export const MAX_SESSIONS = 256;

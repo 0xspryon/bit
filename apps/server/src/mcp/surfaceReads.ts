@@ -233,7 +233,7 @@ const READ_ANCESTOR_LINES = [
  * was given, so it counts for those nodes and not for that path's.
  */
 export const READ_NODE_BEFORE_INTENT_RULE =
-  "An intent can name a node only after read_node_observations returned for that node's path to you in this round. read_ancestor_observations counts for the ancestors it returned (nodes_read), not for the node whose path you passed.";
+  "An intent can name a node only after read_node_observations returned EVERY observation that node holds to you in this round: a read without since, following next until it is null. A since that skipped older ones, or a page whose next you did not follow, leaves the node unread. read_ancestor_observations counts for the ancestors it returned (nodes_read), not for the node whose path you passed.";
 
 const nodeRead = <Name extends string, Args extends Schema.Top>(
   name: Name,
@@ -479,8 +479,9 @@ const scopeOf = (stores: TargetStores["Service"], caller: CallerContext) =>
  * The three reads' handlers. `onNodesRead` is told the nodes a read returned what they hold
  * of — the node a path named for a node read, the ancestors for an ancestor read, and never
  * the path's own node there (ST2 review 1, N7): an ancestor read returns nothing recorded
- * on it. That is how the planner's endpoint knows what its main agent has read this round
- * (`roundReads.ts`).
+ * on it — and the observations whose lines it returned. That is how the planner's endpoint
+ * knows what its main agent has read this round (`roundReads.ts`): a node counts once every
+ * observation on it is among the lines returned (Follow-ups D, RV-M1).
  */
 export const surfaceReads = (
   stores: TargetStores["Service"],
@@ -488,6 +489,7 @@ export const surfaceReads = (
     readonly onNodesRead?: (
       caller: CallerContext,
       nodeIds: readonly string[],
+      observationIds: readonly string[],
     ) => void;
   } = {},
 ) => {
@@ -529,10 +531,6 @@ export const surfaceReads = (
           };
         }),
       );
-      options.onNodesRead?.(
-        caller,
-        found.read.map((node) => node.nodeId),
-      );
       const pathOf = new Map(
         found.read.map((node) => [node.nodeId, node.path]),
       );
@@ -557,6 +555,11 @@ export const surfaceReads = (
       const returned = fresh.slice(0, NODE_READ_MAX);
       const cursor = returned.at(-1)?.sequence ?? since ?? 0;
       const remaining = fresh.length - returned.length;
+      options.onNodesRead?.(
+        caller,
+        found.read.map((node) => node.nodeId),
+        returned.map((row) => row.observationId),
+      );
       return {
         goal_id: scope.goalId,
         path: found.node.path,
