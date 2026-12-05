@@ -57,6 +57,7 @@ import {
   plannerTaskBody,
   rankIntents,
   readTaskText,
+  taskOpenQuestion,
   taskReadyMessage,
   workerTaskBody,
   type TaskGoal,
@@ -260,7 +261,17 @@ export const agentPreview = (role: PromptRole, body: string): AgentPreview => {
           1,
           workerTaskBody({
             goal: SAMPLE_TASK_GOAL,
-            intent: SAMPLE_INTENTS[1] ?? null,
+            // As the server builds it: the open question it was declared for (ST5 F2).
+            intent:
+              SAMPLE_INTENTS[1] === undefined
+                ? null
+                : {
+                    ...SAMPLE_INTENTS[1],
+                    open_question: taskOpenQuestion(
+                      "obs_000012_att-3#u0",
+                      "Two redeem requests sent at the same moment were not tried.",
+                    ),
+                  },
             briefing,
             neighbours: SAMPLE_INTENTS.slice(0, 1).map((intent) =>
               intentShortLine(intent),
