@@ -5494,6 +5494,69 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     expect(again.isError ? again.text : "accepted").toBe("accepted");
   });
 
+  test("a cut ancestor read's next names the same read: the path, the depth only when one was sent, and since set to the cursor (Follow-ups D, RV-N3)", async () => {
+    const VAULT = `${NODE_HOST}/api/vault`;
+    const ITEM = `GET ${NODE_HOST}/api/vault/item`;
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        // On the host (an asset with no method lands there), and one on an operation under it.
+        for (let index = 0; index < NODE_READ_MAX + 3; index += 1)
+          yield* store.recordObservation(
+            WORKER,
+            multiCaseInput({
+              operationId: `op-nodes-vault-${String(index)}`,
+              assets: [
+                { url: `${BASE}/api/vault`, relation: "tested" as const },
+              ],
+            }),
+          );
+        yield* store.recordObservation(
+          WORKER,
+          multiCaseInput({
+            operationId: "op-nodes-vault-item",
+            assets: [
+              {
+                url: `${BASE}/api/vault/item`,
+                method: "GET",
+                relation: "tested" as const,
+              },
+            ],
+          }),
+        );
+      }).pipe(Effect.orDie),
+    );
+    const withDepth = await callWorker("read_ancestor_observations", {
+      path: ITEM,
+      depth: 4,
+    });
+    // Nearest first, the fourth is the host.
+    expect(withDepth.data["nodes_read"]).toEqual([
+      `${VAULT}/item`,
+      VAULT,
+      `${NODE_HOST}/api`,
+      NODE_HOST,
+    ]);
+    expect(withDepth.data["returned"]).toBe(NODE_READ_MAX);
+    const more = Number(withDepth.data["new_since_cursor"]) - NODE_READ_MAX;
+    expect(withDepth.data["next"]).toBe(
+      `${String(more)} more observations are not in this answer, all newer than the ones here (this read lists the oldest first): call read_ancestor_observations(path: "${ITEM}", depth: 4, since: ${String(withDepth.data["cursor"])}) for the next page.`,
+    );
+    const rest = await callWorker("read_ancestor_observations", {
+      path: ITEM,
+      depth: 4,
+      since: withDepth.data["cursor"],
+    });
+    expect([rest.data["returned"], rest.data["next"]]).toEqual([more, null]);
+    // Without a depth the call it names has none either.
+    const whole = await callWorker("read_ancestor_observations", {
+      path: ITEM,
+    });
+    expect(whole.data["next"]).toBe(
+      `${String(more)} more observations are not in this answer, all newer than the ones here (this read lists the oldest first): call read_ancestor_observations(path: "${ITEM}", since: ${String(whole.data["cursor"])}) for the next page.`,
+    );
+  });
+
   test("read_surface never lists a level in part: the 80 nodes under a host that do not fit are one line that counts them and names the call that lists them, the hosts after it keep their lines, every node is listed or counted, and the answer goes out once (ST2 review 2, F2; surface tree ST3a, ruling 6)", async () => {
     // A host that sorts before the suite's own, with 240 nodes this goal has nothing on:
     // 80 resources, a namespace under each and its operation.
