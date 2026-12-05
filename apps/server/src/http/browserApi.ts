@@ -928,6 +928,14 @@ const goalViewOf = (
   unknownOutcomes: goal.unknownOutcomes,
   // Positives only the operator moves (findings loop F4): the Intents tab's waiting count.
   ...(goal.triagePending > 0 ? { triagePending: goal.triagePending } : {}),
+  // Side-quests only the operator moves (findings loop F8b fix 1).
+  ...(goal.sideQuestsWaiting > 0
+    ? { sideQuestsWaiting: goal.sideQuestsWaiting }
+    : {}),
+  // Proposals the operator declined (F8b fix 2): the Goals list's "declined".
+  ...(goal.proposalsDeclined > 0
+    ? { proposalsDeclined: goal.proposalsDeclined }
+    : {}),
   pinned: goal.pinned,
   attention: goal.attention,
   updatedAt: goal.updatedAt,
@@ -5520,6 +5528,9 @@ const fleetHandlers = HttpApiBuilder.group(
             conditions: draft.conditions,
             requests: draft.requests,
             whyNew: draft.whyNew,
+            ...(draft.sideQuestWhy === undefined
+              ? {}
+              : { sideQuestWhy: draft.sideQuestWhy }),
             createdAt: draft.createdAt,
             suggestions: draft.suggestions.map((suggestion) => ({
               suggestionId: suggestion.suggestionId,

@@ -25,6 +25,7 @@
   import AttemptTranscript from "./AttemptTranscript.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
   import RunDialog from "../components/RunDialog.svelte";
+  import { goalIsOpen } from "@bit/contracts";
   import { attentionLine } from "../goalFormat";
   import { GOAL_TABS, pathOf, type GoalTab } from "../place";
   import { routedInApp } from "../placeLink";
@@ -47,14 +48,19 @@
   let running = $derived(goal?.status === "running");
   /**
    * The Chat tab's dot: what the goal chat is where to answer — approvals, a planner's
-   * question, a critical action. A positive waiting for triage is the Intents tab's
-   * (findings loop F4): its count is there, in warning.
+   * question, a critical action. A positive waiting for triage (findings loop F4) and a
+   * side-quest waiting for you (F8b fix 1) are the Intents tab's: their count is there, in
+   * warning.
    */
   let attention = $derived(
-    goal?.attention.reasons.some((reason) => reason !== "triage_pending") ===
-      true,
+    goal?.attention.reasons.some(
+      (reason) => reason !== "triage_pending" && reason !== "side_quests",
+    ) === true,
   );
   let triageWaiting = $derived(goal?.triagePending ?? 0);
+  let sideQuestsWaiting = $derived(goal?.sideQuestsWaiting ?? 0);
+  /** An ended goal's side-quest can only be declined (F8b fix 2, RV2-N3). */
+  let goalOpen = $derived(goalIsOpen(goal?.status ?? "running"));
   let planning = $derived(running && app.openGoalRunningRound !== undefined);
   let intentCount = $derived(goal?.counts.intents ?? 0);
 
@@ -129,6 +135,21 @@
               <span class="count" aria-label="{intentCount} intents"
                 >{intentCount}</span
               >
+              {#if sideQuestsWaiting > 0}
+                <!-- Side-quests the planner proposed (F8b fix 1): only you move them. -->
+                <span
+                  class="count waiting"
+                  title="{sideQuestsWaiting} {sideQuestsWaiting === 1
+                    ? 'side-quest is'
+                    : 'side-quests are'} waiting for you to {goalOpen
+                    ? 'approve or decline'
+                    : 'decline: the goal has ended, so nothing is run under it'}"
+                  aria-label="{sideQuestsWaiting} side-quest{sideQuestsWaiting ===
+                  1
+                    ? ''
+                    : 's'} waiting for you">{sideQuestsWaiting}</span
+                >
+              {/if}
               {#if triageWaiting > 0}
                 <!-- Waiting for you (A9b K1b): positives only the operator can move. -->
                 <span

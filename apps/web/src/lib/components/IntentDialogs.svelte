@@ -13,7 +13,12 @@
   import Modal from "./Modal.svelte";
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
-  import { pillWords, ranAsPlanned, workerFromText } from "../goalFormat";
+  import {
+    pillWords,
+    ranAsPlanned,
+    sideQuestMark,
+    workerFromText,
+  } from "../goalFormat";
   import { defaultInstance } from "../modelPill";
   import type { App } from "../app.svelte";
 
@@ -101,11 +106,18 @@
     )
       ? suggested
       : defaultInstance(app.harnesses)?.instanceId);
+  /** A proposal is declined, not rejected (findings loop F8b). */
+  let declining = $derived(intent?.status === "proposed");
+  let sideQuest = $derived(
+    intent === undefined ? undefined : sideQuestMark(intent),
+  );
   let title = $derived(
     dialog === null
       ? ""
       : dialog.kind === "reject"
-        ? "Reject this intent?"
+        ? declining
+          ? "Decline this proposal?"
+          : "Reject this intent?"
         : dialog.kind === "suggest"
           ? "Suggest a worker"
           : dialog.kind === "stop"
@@ -116,7 +128,9 @@
     dialog === null
       ? ""
       : dialog.kind === "reject"
-        ? "Reject intent"
+        ? declining
+          ? "Decline"
+          : "Reject intent"
         : dialog.kind === "suggest"
           ? "Suggest worker"
           : dialog.kind === "stop"
@@ -139,10 +153,27 @@
         <p class="question mono">{intent.question}</p>
 
         {#if dialog.kind === "reject"}
+          {#if sideQuest !== undefined}
+            <!-- A side-quest (findings loop F8b): what the main agent said of it. -->
+            <p class="side-quest-why" data-side-quest-why>
+              <span class="caps">Side-quest</span> — the planner proposed it as
+              outside this goal's objective: {sideQuest.why}
+            </p>
+          {/if}
           <label for="intent-dialog-text">Reason</label>
           <p class="quiet" id="intent-dialog-reason-help">
-            It closes only this intent; to exclude a whole area, add a scope
-            entry.
+            {#if declining && sideQuest !== undefined}
+              It closes only this proposal, and the planner reads your reason:
+              it will not propose it again. To exclude a whole area, add a scope
+              entry.
+            {:else if declining}
+              <!-- Only a side-quest's decline is held against every door (F8b fix 1, RV-L2). -->
+              It closes only this proposal, and the planner reads your reason. To
+              exclude a whole area, add a scope entry.
+            {:else}
+              It closes only this intent; to exclude a whole area, add a scope
+              entry.
+            {/if}
           </p>
           <textarea
             id="intent-dialog-text"
@@ -339,6 +370,10 @@
   .quiet {
     color: var(--text-muted);
     font-size: 12px;
+  }
+  .side-quest-why {
+    font-size: 12px;
+    color: var(--text-muted);
   }
   label {
     font: 530 13px/var(--lh-compact) var(--font-sans);

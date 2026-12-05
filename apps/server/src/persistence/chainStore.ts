@@ -160,6 +160,11 @@ export interface StoredDraft {
   readonly conditions: string;
   readonly requests: string;
   readonly whyNew: string;
+  /**
+   * Saved as a side-quest (findings loop F8b fix 1, migration 0050): why it is outside the
+   * goal's objective and worth testing. Absent for any other draft. Promoted, it is proposed.
+   */
+  readonly sideQuestWhy?: string;
   readonly createdAt: number;
   readonly intentId: string | null;
   readonly suggestions: readonly StoredSuggestion[];
@@ -238,6 +243,7 @@ const DraftRow = Schema.Struct({
   why_new: Schema.String,
   created_at: Schema.Finite,
   intent_id: Schema.NullOr(Schema.String),
+  side_quest_why: Schema.NullOr(Schema.String),
 });
 
 const SuggestionRow = Schema.Struct({
@@ -365,7 +371,7 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
     Result: DraftRow,
     execute: (roundIds) =>
       sql`SELECT id, round_id, goal_id, stage, thesis, conditions, requests, why_new,
-                 created_at, intent_id
+                 created_at, intent_id, side_quest_why
             FROM round_drafts WHERE round_id IN ${sql.in(roundIds)}
             ORDER BY round_id, stage, created_at, id`,
   });
@@ -391,7 +397,7 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
     Result: DraftRow,
     execute: (roundId) =>
       sql`SELECT id, round_id, goal_id, stage, thesis, conditions, requests, why_new,
-                 created_at, intent_id
+                 created_at, intent_id, side_quest_why
             FROM round_drafts WHERE round_id = ${roundId}
             ORDER BY stage, created_at, id`,
   });
@@ -621,6 +627,9 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
         conditions: row.conditions,
         requests: row.requests,
         whyNew: row.why_new,
+        ...(row.side_quest_why === null
+          ? {}
+          : { sideQuestWhy: row.side_quest_why }),
         createdAt: row.created_at,
         intentId: row.intent_id,
         suggestions: suggestions
@@ -674,6 +683,9 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
               conditions: row.conditions,
               requests: row.requests,
               whyNew: row.why_new,
+              ...(row.side_quest_why === null
+                ? {}
+                : { sideQuestWhy: row.side_quest_why }),
               createdAt: row.created_at,
               intentId: row.intent_id,
               suggestions: byDraft.get(row.id) ?? [],
@@ -779,6 +791,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
       readonly conditions: string;
       readonly requests: string;
       readonly whyNew: string;
+      /** A side-quest's why (F8b fix 1): absent for an ordinary draft. */
+      readonly sideQuestWhy?: string | undefined;
     },
   ) => {
     const key = `${writer.callerScope}:save_draft:${input.operationId}`;
@@ -826,10 +840,12 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
         }
         const now = yield* Clock.currentTimeMillis;
         yield* sql`INSERT INTO round_drafts (id, round_id, goal_id, target_id, stage,
-              thesis, conditions, requests, why_new, created_at, intent_id)
+              thesis, conditions, requests, why_new, created_at, intent_id,
+              side_quest_why)
             VALUES (${draftId}, ${writer.roundId}, ${writer.goalId}, ${writer.targetId},
                     ${writer.stage}, ${input.thesis}, ${input.conditions},
-                    ${input.requests}, ${input.whyNew}, ${now}, NULL)`.pipe(
+                    ${input.requests}, ${input.whyNew}, ${now}, NULL,
+                    ${input.sideQuestWhy ?? null})`.pipe(
           Effect.mapError(dbFailure("transaction")),
         );
         yield* writeReceipt({

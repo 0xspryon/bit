@@ -107,6 +107,8 @@ export const ROLE_TOOLS = {
     "create_exploration_intent",
     "create_finding_intent",
     "create_fact_check_intent",
+    // A side-quest for the operator (findings loop F8b): the main agent's alone.
+    "propose_intent",
     "close_draft",
     "record_round_disposition",
     "resolve_planner_note",

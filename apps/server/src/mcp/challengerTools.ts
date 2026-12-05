@@ -20,6 +20,8 @@
 import { Effect, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 
+import { optionalNoneId } from "@bit/contracts";
+
 import { McpInvocation } from "./invocation";
 import { SessionTasks } from "../agent/sessionTasks";
 import { ReadConstraints, readConstraintsHandler } from "./constraintTools";
@@ -69,6 +71,11 @@ export const SaveDraftArgs = Schema.Struct({
     description:
       "Why it is new: which intent, observation or earlier draft it is not already.",
   }),
+  // None is absent, null, "null" or blank: an ordinary draft (optional-nulls rule).
+  side_quest_why: optionalNoneId(Schema.String, {
+    description:
+      "Only for a SIDE-QUEST — a direction outside this goal's objective but worth testing: why it is outside the objective and why it is worth testing anyway. Omit it for every other draft.",
+  }),
 });
 
 export const SaveDraftOutcome = Schema.Struct({
@@ -86,6 +93,11 @@ export const SaveDraft = Tool.make("save_draft", {
     "that anybody reads — text you write is not parsed — and a stage may save at most",
     "the round's 'Intents per round' of them. Saving none is a legitimate answer when",
     "nothing is new.",
+    "",
+    "A SIDE-QUEST — something you saw, often in a goal this goal reads, that is outside",
+    "this goal's objective but worth testing — is saved as a draft too, with",
+    "side_quest_why. The main agent proposes it to the operator; it is not run unless",
+    "the operator approves it.",
   ].join("\n"),
   parameters: SaveDraftArgs,
   success: SaveDraftOutcome,
@@ -220,6 +232,11 @@ export const ChallengerToolkitLayer = ChallengerToolkit.toLayer(
                 conditions: input.conditions,
                 requests: input.requests,
                 whyNew: input.why_new,
+                // Only when given, so an ordinary draft's receipt hashes as before.
+                ...(input.side_quest_why === undefined ||
+                input.side_quest_why.trim() === ""
+                  ? {}
+                  : { sideQuestWhy: input.side_quest_why.trim() }),
               }),
             );
             return {

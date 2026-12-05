@@ -21,8 +21,10 @@
   import { tick, untrack } from "svelte";
 
   import {
+    SIDE_QUEST_WIDEN_HINT,
     TRIAGE_CAUSE_LABELS,
     citedRequestWords,
+    isDeclinedProposal,
     type IntentView,
     type ObservationTriage,
   } from "@bit/contracts";
@@ -50,6 +52,7 @@
     historyText,
     pillParts,
     recoveryWords,
+    sideQuestMark,
     type AttemptRecovery,
   } from "../goalFormat";
   import {
@@ -269,6 +272,8 @@
     const round = app.planRounds.find((each) => each.roundId === roundId);
     return round === undefined ? "" : `, round ${String(round.number)}`;
   });
+  /** Proposed by the planner as a side-quest (findings loop F8b), with its why. */
+  let sideQuest = $derived(sideQuestMark(intent));
   /** Reopen in the box (H4d2) only where the row's menu offers it too. */
   let canReopen = $derived(
     intentActions(
@@ -451,18 +456,39 @@
     </p>
   {/if}
 
-  {#if intent.status === "proposed"}
+  {#if sideQuest !== undefined && intent.status !== "proposed" && intent.status !== "rejected"}
+    <!-- An approved side-quest (findings loop F8b): the goal's definition may need widening. -->
+    <p class="box side-quest widen" data-side-quest-widen>
+      {SIDE_QUEST_WIDEN_HINT}
+    </p>
+  {/if}
+  {#if intent.status === "proposed" && sideQuest !== undefined}
+    <!-- A side-quest (findings loop F8b): outside the goal's objective, the planner's why. -->
+    <div class="box side-quest" data-side-quest-box>
+      <strong>Side-quest · waiting for your approval</strong>
+      <p>
+        The planner proposed it as outside this goal's objective: {sideQuest.why}
+      </p>
+      <p>
+        Approve it from the row's actions and it opens in this goal; Decline it
+        with a reason if it should not be tested here.
+      </p>
+    </div>
+  {:else if intent.status === "proposed"}
     <div class="box">
       <strong>Waiting for your approval</strong>
       <p>
         {intent.promotion?.approvalReason ??
           "The goal asks for approval on every new intent."} Approve it from the row's
-        actions and the loop runs it; Reject it if it should not be tested.
+        actions and the loop runs it; Decline it if it should not be tested.
       </p>
     </div>
   {:else if intent.status === "rejected" && intent.rejection !== null}
     <div class="box">
-      <strong>Rejected by you · not to be tested</strong>
+      <strong
+        >{isDeclinedProposal(intent) ? "Declined" : "Rejected"} by you · not to be
+        tested{sideQuest === undefined ? "" : " · side-quest"}</strong
+      >
       <p>{intent.rejection.reason}</p>
     </div>
   {:else if intent.status === "closed_by_planner" && intent.closure !== null}
@@ -1228,6 +1254,14 @@
     border: 1px solid var(--border-base);
     border-radius: 6px;
     background: var(--bg-base);
+  }
+  /* A side-quest (findings loop F8b): dashed like a proposal's own mark. */
+  .box.side-quest {
+    border-style: dashed;
+  }
+  .box.widen {
+    color: var(--text-muted);
+    font-size: 12px;
   }
   .box strong {
     color: var(--text-base);

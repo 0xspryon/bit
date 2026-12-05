@@ -1201,6 +1201,7 @@ const make = Effect.fnUntraced(function* (options?: {
             conditions: draft.conditions,
             requests: draft.requests,
             whyNew: draft.whyNew,
+            sideQuestWhy: draft.sideQuestWhy,
             suggestions: draft.suggestions.map((suggestion) => ({
               stage: suggestion.stage,
               text: suggestion.text,

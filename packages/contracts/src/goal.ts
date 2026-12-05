@@ -207,6 +207,10 @@ export const GoalAttention = Schema.Struct({
       // A positive the triager could not check (findings loop F4): only the operator's
       // Re-triage, Mark valid or Dismiss moves it, and its intent stays open until then.
       "triage_pending",
+      // A side-quest still proposed (findings loop F8b fix 1): only the operator's Approve
+      // or Decline moves it, on a running or a paused goal — and Decline alone on an ended
+      // one, which raises it too (fix 2, RV2-M1).
+      "side_quests",
     ]),
   ),
 });
@@ -287,6 +291,19 @@ export const GoalView = Schema.Struct({
    * build before triage: none.
    */
   triagePending: Schema.optionalKey(Schema.Int),
+  /**
+   * Side-quests of this goal still proposed (findings loop F8b fix 1): only the operator's
+   * Approve or Decline moves one. Any of them puts `side_quests` in {@link attention}'s
+   * reasons, whatever the goal's status (fix 2: an ended goal's can only be declined).
+   * Absent: none.
+   */
+  sideQuestsWaiting: Schema.optionalKey(Schema.Int),
+  /**
+   * Of {@link intentStatus}'s `rejected`, the proposals the operator declined (findings loop
+   * F8b fix 2): rejected while still proposed, a side-quest or not. The Goals list counts
+   * them as "declined", the word the Intents tab gives each. Absent: none.
+   */
+  proposalsDeclined: Schema.optionalKey(Schema.Int),
   /**
    * Open intents whose newest attempt ended with its outcome unknown (`uncertain`): a
    * server stop or a restart's recovery could not learn how it ended, and nothing has run

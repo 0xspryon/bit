@@ -48,6 +48,7 @@
     withReason,
     intentKindAside,
     intentKindChip,
+    sideQuestMark,
     intentKindStatusLabel,
     intentNotConfirmed,
     type IntentAction,
@@ -612,6 +613,12 @@
                             class="kind-chip"
                             data-kind={intent.kind}
                             >{intentKindChip(intent)}</span
+                          >{" "}{/if}<!-- A side-quest (findings loop F8b): "by the planner ·
+                           side-quest", its why on hover. -->{#if sideQuestMark(intent) !== undefined}<span
+                            class="kind-chip side-quest-chip"
+                            data-side-quest
+                            title={`Proposed by the planner as outside this goal's objective: ${sideQuestMark(intent)?.why ?? ""}`}
+                            >side-quest</span
                           >{" "}{/if}<!-- A lead a finding intent took up comes first: at tablet
                            width the line is cut, and this must not be what is lost. -->{#if (intent.usedBy ?? []).length > 0}<span
                             class="used-by mono"
@@ -715,6 +722,7 @@
                       label: intentActionLabel(
                         action,
                         resumeWorkerIndex(intent, resumable),
+                        intent.status,
                       ),
                     }))}
                     onpick={(id) => void act(intent, id as IntentAction)}
@@ -1217,6 +1225,10 @@
     font: 500 10px/14px var(--font-sans);
     letter-spacing: 0.02em;
     vertical-align: 1px;
+  }
+  /* A side-quest's chip (findings loop F8b): dashed, as a proposal's status mark is. */
+  .side-quest-chip {
+    border-style: dashed;
   }
   .used-by {
     color: var(--text-muted);

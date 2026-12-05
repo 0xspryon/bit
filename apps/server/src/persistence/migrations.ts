@@ -3568,6 +3568,18 @@ const dropFactCheckRevision = statements(
 );
 
 /**
+ * `0050`: **a challenger's side-quest draft** (findings loop F8b fix 1, RV-M1).
+ *
+ * - **`round_drafts.side_quest_why`**: set when a challenger saved the draft as a side-quest —
+ *   a direction outside the goal's objective but worth testing — with why. Null for every
+ *   other draft, and for every draft saved before this. The main agent promoting such a draft
+ *   proposes it to the operator as `propose_intent` would.
+ */
+const draftSideQuest = statements(
+  `ALTER TABLE round_drafts ADD COLUMN side_quest_why TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3635,6 +3647,7 @@ export const MIGRATIONS: Record<
   "0047_fact_nodes_goal_reads": factNodesAndGoalReads,
   "0048_fact_check_revision": factCheckRevision,
   "0049_drop_fact_check_revision": dropFactCheckRevision,
+  "0050_draft_side_quest": draftSideQuest,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

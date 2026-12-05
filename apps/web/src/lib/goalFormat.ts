@@ -19,10 +19,13 @@ import type {
 } from "@bit/contracts";
 
 import {
+  goalIsOpen,
   INTENT_KIND_LABELS,
   inconclusiveReasonLabel,
   intentResultPhrase,
+  isDeclinedProposal,
   isIntentCompleted,
+  isSideQuest,
 } from "@bit/contracts";
 import type { AttemptResult, IntentKind } from "@bit/contracts";
 import type { InconclusiveReason } from "@bit/contracts";
@@ -188,8 +191,16 @@ export const intentKindChip = (
  * {@link intentStatusLabel}.
  */
 export const intentKindStatusLabel = (
-  intent: Pick<IntentView, "status" | "kind" | "result">,
+  intent: Pick<IntentView, "status" | "kind" | "result"> & {
+    readonly rejection?: IntentView["rejection"];
+  },
 ): string => {
+  // A proposal the operator rejected is Declined (findings loop F8b; plan 2026-11-30 round 3).
+  if (
+    intent.rejection !== undefined &&
+    isDeclinedProposal({ status: intent.status, rejection: intent.rejection })
+  )
+    return "Declined";
   const kind = intentKindOf(intent);
   if (
     kind === "exploration" ||
@@ -529,7 +540,10 @@ export const intentActions = (
    */
   resumable = false,
 ): readonly IntentAction[] => {
-  if (!goalOpen) return [];
+  // An ended goal's proposal is still the operator's to close (findings loop F8b, as 0046
+  // hands an ended goal's pending constraints to the operator): Decline only — nothing new
+  // runs under an ended goal, so there is nothing to approve it into.
+  if (!goalOpen) return status === "proposed" ? ["reject"] : [];
   switch (status) {
     case "proposed":
       return ["approve", "reject", "suggest"];
@@ -549,6 +563,8 @@ export const intentActionLabel = (
   action: IntentAction,
   /** The worker a resume runs by default, 0-based. */
   resumeWorker = 0,
+  /** The intent's status: a proposal is declined, not rejected (findings loop F8b). */
+  status?: IntentStatus,
 ): string => {
   switch (action) {
     case "resume":
@@ -556,7 +572,7 @@ export const intentActionLabel = (
     case "approve":
       return "Approve";
     case "reject":
-      return "Reject…";
+      return status === "proposed" ? "Decline…" : "Reject…";
     case "suggest":
       return "Suggest a worker…";
     case "run":
@@ -843,7 +859,10 @@ export const attemptsText = (attempts: number): string =>
  * unexplained.
  */
 export const notRunnableBecause = (
-  intent: Pick<IntentView, "status" | "claimedByAttemptId">,
+  intent: Pick<IntentView, "status" | "claimedByAttemptId"> & {
+    /** Says a declined proposal from a rejected open intent (F8b); absent reads as rejected. */
+    readonly rejection?: IntentView["rejection"];
+  },
   goalStatus: GoalStatus | undefined,
 ): string | null => {
   if (intent.status === "claimed") {
@@ -861,7 +880,12 @@ export const notRunnableBecause = (
     return "It is completed; Reopen it to run it again.";
   }
   if (intent.status === "rejected")
-    return "You rejected it; Reopen it to run it.";
+    return isDeclinedProposal({
+      status: intent.status,
+      rejection: intent.rejection ?? null,
+    })
+      ? "You declined it; Reopen it to run it."
+      : "You rejected it; Reopen it to run it.";
   if (intent.status === "closed_by_planner")
     return "The planner closed it, citing attempts that answer it; reopen it to run it.";
   if (intent.status === "proposed")
@@ -1002,8 +1026,19 @@ export const sessionName = (
 
 export const attentionLine = (
   goal: Pick<GoalView, "openPlannerQuestions"> &
-    Partial<Pick<GoalView, "pendingCriticalActions" | "triagePending">>,
+    Partial<
+      Pick<
+        GoalView,
+        | "pendingCriticalActions"
+        | "triagePending"
+        | "sideQuestsWaiting"
+        | "status"
+      >
+    >,
 ): string => {
+  // An ended goal's side-quest can only be declined (F8b fix 2, RV2-M1): Approve would run
+  // it under a goal that runs nothing.
+  const ended = goal.status !== undefined && !goalIsOpen(goal.status);
   const parts = [
     ...(goal.openPlannerQuestions > 0
       ? [
@@ -1020,6 +1055,12 @@ export const attentionLine = (
     ...((goal.triagePending ?? 0) > 0
       ? [
           `${String(goal.triagePending)} ${goal.triagePending === 1 ? "positive" : "positives"} waiting for triage`,
+        ]
+      : []),
+    // A side-quest the planner proposed (findings loop F8b fix 1): only you move it.
+    ...((goal.sideQuestsWaiting ?? 0) > 0
+      ? [
+          `${String(goal.sideQuestsWaiting)} ${goal.sideQuestsWaiting === 1 ? "side-quest" : "side-quests"} waiting for you${ended ? " to decline" : ""}`,
         ]
       : []),
   ];
@@ -1282,3 +1323,17 @@ export const pageOf = <T>(
         : `${String(first + 1)}–${String(first + shown.length)} of ${String(rows.length)}`,
   };
 };
+
+/* ── Side-quests (findings loop F8b) ─────────────────────────────────────────── */
+
+/**
+ * The side-quest mark on an intent's row (findings loop F8b; plan 2026-11-30 round 3: "by
+ * the planner · side-quest"): proposed by a round's main agent as outside the goal's
+ * objective. Undefined for any other intent. Its hover is the main agent's why.
+ */
+export const sideQuestMark = (
+  intent: Pick<IntentView, "promotion">,
+): { readonly why: string } | undefined =>
+  isSideQuest(intent)
+    ? { why: intent.promotion?.approvalReason ?? "" }
+    : undefined;

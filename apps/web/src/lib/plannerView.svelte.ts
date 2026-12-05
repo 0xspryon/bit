@@ -10,6 +10,8 @@
 import {
   STAGE_STOPPED_BY_SERVER,
   catalogueEntryOf,
+  isDeclinedProposal,
+  isSideQuest,
   roundStoppedByServer,
   roundTriggerWords,
   stageNotNeeded,
@@ -387,10 +389,19 @@ export const roundShape = (round: PlanRoundView): string => {
   return `${lead}${String(chain.length)} stages${failed}`;
 };
 
-/** A promoted intent's chip (H3b). */
+/**
+ * A promoted intent's chip (H3b). A side-quest (findings loop F8b fix 1, RV-L4) was
+ * proposed, not promoted: it says so, waiting for you while it waits.
+ */
 export const promotedChip = (intent: IntentView): string => {
   if (intent.status === "closed_by_planner")
     return `Closed by planner · cites attempt${intent.closure?.attemptIds.length === 1 ? "" : "s"} ${intent.closure?.attemptIds.join(", ") ?? ""}`;
+  if (isSideQuest(intent))
+    return intent.status === "proposed"
+      ? "Proposed as a side-quest · waiting for you"
+      : isDeclinedProposal(intent)
+        ? "Proposed as a side-quest · declined"
+        : "Proposed as a side-quest";
   if (intent.status === "proposed") return "Promoted · needs your approval";
   return "Promoted";
 };

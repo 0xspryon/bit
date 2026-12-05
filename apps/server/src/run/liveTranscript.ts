@@ -768,11 +768,18 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     }
     case "intent.rejected": {
       const reason = text(event.payload, "reason");
-      const sentence = `${intentPhrase(event)} was rejected by the operator.`;
+      // A proposal is declined, not rejected (F8b): a side-quest's says so (fix 1, RV-L4).
+      const declined = text(event.payload, "from") === "proposed";
+      const sideQuest = field(event.payload, "sideQuest") === true;
+      const sentence = `${intentPhrase(event)} was ${declined ? "declined" : "rejected"} by the operator.`;
       return {
         ...base,
         kind: "intent.rejected",
-        headline: "Intent rejected",
+        headline: sideQuest
+          ? "Side-quest declined"
+          : declined
+            ? "Proposal declined"
+            : "Intent rejected",
         body: reason === "" ? sentence : `${sentence} ${reason}`,
         outcome: null,
       };

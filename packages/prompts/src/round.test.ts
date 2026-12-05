@@ -17,6 +17,7 @@ import {
   WHAT_CHANGED_LIST_MAX,
   WORKER_FILES_RULE,
   WORKER_SKILLS_HEADING,
+  challengerOutputFormat,
   fitDrafts,
   queuedSteersText,
   renderDrafts,
@@ -25,6 +26,12 @@ import {
   workerSkillsBlock,
   type WorkerSkillLine,
 } from "./round";
+import {
+  SIDE_QUEST_RULE,
+  SIDE_QUESTS_INTRO,
+  sideQuestDraftLine,
+  sideQuestKey,
+} from "./sideQuest";
 import { withLockedBlocks } from "./template";
 
 /** A built-in definition's opening template. */
@@ -624,5 +631,93 @@ describe("earlier stages' drafts fit the task (ST4b, ST3c review 2 RV2-L1)", () 
       /… \d+ more drafts are not listed here, so that this task reaches you in one piece: read_drafts lists every one in full\.$/u,
     );
     expect(fitted).toContain("## Stage 2 · challenger · 5 drafts");
+  });
+});
+
+describe("a challenger's side-quest draft (F8b fix 1, RV-M1)", () => {
+  const stages: StageDrafts[] = [
+    {
+      stage: 1,
+      definitionId: "challenger",
+      drafts: [
+        {
+          draftId: "draft_sq",
+          thesis: "GET /api/users/{id} returns another account's profile.",
+          conditions: "alice signed in",
+          requests: "GET /api/users/bob as alice",
+          whyNew: "No intent touches profiles.",
+          sideQuestWhy: "Profiles are not orders, but bob's address leaked.",
+          suggestions: [],
+        },
+        {
+          draftId: "draft_plain",
+          thesis: "PUT /orders/{id} changes another account's order.",
+          conditions: "alice signed in",
+          requests: "PUT /orders/201 as alice",
+          whyNew: "Only GET was tried.",
+          suggestions: [],
+        },
+      ],
+    },
+  ];
+
+  test("the main agent is handed it marked, with the why and what promoting it does", () => {
+    const rendered = renderDrafts(stages);
+    expect(rendered).toContain(
+      `### draft_sq\nThesis: GET /api/users/{id} returns another account's profile.\nConditions: alice signed in\nRequests that would show it: GET /api/users/bob as alice\nWhy it is new: No intent touches profiles.\n${sideQuestDraftLine("Profiles are not orders, but bob's address leaked.")}`,
+    );
+    expect(rendered).toContain("proposes it to the operator");
+    const plain = rendered.slice(rendered.indexOf("### draft_plain"));
+    expect(plain).not.toContain("Side-quest");
+  });
+
+  test("a fitted drafts block marks it on its line", () => {
+    const fitted = fitDrafts(
+      stages,
+      JSON.stringify(renderDrafts(stages)).length - 1,
+    );
+    expect(fitted).toContain("- draft_sq · side-quest · GET /api/users/{id}");
+    expect(fitted).toContain("- draft_plain · PUT /orders/{id}");
+  });
+
+  test("the rule tells a challenger to draft it and the main agent to propose or promote it", () => {
+    expect(SIDE_QUEST_RULE).toContain("A challenger saves it as a draft");
+    expect(SIDE_QUEST_RULE).toContain("side_quest_why");
+    expect(SIDE_QUEST_RULE).toContain("promotes the side-quest");
+    expect(SIDE_QUEST_RULE).not.toContain("names it in its output");
+    expect(challengerOutputFormat(3)).toContain("side_quest_why");
+  });
+
+  test("the main agent passes from_draft_id when the side-quest came from a draft (fix 2, RV2-L1)", () => {
+    // One rule line, unbroken by the wrap: the main agent reads the whole sentence.
+    expect(SIDE_QUEST_RULE.replace(/\n/gu, " ")).toContain(
+      "proposes it to the operator with propose_intent — passing from_draft_id when it came from a draft — or promotes the side-quest draft",
+    );
+    expect(sideQuestDraftLine("Why.")).toContain(
+      "propose it with propose_intent and from_draft_id",
+    );
+    expect(sideQuestDraftLine("Why.")).not.toContain("as propose_intent does");
+  });
+
+  test("the Side-quests header names both ways in (fix 2, RV2-N3)", () => {
+    expect(SIDE_QUESTS_INTRO).toContain("with propose_intent");
+    expect(SIDE_QUESTS_INTRO).toContain("a side-quest draft promoted");
+  });
+
+  test("the duplicate key drops the punctuation that ends a question, and keeps case (fix 2, RV2-N1)", () => {
+    const key = sideQuestKey("Does GET /api/users/bob return it to alice?");
+    expect(sideQuestKey("Does GET /api/users/bob return it to alice.")).toBe(
+      key,
+    );
+    expect(
+      sideQuestKey("  Does GET /api/users/bob  return it to alice ?! "),
+    ).toBe(key);
+    expect(
+      sideQuestKey("Does GET /api/Users/bob return it to alice?"),
+    ).not.toBe(key);
+    // Punctuation inside the question is kept.
+    expect(sideQuestKey("Does GET /api/users/bob/ answer?")).not.toBe(
+      sideQuestKey("Does GET /api/users/bob answer?"),
+    );
   });
 });

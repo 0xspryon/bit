@@ -549,6 +549,11 @@ export const RoundDraftView = Schema.Struct({
   conditions: Schema.String,
   requests: Schema.String,
   whyNew: Schema.String,
+  /**
+   * Saved as a side-quest (findings loop F8b fix 1): why it is outside the goal's objective
+   * and worth testing. Absent for any other draft. Promoted, it is proposed to the operator.
+   */
+  sideQuestWhy: Schema.optionalKey(Schema.String),
   createdAt: EpochMillis,
   suggestions: Schema.Array(DraftSuggestionView),
   /** The intent the main agent promoted it to, or closed it as; `null` if neither. */

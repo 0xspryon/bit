@@ -49,6 +49,8 @@ import {
   constraintNodeLabel,
   intentInconclusiveReason,
   intentResultPhrase,
+  isDeclinedProposal,
+  isSideQuest,
   withInconclusiveReason,
   TRIAGE_CAUSE_LABELS,
   type IntentResultView,
@@ -90,6 +92,10 @@ import {
   plannerNotesSection,
   rankIntents,
   renderPlannerNotes,
+  SIDE_QUEST_RULE,
+  SIDE_QUESTS_INTRO,
+  sideQuestLine,
+  sideQuestsLeftOutLine,
 } from "@bit/prompts";
 import { briefText } from "../agent/promptTexts";
 import { actorsText, briefedObservations, oneLineClaim } from "./coverage";
@@ -254,6 +260,11 @@ const briefingIntent = (
     : {}),
   ...(intent.status === "rejected" && intent.rejection !== null
     ? { rejectionReason: intent.rejection.reason }
+    : {}),
+  // A declined proposal and a side-quest (findings loop F8b).
+  ...(isDeclinedProposal(intent) ? { declined: true as const } : {}),
+  ...(isSideQuest(intent)
+    ? { sideQuest: { why: intent.promotion?.approvalReason ?? "" } }
     : {}),
   ...(OUTCOME_LABEL[intent.status] !== undefined && ends.length > 0
     ? { workerEnds: ends }
@@ -608,6 +619,10 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     preparedAtSequence: sequence,
     intents: briefedIntents,
     index,
+    // The goals it reads (surface tree ST4): the side-quest rule rides with them (F8b).
+    ...(readable.goals.some((each) => each !== goalId)
+      ? { readsGoals: readable.goals.filter((each) => each !== goalId) }
+      : {}),
     // The target's tree as this goal sees it (surface tree ST2): counts, no observation.
     structure: yield* store.surfaceStructure(goalId),
     ...(options.opening === undefined || options.opening === ""
@@ -729,17 +744,27 @@ export const renderGoalBriefing = (
    * line in its kind's section: what a finding intent or a fact check came to is a result,
    * not a set of observations to plan from, and read_intent unfolds it.
    */
-  const exploration = briefing.intents.filter(isExploration);
+  // A proposed or declined side-quest is on one line in its own section (F8b), not here.
+  const exploration = briefing.intents.filter(
+    (intent) => isExploration(intent) && !listedAsSideQuest(intent),
+  );
   if (briefing.listed?.intentIds !== undefined)
     // Fitted past its other lists (ST3c fix 1, RV-9): the intents are one list, one line each.
     lines.push(``, ...renderIntentLines(briefing, briefing.listed.intentIds));
   else {
-    lines.push(``, ...renderIntents(exploration, briefing.intents.length));
+    lines.push(
+      ``,
+      ...renderIntents(
+        exploration,
+        briefing.intents.filter((intent) => !listedAsSideQuest(intent)).length,
+      ),
+    );
     lines.push(...renderFindingIntents(briefing.intents));
     lines.push(...renderFactChecks(briefing.intents));
     lines.push(...renderCompleted({ ...briefing, intents: exploration }));
     lines.push(...renderClosed(exploration));
   }
+  lines.push(...renderSideQuests(briefing));
   lines.push(
     ...(options.running === "lines"
       ? renderRunningLines(briefing)
@@ -966,6 +991,9 @@ const renderObservationIndex = (briefing: GoalBriefing): readonly string[] => {
   // What a linked goal's line means, once, when there is one (ST4b, RV2-N1).
   if (shown.some((entry) => entry.goalId !== undefined))
     lines.push(LINKED_GOAL_LINE, ``);
+  // The side-quest rule (findings loop F8b), whenever the goal reads another: beside what it
+  // reads from them, whether or not one of their lines is listed.
+  if ((briefing.readsGoals ?? []).length > 0) lines.push(SIDE_QUEST_RULE, ``);
   for (const entry of shown) lines.push(observationLine(entry));
   if (shown.length < total)
     lines.push(``, leftOutLine(total - shown.length, "observation"));
@@ -993,6 +1021,56 @@ const listedQuestions = (briefing: GoalBriefing): readonly OpenQuestion[] => {
 };
 
 /**
+ * Whether an intent is listed under Side-quests (findings loop F8b): a side-quest still
+ * proposed, or declined. An approved one is an ordinary intent, listed with the others —
+ * and so is one rejected after it was approved.
+ */
+const listedAsSideQuest = (intent: GoalBriefingIntent): boolean =>
+  intent.sideQuest !== undefined &&
+  (intent.status === "proposed" || intent.declined === true);
+
+/**
+ * The side-quests the main agent proposed (findings loop F8b, item 4): every proposed and
+ * every declined one on **one line**, the declined with the operator's reason, so no round
+ * proposes one again. Fitted with the intents: a briefing whose intents are one list lists
+ * the side-quests that list keeps ({@link fitLists} ranks them with the intents) and counts
+ * the rest with the read that lists them. Absent when there is none.
+ */
+const renderSideQuests = (briefing: GoalBriefing): readonly string[] => {
+  const all = briefing.intents.filter(listedAsSideQuest);
+  if (all.length === 0) return [];
+  const ids = briefing.listed?.intentIds;
+  const shown =
+    ids === undefined
+      ? all
+      : ids.flatMap((id) => all.filter((intent) => intent.intentId === id));
+  const lines: string[] = [
+    ``,
+    `## Side-quests (${
+      shown.length === all.length
+        ? String(all.length)
+        : `${String(all.length)}; ${String(shown.length)} listed here`
+    })`,
+    ``,
+    SIDE_QUESTS_INTRO,
+    ``,
+    ...shown.map((intent) =>
+      sideQuestLine({
+        id: intent.intentId,
+        question: intent.question,
+        declinedReason:
+          intent.declined === true
+            ? (intent.rejectionReason ?? "no reason recorded")
+            : undefined,
+      }),
+    ),
+  ];
+  if (shown.length < all.length)
+    lines.push(``, sideQuestsLeftOutLine(all.length - shown.length));
+  return lines;
+};
+
+/**
  * The goal's intents as one list, one short line each (ST3c fix 1, RV-9): a briefing fitted
  * past its other lists shows these, in this order, and counts the rest with the read that
  * lists them. Every kind and every status is in the one list: the line says which.
@@ -1001,14 +1079,17 @@ const renderIntentLines = (
   briefing: GoalBriefing,
   ids: readonly string[],
 ): readonly string[] => {
+  const intents = briefing.intents.filter(
+    (intent) => !listedAsSideQuest(intent),
+  );
   const byId = new Map(
-    briefing.intents.map((intent) => [intent.intentId, intent] as const),
+    intents.map((intent) => [intent.intentId, intent] as const),
   );
   const shown = ids.flatMap((id) => {
     const intent = byId.get(id);
     return intent === undefined ? [] : [intent];
   });
-  const total = briefing.intents.length;
+  const total = intents.length;
   const lines: string[] = [
     `## Intents (${
       shown.length === total

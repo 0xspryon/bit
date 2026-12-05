@@ -59,6 +59,7 @@ import {
 } from "./constraints";
 import { FACTS_BLOCK, factsBlock } from "./facts";
 import { cutToLine } from "./task";
+import { sideQuestDraftLine } from "./sideQuest";
 import { block, text, type TemplateSpec } from "./template";
 
 /** The first line of a steer, so a reader and a test can recognise one. */
@@ -536,8 +537,10 @@ not available and stop: drafts in prose are not read by anybody.
 export const challengerOutputFormat = (limit: number): string =>
   `3. Save each draft with save_draft — at most ${String(limit)} in all. Each: thesis,
    conditions, requests that would show it, why it is new. Append a suggestion to an
-   earlier draft with append_suggestion. Text output is not parsed: a direction you
-   only write about is lost. If nothing is new, save nothing and say so in one line.`;
+   earlier draft with append_suggestion. A side-quest — outside this goal's objective
+   but worth testing — is a draft too, saved with side_quest_why. Text output is not
+   parsed: a direction you only write about is lost. If nothing is new, save nothing
+   and say so in one line.`;
 
 /* ── The butler (surface tree ST3b-1) ────────────────────────────────────── */
 
@@ -1075,6 +1078,8 @@ export interface StageDrafts {
     readonly conditions: string;
     readonly requests: string;
     readonly whyNew: string;
+    /** Saved as a side-quest (F8b fix 1): the challenger's why. Absent otherwise. */
+    readonly sideQuestWhy?: string | undefined;
     readonly suggestions: readonly {
       readonly stage: number;
       readonly text: string;
@@ -1109,6 +1114,9 @@ export const renderDrafts = (stages: readonly StageDrafts[]): string => {
         `Conditions: ${draft.conditions}`,
         `Requests that would show it: ${draft.requests}`,
         `Why it is new: ${draft.whyNew}`,
+        ...(draft.sideQuestWhy === undefined
+          ? []
+          : [sideQuestDraftLine(draft.sideQuestWhy)]),
       );
       for (const suggestion of draft.suggestions) {
         lines.push(
@@ -1159,7 +1167,7 @@ export const fitDrafts = (
         left -= 1;
         const suggestions = draft.suggestions.length;
         lines.push(
-          `- ${draft.draftId} · ${cutToLine(draft.thesis, DRAFT_LINE_THESIS_MAX)}${
+          `- ${draft.draftId}${draft.sideQuestWhy === undefined ? "" : " · side-quest"} · ${cutToLine(draft.thesis, DRAFT_LINE_THESIS_MAX)}${
             suggestions === 0
               ? ""
               : ` · ${String(suggestions)} suggestion${suggestions === 1 ? "" : "s"}`

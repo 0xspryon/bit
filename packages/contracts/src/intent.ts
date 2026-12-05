@@ -164,12 +164,62 @@ export const IntentPromotion = Schema.Struct({
   note: Schema.NullOr(Schema.String),
   /**
    * Why it needs the operator's approval, or `null` when it does not. Set from the goal's
-   * "New intents need my approval" or by the main agent flagging it.
+   * "New intents need my approval" or by the main agent flagging it. For a side-quest
+   * (`approvalBy: "side_quest"`, findings loop F8b) it is the main agent's why: why the
+   * question is outside the goal's objective but worth testing.
    */
   approvalReason: Schema.NullOr(Schema.String),
-  approvalBy: Schema.NullOr(Schema.Literals(["settings", "main_agent"])),
+  /**
+   * Who held it for the operator: the goal's setting, the main agent's flag, or
+   * `side_quest` — proposed with `propose_intent` as outside the goal's objective (F8b).
+   * Kept after approval, so an approved side-quest still shows where it came from.
+   */
+  approvalBy: Schema.NullOr(
+    Schema.Literals(["settings", "main_agent", "side_quest"]),
+  ),
 });
 export type IntentPromotion = typeof IntentPromotion.Type;
+
+/** Whether an intent was proposed as a side-quest (findings loop F8b), whatever it is now. */
+export const isSideQuest = (intent: {
+  readonly promotion: IntentPromotion | null;
+}): boolean => intent.promotion?.approvalBy === "side_quest";
+
+/**
+ * Whether an intent is a **declined** proposal (findings loop F8b): rejected by the operator
+ * while it was still proposed. "Declined" is the one closing word of a proposal, a side-quest
+ * or an in-scope one (plan.md, 2026-11-30 round 3); a rejection of an open intent stays
+ * "Rejected". A rejection written before F8b names no `from` and reads as Rejected.
+ */
+export const isDeclinedProposal = (intent: {
+  readonly status: IntentStatus;
+  readonly rejection: IntentRejection | null;
+}): boolean =>
+  intent.status === "rejected" && intent.rejection?.from === "proposed";
+
+/**
+ * An intent's status as an agent's one-line list words it (findings loop F8b): a side-quest
+ * still proposed or declined says so; every other intent its status.
+ */
+export const intentStatusWords = (intent: {
+  readonly status: IntentStatus;
+  readonly promotion: IntentPromotion | null;
+  readonly rejection: IntentRejection | null;
+}): string =>
+  !isSideQuest(intent)
+    ? intent.status
+    : intent.status === "proposed"
+      ? "proposed side-quest"
+      : isDeclinedProposal(intent)
+        ? "declined side-quest"
+        : intent.status;
+
+/**
+ * The hint an approved side-quest carries where the operator sees it (findings loop F8b): it
+ * runs in the goal that proposed it, whose definition does not cover it.
+ */
+export const SIDE_QUEST_WIDEN_HINT =
+  "Approved as a side-quest: it is outside this goal's objective as written. If it belongs to this goal, widen the goal's definition; otherwise it runs here as a one-off.";
 
 /**
  * What creating one intent needs.
@@ -365,6 +415,11 @@ export type RejectIntentResult = typeof RejectIntentResult.Type;
 export const IntentRejection = Schema.Struct({
   reason: Schema.String,
   at: EpochMillis,
+  /**
+   * The status it was rejected from (findings loop F8b): `proposed` is a declined proposal.
+   * Absent on a rejection written before F8b.
+   */
+  from: Schema.optionalKey(Schema.Literals(["proposed", "open"])),
 });
 export type IntentRejection = typeof IntentRejection.Type;
 

@@ -31,6 +31,7 @@ import {
   TASK_TEXT_MAX_CHARS,
   workerTaskBody,
 } from "@bit/prompts";
+import { intentStatusWords } from "@bit/contracts";
 import type { StoredGoal, StoredIntent } from "../persistence/store";
 import type { ObservationStore } from "../persistence/store";
 import { Effect } from "effect";
@@ -110,7 +111,7 @@ export const workerTask = (
       intentShortLine({
         id: intent.intentId,
         kind: intent.kind,
-        status: intent.status,
+        status: intentStatusWords(intent),
         nodes: nodes.get(intent.intentId),
         question: intent.question,
       }),
@@ -203,7 +204,7 @@ export const goalAgentTask = (
       intentShortLine({
         id: intent.intentId,
         kind: intent.kind,
-        status: intent.status,
+        status: intentStatusWords(intent),
         nodes: nodes.get(intent.intentId),
         question: intent.question,
       }),
