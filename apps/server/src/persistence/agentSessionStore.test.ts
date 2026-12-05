@@ -18,7 +18,14 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 
-import { ObservationStore, operatorScope, type SeedInput } from "./store";
+import { openStartedGoal } from "./fixtures";
+import {
+  callerScopeOf,
+  ObservationStore,
+  operatorScope,
+  type RoundCaller,
+  type SeedInput,
+} from "./store";
 
 type Store = ObservationStore["Service"];
 
@@ -223,6 +230,87 @@ describe("the goal sessions of a target", () => {
     expect(outcome.list.map((row) => row.model)).toEqual([
       "anthropic/claude-sonnet-5",
     ]);
+  });
+
+  // F8b fix 2, RV2-L3: Agent sessions' Needs you reads the goal's side-quests too. One
+  // side-quest beside three open intents is a quarter of what is unsettled, below the half
+  // that "approvals" asks for, so only the side-quest count can raise it.
+  test("a goal session's attention counts the goal's side-quests waiting, as the Goals list does", async () => {
+    const host = {
+      callerScope: operatorScope("target-1"),
+      targetId: "target-1",
+    } as const;
+    const round: RoundCaller = {
+      _tag: "round",
+      callerScope: callerScopeOf({
+        _tag: "round",
+        targetId: "target-1",
+        roundId: "rnd-sq",
+      }),
+      targetId: "target-1",
+      goalId: "goal-sq",
+      roundId: "rnd-sq",
+      roundFence: 0,
+    };
+    const outcome = await withStore((store) =>
+      Effect.gen(function* () {
+        yield* openStartedGoal(store, host, {
+          operationId: "op-open-sq",
+          goalId: "goal-sq",
+          title: "Each account sees only its own orders.",
+        });
+        yield* store.openRound(host, {
+          goalId: "goal-sq",
+          roundId: "rnd-sq",
+          budget: 5,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          harnessSessionId: "ses_rnd-sq",
+        });
+        for (const n of [1, 2, 3])
+          yield* store.addRoundIntent(round, {
+            operationId: `op-own-${String(n)}`,
+            goalId: "goal-sq",
+            intentId: `int-own-${String(n)}`,
+            question: `Does order route ${String(n)} answer another account?`,
+            anchorObservationIds: [],
+            addressesDimension: null,
+            nodes: [],
+          });
+        yield* store.proposeRoundIntent(
+          round,
+          {
+            operationId: "op-sq",
+            goalId: "goal-sq",
+            intentId: "int-sq",
+            question: "Does GET /api/users/bob return bob's profile to alice?",
+            anchorObservationIds: [],
+            addressesDimension: null,
+            nodes: [],
+          },
+          "Profiles are outside this goal's objective, and worth testing.",
+        );
+        yield* store.recordGoalSession({
+          goalId: "goal-sq",
+          goalSessionId: "goal-sq",
+          targetId: "target-1",
+          harnessSessionId: "gses-sq",
+          harnessInstanceId: "claude-code",
+          model: "anthropic/claude-sonnet-5",
+        });
+        return {
+          list: yield* store.goalSessionsForTarget("target-1"),
+          goal: yield* store.loadGoal("goal-sq"),
+        };
+      }),
+    );
+    expect(outcome.goal?.sideQuestsWaiting).toBe(1);
+    expect(outcome.list.map((row) => [row.goalId, row.attention])).toEqual([
+      ["goal-sq", { needed: true, reasons: ["side_quests"] }],
+    ]);
+    // The one derivation: the session row says what the goal says.
+    expect(outcome.list[0]?.attention).toEqual(outcome.goal?.attention);
   });
 
   test("a goal nobody has talked to is not a session", async () => {
