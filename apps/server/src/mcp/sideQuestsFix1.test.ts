@@ -939,6 +939,22 @@ describe("one draft, one proposal (fix 2, RV2-L1)", () => {
     expect(unknown.data["reason"]).toBe("unknown_draft");
   });
 
+  test("the proposal's operation id reused without from_draft_id is a conflict: the draft is part of the request (Follow-ups C, RV3-N4)", async () => {
+    const reused = await call(
+      "propose_intent",
+      {
+        operation_id: "op-two-propose",
+        question:
+          "Does GET /api/users/bob return bob's email, phone and address to alice?",
+        why: "Profiles are not orders: outside this goal, and worth testing.",
+        nodes: [],
+      },
+      GOAL_TWO,
+    );
+    expect(reused.isError).toBe(true);
+    expect(reused.data["reason"]).toBe("conflict");
+  });
+
   test("a waiting side-quest's question is not promoted from an ordinary draft (RV2-L2)", async () => {
     const before = await intentCount(GOAL_TWO);
     const promoted = await promote(

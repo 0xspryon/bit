@@ -191,6 +191,7 @@ import {
   makeChainOperations,
   type ChainOperations,
   type RoundChain,
+  type StoredDraft,
 } from "./chainStore";
 import {
   ChannelWriteRefused,
@@ -7581,11 +7582,17 @@ const makeStore = Effect.fnUntraced(function* () {
    * the draft it came from, whether it needs the operator's approval (always when the round's
    * goal asks for approval on every new intent; otherwise when the main agent flagged it) and
    * its ordered workers. A refusal here rolls the intent back with it.
+   *
+   * `draft` is the draft `promotion.draftId` names, as the caller read it once for its
+   * whole transaction ({@link draftOf}), or undefined when the round saved none by that id.
+   * A used draft never reaches here: a promotion refuses it first
+   * ({@link refuseKnownQuestion}) and a proposal answers with the intent it became.
    */
   const applyPromotion = (
     planner: RoundCaller,
     intentId: string,
     promotion: RoundPromotionInput,
+    draft: StoredDraft | undefined,
   ) =>
     Effect.gen(function* () {
       const round = yield* roundOrFail(planner.roundId);
@@ -7599,18 +7606,10 @@ const makeStore = Effect.fnUntraced(function* () {
       // A challenger's side-quest draft (F8b fix 1, RV-M1): promoted, it is proposed.
       let draftSideQuestWhy: string | undefined;
       if (promotion.draftId !== null) {
-        const drafts = yield* chainOperations.roundDrafts(planner.roundId);
-        const draft = drafts.find((each) => each.draftId === promotion.draftId);
         if (draft === undefined) {
           return yield* new ChainWriteRefused({
             reason: "unknown_draft",
             detail: `no draft ${promotion.draftId} was saved in round ${planner.roundId}; read_drafts lists this round's drafts, and nothing was created`,
-          });
-        }
-        if (draft.intentId !== null) {
-          return yield* new ChainWriteRefused({
-            reason: "draft_used",
-            detail: `draft ${promotion.draftId} was already promoted or closed as intent ${draft.intentId}; a draft becomes at most one intent, and nothing was created`,
           });
         }
         draftSideQuestWhy = draft.sideQuestWhy;
@@ -8168,6 +8167,18 @@ const makeStore = Effect.fnUntraced(function* () {
     });
 
   /**
+   * The draft `draftId` names in the round, or undefined: read **once** per transaction
+   * and handed to every check and write that needs it (Follow-ups C, F8b review 3).
+   */
+  const draftOf = (roundId: string, draftId: string | null) =>
+    Effect.gen(function* () {
+      if (draftId === null) return undefined;
+      return (yield* chainOperations.roundDrafts(roundId)).find(
+        (each) => each.draftId === draftId,
+      );
+    });
+
+  /**
    * A round's intent whose question the goal already has, by the side-quest rule (findings
    * loop F8b fix 1), is refused naming that intent; nothing is created:
    *
@@ -8181,15 +8192,9 @@ const makeStore = Effect.fnUntraced(function* () {
   const refuseKnownQuestion = (
     planner: RoundCaller,
     input: AddIntentInput,
-    draftId: string | null,
+    draft: StoredDraft | undefined,
   ) =>
     Effect.gen(function* () {
-      const draft =
-        draftId === null
-          ? undefined
-          : (yield* chainOperations.roundDrafts(planner.roundId)).find(
-              (each) => each.draftId === draftId,
-            );
       if (draft !== undefined && draft.intentId !== null)
         return yield* draftUsedRefusal(draft.draftId, draft.intentId);
       const same = yield* sameQuestion(planner.goalId, input.question);
@@ -8212,7 +8217,7 @@ const makeStore = Effect.fnUntraced(function* () {
         duplicateOf: known.intentId,
         detail:
           draft?.sideQuestWhy !== undefined
-            ? `draft ${draftId ?? ""} is a side-quest, and this goal already has its question: intent ${known.intentId} is ${intentStatusWords(known)}, asking: ${known.question}.${decline} So nothing was proposed. Leave the draft, or close it.`
+            ? `draft ${draft.draftId} is a side-quest, and this goal already has its question: intent ${known.intentId} is ${intentStatusWords(known)}, asking: ${known.question}.${decline} So nothing was proposed. Leave the draft, or close it.`
             : known.status === "proposed"
               ? `this question is already proposed to the operator as a side-quest (intent ${known.intentId}, asking: ${known.question}), waiting for their answer. So this intent was NOT created: a side-quest is not run unless the operator approves it, and then it opens in this goal. Do not create or propose it again, in these words or others.`
               : `the operator declined this question as a side-quest (intent ${known.intentId}, asking: ${known.question}), for this reason: ${known.rejection?.reason ?? ""} So this intent was NOT created. Do not create or propose it again, in these words or others.`,
@@ -8235,15 +8240,14 @@ const makeStore = Effect.fnUntraced(function* () {
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
+            // The draft it is promoted from, read once for the checks and the promotion.
+            const draft = yield* draftOf(
+              planner.roundId,
+              promotion?.draftId ?? null,
+            );
             const result = yield* addIntentWithin(host, input, createdAt, {
               beforeValidation: checks.authority.pipe(
-                Effect.andThen(
-                  refuseKnownQuestion(
-                    planner,
-                    input,
-                    promotion?.draftId ?? null,
-                  ),
-                ),
+                Effect.andThen(refuseKnownQuestion(planner, input, draft)),
                 Effect.andThen(checks.allowance),
               ),
               afterDimension: checks.afterDimension,
@@ -8251,7 +8255,7 @@ const makeStore = Effect.fnUntraced(function* () {
             // What the main agent decided about it (goal-loop slice 4a). Not on a replay:
             // the original write recorded it, and a retry changes nothing.
             if (promotion !== undefined && !result.replayed)
-              yield* applyPromotion(planner, input.intentId, promotion);
+              yield* applyPromotion(planner, input.intentId, promotion, draft);
             /*
              * A retry that names other worker skills is a conflict, not a replay (F3
              * review 1, N1): the answer does not show the list, so `replayed: true` would
@@ -8360,8 +8364,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const key = `${planner.callerScope}:propose_intent:${input.operationId}`;
       const requestHash = hashRequest(
         { callerScope: planner.callerScope, targetId: planner.targetId },
-        // A receipt written before `draftId` hashes the same, so its retry still replays.
-        draftId === null ? { input, why } : { input, why, draftId },
+        { input, why, draftId },
       );
       const checks = roundIntentChecks(planner, input);
       const budgetNow = Effect.gen(function* () {
@@ -8395,12 +8398,7 @@ const makeStore = Effect.fnUntraced(function* () {
               } satisfies ProposeIntentResult;
             }
             yield* checks.authority;
-            const draft =
-              draftId === null
-                ? undefined
-                : (yield* chainOperations.roundDrafts(planner.roundId)).find(
-                    (each) => each.draftId === draftId,
-                  );
+            const draft = yield* draftOf(planner.roundId, draftId);
             if (draftId !== null && draft === undefined)
               return yield* new ChainWriteRefused({
                 reason: "unknown_draft",
@@ -8427,14 +8425,19 @@ const makeStore = Effect.fnUntraced(function* () {
                 afterDimension: checks.afterDimension,
               });
               if (!added.replayed)
-                yield* applyPromotion(planner, input.intentId, {
-                  draftId: draft?.draftId ?? null,
-                  note: null,
-                  needsApproval: true,
-                  approvalReason: why,
-                  workerStages: [],
-                  sideQuest: true,
-                });
+                yield* applyPromotion(
+                  planner,
+                  input.intentId,
+                  {
+                    draftId: draft?.draftId ?? null,
+                    note: null,
+                    needsApproval: true,
+                    approvalReason: why,
+                    workerStages: [],
+                    sideQuest: true,
+                  },
+                  draft,
+                );
               const now = yield* intentState(added.intentId);
               stored = {
                 intentId: added.intentId,

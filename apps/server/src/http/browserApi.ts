@@ -895,7 +895,7 @@ const openableTarget = Effect.fnUntraced(function* (
  * screen, and a field added to either should be a compile error here instead of a number
  * that silently never arrives.
  */
-const goalViewOf = (
+export const goalViewOf = (
   goal: StoredGoal,
   windDown: GoalView["windDown"],
 ): GoalView => ({
