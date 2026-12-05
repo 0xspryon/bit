@@ -25,6 +25,7 @@
   import AttemptTranscript from "./AttemptTranscript.svelte";
   import PlannerTab from "../components/PlannerTab.svelte";
   import RunDialog from "../components/RunDialog.svelte";
+  import { goalIsOpen } from "@bit/contracts";
   import { attentionLine } from "../goalFormat";
   import { GOAL_TABS, pathOf, type GoalTab } from "../place";
   import { routedInApp } from "../placeLink";
@@ -58,6 +59,8 @@
   );
   let triageWaiting = $derived(goal?.triagePending ?? 0);
   let sideQuestsWaiting = $derived(goal?.sideQuestsWaiting ?? 0);
+  /** An ended goal's side-quest can only be declined (F8b fix 2, RV2-N3). */
+  let goalOpen = $derived(goalIsOpen(goal?.status ?? "running"));
   let planning = $derived(running && app.openGoalRunningRound !== undefined);
   let intentCount = $derived(goal?.counts.intents ?? 0);
 
@@ -138,7 +141,9 @@
                   class="count waiting"
                   title="{sideQuestsWaiting} {sideQuestsWaiting === 1
                     ? 'side-quest is'
-                    : 'side-quests are'} waiting for you to approve or decline"
+                    : 'side-quests are'} waiting for you to {goalOpen
+                    ? 'approve or decline'
+                    : 'decline: the goal has ended, so nothing is run under it'}"
                   aria-label="{sideQuestsWaiting} side-quest{sideQuestsWaiting ===
                   1
                     ? ''

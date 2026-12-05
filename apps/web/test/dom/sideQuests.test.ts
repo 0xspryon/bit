@@ -270,19 +270,38 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     ).toContain("Needs your attention · 1 side-quest waiting for you");
   });
 
-  test("an ended goal's row says nothing, though its side-quest is still proposed", async () => {
-    const row = await goalsListRow(
-      goalView({ goalId: "g_end", status: "ended", sideQuestsWaiting: 1 }),
-    );
-    expect(row).toContain("Ended");
-    expect(row).not.toContain("Needs your attention");
+  test("an ended goal's row says its side-quest waits for you to decline (fix 2, RV2-M1)", async () => {
+    for (const status of ["ended", "completed_met"] as const) {
+      const row = await goalsListRow(
+        goalView({ goalId: `g_${status}`, status, ...waiting }),
+      );
+      expect(row).toContain(status === "ended" ? "Ended" : "Met");
+      expect(row).toContain(
+        "Needs your attention · 1 side-quest waiting for you to decline",
+      );
+    }
+    expect(
+      attentionLine({
+        openPlannerQuestions: 0,
+        sideQuestsWaiting: 2,
+        status: "completed_not_met",
+      }),
+    ).toBe("Needs your attention · 2 side-quests waiting for you to decline");
+    expect(
+      attentionLine({
+        openPlannerQuestions: 0,
+        sideQuestsWaiting: 1,
+        status: "paused",
+      }),
+    ).toBe("Needs your attention · 1 side-quest waiting for you");
   });
 
-  test("on the goal, the Intents tab counts the side-quests waiting; the Chat tab has no dot for them", async () => {
+  /** The goal's tab strip, the goal at `status` with one side-quest waiting. */
+  const goalTabs = async (status: GoalView["status"]) => {
     const fake = new FakeServer();
     const goal = goalView({
       goalId: "goal_1",
-      status: "running",
+      status,
       attention: { needed: true, reasons: ["side_quests"] },
       sideQuestsWaiting: 1,
       counts: { intents: 1, attempts: 0, observations: 0 },
@@ -300,11 +319,28 @@ describe("Needs your attention (F8b fix 1, RV-M2)", () => {
     mounted.push(mountInto(Target, { app }));
     await settle();
     await settle();
-    const intentsTab = document.querySelector("#goal-tab-intents");
-    expect(
-      intentsTab?.querySelector(".count.waiting")?.getAttribute("aria-label"),
-    ).toBe("1 side-quest waiting for you");
+    return document.querySelector("#goal-tab-intents");
+  };
+
+  test("on the goal, the Intents tab counts the side-quests waiting; the Chat tab has no dot for them", async () => {
+    const intentsTab = await goalTabs("running");
+    const count = intentsTab?.querySelector(".count.waiting");
+    expect(count?.getAttribute("aria-label")).toBe(
+      "1 side-quest waiting for you",
+    );
+    expect(count?.getAttribute("title")).toBe(
+      "1 side-quest is waiting for you to approve or decline",
+    );
     expect(document.querySelector("#goal-tab-chat .dot")).toBeNull();
+  });
+
+  test("an ended goal's Intents tab count offers only decline (fix 2, RV2-N3)", async () => {
+    const count = (await goalTabs("completed_met"))?.querySelector(
+      ".count.waiting",
+    );
+    expect(count?.getAttribute("title")).toBe(
+      "1 side-quest is waiting for you to decline: the goal has ended, so nothing is run under it",
+    );
   });
 });
 

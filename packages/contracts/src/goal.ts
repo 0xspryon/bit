@@ -208,7 +208,8 @@ export const GoalAttention = Schema.Struct({
       // Re-triage, Mark valid or Dismiss moves it, and its intent stays open until then.
       "triage_pending",
       // A side-quest still proposed (findings loop F8b fix 1): only the operator's Approve
-      // or Decline moves it, on a running or a paused goal.
+      // or Decline moves it, on a running or a paused goal — and Decline alone on an ended
+      // one, which raises it too (fix 2, RV2-M1).
       "side_quests",
     ]),
   ),
@@ -293,7 +294,8 @@ export const GoalView = Schema.Struct({
   /**
    * Side-quests of this goal still proposed (findings loop F8b fix 1): only the operator's
    * Approve or Decline moves one. Any of them puts `side_quests` in {@link attention}'s
-   * reasons, on a running or a paused goal. Absent: none.
+   * reasons, whatever the goal's status (fix 2: an ended goal's can only be declined).
+   * Absent: none.
    */
   sideQuestsWaiting: Schema.optionalKey(Schema.Int),
   /**

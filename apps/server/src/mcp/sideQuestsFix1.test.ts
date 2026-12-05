@@ -18,8 +18,8 @@
  * - **a proposal counts against the round's budget** (RV-L3) — proposals and intents share
  *   one limit, and a proposal past it is refused `budget_spent`;
  * - **a waiting side-quest raises "Needs your attention"** (RV-M2) — on a running and a
- *   paused goal, beside more open intents than it; an ended goal's needs nothing, and its
- *   side-quest stays proposed;
+ *   paused goal, beside more open intents than it; and (fix 2, RV2-M1) on an ended one too,
+ *   by the operator or by the planner's `objective_met`, where it stays proposed;
  * - **the duplicate check keeps case** (RV-N1) — paths are case-sensitive; spacing is all it
  *   ignores.
  */
@@ -677,7 +677,7 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
     });
   });
 
-  test("ended: nothing asks for the operator, and the side-quest stays proposed (0046)", async () => {
+  test("ended by the operator: the side-quest still asks for the operator, and stays proposed (fix 2, RV2-M1)", async () => {
     const intentId = await goalWithSideQuest("goal-att-ended");
     await withStore((store) =>
       store.endGoal(HOST, {
@@ -689,9 +689,43 @@ describe("a waiting side-quest raises Needs your attention (RV-M2), one goal per
       }),
     );
     const ended = await goalNow("goal-att-ended");
-    expect(ended?.attention).toEqual({ needed: false, reasons: [] });
+    expect(ended?.status).toBe("ended");
+    expect(ended?.attention).toEqual({
+      needed: true,
+      reasons: ["side_quests"],
+    });
     expect(ended?.sideQuestsWaiting).toBe(1);
     const stillProposed = await withStore((store) => store.intent(intentId));
     expect(stillProposed?.status).toBe("proposed");
+  });
+
+  test("ended by the planner in the round that proposed it (objective_met): the side-quest asks for the operator (fix 2, RV2-M1)", async () => {
+    const intentId = await goalWithSideQuest("goal-att-met");
+    const met = await call(
+      "record_round_disposition",
+      {
+        disposition: "objective_met",
+        rationale:
+          "The recorded observations establish the objective; nothing further is needed.",
+      },
+      "goal-att-met",
+    );
+    expect(met.isError).toBe(false);
+    expect(met.data["goal_ended"]).toBe(true);
+    const ended = await goalNow("goal-att-met");
+    expect(ended?.status).toBe("completed_met");
+    expect(ended?.attention).toEqual({
+      needed: true,
+      reasons: ["side_quests"],
+    });
+    expect(ended?.sideQuestsWaiting).toBe(1);
+    // Decline is all that is left: Approve is refused on an ended goal.
+    const approved = await withStore((store) =>
+      Effect.flip(store.approveIntent(HOST, intentId)),
+    );
+    expect(approved._tag).toBe("MutationError");
+    expect("detail" in approved ? approved.detail : "").toContain(
+      "completed_met",
+    );
   });
 });

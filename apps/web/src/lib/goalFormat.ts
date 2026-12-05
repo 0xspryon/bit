@@ -19,6 +19,7 @@ import type {
 } from "@bit/contracts";
 
 import {
+  goalIsOpen,
   INTENT_KIND_LABELS,
   inconclusiveReasonLabel,
   intentResultPhrase,
@@ -1028,10 +1029,16 @@ export const attentionLine = (
     Partial<
       Pick<
         GoalView,
-        "pendingCriticalActions" | "triagePending" | "sideQuestsWaiting"
+        | "pendingCriticalActions"
+        | "triagePending"
+        | "sideQuestsWaiting"
+        | "status"
       >
     >,
 ): string => {
+  // An ended goal's side-quest can only be declined (F8b fix 2, RV2-M1): Approve would run
+  // it under a goal that runs nothing.
+  const ended = goal.status !== undefined && !goalIsOpen(goal.status);
   const parts = [
     ...(goal.openPlannerQuestions > 0
       ? [
@@ -1053,7 +1060,7 @@ export const attentionLine = (
     // A side-quest the planner proposed (findings loop F8b fix 1): only you move it.
     ...((goal.sideQuestsWaiting ?? 0) > 0
       ? [
-          `${String(goal.sideQuestsWaiting)} ${goal.sideQuestsWaiting === 1 ? "side-quest" : "side-quests"} waiting for you`,
+          `${String(goal.sideQuestsWaiting)} ${goal.sideQuestsWaiting === 1 ? "side-quest" : "side-quests"} waiting for you${ended ? " to decline" : ""}`,
         ]
       : []),
   ];

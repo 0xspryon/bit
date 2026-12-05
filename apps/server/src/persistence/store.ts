@@ -1230,10 +1230,13 @@ export interface StoredWindDown {
  * - a **positive whose triage is pending** (findings loop F4);
  * - a **side-quest still proposed** (findings loop F8b fix 1, RV-M2), whatever its share of
  *   the goal's intents: nothing but the operator moves it — the planner does not — so a
- *   single one beside many open intents still asks. An ended goal's never does: like any
- *   ended goal it needs nothing, and its side-quest stays in its Intents tab, proposed, where
- *   the operator may only decline it (0046's rule: what an ended goal leaves undecided is the
- *   operator's, and nothing is run under it).
+ *   single one beside many open intents still asks.
+ *
+ * A side-quest still proposed asks on an **ended** goal too (F8b fix 2, RV2-M1), and it is the
+ * only thing that does: the planner ends goals on its own (`objective_met`, the not-met
+ * streak), often in the round that saw the side-quest, and 0046's rule is that what an ended
+ * goal leaves undecided is the operator's to be told of. There only Decline is possible —
+ * nothing is run under an ended goal — and the words say so (`attentionLine`).
  */
 export const goalAttention = (
   status: GoalStatus,
@@ -1246,7 +1249,9 @@ export const goalAttention = (
   sideQuestsWaiting = 0,
 ): GoalAttention => {
   if (status !== "running" && status !== "paused")
-    return { needed: false, reasons: [] };
+    return sideQuestsWaiting > 0
+      ? { needed: true, reasons: ["side_quests"] }
+      : { needed: false, reasons: [] };
   const reasons: GoalAttention["reasons"][number][] = [];
   const proposed = counts.proposed - sideQuestsWaiting;
   const open = proposed + counts.open + counts.claimed;
@@ -1258,7 +1263,8 @@ export const goalAttention = (
   // A positive the triager could not check (findings loop F4): bit does not retry on its
   // own, so this is the only thing that surfaces it, running or paused.
   if (triagePending > 0) reasons.push("triage_pending");
-  // A side-quest waiting for the operator (F8b fix 1, RV-M2), running or paused.
+  // A side-quest waiting for the operator (F8b fix 1, RV-M2), running or paused; an ended
+  // goal's is raised above (fix 2, RV2-M1).
   if (sideQuestsWaiting > 0) reasons.push("side_quests");
   return { needed: reasons.length > 0, reasons };
 };

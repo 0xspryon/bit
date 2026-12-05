@@ -425,15 +425,34 @@ describe("the list's facts", () => {
         2,
       ).reasons,
     ).toEqual(["side_quests"]);
+  });
+
+  test("an ended goal's side-quest still waiting raises side_quests, and only that (F8b fix 2, RV2-M1)", () => {
+    const counts = {
+      proposed: 2,
+      open: 1,
+      claimed: 0,
+      completedPositive: 0,
+      completedInconclusive: 0,
+      completedNegative: 0,
+      closedByPlanner: 0,
+      rejected: 0,
+    };
     for (const status of [
       "ended",
       "completed_met",
       "completed_not_met",
-    ] as const)
-      expect(goalAttention(status, counts, 0, 0, 0, 1)).toEqual({
+    ] as const) {
+      // Approvals, a planner question, a critical action, a pending triage: none asks there.
+      expect(goalAttention(status, counts, 1, 1, 1, 1)).toEqual({
+        needed: true,
+        reasons: ["side_quests"],
+      });
+      expect(goalAttention(status, counts, 1, 1, 1, 0)).toEqual({
         needed: false,
         reasons: [],
       });
+    }
   });
 
   test("a paused goal needs attention for an open planner question or a pending critical action, never for approvals (bug-forge B fix 1, settled)", () => {
