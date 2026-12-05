@@ -1035,13 +1035,13 @@ describe("the graph reads", () => {
     });
     expect(question.isError).toBe(true);
     expect(String(question.data["detail"])).toBe(
-      "'no-such-address' is not a question of goal goal-1: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.",
+      "'no-such-address' is not a question of goal goal-1: after takes the cursor a page answered, and a cursor cannot be guessed. If a page answered it, what it named has been dismissed since. Leave it out for the first page. Nothing was read.",
     );
     // An observation id, not a number a model can make up (ST4b fix 1, RV-L2).
     const cursor = await callPlanner("list_observations", { after: "211" });
     expect(cursor.isError).toBe(true);
     expect(String(cursor.data["detail"])).toBe(
-      "'211' is not an observation of goal goal-1 or of a goal it reads: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.",
+      "'211' is not an observation of goal goal-1 or of a goal it reads: after takes the cursor a page answered, and a cursor cannot be guessed. If a page answered it, what it named has been dismissed since. Leave it out for the first page. Nothing was read.",
     );
     // Over 100 is refused, not clamped without a word (RV-N4).
     const over = await callPlanner("list_observations", { limit: 150 });

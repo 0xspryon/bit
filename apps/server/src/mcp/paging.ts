@@ -105,29 +105,46 @@ const NOT_ONE_OF: Record<ListedThing, string> = {
 };
 
 /**
+ * What becomes of a kept cursor when the entry it names is dismissed (Follow-ups D, RV-N4):
+ * a dismissed observation, and the questions it raised, leave the list, so a cursor that
+ * names one is refused like a made-up one. Intents are never dismissed; they have none.
+ */
+const DISMISSED_CURSOR: Record<ListedThing, string | undefined> = {
+  observation:
+    "A cursor stops working once the observation it names is dismissed: it is refused, and you read again from the first page.",
+  question:
+    "A cursor stops working once the observation that raised its question is dismissed: it is refused, and you read again from the first page.",
+  intent: undefined,
+};
+
+/**
  * The refusal for an `after` that names none of what the read lists (ST4b fix 1, RV-L2):
- * the three reads' one sentence, the noun apart.
+ * the three reads' one sentence, the noun apart, and what a dismissal does to a kept cursor.
  */
 export const unknownCursorRefusal = (
   what: ListedThing,
   after: string,
   goalId: string,
 ): string =>
-  `'${after}' is not ${NOT_ONE_OF[what].replace("%s", goalId)}: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.`;
+  `'${after}' is not ${NOT_ONE_OF[what].replace("%s", goalId)}: after takes the cursor a page answered, and a cursor cannot be guessed.${what === "intent" ? "" : ` If a page answered it, what it named has been dismissed since.`} Leave it out for the first page. Nothing was read.`;
 
 /**
  * How the three list reads describe their pages, one paragraph with the noun apart (ST4b
  * review 2: one cursor name across the three; ST5 F3: what remains is the newer ones).
  */
-export const listPagingLines = (what: ListedThing): readonly string[] => [
-  "It answers in pages, oldest first, each small enough to read in one piece:",
-  `${String(LIST_PAGE_DEFAULT)} ${what}s unless you send limit (at most ${String(LIST_PAGE_MAX)}), fewer when they are long.`,
-  "total says how many there are, remaining how many come after this page — the",
-  "NEWER ones. While any remain, next says how many and gives the exact call for the",
-  "next page: the same call with after set to cursor, the last one this page lists.",
-  `Keep the last cursor: a later call with after set to it lists only the ${what}s`,
-  "that came after it.",
-];
+export const listPagingLines = (what: ListedThing): readonly string[] => {
+  const dismissed = DISMISSED_CURSOR[what];
+  return [
+    "It answers in pages, oldest first, each small enough to read in one piece:",
+    `${String(LIST_PAGE_DEFAULT)} ${what}s unless you send limit (at most ${String(LIST_PAGE_MAX)}), fewer when they are long.`,
+    "total says how many there are, remaining how many come after this page — the",
+    "NEWER ones. While any remain, next says how many and gives the exact call for the",
+    "next page: the same call with after set to cursor, the last one this page lists.",
+    `Keep the last cursor: a later call with after set to it lists only the ${what}s`,
+    "that came after it.",
+    ...(dismissed === undefined ? [] : [dismissed]),
+  ];
+};
 
 /**
  * The one line a read that stopped before the end answers (ST5 F3): how many more there
