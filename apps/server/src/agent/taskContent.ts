@@ -2,7 +2,7 @@
  * What each role's `bit_read_task` returns, and the fingerprint its revision moves on (goal
  * port slice F).
  *
- * - **Worker**: its goal, its intent and the intent's neighbours (the goal's other intents,
+ * - **Worker**: its goal, its intent (with the open question the planner declared it for, ST5 F2) and the intent's neighbours (the goal's other intents,
  *   one short line each, as many as keep the task whole: ST4b, RV2-L3), and its briefing — the Worker attempt brief or the Next-worker handoff bit used to send as
  *   its first message. A new revision when its intent's question changes or the goal's set
  *   of intents does (an intent added beside it, one taken away).
@@ -29,6 +29,7 @@ import {
   rankIntents,
   readTaskText,
   TASK_TEXT_MAX_CHARS,
+  taskOpenQuestion,
   workerTaskBody,
 } from "@bit/prompts";
 import { intentStatusWords } from "@bit/contracts";
@@ -91,6 +92,14 @@ export const workerTask = (
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     const own = intents.find((intent) => intent.intentId === input.intentId);
+    // The open question the planner declared it for, with its words (ST5 F2): in both arms,
+    // so a worker can name it without first reading the anchored observation.
+    const declared =
+      own?.addressesDimension === null || own?.addressesDimension === undefined
+        ? undefined
+        : (yield* store.dimensionsForGoal(input.goalId)).find(
+            (dimension) => dimension.address === own.addressesDimension,
+          );
     const readFirst =
       input.pulled === true
         ? yield* store.intentNodePaths(input.intentId)
@@ -119,7 +128,20 @@ export const workerTask = (
     const body = (count: number) =>
       workerTaskBody({
         goal: goalView(goal, input.goalId),
-        intent: own === undefined ? null : intentView(own),
+        intent:
+          own === undefined
+            ? null
+            : {
+                ...intentView(own),
+                ...(own.addressesDimension === null
+                  ? {}
+                  : {
+                      open_question: taskOpenQuestion(
+                        own.addressesDimension,
+                        declared?.text ?? "",
+                      ),
+                    }),
+              },
         briefing: input.briefing,
         neighbours: lines.slice(0, count),
         notListed: lines.length - count,

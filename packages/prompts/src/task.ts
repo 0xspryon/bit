@@ -65,7 +65,34 @@ export interface TaskIntent {
   readonly question: string;
   readonly status: string;
   readonly anchored_to: readonly string[];
+  /**
+   * The open question the planner declared the intent for (`addresses_dimension`), with its
+   * words: a worker's own intent only, and only when the planner declared one (ST5 F2).
+   */
+  readonly open_question?: TaskOpenQuestion;
 }
+
+/**
+ * The open question an intent was created for (ST5 F2): its address, its words, and the
+ * one line that says what to do with it. Before this the address appeared only in a read of
+ * the anchored observation, so a worker that trusted its task never linked its result to
+ * the question (Sonnet 5.5 pushed: 0 of 9).
+ */
+export interface TaskOpenQuestion {
+  readonly address: string;
+  readonly question: string;
+  readonly rule: string;
+}
+
+/** The line beside an intent's open question in a worker's task (ST5 F2). */
+export const OPEN_QUESTION_RULE =
+  "This intent was created to take on this open question. When an observation you record speaks to it, put this address in record_observation's addresses_dimensions.";
+
+/** An intent's declared open question as its worker's task carries it (ST5 F2). */
+export const taskOpenQuestion = (
+  address: string,
+  question: string,
+): TaskOpenQuestion => ({ address, question, rule: OPEN_QUESTION_RULE });
 
 /**
  * What a worker that pulls its observations is told at the top of its task (surface tree
@@ -256,7 +283,7 @@ export const rankIntents = <T extends { readonly status: string }>(
  * every other cut list uses.
  */
 export const intentsLeftOutLine = (count: number): string =>
-  `… ${String(count)} more intent${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the next_after each page answers until remaining is 0. A planner passes include_finished: true for the finished ones too.`;
+  `… ${String(count)} more intent${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the cursor each page answers until remaining is 0. A planner passes include_finished: true for the finished ones too.`;
 
 /** What a goal agent's task says it is for. */
 export const GOAL_TASK_BRIEFING =

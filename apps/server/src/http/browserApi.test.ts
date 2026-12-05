@@ -67,6 +67,7 @@ import {
   attemptRecordsOf,
   browserApiRoutes,
   goalRefusal,
+  goalViewOf,
   guardDrainBudget,
   guardDrainBytes,
 } from "./browserApi";
@@ -4708,6 +4709,17 @@ describe("what a goal refusal is allowed to claim", () => {
   const conflict = new MutationError({
     reason: "conflict",
     detail: "operation op_1 was already used with different input",
+  });
+
+  test("a goal's declined proposals reach the Goals list, and none is no key (F8b fix 2; Follow-ups C, RV3-N4)", () => {
+    const declined = goalViewOf(
+      { ...stored("completed_met"), proposalsDeclined: 2 },
+      null,
+    );
+    expect(declined.proposalsDeclined).toBe(2);
+    expect(Object.keys(goalViewOf(stored("running"), null))).not.toContain(
+      "proposalsDeclined",
+    );
   });
 
   test("a conflict about a goal that is ended is already_ended", async () => {

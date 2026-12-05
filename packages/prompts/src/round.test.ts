@@ -720,4 +720,21 @@ describe("a challenger's side-quest draft (F8b fix 1, RV-M1)", () => {
       sideQuestKey("Does GET /api/users/bob answer?"),
     );
   });
+
+  test("the duplicate key keeps the marks that end a path: '..' and a lone '/' stay distinct (Follow-ups C, RV3-N1)", () => {
+    // A traversal and its directory are two tests.
+    expect(sideQuestKey("Does GET /files/..?")).not.toBe(
+      sideQuestKey("Does GET /files/?"),
+    );
+    expect(sideQuestKey("Does GET /files/..?")).toBe("Does GET /files/..?");
+    expect(sideQuestKey("Does GET /?")).toBe("Does GET /?");
+    expect(sideQuestKey("Does GET /files/.")).not.toBe(
+      sideQuestKey("Does GET /files/"),
+    );
+    // After a word the sentence's end is still dropped.
+    expect(sideQuestKey("Does it reach alice..?")).toBe("Does it reach alice");
+    expect(sideQuestKey("Does GET /files/x work!")).toBe(
+      "Does GET /files/x work",
+    );
+  });
 });

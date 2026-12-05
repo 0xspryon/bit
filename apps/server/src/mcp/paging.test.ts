@@ -31,11 +31,10 @@ import {
   type AttemptCaller,
 } from "../persistence/store";
 import { goalIntentList } from "./goalTools";
-import { LIST_PAGE_MAX_CHARS } from "./paging";
+import { LIST_PAGE_MAX_CHARS, pageArgs } from "./paging";
 import {
   listReadableObservations,
   openQuestionList,
-  pageArgs,
   plannerIntentList,
 } from "./plannerTools";
 
@@ -187,10 +186,10 @@ describe("an entry that arrives between two pages is listed once, on a later pag
         const pages = yield* pageThrough(
           openQuestionList(store, "A", { limit: 10 }),
           (page) =>
-            page.next_after === null
+            page.next === null
               ? undefined
               : openQuestionList(store, "A", {
-                  after: page.next_after,
+                  after: page.cursor ?? "",
                   limit: 10,
                 }),
           // A worker records an observation raising two questions after the first page.
@@ -220,7 +219,7 @@ describe("an entry that arrives between two pages is listed once, on a later pag
     ).toEqual(["Dimension A of a-new-0", "Dimension B of a-new-0"]);
     expect(read.pages.at(-1)?.remaining).toBe(0);
     expect(read.pages[0]?.next).toBe(
-      `20 more questions after this page: call list_open_questions(after: "${String(read.pages[0]?.next_after)}", limit: 10) for the next page.`,
+      `20 more questions are not in this answer, all newer than the ones here (this read lists the oldest first): call list_open_questions(after: "${String(read.pages[0]?.cursor)}", limit: 10) for the next page.`,
     );
   }, 60_000);
 
@@ -272,7 +271,7 @@ describe("an entry that arrives between two pages is listed once, on a later pag
       first?.observations.at(-1)?.observation_id ?? "",
     );
     expect(first?.next).toBe(
-      `14 more observations after this page: call list_observations(after: "${String(first?.cursor)}", limit: 10) for the next page.`,
+      `14 more observations are not in this answer, all newer than the ones here (this read lists the oldest first): call list_observations(after: "${String(first?.cursor)}", limit: 10) for the next page.`,
     );
   }, 60_000);
 
@@ -293,10 +292,10 @@ describe("an entry that arrives between two pages is listed once, on a later pag
         const planner = yield* pageThrough(
           plannerIntentList(store, "A", false, { limit: 10 }),
           (page) =>
-            page.next_after === null
+            page.next === null
               ? undefined
               : plannerIntentList(store, "A", false, {
-                  after: page.next_after,
+                  after: page.cursor ?? "",
                   limit: 10,
                 }),
           (step) => (step === 1 ? created("a-new-1") : Effect.void),
@@ -304,10 +303,10 @@ describe("an entry that arrives between two pages is listed once, on a later pag
         const goalAgent = yield* pageThrough(
           goalIntentList(store, "A", { limit: 10 }),
           (page) =>
-            page.next_after === null
+            page.next === null
               ? undefined
               : goalIntentList(store, "A", {
-                  after: page.next_after,
+                  after: page.cursor ?? "",
                   limit: 10,
                 }),
           (step) => (step === 1 ? created("a-new-2") : Effect.void),
@@ -439,7 +438,57 @@ describe("limit (ST4b fix 1, RV-N4)", () => {
     expect(pageArgs({ limit: 100 })).toEqual({ limit: 100 });
     expect(pageArgs({ limit: "100" })).toEqual({ limit: 100 });
     expect("refusal" in pageArgs({ limit: 0 })).toBe(true);
+    // The boundary itself (ST4b review 2, R5).
+    expect(pageArgs({ limit: 101 })).toEqual({
+      refusal:
+        "limit is a whole number from 1 to 100, and 101 is not one; leave it out for a page of 25. Nothing was read.",
+    });
   });
+});
+
+describe("total and the default page, against the filtered list_intents (ST4b review 2, RV2-L1)", () => {
+  test("total counts what the filter keeps, finished_omitted the rest, and a page without limit holds 25", async () => {
+    const read = await run(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        const sql = yield* SqlClient.SqlClient;
+        for (let i = 0; i < 40; i += 1)
+          yield* seed(store, "A", `a${String(i).padStart(2, "0")}`, 0);
+        yield* sql`UPDATE attempts SET status = 'succeeded', ended_at = 10`;
+        yield* sql`UPDATE intents SET status = 'open', claimed_by_attempt_id = NULL`;
+        // Ten finished ones, spread through the list.
+        yield* sql`UPDATE intents SET status = 'completed_negative', completed_at = 20
+          WHERE id IN ('a00', 'a04', 'a08', 'a12', 'a16', 'a20', 'a24', 'a28', 'a32', 'a36')`;
+        return {
+          live: yield* plannerIntentList(store, "A", false, {}),
+          all: yield* plannerIntentList(store, "A", true, {}),
+          goalAgent: yield* goalIntentList(store, "A", {}),
+        };
+      }),
+    );
+    // R2: total is the 30 unfinished, not the 40 the goal holds.
+    expect([
+      read.live?.total,
+      read.live?.returned,
+      read.live?.remaining,
+      read.live?.finished_omitted,
+    ]).toEqual([30, 25, 5, 10]);
+    expect(
+      read.live?.intents.some((intent) => intent.intent_id === "a00"),
+    ).toBe(false);
+    expect(read.live?.next).toBe(
+      `5 more intents are not in this answer, all newer than the ones here (this read lists the oldest first): call list_intents(after: "${String(read.live?.cursor)}") for the next page.`,
+    );
+    // R3: 25 without a limit, finished ones included or not.
+    expect([read.all?.total, read.all?.returned, read.all?.remaining]).toEqual([
+      40, 25, 15,
+    ]);
+    expect(read.all?.next).toContain(
+      "call list_intents(include_finished: true, after: ",
+    );
+    expect([read.goalAgent?.total, read.goalAgent?.returned]).toEqual([40, 25]);
+    expect(read.goalAgent?.next).toContain("call list_intents(after: ");
+  }, 60_000);
 });
 
 describe("a worker's neighbours (ST4b fix 1, RV-L4)", () => {

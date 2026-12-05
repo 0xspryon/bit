@@ -13,10 +13,16 @@ import { join } from "node:path";
 
 import { Effect, Layer } from "effect";
 
-import { openStartedGoal } from "../persistence/fixtures";
-import { ObservationStore, operatorScope } from "../persistence/store";
+import { OPEN_QUESTION_RULE } from "@bit/prompts";
+
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
+import {
+  ObservationStore,
+  operatorScope,
+  type AttemptCaller,
+} from "../persistence/store";
 import { SessionTasks } from "./sessionTasks";
-import { butlerTask, plannerTask } from "./taskContent";
+import { butlerTask, plannerTask, workerTask } from "./taskContent";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -166,5 +172,80 @@ describe("the butler's task (surface tree ST3b-1)", () => {
     expect(outcome.butler).toEqual({ _tag: "ran", value: "written" });
     expect(outcome.main).toEqual({ _tag: "ran", value: "written" });
     expect(outcome.after).toBe(1);
+  });
+});
+
+describe("a worker's task carries its intent's declared open question (ST5 F2)", () => {
+  test("the address and the question's words, with the line that says to name it; in both arms, and none for an intent that declared none", async () => {
+    const outcome = await run((store) =>
+      Effect.gen(function* () {
+        // intent-1's attempt records an observation that leaves two questions open.
+        const caller: AttemptCaller = {
+          _tag: "attempt",
+          callerScope: `${TARGET}/attempt-intent-1`,
+          targetId: TARGET,
+          intentId: "intent-1",
+          attemptId: "attempt-intent-1",
+          harnessSessionId: "ses_intent-1",
+          workerId: "worker-1",
+          attemptFence: 0,
+        };
+        const recorded = yield* store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-q",
+            untestedDimensions: [
+              "Does a string order id skip the owner check?",
+              "Does bob see carol's orders?",
+            ],
+          }),
+        );
+        const address = `${recorded.observationId}#u1`;
+        const host = { callerScope: operatorScope(TARGET), targetId: TARGET };
+        yield* store.addIntent(host, {
+          operationId: "add-declared",
+          goalId: GOAL,
+          intentId: "intent-declared",
+          question: "Can bob read carol's orders?",
+          anchorObservationIds: [recorded.observationId],
+          addressesDimension: address,
+        });
+        yield* store.addIntent(host, {
+          operationId: "add-plain",
+          goalId: GOAL,
+          intentId: "intent-plain",
+          question: "Is the export rate limited?",
+          anchorObservationIds: [],
+          addressesDimension: null,
+        });
+        const task = (intentId: string, pulled: boolean) =>
+          workerTask(store, {
+            goalId: GOAL,
+            intentId,
+            briefing: "WORKER BRIEF",
+            pulled,
+          }).pipe(
+            Effect.map(
+              (content) =>
+                (content.task as { intent: Record<string, unknown> }).intent,
+            ),
+          );
+        return {
+          address,
+          pushed: yield* task("intent-declared", false),
+          pulled: yield* task("intent-declared", true),
+          plain: yield* task("intent-plain", false),
+        };
+      }),
+    );
+    const declared = {
+      address: outcome.address,
+      question: "Does bob see carol's orders?",
+      rule: OPEN_QUESTION_RULE,
+    };
+    expect(outcome.pushed["open_question"]).toEqual(declared);
+    expect(outcome.pulled["open_question"]).toEqual(declared);
+    expect(OPEN_QUESTION_RULE).toContain("addresses_dimensions");
+    expect(Object.keys(outcome.plain)).not.toContain("open_question");
   });
 });

@@ -693,7 +693,7 @@ export const leftOutLine = (
 ): string =>
   `… ${String(count)} more ${what}${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: ${
     what === "open question"
-      ? "list_open_questions() lists every one with its address, oldest first, a page at a time: call it again with after set to the next_after each page answers until remaining is 0"
+      ? "list_open_questions() lists every one with its address, oldest first, a page at a time: call it again with after set to the cursor each page answers until remaining is 0"
       : "list_observations() lists every one, oldest first, a page at a time: call it again with after set to the cursor each page answers until remaining is 0. read_observation(observation_id) reads one in full"
   }.`;
 
