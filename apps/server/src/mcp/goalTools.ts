@@ -59,8 +59,6 @@ import { ReadTask, gateHandlers, readTaskHandler } from "./taskTool";
 import {
   FollowUpStatus,
   IntentStatus,
-  isDeclinedProposal,
-  isSideQuest,
   PLANNER_NOTE_MAX_CHARS,
   PlanRefused,
   optionalNone,
@@ -92,17 +90,12 @@ import {
   PAGE_FIELDS,
   ReadObservationArgs,
   ReadObservationOutcome,
-  intentWholeRead,
+  intentList,
   listReadableObservations,
-  nextPageWords,
   openQuestionList,
-  pageArgs,
   readGoalObservation,
-  unknownAddressRefusal,
-  unknownAfterRefusal,
-  unknownCursorRefusal,
 } from "./plannerTools";
-import { pageAfter } from "./paging";
+import { pageArgs, unknownCursorRefusal } from "./paging";
 import {
   readableIndex,
   readerFields,
@@ -666,53 +659,16 @@ export const GoalBriefingOutcome = Schema.Struct({
  * The goal agent's `list_intents` answer (ST4b, item 1): one page of every intent of the
  * goal, finished ones too — see `LIVE_INTENT_STATUSES` below on why this does not filter
  * where the planner's own does — oldest first; undefined when `after` names no intent of it.
+ * The planner's builder ({@link intentList}), listing every intent.
  */
 export const goalIntentList = (
   store: ObservationStore["Service"],
   goalId: string,
   args: { readonly after?: string; readonly limit?: number },
 ) =>
-  Effect.gen(function* () {
-    const intents = yield* store.intentsForGoal(goalId);
-    const nodes = yield* store.intentNodesForGoal(goalId);
-    const page = pageAfter(intents, (intent) => intent.intentId, args, {
-      wholeRead: intentWholeRead,
-    });
-    if (page === undefined) return undefined;
-    return {
-      goal_id: goalId,
-      total: page.total,
-      returned: page.listed.length,
-      remaining: page.remaining,
-      next_after: page.nextAfter,
-      next:
-        page.nextAfter === null
-          ? null
-          : nextPageWords(
-              page.remaining,
-              "intent",
-              `list_intents(after: "${page.nextAfter}"${args.limit === undefined ? "" : `, limit: ${String(args.limit)}`})`,
-            ),
-      intents: page.listed.map((intent) => ({
-        intent_id: intent.intentId,
-        question: intent.question,
-        status: intent.status,
-        anchored_to: intent.anchoredTo,
-        addresses_dimension: intent.addressesDimension,
-        attempts: intent.attemptCount,
-        created_at: intent.createdAt,
-        worker_skills: intent.workerSkills,
-        kind: intent.kind,
-        nodes: nodes.get(intent.intentId) ?? [],
-        // A side-quest and a declined proposal say so (findings loop F8b).
-        ...(isSideQuest(intent)
-          ? { side_quest_why: intent.promotion?.approvalReason ?? "" }
-          : {}),
-        ...(isDeclinedProposal(intent)
-          ? { declined_reason: intent.rejection?.reason ?? "" }
-          : {}),
-      })),
-    };
+  intentList(store, goalId, args, {
+    finished: true,
+    includeFinishedArg: false,
   });
 
 export const GetGoalBriefing = Tool.make("get_goal_briefing", {
@@ -771,8 +727,6 @@ export const ListIntentsOutcome = Schema.Struct({
   /** Oldest first. */
   intents: Schema.Array(GoalIntentWire),
   ...PAGE_FIELDS,
-  /** The last intent id this page lists, to pass as `after`; null on the last page. */
-  next_after: Schema.NullOr(Schema.String),
 });
 
 export const ListIntents = Tool.make("list_intents", {
@@ -1895,7 +1849,7 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             if (answer === undefined)
               return yield* refused(
                 "invalid",
-                unknownAfterRefusal(args.after ?? "", caller.goalId),
+                unknownCursorRefusal("intent", args.after ?? "", caller.goalId),
               );
             return answer;
           }),
@@ -2126,7 +2080,11 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
             if (answer === undefined)
               return yield* refused(
                 "invalid",
-                unknownCursorRefusal(args.after ?? "", caller.goalId),
+                unknownCursorRefusal(
+                  "observation",
+                  args.after ?? "",
+                  caller.goalId,
+                ),
               );
             return answer;
           }),
@@ -2165,7 +2123,11 @@ export const GoalToolkitLayer = GoalToolkit.toLayer(
               if (answer === undefined)
                 return yield* refused(
                   "invalid",
-                  unknownAddressRefusal(args.after ?? "", caller.goalId),
+                  unknownCursorRefusal(
+                    "question",
+                    args.after ?? "",
+                    caller.goalId,
+                  ),
                 );
               return answer;
             },

@@ -108,10 +108,10 @@ import {
 import {
   LIST_PAGE_DEFAULT,
   LIST_PAGE_MAX,
-  limitArg,
-  limitRefusal,
+  listPagingLines,
   pageAfter,
-  textArg,
+  pageArgs,
+  unknownCursorRefusal,
 } from "./paging";
 import { LoopSignals, announce } from "../run/steering";
 import { HarnessResolver } from "../harness/resolver";
@@ -961,7 +961,7 @@ export const PlannerIntentWire = Schema.Struct({
 export const INTENT_PAGE_ARGS = {
   after: optionalNone(Schema.String, {
     description:
-      "For the next page: the next_after the page before answered — the last intent id it listed. Omit it (or null) for the first page.",
+      "For the next page: the cursor the page before answered — the last intent id it listed. Omit it (or null) for the first page.",
   }),
   limit: optionalCount(
     `How many intents a page holds at most, 1 to ${String(LIST_PAGE_MAX)}. Omit it (or null) for ${String(LIST_PAGE_DEFAULT)}. A page also stops early rather than grow past what you can read in one piece.`,
@@ -976,8 +976,18 @@ export const PAGE_FIELDS = {
   returned: Schema.Int,
   /** How many come after this page. */
   remaining: Schema.Int,
-  /** The call that returns the next page, in words; null on the last page. */
+  /**
+   * While entries remain: how many, that they are the newer ones, and the exact call for
+   * the next page (ST5 F3); null on the last page.
+   */
   next: Schema.NullOr(Schema.String),
+  /**
+   * The last entry this page lists — an id or an address — to pass as `after` for the next
+   * page or, kept, for what came after it (one name for the three reads, ST4b review 2).
+   * When nothing was listed it is the `after` that was passed; null only when nothing was
+   * listed and none was passed.
+   */
+  cursor: Schema.NullOr(Schema.String),
 };
 
 export const ListIntentsArgs = Schema.Struct({
@@ -992,18 +1002,13 @@ export const ListIntentsOutcome = Schema.Struct({
   /** How many of this goal's intents were left out because they are finished. */
   finished_omitted: Schema.Int,
   ...PAGE_FIELDS,
-  /** The last intent id this page lists, to pass as `after`; null on the last page. */
-  next_after: Schema.NullOr(Schema.String),
 });
 
 /** The paging paragraph both `list_intents` describe (ST4b, item 1). */
 export const LIST_INTENTS_PAGING = [
-  "It answers in pages, oldest first, each small enough to read in one piece:",
-  `${String(LIST_PAGE_DEFAULT)} intents unless you send limit (at most ${String(LIST_PAGE_MAX)}), fewer when they`,
-  "are long. total says how many there are, remaining how many come after this page,",
-  "and next the call for the next page: the same call again with after set to",
-  "next_after. A briefing that lists only some of the intents says so on a line that",
-  "names this read.",
+  ...listPagingLines("intent"),
+  "A briefing that lists only some of the intents says so on a line that names this",
+  "read.",
 ];
 
 export const ListIntents = Tool.make("list_intents", {
@@ -1064,7 +1069,7 @@ export const PlannerObservationWire = Schema.Struct({
 export const ListObservationsArgs = Schema.Struct({
   after: optionalNone(Schema.String, {
     description:
-      "For the next page: the cursor the page before answered, an observation id. Only observations recorded after it are listed. Omit it (or null) for the first page.",
+      "For the next page: the cursor the page before answered — the last observation id it listed. Only observations recorded after it are listed. Omit it (or null) for the first page.",
   }),
   limit: optionalCount(
     `How many observations a page holds at most, 1 to ${String(LIST_PAGE_MAX)}. Omit it (or null) for ${String(LIST_PAGE_DEFAULT)}. A page also stops early rather than grow past what you can read in one piece.`,
@@ -1077,25 +1082,16 @@ export const ListObservationsOutcome = Schema.Struct({
   graph_sequence: Schema.Int,
   /** Oldest first. */
   observations: Schema.Array(PlannerObservationWire),
+  // Its cursor is an observation id (ST4b fix 1, RV-L2): one a model cannot make up, where
+  // it did make up a sequence number.
   ...PAGE_FIELDS,
-  /**
-   * The newest listed observation's id: pass it as `after` for the next page (ST4b fix 1,
-   * RV-L2: an id, which a model cannot make up, where a sequence number it did). When
-   * nothing was listed it is the `after` that was passed; null only when nothing was listed
-   * and none was passed.
-   */
-  cursor: Schema.NullOr(Schema.String),
 });
 
 /** The paging paragraph every `list_observations` describes (ST4b, item 1). */
 export const LIST_OBSERVATIONS_PAGING = [
-  "It answers in pages, oldest first, each small enough to read in one piece:",
-  `${String(LIST_PAGE_DEFAULT)} observations unless you send limit (at most ${String(LIST_PAGE_MAX)}), fewer when`,
-  "they are long. total says how many there are, remaining how many come after this",
-  "page, and next the call for the next page: the same call again with after set to",
-  "cursor, an observation id. Keep the last cursor: a later call with after set to it",
-  "lists only the observations recorded since. A briefing that lists only some of the",
-  "observations says so on a line that names this read.",
+  ...listPagingLines("observation"),
+  "A briefing that lists only some of the observations says so on a line that names",
+  "this read.",
 ];
 
 export const ListObservations = Tool.make("list_observations", {
@@ -1331,7 +1327,7 @@ export const unknownObservation = (observationId: string, goalId: string) =>
 export const ListOpenQuestionsArgs = Schema.Struct({
   after: optionalNone(Schema.String, {
     description:
-      "For the next page: the next_after the page before answered — the last address it listed. Omit it (or null) for the first page.",
+      "For the next page: the cursor the page before answered — the last address it listed. Omit it (or null) for the first page.",
   }),
   limit: optionalCount(
     `How many questions a page holds at most, 1 to ${String(LIST_PAGE_MAX)}. Omit it (or null) for ${String(LIST_PAGE_DEFAULT)}. A page also stops early rather than grow past what you can read in one piece.`,
@@ -1343,17 +1339,13 @@ export const ListOpenQuestionsOutcome = Schema.Struct({
   graph_sequence: Schema.Int,
   questions: Schema.Array(PlannerQuestionWire),
   ...PAGE_FIELDS,
-  /** The last address this page lists, to pass as `after`; null on the last page. */
-  next_after: Schema.NullOr(Schema.String),
 });
 
 /** The paging paragraph both `list_open_questions` describe (ST4b, item 1). */
 export const LIST_OPEN_QUESTIONS_PAGING = [
-  "It answers in pages, oldest first — in the order the questions were raised, so one",
-  "raised while you page comes on a later page — each small enough to read in one piece:",
-  `${String(LIST_PAGE_DEFAULT)} questions unless you send limit (at most ${String(LIST_PAGE_MAX)}), fewer when they are`,
-  "long. total says how many there are, remaining how many come after this page, and",
-  "next the call for the next page: the same call again with after set to next_after.",
+  ...listPagingLines("question"),
+  "Oldest first is the order the questions were raised, so one raised while you page",
+  "comes on a later page.",
 ];
 
 export const ListOpenQuestions = Tool.make("list_open_questions", {
@@ -2260,109 +2252,65 @@ export const listReadableObservations = (
       {
         wholeRead: (observation) =>
           `read_observation("${observation.observation_id}") reads it whole.`,
+        what: "observation",
+        call: (args) => `list_observations(${args})`,
       },
     );
     if (listed === undefined) return undefined;
+    const { listed: observations, ...fields } = listed;
     return {
       goal_id: goalId,
       graph_sequence: yield* store.currentSequence,
-      observations: listed.listed,
-      total: listed.total,
-      returned: listed.listed.length,
-      remaining: listed.remaining,
-      next:
-        listed.nextAfter === null
-          ? null
-          : nextPageWords(
-              listed.remaining,
-              "observation",
-              `list_observations(after: "${listed.nextAfter}"${limitWords(page.limit)})`,
-            ),
-      cursor: listed.cursor,
+      observations,
+      ...fields,
     };
   });
-
-/** `, limit: 10` when a limit was sent: the next page's call carries it. */
-const limitWords = (limit: number | undefined): string =>
-  limit === undefined ? "" : `, limit: ${String(limit)}`;
-
-/** "12 more observations after this page: call list_observations(after: "obs_…") for the next page." */
-export const nextPageWords = (
-  remaining: number,
-  what: "observation" | "intent" | "question",
-  call: string,
-): string =>
-  `${String(remaining)} more ${what}${remaining === 1 ? "" : "s"} after this page: call ${call} for the next page.`;
-
-/** `after` and `limit` as the list reads take them, or the sentence that refuses them. */
-export const pageArgs = (input: {
-  readonly after?: string | null | undefined;
-  readonly limit?: unknown;
-}):
-  | { readonly after?: string; readonly limit?: number }
-  | { readonly refusal: string } => {
-  const limit = limitArg(input.limit);
-  if (limit === "invalid") return { refusal: limitRefusal(input.limit) };
-  const after = textArg(input.after);
-  return {
-    ...(after === undefined ? {} : { after }),
-    ...(limit === undefined ? {} : { limit }),
-  };
-};
-
-/** The refusal for an `after` that names no intent of the goal. */
-export const unknownAfterRefusal = (after: string, goalId: string): string =>
-  `'${after}' is not an intent of goal ${goalId}: after takes the next_after the page before answered. Leave it out for the first page. Nothing was read.`;
-
-/** The refusal for an `after` that names no observation the goal reads (ST4b fix 1, RV-L2). */
-export const unknownCursorRefusal = (after: string, goalId: string): string =>
-  `'${after}' is not an observation of goal ${goalId} or of a goal it reads: after takes the cursor a page answered, and an id cannot be guessed. Leave it out for the first page. Nothing was read.`;
 
 /** The words that send a reader to an intent cut to fit a page. */
 export const intentWholeRead = (intent: { readonly intentId: string }) =>
   `read_intent("${intent.intentId}") reads it whole.`;
 
 /**
- * A planner stage's `list_intents` answer (ST4b, item 1): one page of the goal's intents,
- * oldest first, the unfinished ones unless `finished`; undefined when `after` names no
- * intent of the goal.
+ * A `list_intents` answer (ST4b, item 1), the planner stage's and the goal agent's alike
+ * (one builder, ST4b review 2): one page of the goal's intents, oldest first; undefined when
+ * `after` names no intent of the goal.
+ *
+ * `finished` false lists the unfinished ones only and counts the rest in `finished_omitted`
+ * — a planner's default; `includeFinishedArg` puts `include_finished: true` in the next
+ * page's call, which only a planner's read takes. The goal agent's read lists every intent
+ * and its entries carry `created_at`. Each tool's success schema keeps its own fields: what
+ * the other role's carries is not encoded into its answer.
  */
-export const plannerIntentList = (
+export const intentList = (
   store: ObservationStore["Service"],
   goalId: string,
-  finished: boolean,
   args: { readonly after?: string; readonly limit?: number },
+  options: { readonly finished: boolean; readonly includeFinishedArg: boolean },
 ) =>
   Effect.gen(function* () {
     const all = yield* store.intentsForGoal(goalId);
     const nodes = yield* store.intentNodesForGoal(goalId);
     const page = pageAfter(all, (intent) => intent.intentId, args, {
       keep: (intent) =>
-        finished || LIVE_INTENT_STATUSES.includes(intent.status),
+        options.finished || LIVE_INTENT_STATUSES.includes(intent.status),
       wholeRead: intentWholeRead,
+      what: "intent",
+      call: (rest) =>
+        `list_intents(${options.includeFinishedArg ? "include_finished: true, " : ""}${rest})`,
     });
     if (page === undefined) return undefined;
+    const { listed, ...fields } = page;
     return {
       goal_id: goalId,
-      total: page.total,
-      returned: page.listed.length,
-      remaining: page.remaining,
-      next_after: page.nextAfter,
-      next:
-        page.nextAfter === null
-          ? null
-          : nextPageWords(
-              page.remaining,
-              "intent",
-              `list_intents(${finished ? "include_finished: true, " : ""}after: "${page.nextAfter}"${limitWords(args.limit)})`,
-            ),
-      intents: page.listed.map((intent) => ({
+      ...fields,
+      intents: listed.map((intent) => ({
         intent_id: intent.intentId,
         question: intent.question,
         status: intent.status,
         anchored_to: intent.anchoredTo,
         addresses_dimension: intent.addressesDimension,
         attempts: intent.attemptCount,
+        created_at: intent.createdAt,
         worker_skills: intent.workerSkills,
         kind: intent.kind,
         nodes: nodes.get(intent.intentId) ?? [],
@@ -2377,6 +2325,15 @@ export const plannerIntentList = (
       finished_omitted: all.length - page.total,
     };
   });
+
+/** A planner stage's `list_intents` page: the unfinished intents unless `finished`. */
+export const plannerIntentList = (
+  store: ObservationStore["Service"],
+  goalId: string,
+  finished: boolean,
+  args: { readonly after?: string; readonly limit?: number },
+) =>
+  intentList(store, goalId, args, { finished, includeFinishedArg: finished });
 
 /**
  * `list_open_questions`' answer for any role scoped to one goal (ST4b, item 1): one page of
@@ -2420,30 +2377,18 @@ export const openQuestionList = (
     const page = pageAfter(all, (question) => question.address, args, {
       wholeRead: (question) =>
         `read_observation("${question.raised_by_observation_id}") reads the observation that raised it.`,
+      what: "question",
+      call: (rest) => `list_open_questions(${rest})`,
     });
     if (page === undefined) return undefined;
+    const { listed, ...fields } = page;
     return {
       goal_id: goalId,
       graph_sequence: read.sequence,
-      questions: page.listed,
-      total: page.total,
-      returned: page.listed.length,
-      remaining: page.remaining,
-      next_after: page.nextAfter,
-      next:
-        page.nextAfter === null
-          ? null
-          : nextPageWords(
-              page.remaining,
-              "question",
-              `list_open_questions(after: "${page.nextAfter}"${limitWords(args.limit)})`,
-            ),
+      questions: listed,
+      ...fields,
     };
   });
-
-/** The refusal for an `after` that names no open question of the goal. */
-export const unknownAddressRefusal = (after: string, goalId: string): string =>
-  `'${after}' is not a question of goal ${goalId}: after takes the next_after the page before answered. Leave it out for the first page. Nothing was read.`;
 
 /**
  * The handlers.
@@ -2481,7 +2426,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
     if (answer === undefined)
       return yield* refused(
         "invalid",
-        unknownAfterRefusal(args.after ?? "", caller.goalId),
+        unknownCursorRefusal("intent", args.after ?? "", caller.goalId),
       );
     return answer;
   }),
@@ -2501,7 +2446,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
     if (answer === undefined)
       return yield* refused(
         "invalid",
-        unknownCursorRefusal(args.after ?? "", caller.goalId),
+        unknownCursorRefusal("observation", args.after ?? "", caller.goalId),
       );
     return answer;
   }),
@@ -2525,7 +2470,7 @@ export const graphReads = (stores: TargetStores["Service"]) => ({
     if (answer === undefined)
       return yield* refused(
         "invalid",
-        unknownAddressRefusal(args.after ?? "", caller.goalId),
+        unknownCursorRefusal("question", args.after ?? "", caller.goalId),
       );
     return answer;
   }),

@@ -350,12 +350,12 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
                 (page) => page ?? expectedPage(),
               ),
             (page) =>
-              page.next_after === null
+              page.next === null
                 ? undefined
                 : () =>
                     Effect.map(
                       plannerIntentList(store, GOAL, finished, {
-                        after: page.next_after ?? "",
+                        after: page.cursor ?? "",
                       }),
                       (next) => next ?? expectedPage(),
                     ),
@@ -368,12 +368,12 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
               (page) => page ?? expectedPage(),
             ),
           (page) =>
-            page.next_after === null
+            page.next === null
               ? undefined
               : () =>
                   Effect.map(
                     goalIntentList(store, GOAL, {
-                      after: page.next_after ?? "",
+                      after: page.cursor ?? "",
                     }),
                     (next) => next ?? expectedPage(),
                   ),
@@ -386,12 +386,12 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
               (page) => page ?? expectedPage(),
             ),
           (page) =>
-            page.next_after === null
+            page.next === null
               ? undefined
               : () =>
                   Effect.map(
                     openQuestionList(store, GOAL, {
-                      after: page.next_after ?? "",
+                      after: page.cursor ?? "",
                     }),
                     (next) => next ?? expectedPage(),
                   ),
@@ -606,7 +606,7 @@ describe("every role's task fits what Claude Code reads whole, and so does every
           `## Intents (${String(intents)}; ${String(shown.length)} listed here)`,
         );
         expect(sizes.rendered).toContain(
-          `… ${String(intents - shown.length)} more intents are not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the next_after each page answers until remaining is 0.`,
+          `… ${String(intents - shown.length)} more intents are not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the cursor each page answers until remaining is 0.`,
         );
         // Open and recent ones first: the newest one not concluded leads the list.
         const live = Array.from({ length: intents }, (_, at) => at).filter(
@@ -723,12 +723,12 @@ describe("list_observations and list_intents answer in pages that each arrive wh
                 (page) => page ?? expectedPage(),
               ),
             (page) =>
-              page.next_after === null
+              page.next === null
                 ? undefined
                 : () =>
                     Effect.map(
                       plannerIntentList(store, GOAL, true, {
-                        after: page.next_after ?? "",
+                        after: page.cursor ?? "",
                       }),
                       (next) => next ?? expectedPage(),
                     ),
@@ -814,7 +814,7 @@ describe("list_observations and list_intents answer in pages that each arrive wh
       expect(read.first.returned).toBe(read.first.observations.length);
       expect(read.first.remaining).toBe(total - read.first.returned);
       expect(read.first.next).toBe(
-        `${String(read.first.remaining)} more observations after this page: call list_observations(after: "${String(read.first.cursor)}") for the next page.`,
+        `${String(read.first.remaining)} more observations are not in this answer, all newer than the ones here (this read lists the oldest first): call list_observations(after: "${String(read.first.cursor)}") for the next page.`,
       );
       // The cursor is the last listed observation's id (ST4b fix 1, RV-L2).
       expect(read.first.cursor).toBe(
@@ -840,7 +840,7 @@ describe("list_observations and list_intents answer in pages that each arrive wh
       expect(read.intentPages.all.length).toBe(intents);
       expect(read.firstIntents?.total).toBe(intents);
       expect(read.firstIntents?.next).toBe(
-        `${String(read.firstIntents?.remaining)} more intents after this page: call list_intents(include_finished: true, after: "${String(read.firstIntents?.next_after)}") for the next page.`,
+        `${String(read.firstIntents?.remaining)} more intents are not in this answer, all newer than the ones here (this read lists the oldest first): call list_intents(include_finished: true, after: "${String(read.firstIntents?.cursor)}") for the next page.`,
       );
       expect(read.unknownAfter).toBeUndefined();
     }, 300_000);

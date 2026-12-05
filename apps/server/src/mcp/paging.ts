@@ -79,6 +79,56 @@ export const limitArg = (value: unknown): number | undefined | "invalid" => {
 export const limitRefusal = (value: unknown): string =>
   `limit is a whole number from 1 to ${String(LIST_PAGE_MAX)}, and ${JSON.stringify(value)} is not one; leave it out for a page of ${String(LIST_PAGE_DEFAULT)}. Nothing was read.`;
 
+/** `after` and `limit` as the list reads take them, or the sentence that refuses them. */
+export const pageArgs = (input: {
+  readonly after?: string | null | undefined;
+  readonly limit?: unknown;
+}):
+  | { readonly after?: string; readonly limit?: number }
+  | { readonly refusal: string } => {
+  const limit = limitArg(input.limit);
+  if (limit === "invalid") return { refusal: limitRefusal(input.limit) };
+  const after = textArg(input.after);
+  return {
+    ...(after === undefined ? {} : { after }),
+    ...(limit === undefined ? {} : { limit }),
+  };
+};
+
+/** What each list read pages through, as its refusal and its next-page line name it. */
+export type ListedThing = "observation" | "intent" | "question";
+
+const NOT_ONE_OF: Record<ListedThing, string> = {
+  observation: "an observation of goal %s or of a goal it reads",
+  intent: "an intent of goal %s",
+  question: "a question of goal %s",
+};
+
+/**
+ * The refusal for an `after` that names none of what the read lists (ST4b fix 1, RV-L2):
+ * the three reads' one sentence, the noun apart.
+ */
+export const unknownCursorRefusal = (
+  what: ListedThing,
+  after: string,
+  goalId: string,
+): string =>
+  `'${after}' is not ${NOT_ONE_OF[what].replace("%s", goalId)}: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.`;
+
+/**
+ * How the three list reads describe their pages, one paragraph with the noun apart (ST4b
+ * review 2: one cursor name across the three; ST5 F3: what remains is the newer ones).
+ */
+export const listPagingLines = (what: ListedThing): readonly string[] => [
+  "It answers in pages, oldest first, each small enough to read in one piece:",
+  `${String(LIST_PAGE_DEFAULT)} ${what}s unless you send limit (at most ${String(LIST_PAGE_MAX)}), fewer when they are long.`,
+  "total says how many there are, remaining how many come after this page — the",
+  "NEWER ones. While any remain, next says how many and gives the exact call for the",
+  "next page: the same call with after set to cursor, the last one this page lists.",
+  `Keep the last cursor: a later call with after set to it lists only the ${what}s`,
+  "that came after it.",
+];
+
 /**
  * The one line a read that stopped before the end answers (ST5 F3): how many more there
  * are, that they are the **newer** ones — every read here lists the oldest first, so what a
@@ -88,7 +138,7 @@ export const limitRefusal = (value: unknown): string =>
  */
 export const morePageLine = (
   remaining: number,
-  what: "observation" | "intent" | "question",
+  what: ListedThing,
   call: string,
 ): string =>
   `${String(remaining)} more ${what}${remaining === 1 ? " is" : "s are"} not in this answer, ${remaining === 1 ? "newer" : "all newer"} than the ones here (this read lists the oldest first): call ${call} for the next page.`;
@@ -188,8 +238,12 @@ export const pageOf = <T>(
  * An entry that arrives between pages comes after every one already there, so it is
  * listed once, on a later page — which holds only while `all` is oldest first (RV-M1).
  *
- * `cursor` is the last listed entry's key or, when nothing was listed, the `after` that
- * was sent (RV-L4): a read for what is new answers the place it was asked from.
+ * The answer's page fields, the same in the three reads:
+ * - `cursor` is the last listed entry's key or, when nothing was listed, the `after` that
+ *   was sent (RV-L4): a read for what is new answers the place it was asked from. One name
+ *   for the three (ST4b review 2); it is kept on the last page too.
+ * - `next` is {@link morePageLine} while entries remain — `call` given the next page's
+ *   arguments, the limit that was sent carried over — and null on the last page.
  */
 export const pageAfter = <T>(
   all: readonly T[],
@@ -198,6 +252,9 @@ export const pageAfter = <T>(
   options: {
     readonly keep?: (entry: T) => boolean;
     readonly wholeRead: (entry: T) => string;
+    readonly what: ListedThing;
+    /** The read's call around its next page's arguments: `after: "…"` and any limit. */
+    readonly call: (args: string) => string;
   },
 ) => {
   const from =
@@ -213,9 +270,18 @@ export const pageAfter = <T>(
   return {
     listed,
     total: all.filter(keep).length,
+    returned: listed.length,
     remaining,
     cursor: last === undefined ? (page.after ?? null) : keyOf(last),
-    /** The cursor while entries remain; null on the last page. */
-    nextAfter: remaining === 0 || last === undefined ? null : keyOf(last),
+    next:
+      remaining === 0 || last === undefined
+        ? null
+        : morePageLine(
+            remaining,
+            options.what,
+            options.call(
+              `after: ${JSON.stringify(keyOf(last))}${page.limit === undefined ? "" : `, limit: ${String(page.limit)}`}`,
+            ),
+          ),
   };
 };

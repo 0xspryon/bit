@@ -1013,7 +1013,7 @@ describe("a briefing handed to an agent fits what Claude Code reads whole (ST3c,
       `## Open questions carried forward (180; ${String(questions)} listed here)`,
     );
     expect(fitted.rendered).toContain(
-      `more open questions are not listed here, so that this task reaches you in one piece: list_open_questions() lists every one with its address, oldest first, a page at a time: call it again with after set to the next_after each page answers until remaining is 0.`,
+      `more open questions are not listed here, so that this task reaches you in one piece: list_open_questions() lists every one with its address, oldest first, a page at a time: call it again with after set to the cursor each page answers until remaining is 0.`,
     );
     expect(fitted.rendered).toContain(
       `Observations named: ${String(shown)} of 180.`,

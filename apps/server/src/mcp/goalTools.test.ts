@@ -1191,6 +1191,12 @@ describe("what the agent can read", () => {
     // No `include_finished` parameter here, unlike the planner's: an operator asking what
     // has been tried needs the answered and abandoned ones most of all.
     expect(intents[0]?.["attempts"]).toBe(1);
+    // The planner's builder, with the goal agent's own fields (ST4b review 2): created_at,
+    // no finished_omitted, and the one cursor name.
+    expect(typeof intents[0]?.["created_at"]).toBe("number");
+    expect(Object.keys(outcome.data)).not.toContain("finished_omitted");
+    expect(Object.keys(outcome.data)).not.toContain("next_after");
+    expect(outcome.data["cursor"]).toBe(ATTEMPT.intentId);
   });
 
   test("list_attempts answers what has actually been run, with provenance", async () => {

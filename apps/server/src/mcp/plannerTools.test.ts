@@ -989,12 +989,29 @@ describe("the graph reads", () => {
       expect(page.data["total"]).toBe(
         Number(page.data["returned"]) + Number(page.data["remaining"]),
       );
+      // One cursor name across the three (ST4b review 2), and no other.
+      expect(typeof page.data["cursor"]).toBe("string");
+      expect(Object.keys(page.data)).not.toContain("next_after");
+      if (Number(page.data["remaining"]) > 0)
+        expect(String(page.data["next"])).toContain(
+          `newer than the ones here (this read lists the oldest first): call ${tool}(`,
+        );
+      // A planner's intents carry no created_at: the goal agent's builder is the same one.
+      if (tool === "list_intents")
+        expect(
+          Object.keys(
+            (page.data["intents"] as Array<Record<string, unknown>>)[0] ?? {},
+          ),
+        ).not.toContain("created_at");
+      // 100 is the most a page takes; 101 is refused (ST4b review 2, R5).
+      const most = await callPlanner(tool, { ...args, limit: 100 });
+      expect({ tool, isError: most.isError }).toEqual({ tool, isError: false });
       // Sent as text, as some models do, and as the word null: the same page.
       const asText = await callPlanner(tool, { ...args, limit: "1" });
       expect(asText.data["returned"]).toBe(1);
       const nullWord = await callPlanner(tool, { ...args, limit: "null" });
       expect(nullWord.isError).toBe(false);
-      for (const bad of [0, "two", -3]) {
+      for (const bad of [0, "two", -3, 101]) {
         const refused = await callPlanner(tool, { ...args, limit: bad });
         expect({ tool, bad, isError: refused.isError }).toEqual({
           tool,
@@ -1018,13 +1035,13 @@ describe("the graph reads", () => {
     });
     expect(question.isError).toBe(true);
     expect(String(question.data["detail"])).toBe(
-      "'no-such-address' is not a question of goal goal-1: after takes the next_after the page before answered. Leave it out for the first page. Nothing was read.",
+      "'no-such-address' is not a question of goal goal-1: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.",
     );
     // An observation id, not a number a model can make up (ST4b fix 1, RV-L2).
     const cursor = await callPlanner("list_observations", { after: "211" });
     expect(cursor.isError).toBe(true);
     expect(String(cursor.data["detail"])).toBe(
-      "'211' is not an observation of goal goal-1 or of a goal it reads: after takes the cursor a page answered, and an id cannot be guessed. Leave it out for the first page. Nothing was read.",
+      "'211' is not an observation of goal goal-1 or of a goal it reads: after takes the cursor a page answered, and a cursor cannot be guessed. Leave it out for the first page. Nothing was read.",
     );
     // Over 100 is refused, not clamped without a word (RV-N4).
     const over = await callPlanner("list_observations", { limit: 150 });

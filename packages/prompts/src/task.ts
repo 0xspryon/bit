@@ -283,7 +283,7 @@ export const rankIntents = <T extends { readonly status: string }>(
  * every other cut list uses.
  */
 export const intentsLeftOutLine = (count: number): string =>
-  `… ${String(count)} more intent${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the next_after each page answers until remaining is 0. A planner passes include_finished: true for the finished ones too.`;
+  `… ${String(count)} more intent${count === 1 ? " is" : "s are"} not listed here, so that this task reaches you in one piece: list_intents lists them with their state, oldest first, a page at a time — call it again with after set to the cursor each page answers until remaining is 0. A planner passes include_finished: true for the finished ones too.`;
 
 /** What a goal agent's task says it is for. */
 export const GOAL_TASK_BRIEFING =
