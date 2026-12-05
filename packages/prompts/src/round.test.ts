@@ -737,4 +737,23 @@ describe("a challenger's side-quest draft (F8b fix 1, RV-M1)", () => {
       "Does GET /files/x work",
     );
   });
+
+  test("the duplicate key drops the sentence's end after a closing bracket or quote too (Follow-ups D, RV-L1)", () => {
+    for (const question of [
+      "Can bob read carol's order (GET /api/orders/{id})",
+      "Can bob call `DELETE /orders/{id}`",
+      "Is the admin role named 'root'",
+      'Is the admin role named "root"',
+      "Does it list [a, b]",
+      "Does it answer {}",
+    ]) {
+      expect(sideQuestKey(`${question}?`)).toBe(question);
+      expect(sideQuestKey(`${question}.`)).toBe(question);
+      expect(sideQuestKey(`${question} ?!`)).toBe(question);
+    }
+    // Still never after a mark that ends a path.
+    expect(sideQuestKey("Does GET /files/..?")).toBe("Does GET /files/..?");
+    expect(sideQuestKey("Does GET /?")).toBe("Does GET /?");
+    expect(sideQuestKey("Does GET /files/.")).toBe("Does GET /files/.");
+  });
 });
