@@ -70,13 +70,18 @@ export const sideQuestsLeftOutLine = (count: number): string =>
 
 /**
  * How a question is compared when a side-quest is proposed (F8b item 2; fix 1, RV-N1): spacing
- * trimmed and collapsed, and (fix 2, RV2-N1) the sentence's closing punctuation dropped, so
- * "…to alice?" and "…to alice." are one question. Case is kept — a path is case-sensitive, so
- * `/api/Admin/Export` and `/api/admin/export` are two questions — and so is any punctuation
- * inside the question, a trailing slash included.
+ * trimmed and collapsed, and (fix 2, RV2-N1) the sentence's closing `?`, `!` or `.` dropped
+ * when it follows a word, so "…to alice?" and "…to alice ." are one question. Case is kept — a
+ * path is case-sensitive, so `/api/Admin/Export` and `/api/admin/export` are two questions —
+ * and so is any punctuation inside the question, a trailing slash included.
+ *
+ * Only after a word (Follow-ups C, F8b review 3 RV3-N1): marks that end a path are part of
+ * it. "Does GET /files/..?" asks about a traversal and "Does GET /files/?" about the
+ * directory; stripping the run after the slash made them one key, so the second was answered
+ * with the first, and a decline of one refused the other.
  */
 export const sideQuestKey = (question: string): string =>
   question
     .replace(/\s+/gu, " ")
     .trim()
-    .replace(/[\s.?!,;:…]+$/u, "");
+    .replace(/(?<=[\p{L}\p{N}])\s?[?!.]+$/u, "");
