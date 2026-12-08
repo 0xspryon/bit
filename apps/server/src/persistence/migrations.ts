@@ -3580,6 +3580,21 @@ const draftSideQuest = statements(
 );
 
 /**
+ * `0051`: **drops `attempts.worker_observations`** (Follow-ups E, the operator's ruling of
+ * 2026-12-08 after ST5: keep *pushed*, delete the *pulled* arm).
+ *
+ * `0039` stamped each attempt with the goal's *Workers' observations* setting (`pushed` or
+ * `pulled`). The setting is gone, every worker is told what a pushed worker was, and nothing
+ * reads the stamp any more. Nothing references the column (no index, key or view); its one
+ * CHECK is its own, so SQLite drops it in place, as `0049` dropped `fact_revision`. Every other
+ * row and column is untouched. An attempt that ran pulled keeps nothing of it but its
+ * transcript, which is what it was told.
+ */
+const dropWorkerObservations = statements(
+  `ALTER TABLE attempts DROP COLUMN worker_observations`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3648,6 +3663,7 @@ export const MIGRATIONS: Record<
   "0048_fact_check_revision": factCheckRevision,
   "0049_drop_fact_check_revision": dropFactCheckRevision,
   "0050_draft_side_quest": draftSideQuest,
+  "0051_drop_worker_observations": dropWorkerObservations,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -872,6 +872,36 @@ describe("the butler's row (surface tree ST3b-1)", () => {
   });
 });
 
+describe("a record stored with the retired Workers' observations setting (Follow-ups E)", () => {
+  test("a goal's settings, its baseline and the target's defaults that still carry workerObservations load as before, without it, and nothing reads as changed", async () => {
+    const read = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        yield* store.saveGoalDefaults(TARGET, builtInGoalSettings(), 0);
+        const sql = yield* SqlClient.SqlClient;
+        // What a goal saved while the setting existed holds: the key, pulled or pushed.
+        const carrying = (value: string) =>
+          JSON.stringify({
+            ...builtInGoalSettings(),
+            workerObservations: value,
+          });
+        yield* sql`UPDATE goals SET settings = ${carrying("pulled")},
+                     settings_baseline = ${carrying("pushed")} WHERE id = 'g1'`;
+        yield* sql`UPDATE goal_defaults SET settings = ${carrying("pulled")}
+                     WHERE target_id = ${TARGET}`;
+        return {
+          goal: yield* store.goalSettings("g1"),
+          defaults: yield* store.goalDefaults(TARGET),
+        };
+      }),
+    );
+    expect(read.goal.settings).toEqual(builtInGoalSettings());
+    expect("workerObservations" in read.goal.settings).toBe(false);
+    expect(read.goal.changedSince).toEqual([]);
+    expect(read.defaults?.settings).toEqual(builtInGoalSettings());
+  });
+});
+
 describe("the check while a harness is down", () => {
   const ready = {
     instanceId: "claude-code",

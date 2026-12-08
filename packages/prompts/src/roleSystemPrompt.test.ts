@@ -11,12 +11,10 @@ import {
   TASK_POINTER,
   TASK_PROTOCOL,
   WORKER_ASSET_LINKS_PROTOCOL,
-  WORKER_PULLED_READS_HEADING,
   agentPreview,
   goalProtocolText,
   roleProtocolText,
   roleSystemPrompt,
-  workerPulledReads,
 } from "./index";
 import { SAMPLE_FACTS } from "./mock";
 
@@ -50,65 +48,6 @@ describe("roleSystemPrompt", () => {
       / true$/,
     );
     expect(text.endsWith(TASK_POINTER)).toBe(true);
-  });
-
-  test("a worker that pulls its observations: the reads it makes first sit after the task protocol and before what its observations link; pushed, the default, adds nothing (surface tree ST2)", () => {
-    const pushed = roleSystemPrompt(BODY, {
-      role: "worker",
-      facts: { given: [], below: 0 },
-    });
-    expect(pushed).not.toContain(WORKER_PULLED_READS_HEADING);
-    const nodes = [
-      "GET shop.test:8080/api/orders/{id}",
-      "shop.test:8080/api/cart",
-    ];
-    const pulled = roleSystemPrompt(BODY, {
-      role: "worker",
-      facts: { given: [], below: 0 },
-      pulledNodes: nodes,
-    });
-    const pieces = [
-      BODY,
-      TASK_PROTOCOL,
-      workerPulledReads(nodes),
-      WORKER_ASSET_LINKS_PROTOCOL,
-      TASK_POINTER,
-    ];
-    expect(
-      `${order(pulled, pieces)} ${String(ascending(pulled, pieces))}`,
-    ).toMatch(/ true$/);
-    // Everything else is the pushed prompt, untouched.
-    expect(pulled.replace(`${workerPulledReads(nodes)}\n\n`, "")).toBe(pushed);
-    const block = workerPulledReads(nodes);
-    expect(block).toStartWith(WORKER_PULLED_READS_HEADING);
-    for (const needle of [
-      "Your intent is about these nodes:",
-      "- GET shop.test:8080/api/orders/{id}\n- shop.test:8080/api/cart",
-      "call read_node_observations(path)",
-      "then read_ancestor_observations(path)",
-      "do it right after\nbit_read_task and before the first step your task names",
-      "Keep the cursor each read returns",
-      "read the same paths again with since set to that cursor",
-      "read the nodes again, without since, before you go on",
-      "read_observation(observation_id) gives one in full",
-    ])
-      expect(block).toContain(needle);
-    expect(workerPulledReads([nodes[0] ?? ""])).toContain(
-      "Your intent is about this node:",
-    );
-    // An intent made while the tree was empty names none: said with why, and with what
-    // changes it — the first record gives it the target's host (ST2 review 1, M1).
-    const none = workerPulledReads([]);
-    expect(none).toStartWith(WORKER_PULLED_READS_HEADING);
-    for (const needle of [
-      "Nothing is recorded of this target yet, so that tree has no node,\nyour intent names none and there is nothing to read first.",
-      "the\ntarget's host becomes a node, and your intent names it from then on.",
-      "read_intent(your intent id) lists it under nodes.",
-      "read_node_observations(path) with each path it lists",
-    ])
-      expect(none).toContain(needle);
-    // Nothing in it reads as a node to read now.
-    expect(none).not.toContain("Your intent is about");
   });
 
   test("a planner stage: the body, the stage's opening, the task protocol, the pointer", () => {

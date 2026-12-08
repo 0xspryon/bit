@@ -80,30 +80,19 @@ export const workerTask = (
     readonly goalId: string;
     readonly intentId: string;
     readonly briefing: string;
-    /**
-     * The attempt reads its goal's observations itself (*Workers' observations: pulled*,
-     * surface tree ST2): its task opens with the reads to make first, and its intent's
-     * nodes as the tree stands at this read.
-     */
-    readonly pulled?: boolean | undefined;
   },
 ): Effect.Effect<TaskContent, unknown> =>
   Effect.gen(function* () {
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     const own = intents.find((intent) => intent.intentId === input.intentId);
-    // The open question the planner declared it for, with its words (ST5 F2): in both arms,
-    // so a worker can name it without first reading the anchored observation. From the
+    // The open question the planner declared it for, with its words (ST5 F2), so a worker can name it without first reading the anchored observation. From the
     // dimension's own row, so a dismissal of the observation that raised it does not leave
     // the question without its words (Follow-ups D, RV-N2).
     const declared =
       own?.addressesDimension === null || own?.addressesDimension === undefined
         ? undefined
         : yield* store.dimensionText(own.addressesDimension);
-    const readFirst =
-      input.pulled === true
-        ? yield* store.intentNodePaths(input.intentId)
-        : undefined;
     // The goal's other intents, one short line each: those on one of its intent's nodes
     // first, then open and recent ones; as many as keep the task whole (ST4b, RV2-L3).
     const nodes = yield* store.intentNodesForGoal(input.goalId);
@@ -145,7 +134,6 @@ export const workerTask = (
         briefing: input.briefing,
         neighbours: lines.slice(0, count),
         notListed: lines.length - count,
-        readFirst,
       });
     return {
       task: body(fittingCount(lines.length, body)),

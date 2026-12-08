@@ -142,7 +142,6 @@ import {
   SteerNotDeliveredReason,
   builtInCompaction,
   butlerDidNotFinish,
-  WorkerObservations,
   type GivenConstraint,
 } from "@bit/contracts";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
@@ -1024,13 +1023,6 @@ export interface SeedInput {
    * on the row in the transaction that inserts it. Absent: none recorded.
    */
   readonly constraints?: AttemptConstraintsInput | undefined;
-  /**
-   * How its worker was told to come by what is recorded (surface tree ST2): the goal's
-   * *Workers' observations* setting its system prompt was rendered under — or, for an
-   * attempt that reopens a session, the one that session was opened under. Stamped on the
-   * row. Absent: none recorded, which reads as `pushed`.
-   */
-  readonly workerObservations?: WorkerObservations | undefined;
 }
 
 /** The constraints a new attempt's system prompt holds ({@link SeedInput.constraints}). */
@@ -1075,8 +1067,6 @@ export interface ReplacementInput {
   readonly factsRevision?: number | undefined;
   /** As {@link SeedInput.constraints}: what its own system prompt was built with. */
   readonly constraints?: AttemptConstraintsInput | undefined;
-  /** As {@link SeedInput.workerObservations}: what its own system prompt was rendered under. */
-  readonly workerObservations?: WorkerObservations | undefined;
 }
 
 /**
@@ -2636,12 +2626,6 @@ const AttemptRow = Schema.Struct({
   compaction_resend: Schema.NullOr(Schema.Int),
   compaction_handoff_after: Schema.NullOr(Schema.Int),
   /**
-   * The goal's *Workers' observations* setting its system prompt was rendered under (surface
-   * tree ST2, migration 0039): `pulled` when its worker was told to read its intent's nodes
-   * first. Null for an attempt started before it, or by a caller that named none: `pushed`.
-   */
-  worker_observations: Schema.NullOr(WorkerObservations),
-  /**
    * The target's constraint revision its system prompt was built at (surface tree ST3b-2,
    * migration 0042); what it was given is in `attempt_constraints`. Null for an attempt
    * started before constraints existed.
@@ -3319,8 +3303,7 @@ const makeStore = Effect.fnUntraced(function* () {
               model_options, status, started_at, write_fence,
               chain_run, chain_index, worker, resumed_from, definition_id,
               started_automatically, folder, continues_attempt_id, reopen_refused,
-              facts_revision, compaction_resend, compaction_handoff_after,
-              worker_observations)
+              facts_revision, compaction_resend, compaction_handoff_after)
             VALUES (${input.attemptId}, ${input.intentId}, ${input.targetId},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -3332,8 +3315,7 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${definitionId}, ${input.startedAutomatically === true ? 1 : 0},
                     ${input.folder ?? null}, ${input.continuesAttemptId ?? null},
                     ${input.reopenRefused ?? null}, ${input.factsRevision ?? null},
-                    ${compaction.resendState ? 1 : 0}, ${compaction.handOffAfter},
-                    ${input.workerObservations ?? null})
+                    ${compaction.resendState ? 1 : 0}, ${compaction.handOffAfter})
             ON CONFLICT(id) DO NOTHING`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
@@ -9833,7 +9815,7 @@ const makeStore = Effect.fnUntraced(function* () {
               harness_session_id, harness_instance_id, provider_id, model_id,
               model_options, status, started_at, write_fence, replaces_attempt_id,
               chain_run, chain_index, worker, definition_id, folder, facts_revision,
-              compaction_resend, compaction_handoff_after, worker_observations)
+              compaction_resend, compaction_handoff_after)
             VALUES (${input.attemptId}, ${replaced.intent_id}, ${replaced.target_id},
                     ${input.workerId}, ${input.harnessSessionId},
                     ${input.harnessInstanceId},
@@ -9845,8 +9827,7 @@ const makeStore = Effect.fnUntraced(function* () {
                     ${replacementDefinition}, ${input.folder ?? null},
                     ${input.factsRevision ?? null},
                     ${replacementCompaction.resendState ? 1 : 0},
-                    ${replacementCompaction.handOffAfter},
-                    ${input.workerObservations ?? null})`.pipe(
+                    ${replacementCompaction.handOffAfter})`.pipe(
             Effect.mapError(asDatabaseError("transaction")),
           );
           if (input.constraints !== undefined)

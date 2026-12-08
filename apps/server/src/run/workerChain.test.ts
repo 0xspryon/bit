@@ -141,10 +141,6 @@ import {
   CONTESTED_NOW_HEADING,
   HAND_OFF_HEADING,
   TASK_UNCHANGED_LINE,
-  PULLED_READS_LINE,
-  WORKER_PULLED_READS_HEADING,
-  WORKER_READ_FIRST,
-  workerPulledReads,
 } from "@bit/prompts";
 import { bodiesBlock, idsOut } from "../fixture/factBodies";
 
@@ -12017,20 +12013,18 @@ describe("a worker's session compacts (findings loop PC)", () => {
   });
 });
 
-/* ── Workers' observations: pushed or pulled (surface tree ST2) ──────────────── */
+/* ── Workers' observations: pushed only (Follow-ups E) ───────────────────────── */
 
 /**
- * A goal's *Workers' observations*, stamped on each attempt at its start. **Pushed** is what
- * a worker was before the setting: nothing added. **Pulled** tells it, in its system prompt,
- * to read its intent's nodes of the surface tree itself — and, after a compaction, that the
- * reads it made may be gone.
+ * The goal setting *Workers' observations* (surface tree ST2) is gone with its *pulled* arm
+ * (the operator's ruling of 2026-12-08, after ST5): every worker starts as a pushed one did —
+ * its read tools are there, nothing tells it to read first — and a goal whose stored settings
+ * still carry `pulled` changes nothing.
  */
-describe("a worker is handed its goal's observations or reads them itself (surface tree ST2)", () => {
+describe("a worker is never told to read its nodes first (Follow-ups E: pushed only)", () => {
   const ORDERS = "GET shop.test:8080/api/orders/{id}";
   const promptOf = (world: World, sessionId: string) =>
     world.fake.session(sessionId).systemPrompt ?? "";
-  const stampsOf = async (world: World, intentId: string) =>
-    (await attemptsOf(world, intentId)).map((row) => row.worker_observations);
   /** The whole task a worker reads, as `bit_read_task` answers it. */
   const wholeTaskOf = (world: World, attemptId: string) =>
     world.runtime.runPromise(
@@ -12038,17 +12032,22 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
         tasks.read(`attempt:${attemptId}`),
       ),
     );
-  const workerObservations = (world: World, mode: "pushed" | "pulled") =>
-    onStore(world, (store) =>
-      Effect.gen(function* () {
-        const stored = yield* store.goalSettings("goal-1");
-        yield* store.saveGoalSettings(
-          "goal-1",
-          { ...stored.settings, workerObservations: mode },
-          stored.version,
-        );
+  /** The goal's stored settings as a goal saved while the setting existed holds them. */
+  const storedPulled = (world: World) => {
+    const database = new Database(huntPath(world));
+    const row = database
+      .query<{ settings: string }, []>(
+        "SELECT settings FROM goals WHERE id = 'goal-1'",
+      )
+      .get();
+    database.query("UPDATE goals SET settings = ? WHERE id = 'goal-1'").run(
+      JSON.stringify({
+        ...(JSON.parse(row?.settings ?? "{}") as object),
+        workerObservations: "pulled",
       }),
     );
+    database.close();
+  };
   /** An intent of the seeded goal that names a node: an endpoint another goal's worker found. */
   const intentOnOrders = async (world: World) => {
     await seed(world, 0);
@@ -12104,20 +12103,27 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
     return "int-nodes";
   };
 
-  test("pushed, the default: stamped on the attempt, nothing added to its instructions, and nothing about reads after a compaction", async () => {
+  test("its instructions, its task and what it is told after a compaction say nothing of reads to make first — also when its goal's stored settings still say pulled", async () => {
     const world = newWorld();
     try {
       const intentId = await intentOnOrders(world);
+      storedPulled(world);
       const started = await world.run(
         Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
       );
-      expect(await stampsOf(world, intentId)).toEqual(["pushed"]);
       const prompt = promptOf(world, started.harnessSessionId);
       expect(prompt).toContain(WORKER_ASSET_LINKS_PROTOCOL);
-      expect(prompt).not.toContain(WORKER_PULLED_READS_HEADING);
+      // The pulled arm's block and its pointer (ST2), by their words.
+      expect(prompt).not.toContain("READ WHAT IS ALREADY RECORDED");
       expect(prompt).not.toContain("read_node_observations");
       const task = await wholeTaskOf(world, started.attemptId);
-      expect("read_first" in task.task).toBe(false);
+      expect(Object.keys(task.task)).toEqual([
+        "role",
+        "goal",
+        "intent",
+        "briefing",
+        "graph",
+      ]);
       await Bun.sleep(30);
       await compacted(world, started.harnessSessionId, "cmp-1");
       const sent = await until(
@@ -12125,211 +12131,12 @@ describe("a worker is handed its goal's observations or reads them itself (surfa
         (prompts) => prompts.length === 1,
       );
       expect(sent[0]?.text).toContain(TASK_UNCHANGED_LINE);
-      expect(sent[0]?.text).not.toContain(PULLED_READS_LINE);
+      expect(sent[0]?.text).not.toContain("Your earlier reads may be gone");
       await release(world, started.harnessSessionId);
     } finally {
       await world.runtime.dispose();
     }
   });
-
-  test("pulled: stamped, its instructions name its intent's nodes and the reads to make first and by cursor; after a compaction it is told its reads may be gone — every time, and whatever the goal's setting is by then", async () => {
-    const world = newWorld();
-    try {
-      const intentId = await intentOnOrders(world);
-      await workerObservations(world, "pulled");
-      const started = await world.run(
-        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
-      );
-      expect(await stampsOf(world, intentId)).toEqual(["pulled"]);
-      const prompt = promptOf(world, started.harnessSessionId);
-      // The whole block, with the node as the tree prints it, before what its observations
-      // link: reading comes before testing.
-      expect(prompt).toContain(workerPulledReads([ORDERS]));
-      expect(prompt).toContain(`- ${ORDERS}`);
-      expect(prompt.indexOf(WORKER_PULLED_READS_HEADING)).toBeLessThan(
-        prompt.indexOf(WORKER_ASSET_LINKS_PROTOCOL),
-      );
-      // Its task opens with the same reads, and the nodes as the tree stands: what a weak
-      // model works from once it has read its task. The brief below it is a pushed worker's.
-      const task = await wholeTaskOf(world, started.attemptId);
-      expect(Object.keys(task.task).slice(0, 2)).toEqual([
-        "role",
-        "read_first",
-      ]);
-      expect(task.task["read_first"]).toEqual({
-        what: WORKER_READ_FIRST,
-        nodes: [ORDERS],
-      });
-      // Its brief is what a pushed worker's is: no observation in it either way.
-      expect(
-        world.fake.session(started.harnessSessionId).prompts[0]?.text,
-      ).not.toContain("obs_");
-
-      // The goal goes back to pushed while it runs: the attempt keeps what it started with.
-      await workerObservations(world, "pushed");
-      await Bun.sleep(30);
-      await compacted(world, started.harnessSessionId, "cmp-1");
-      const first = await until(
-        async () => afterCompactionOf(world, started.harnessSessionId),
-        (prompts) => prompts.length === 1,
-      );
-      expect(PULLED_READS_LINE).toBe(
-        "Your earlier reads may be gone; read your intent's nodes again without a cursor. read_intent(your intent id) lists them, and while it lists none there is nothing to read.",
-      );
-      // One line, before the line on its task.
-      expect(first[0]?.text).toContain(
-        `${PULLED_READS_LINE}\n\n${TASK_UNCHANGED_LINE}`,
-      );
-      await compacted(world, started.harnessSessionId, "cmp-2");
-      const second = await until(
-        async () => afterCompactionOf(world, started.harnessSessionId),
-        (prompts) => prompts.length === 2,
-      );
-      expect(second[1]?.text.split(PULLED_READS_LINE)).toHaveLength(2);
-      await release(world, started.harnessSessionId);
-    } finally {
-      await world.runtime.dispose();
-    }
-  });
-
-  test("pulled, on an intent that names no node: told so, and that there is nothing to read first", async () => {
-    const world = newWorld();
-    try {
-      const intentId = await seed(world, 0);
-      await workerObservations(world, "pulled");
-      const started = await world.run(
-        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
-      );
-      const prompt = promptOf(world, started.harnessSessionId);
-      expect(prompt).toContain(workerPulledReads([]));
-      expect(prompt).toContain(
-        "Nothing is recorded of this target yet, so that tree has no node",
-      );
-      // Nothing to read first, so its task says nothing of it.
-      const task = await wholeTaskOf(world, started.attemptId);
-      expect("read_first" in task.task).toBe(false);
-      await release(world, started.harnessSessionId);
-    } finally {
-      await world.runtime.dispose();
-    }
-  });
-
-  test("pulled, on an intent made while the tree was empty: the first record gives it the target's host — its task then opens with the read, and the next worker's instructions name the host (ST2 review 1, M1)", async () => {
-    const world = newWorld();
-    try {
-      world.fake.knobs.reopenable = false;
-      const intentId = await seed(world, 1);
-      await workerObservations(world, "pulled");
-      const started = await world.run(
-        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
-      );
-      expect(promptOf(world, started.harnessSessionId)).toContain(
-        workerPulledReads([]),
-      );
-      expect(
-        "read_first" in (await wholeTaskOf(world, started.attemptId)).task,
-      ).toBe(false);
-      // The target's first record, by another goal's worker: its host becomes a node.
-      await onStore(world, (store) =>
-        Effect.gen(function* () {
-          yield* store.seedAttempt({
-            targetId: TARGET,
-            goalId: "goal-tree",
-            goal: "Map the shop.",
-            intentId: "int-tree",
-            question: "What does the shop expose?",
-            attemptId: "att-tree",
-            workerId: "worker-tree",
-            harnessInstanceId: "pi",
-            providerId: "openai",
-            modelId: "gpt-5.6-sol",
-            modelOptions: null,
-            harnessSessionId: "ses_tree",
-          });
-          yield* store.recordAsset(
-            {
-              _tag: "attempt",
-              callerScope: `${TARGET}/att-tree`,
-              targetId: TARGET,
-              intentId: "int-tree",
-              attemptId: "att-tree",
-              harnessSessionId: "ses_tree",
-              workerId: "worker-tree",
-              attemptFence: 0,
-            },
-            {
-              operationId: "op-tree-asset",
-              kind: "endpoint",
-              url: "http://shop.test:8080/api/orders/17",
-              method: "GET",
-              note: "found while mapping",
-            },
-          );
-        }),
-      );
-      // The running worker's task names the host from its next read on.
-      expect(
-        (await wholeTaskOf(world, started.attemptId)).task["read_first"],
-      ).toEqual({ what: WORKER_READ_FIRST, nodes: ["shop.test:8080"] });
-      // The next worker of the intent, in a fresh session, is told to read it.
-      await pauseGoal(world);
-      await askWindDown(world, started.attemptId);
-      await release(world, started.harnessSessionId);
-      await until(
-        () => intentOf(world, intentId),
-        (intent) => intent?.status === "open",
-      );
-      await pauseGoal(world, false);
-      const next = await resumedOk(world, intentId, started.attemptId);
-      expect(next.harnessSessionId).not.toBe(started.harnessSessionId);
-      const prompt = promptOf(world, next.harnessSessionId);
-      expect(prompt).toContain(workerPulledReads(["shop.test:8080"]));
-      expect(prompt).toContain(
-        "Your intent is about this node:\n- shop.test:8080",
-      );
-      expect(
-        (await wholeTaskOf(world, next.attemptId)).task["read_first"],
-      ).toEqual({ what: WORKER_READ_FIRST, nodes: ["shop.test:8080"] });
-      await release(world, next.harnessSessionId);
-    } finally {
-      await world.runtime.dispose();
-    }
-  });
-
-  test.each([
-    [
-      "reopened in its own session keeps the mode that session was opened under",
-      true,
-    ],
-    ["resumed in a fresh session takes the goal's setting now", false],
-  ] as const)(
-    "a worker paused under pushed, its goal then set to pulled, %s",
-    async (_label, reopenable) => {
-      const world = newWorld();
-      try {
-        world.fake.knobs.reopenable = reopenable;
-        const intentId = await seed(world, 1);
-        const paused = await pausedAttempt(world, intentId);
-        await workerObservations(world, "pulled");
-        const resumed = await resumedOk(world, intentId, paused.attemptId);
-        expect(resumed.harnessSessionId === paused.harnessSessionId).toBe(
-          reopenable,
-        );
-        expect(await stampsOf(world, intentId)).toEqual([
-          "pushed",
-          reopenable ? "pushed" : "pulled",
-        ]);
-        expect(
-          promptOf(world, resumed.harnessSessionId).includes(
-            WORKER_PULLED_READS_HEADING,
-          ),
-        ).toBe(!reopenable);
-        await release(world, resumed.harnessSessionId);
-      } finally {
-        await world.runtime.dispose();
-      }
-    },
-  );
 });
 
 /* ── Constraints reach a worker (surface tree ST3b-2) ───────────────────────── */
