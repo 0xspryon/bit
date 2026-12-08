@@ -2664,12 +2664,11 @@ export const piHarness = (
         unregisterMcpServer,
         // The operator's own, from the agent folder's `mcp.json`, which Pi's built-in MCP
         // client reads in every session (Follow-ups E, `operatorMcp.ts`).
-        operatorMcpServers: () =>
-          Effect.sync(() =>
-            readOperatorMcpServers(
-              piMcpFile(options.agentDir ?? piAgentDir(environment())),
-            ),
+        operatorMcpServers: Effect.sync(() =>
+          readOperatorMcpServers(
+            piMcpFile(options.agentDir ?? piAgentDir(environment())),
           ),
+        ),
         prompt,
         waitForIdle,
         sessionStatus,

@@ -245,8 +245,9 @@ describe("a configured instance", () => {
     try {
       const file = join(configDir, ".claude.json");
       const read = () =>
-        withHarness({ ...ZAI, configDir, sdk }, (harness) =>
-          harness.operatorMcpServers(),
+        withHarness(
+          { ...ZAI, configDir, sdk },
+          (harness) => harness.operatorMcpServers,
         );
       expect(await read()).toEqual({ _tag: "listed", names: [], file });
       writeFileSync(

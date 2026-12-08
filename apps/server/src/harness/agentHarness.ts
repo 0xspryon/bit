@@ -1579,7 +1579,7 @@ export class AgentHarness extends Context.Service<
      * proxy read tool, so none is started. `unknown` when the file cannot be read — the
      * caller then starts the triager as before.
      */
-    readonly operatorMcpServers: () => Effect.Effect<OperatorMcpServers>;
+    readonly operatorMcpServers: Effect.Effect<OperatorMcpServers>;
     /**
      * Gives a session something to do: its first prompt, or a message into a live turn.
      *

@@ -277,7 +277,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     const f = await fixture({ agentDir: own });
     try {
       const file = join(own, "mcp.json");
-      const read = () => Effect.runPromise(f.harness.operatorMcpServers());
+      const read = () => Effect.runPromise(f.harness.operatorMcpServers);
       expect(await read()).toEqual({ _tag: "listed", names: [], file });
       writeFileSync(
         file,

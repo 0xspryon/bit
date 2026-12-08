@@ -320,7 +320,7 @@ export const triageLayer = (options?: {
            * names no proxy: any registration counts (`operatorMcp.ts`). An unreadable file is
            * not "none": the triager starts as before.
            */
-          const servers = yield* harness.operatorMcpServers();
+          const servers = yield* harness.operatorMcpServers;
           if (servers._tag === "listed" && servers.names.length === 0)
             return {
               _tag: "none",

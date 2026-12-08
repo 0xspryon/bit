@@ -323,11 +323,10 @@ export const stubHarness = (
     unregisterMcpServer: () => Effect.void,
     // Unknown, so a triager is started as before (Follow-ups E): a test about an instance
     // with or without the operator's registrations says which.
-    operatorMcpServers: () =>
-      Effect.succeed({
-        _tag: "unknown",
-        reason: "a scripted harness reads no configuration",
-      } as const),
+    operatorMcpServers: Effect.succeed({
+      _tag: "unknown",
+      reason: "a scripted harness reads no configuration",
+    } as const),
     // Accepted, always, and reported as delivered: a suite that wants a refusal or a
     // deduped retry overrides it. `PromptAccepted` rather than void since slice 9, because
     // a steer has to be able to say "that id had already been sent".

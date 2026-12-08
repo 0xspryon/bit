@@ -135,7 +135,7 @@ const world = (options?: {
     },
   };
   const harness = stubHarness({
-    operatorMcpServers: () => Effect.sync(() => registration.current),
+    operatorMcpServers: Effect.sync(() => registration.current),
     createSession: (input) =>
       Effect.sync(() => {
         const id = input.sessionId ?? "ses_none";

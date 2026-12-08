@@ -6575,10 +6575,9 @@ export const claudeCodeHarness = (
         unregisterMcpServer,
         // The operator's own user-scope servers of the instance's config folder: the only
         // ones a session in a folder of bit's sees (Follow-ups E, `operatorMcp.ts`).
-        operatorMcpServers: () =>
-          Effect.sync(() =>
-            readOperatorMcpServers(claudeCodeMcpFile(configDir, process.env)),
-          ),
+        operatorMcpServers: Effect.sync(() =>
+          readOperatorMcpServers(claudeCodeMcpFile(configDir, process.env)),
+        ),
         prompt,
         waitForIdle,
         sessionStatus,
