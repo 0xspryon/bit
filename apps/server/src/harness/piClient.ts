@@ -77,6 +77,18 @@
  * One credential per process, so one session cannot call another's tools (spike E,
  * `spike/piMcpIsolationProof.ts`).
  *
+ * ## The operator's MCP servers: Pi's own client (Follow-ups E, item 2)
+ *
+ * That same client is the route to the proxy's tools. Pi (1.8.0, measured 2026-12-08) reads
+ * the user-level `mcpServers` of `<agentDir>/mcp.json` in every session it starts, bit's
+ * RPC sessions included — bit passes no `--no-mcp` — and starts a stdio server with Pi's
+ * own environment, so with `CAIDO_ALLOW_SENSITIVE_HEADERS=1` from `agentEnvironment.ts`.
+ * `caido-mcp-server` answers the `initialize` bit's endpoints refuse. The operator registers
+ * the server there with `"exposure": "direct"`, so its tools are called by their own names
+ * (`mcp__caido__caido_get_request`, as on Claude Code) rather than through Pi's code mode;
+ * bit adds nothing and names no proxy. It reads that file only to know whether any server
+ * is registered at all ({@link AgentHarness.operatorMcpServers}, `operatorMcp.ts`).
+ *
  * ## Messages into a running session
  *
  * Pi's two queues are bit's two urgencies (`docs/rpc-commands.md`, measured):
@@ -248,6 +260,7 @@ import {
   piSessionFolder,
   piSessionsRoot,
 } from "./piSessionFiles";
+import { piMcpFile, readOperatorMcpServers } from "./operatorMcp";
 import {
   isPiThinkingLevel,
   piThinkingDescriptor,
@@ -2649,6 +2662,14 @@ export const piHarness = (
         switchModel,
         registerMcpServer,
         unregisterMcpServer,
+        // The operator's own, from the agent folder's `mcp.json`, which Pi's built-in MCP
+        // client reads in every session (Follow-ups E, `operatorMcp.ts`).
+        operatorMcpServers: () =>
+          Effect.sync(() =>
+            readOperatorMcpServers(
+              piMcpFile(options.agentDir ?? piAgentDir(environment())),
+            ),
+          ),
         prompt,
         waitForIdle,
         sessionStatus,

@@ -140,6 +140,18 @@ const VERDICT_ANSWER_GRACE = Duration.millis(400);
  */
 export const VERDICT_LAST_WORDS_MS = 5_000;
 
+/**
+ * Why a positive was recorded couldn't-check without a triager (Follow-ups E, item 3b): on
+ * the claim's card and in the worker's answer. It says where the operator registers the
+ * proxy's MCP server, the one step that changes it.
+ */
+export const noProxyToolReason = (
+  displayName: string,
+  instanceId: string,
+  file: string,
+): string =>
+  `No triager was started: the triager's harness, ${displayName} ('${instanceId}'), has no MCP server of yours registered (${file} lists none), so a triager would have no proxy tool to read the cited requests with. Register the proxy's MCP server there, then Re-triage.`;
+
 /** What one run of the triager came to. */
 type RunOutcome =
   | {
@@ -298,6 +310,27 @@ export const triageLayer = (options?: {
           const thinking = thinkingOptions(harness, model, pill.thinking);
           const provenance = harness.modelProvenance(model);
           const ranOn = `'${harness.instance.instanceId}' on model '${model}'`;
+          /*
+           * No proxy read tool, no triager (Follow-ups E, item 3b; operator, 2026-12-08): an
+           * instance whose configuration registers no MCP server of the operator's would give
+           * the triager nothing to read a cited request with. It is not started — no run, no
+           * session — and the positive is recorded couldn't-check at once, as a triager in
+           * that session would have answered after a turn of its own (ST5: ~10 s on Haiku;
+           * a GLM triager without one searched the machine for minutes, F1/F4). The check
+           * names no proxy: any registration counts (`operatorMcp.ts`). An unreadable file is
+           * not "none": the triager starts as before.
+           */
+          const servers = yield* harness.operatorMcpServers();
+          if (servers._tag === "listed" && servers.names.length === 0)
+            return {
+              _tag: "none",
+              cause: "proxy_unreachable",
+              reason: noProxyToolReason(
+                harness.instance.displayName,
+                harness.instance.instanceId,
+                servers.file,
+              ),
+            } satisfies RunOutcome;
 
           // 2. The row first, then the session it names.
           const runId = newTriageRunId();

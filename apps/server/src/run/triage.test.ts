@@ -24,6 +24,7 @@ import {
 } from "effect";
 
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
+import type { OperatorMcpServers } from "../harness/operatorMcp";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
@@ -44,7 +45,7 @@ import {
   type LoopSignal,
 } from "./steering";
 import { WorkerEndpoints } from "./supervisor";
-import { Triage, triageLayer } from "./triage";
+import { noProxyToolReason, Triage, triageLayer } from "./triage";
 
 const TARGET = "acme";
 const GOAL = "goal_1";
@@ -96,6 +97,8 @@ const world = (options?: {
   readonly budgetMs?: number;
   /** How long a triager that gave its verdict is given to end its own turn. */
   readonly lastWordsMs?: number;
+  /** What the instance's configuration lists of the operator's MCP servers (Follow-ups E, 3b). */
+  readonly registered?: OperatorMcpServers;
 }) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-triage-"));
   scratches.push(scratch);
@@ -123,7 +126,16 @@ const world = (options?: {
     ) => Effect.Effect<void>;
   } = {};
 
+  /** Read at each triage, so a test can register or remove the server between two. */
+  const registration: { current: OperatorMcpServers } = {
+    current: options?.registered ?? {
+      _tag: "listed",
+      names: ["proxy"],
+      file: "/test/.claude.json",
+    },
+  };
   const harness = stubHarness({
+    operatorMcpServers: () => Effect.sync(() => registration.current),
     createSession: (input) =>
       Effect.sync(() => {
         const id = input.sessionId ?? "ses_none";
@@ -373,6 +385,7 @@ const world = (options?: {
     claim,
     caller,
     idle,
+    registration,
   };
 };
 
@@ -596,6 +609,119 @@ describe("a positive's triage, in its call", () => {
     expect(each.recorder.created).toEqual([]);
     const row = await each.inStore((store) => store.triage(triageId));
     expect(row?.reason).toContain("triager");
+    await each.runtime.dispose();
+  });
+});
+
+describe("a triager with no proxy read tool is not started (Follow-ups E, item 3b)", () => {
+  const NONE: OperatorMcpServers = {
+    _tag: "listed",
+    names: [],
+    file: "/home/op/.pi/agent/mcp.json",
+  };
+
+  test("an instance whose configuration registers no MCP server of the operator's: no run, no session, and the positive is recorded couldn't-check · proxy_unreachable at once, saying where to register one", async () => {
+    const each = world({
+      registered: NONE,
+      script: [{ _tag: "verdict", verdict: "valid", reason: "never asked" }],
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    const started = Date.now();
+    const settled = await each.check(triageId);
+    const took = Date.now() - started;
+    if (settled._tag !== "Success" || settled.success._tag !== "recorded")
+      throw new Error("not recorded");
+    expect(settled.success.result.triage).toMatchObject({
+      status: "pending",
+      cause: "proxy_unreachable",
+    });
+    expect(each.recorder.created).toEqual([]);
+    expect(each.recorder.prompts).toEqual([]);
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row).toMatchObject({
+      status: "pending",
+      cause: "proxy_unreachable",
+      reason: noProxyToolReason(
+        STUB_INSTANCE.displayName,
+        STUB_INSTANCE.instanceId,
+        NONE.file,
+      ),
+    });
+    expect(row?.runs).toEqual([]);
+    // Not a turn of a model's: well under the budget, never minutes.
+    expect(took).toBeLessThan(TRIAGE_BUDGET_MS / 10);
+    await each.runtime.dispose();
+  });
+
+  test("a registered server, whatever its name, starts the triager as before", async () => {
+    const each = world({
+      registered: { _tag: "listed", names: ["anything"], file: "/x/mcp.json" },
+      script: [{ _tag: "verdict", verdict: "valid", reason: "reproduced" }],
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    await each.check(triageId);
+    expect(each.recorder.created).toHaveLength(1);
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row?.status).toBe("valid");
+    await each.runtime.dispose();
+  });
+
+  test("a configuration bit cannot read is not taken for none: the triager is started", async () => {
+    const each = world({
+      registered: { _tag: "unknown", reason: "/x/mcp.json is not JSON" },
+      script: [{ _tag: "verdict", verdict: "valid", reason: "reproduced" }],
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    await each.check(triageId);
+    expect(each.recorder.created).toHaveLength(1);
+    const row = await each.inStore((store) => store.triage(triageId));
+    expect(row?.status).toBe("valid");
+    await each.runtime.dispose();
+  });
+
+  test("Re-triage asks again: still none leaves it pending with no session; once the operator registers one, a triager checks it", async () => {
+    const each = world({
+      registered: NONE,
+      script: [{ _tag: "verdict", verdict: "valid", reason: "reproduced" }],
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    await each.check(triageId);
+    const again = () =>
+      each.runtime.runPromise(
+        Effect.flatMap(Triage, (triage) =>
+          Effect.result(triage.retriage(TARGET, triageId, "operator")),
+        ),
+      );
+
+    each.signals.length = 0;
+    expect((await again())._tag).toBe("Success");
+    expect(
+      await eventually(() =>
+        each.signals.some((signal) => signal._tag === "triageSettled"),
+      ),
+    ).toBe(true);
+    expect(each.recorder.created).toEqual([]);
+    expect(await each.inStore((store) => store.triage(triageId))).toMatchObject(
+      { status: "pending", cause: "proxy_unreachable", runs: [] },
+    );
+
+    each.registration.current = {
+      _tag: "listed",
+      names: ["proxy"],
+      file: NONE.file,
+    };
+    expect((await again())._tag).toBe("Success");
+    expect(
+      await eventually(async () => {
+        const row = await each.inStore((store) => store.triage(triageId));
+        return row?.status === "valid";
+      }),
+    ).toBe(true);
+    expect(each.recorder.created).toHaveLength(1);
     await each.runtime.dispose();
   });
 });

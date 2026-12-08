@@ -63,7 +63,9 @@
  *
  * - `agentDir` (Pi): an absolute path to an existing folder, handed to Pi as
  *   `PI_CODING_AGENT_DIR` — its `auth.json`, `models.json` and settings. Absent: the
- *   operator's own `~/.pi/agent`, as for Claude Code's `configDir`. bit never opens it.
+ *   operator's own `~/.pi/agent`, as for Claude Code's `configDir`. bit writes nothing there,
+ *   and reads only Pi's session files and its `mcp.json` — the latter to know whether the
+ *   operator registered any MCP server before it starts a triager (`operatorMcp.ts`).
  * - `binary` (Pi): the `pi` command to run; `pi` on the server's `PATH` when absent.
  * - `models` (Pi): `provider/model` ids as Pi names them (`zai/glm-5.3-flash`), with
  *   labels. Absent: every model Pi lists for the providers it holds credentials for, read
