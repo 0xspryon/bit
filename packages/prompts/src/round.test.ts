@@ -11,6 +11,7 @@ import {
 } from "./catalogue";
 import {
   BUTLER_UNFINISHED_LINE,
+  CHALLENGER_SIDE_QUEST_DRAFT,
   DRAFTS_SHORT_LINE,
   RECORD_READING_RULES,
   STEER_PROMPT_MARKER,
@@ -686,6 +687,23 @@ describe("a challenger's side-quest draft (F8b fix 1, RV-M1)", () => {
     expect(SIDE_QUEST_RULE).toContain("promotes the side-quest");
     expect(SIDE_QUEST_RULE).not.toContain("names it in its output");
     expect(challengerOutputFormat(3)).toContain("side_quest_why");
+  });
+
+  test("every challenger is told to keep one side-quest draft — the operator's F8b brief clause, word for word, in its locked output format (Follow-ups E, item 4)", () => {
+    expect(CHALLENGER_SIDE_QUEST_DRAFT).toBe(
+      "Keep one draft for a side-quest if the record shows something outside that objective worth testing.",
+    );
+    // Right after the sentence that says what a side-quest is, so "that objective" is this
+    // goal's: one line of the format, unbroken by the wrap.
+    expect(challengerOutputFormat(5).replace(/\n\s*/gu, " ")).toContain(
+      `is a draft too, saved with side_quest_why. ${CHALLENGER_SIDE_QUEST_DRAFT} Text output is not parsed`,
+    );
+  });
+
+  test("a method or route the objective does not name is a side-quest, even on a resource it names (Follow-ups E, F8b review 3 RV3-N3)", () => {
+    expect(SIDE_QUEST_RULE.replace(/\n/gu, " ")).toContain(
+      "A method or route the objective does not name is outside its letter even on a resource the objective names — another verb on the same path, a DELETE included — so it is a side-quest too: the operator decides before anything sends it.",
+    );
   });
 
   test("the main agent passes from_draft_id when the side-quest came from a draft (fix 2, RV2-L1)", () => {
