@@ -5798,10 +5798,12 @@ describe("0052: findings, their revisions and reports (findings loop F6a)", () =
           VALUES ('F-1', 1, 'Claim.', '[]', '[]', 'bit', 'Confirmed.', 5)`;
         return {
           empty: empty[0]?.n,
-          wrongId: yield* refused(sql`INSERT INTO findings (id, number, target_id,
+          wrongId:
+            yield* refused(sql`INSERT INTO findings (id, number, target_id,
               source_goal_id, source_intent_id, source_settled_at, revision, created_at)
             VALUES ('F-9', 2, 't', 'g-1', 'i-1', 6, 1, 6)`),
-          sameSettling: yield* refused(sql`INSERT INTO findings (id, number, target_id,
+          sameSettling:
+            yield* refused(sql`INSERT INTO findings (id, number, target_id,
               source_goal_id, source_intent_id, source_settled_at, revision, created_at)
             VALUES ('F-2', 2, 't', 'g-1', 'i-1', 5, 1, 6)`),
           reasonless: yield* refused(
@@ -5814,7 +5816,8 @@ describe("0052: findings, their revisions and reports (findings loop F6a)", () =
           reportOnMissingRevision: yield* refused(sql`INSERT INTO reports (id,
               finding_id, source_revision, content, created_at)
             VALUES ('rep-1', 'F-1', 3, 'Body.', 7)`),
-          reportOnRevision: yield* refused(sql`INSERT INTO reports (id, finding_id,
+          reportOnRevision:
+            yield* refused(sql`INSERT INTO reports (id, finding_id,
               source_revision, content, created_at)
             VALUES ('rep-2', 'F-1', 1, 'Body.', 7)`),
           integrity: yield* sql<{

@@ -2107,10 +2107,8 @@ const fleetHandlers = HttpApiBuilder.group(
               targetId,
               (store) => store.waitingConstraintCount(targetId),
             ).pipe(Effect.orDie),
-            findingsNeedYou: yield* withTargetStore(
-              stores,
-              targetId,
-              (store) => store.findingsForTarget(targetId),
+            findingsNeedYou: yield* withTargetStore(stores, targetId, (store) =>
+              store.findingsForTarget(targetId),
             ).pipe(
               Effect.map((view) => view.needsYou),
               Effect.orDie,
@@ -3918,7 +3916,8 @@ const fleetHandlers = HttpApiBuilder.group(
       finding: Effect.fn(function* ({ params, query }) {
         const row = yield* openableTarget(fleet, params.targetId);
         const revision =
-          query.revision === undefined || !/^[1-9]\d{0,8}$/u.test(query.revision)
+          query.revision === undefined ||
+          !/^[1-9]\d{0,8}$/u.test(query.revision)
             ? undefined
             : Number(query.revision);
         if (query.revision !== undefined && revision === undefined)
@@ -3970,7 +3969,8 @@ const fleetHandlers = HttpApiBuilder.group(
         const detail = yield* withTargetStore(stores, row.targetId, (store) =>
           store.findingDetail(row.targetId, params.findingId),
         ).pipe(Effect.orDie);
-        if (detail === undefined) return yield* Effect.die("withdrawn finding vanished");
+        if (detail === undefined)
+          return yield* Effect.die("withdrawn finding vanished");
         return detail;
       }),
 

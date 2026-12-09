@@ -168,10 +168,7 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
-import {
-  makeFindingOperations,
-  type FindingOperations,
-} from "./findingStore";
+import { makeFindingOperations, type FindingOperations } from "./findingStore";
 import {
   makeGoalReadsOperations,
   type GoalReadsOperations,

@@ -1,0 +1,506 @@
+/**
+ * The Findings list (A13) and a Finding page (A14), findings loop F6a, mounted against a real
+ * `App` over the hand-written control plane: what each state says, what Withdraw sends, an
+ * old revision read-only, the rail's muted count and the live re-read. Asserted on strings,
+ * never on nodes.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+
+import type {
+  FindingDetailView,
+  FindingRevisionView,
+  FindingSummary,
+} from "@bit/contracts";
+
+import { App, GOALS_REFRESH_MS } from "../../src/lib/app.svelte";
+import Sidebar from "../../src/lib/components/Sidebar.svelte";
+import Finding from "../../src/lib/screens/Finding.svelte";
+import Findings from "../../src/lib/screens/Findings.svelte";
+import { pathOf, placeOf } from "../../src/lib/place";
+import { FakeCountdown } from "../fakeCountdown";
+import {
+  FakeServer,
+  liveCursor,
+  liveItem,
+  ok,
+  targetSummary,
+  targetView,
+} from "../fakeServer";
+
+import { click, mountInto, settle, type Mounted } from "./dom";
+
+const AT = 1_795_000_000_000;
+
+const summary = (
+  number: number,
+  over: Partial<FindingSummary> = {},
+): FindingSummary => ({
+  findingId: `F-${String(number)}`,
+  number,
+  claim: `Claim ${String(number)}.`,
+  revision: 1,
+  createdAt: AT + number,
+  withdrawnAt: null,
+  withdrawReason: null,
+  report: { state: "none", sourceRevision: null, needsOperator: false },
+  sourceGoal: { goalId: "goal_1", title: "Account isolation", ended: false },
+  sourceIntent: {
+    intentId: `int_${String(number)}`,
+    question: `Does claim ${String(number)} hold?`,
+  },
+  sourceAttemptId: `att_${String(number)}`,
+  ...over,
+});
+
+const revision = (
+  n: number,
+  over: Partial<FindingRevisionView> = {},
+): FindingRevisionView => ({
+  revision: n,
+  claim: "Any signed-in customer can read another account's invoice by its id.",
+  impact: null,
+  limitations: null,
+  observationIds: ["obs_1"],
+  evidenceIds: ["5010", "5012"],
+  author: n === 1 ? "bit" : "planner",
+  roundId: n === 1 ? null : `rnd_${String(n)}`,
+  harnessSessionId: null,
+  whatChanged:
+    n === 1
+      ? "Confirmed: its finding intent completed positive."
+      : `Change ${String(n)}.`,
+  createdAt: AT + n,
+  ...over,
+});
+
+/** F-6 at revision 2: a limitation added since bit stored it, under a report from revision 1. */
+const detail = (over: Partial<FindingDetailView> = {}): FindingDetailView => {
+  const second = revision(2, {
+    limitations: "Only issued invoices; drafts answer 404.",
+    whatChanged: "Limitation from the draft-invoice observation.",
+  });
+  return {
+    finding: summary(6, {
+      claim: second.claim,
+      revision: 2,
+      report: { state: "stale", sourceRevision: 1, needsOperator: false },
+      sourceAttemptId: "att_b",
+    }),
+    shown: second,
+    history: [second, revision(1)],
+    report: {
+      sourceRevision: 1,
+      content: "## Any signed-in customer can read another account's invoice",
+      reviewNotes: null,
+      needsOperator: false,
+      createdAt: AT,
+    },
+    intent: {
+      intentId: "int_6",
+      goalId: "goal_1",
+      question: "Does GET /api/v2/invoices/{id} check the caller's account?",
+      status: "completed_positive",
+    },
+    markers: [
+      {
+        kind: "present",
+        text: "alice's token gets back account B's invoice",
+        result: "observed",
+        note: "req 5012",
+      },
+      { kind: "absent", text: "a 403", result: null, note: null },
+    ],
+    attempts: [
+      {
+        attemptId: "att_a",
+        number: 1,
+        status: "succeeded",
+        verdict: "inconclusive",
+        worker: "pi-main · glm-5.3",
+        startedAt: AT,
+        endedAt: AT + 1,
+      },
+      {
+        attemptId: "att_b",
+        number: 2,
+        status: "succeeded",
+        verdict: "positive",
+        worker: "claude-code · claude-haiku-5-5",
+        startedAt: AT + 2,
+        endedAt: AT + 3,
+      },
+    ],
+    observations: [
+      {
+        observationId: "obs_1",
+        goalId: "goal_1",
+        goalTitle: "Account isolation",
+        goalEnded: false,
+        intentId: "int_6",
+        outcome: "positive",
+        line: "alice read invoice inv_8790 of account B.",
+      },
+      {
+        observationId: "obs_9",
+        goalId: "goal_old",
+        goalTitle: "Invoices, first pass",
+        goalEnded: true,
+        intentId: "int_old",
+        outcome: "positive",
+        line: "Drafts answer 404.",
+      },
+    ],
+    ...over,
+  };
+};
+
+let mounted: Mounted | undefined;
+afterEach(() => {
+  mounted?.destroy();
+  mounted = undefined;
+});
+
+const open = async (arrange: (fake: FakeServer) => void = () => {}) => {
+  const fake = new FakeServer();
+  arrange(fake);
+  const clock = new FakeCountdown();
+  const app = new App(fake, clock);
+  app.password = "correct-horse";
+  await app.connect();
+  app.openTarget("acme-corp");
+  await settle();
+  return { app, fake, clock };
+};
+
+const showList = async (arrange: (fake: FakeServer) => void = () => {}) => {
+  const opened = await open(arrange);
+  opened.app.toSection("findings");
+  await settle();
+  mounted = mountInto(Findings, { app: opened.app });
+  await settle();
+  return opened;
+};
+
+const showPage = async (
+  findingId: string,
+  revisionAsked?: number,
+  arrange: (fake: FakeServer) => void = () => {},
+) => {
+  const opened = await open((fake) => {
+    fake.findingPages.set("F-6", detail());
+    arrange(fake);
+  });
+  opened.app.openFinding(findingId, revisionAsked);
+  await settle();
+  mounted = mountInto(Finding, { app: opened.app });
+  await settle();
+  return opened;
+};
+
+const squash = (value: string | null | undefined): string =>
+  (value ?? "").replace(/\s+/g, " ").trim();
+const text = (selector = "body"): string =>
+  squash(document.querySelector(selector)?.textContent);
+const all = (selector: string): string[] =>
+  [...document.querySelectorAll(selector)].map((each) =>
+    squash(each.textContent),
+  );
+const button = (words: string): HTMLButtonElement => {
+  const found = [
+    ...document.querySelectorAll<HTMLButtonElement>("button"),
+  ].find((each) => squash(each.textContent) === words);
+  if (found === undefined) throw new Error(`no button "${words}"`);
+  return found;
+};
+const hasButton = (words: string): boolean =>
+  [...document.querySelectorAll("button")].some(
+    (each) => squash(each.textContent) === words,
+  );
+
+describe("the Findings list (A13)", () => {
+  test("empty: what makes a finding, and no table", async () => {
+    await showList();
+    expect(text("[data-part='empty'] h2")).toBe("No findings yet");
+    expect(text("[data-part='empty']")).toContain(
+      "the intent completes positive and bit stores the finding here",
+    );
+    expect(document.querySelector(".table")).toBeNull();
+  });
+
+  test("a handful: needs-you first as the server orders them; report words, behind never invalid; withdrawn rows dimmed with the reason", async () => {
+    await showList((fake) => {
+      fake.findingsPage = {
+        needsYou: 1,
+        findings: [
+          summary(8, {
+            report: {
+              state: "current",
+              sourceRevision: 1,
+              needsOperator: true,
+            },
+          }),
+          summary(7, {
+            revision: 4,
+            report: { state: "stale", sourceRevision: 2, needsOperator: false },
+          }),
+          summary(5, {
+            report: {
+              state: "current",
+              sourceRevision: 1,
+              needsOperator: false,
+            },
+          }),
+          summary(3, {
+            withdrawnAt: AT + 30,
+            withdrawReason: "Known issue #4502.",
+          }),
+        ],
+      };
+    });
+    expect(all(".row .id")).toEqual(["F-8", "F-7", "F-5", "F-3"]);
+    expect(all(".row .report .label")).toEqual([
+      "Needs your attention",
+      "Report is behind the finding",
+      "Current",
+      "No report yet",
+    ]);
+    expect(all(".row .report-sub")).toEqual([
+      "Flagged by the reviewer",
+      "Written from revision 2, finding is at 4",
+      "Written from revision 1",
+    ]);
+    expect(text(".table")).not.toMatch(/invalid|verif/i);
+    expect(all(".row.withdrawn .id")).toEqual(["F-3"]);
+    expect(text(".row.withdrawn [data-part='withdrawn']")).toContain(
+      ": Known issue #4502.",
+    );
+    expect(text(".row .from")).toBe("Account isolation › Does claim 8 hold?");
+    expect(text(".foot")).toBe(
+      "4 findings · 1 needs your attention · 1 withdrawn",
+    );
+    // A row is a link to its page.
+    expect(
+      document.querySelector<HTMLAnchorElement>("a.row")?.getAttribute("href"),
+    ).toBe("/t/acme-corp/findings/F-8");
+  });
+
+  test("Show withdrawn is on by default; off hides withdrawn rows; search narrows by claim, id, goal or reason", async () => {
+    const { app } = await showList((fake) => {
+      fake.findingsPage = {
+        needsYou: 0,
+        findings: [
+          summary(2, { claim: "Coupons apply twice." }),
+          summary(1, { withdrawnAt: AT, withdrawReason: "Out of scope." }),
+        ],
+      };
+    });
+    const toggle = document.querySelector<HTMLInputElement>(
+      "#findings-withdrawn",
+    );
+    expect(toggle?.checked).toBe(true);
+    expect(text(".switch-label")).toBe("Show withdrawn 1");
+    click(toggle as HTMLInputElement);
+    await settle();
+    expect(app.findings.showWithdrawn).toBe(false);
+    expect(all(".row .id")).toEqual(["F-2"]);
+    click(toggle as HTMLInputElement);
+    await settle();
+    app.findings.query = "scope";
+    await settle();
+    expect(all(".row .id")).toEqual(["F-1"]);
+    app.findings.query = "nothing like it";
+    await settle();
+    expect(text(".none")).toBe("No finding matches “nothing like it”.");
+  });
+
+  test("a finding.* record re-reads the list once, a burst included, and nothing else does", async () => {
+    const { fake, clock } = await open();
+    fake.watch.send(liveCursor({ sequence: 0, caughtUp: true }));
+    await settle();
+    const timers = () =>
+      clock.live.filter((armed) => armed.ms === GOALS_REFRESH_MS);
+    const before = fake.countOf("findings");
+    fake.watch.send(
+      liveItem({ id: "record:x1", sequence: 1, kind: "observation.recorded" }),
+    );
+    await settle();
+    expect(timers()).toHaveLength(0);
+    fake.watch.send(
+      liveItem({ id: "record:x2", sequence: 2, kind: "finding.stored" }),
+    );
+    fake.watch.send(
+      liveItem({ id: "record:x3", sequence: 3, kind: "finding.updated" }),
+    );
+    await settle();
+    expect(timers()).toHaveLength(1);
+    timers()[0]?.fire();
+    await settle();
+    expect(fake.countOf("findings")).toBe(before + 1);
+  });
+});
+
+describe("the rail's Findings count", () => {
+  test("muted: the findings that need you, from the target's counts and then the list; none is no count, and never the warning colour", async () => {
+    const { app, fake } = await open((fake) => {
+      fake.onTarget = (_baseUrl, targetId) =>
+        ok(
+          targetView(targetSummary({ id: targetId, name: targetId }), {
+            findingsNeedYou: 2,
+          }),
+        );
+    });
+    mounted = mountInto(Sidebar, { app });
+    await settle();
+    expect(app.navCount("findings")).toBe(2);
+    expect(app.navWaiting("findings")).toBe(false);
+    const count = document.querySelector('[data-item="findings"] .count');
+    expect(squash(count?.textContent)).toBe("2");
+    expect(count?.className ?? "").not.toMatch(/attention|waiting/);
+    // The list's own answer replaces it once read.
+    fake.findingsPage = { needsYou: 0, findings: [summary(1)] };
+    app.toSection("findings");
+    await settle();
+    expect(app.navCount("findings")).toBeUndefined();
+    expect(document.querySelector('[data-item="findings"] .count')).toBeNull();
+  });
+});
+
+describe("a Finding page (A14)", () => {
+  test("the header: the claim, where it came from, the report behind the finding, confirmed from its attempt; Withdraw… and no Verify", async () => {
+    const { app } = await showPage("F-6");
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6");
+    expect(text("[data-part='claim-title']")).toBe(
+      "Any signed-in customer can read another account's invoice by its id.",
+    );
+    expect(text(".from")).toBe(
+      "Account isolation › Does GET /api/v2/invoices/{id} check the caller's account? · Revision 2 · history",
+    );
+    expect(text("[data-part='report-state']")).toBe(
+      "Report is behind the finding · Written from revision 1, finding is at 2",
+    );
+    expect(text(".meta")).toContain("from Attempt 2");
+    expect(hasButton("Withdraw…")).toBe(true);
+    expect(text("body")).not.toMatch(/verif|invalid|proof/i);
+  });
+
+  test("claim, impact and limitations at the revision shown; markers with the confirming attempt's results", async () => {
+    await showPage("F-6");
+    expect(text("[aria-label='Claim']")).toBe(
+      "Claim at revision 2 Claim Any signed-in customer can read another account's invoice by its id. Impact None recorded. Limitations Only issued invoices; drafts answer 404.",
+    );
+    expect(all(".marker")).toEqual([
+      "Present Declared: alice's token gets back account B's invoice Observed: req 5012",
+      "Absent Declared: a 403 No result reported",
+    ]);
+    expect(text("[aria-label='Markers'] .note")).toBe(
+      "Declared before testing · results from Attempt 2",
+    );
+  });
+
+  test("the stored report, behind the finding; trace-back links to the goal, the intent, its attempts and observations of another, ended goal", async () => {
+    await showPage("F-6");
+    expect(text("[data-part='report'] .note")).toContain(
+      "Written from revision 1",
+    );
+    expect(text("[data-part='report'] .note")).toContain(
+      "behind the finding, which is at revision 2",
+    );
+    expect(text(".report-text")).toBe(
+      "## Any signed-in customer can read another account's invoice",
+    );
+    const hrefs = [
+      ...document.querySelectorAll<HTMLAnchorElement>(
+        "[aria-label='Where it came from'] a",
+      ),
+    ].map(
+      (each) =>
+        `${squash(each.textContent)} → ${each.getAttribute("href") ?? ""}`,
+    );
+    expect(hrefs).toEqual([
+      "Account isolation → /t/acme-corp/goals/goal_1",
+      "Does GET /api/v2/invoices/{id} check the caller's account? → /t/acme-corp/goals/goal_1/intents?intent=int_6",
+      "Attempt 1 → /t/acme-corp/goals/goal_1/intents/int_6/attempts/att_a",
+      "Attempt 2 → /t/acme-corp/goals/goal_1/intents/int_6/attempts/att_b",
+      "obs_1 → /t/acme-corp/goals/goal_1/intents?intent=int_6&observation=obs_1",
+      "obs_9 → /t/acme-corp/goals/goal_old/intents?intent=int_old&observation=obs_9",
+    ]);
+    expect(text("[data-observation='obs_9']")).toContain(
+      "goal Invoices, first pass (ended)",
+    );
+    expect(text("[aria-label='Where it came from']")).toContain("5010 · 5012");
+  });
+
+  test("history, newest first, at the bottom; an old revision opens read-only with the way back", async () => {
+    const { app } = await showPage("F-6");
+    expect(all("[data-part='history'] .rev-row .rwhat")).toEqual([
+      "Limitation from the draft-invoice observation. · changed limitations",
+      "Confirmed: its finding intent completed positive.",
+    ]);
+    expect(all("[data-part='history'] .rev-row .rby")).toEqual([
+      "Planner · round rnd_2",
+      "bit · its finding intent was confirmed",
+    ]);
+    expect(all("[data-part='history'] .ropen")).toEqual(["Current", "Open"]);
+    const openOld = [
+      ...document.querySelectorAll<HTMLAnchorElement>(
+        "[data-part='history'] a",
+      ),
+    ].find((each) => squash(each.textContent) === "Open");
+    expect(openOld?.getAttribute("href")).toBe(
+      "/t/acme-corp/findings/F-6?revision=1",
+    );
+    click(openOld as HTMLAnchorElement);
+    await settle();
+    expect(pathOf(placeOf(app))).toBe("/t/acme-corp/findings/F-6?revision=1");
+    expect(text("[data-part='old-revision']")).toBe(
+      "Viewing revision 1 of 2, read-only · Back to current",
+    );
+    expect(text("[aria-label='Claim'] .caps")).toBe("Claim at revision 1");
+    expect(text("[aria-label='Claim']")).toContain(
+      "Limitations None recorded.",
+    );
+    // Nothing is editable on an old revision.
+    expect(hasButton("Withdraw…")).toBe(false);
+  });
+
+  test("Withdraw… needs a reason, sends it, and the page shows the finding withdrawn with no way to undo it", async () => {
+    const { fake } = await showPage("F-6");
+    click(button("Withdraw…"));
+    await settle();
+    expect(text("[role='dialog'] h2")).toBe("Withdraw F-6?");
+    expect(button("Withdraw").disabled).toBe(true);
+    const field = document.querySelector<HTMLTextAreaElement>(
+      "#finding-withdraw-reason",
+    );
+    if (field === null) throw new Error("no reason field");
+    field.value = "Known issue, already reported as #4502.";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(button("Withdraw").disabled).toBe(false);
+    click(button("Withdraw"));
+    await settle();
+    expect(
+      fake.calls
+        .filter((call) => call.method === "withdrawFinding")
+        .map((call) => JSON.stringify(call.args.slice(1))),
+    ).toEqual([
+      JSON.stringify([
+        "acme-corp",
+        "F-6",
+        "Known issue, already reported as #4502.",
+      ]),
+    ]);
+    expect(document.querySelector("[role='dialog']")).toBeNull();
+    expect(text("[data-part='withdrawn']")).toContain(
+      ": Known issue, already reported as #4502.",
+    );
+    expect(hasButton("Withdraw…")).toBe(false);
+  });
+
+  test("a finding the target does not hold says so, with the way back", async () => {
+    await showPage("F-77");
+    expect(text("[data-part='missing']")).toBe(
+      "No such finding F-77 is not a finding of this target. Back to Findings",
+    );
+  });
+});

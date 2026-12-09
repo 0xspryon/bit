@@ -526,17 +526,15 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           note: result?.note ?? null,
         };
       }),
-      attempts: attempts.map(
-        (attempt, index): FindingAttemptView => ({
-          attemptId: attempt.id,
-          number: index + 1,
-          status: attempt.status,
-          verdict: attempt.end_verdict,
-          worker: `${attempt.harness_instance_id ?? attempt.provider_id} · ${attempt.model_id}`,
-          startedAt: attempt.started_at,
-          endedAt: attempt.ended_at,
-        }),
-      ),
+      attempts: attempts.map((attempt, index): FindingAttemptView => ({
+        attemptId: attempt.id,
+        number: index + 1,
+        status: attempt.status,
+        verdict: attempt.end_verdict,
+        worker: `${attempt.harness_instance_id ?? attempt.provider_id} · ${attempt.model_id}`,
+        startedAt: attempt.started_at,
+        endedAt: attempt.ended_at,
+      })),
       observations: shown.observationIds.flatMap(
         (id): FindingObservationView[] => {
           const found = byId.get(id);
@@ -700,25 +698,27 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           ${JSON.stringify(observationIds)}, ${JSON.stringify(distinct(evidenceIds))},
           'bit', ${"Confirmed: its finding intent completed positive."}, ${input.settledAt}
         )`);
-    yield* inTx(deps.appendEvent({
-      kind: "finding.stored",
-      targetId: intent.target_id,
-      callerScope: null,
-      intentId: input.intentId,
-      attemptId: null,
-      operation: "store_finding",
-      operationId: null,
-      subjectId: findingId,
-      payload: {
-        findingId,
-        goalId: intent.goal_id,
+    yield* inTx(
+      deps.appendEvent({
+        kind: "finding.stored",
+        targetId: intent.target_id,
+        callerScope: null,
         intentId: input.intentId,
-        attemptId: sourceAttemptId,
-        claim: intent.question,
-        observationIds,
-      },
-      recordedAt: input.settledAt,
-    }));
+        attemptId: null,
+        operation: "store_finding",
+        operationId: null,
+        subjectId: findingId,
+        payload: {
+          findingId,
+          goalId: intent.goal_id,
+          intentId: input.intentId,
+          attemptId: sourceAttemptId,
+          claim: intent.question,
+          observationIds,
+        },
+        recordedAt: input.settledAt,
+      }),
+    );
     return findingId;
   });
 
@@ -796,9 +796,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
               "conflict",
               "this operation_id was already used with different input, so nothing was recorded; send a new operation_id for a new update",
             );
-          const stored = JSON.parse(
-            prior.value.result,
-          ) as FindingUpdateResult;
+          const stored = JSON.parse(prior.value.result) as FindingUpdateResult;
           const result: FindingUpdateResult = { ...stored, replayed: true };
           return result;
         }
@@ -825,10 +823,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           );
 
         const state = yield* inTx(findingState(input.findingId));
-        if (
-          Option.isNone(state) ||
-          state.value.target_id !== writer.targetId
-        )
+        if (Option.isNone(state) || state.value.target_id !== writer.targetId)
           return yield* refused(
             "unknown_finding",
             `${input.findingId} is not a finding of this target, so nothing was recorded. list_findings lists every finding by id (F-1, F-2, …); use one of those.`,
@@ -939,18 +934,14 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           claim: claim ?? current.claim,
           impact: impact ?? current.impact,
           limitations: limitations ?? current.limitations,
-          observationIds:
-            observationIds ?? decodeList(current.observation_ids),
+          observationIds: observationIds ?? decodeList(current.observation_ids),
           evidenceIds: evidenceIds ?? decodeList(current.evidence_ids),
         };
         const changed =
           next.claim !== current.claim ||
           next.impact !== current.impact ||
           next.limitations !== current.limitations ||
-          !sameList(
-            next.observationIds,
-            decodeList(current.observation_ids),
-          ) ||
+          !sameList(next.observationIds, decodeList(current.observation_ids)) ||
           !sameList(next.evidenceIds, decodeList(current.evidence_ids));
         const now = yield* Clock.currentTimeMillis;
         const revision = changed ? finding.revision + 1 : finding.revision;
@@ -976,24 +967,26 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
               "base_revision",
               `${input.findingId} changed while this update was written, so nothing was recorded. Read it again with read_finding("${input.findingId}").`,
             );
-          yield* inTx(deps.appendEvent({
-            kind: "finding.updated",
-            targetId: writer.targetId,
-            callerScope: writer.callerScope,
-            intentId: null,
-            attemptId: null,
-            operation: "update_finding",
-            operationId: input.operationId,
-            subjectId: input.findingId,
-            payload: {
-              findingId: input.findingId,
-              goalId: writer.goalId,
-              roundId: writer.roundId,
-              revision,
-              whatChanged,
-            },
-            recordedAt: now,
-          }));
+          yield* inTx(
+            deps.appendEvent({
+              kind: "finding.updated",
+              targetId: writer.targetId,
+              callerScope: writer.callerScope,
+              intentId: null,
+              attemptId: null,
+              operation: "update_finding",
+              operationId: input.operationId,
+              subjectId: input.findingId,
+              payload: {
+                findingId: input.findingId,
+                goalId: writer.goalId,
+                roundId: writer.roundId,
+                revision,
+                whatChanged,
+              },
+              recordedAt: now,
+            }),
+          );
         }
         const result: FindingUpdateResult = {
           findingId: input.findingId,
@@ -1044,18 +1037,24 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           yield* inTx(sql`UPDATE findings
               SET withdrawn_at = ${now}, withdraw_reason = ${why}
               WHERE id = ${findingId} AND withdrawn_at IS NULL`);
-          yield* inTx(deps.appendEvent({
-            kind: "finding.withdrawn",
-            targetId,
-            callerScope: null,
-            intentId: null,
-            attemptId: null,
-            operation: "withdraw_finding",
-            operationId: null,
-            subjectId: findingId,
-            payload: { findingId, reason: why, revision: state.value.revision },
-            recordedAt: now,
-          }));
+          yield* inTx(
+            deps.appendEvent({
+              kind: "finding.withdrawn",
+              targetId,
+              callerScope: null,
+              intentId: null,
+              attemptId: null,
+              operation: "withdraw_finding",
+              operationId: null,
+              subjectId: findingId,
+              payload: {
+                findingId,
+                reason: why,
+                revision: state.value.revision,
+              },
+              recordedAt: now,
+            }),
+          );
         }),
       );
     },

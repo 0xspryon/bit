@@ -230,8 +230,8 @@ export const readFindingAnswer = (
 
 /* ── Handlers ──────────────────────────────────────────────────────────────── */
 
-const unavailable = (tool: string, targetId: string) =>
-  (error: { readonly _tag: string }) =>
+const unavailable =
+  (tool: string, targetId: string) => (error: { readonly _tag: string }) =>
     Effect.andThen(
       Effect.logError(`${tool} could not reach the store`, {
         targetId,
