@@ -124,3 +124,20 @@ export const markerResultWords = (
       : result === "not_observed"
         ? "Not observed"
         : "Not checked";
+
+/**
+ * A marker's result with the worker's note: "Observed: <note>". Workers often begin the
+ * note with the same word ("Observed: GET …"), so a note that already opens with the
+ * result's words is shown as written rather than as "Observed: Observed: GET …".
+ */
+export const markerResultLine = (
+  result: "observed" | "not_observed" | "not_checked" | null,
+  note: string | null,
+): string => {
+  const words = markerResultWords(result);
+  if (note === null) return words;
+  const trimmed = note.trim();
+  return trimmed.toLowerCase().startsWith(words.toLowerCase())
+    ? trimmed
+    : `${words}: ${trimmed}`;
+};

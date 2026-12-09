@@ -168,7 +168,8 @@
                 {/if}
               </span>
             </span>
-            <span class={["cell", "report", cell.tone]}>
+            <!-- The tone is prefixed: a bare "none" picked up the empty state's .none padding. -->
+            <span class={["cell", "report", `tone-${cell.tone}`]}>
               <span class="label">
                 {#if cell.tone === "attention"}<IconWarning
                     width="12"
@@ -468,11 +469,11 @@
     align-items: center;
     gap: 6px;
   }
-  .report.attention .label {
+  .report.tone-attention .label {
     color: var(--state-fg-warning);
     font-weight: 530;
   }
-  .report.behind .label {
+  .report.tone-behind .label {
     color: var(--text-base);
     font-weight: 530;
   }

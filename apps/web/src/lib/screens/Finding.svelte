@@ -34,7 +34,7 @@
   } from "../icons";
   import {
     MARKER_LABELS,
-    markerResultWords,
+    markerResultLine,
     reportCell,
     revisionAuthor,
     revisionChanges,
@@ -180,8 +180,8 @@
               goalPlace(finding.sourceGoal.goalId),
               finding.sourceGoal.title,
               "goal",
-            )}{#if finding.sourceGoal.ended}<span class="ended">
-                (ended)</span
+            )}{#if finding.sourceGoal.ended}<span class="ended"
+                >{" (ended)"}</span
               >{/if}
             <span class="sep" aria-hidden="true">›</span>
             {@render link(
@@ -292,9 +292,7 @@
                           width="11"
                           height="11"
                         />{/if}
-                      {markerResultWords(marker.result)}{marker.note === null
-                        ? ""
-                        : `: ${marker.note}`}
+                      {markerResultLine(marker.result, marker.note)}
                     </p>
                   </div>
                 </li>
@@ -313,8 +311,7 @@
             Written from revision {page.report.sourceRevision} ·
             <When
               at={page.report.createdAt}
-            />{#if page.report.sourceRevision < finding.revision}
-              · behind the finding, which is at revision {finding.revision}{/if}
+            />{#if page.report.sourceRevision < finding.revision}{` · behind the finding, which is at revision ${String(finding.revision)}`}{/if}
           </p>
           {#if page.report.needsOperator && !withdrawn}
             <div class="banner-wrap">
@@ -847,16 +844,30 @@
     .trace dd {
       margin-bottom: 10px;
     }
+    /* Every cell placed by name: left to auto-placement, the text column landed in the
+       narrow last track and wrapped one word per line. */
     .rev-row {
       grid-template-columns: 24px minmax(0, 1fr) 56px;
+      grid-template-areas:
+        "rn when open"
+        ". what what"
+        ". by by";
+      row-gap: 2px;
     }
-    .rwhen,
+    .rn {
+      grid-area: rn;
+    }
+    .rwhen {
+      grid-area: when;
+    }
+    .rwhat {
+      grid-area: what;
+    }
     .rby {
-      grid-column: 2;
+      grid-area: by;
     }
     .ropen {
-      grid-column: 3;
-      grid-row: 1;
+      grid-area: open;
     }
   }
 </style>

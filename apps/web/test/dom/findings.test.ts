@@ -402,8 +402,10 @@ describe("a Finding page (A14)", () => {
     expect(text("[data-part='report'] .note")).toContain(
       "Written from revision 1",
     );
-    expect(text("[data-part='report'] .note")).toContain(
-      "behind the finding, which is at revision 2",
+    // With a space either side of the dot: live, a Svelte whitespace trim had glued the
+    // time to it ("09:10· behind").
+    expect(text("[data-part='report'] .note")).toMatch(
+      /\S · behind the finding, which is at revision 2$/,
     );
     expect(text(".report-text")).toBe(
       "## Any signed-in customer can read another account's invoice",
