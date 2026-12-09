@@ -25,6 +25,8 @@
  */
 import { Schema } from "effect";
 
+import { CONTESTED_MARK, TriageDecider } from "./triage";
+
 /** Who wrote a revision: bit itself for revision 1, the planner's main agent for an update. */
 export const FindingAuthor = Schema.Literals(["bit", "planner"]);
 export type FindingAuthor = typeof FindingAuthor.Type;
@@ -175,6 +177,24 @@ export const FindingAttemptView = Schema.Struct({
 });
 export type FindingAttemptView = typeof FindingAttemptView.Type;
 
+/**
+ * F5's **contested** mark on an observation a finding rests on (F6a review 1, L3, ruled:
+ * carry the mark). A finding may rest on a positive whose own triage called it valid while
+ * its worker session's result check was dismissed over a request it cites: F5 keeps such a
+ * positive counted on purpose, and bit does not decide which check was right. So the
+ * finding says so, wherever it names the observation or one of those requests.
+ */
+export const FindingContestedView = Schema.Struct({
+  /** The dismissal's reason, the triager's or the operator's, on one line. Untrusted text. */
+  reason: Schema.NullOr(Schema.String),
+  decidedBy: Schema.NullOr(TriageDecider),
+  /** The attempt whose result it was, when another attempt of the same worker session. */
+  byAttemptId: Schema.optionalKey(Schema.String),
+  /** The requests this observation cites that the dismissed result check was over. */
+  requestIds: Schema.Array(Schema.String),
+});
+export type FindingContestedView = typeof FindingContestedView.Type;
+
 /** An observation a revision names, possibly another goal's, possibly an ended goal's. */
 export const FindingObservationView = Schema.Struct({
   observationId: Schema.String,
@@ -185,6 +205,8 @@ export const FindingObservationView = Schema.Struct({
   outcome: Schema.String,
   /** The worker's result line, or its tested claim when it wrote none. */
   line: Schema.String,
+  /** Present when F5 marks it contested by its attempt's result check. */
+  contested: Schema.optionalKey(FindingContestedView),
 });
 export type FindingObservationView = typeof FindingObservationView.Type;
 
@@ -257,6 +279,55 @@ export const findingOneLine = (text: string, max: number): string => {
   return `${(space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 };
 
+/** The longest a contested mark's reason prints in a line. */
+export const FINDING_CONTESTED_REASON_MAX = 200;
+
+/** Who dismissed a contested observation's result check, in a line's words. */
+const dismisserWords = (contested: FindingContestedView): string =>
+  contested.decidedBy === "operator" ? "the operator" : "the triager";
+
+/**
+ * A contested observation's mark, as `read_finding` prints it after the observation's line:
+ * F5's words, who dismissed which result over which requests, and the dismissal's reason.
+ */
+export const findingContestedWords = (
+  contested: FindingContestedView,
+): string =>
+  `${CONTESTED_MARK}: ${dismisserWords(contested)} dismissed the result ${
+    contested.byAttemptId === undefined
+      ? "its attempt ended with"
+      : `attempt ${contested.byAttemptId} ended with, in the same worker session,`
+  } over ${contested.requestIds.length === 1 ? "request" : "requests"} ${contested.requestIds.join(", ")}${
+    contested.reason === null
+      ? ""
+      : ` — "${findingOneLine(contested.reason, FINDING_CONTESTED_REASON_MAX)}"`
+  }`;
+
+/**
+ * The requests a revision cites that a contested observation's dismissed result check was
+ * over, each with the observation and the mark: what `read_finding` and the page flag.
+ */
+export const findingContestedRequests = (
+  evidenceIds: readonly string[],
+  observations: readonly FindingObservationView[],
+): ReadonlyMap<
+  string,
+  { readonly observationId: string; readonly contested: FindingContestedView }
+> => {
+  const marks = new Map<
+    string,
+    { readonly observationId: string; readonly contested: FindingContestedView }
+  >();
+  for (const observation of observations) {
+    const contested = observation.contested;
+    if (contested === undefined) continue;
+    for (const id of contested.requestIds)
+      if (evidenceIds.includes(id) && !marks.has(id))
+        marks.set(id, { observationId: observation.observationId, contested });
+  }
+  return marks;
+};
+
 /** A report's state in an agent's words: behind, never invalid. */
 export const findingReportWords = (
   report: FindingReportState,
@@ -274,9 +345,31 @@ export const findingReportWords = (
   }
 };
 
+/** The longest a source goal's title prints in an index line. */
+export const FINDING_LINE_GOAL_MAX = 32;
+
 /**
- * One finding on one line, as `list_findings` and every brief's Findings section print it:
- * id, revision, live or withdrawn with the operator's reason, report state, source goal,
+ * A report's state in an index line's fewest words (F6a review 1, n8): `report behind (r1 <
+ * r2)` where `read_finding` says it whole. Behind, never invalid.
+ */
+export const findingReportShortWords = (
+  report: FindingReportState,
+  revision: number,
+): string => {
+  const flagged = report.needsOperator ? ", flagged for the operator" : "";
+  switch (report.state) {
+    case "none":
+      return "no report yet";
+    case "current":
+      return `report current${flagged}`;
+    case "stale":
+      return `report behind (r${String(report.sourceRevision)} < r${String(revision)})${flagged}`;
+  }
+};
+
+/**
+ * One finding on one line, as every brief's Findings section prints it: id, revision, live
+ * or withdrawn with the operator's reason, report state, source goal's title cut short,
  * then the claim cut short. `read_finding` holds the rest.
  */
 export const findingIndexLine = (finding: FindingSummary): string => {
@@ -284,5 +377,5 @@ export const findingIndexLine = (finding: FindingSummary): string => {
     finding.withdrawnAt === null
       ? "live"
       : `WITHDRAWN by the operator: ${findingOneLine(finding.withdrawReason ?? "", FINDING_LINE_CLAIM_MAX)}`;
-  return `- ${finding.findingId} · revision ${String(finding.revision)} · ${state} · ${findingReportWords(finding.report, finding.revision)} · from goal ${finding.sourceGoal.goalId}${finding.sourceGoal.ended ? " (ended)" : ""} — ${findingOneLine(finding.claim, FINDING_LINE_CLAIM_MAX)}`;
+  return `- ${finding.findingId} · r${String(finding.revision)} · ${state} · ${findingReportShortWords(finding.report, finding.revision)} · goal "${findingOneLine(finding.sourceGoal.title, FINDING_LINE_GOAL_MAX)}"${finding.sourceGoal.ended ? " (ended)" : ""} — ${findingOneLine(finding.claim, FINDING_LINE_CLAIM_MAX)}`;
 };

@@ -183,8 +183,15 @@ const decodeMarkerResults = (value: string | null): readonly MarkerResult[] => {
 /** The same list, in the same order, without repeats. */
 const distinct = (ids: readonly string[]): string[] => [...new Set(ids)];
 
-const sameList = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((id, index) => id === b[index]);
+/**
+ * The same ids, whatever their order (F6a review 1, L6): what a finding rests on is a set,
+ * so sending its ids again in another order changes nothing a report says and makes no
+ * revision. Both lists are already without repeats.
+ */
+const sameIds = (a: readonly string[], b: readonly string[]): boolean => {
+  const mine = new Set(a);
+  return a.length === b.length && b.every((id) => mine.has(id));
+};
 
 /** A text argument as an update takes it: absent is keep; otherwise trimmed. */
 const given = (value: string | undefined): string | undefined =>
@@ -204,6 +211,7 @@ const FindingRow = Schema.Struct({
   goal_title: Schema.String,
   goal_ended: Schema.Int,
   intent_question: Schema.String,
+  intent_status: Schema.String,
   report_source_revision: Schema.NullOr(Schema.Int),
   report_needs_operator: Schema.NullOr(Schema.Int),
 });
@@ -322,7 +330,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
                  f.source_attempt_id AS source_attempt_id,
                  r.claim AS claim, goals.title AS goal_title,
                  (goals.ended_at IS NOT NULL) AS goal_ended,
-                 intents.question AS intent_question,
+                 intents.question AS intent_question, intents.status AS intent_status,
                  (SELECT source_revision FROM reports WHERE reports.finding_id = f.id
                    ORDER BY created_at DESC, rowid DESC LIMIT 1) AS report_source_revision,
                  (SELECT needs_operator FROM reports WHERE reports.finding_id = f.id
@@ -379,19 +387,6 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
       sql`SELECT source_revision, content, review_notes, needs_operator, created_at
             FROM reports WHERE finding_id = ${findingId}
            ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-  });
-
-  const IntentRow = Schema.Struct({
-    id: Schema.String,
-    goal_id: Schema.String,
-    question: Schema.String,
-    status: Schema.String,
-  });
-  const intentOf = SqlSchema.findOneOption({
-    Request: Schema.String,
-    Result: IntentRow,
-    execute: (intentId) =>
-      sql`SELECT id, goal_id, question, status FROM intents WHERE id = ${intentId}`,
   });
 
   const MarkerRow = Schema.Struct({
@@ -475,7 +470,6 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
         : history.find((each) => each.revision === revision);
     if (shown === undefined) return undefined;
     const report = yield* query(newestReport(findingId));
-    const intent = yield* query(intentOf(row.source_intent_id));
     const markers = yield* query(markersOf(row.source_intent_id));
     const attempts = yield* query(attemptsOf(row.source_intent_id));
     const confirming = attempts.find(
@@ -504,19 +498,14 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
       shown,
       history,
       report: reportView,
-      intent: Option.isNone(intent)
-        ? {
-            intentId: row.source_intent_id,
-            goalId: row.source_goal_id,
-            question: row.intent_question,
-            status: "unknown",
-          }
-        : {
-            intentId: intent.value.id,
-            goalId: intent.value.goal_id,
-            question: intent.value.question,
-            status: intent.value.status,
-          },
+      // The row joins its intent, so the intent is always there: a finding's source intent
+      // is never deleted, and it never moves to another goal.
+      intent: {
+        intentId: row.source_intent_id,
+        goalId: row.source_goal_id,
+        question: row.intent_question,
+        status: row.intent_status,
+      },
       markers: withMarkerIds(markers).map((marker): FindingMarkerView => {
         const result = results.get(marker.id);
         return {
@@ -559,23 +548,6 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     };
     return view;
   });
-
-  /**
-   * The findings each intent of the goal made, oldest first, as its confirmed line in the
-   * brief names them (F5's line said they would come with F6).
-   */
-  const findingsByIntent = Effect.fn("ObservationStore.findingsByIntent")(
-    function* (targetId: string, goalId: string) {
-      const byIntent = new Map<string, FindingSummary[]>();
-      for (const finding of yield* findingSummaries(targetId)) {
-        if (finding.sourceGoal.goalId !== goalId) continue;
-        const list = byIntent.get(finding.sourceIntent.intentId) ?? [];
-        list.push(finding);
-        byIntent.set(finding.sourceIntent.intentId, list);
-      }
-      return byIntent;
-    },
-  );
 
   /* ── Revision 1: a confirmed finding intent ────────────────────────────── */
 
@@ -809,7 +781,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
         )
           return yield* refused(
             "unauthorized",
-            `round ${writer.roundId} is not registered for this target and goal, so it may not update a finding; nothing was recorded`,
+            `round ${writer.roundId} is not registered for this target and goal, so it may not update a finding; nothing was recorded. Only the main agent of a running round of this goal updates a finding: do not send it again from here, and leave the update to that round.`,
           );
         if (round.value.status !== "running")
           return yield* refused(
@@ -878,6 +850,13 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
             "invalid",
             "observation_ids is empty, so nothing was recorded: a finding rests on at least one observation. Leave observation_ids out to keep the ones it has, or send the whole list it should rest on.",
           );
+        // As empty observations are (F6a review 1, L6): a finding that rests on observations
+        // cites the requests that show them.
+        if (evidenceIds !== undefined && evidenceIds.length === 0)
+          return yield* refused(
+            "invalid",
+            "evidence_ids is empty, so nothing was recorded: a finding cites at least one proxy request its observations cite. Leave evidence_ids out to keep the ones it has, or send the whole list it should cite.",
+          );
 
         // Ids it names must exist on this target: a standing observation, a cited request.
         if (observationIds !== undefined) {
@@ -900,7 +879,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
               `observation_ids names ${unknown.join(", ")}, which ${unknown.length === 1 ? "is not an observation" : "are not observations"} of this target (or ${unknown.length === 1 ? "was" : "were"} dismissed by triage). Nothing was recorded. Name observations by their id as read_observation or the briefing gives them, and send the whole list again.`,
             );
         }
-        if (evidenceIds !== undefined && evidenceIds.length > 0) {
+        if (evidenceIds !== undefined) {
           const known = new Set(
             (yield* inTx(
               SqlSchema.findAll({
@@ -941,8 +920,8 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           next.claim !== current.claim ||
           next.impact !== current.impact ||
           next.limitations !== current.limitations ||
-          !sameList(next.observationIds, decodeList(current.observation_ids)) ||
-          !sameList(next.evidenceIds, decodeList(current.evidence_ids));
+          !sameIds(next.observationIds, decodeList(current.observation_ids)) ||
+          !sameIds(next.evidenceIds, decodeList(current.evidence_ids));
         const now = yield* Clock.currentTimeMillis;
         const revision = changed ? finding.revision + 1 : finding.revision;
         if (changed) {
@@ -1092,7 +1071,6 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     findingSummaries,
     findingsForTarget,
     findingDetail,
-    findingsByIntent,
     storeConfirmedFinding,
     updateFinding,
     withdrawFinding,

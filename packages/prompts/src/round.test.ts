@@ -395,7 +395,17 @@ describe("a round whose butler did not finish says so first (surface tree ST3b-1
     );
     expect(protocol).not.toContain("briefing opens with");
     expect(protocol).toContain(
-      "4. Resolve every note the briefing lists (none in a round whose butler did not\n   finish), then call record_round_disposition",
+      "5. Resolve every note the briefing lists (none in a round whose butler did not\n   finish), then call record_round_disposition",
+    );
+    // Qualifying a finding is a step of its own (F6a review 1, L7), with its "no change,
+    // no update" half, between promoting and the disposition.
+    const qualify = protocol.indexOf(
+      "4. Qualify the findings an observation changes.",
+    );
+    expect(qualify).toBeGreaterThan(protocol.indexOf("3. Promote with"));
+    expect(qualify).toBeLessThan(protocol.indexOf("5. Resolve every note"));
+    expect(protocol.slice(qualify)).toContain(
+      "When no observation\n   changes what a finding says, leave it: send no update.",
     );
   });
 });

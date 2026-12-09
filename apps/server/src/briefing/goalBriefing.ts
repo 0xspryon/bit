@@ -973,7 +973,7 @@ const renderFindings = (
     ``,
     `## Findings (${String(findings.length)})`,
     ``,
-    `What finding intents confirmed on this target, from any goal. A finding the operator withdrew stays listed with the reason: do not pursue it again. read_finding(finding_id) reads one whole.`,
+    `What finding intents confirmed on this target, from any goal; rN is a finding's current revision. A finding the operator withdrew stays listed with the reason: do not pursue it again. read_finding(finding_id) reads one whole.`,
     ``,
     ...shown.map(findingIndexLine),
     ...(older === 0

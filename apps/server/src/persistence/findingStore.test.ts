@@ -82,7 +82,12 @@ const raw = (path: string, statement: string, ...values: unknown[]) =>
 const seed = (
   store: Store,
   attemptId: string,
-  over: { intentId?: string; run?: number; goalId?: string } = {},
+  over: {
+    intentId?: string;
+    run?: number;
+    goalId?: string;
+    index?: number;
+  } = {},
 ) =>
   store.seedAttempt({
     targetId: T,
@@ -97,7 +102,12 @@ const seed = (
     modelId: "gpt-5.6-luna",
     modelOptions: null,
     harnessSessionId: `ses_${attemptId}`,
-    chain: { run: over.run ?? 1, index: 0, worker: "{}", resumedFrom: null },
+    chain: {
+      run: over.run ?? 1,
+      index: over.index ?? 0,
+      worker: "{}",
+      resumedFrom: null,
+    },
   });
 
 const callerFor = (attemptId: string, intentId = INTENT): AttemptCaller => ({
@@ -394,6 +404,248 @@ describe("revision 1: a finding intent confirmed", () => {
   });
 });
 
+/**
+ * The must-not halves of the store rule (F6a review 1, L5): mutants that kept a dismissed
+ * positive in revision 1, or an un-ended worker's positives beside the ended worker's, and
+ * one that let `update_finding` name a dismissed observation, all survived before these.
+ */
+describe("revision 1 leaves out what does not confirm it", () => {
+  test("a positive the operator dismissed is not part of the finding, and update_finding refuses to name it", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "att-1");
+        yield* raw(
+          path,
+          `UPDATE intents SET kind = 'finding' WHERE id = ?`,
+          INTENT,
+        );
+        yield* store.claimIntent(HOST, INTENT, "att-1");
+        // Its triager could not check it, so it was recorded pending; the operator dismissed it.
+        const begun = yield* store.beginTriage(
+          callerFor("att-1"),
+          positive("op-dismissed", ["7001"]),
+        );
+        if (begun._tag !== "started") throw new Error(begun._tag);
+        const pending = yield* store.settleTriage(begun.triageId, {
+          status: "pending",
+          cause: "triager_failed",
+          reason: "The triager's session failed.",
+        });
+        if (pending._tag !== "recorded") throw new Error(pending._tag);
+        const dismissedId = pending.result.observationId;
+        yield* store.resolvePendingTriage(begun.triageId, {
+          status: "dismissed",
+          decidedBy: "operator",
+          reason: "7001 is the caller's own invoice.",
+        });
+        const kept = yield* store.recordObservation(
+          callerFor("att-1"),
+          positive("op-kept", ["5010"]),
+        );
+        yield* raw(
+          path,
+          `UPDATE attempts SET end_at = 1, end_verdict = 'positive' WHERE id = ?`,
+          "att-1",
+        );
+        yield* store.settleAttempt("att-1", "succeeded");
+        const ended = yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-1",
+          status: "completed_positive",
+          kind: "intent.completed",
+          payload: { chainRun: 1 },
+        });
+        yield* openRound(store, "rnd-1");
+        const named = yield* refusalOf(
+          store.updateFinding(round("rnd-1"), {
+            operationId: "op-u-dismissed",
+            findingId: "F-1",
+            baseRevision: 1,
+            observationIds: [kept.observationId, dismissedId],
+            whatChanged: "Rests on the dismissed one too.",
+          }),
+        );
+        return {
+          ended,
+          dismissedId,
+          keptId: kept.observationId,
+          shown: (yield* store.findingDetail(T, "F-1"))?.shown,
+          named,
+        };
+      }),
+    );
+    expect(read.ended.findingId).toBe("F-1");
+    expect(read.shown?.observationIds).toEqual([read.keptId]);
+    expect(read.shown?.evidenceIds).toEqual(["5010"]);
+    expect(read.named.reason).toBe("unknown_ids");
+    expect(read.named.detail).toContain(read.dismissedId);
+    expect(read.named.detail).toContain("dismissed by triage");
+  });
+
+  test("an earlier worker of the run that never ended is not part of it beside the worker that ended Positive", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "att-1");
+        yield* raw(
+          path,
+          `UPDATE intents SET kind = 'finding' WHERE id = ?`,
+          INTENT,
+        );
+        yield* store.claimIntent(HOST, INTENT, "att-1");
+        // Worker 1 records a positive and is stopped before it ends.
+        const unended = yield* store.recordObservation(
+          callerFor("att-1"),
+          positive("op-unended", ["7002"]),
+        );
+        yield* store.settleAttempt("att-1", "interrupted");
+        // The chain hands to worker 2, which ends Positive on its own positive.
+        yield* seed(store, "att-2", { index: 1 });
+        yield* store.claimIntent(HOST, INTENT, "att-2", {
+          _tag: "handover",
+          from: "att-1",
+          index: 1,
+        });
+        const confirming = yield* store.recordObservation(
+          callerFor("att-2"),
+          positive("op-confirming", ["6001"]),
+        );
+        yield* raw(
+          path,
+          `UPDATE attempts SET end_at = 3, end_verdict = 'positive' WHERE id = ?`,
+          "att-2",
+        );
+        yield* store.settleAttempt("att-2", "succeeded");
+        const ended = yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-2",
+          status: "completed_positive",
+          kind: "intent.completed",
+          payload: { chainRun: 1 },
+        });
+        return {
+          ended,
+          unendedId: unended.observationId,
+          confirmingId: confirming.observationId,
+          finding: (yield* store.findingSummaries(T))[0],
+          shown: (yield* store.findingDetail(T, "F-1"))?.shown,
+        };
+      }),
+    );
+    expect(read.ended.findingId).toBe("F-1");
+    expect(read.shown?.observationIds).toEqual([read.confirmingId]);
+    expect(read.shown?.observationIds).not.toContain(read.unendedId);
+    expect(read.shown?.evidenceIds).toEqual(["6001"]);
+    expect(read.finding?.sourceAttemptId).toBe("att-2");
+  });
+});
+
+/**
+ * F5's contested mark, carried (F6a review 1, L3, ruled: carry the mark). The reviewer's
+ * probe P1: worker 1's positive was triaged valid, but the result its session ended with was
+ * dismissed over request 5010; worker 2 confirmed on its own request. Revision 1 rests on
+ * both, as F5 counts both — and says which one, and which request, is contested.
+ */
+describe("a finding that rests on a contested positive says so", () => {
+  test("the observation and the request its dismissed result check was over carry the mark and the reason; the other carries none", async () => {
+    const path = newDatabasePath();
+    const REASON = "Request 5010 shows the caller's own invoice.";
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "att-1");
+        yield* raw(
+          path,
+          `UPDATE intents SET kind = 'finding' WHERE id = ?`,
+          INTENT,
+        );
+        yield* store.claimIntent(HOST, INTENT, "att-1");
+        const one = yield* store.recordObservation(
+          callerFor("att-1"),
+          positive("op-a1", ["5010", "5011"]),
+        );
+        yield* raw(
+          path,
+          `UPDATE attempts SET end_at = 1, end_verdict = 'positive' WHERE id = ?`,
+          "att-1",
+        );
+        yield* store.settleAttempt("att-1", "succeeded");
+        // Its positive was checked valid; the result its session ended with was dismissed
+        // over 5010. No tool triages a finding intent's result yet, so both rows are written
+        // here, as F5's contested-mark tests write them.
+        yield* raw(
+          path,
+          `INSERT INTO observation_triage (id, target_id, intent_id, attempt_id, operation_key,
+             operation_id, caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+             tested_claim, result_line, input, requests, observation_id, status, cause,
+             verdict_reason, decided_by, created_at, updated_at, subject)
+           VALUES ('tri-o1', ?, ?, 'att-1', 'k-o1', 'op-a1', 'sc', 'ses_att-1', 'worker-1', 'h',
+             'ck2', 'obs claim', 'rl', '{}', '[{"caidoId":"5010","kind":"sent"}]', ?, 'valid',
+             NULL, 'ok', 'triager', 1, 1, 'observation')`,
+          T,
+          INTENT,
+          one.observationId,
+        );
+        yield* raw(
+          path,
+          `INSERT INTO observation_triage (id, target_id, intent_id, attempt_id, operation_key,
+             operation_id, caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+             tested_claim, result_line, input, requests, observation_id, status, cause,
+             verdict_reason, decided_by, created_at, updated_at, subject, dismissal)
+           VALUES ('tri-r1', ?, ?, 'att-1', 'k-r1', 'end', 'sc', 'ses_att-1', 'worker-1', 'h',
+             'ck', 'result claim', 'rl', '{}', '[{"caidoId":"5010","kind":"sent"}]', ?,
+             'dismissed', NULL, ?, 'triager', 2, 2, 'result', 1)`,
+          T,
+          INTENT,
+          one.observationId,
+          REASON,
+        );
+        yield* seed(store, "att-2", { index: 1 });
+        yield* store.claimIntent(HOST, INTENT, "att-2", {
+          _tag: "handover",
+          from: "att-1",
+          index: 1,
+        });
+        const two = yield* store.recordObservation(
+          callerFor("att-2"),
+          positive("op-a2", ["6001"]),
+        );
+        yield* raw(
+          path,
+          `UPDATE attempts SET end_at = 3, end_verdict = 'positive' WHERE id = ?`,
+          "att-2",
+        );
+        yield* store.settleAttempt("att-2", "succeeded");
+        yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-2",
+          status: "completed_positive",
+          kind: "intent.completed",
+          payload: { chainRun: 1 },
+        });
+        return {
+          one: one.observationId,
+          two: two.observationId,
+          detail: yield* store.findingDetail(T, "F-1"),
+        };
+      }),
+    );
+    // Nothing is left out of revision 1.
+    expect(read.detail?.shown.observationIds).toEqual([read.one, read.two]);
+    expect(read.detail?.shown.evidenceIds).toEqual(["5010", "5011", "6001"]);
+    const [first, second] = read.detail?.observations ?? [];
+    expect(first?.observationId).toBe(read.one);
+    // Only 5010: the dismissed check was over it, not over 5011.
+    expect(first?.contested).toEqual({
+      reason: REASON,
+      decidedBy: "triager",
+      requestIds: ["5010"],
+    });
+    expect(second?.observationId).toBe(read.two);
+    expect(second?.contested).toBeUndefined();
+  });
+});
+
 describe("update_finding: the revision moves only on report-relevant content", () => {
   const update = (
     store: Store,
@@ -531,6 +783,13 @@ describe("update_finding: the revision moves only on report-relevant content", (
             observationIds: [],
           }),
         );
+        const emptyEvidence = yield* refusalOf(
+          update(store, {
+            operationId: "op-ee",
+            baseRevision: 2,
+            evidenceIds: [],
+          }),
+        );
         const blank = yield* refusalOf(
           update(store, {
             operationId: "op-b",
@@ -575,6 +834,7 @@ describe("update_finding: the revision moves only on report-relevant content", (
           badObservation,
           badEvidence,
           emptyObservations,
+          emptyEvidence,
           blank,
           noWhat,
           superseded,
@@ -594,10 +854,15 @@ describe("update_finding: the revision moves only on report-relevant content", (
     expect(read.badEvidence.detail).toContain("9999");
     expect(read.badEvidence.detail).not.toContain("5010,");
     expect(read.emptyObservations.reason).toBe("invalid");
+    // As an empty observation list is (L6): a finding cites at least one request.
+    expect(read.emptyEvidence.reason).toBe("invalid");
+    expect(read.emptyEvidence.detail).toContain("evidence_ids is empty");
     expect(read.blank.reason).toBe("invalid");
     expect(read.noWhat.reason).toBe("invalid");
     expect(read.superseded.reason).toBe("stale");
     expect(read.elsewhere.reason).toBe("unauthorized");
+    // What to do instead, not only what was wrong (n7).
+    expect(read.elsewhere.detail).toContain("leave the update to that round");
     expect(read.withdrawn.reason).toBe("withdrawn");
     expect(read.withdrawn.detail).toContain("A duplicate of F-0.");
     for (const each of [
@@ -606,6 +871,7 @@ describe("update_finding: the revision moves only on report-relevant content", (
       read.badObservation,
       read.badEvidence,
       read.emptyObservations,
+      read.emptyEvidence,
       read.blank,
       read.noWhat,
       read.superseded,
@@ -615,6 +881,44 @@ describe("update_finding: the revision moves only on report-relevant content", (
       expect(each.detail.toLowerCase()).toContain("nothing was recorded");
     // Only the first update made a revision.
     expect(read.detail?.finding.revision).toBe(2);
+    expect(read.detail?.history.map((each) => each.revision)).toEqual([2, 1]);
+  });
+
+  test("ids are compared as sets: the same observations and requests in another order make no revision (F6a review 1, L6)", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        const { observationId } = yield* confirmRun(store, path, {
+          attemptId: "att-1",
+          caidoIds: ["5010", "5012"],
+        });
+        yield* openRound(store, "rnd-1");
+        const reordered = yield* update(store, {
+          operationId: "op-r1",
+          limitations: undefined,
+          observationIds: [observationId],
+          evidenceIds: ["5012", "5010"],
+          whatChanged: "Evidence listed again.",
+        });
+        const dropped = yield* update(store, {
+          operationId: "op-r2",
+          limitations: undefined,
+          evidenceIds: ["5012"],
+          whatChanged: "Only 5012 shows the other account's invoice.",
+        });
+        const detail = yield* store.findingDetail(T, "F-1");
+        return { reordered, dropped, detail };
+      }),
+    );
+    expect(read.reordered).toEqual({
+      findingId: "F-1",
+      revision: 1,
+      changed: false,
+      replayed: false,
+    });
+    // A real change still is one, and keeps the order it was sent in.
+    expect(read.dropped.revision).toBe(2);
+    expect(read.detail?.shown.evidenceIds).toEqual(["5012"]);
     expect(read.detail?.history.map((each) => each.revision)).toEqual([2, 1]);
   });
 
@@ -653,6 +957,8 @@ describe("withdrawal and the report's state", () => {
           whatChanged: "Impact written.",
         });
         const stale = (yield* store.findingSummaries(T))[0]?.report;
+        // A stale report nobody flagged needs nobody: nothing can regenerate it yet (W1).
+        const staleView = yield* store.findingsForTarget(T);
         yield* store.recordReport({
           findingId: "F-1",
           sourceRevision: 2,
@@ -674,6 +980,7 @@ describe("withdrawal and the report's state", () => {
         return {
           fresh,
           stale,
+          staleView,
           flagged,
           blank,
           twice,
@@ -694,6 +1001,7 @@ describe("withdrawal and the report's state", () => {
       sourceRevision: 1,
       needsOperator: false,
     });
+    expect(read.staleView.needsYou).toBe(0);
     expect(read.flagged.needsYou).toBe(1);
     expect(read.flagged.findings[0]?.report).toEqual({
       state: "current",

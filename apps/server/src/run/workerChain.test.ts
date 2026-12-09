@@ -12522,3 +12522,169 @@ describe("a worker is given the constraints that reach its intent, and is told w
     },
   );
 });
+
+/* ── A finding intent confirmed through its chain (F6a review 1, L5) ─────────── */
+
+/**
+ * Every store test of F6a called `endChain` directly. This one runs the chain: a worker of a
+ * finding intent records a positive whose triage could not be checked, ends Positive, and
+ * is released; the chain holds for the triage; the operator marks it valid; the chain
+ * settles the intent — and revision 1 is stored from that settling, once.
+ */
+describe("a finding intent confirmed through its chain stores its finding (F6a review 1, L5)", () => {
+  const CLAIM = "GET /api/v2/invoices/{id} returns another account's invoice.";
+
+  test("worker ends Positive → its positive's triage held → the operator marks it valid → the chain settles → revision 1, once", async () => {
+    const world = newWorld();
+    try {
+      const lead = await seed(world, 0);
+      const intentId = "int-finding-chain";
+      await onStore(world, (store) =>
+        store.addIntent(HOST, {
+          operationId: `op-${intentId}`,
+          goalId: "goal-1",
+          intentId,
+          question: CLAIM,
+          anchorObservationIds: [],
+          addressesDimension: null,
+          kind: "finding",
+          markers: [
+            { kind: "present", text: "alice's token returns B's invoice" },
+            { kind: "absent", text: "the response is 403 with no invoice" },
+            { kind: "negative_control", text: "alice reads her own invoice" },
+          ],
+          linkedIntentIds: [lead],
+        }),
+      );
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      const { observationId, triageId } = await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const row = yield* store.loadAttempt(started.attemptId, TARGET);
+          if (row === undefined) throw new Error("no attempt");
+          const caller = {
+            _tag: "attempt" as const,
+            callerScope: callerScopeOf({
+              _tag: "attempt",
+              targetId: TARGET,
+              attemptId: started.attemptId,
+            }),
+            targetId: TARGET,
+            intentId,
+            attemptId: started.attemptId,
+            harnessSessionId: row.harness_session_id ?? "",
+            workerId: row.worker_id,
+            attemptFence: row.write_fence,
+          };
+          // The triager could not check the positive: it is recorded pending.
+          const claim = yield* store.beginTriage(
+            caller,
+            multiCaseInput({
+              operationId: "obs-confirming",
+              outcome: "positive",
+              requests: [{ caidoId: "185", kind: "sent" }],
+            }),
+          );
+          if (claim._tag !== "started") throw new Error(claim._tag);
+          const pending = yield* store.settleTriage(claim.triageId, {
+            status: "pending",
+            cause: "triager_failed",
+            reason: "The triager's session failed.",
+          });
+          if (pending._tag !== "recorded") throw new Error(pending._tag);
+          yield* store.recordAttemptEnd(caller, {
+            operationId: "end-positive",
+            verdict: "positive",
+            markerResults: [
+              { marker: "P1", result: "observed" },
+              { marker: "A1", result: "not_observed" },
+              { marker: "N1", result: "observed" },
+            ],
+            reason: "185 returned account B's invoice to alice's token.",
+          });
+          return {
+            observationId: pending.result.observationId,
+            triageId: claim.triageId,
+          };
+        }),
+      );
+      await release(world, started.harnessSessionId);
+      const chainKinds = () =>
+        onStore(world, (store) =>
+          Effect.map(store.intentEvents(intentId), (events) =>
+            events
+              .filter(
+                (event) =>
+                  event.kind.startsWith("intent.chain.") ||
+                  event.kind === "intent.completed",
+              )
+              .map((event) => event.kind),
+          ),
+        );
+      // Held for the check: nothing is stored while the positive is unchecked.
+      await until(chainKinds, (kinds) =>
+        kinds.includes("intent.chain.triage_pending"),
+      );
+      expect((await intentOf(world, intentId))?.status).not.toBe(
+        "completed_positive",
+      );
+      expect(
+        await onStore(world, (store) => store.findingSummaries(TARGET)),
+      ).toEqual([]);
+
+      await onStore(world, (store) =>
+        store.resolvePendingTriage(triageId, {
+          status: "valid",
+          decidedBy: "operator",
+          reason: null,
+        }),
+      );
+      const afterTriage = () =>
+        world.run(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.afterTriage({
+              targetId: TARGET,
+              intentId,
+              workspace: world.workspace,
+              title: "bit: shop",
+            }),
+          ),
+        );
+      await afterTriage();
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "completed_positive",
+      );
+      expect(done?.status).toBe("completed_positive");
+      // A second pass over the settled intent stores nothing more.
+      await afterTriage();
+      await Bun.sleep(60);
+
+      const findings = await onStore(world, (store) =>
+        store.findingSummaries(TARGET),
+      );
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({
+        findingId: "F-1",
+        claim: CLAIM,
+        revision: 1,
+        sourceIntent: { intentId },
+        sourceAttemptId: started.attemptId,
+      });
+      const detail = await onStore(world, (store) =>
+        store.findingDetail(TARGET, "F-1"),
+      );
+      expect(detail?.shown).toMatchObject({
+        observationIds: [observationId],
+        evidenceIds: ["185"],
+        author: "bit",
+      });
+      expect(
+        (await chainKinds()).filter((kind) => kind === "intent.completed"),
+      ).toHaveLength(1);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+});

@@ -71,7 +71,12 @@ HOW TO WORK
    direction. Before you create an intent, read each node it will name:
    read_node_observations(path), and read_ancestor_observations(path) for what holds
    above it.
-4. Resolve every note the briefing lists (none in a round whose butler did not
+4. Qualify the findings an observation changes. When an observation newer than a live
+   finding's revision limits it or widens it — where it stops holding, which accounts,
+   roles or routes it reaches — read_finding(finding_id), then update_finding on its
+   current revision, naming the observation in what_changed. When no observation
+   changes what a finding says, leave it: send no update.
+5. Resolve every note the briefing lists (none in a round whose butler did not
    finish), then call record_round_disposition
    exactly once, last. THIS IS NOT OPTIONAL. A round
    that promotes intents and records no disposition leaves nobody able to tell whether

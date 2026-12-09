@@ -41,6 +41,7 @@ import {
   resultClaimKey,
   triageClaimKey,
   triagePendingDetail,
+  type FindingDetailView,
   type StoredCitedRequest,
   type TriageCause,
   OBSERVATION_WRITE_FORMAT,
@@ -3197,6 +3198,9 @@ const makeStore = Effect.fnUntraced(function* () {
     // Outside a chain (an attempt seeded directly, a refused start's give-back) the rule is
     // a chain of one: a `succeeded` attempt with observations under the intent completes it
     // with the derived outcome; anything else returns it to `open`.
+    // A finding intent completed Positive here stores **no finding** (F6a review 1, n9): the
+    // store is `endChain`'s alone (`findingStore.storeConfirmedFinding`). Only fixtures and
+    // spikes reach this path — the supervisor starts every attempt in a chain.
     const released = yield* sql<{ id: string }>`UPDATE intents
       SET status = CASE
             WHEN ${settledStatus} = 'succeeded' AND EXISTS (
@@ -10154,6 +10158,95 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
+   * One finding's page (A14) with F5's **contested** mark on each observation it rests on
+   * (F6a review 1, L3, ruled: carry the mark). The mark is the one every reader of an
+   * observation already gets ({@link withEvidence}), read through the observations' own
+   * intents, plus the requests the dismissed result check was over among those the
+   * observation cites — the requests the finding names that the page and `read_finding`
+   * flag. Nothing is left out of the finding: it says what it rests on.
+   */
+  const findingDetail = Effect.fn("ObservationStore.findingDetail")(function* (
+    targetId: string,
+    findingId: string,
+    revision?: number,
+  ) {
+    const detail = yield* findingOperations.findingDetail(
+      targetId,
+      findingId,
+      revision,
+    );
+    if (detail === undefined || detail.observations.length === 0) return detail;
+    const wanted = new Set(
+      detail.observations.map((each) => each.observationId),
+    );
+    const marks = new Map<
+      string,
+      {
+        readonly contested: NonNullable<
+          NonNullable<Observation["triage"]>["contested"]
+        >;
+        readonly cited: readonly string[];
+      }
+    >();
+    for (const intentId of new Set(
+      detail.observations.map((each) => each.intentId),
+    ))
+      // A row that no longer decodes fails the page as every other finding read does: as a
+      // DatabaseError, the one failure FindingOperations.findingDetail declares.
+      for (const observation of yield* observationsForIntent(intentId).pipe(
+        Effect.mapError((error) =>
+          error instanceof DatabaseError
+            ? error
+            : new DatabaseError({
+                operation: "query",
+                reason: "an observation a finding rests on could not be read",
+                cause: error,
+              }),
+        ),
+      )) {
+        const contested = observation.triage?.contested;
+        if (contested === undefined || !wanted.has(observation.observationId))
+          continue;
+        marks.set(observation.observationId, {
+          contested,
+          cited: (observation.requests ?? []).map((each) => each.caidoId),
+        });
+      }
+    if (marks.size === 0) return detail;
+    const checks = yield* sql<{
+      id: string;
+      requests: string;
+    }>`SELECT id, requests
+        FROM observation_triage
+        WHERE id IN ${sql.in([...new Set([...marks.values()].map((each) => each.contested.triageId))])}`.pipe(
+      Effect.mapError(asDatabaseError("query")),
+    );
+    const over = new Map(
+      checks.map((row) => [row.id, new Set(citedIdsOf(row.requests))] as const),
+    );
+    const view: FindingDetailView = {
+      ...detail,
+      observations: detail.observations.map((observation) => {
+        const mark = marks.get(observation.observationId);
+        if (mark === undefined) return observation;
+        const dismissedOver = over.get(mark.contested.triageId) ?? new Set();
+        return {
+          ...observation,
+          contested: {
+            reason: mark.contested.reason,
+            decidedBy: mark.contested.decidedBy,
+            ...(mark.contested.byAttemptId === undefined
+              ? {}
+              : { byAttemptId: mark.contested.byAttemptId }),
+            requestIds: mark.cited.filter((id) => dismissedOver.has(id)),
+          },
+        };
+      }),
+    };
+    return view;
+  });
+
+  /**
    * Every link that addresses a dimension raised under this intent.
    *
    * Two changes from the shape `0005` supported, both from the dimension rows. The join
@@ -14706,8 +14799,7 @@ const makeStore = Effect.fnUntraced(function* () {
     // Not `storeConfirmedFinding`: its one call site is the worker chain's `endChain`.
     findingSummaries: findingOperations.findingSummaries,
     findingsForTarget: findingOperations.findingsForTarget,
-    findingDetail: findingOperations.findingDetail,
-    findingsByIntent: findingOperations.findingsByIntent,
+    findingDetail,
     updateFinding: findingOperations.updateFinding,
     withdrawFinding: findingOperations.withdrawFinding,
     recordReport: findingOperations.recordReport,

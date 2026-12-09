@@ -9,6 +9,8 @@
  * and readable, as the briefs' Findings section lists it.
  */
 import {
+  findingContestedRequests,
+  findingContestedWords,
   findingOneLine,
   findingReportWords,
   type FindingDetailView,
@@ -168,10 +170,19 @@ export const ReadFindingOutcome = Schema.Struct({
   source_attempt_id: Schema.NullOr(Schema.String),
   /**
    * The observations the shown revision rests on, one line each: `- [id] outcome — line`
-   * with its goal when it is another goal's.
+   * with its goal when it is another goal's, and F5's contested mark when its attempt's
+   * result check was dismissed over a request it cites.
    */
   observations: Schema.Array(Schema.String),
-  /** Every revision, newest first: `revision N · author · what changed`. */
+  /**
+   * The shown revision's evidence ids that a contested observation's dismissed result check
+   * was over, one line each with the mark; empty when none is (F6a review 1, L3).
+   */
+  contested_requests: Schema.Array(Schema.String),
+  /**
+   * Newest first: the operator's withdrawal when there is one — its own line, not a
+   * revision — then every revision, `revision N · author · what changed`.
+   */
   history: Schema.Array(Schema.String),
 });
 
@@ -180,6 +191,10 @@ export const ReadFinding = Tool.make("read_finding", {
     "One finding of this target, whole: its claim, impact and limitations, the",
     "observations and proxy requests it rests on, whether the operator withdrew it,",
     "its report's state, and every revision with what each changed.",
+    "",
+    "An observation or request marked contested rests on a positive whose worker's",
+    "own result check was dismissed over that request: it still counts, but read why",
+    "before you build on it.",
     "",
     "current_revision is the one update_finding's base_revision must name. With",
     "revision, an older one is shown instead, read-only. Read-only.",
@@ -220,12 +235,26 @@ export const readFindingAnswer = (
   source_attempt_id: detail.finding.sourceAttemptId,
   observations: detail.observations.map(
     (observation) =>
-      `- [${observation.observationId}] ${observation.outcome}${observation.goalId === detail.finding.sourceGoal.goalId ? "" : ` (goal ${observation.goalId}${observation.goalEnded ? ", ended" : ""})`} — ${findingOneLine(observation.line, 300)}`,
+      `- [${observation.observationId}] ${observation.outcome}${observation.goalId === detail.finding.sourceGoal.goalId ? "" : ` (goal ${observation.goalId}${observation.goalEnded ? ", ended" : ""})`} — ${findingOneLine(observation.line, 300)}${observation.contested === undefined ? "" : ` · ${findingContestedWords(observation.contested)}`}`,
   ),
-  history: detail.history.map(
-    (revision) =>
-      `revision ${String(revision.revision)} · ${revision.author === "bit" ? "bit" : `planner, round ${revision.roundId ?? "?"}`} · ${findingOneLine(revision.whatChanged, 300)}`,
+  contested_requests: [
+    ...findingContestedRequests(detail.shown.evidenceIds, detail.observations),
+  ].map(
+    ([id, mark]) =>
+      `- ${id}, cited by ${mark.observationId}: ${findingContestedWords(mark.contested)}`,
   ),
+  history: [
+    // The withdrawal is its own line, never a revision (F6a review 1, L2).
+    ...(detail.finding.withdrawnAt === null
+      ? []
+      : [
+          `withdrawn by the operator · ${new Date(detail.finding.withdrawnAt).toISOString()} · "${findingOneLine(detail.finding.withdrawReason ?? "", 300)}" · not a revision: revision ${String(detail.finding.revision)} stays the current one`,
+        ]),
+    ...detail.history.map(
+      (revision) =>
+        `revision ${String(revision.revision)} · ${revision.author === "bit" ? "bit" : `planner, round ${revision.roundId ?? "?"}`} · ${findingOneLine(revision.whatChanged, 300)}`,
+    ),
+  ],
 });
 
 /* ── Handlers ──────────────────────────────────────────────────────────────── */
@@ -257,7 +286,7 @@ export const listFindingsHandler = (stores: TargetStores["Service"]) =>
       default:
         return yield* refusal(
           "unauthorized",
-          "list_findings is the goal agent's and a planner stage's, and this credential is neither; nothing was read",
+          "list_findings is the goal agent's and a planner stage's, and this credential is neither; nothing was read. Do not call it from this session: the findings you need are in your brief.",
         );
     }
     const args = pageArgs(input);
@@ -297,7 +326,7 @@ export const readFindingHandler = (stores: TargetStores["Service"]) =>
       default:
         return yield* refusal(
           "unauthorized",
-          "read_finding is a worker's, a planner stage's and the goal agent's, and this credential is none of those; nothing was read",
+          "read_finding is a worker's, a planner stage's and the goal agent's, and this credential is none of those; nothing was read. Do not call it from this session: work from what your brief gives you.",
         );
     }
     const revision = countArg(input.revision, 1);

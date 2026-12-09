@@ -917,7 +917,6 @@ export class App {
       }
     | undefined
   >(undefined);
-  /** Titles already read, by row key, which a refresh that asks for none keeps. */
   /** The target's findings (A13, A14, findings loop F6a), as the server last said. */
   readonly findings = new FindingsState(
     ((app: App) => ({
@@ -935,6 +934,7 @@ export class App {
       },
     }))(this),
   );
+  /** Titles already read, by row key, which a refresh that asks for none keeps. */
   #agentTitles = new Map<string, string>();
   /** The newest read of the list: an older answer that lands after it is dropped. */
   #agentSessionsRead = 0;

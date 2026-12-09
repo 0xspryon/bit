@@ -18,6 +18,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { FindingDetailView } from "@bit/contracts";
 import { Effect, Layer, ManagedRuntime, Redacted, Scope } from "effect";
 
 import { ControlPlaneEndpoint } from "../http/controlPlane";
@@ -30,6 +31,7 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { McpCredentials } from "./credentials";
+import { readFindingAnswer } from "./findingTools";
 import { McpCallCounter } from "./server";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-finding-tools-"));
@@ -399,6 +401,21 @@ describe("read_finding and update_finding", () => {
     expect(badIds.data["reason"]).toBe("unknown_ids");
   });
 
+  test("a withdrawn finding reads with its withdrawal as the newest history line (L2)", async () => {
+    await withStore((store) =>
+      store.withdrawFinding(TARGET, "F-2", "A duplicate of F-1."),
+    );
+    const read = await planner("read_finding", { finding_id: "F-2" });
+    expect(read.data["status"]).toBe("withdrawn");
+    const history = read.data["history"] as string[];
+    expect(history[0]).toStartWith("withdrawn by the operator · ");
+    expect(history[0]).toContain('"A duplicate of F-1."');
+    expect(history.slice(1)).toEqual([
+      "revision 1 · bit · Confirmed: its finding intent completed positive.",
+    ]);
+    expect(read.data["contested_requests"]).toEqual([]);
+  });
+
   test("a worker reads a finding, and is offered neither the list nor the write", async () => {
     const read = await callWith(workerUrl, workerToken, "read_finding", {
       finding_id: "F-2",
@@ -409,5 +426,108 @@ describe("read_finding and update_finding", () => {
       const offered = await callWith(workerUrl, workerToken, name, {});
       expect(offered.isError).toBe(true);
     }
+  });
+});
+
+/** A detail as the store answers it, for `read_finding`'s own lines (F6a review 1, L2, L3). */
+const detailOf = (over: {
+  readonly withdrawnAt?: number | null;
+  readonly withdrawReason?: string | null;
+}): FindingDetailView => {
+  const revision = (n: number, whatChanged: string) => ({
+    revision: n,
+    claim: "GET /api/invoices/{id} returns another account's invoice.",
+    impact: null,
+    limitations: null,
+    observationIds: ["obs-1", "obs-2"],
+    evidenceIds: ["5010", "5011", "6001"],
+    author: n === 1 ? ("bit" as const) : ("planner" as const),
+    roundId: n === 1 ? null : "rnd-1",
+    harnessSessionId: null,
+    whatChanged,
+    createdAt: 1,
+  });
+  return {
+    finding: {
+      findingId: "F-1",
+      number: 1,
+      claim: "GET /api/invoices/{id} returns another account's invoice.",
+      revision: 2,
+      createdAt: 1,
+      withdrawnAt: over.withdrawnAt ?? null,
+      withdrawReason: over.withdrawReason ?? null,
+      report: { state: "none", sourceRevision: null, needsOperator: false },
+      sourceGoal: { goalId: GOAL, title: "Isolation", ended: false },
+      sourceIntent: { intentId: "intent-a", question: "q" },
+      sourceAttemptId: "att-2",
+    },
+    shown: revision(2, "Limitation added."),
+    history: [revision(2, "Limitation added."), revision(1, "Confirmed.")],
+    report: null,
+    intent: {
+      intentId: "intent-a",
+      goalId: GOAL,
+      question: "q",
+      status: "completed_positive",
+    },
+    markers: [],
+    attempts: [],
+    observations: [
+      {
+        observationId: "obs-1",
+        goalId: GOAL,
+        goalTitle: "Isolation",
+        goalEnded: false,
+        intentId: "intent-a",
+        outcome: "positive",
+        line: "Bob's invoice came back to alice.",
+        contested: {
+          reason: "Request 5010 shows the caller's own invoice.",
+          decidedBy: "triager",
+          requestIds: ["5010"],
+        },
+      },
+      {
+        observationId: "obs-2",
+        goalId: GOAL,
+        goalTitle: "Isolation",
+        goalEnded: false,
+        intentId: "intent-a",
+        outcome: "positive",
+        line: "6001 returned account B's invoice.",
+      },
+    ],
+  };
+};
+
+describe("read_finding's lines", () => {
+  test("a withdrawal is its own history line, newest, with who, when and why — and not a revision (L2)", () => {
+    const at = Date.UTC(2026, 11, 9, 10, 30);
+    const answer = readFindingAnswer(
+      detailOf({ withdrawnAt: at, withdrawReason: "Known issue #4502." }),
+    );
+    expect(answer.history).toEqual([
+      'withdrawn by the operator · 2026-12-09T10:30:00.000Z · "Known issue #4502." · not a revision: revision 2 stays the current one',
+      "revision 2 · planner, round rnd-1 · Limitation added.",
+      "revision 1 · bit · Confirmed.",
+    ]);
+    expect(answer.current_revision).toBe(2);
+    // A live finding has no such line.
+    expect(readFindingAnswer(detailOf({})).history).toHaveLength(2);
+  });
+
+  test("a contested observation and the request its dismissed check was over carry the mark and the reason; the rest carry none (L3)", () => {
+    const answer = readFindingAnswer(detailOf({}));
+    const mark =
+      "contested by its attempt's result check: the triager dismissed the result its attempt ended with over request 5010 — \"Request 5010 shows the caller's own invoice.\"";
+    expect(answer.observations).toEqual([
+      `- [obs-1] positive — Bob's invoice came back to alice. · ${mark}`,
+      "- [obs-2] positive — 6001 returned account B's invoice.",
+    ]);
+    expect(answer.contested_requests).toEqual([
+      `- 5010, cited by obs-1: ${mark}`,
+    ]);
+    // Nothing is left out: the shown revision still names every id.
+    expect(answer.shown.evidence_ids).toEqual(["5010", "5011", "6001"]);
   });
 });
