@@ -10034,6 +10034,39 @@ describe("a fact check or a verification is Positive by its end's result alone (
     }
   });
 
+  test("an accepted report completes its finding intent at the worker's own step: a chain's next worker is never started (F6b-1)", async () => {
+    const world = newWorld();
+    try {
+      // Two workers: the chain's end would count the accepted report too, so only the
+      // step itself tells whether the acceptance completed the intent before worker 2.
+      const { intentId } = await kindIntent(world, "finding", 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      await onStore(world, (store) =>
+        acceptedReportFor(store, caller, ["185"]),
+      );
+      await release(world, started.harnessSessionId);
+      await until(
+        async () => ({
+          intent: await intentOf(world, intentId),
+          attempts: (await attemptsOf(world, intentId)).length,
+        }),
+        (now) => now.intent?.status !== "claimed" || now.attempts > 1,
+      );
+      expect((await intentOf(world, intentId))?.status).toBe(
+        "completed_positive",
+      );
+      expect((await attemptsOf(world, intentId)).map((row) => row.id)).toEqual([
+        started.attemptId,
+      ]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   /**
    * The reviewer's live route: the result's triage is running when the operator stops the
    * attempt. The attempt settles first; the cut-short check is then recorded pending.
