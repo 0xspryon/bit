@@ -1643,6 +1643,8 @@ describe("an observation its own attempt's result check contests is marked, not 
       reason:
         "185 shows the limit documented; no cited request shows it enforced.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
     });
     // It is not dismissed: it still counts, with its own triage as it was.
     expect((await read())?.triage?.status).toBe("valid");
@@ -1813,6 +1815,8 @@ describe("an observation its own attempt's result check contests is marked, not 
       reason:
         "185 shows the limit documented; no cited request shows it enforced.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
     });
     // The attempt it continued — the same worker, the same session, the same request:
     // marked too, and told which attempt's result check it was.
@@ -1930,6 +1934,8 @@ describe("the contested mark looks up the session's later attempts (F5 review 2,
       triageId: expect.any(String),
       reason: "185 shows it documented.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
       byAttemptId: resumed.attemptId,
     });
   });
@@ -1995,6 +2001,8 @@ describe("the contested mark looks up the session's later attempts (F5 review 2,
       triageId: expect.any(String),
       reason: "185 shows it documented.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
     });
     // Two reopens back and one: the same session, so the same mark, naming the third.
     for (const earlier of [one, two])
