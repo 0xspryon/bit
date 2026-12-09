@@ -3,21 +3,16 @@
  * loop F6a), as the store reads and writes them. Spread into {@link ObservationStore} like
  * the facts and the planner channels, on the target's one connection.
  *
- * ## Where a finding comes from (F6a)
+ * ## Where a finding comes from (F6b-1)
  *
- * A finding intent that completes Positive — its chain ended on positive observations that
- * survived triage — stores **revision 1** of a finding, in the transaction that settles the
- * intent ({@link storeConfirmedFinding}, called from `workerChainStore.endChain` and nowhere
- * else, so F6b moves one call to report acceptance). Claim: the intent's own claim.
- * Observations: the positives it rests on. Evidence: the requests they cite. Impact and
- * limitations: null, not written yet.
- *
- * **At most once per settling.** The call runs only when `endChain`'s own `UPDATE` moved the
- * intent from claimed to `completed_positive`, in the same transaction — a replay, a restart's
- * sweep or a re-delivery of the step finds the intent no longer claimed and writes nothing —
- * and the file holds the rule too: `UNIQUE (source_intent_id, source_settled_at)`, with the
- * insert a no-op on conflict. A finding intent reopened and confirmed again settles again,
- * at a later time, and makes a new finding: duplicates are allowed.
+ * A worker's report on a finding intent, accepted: `reportStore.ts` stores **revision 1** of
+ * the finding and its report in the transaction that accepts the report. Claim, impact and
+ * limitations: the report's. Observations: the counted positives of the worker's session.
+ * Evidence: the requests the report cites. Once per report (`findings.source_report_id` is
+ * unique); the file still holds `UNIQUE (source_intent_id, source_settled_at)`, the
+ * acceptance's time. A finding intent reopened and confirmed again by another report makes
+ * a new finding: duplicates are allowed. (F6a stored revision 1 when the intent completed
+ * Positive; that trigger is gone.)
  *
  * ## Revisions
  *
@@ -28,8 +23,8 @@
  * (DECISIONS §16: a qualification recorded meanwhile is never overwritten). Withdrawal
  * ({@link withdrawFinding}, the operator's) is stored on the finding and is not a revision.
  *
- * Reports ({@link recordReport}) are written by tests and fixtures until F6b; a report's
- * staleness is derived (`findingReportState`), never stored.
+ * A report's row is written at acceptance ({@link recordReport} stays for tests and
+ * fixtures); its staleness is derived (`findingReportState`), never stored.
  */
 import {
   type FindingAttemptView,
@@ -549,151 +544,6 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     return view;
   });
 
-  /* ── Revision 1: a confirmed finding intent ────────────────────────────── */
-
-  const SourceIntent = Schema.Struct({
-    target_id: Schema.String,
-    goal_id: Schema.String,
-    kind: Schema.String,
-    question: Schema.String,
-    status: Schema.String,
-  });
-  const sourceIntent = SqlSchema.findOneOption({
-    Request: Schema.String,
-    Result: SourceIntent,
-    execute: (intentId) =>
-      sql`SELECT target_id, goal_id, kind, question, status FROM intents
-           WHERE id = ${intentId}`,
-  });
-
-  const PositiveRow = Schema.Struct({
-    id: Schema.String,
-    attempt_id: Schema.String,
-    ended: Schema.Int,
-  });
-  /** The positives standing in the intent's last run, by sequence. */
-  const lastRunPositives = SqlSchema.findAll({
-    Request: Schema.String,
-    Result: PositiveRow,
-    execute: (intentId) =>
-      sql`SELECT o.id AS id, o.attempt_id AS attempt_id,
-                 (attempts.end_at IS NOT NULL) AS ended
-            FROM counted_observations AS o
-            JOIN attempts ON attempts.id = o.attempt_id
-           WHERE o.intent_id = ${intentId} AND o.outcome = 'positive'
-             AND attempts.chain_run = (SELECT MAX(chain_run) FROM attempts
-                                        WHERE intent_id = ${intentId})
-           ORDER BY o.sequence`,
-  });
-
-  const ConfirmingRow = Schema.Struct({ id: Schema.String });
-  /** The newest attempt of the last run that its worker ended Positive. */
-  const positiveEnd = SqlSchema.findOneOption({
-    Request: Schema.String,
-    Result: ConfirmingRow,
-    execute: (intentId) =>
-      sql`SELECT id FROM attempts
-           WHERE intent_id = ${intentId} AND end_verdict = 'positive'
-             AND chain_run = (SELECT MAX(chain_run) FROM attempts
-                               WHERE intent_id = ${intentId})
-           ORDER BY end_at DESC, started_at DESC LIMIT 1`,
-  });
-
-  const RequestRow = Schema.Struct({ caido_id: Schema.String });
-
-  const NextNumber = Schema.Struct({ next: Schema.Int });
-  const nextNumber = SqlSchema.findOne({
-    Request: Schema.Void,
-    Result: NextNumber,
-    execute: () =>
-      sql`SELECT COALESCE(MAX(number), 0) + 1 AS next FROM findings`,
-  });
-
-  /**
-   * Stores revision 1 of a finding for a finding intent that has just completed Positive,
-   * **in the caller's transaction** — `endChain`'s, the one that moved the intent — and
-   * answers the finding's id, or `undefined` when nothing was stored: the intent is not a
-   * finding intent or not `completed_positive`, or this settling already made one.
-   *
-   * `settledAt` is the settling's own time, the intent's `completed_at`: with the intent it
-   * is the settling's identity, which the file holds unique.
-   */
-  const storeConfirmedFinding = Effect.fnUntraced(function* (input: {
-    readonly intentId: string;
-    readonly settledAt: number;
-  }) {
-    const found = yield* inTx(sourceIntent(input.intentId));
-    if (Option.isNone(found)) return undefined;
-    const intent = found.value;
-    if (intent.kind !== "finding" || intent.status !== "completed_positive")
-      return undefined;
-    const positives = yield* inTx(lastRunPositives(input.intentId));
-    // The positives of attempts its workers ended, as the brief's "confirmed by" reads them
-    // (`intentResultOf`); a run whose positives no end covers falls back to all of them.
-    const ended = positives.filter((positive) => positive.ended === 1);
-    const resting = ended.length > 0 ? ended : positives;
-    const observationIds = distinct(resting.map((positive) => positive.id));
-    const confirming = yield* inTx(positiveEnd(input.intentId));
-    const sourceAttemptId = Option.isSome(confirming)
-      ? confirming.value.id
-      : (resting.at(-1)?.attempt_id ?? null);
-    const evidenceIds: string[] = [];
-    for (const observationId of observationIds) {
-      const requests = yield* inTx(
-        SqlSchema.findAll({
-          Request: Schema.String,
-          Result: RequestRow,
-          execute: (id) =>
-            sql`SELECT caido_id FROM observation_requests
-                 WHERE observation_id = ${id} ORDER BY position`,
-        })(observationId),
-      );
-      evidenceIds.push(...requests.map((request) => request.caido_id));
-    }
-    const number = (yield* inTx(nextNumber(undefined))).next;
-    const findingId = `F-${String(number)}`;
-    const inserted = yield* inTx(sql<{ id: string }>`INSERT INTO findings (
-          id, number, target_id, source_goal_id, source_intent_id, source_attempt_id,
-          source_settled_at, revision, created_at
-        ) VALUES (
-          ${findingId}, ${number}, ${intent.target_id}, ${intent.goal_id},
-          ${input.intentId}, ${sourceAttemptId}, ${input.settledAt}, 1, ${input.settledAt}
-        )
-        ON CONFLICT (source_intent_id, source_settled_at) DO NOTHING
-        RETURNING id`);
-    if (inserted.length === 0) return undefined;
-    yield* inTx(sql`INSERT INTO finding_revisions (
-          finding_id, revision, claim, impact, limitations, observation_ids, evidence_ids,
-          author, what_changed, created_at
-        ) VALUES (
-          ${findingId}, 1, ${intent.question}, NULL, NULL,
-          ${JSON.stringify(observationIds)}, ${JSON.stringify(distinct(evidenceIds))},
-          'bit', ${"Confirmed: its finding intent completed positive."}, ${input.settledAt}
-        )`);
-    yield* inTx(
-      deps.appendEvent({
-        kind: "finding.stored",
-        targetId: intent.target_id,
-        callerScope: null,
-        intentId: input.intentId,
-        attemptId: null,
-        operation: "store_finding",
-        operationId: null,
-        subjectId: findingId,
-        payload: {
-          findingId,
-          goalId: intent.goal_id,
-          intentId: input.intentId,
-          attemptId: sourceAttemptId,
-          claim: intent.question,
-          observationIds,
-        },
-        recordedAt: input.settledAt,
-      }),
-    );
-    return findingId;
-  });
-
   /* ── The planner's update ──────────────────────────────────────────────── */
 
   const selectReceipt = SqlSchema.findOneOption({
@@ -1071,7 +921,6 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     findingSummaries,
     findingsForTarget,
     findingDetail,
-    storeConfirmedFinding,
     updateFinding,
     withdrawFinding,
     recordReport,

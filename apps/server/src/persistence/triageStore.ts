@@ -429,8 +429,11 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
   );
 
   /**
-   * How many positives of an intent nobody has checked yet: running or pending. While it
-   * is not zero the intent cannot reach an outcome.
+   * What of an intent nobody has finished checking yet: a positive whose triage is running
+   * or pending, and — findings loop F6b-1 — a report still under review or waiting for the
+   * operator (`report: true`; its id in `triageId`). While there is one the intent cannot
+   * reach an outcome: a report's verdict decides whether a finding intent is confirmed,
+   * even when its worker is gone.
    */
   const uncheckedPositives = Effect.fn("ObservationStore.uncheckedPositives")(
     function* (intentId: string) {
@@ -438,14 +441,21 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         sql<{
           id: string;
           observation_id: string | null;
-        }>`SELECT id, observation_id
+          report: number;
+        }>`SELECT id, observation_id, 0 AS report, created_at
             FROM observation_triage
             WHERE intent_id = ${intentId} AND status IN ('running', 'pending')
-            ORDER BY created_at, id`,
+          UNION ALL
+          SELECT id, NULL AS observation_id, 1 AS report, created_at
+            FROM report_submissions
+            WHERE intent_id = ${intentId}
+              AND state IN ('received', 'triaging', 'reviewing', 'review_failed')
+          ORDER BY created_at, id`,
       );
       return rows.map((row) => ({
         triageId: row.id,
         observationId: row.observation_id,
+        report: Number(row.report) === 1,
       }));
     },
   );
@@ -1096,10 +1106,15 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
     function* (intentId: string, leaveKinds: readonly string[]) {
       return yield* transaction(
         Effect.gen(function* () {
+          // A report under review holds it too (findings loop F6b-1).
           const unchecked = yield* sql<{ id: string }>`SELECT id
               FROM observation_triage
               WHERE intent_id = ${intentId} AND status IN ('running', 'pending')
-              LIMIT 1`;
+            UNION ALL
+            SELECT id FROM report_submissions
+              WHERE intent_id = ${intentId}
+                AND state IN ('received', 'triaging', 'reviewing', 'review_failed')
+            LIMIT 1`;
           if (unchecked.length > 0) return undefined;
           const last = yield* sql<{
             kind: string;

@@ -5109,7 +5109,17 @@ const make = Effect.fnUntraced(function* (options?: {
               payload: {
                 chainRun: intent.chainRun,
                 index: attempt.chain_index,
-                triages: unchecked.map((each) => each.triageId),
+                triages: unchecked
+                  .filter((each) => !each.report)
+                  .map((each) => each.triageId),
+                // Reports still under review (findings loop F6b-1).
+                ...(unchecked.some((each) => each.report)
+                  ? {
+                      reports: unchecked
+                        .filter((each) => each.report)
+                        .map((each) => each.triageId),
+                    }
+                  : {}),
                 observations: unchecked.flatMap((each) =>
                   each.observationId === null ? [] : [each.observationId],
                 ),
@@ -5163,6 +5173,20 @@ const make = Effect.fnUntraced(function* (options?: {
           )
         )
           return yield* holdForTriage;
+        /*
+         * A report of the intent still under review, or waiting for the operator (findings
+         * loop F6b-1), holds it whatever the attempt came to — a worker gone, stopped or
+         * wound down while its report was reviewed: the verdict decides whether the intent
+         * is confirmed. Once the report settles, the review service tells the chain, the
+         * claim goes back to this attempt and this step runs again.
+         */
+        if (unchecked.some((each) => each.report)) return yield* holdForTriage;
+        // A finding intent is confirmed by its worker's accepted report (F6b-1), whether or
+        // not the worker ended Positive after it.
+        const acceptedReport =
+          intent.kind === "finding"
+            ? yield* store.acceptedReportOfSession(attempt.id)
+            : undefined;
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
         if (
@@ -5182,12 +5206,14 @@ const make = Effect.fnUntraced(function* (options?: {
         //    does only for a worker that never called end_attempt (the fallback, after its
         //    one reminder): with an end, the verdict is what counts.
         if (
-          !voided &&
-          (ended?.verdict === "positive" ||
-            // Never for a fact check or a verification (F5 review 1, F1): there a positive
-            // observation is knowledge, and only an end's result confirms anything.
-            (ended === undefined &&
-              unendedOutcomes(intent.kind, outcomes).includes("positive")))
+          acceptedReport !== undefined ||
+          (!voided &&
+            (ended?.verdict === "positive" ||
+              // Never for a fact check, a verification or a finding (F5 review 1, F1;
+              // F6b-1): there a positive observation is knowledge, and only an end's
+              // result — a finding's, its accepted report — confirms anything.
+              (ended === undefined &&
+                unendedOutcomes(intent.kind, outcomes).includes("positive"))))
         ) {
           if (unchecked.length > 0) return yield* holdForTriage;
           // A summary taken while its positive waited for triage is kept (findings loop F4).
@@ -5196,9 +5222,11 @@ const make = Effect.fnUntraced(function* (options?: {
               state: "not_asked",
               summary: null,
               reason:
-                ended === undefined
-                  ? "it recorded a positive result, which completed the intent"
-                  : "it ended the attempt Positive, which completed the intent",
+                acceptedReport !== undefined && ended?.verdict !== "positive"
+                  ? `its report ${acceptedReport.reportId} was accepted, which completed the intent`
+                  : ended === undefined
+                    ? "it recorded a positive result, which completed the intent"
+                    : "it ended the attempt Positive, which completed the intent",
             });
           // Workers before it that failed or were skipped are said, as the end of a
           // chain says them (5a review 4, nit 4): "1 of 2 workers ran; worker 1 failed".

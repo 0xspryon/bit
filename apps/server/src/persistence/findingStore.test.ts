@@ -9,11 +9,10 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { withMarkerIds } from "@bit/contracts";
 import { Effect } from "effect";
 
-import { makeFindingOperations } from "./findingStore";
 import { multiCaseInput } from "./fixtures";
-import { sqliteLayer } from "./sql";
 import {
   ObservationStore,
   callerScopeOf,
@@ -131,9 +130,121 @@ const positive = (operationId: string, caidoIds: readonly string[]) =>
     })),
   });
 
+/** What the reports in these tests say beside the intent's claim. */
+const IMPACT = "Any signed-in customer reads every other customer's invoices.";
+const LIMITATIONS = "Only GET was tried.";
+
+/** The intent's two markers: P1 present, N1 its negative control. */
+const withMarkers = (path: string, intentId: string) =>
+  raw(
+    path,
+    `INSERT OR IGNORE INTO finding_intent_markers (intent_id, position, kind, text)
+     VALUES (?, 0, 'present', 'Another account''s invoice comes back'),
+            (?, 1, 'negative_control', 'The owner reads their own invoice')`,
+    intentId,
+    intentId,
+  );
+
+let reports = 0;
 /**
- * One run of a finding intent that ends Positive: the attempt claims it, records a positive
- * citing `caidoIds`, ends Positive and settles; the chain then completes the intent.
+ * The attempt's report on its finding intent — citing `caidoIds`, the claim the intent's
+ * own — through triage and review to acceptance (findings loop F6b-1). Answers the finding
+ * acceptance stored, or `undefined` when the report was refused (not a finding intent).
+ */
+const acceptReport = (
+  store: Store,
+  path: string,
+  attemptId: string,
+  caidoIds: readonly string[],
+  intentId = INTENT,
+) =>
+  Effect.gen(function* () {
+    reports += 1;
+    const reportId = `rpt_${String(reports)}`;
+    // One result per marker the intent declares: present seen, absent not, control held.
+    const declared = yield* Effect.sync(() => {
+      const db = new Database(path);
+      try {
+        return db
+          .query(
+            `SELECT kind, text FROM finding_intent_markers WHERE intent_id = ?
+             ORDER BY position`,
+          )
+          .all(intentId) as {
+          kind: "present" | "absent" | "negative_control";
+          text: string;
+        }[];
+      } finally {
+        db.close();
+      }
+    });
+    const begun = yield* Effect.result(
+      store.beginReport(
+        callerFor(attemptId, intentId),
+        {
+          operationId: `op-report-${reportId}`,
+          claim: CLAIM,
+          impact: IMPACT,
+          limitations: LIMITATIONS,
+          markerResults: withMarkerIds(declared).map((marker) => ({
+            marker: marker.id,
+            result: marker.kind === "absent" ? "not_observed" : "observed",
+            requestIds: [...caidoIds],
+          })),
+          citedRequests: caidoIds,
+          reportBody: "## Steps",
+          proofPaths: [],
+        },
+        {
+          reportId,
+          snapshotFolder: `/fleet/reports/${reportId}`,
+          proofFiles: [],
+          harnessSessionId: null,
+        },
+      ),
+    );
+    if (begun._tag === "Failure") return undefined;
+    for (const [stage, verdict] of [
+      ["triage", "valid"],
+      ["review", "accepted"],
+    ] as const) {
+      const runId = `${reportId}-${stage}`;
+      yield* store.startReportRun({
+        runId,
+        reportId,
+        stage,
+        trigger: "submit",
+        definitionId: null,
+        harnessSessionId: null,
+        instanceId: null,
+        driver: null,
+        providerId: null,
+        modelId: null,
+        model: null,
+        thinking: null,
+      });
+      yield* store.recordReportRunVerdict({
+        runId,
+        reportId,
+        verdict,
+        reason: "Shown.",
+        cause: null,
+      });
+      yield* store.finishReportRun(runId);
+      const move = yield* store.settleReportRun(
+        runId,
+        (findingId) => `/work/findings/${findingId}/proofs`,
+      );
+      if (move.findingId !== null) return move.findingId;
+    }
+    return undefined;
+  });
+
+/**
+ * One run of a finding intent its worker confirms (findings loop F6b-1): the attempt claims
+ * it, records a positive citing `caidoIds`, has its report accepted — which stores the
+ * finding — ends Positive and settles; the chain then completes the intent. With `status`
+ * `completed_negative` the worker reports nothing and the intent completes Negative.
  */
 const confirmRun = (
   store: Store,
@@ -149,6 +260,7 @@ const confirmRun = (
 ) =>
   Effect.gen(function* () {
     const intentId = input.intentId ?? INTENT;
+    const caidoIds = input.caidoIds ?? ["5010", "5012"];
     yield* seed(store, input.attemptId, {
       intentId,
       ...(input.run === undefined ? {} : { run: input.run }),
@@ -159,15 +271,23 @@ const confirmRun = (
       input.kind ?? "finding",
       intentId,
     );
+    yield* withMarkers(path, intentId);
     yield* store.claimIntent(HOST, intentId, input.attemptId);
     const recorded = yield* store.recordObservation(
       callerFor(input.attemptId, intentId),
-      positive(`op-${input.attemptId}`, input.caidoIds ?? ["5010", "5012"]),
+      positive(`op-${input.attemptId}`, caidoIds),
     );
+    const positiveRun =
+      (input.status ?? "completed_positive") === "completed_positive";
+    const findingId = positiveRun
+      ? yield* acceptReport(store, path, input.attemptId, caidoIds, intentId)
+      : undefined;
     yield* raw(
       path,
-      `UPDATE attempts SET end_at = 1, end_verdict = 'positive',
+      `UPDATE attempts SET end_at = 1, end_verdict = ?, end_result = ?,
          end_marker_results = ? WHERE id = ?`,
+      positiveRun ? "positive" : "negative",
+      positiveRun ? "confirmed" : "markers_absent",
       JSON.stringify([
         { marker: "P1", result: "observed", note: "req 5012" },
         { marker: "N1", result: "observed", note: null },
@@ -182,7 +302,10 @@ const confirmRun = (
       kind: "intent.completed",
       payload: { chainRun: input.run ?? 1 },
     });
-    return { ended, observationId: recorded.observationId };
+    return {
+      ended: { ...ended, findingId },
+      observationId: recorded.observationId,
+    };
   });
 
 const round = (roundId: string, fence = 0): RoundCaller => ({
@@ -212,8 +335,8 @@ const findingEvents = (store: Store) =>
       .map((event) => `${event.kind}:${event.subjectId}`),
   );
 
-describe("revision 1: a finding intent confirmed", () => {
-  test("completing Positive stores revision 1 — the intent's claim, its positives and their requests, impact and limitations empty — once", async () => {
+describe("revision 1: a finding intent's report accepted", () => {
+  test("an accepted report stores revision 1 — its claim, impact and limitations, its worker's positives and the requests it cites — once", async () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
@@ -251,7 +374,8 @@ describe("revision 1: a finding intent confirmed", () => {
       revision: 1,
       withdrawnAt: null,
       withdrawReason: null,
-      report: { state: "none", sourceRevision: null, needsOperator: false },
+      // The report acceptance stored with it.
+      report: { state: "current", sourceRevision: 1, needsOperator: false },
       sourceGoal: { goalId: GOAL, title: "Account isolation", ended: false },
       sourceIntent: { intentId: INTENT, question: CLAIM },
       sourceAttemptId: "att-1",
@@ -259,8 +383,8 @@ describe("revision 1: a finding intent confirmed", () => {
     expect(read.detail?.shown).toMatchObject({
       revision: 1,
       claim: CLAIM,
-      impact: null,
-      limitations: null,
+      impact: IMPACT,
+      limitations: LIMITATIONS,
       observationIds: [read.observationId],
       evidenceIds: ["5010", "5012"],
       author: "bit",
@@ -299,52 +423,63 @@ describe("revision 1: a finding intent confirmed", () => {
     }
   });
 
-  test("the store step guards itself: a repeated settling is a quiet no-op, and an intent not completed Positive stores none", async () => {
-    // `endChain` calls this only on a Positive end and only once per claim; these call it
-    // directly, so each of its own two guards is checked without the chain's in front of it.
+  test("the intent's completion stores none: a settling with no accepted report, Positive or not, makes no finding", async () => {
+    // F6a stored revision 1 when a finding intent completed Positive. That trigger is gone
+    // (F6b-1): an intent completed Positive with no report of it accepted stores nothing.
     const path = newDatabasePath();
-    await onStore(path, (store) =>
-      confirmRun(store, path, { attemptId: "att-1" }),
-    );
-    const before = new Database(path);
-    const settledAt = (
-      before
-        .query(`SELECT source_settled_at FROM findings WHERE id = 'F-1'`)
-        .get() as { source_settled_at: number }
-    ).source_settled_at;
-    before.close();
-    const read = await Effect.runPromise(
+    const read = await onStore(path, (store) =>
       Effect.gen(function* () {
-        const operations = yield* makeFindingOperations({
-          appendEvent: () => Effect.void,
-        });
-        const replayed = yield* operations.storeConfirmedFinding({
-          intentId: INTENT,
-          settledAt,
-        });
+        yield* seed(store, "att-1");
         yield* raw(
           path,
-          `UPDATE intents SET status = 'completed_negative' WHERE id = ?`,
+          `UPDATE intents SET kind = 'finding' WHERE id = ?`,
           INTENT,
         );
-        const negative = yield* operations.storeConfirmedFinding({
+        yield* store.claimIntent(HOST, INTENT, "att-1");
+        yield* store.recordObservation(
+          callerFor("att-1"),
+          positive("op-1", ["5010"]),
+        );
+        yield* raw(
+          path,
+          `UPDATE attempts SET end_at = 1, end_verdict = 'positive', end_result = 'confirmed'
+           WHERE id = 'att-1'`,
+        );
+        yield* store.settleAttempt("att-1", "succeeded");
+        yield* store.endChain({
           intentId: INTENT,
-          settledAt: settledAt + 1,
+          heldBy: "att-1",
+          status: "completed_positive",
+          kind: "intent.completed",
+          payload: { chainRun: 1 },
         });
-        return { replayed, negative };
-      }).pipe(Effect.provide(sqliteLayer(path)), Effect.orDie),
+        return {
+          summaries: yield* store.findingSummaries(T),
+          events: yield* findingEvents(store),
+        };
+      }),
     );
-    expect(read.replayed).toBeUndefined();
-    expect(read.negative).toBeUndefined();
-    const db = new Database(path);
-    try {
-      expect(
-        (db.query(`SELECT count(*) AS n FROM findings`).get() as { n: number })
-          .n,
-      ).toBe(1);
-    } finally {
-      db.close();
-    }
+    expect(read.summaries).toEqual([]);
+    expect(read.events).toEqual([]);
+  });
+
+  test("a report is accepted once: settling its review run again stores no second finding", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        const { ended } = yield* confirmRun(store, path, {
+          attemptId: "att-1",
+        });
+        const again = yield* store.settleReportRun(
+          "rpt_" + String(reports) + "-review",
+          (findingId) => `/work/findings/${findingId}/proofs`,
+        );
+        return { ended, again, summaries: yield* store.findingSummaries(T) };
+      }),
+    );
+    expect(read.ended.findingId).toBe("F-1");
+    expect(read.again).toMatchObject({ moved: false, findingId: "F-1" });
+    expect(read.summaries).toHaveLength(1);
   });
 
   test("an exploration intent, and a finding intent that completed Negative, store none", async () => {
@@ -443,19 +578,10 @@ describe("revision 1 leaves out what does not confirm it", () => {
           callerFor("att-1"),
           positive("op-kept", ["5010"]),
         );
-        yield* raw(
-          path,
-          `UPDATE attempts SET end_at = 1, end_verdict = 'positive' WHERE id = ?`,
-          "att-1",
-        );
-        yield* store.settleAttempt("att-1", "succeeded");
-        const ended = yield* store.endChain({
-          intentId: INTENT,
-          heldBy: "att-1",
-          status: "completed_positive",
-          kind: "intent.completed",
-          payload: { chainRun: 1 },
-        });
+        yield* withMarkers(path, INTENT);
+        const ended = {
+          findingId: yield* acceptReport(store, path, "att-1", ["5010"]),
+        };
         yield* openRound(store, "rnd-1");
         const named = yield* refusalOf(
           store.updateFinding(round("rnd-1"), {
@@ -483,7 +609,7 @@ describe("revision 1 leaves out what does not confirm it", () => {
     expect(read.named.detail).toContain("dismissed by triage");
   });
 
-  test("an earlier worker of the run that never ended is not part of it beside the worker that ended Positive", async () => {
+  test("an earlier worker of the run that never ended is not part of it beside the worker whose report was accepted", async () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
@@ -511,19 +637,10 @@ describe("revision 1 leaves out what does not confirm it", () => {
           callerFor("att-2"),
           positive("op-confirming", ["6001"]),
         );
-        yield* raw(
-          path,
-          `UPDATE attempts SET end_at = 3, end_verdict = 'positive' WHERE id = ?`,
-          "att-2",
-        );
-        yield* store.settleAttempt("att-2", "succeeded");
-        const ended = yield* store.endChain({
-          intentId: INTENT,
-          heldBy: "att-2",
-          status: "completed_positive",
-          kind: "intent.completed",
-          payload: { chainRun: 1 },
-        });
+        yield* withMarkers(path, INTENT);
+        const ended = {
+          findingId: yield* acceptReport(store, path, "att-2", ["6001"]),
+        };
         return {
           ended,
           unendedId: unended.observationId,
@@ -544,8 +661,10 @@ describe("revision 1 leaves out what does not confirm it", () => {
 /**
  * F5's contested mark, carried (F6a review 1, L3, ruled: carry the mark). The reviewer's
  * probe P1: worker 1's positive was triaged valid, but the result its session ended with was
- * dismissed over request 5010; worker 2 confirmed on its own request. Revision 1 rests on
- * both, as F5 counts both — and says which one, and which request, is contested.
+ * dismissed over request 5010; worker 2, carrying on that session, confirmed on its own
+ * request and its report was accepted (F6b-1: a finding rests on its reporting session's
+ * positives). Revision 1 rests on both — and says which one, and which request, is
+ * contested.
  */
 describe("a finding that rests on a contested positive says so", () => {
   test("the observation and the request its dismissed result check was over carry the mark and the reason; the other carries none", async () => {
@@ -601,6 +720,11 @@ describe("a finding that rests on a contested positive says so", () => {
           REASON,
         );
         yield* seed(store, "att-2", { index: 1 });
+        // Worker 2 carries on worker 1's session (a Resume): its report rests on both.
+        yield* raw(
+          path,
+          `UPDATE attempts SET continues_attempt_id = 'att-1' WHERE id = 'att-2'`,
+        );
         yield* store.claimIntent(HOST, INTENT, "att-2", {
           _tag: "handover",
           from: "att-1",
@@ -610,19 +734,8 @@ describe("a finding that rests on a contested positive says so", () => {
           callerFor("att-2"),
           positive("op-a2", ["6001"]),
         );
-        yield* raw(
-          path,
-          `UPDATE attempts SET end_at = 3, end_verdict = 'positive' WHERE id = ?`,
-          "att-2",
-        );
-        yield* store.settleAttempt("att-2", "succeeded");
-        yield* store.endChain({
-          intentId: INTENT,
-          heldBy: "att-2",
-          status: "completed_positive",
-          kind: "intent.completed",
-          payload: { chainRun: 1 },
-        });
+        yield* withMarkers(path, INTENT);
+        yield* acceptReport(store, path, "att-2", ["5010", "5011", "6001"]);
         return {
           one: one.observationId,
           two: two.observationId,
@@ -711,7 +824,7 @@ describe("update_finding: the revision moves only on report-relevant content", (
     });
     expect(read.detail?.history.map((each) => each.revision)).toEqual([2, 1]);
     // The old revision opens as it was.
-    expect(read.old).toMatchObject({ revision: 1, limitations: null });
+    expect(read.old).toMatchObject({ revision: 1, limitations: LIMITATIONS });
     expect(read.events).toEqual(["finding.stored:F-1", "finding.updated:F-1"]);
   });
 

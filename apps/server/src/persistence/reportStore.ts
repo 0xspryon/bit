@@ -1625,7 +1625,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
  * cited requests, or `undefined`:
  *
  * - each names a declared marker, once, and every declared marker has one;
- * - at least one present marker is `observed` — that is what a finding confirms;
+ * - at least one present marker is `observed` — that is what a finding confirms — when
+ *   the intent declares one;
  * - an `observed` or `not_observed` result names the requests that show it, and every
  *   request it names is among `cited_requests`.
  */
@@ -1659,7 +1660,9 @@ export const reportMarkerProblem = (
         (marker) => marker.id === each.marker && marker.kind === "present",
       ),
   );
-  if (!presentSeen)
+  // An intent that declares no present marker (one made before markers) is not held to it.
+  const presentDeclared = declared.some((marker) => marker.kind === "present");
+  if (presentDeclared && !presentSeen)
     return `no present marker is 'observed' in marker_results, and a report confirms a claim by one. If you saw none, the claim is not confirmed: end your attempt as your task says. ${NOT_RECORDED}`;
   const citedIds = new Set(cited);
   for (const each of results) {

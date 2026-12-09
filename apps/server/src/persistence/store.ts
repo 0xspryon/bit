@@ -1982,6 +1982,28 @@ const constraintIdOf = (input: EndAttemptInput): string | null => {
   return id === "" ? null : id;
 };
 
+/**
+ * Why a finding intent's Positive end was refused (findings loop F6b-1): no accepted report
+ * of the worker's session. Names the newest report when there is one, and what to do.
+ */
+export const positiveFindingEndRefusal = (
+  newest: { readonly id: string; readonly state: string } | undefined,
+): string => {
+  const still = "Nothing was recorded: your attempt is still running";
+  if (newest === undefined)
+    return `a finding intent ends Positive only on a report bit's reviewer accepted, and you have submitted none. ${still}. Export your proofs into proofs/, call submit_report, then await_report_verdict; end Positive once it answers accepted`;
+  switch (newest.state) {
+    case "received":
+    case "triaging":
+    case "reviewing":
+      return `a finding intent ends Positive only on an accepted report, and your report ${newest.id} is still under review. ${still}. Call await_report_verdict with report_id '${newest.id}' and end Positive once it answers accepted`;
+    case "review_failed":
+      return `a finding intent ends Positive only on an accepted report, and your report ${newest.id} is waiting for the operator: its review failed. ${still}. Call await_report_verdict with report_id '${newest.id}' for the operator's decision`;
+    default:
+      return `a finding intent ends Positive only on an accepted report, and your report ${newest.id} was ${newest.state}. ${still}. Fix what its verdict says and submit_report again under a new operation_id, or end negative or inconclusive if the claim does not hold`;
+  }
+};
+
 const hashRequest = (
   caller: CallerContext | HostContext,
   input: unknown,
@@ -3199,9 +3221,9 @@ const makeStore = Effect.fnUntraced(function* () {
     // Outside a chain (an attempt seeded directly, a refused start's give-back) the rule is
     // a chain of one: a `succeeded` attempt with observations under the intent completes it
     // with the derived outcome; anything else returns it to `open`.
-    // A finding intent completed Positive here stores **no finding** (F6a review 1, n9): the
-    // store is `endChain`'s alone (`findingStore.storeConfirmedFinding`). Only fixtures and
-    // spikes reach this path — the supervisor starts every attempt in a chain.
+    // A finding intent completed Positive here stores **no finding**: a finding is stored
+    // only when a report of it is accepted (`reportStore.ts`, findings loop F6b-1). Only
+    // fixtures and spikes reach this path — the supervisor starts every attempt in a chain.
     const released = yield* sql<{ id: string }>`UPDATE intents
       SET status = CASE
             WHEN ${settledStatus} = 'succeeded' AND EXISTS (
@@ -3573,7 +3595,6 @@ const makeStore = Effect.fnUntraced(function* () {
   /** One intent's worker chain (`workerChainStore.ts`, goal-loop slice 5a). */
   const workerChainOperations = yield* makeWorkerChainOperations({
     appendEvent,
-    storeConfirmedFinding: findingOperations.storeConfirmedFinding,
   });
   /** A goal's goal-agent sessions, critical actions and worker messages (slice 6a). */
   const goalSessionOperations = yield* makeGoalSessionOperations({
@@ -5266,6 +5287,29 @@ const makeStore = Effect.fnUntraced(function* () {
             "a positive verdict needs at least one positive observation recorded in this attempt, and it has none. Record the observation that confirms the claim with record_observation first, or end with negative or inconclusive. Nothing was recorded",
         });
       }
+      /*
+       * A finding intent is confirmed only by a report bit's reviewer accepted (findings
+       * loop F6b-1): a Positive end needs one, of this worker's session. The refusal names
+       * the report still under review, or says to submit one. A wind-down's end without a
+       * verdict, a Negative and an Inconclusive end are not held to it.
+       */
+      if (facts.kind === "finding") {
+        const reports = yield* sql<{
+          id: string;
+          state: string;
+        }>`SELECT id, state FROM report_submissions
+            WHERE attempt_id IN ${sql.in(yield* sessionAttempts(worker.attemptId))}
+            ORDER BY (state = 'accepted') DESC, created_at DESC, id DESC`.pipe(
+          Effect.mapError(asDatabaseError("transaction")),
+        );
+        const newest = reports[0];
+        if (newest?.state !== "accepted") {
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: positiveFindingEndRefusal(newest),
+          });
+        }
+      }
     }
     const result = endResultOf(resultInput);
     /*
@@ -5353,11 +5397,15 @@ const makeStore = Effect.fnUntraced(function* () {
     // Positives of the intent nobody has checked yet (findings loop F4) — and a positive
     // result the triager could not check (F5): while there is one the intent is held
     // open, and the answer says so rather than "which completes the intent".
+    // A report under review holds it the same way (findings loop F6b-1).
     const unchecked = yield* sql<{
       n: number;
-    }>`SELECT COUNT(*) AS n FROM observation_triage
+    }>`SELECT (SELECT COUNT(*) FROM observation_triage
         WHERE intent_id = ${worker.intentId}
-          AND status IN ('running', 'pending')`.pipe(
+          AND status IN ('running', 'pending'))
+        + (SELECT COUNT(*) FROM report_submissions
+            WHERE intent_id = ${worker.intentId}
+              AND state IN ('received', 'triaging', 'reviewing', 'review_failed')) AS n`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     );
     const awaitingTriage = unchecked[0]?.n ?? 0;
@@ -14791,7 +14839,6 @@ const makeStore = Effect.fnUntraced(function* () {
     ...briefSetOperations,
     ...skillSetOperations,
     ...factOperations,
-    // Not `storeConfirmedFinding`: its one call site is the worker chain's `endChain`.
     findingSummaries: findingOperations.findingSummaries,
     findingsForTarget: findingOperations.findingsForTarget,
     findingDetail,
@@ -15073,7 +15120,7 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
-    Omit<FindingOperations, "storeConfirmedFinding"> &
+    FindingOperations &
     GoalReadsOperations &
     ConstraintOperations &
     Omit<
