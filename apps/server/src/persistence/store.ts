@@ -1203,6 +1203,8 @@ export interface StoredGoal {
   readonly pendingCriticalActions: number;
   /** Positives of the goal whose triage is pending (findings loop F4). */
   readonly triagePending: number;
+  /** Reports of the goal whose review failed: the operator's to decide (findings loop F6b-1). */
+  readonly reportsWaiting: number;
   /** Side-quests of the goal still proposed: the operator's to approve or decline (F8b). */
   readonly sideQuestsWaiting: number;
   /**
@@ -1274,6 +1276,8 @@ export const goalAttention = (
   triagePending = 0,
   /** Side-quests still proposed (findings loop F8b fix 1): the operator's to answer. */
   sideQuestsWaiting = 0,
+  /** Reports whose review failed (findings loop F6b-1): the operator's to decide. */
+  reportsWaiting = 0,
 ): GoalAttention => {
   if (status !== "running" && status !== "paused")
     return sideQuestsWaiting > 0
@@ -1290,6 +1294,9 @@ export const goalAttention = (
   // A positive the triager could not check (findings loop F4): bit does not retry on its
   // own, so this is the only thing that surfaces it, running or paused.
   if (triagePending > 0) reasons.push("triage_pending");
+  // A report whose review failed (findings loop F6b-1): bit retried it three times and
+  // stopped; Re-run, Accept or Return is the operator's, running or paused.
+  if (reportsWaiting > 0) reasons.push("reports_waiting");
   // A side-quest waiting for the operator (F8b fix 1, RV-M2), running or paused; an ended
   // goal's is raised above (fix 2, RV2-M1).
   if (sideQuestsWaiting > 0) reasons.push("side_quests");
@@ -2202,6 +2209,7 @@ const GoalRow = Schema.Struct({
   open_questions_count: Schema.Int,
   pending_critical_count: Schema.Int,
   triage_pending_count: Schema.Int,
+  report_failed_count: Schema.Int,
   side_quest_count: Schema.Int,
   declined_count: Schema.Int,
   unknown_outcome_count: Schema.Int,
@@ -2268,6 +2276,9 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        INNER JOIN intents AS held ON held.id = observation_triage.intent_id
       WHERE held.goal_id = goals.id
         AND observation_triage.status = 'pending') AS triage_pending_count,
+    (SELECT COUNT(*) FROM report_submissions
+      WHERE report_submissions.goal_id = goals.id
+        AND report_submissions.state = 'review_failed') AS report_failed_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'proposed'
        AND json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
@@ -2352,10 +2363,12 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
       row.pending_critical_count,
       row.triage_pending_count,
       row.side_quest_count,
+      row.report_failed_count,
     ),
     openPlannerQuestions: row.open_questions_count,
     pendingCriticalActions: row.pending_critical_count,
     triagePending: row.triage_pending_count,
+    reportsWaiting: row.report_failed_count,
     sideQuestsWaiting: row.side_quest_count,
     proposalsDeclined: row.declined_count,
     unknownOutcomes: row.unknown_outcome_count,

@@ -207,6 +207,9 @@ export const GoalAttention = Schema.Struct({
       // A positive the triager could not check (findings loop F4): only the operator's
       // Re-triage, Mark valid or Dismiss moves it, and its intent stays open until then.
       "triage_pending",
+      // A report whose review failed (findings loop F6b-1): only the operator's Re-run,
+      // Accept or Return moves it.
+      "reports_waiting",
       // A side-quest still proposed (findings loop F8b fix 1): only the operator's Approve
       // or Decline moves it, on a running or a paused goal — and Decline alone on an ended
       // one, which raises it too (fix 2, RV2-M1).
@@ -291,6 +294,12 @@ export const GoalView = Schema.Struct({
    * build before triage: none.
    */
   triagePending: Schema.optionalKey(Schema.Int),
+  /**
+   * Reports of this goal whose review failed (findings loop F6b-1): each waits for the
+   * operator's Re-run, Accept or Return, and puts `reports_waiting` in {@link attention}'s
+   * reasons on a running or a paused goal. Absent: none.
+   */
+  reportsWaiting: Schema.optionalKey(Schema.Int),
   /**
    * Side-quests of this goal still proposed (findings loop F8b fix 1): only the operator's
    * Approve or Decline moves one. Any of them puts `side_quests` in {@link attention}'s

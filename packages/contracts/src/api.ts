@@ -102,6 +102,11 @@ import {
   TriageRunView,
   TriageView,
 } from "./triage";
+import {
+  ReportDecisionRefused,
+  ReportDecisionView,
+  ReportOperatorDecision,
+} from "./reports";
 import { CONVERSATION_MESSAGE_MAX_CHARS } from "./conversation";
 import { AssetView } from "./asset";
 import {
@@ -2821,6 +2826,21 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
           TargetNotFound,
           TargetUnavailable,
         ],
+      },
+    ),
+    /**
+     * The operator's decision on a report whose review failed (findings loop F6b-1): Re-run
+     * gives the failed stage a fresh session, Accept stores the finding as the reviewer's
+     * acceptance would, Return sends it back to the worker with the operator's notes.
+     */
+    HttpApiEndpoint.post(
+      "decideReport",
+      "/targets/:targetId/reports/:reportId/decision",
+      {
+        params: { targetId: Schema.String, reportId: Schema.String },
+        payload: ReportOperatorDecision,
+        success: ReportDecisionView,
+        error: [ReportDecisionRefused, TargetNotFound, TargetUnavailable],
       },
     ),
     /** One triager session, read-only: what it checked, what it did and its verdict. */

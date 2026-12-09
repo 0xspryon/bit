@@ -4694,6 +4694,7 @@ describe("what a goal refusal is allowed to claim", () => {
     openPlannerQuestions: 0,
     pendingCriticalActions: 0,
     triagePending: 0,
+    reportsWaiting: 0,
     sideQuestsWaiting: 0,
     proposalsDeclined: 0,
     unknownOutcomes: 0,
@@ -10189,6 +10190,167 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     expect((await call("/targets/triage-1/triage-runs/trun_x")).status).toBe(
       401,
     );
+  });
+});
+
+/**
+ * A report whose review failed (findings loop F6b-1): what the goal's page reads of it, and
+ * the operator's decision route. This server runs no harness, so the decision is refused in
+ * a sentence and the report still waits; the decision itself is `reportReview.test.ts`'s.
+ */
+describe("a report whose review failed, for the operator (findings loop F6b-1)", () => {
+  const freshTarget = async () => {
+    const name = "report-1";
+    mkdirSync(join(workspaceRoot, name), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, name), name, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    return name;
+  };
+
+  test("it is on its intent and counted on its goal apart from triage; a decision without a harness is refused and changes nothing", async () => {
+    const targetId = await freshTarget();
+    const goalId = String(
+      (
+        await read(
+          await signedIn(`/targets/${targetId}/goals`, {
+            method: "POST",
+            body: { title: "Account isolation." },
+          }),
+        )
+      ).body["goalId"],
+    );
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.seedAttempt({
+            targetId,
+            goalId,
+            goal: "Account isolation.",
+            intentId: "int_rpt",
+            question: "GET /invoices/{id} returns another account's invoice.",
+            attemptId: "att_rpt",
+            workerId: "wk_rpt",
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: "ses_rpt",
+          }),
+        ).pipe(
+          Effect.provide(
+            ObservationStore.layer(
+              join(fleetRoot, "targets", targetId, HUNT_FILE),
+            ),
+          ),
+        ),
+      ),
+    );
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO report_submissions
+           (id, target_id, goal_id, intent_id, attempt_id, session_attempt_id,
+            harness_session_id, operation_key, operation_id, caller_scope, request_hash,
+            claim, impact, limitations, marker_results, cited_requests, body, proof_files,
+            snapshot_folder, state, stage, stage_failures, failure, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "rpt_http",
+          targetId,
+          goalId,
+          "int_rpt",
+          "att_rpt",
+          "att_rpt",
+          "ses_rpt",
+          "key_rpt",
+          "op_rpt",
+          `${targetId}/att_rpt`,
+          "hash",
+          "Alice's token reads Bob's invoice.",
+          "Any account reads every invoice.",
+          "Only issued invoices.",
+          "[]",
+          "[]",
+          "## Steps",
+          "[]",
+          "/nowhere",
+          "review_failed",
+          "review",
+          3,
+          "The reviewer's session ended without a verdict.",
+          1_000,
+          2_000,
+        ],
+      );
+    } finally {
+      database.close();
+    }
+
+    const intents = (
+      await read(await signedIn(`/targets/${targetId}/goals/${goalId}/intents`))
+    ).body["intents"] as Array<Record<string, unknown>>;
+    const WAITING = {
+      reportId: "rpt_http",
+      goalId,
+      intentId: "int_rpt",
+      attemptId: "att_rpt",
+      claim: "Alice's token reads Bob's invoice.",
+      stage: "review",
+      failure: "The reviewer's session ended without a verdict.",
+      failedAt: 2_000,
+      submittedAt: 1_000,
+    };
+    expect(intents[0]?.["reportsWaiting"]).toEqual([WAITING]);
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(goal.body["reportsWaiting"]).toBe(1);
+    expect(goal.body["triagePending"] ?? 0).toBe(0);
+    expect((goal.body["attention"] as { reasons: string[] }).reasons).toEqual([
+      "reports_waiting",
+    ]);
+
+    const decided = await read(
+      await signedIn(`/targets/${targetId}/reports/rpt_http/decision`, {
+        method: "POST",
+        body: { action: "accept" },
+      }),
+    );
+    expect([
+      decided.status,
+      decided.body["_tag"],
+      decided.body["reason"],
+    ]).toEqual([409, "ReportDecisionRefused", "busy"]);
+    expect(String(decided.body["detail"])).toContain("no agent harness");
+    const still = (
+      await read(await signedIn(`/targets/${targetId}/goals/${goalId}/intents`))
+    ).body["intents"] as Array<Record<string, unknown>>;
+    expect(still[0]?.["reportsWaiting"]).toEqual([WAITING]);
+
+    // An unknown target is that, and the route needs a session.
+    expect(
+      (
+        await signedIn(`/targets/nobody/reports/rpt_http/decision`, {
+          method: "POST",
+          body: { action: "rerun" },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await call(`/targets/${targetId}/reports/rpt_http/decision`, {
+          method: "POST",
+          body: { action: "rerun" },
+        })
+      ).status,
+    ).toBe(401);
   });
 });
 

@@ -147,7 +147,17 @@ export class ReportDecisionRefused extends Schema.TaggedError<ReportDecisionRefu
     reason: Schema.Literals(["not_found", "not_waiting", "invalid", "busy"]),
     detail: Schema.String,
   },
+  { httpApiStatus: 409 },
 ) {}
+
+/** Where a report stands once the operator's decision is taken. */
+export const ReportDecisionView = Schema.Struct({
+  reportId: Schema.String,
+  state: ReportState,
+  /** The finding an Accept stored; null otherwise. */
+  findingId: Schema.NullOr(Schema.String),
+});
+export type ReportDecisionView = typeof ReportDecisionView.Type;
 
 /** The worker's one-line notice when a verdict lands while it is not waiting. */
 export const reportVerdictNotice = (reportId: string): string =>

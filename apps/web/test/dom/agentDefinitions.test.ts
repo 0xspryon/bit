@@ -151,6 +151,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       "Challenger 4 role: challenger",
       "Worker 1 role: worker",
       "Triager 1 role: triager",
+      "Report reviewer 1 role: report_reviewer",
     ]);
   });
 
@@ -519,6 +520,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       "challenger",
       "worker",
       "triager",
+      "report_reviewer",
     ]);
   });
 

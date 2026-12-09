@@ -730,6 +730,11 @@ const intentViewOf = (
     // tree ST3b-2): a deleted one has no row, and the end then shows "a deleted constraint".
     const constraintRules = yield* store.constraintRules(intent.targetId);
     const unchecked = triages.filter(holdsIntent);
+    // Its reports whose review failed (findings loop F6b-1): the operator's to decide.
+    const reportsWaiting = (yield* store.reviewFailedReports(
+      intent.targetId,
+      intent.goalId,
+    )).filter((report) => report.intentId === intent.intentId);
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
     const held =
       intent.status === "open"
@@ -1131,6 +1136,7 @@ const intentViewOf = (
       ...(unchecked.length === 0
         ? {}
         : { triagePending: unchecked.map(triageView) }),
+      ...(reportsWaiting.length === 0 ? {} : { reportsWaiting }),
       ...(intent.status === "open" &&
       events.filter((event) => LEAVE_KINDS.includes(event.kind as never)).at(-1)
         ?.kind === TRIAGE_HOLD_KIND

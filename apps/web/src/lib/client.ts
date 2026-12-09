@@ -1140,6 +1140,24 @@ export const server = {
         }),
       ),
     ),
+  /**
+   * The operator's Re-run, Accept or Return on a report whose review failed (findings loop
+   * F6b-1). Return needs notes: what the worker should fix.
+   */
+  decideReport: (
+    baseUrl: string,
+    targetId: string,
+    reportId: string,
+    decision: { action: "rerun" | "accept" | "return"; notes?: string },
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.decideReport({
+          params: { targetId, reportId },
+          payload: decision,
+        }),
+      ),
+    ),
   /** One triager session, read-only: its run, its claim and its conversation. */
   triageSession: (baseUrl: string, targetId: string, runId: string) =>
     run(
