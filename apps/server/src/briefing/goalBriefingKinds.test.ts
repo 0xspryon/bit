@@ -545,10 +545,10 @@ describe("the planner's brief folds each intent kind to its line (findings loop 
       [
         "## Findings (2)",
         "",
-        "What finding intents confirmed on this target, from any goal. A finding the operator withdrew stays listed with the reason: do not pursue it again. read_finding(finding_id) reads one whole.",
+        "What finding intents confirmed on this target, from any goal; rN is a finding's current revision. A finding the operator withdrew stays listed with the reason: do not pursue it again. read_finding(finding_id) reads one whole.",
         "",
-        "- F-1 · revision 2 · live · report behind the finding (written from revision 1, finding at 2) · from goal goal-1 — The X-Account header overrides the token on /reports/summary.",
-        "- F-2 · revision 1 · WITHDRAWN by the operator: Known issue, already reported as #4502. · no report yet · from goal goal-1 — The X-Account header overrides the token on /reports/summary.",
+        '- F-1 · r2 · live · report behind (r1 < r2) · goal "Each customer account only ever…" — The X-Account header overrides the token on /reports/summary.',
+        '- F-2 · r1 · WITHDRAWN by the operator: Known issue, already reported as #4502. · no report yet · goal "Each customer account only ever…" — The X-Account header overrides the token on /reports/summary.',
       ].join("\n"),
     );
     // Verification is not shown (v2).

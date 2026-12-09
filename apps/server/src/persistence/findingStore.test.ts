@@ -541,6 +541,111 @@ describe("revision 1 leaves out what does not confirm it", () => {
   });
 });
 
+/**
+ * F5's contested mark, carried (F6a review 1, L3, ruled: carry the mark). The reviewer's
+ * probe P1: worker 1's positive was triaged valid, but the result its session ended with was
+ * dismissed over request 5010; worker 2 confirmed on its own request. Revision 1 rests on
+ * both, as F5 counts both — and says which one, and which request, is contested.
+ */
+describe("a finding that rests on a contested positive says so", () => {
+  test("the observation and the request its dismissed result check was over carry the mark and the reason; the other carries none", async () => {
+    const path = newDatabasePath();
+    const REASON = "Request 5010 shows the caller's own invoice.";
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "att-1");
+        yield* raw(
+          path,
+          `UPDATE intents SET kind = 'finding' WHERE id = ?`,
+          INTENT,
+        );
+        yield* store.claimIntent(HOST, INTENT, "att-1");
+        const one = yield* store.recordObservation(
+          callerFor("att-1"),
+          positive("op-a1", ["5010", "5011"]),
+        );
+        yield* raw(
+          path,
+          `UPDATE attempts SET end_at = 1, end_verdict = 'positive' WHERE id = ?`,
+          "att-1",
+        );
+        yield* store.settleAttempt("att-1", "succeeded");
+        // Its positive was checked valid; the result its session ended with was dismissed
+        // over 5010. No tool triages a finding intent's result yet, so both rows are written
+        // here, as F5's contested-mark tests write them.
+        yield* raw(
+          path,
+          `INSERT INTO observation_triage (id, target_id, intent_id, attempt_id, operation_key,
+             operation_id, caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+             tested_claim, result_line, input, requests, observation_id, status, cause,
+             verdict_reason, decided_by, created_at, updated_at, subject)
+           VALUES ('tri-o1', ?, ?, 'att-1', 'k-o1', 'op-a1', 'sc', 'ses_att-1', 'worker-1', 'h',
+             'ck2', 'obs claim', 'rl', '{}', '[{"caidoId":"5010","kind":"sent"}]', ?, 'valid',
+             NULL, 'ok', 'triager', 1, 1, 'observation')`,
+          T,
+          INTENT,
+          one.observationId,
+        );
+        yield* raw(
+          path,
+          `INSERT INTO observation_triage (id, target_id, intent_id, attempt_id, operation_key,
+             operation_id, caller_scope, harness_session_id, worker_id, request_hash, claim_key,
+             tested_claim, result_line, input, requests, observation_id, status, cause,
+             verdict_reason, decided_by, created_at, updated_at, subject, dismissal)
+           VALUES ('tri-r1', ?, ?, 'att-1', 'k-r1', 'end', 'sc', 'ses_att-1', 'worker-1', 'h',
+             'ck', 'result claim', 'rl', '{}', '[{"caidoId":"5010","kind":"sent"}]', ?,
+             'dismissed', NULL, ?, 'triager', 2, 2, 'result', 1)`,
+          T,
+          INTENT,
+          one.observationId,
+          REASON,
+        );
+        yield* seed(store, "att-2", { index: 1 });
+        yield* store.claimIntent(HOST, INTENT, "att-2", {
+          _tag: "handover",
+          from: "att-1",
+          index: 1,
+        });
+        const two = yield* store.recordObservation(
+          callerFor("att-2"),
+          positive("op-a2", ["6001"]),
+        );
+        yield* raw(
+          path,
+          `UPDATE attempts SET end_at = 3, end_verdict = 'positive' WHERE id = ?`,
+          "att-2",
+        );
+        yield* store.settleAttempt("att-2", "succeeded");
+        yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-2",
+          status: "completed_positive",
+          kind: "intent.completed",
+          payload: { chainRun: 1 },
+        });
+        return {
+          one: one.observationId,
+          two: two.observationId,
+          detail: yield* store.findingDetail(T, "F-1"),
+        };
+      }),
+    );
+    // Nothing is left out of revision 1.
+    expect(read.detail?.shown.observationIds).toEqual([read.one, read.two]);
+    expect(read.detail?.shown.evidenceIds).toEqual(["5010", "5011", "6001"]);
+    const [first, second] = read.detail?.observations ?? [];
+    expect(first?.observationId).toBe(read.one);
+    // Only 5010: the dismissed check was over it, not over 5011.
+    expect(first?.contested).toEqual({
+      reason: REASON,
+      decidedBy: "triager",
+      requestIds: ["5010"],
+    });
+    expect(second?.observationId).toBe(read.two);
+    expect(second?.contested).toBeUndefined();
+  });
+});
+
 describe("update_finding: the revision moves only on report-relevant content", () => {
   const update = (
     store: Store,
