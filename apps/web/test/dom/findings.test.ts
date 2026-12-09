@@ -225,6 +225,12 @@ describe("the Findings list (A13)", () => {
       "the intent completes positive and bit stores the finding here",
     );
     expect(document.querySelector(".table")).toBeNull();
+    // The way on is to the goals, where finding intents are opened (n2).
+    const link = document.querySelector<HTMLAnchorElement>(
+      "[data-part='empty'] a",
+    );
+    expect(squash(link?.textContent)).toBe("Go to Goals");
+    expect(link?.getAttribute("href")).toBe("/t/acme-corp");
   });
 
   test("a handful: needs-you first as the server orders them; report words, behind never invalid; withdrawn rows dimmed with the reason", async () => {
@@ -386,7 +392,7 @@ describe("a Finding page (A14)", () => {
   test("claim, impact and limitations at the revision shown; markers with the confirming attempt's results", async () => {
     await showPage("F-6");
     expect(text("[aria-label='Claim']")).toBe(
-      "Claim at revision 2 Claim Any signed-in customer can read another account's invoice by its id. Impact None recorded. Limitations Only issued invoices; drafts answer 404.",
+      "Claim at revision 2 Claim Any signed-in customer can read another account's invoice by its id. Impact Not written yet. Limitations Only issued invoices; drafts answer 404.",
     );
     expect(all(".marker")).toEqual([
       "Present Declared: alice's token gets back account B's invoice Observed: req 5012",
@@ -436,8 +442,15 @@ describe("a Finding page (A14)", () => {
     const { app } = await showPage("F-6");
     expect(all("[data-part='history'] .rev-row .rwhat")).toEqual([
       "Limitation from the draft-invoice observation. · changed limitations",
-      "Confirmed: its finding intent completed positive.",
+      "Confirmed: its finding intent completed positive. Report written from this",
     ]);
+    // The chip marks the revision the stored report came from, and only that one (n3).
+    expect(all("[data-part='report-source']")).toEqual([
+      "Report written from this",
+    ]);
+    // A live finding has no withdrawal line.
+    expect(document.querySelector("[data-part='withdrawal-line']")).toBeNull();
+    expect(text("[data-part='history'] .caps")).toBe("History 2");
     expect(all("[data-part='history'] .rev-row .rby")).toEqual([
       "Planner · round rnd_2",
       "bit · its finding intent was confirmed",
@@ -459,7 +472,7 @@ describe("a Finding page (A14)", () => {
     );
     expect(text("[aria-label='Claim'] .caps")).toBe("Claim at revision 1");
     expect(text("[aria-label='Claim']")).toContain(
-      "Limitations None recorded.",
+      "Limitations Not written yet.",
     );
     // Nothing is editable on an old revision.
     expect(hasButton("Withdraw…")).toBe(false);
@@ -471,6 +484,9 @@ describe("a Finding page (A14)", () => {
     await settle();
     expect(text("[role='dialog'] h2")).toBe("Withdraw F-6?");
     expect(button("Withdraw").disabled).toBe(true);
+    // A normal primary action, not a red one: nothing is deleted (n1).
+    expect(button("Withdraw").className).toContain("primary");
+    expect(button("Withdraw").className).not.toContain("danger");
     const field = document.querySelector<HTMLTextAreaElement>(
       "#finding-withdraw-reason",
     );
@@ -497,6 +513,54 @@ describe("a Finding page (A14)", () => {
       ": Known issue, already reported as #4502.",
     );
     expect(hasButton("Withdraw…")).toBe(false);
+    // Its own history line, newest, by the operator, with the reason — not a revision (L2).
+    expect(all("[data-part='history'] .rev-row .rby")).toEqual([
+      "You · the operator",
+      "Planner · round rnd_2",
+      "bit · its finding intent was confirmed",
+    ]);
+    expect(text("[data-part='withdrawal-line'] .rwhat")).toBe(
+      "Withdrawn: Known issue, already reported as #4502. · not a revision: revision 2 stays current",
+    );
+    expect(text("[data-part='withdrawal-line'] .rwhen")).not.toBe("");
+    expect(text("[data-part='history'] .caps")).toBe("History 3");
+    expect(text("[data-part='claim-title']")).toBe(
+      "Any signed-in customer can read another account's invoice by its id.",
+    );
+  });
+
+  test("an observation F5 marks contested, and the request its dismissed check was over, say so with the reason; the rest say nothing (L3)", async () => {
+    await showPage("F-6", undefined, (fake) => {
+      const page = detail();
+      fake.findingPages.set("F-6", {
+        ...page,
+        observations: page.observations.map((observation) =>
+          observation.observationId === "obs_1"
+            ? {
+                ...observation,
+                contested: {
+                  reason: "Request 5010 shows the caller's own invoice.",
+                  decidedBy: "triager",
+                  requestIds: ["5010"],
+                },
+              }
+            : observation,
+        ),
+      });
+    });
+    const mark =
+      "Contested by its attempt's result check: the triager dismissed the result its attempt ended with over request 5010 — \"Request 5010 shows the caller's own invoice.\"";
+    expect(text("[data-observation='obs_1'] [data-part='contested']")).toBe(
+      mark,
+    );
+    expect(
+      document.querySelector(
+        "[data-observation='obs_9'] [data-part='contested']",
+      ),
+    ).toBeNull();
+    expect(all("[data-request]")).toEqual([`5010, cited by obs_1: ${mark}`]);
+    // Every request is still listed: nothing is left out.
+    expect(text("[aria-label='Where it came from']")).toContain("5010 · 5012");
   });
 
   test("a finding the target does not hold says so, with the way back", async () => {

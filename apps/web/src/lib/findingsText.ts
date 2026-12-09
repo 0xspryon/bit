@@ -6,10 +6,12 @@
  * the report was written, and nothing about the report is wrong. Verification is not shown
  * (it arrives with v2), nor proofs or the report pipeline (F6b).
  */
-import type {
-  FindingReportState,
-  FindingRevisionView,
-  FindingSummary,
+import {
+  findingContestedWords,
+  type FindingContestedView,
+  type FindingReportState,
+  type FindingRevisionView,
+  type FindingSummary,
 } from "@bit/contracts";
 
 /** How a report cell reads: its tone, its line, and the smaller line under it. */
@@ -140,4 +142,13 @@ export const markerResultLine = (
   return trimmed.toLowerCase().startsWith(words.toLowerCase())
     ? trimmed
     : `${words}: ${trimmed}`;
+};
+
+/**
+ * F5's contested mark on a page line (F6a review 1, L3): the words agents read, opening
+ * with a capital — "Contested by its attempt's result check: the triager dismissed …".
+ */
+export const contestedLine = (contested: FindingContestedView): string => {
+  const words = findingContestedWords(contested);
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 };

@@ -38,6 +38,10 @@
   );
   const empty = $derived(view !== undefined && all.length === 0);
 
+  const goalsPlace = (): Place => ({
+    kind: "target",
+    targetId: app.viewTargetId,
+  });
   const findingPlace = (finding: FindingSummary): Place => ({
     kind: "finding",
     targetId: app.viewTargetId,
@@ -117,6 +121,14 @@
           From then on the main agent may qualify it as later observations
           narrow or widen it, and you may withdraw it with a reason. Nothing
           else changes a finding.
+        </p>
+        <p>
+          <a
+            class="to-goals"
+            href={pathOf(goalsPlace())}
+            onclick={(event) => follow(goalsPlace(), event)}>Go to Goals</a
+          >
+          to see what this target's planners are working on.
         </p>
       </section>
     {:else}
@@ -213,6 +225,8 @@
     max-width: 1180px;
     margin: 0 auto;
     padding: 28px 24px 56px;
+    /* One long unbroken token in agent text wraps inside its column (F6a review 1, L4). */
+    overflow-wrap: anywhere;
   }
   .head {
     display: flex;
@@ -357,6 +371,15 @@
   .first p + p {
     margin-top: 10px;
   }
+  .to-goals {
+    color: var(--text-base);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 2px;
+  }
+  .to-goals:hover {
+    text-decoration-color: currentColor;
+  }
 
   /* ── The table: three columns wide, stacked under 900px of page ───────── */
   .table {
@@ -424,10 +447,16 @@
     gap: 3px;
     min-width: 0;
   }
+  /* Clamped in a row: the finding's page holds the claim whole (L4). */
   .claim {
+    display: -webkit-box;
+    overflow: hidden;
     color: var(--text-base);
     font: 530 13px/19px var(--font-sans);
     text-wrap: pretty;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
   .from {
     display: flex;

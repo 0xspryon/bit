@@ -13,12 +13,18 @@
    * - **Where it came from**: the source goal, the finding intent, its attempts, the
    *   observations the revision rests on (possibly another goal's, or an ended goal's), and
    *   the proxy requests they cite.
-   * - **History** at the bottom: every revision, newest first; an old one opens read-only.
+   * - **History** at the bottom: the withdrawal (its own line, not a revision), then every
+   *   revision, newest first; an old one opens read-only; the one the report was written
+   *   from says so.
+   * - An observation F5 marks **contested** says so where it is listed, and so does each
+   *   request its dismissed result check was over (F6a review 1, L3): the finding may rest
+   *   on it, but not unflagged.
    *
    * Left out until they exist: proofs, Verify and verification (v2), the report pipeline (F6b).
    */
   import {
     WITHDRAW_REASON_MAX_CHARS,
+    findingContestedRequests,
     type FindingRevisionView,
   } from "@bit/contracts";
   import Banner from "../components/Banner.svelte";
@@ -34,6 +40,7 @@
   } from "../icons";
   import {
     MARKER_LABELS,
+    contestedLine,
     markerResultLine,
     reportCell,
     revisionAuthor,
@@ -63,6 +70,12 @@
     finding === undefined
       ? undefined
       : reportCell(finding.report, finding.revision, withdrawn),
+  );
+  /** The shown revision's requests a contested observation's dismissed check was over. */
+  const contestedRequests = $derived(
+    shown === undefined || page === undefined
+      ? new Map()
+      : findingContestedRequests(shown.evidenceIds, page.observations),
   );
   const confirming = $derived(
     finding?.sourceAttemptId == null
@@ -174,7 +187,8 @@
     {:else}
       <header class="head">
         <div class="titles">
-          <h1 data-part="claim-title">{shown.claim}</h1>
+          <!-- Clamped to three lines: the Claim block below holds it whole. -->
+          <h1 data-part="claim-title" title={shown.claim}>{shown.claim}</h1>
           <p class="from">
             {@render link(
               goalPlace(finding.sourceGoal.goalId),
@@ -258,14 +272,14 @@
           <h3>Claim</h3>
           <p class="prose">{shown.claim}</p>
           <h3>Impact</h3>
-          {#if shown.impact === null}<p class="none">None recorded.</p>{:else}<p
-              class="prose"
-            >
+          {#if shown.impact === null}<p class="none">
+              Not written yet.
+            </p>{:else}<p class="prose">
               {shown.impact}
             </p>{/if}
           <h3>Limitations</h3>
           {#if shown.limitations === null}<p class="none">
-              None recorded.
+              Not written yet.
             </p>{:else}<p class="prose">{shown.limitations}</p>{/if}
         </section>
 
@@ -390,14 +404,35 @@
                         : ""}</span
                     >{/if}
                   <span class="line">{observation.line}</span>
+                  {#if observation.contested !== undefined}<span
+                      class="contested"
+                      data-part="contested"
+                      ><IconWarning width="11" height="11" />{contestedLine(
+                        observation.contested,
+                      )}</span
+                    >{/if}
                 </li>
               {/each}
             </ul>
           </dd>
           <dt>Requests</dt>
-          <dd class="mono">
+          <dd>
             {#if shown.evidenceIds.length === 0}<span class="none">None.</span
-              >{:else}{shown.evidenceIds.join(" · ")}{/if}
+              >{:else}<span class="mono">{shown.evidenceIds.join(" · ")}</span
+              >{/if}
+            {#if contestedRequests.size > 0}
+              <ul class="lines contested-requests">
+                {#each [...contestedRequests] as [id, mark] (id)}
+                  <li data-request={id}>
+                    <span class="contested" data-part="contested"
+                      ><IconWarning width="11" height="11" /><span class="mono"
+                        >{id}</span
+                      >{`, cited by ${mark.observationId}: ${contestedLine(mark.contested)}`}</span
+                    >
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           </dd>
         </dl>
       </section>
@@ -409,9 +444,26 @@
         data-part="history"
       >
         <h2 class="caps">
-          History <span class="k">{page.history.length}</span>
+          History <span class="k"
+            >{page.history.length + (withdrawn ? 1 : 0)}</span
+          >
         </h2>
         <ol class="history">
+          {#if withdrawn}
+            <!-- The withdrawal is its own line, newest, and not a revision (F6a review 1, L2). -->
+            <li class="rev-row withdrawal" data-part="withdrawal-line">
+              <span class="rn"><IconArchive width="12" height="12" /></span>
+              <span class="rwhen"><When at={finding.withdrawnAt ?? 0} /></span>
+              <span class="rwhat">
+                Withdrawn: {finding.withdrawReason}
+                <span class="faint">
+                  · not a revision: revision {finding.revision} stays current</span
+                >
+              </span>
+              <span class="rby faint">You · the operator</span>
+              <span class="ropen"></span>
+            </li>
+          {/if}
           {#each page.history as revision (revision.revision)}
             {@const changes = revisionChanges(revision, before(revision))}
             <li
@@ -426,6 +478,10 @@
                 {revision.whatChanged}
                 {#if changes.length > 0}<span class="faint">
                     · changed {changes.join(", ")}</span
+                  >{/if}
+                {#if page.report !== null && page.report.sourceRevision === revision.revision}<span
+                    class="chip"
+                    data-part="report-source">Report written from this</span
                   >{/if}
               </span>
               <span class="rby faint">{revisionAuthor(revision)}</span>
@@ -483,8 +539,9 @@
       <Button variant="quiet" onclick={() => (withdrawing = false)}
         >Cancel</Button
       >
+      <!-- A normal primary action, not a red one: nothing is deleted (A14 board). -->
       <Button
-        variant="danger"
+        variant="primary"
         loading={findings.busy}
         disabled={reason.trim() === ""}
         onclick={() => void withdraw()}
@@ -508,6 +565,9 @@
     max-width: 1180px;
     margin: 0 auto;
     padding: 20px 24px 56px;
+    /* Agent text can hold one long unbroken token (a URL, an id, a payload): it wraps
+       inside its column rather than run over the next one (F6a review 1, L4). */
+    overflow-wrap: anywhere;
   }
   .crumb {
     display: flex;
@@ -539,11 +599,16 @@
     min-width: 0;
   }
   h1 {
+    display: -webkit-box;
     margin: 0 0 6px;
+    overflow: hidden;
     font: 530 20px/28px var(--font-sans);
     letter-spacing: -0.01em;
     color: var(--text-base);
     text-wrap: pretty;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
   .from {
     margin: 0 0 12px;
@@ -764,6 +829,40 @@
   .line {
     display: block;
     color: var(--text-muted);
+  }
+  .contested {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-top: 2px;
+    color: var(--state-fg-warning);
+    font: 400 12px/18px var(--font-sans);
+  }
+  .contested :global(svg) {
+    flex: none;
+    align-self: center;
+  }
+  .contested-requests {
+    margin-top: 6px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    margin-left: 8px;
+    padding: 0 8px;
+    border: 1px solid var(--border-base);
+    border-radius: 10px;
+    background: var(--bg-layer-01);
+    color: var(--text-muted);
+    font: 500 11px/16px var(--font-sans);
+    white-space: nowrap;
+    vertical-align: 1px;
+  }
+  .withdrawal .rn {
+    display: inline-flex;
+    align-items: center;
+    color: var(--icon-muted);
   }
   .tag {
     margin-left: 8px;
