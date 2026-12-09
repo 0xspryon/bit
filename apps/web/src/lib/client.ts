@@ -252,6 +252,9 @@ export const REFUSAL_TAGS = new Set([
   // says so in the server's sentence.
   "FindingNotFound",
   "FindingWithdrawRefused",
+  // A decision on a report whose review failed that cannot be taken (findings loop F6b):
+  // it is no longer waiting, a Return without notes, or a re-run already started.
+  "ReportDecisionRefused",
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
   // The same three for a constraint (surface tree ST3b-2): one that is no longer on the
@@ -1134,6 +1137,24 @@ export const server = {
         api.fleet.dismissTriage({
           params: { targetId, triageId },
           payload: { reason },
+        }),
+      ),
+    ),
+  /**
+   * The operator's Re-run, Accept or Return on a report whose review failed (findings loop
+   * F6b-1). Return needs notes: what the worker should fix.
+   */
+  decideReport: (
+    baseUrl: string,
+    targetId: string,
+    reportId: string,
+    decision: { action: "rerun" | "accept" | "return"; notes?: string },
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.decideReport({
+          params: { targetId, reportId },
+          payload: decision,
         }),
       ),
     ),

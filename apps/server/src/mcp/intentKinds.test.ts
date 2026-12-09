@@ -1296,14 +1296,15 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
     expect(row?.end_inconclusive_reason).toBe("precondition_unreachable");
   });
 
-  test("a finding intent's positive end carries no finding_result, and still needs its positive observation", async () => {
+  test("a finding intent's positive end carries no finding_result, needs its positive observation, and needs an accepted report (F6b-1)", async () => {
     const { by } = await readyFindingWorker();
-    const bare = await by.call("end_attempt", {
-      operation_id: op("end"),
-      verdict: "positive",
-      ...END,
-    });
-    expect(refused(bare)).toContain(
+    const end = () =>
+      by.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "positive",
+        ...END,
+      });
+    expect(refused(await end())).toContain(
       "a positive verdict needs at least one positive observation",
     );
     await observe(
@@ -1311,16 +1312,83 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
       "positive",
       "alice's token returned account B's invoice.",
     );
+    // No report yet: refused, saying to submit one; the attempt still runs.
+    expect(refused(await end())).toContain(
+      "a finding intent ends Positive only on a report bit's reviewer accepted, and you have submitted none",
+    );
+    // One under review: refused, naming it.
+    const markers =
+      (await withStore((store) => store.intent(by.caller.intentId)))?.markers ??
+      [];
+    const receipt = await withStore((store) =>
+      store.beginReport(
+        by.caller,
+        {
+          operationId: op("report"),
+          claim: "alice reads B's invoice.",
+          impact: "Any invoice is readable.",
+          limitations: "GET only.",
+          markerResults: markers.map((marker) => ({
+            marker: marker.id,
+            result: marker.kind === "absent" ? "not_observed" : "observed",
+            requestIds: ["5012"],
+          })),
+          citedRequests: ["5012"],
+          reportBody: "## Steps",
+          proofPaths: [],
+        },
+        {
+          reportId: `rpt_${op("r")}`,
+          snapshotFolder: "/fleet/reports/x",
+          proofFiles: [],
+          harnessSessionId: by.caller.harnessSessionId,
+        },
+      ),
+    );
+    expect(refused(await end())).toContain(
+      `your report ${receipt.reportId} is still under review`,
+    );
+    expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+    // Accepted: the end is taken, with the kind's positive result.
+    await withStore((store) =>
+      Effect.gen(function* () {
+        for (const [stage, verdict] of [
+          ["triage", "valid"],
+          ["review", "accepted"],
+        ] as const) {
+          const runId = op(`run-${stage}`);
+          yield* store.startReportRun({
+            runId,
+            reportId: receipt.reportId,
+            stage,
+            trigger: "submit",
+            definitionId: null,
+            harnessSessionId: null,
+            instanceId: null,
+            driver: null,
+            providerId: null,
+            modelId: null,
+            model: null,
+            thinking: null,
+          });
+          yield* store.recordReportRunVerdict({
+            runId,
+            reportId: receipt.reportId,
+            verdict,
+            reason: "Shown.",
+            cause: null,
+          });
+          yield* store.finishReportRun(runId);
+          yield* store.settleReportRun(runId, (id) => `/work/${id}`);
+        }
+      }),
+    );
     const before = checks;
-    const ended = await by.call("end_attempt", {
-      operation_id: op("end"),
-      verdict: "positive",
-      ...END,
-    });
+    const ended = await end();
     expect(ended.isError).toBe(false);
-    // A finding intent's positive is not a triaged result: reports check it (F6).
+    // A finding intent's positive is not a triaged result: its report was checked (F6b-1).
     expect(checks).toBe(before);
-    expect((await attemptRow(by.attemptId))?.end_result).toBeNull();
+    expect((await attemptRow(by.attemptId))?.end_result).toBe("confirmed");
   });
 });
 
@@ -1643,6 +1711,8 @@ describe("an observation its own attempt's result check contests is marked, not 
       reason:
         "185 shows the limit documented; no cited request shows it enforced.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
     });
     // It is not dismissed: it still counts, with its own triage as it was.
     expect((await read())?.triage?.status).toBe("valid");
@@ -1813,6 +1883,8 @@ describe("an observation its own attempt's result check contests is marked, not 
       reason:
         "185 shows the limit documented; no cited request shows it enforced.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
     });
     // The attempt it continued — the same worker, the same session, the same request:
     // marked too, and told which attempt's result check it was.
@@ -1930,6 +2002,8 @@ describe("the contested mark looks up the session's later attempts (F5 review 2,
       triageId: expect.any(String),
       reason: "185 shows it documented.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
       byAttemptId: resumed.attemptId,
     });
   });
@@ -1995,6 +2069,8 @@ describe("the contested mark looks up the session's later attempts (F5 review 2,
       triageId: expect.any(String),
       reason: "185 shows it documented.",
       decidedBy: "triager",
+      // The requests of its own it shares with the dismissed check (F6a review 2, L1).
+      requestIds: ["185"],
     });
     // Two reopens back and one: the same session, so the same mark, naming the third.
     for (const earlier of [one, two])

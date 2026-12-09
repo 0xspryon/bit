@@ -1,0 +1,961 @@
+/**
+ * The report review service against a scripted harness and a real target file (findings
+ * loop F6b-1): the proof paths it refuses, the receipt and its replay, triage then review on
+ * their own sessions, credentials and endpoints, returned then accepted, dismissed, the
+ * notice to a worker that is not waiting against the verdict to one that is, three runs with
+ * no verdict and the operator's decisions, a stage that cannot run, and what a stopped
+ * server left: open runs, a report no check runs on, proofs not copied.
+ */
+import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Redacted,
+} from "effect";
+
+import { seedEveryTargetsTestAgents } from "../agent/testAgents";
+import type { OperatorMcpServers } from "../harness/operatorMcp";
+import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
+import { HarnessResolver } from "../harness/resolver";
+import { McpCredentials } from "../mcp/credentials";
+import { FleetStore, HUNT_FILE } from "../persistence/fleet";
+import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
+import {
+  callerScopeOf,
+  operatorScope,
+  type AttemptCaller,
+  type ObservationStore,
+} from "../persistence/store";
+import type { ReportSubmitInput } from "../persistence/reportStore";
+import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import {
+  checkProofPaths,
+  copyFindingProofs,
+  ReportReview,
+  reportReviewLayer,
+} from "./reportReview";
+import { LoopSignals } from "./steering";
+import { RunSupervisor, WorkerEndpoints } from "./supervisor";
+
+const TARGET = "acme";
+const GOAL = "goal_1";
+const INTENT = "intent-f";
+
+const scratch = (prefix: string) => mkdtempSync(join(tmpdir(), prefix));
+
+/* ── The proof paths ─────────────────────────────────────────────────────── */
+
+describe("a report's proof paths are checked against the attempt's real folder", () => {
+  const folderWith = () => {
+    const root = scratch("bit-proofs-");
+    const folder = join(root, "attempt");
+    mkdirSync(join(folder, "proofs", "http"), { recursive: true });
+    writeFileSync(join(folder, "proofs", "http", "185.txt"), "GET /x");
+    writeFileSync(join(folder, "proofs", "shot.png"), "png");
+    writeFileSync(join(root, "secret.txt"), "not a proof");
+    writeFileSync(join(folder, "notes.md"), "outside proofs");
+    symlinkSync(join(root, "secret.txt"), join(folder, "proofs", "escape.txt"));
+    symlinkSync(root, join(folder, "proofs", "up"));
+    symlinkSync(
+      join(folder, "proofs", "shot.png"),
+      join(folder, "proofs", "alias.png"),
+    );
+    return { root, folder };
+  };
+  const problemOf = (folder: string, paths: readonly string[]) => {
+    const checked = checkProofPaths(folder, paths);
+    return "problem" in checked ? checked.problem : undefined;
+  };
+
+  test("files inside proofs/ are taken, in order, once each; a link that stays inside is a file", () => {
+    const { folder } = folderWith();
+    const checked = checkProofPaths(folder, [
+      "proofs/http/185.txt",
+      "proofs/shot.png",
+      "./proofs/shot.png",
+      "proofs/alias.png",
+    ]);
+    if ("problem" in checked) throw new Error(checked.problem);
+    expect(checked.files.map((file) => file.name)).toEqual([
+      "http/185.txt",
+      "shot.png",
+      "alias.png",
+    ]);
+    expect(checkProofPaths(folder, [])).toEqual({ files: [] });
+  });
+
+  test("an absolute path, a '..', a path outside proofs/, a link out of it, a folder and a missing file are each refused, naming the path", () => {
+    const { root, folder } = folderWith();
+    expect(problemOf(folder, [join(folder, "proofs", "shot.png")])).toContain(
+      "is absolute",
+    );
+    expect(problemOf(folder, ["proofs/../notes.md"])).toContain("'..'");
+    expect(problemOf(folder, ["proofs/http/../../notes.md"])).toContain("'..'");
+    expect(problemOf(folder, ["notes.md"])).toContain("is not inside proofs/");
+    expect(problemOf(folder, ["proofs"])).toContain("is not inside proofs/");
+    expect(problemOf(folder, ["proofs/escape.txt"])).toContain(
+      "leads outside proofs/",
+    );
+    expect(problemOf(folder, ["proofs/up/secret.txt"])).toContain(
+      "leads outside proofs/",
+    );
+    expect(problemOf(folder, ["proofs/http"])).toContain("is not a file");
+    expect(problemOf(folder, ["proofs/none.txt"])).toContain("names no file");
+    // A folder with no proofs/ at all: the worker is told to export first.
+    expect(problemOf(root, ["proofs/x"])).toContain("there is no proofs/");
+  });
+});
+
+describe("an accepted report's proofs are copied into its finding's folder, crash-safe", () => {
+  test("a partial copy a crash left is not the folder; a finished one stands", () => {
+    const root = scratch("bit-copy-");
+    const snapshot = join(root, "reports", "rpt_1");
+    mkdirSync(join(snapshot, "proofs", "http"), { recursive: true });
+    writeFileSync(join(snapshot, "proofs", "http", "185.txt"), "GET /x");
+    const proofsFolder = join(root, "findings", "F-1", "proofs");
+    // A crash mid-copy left a partial folder beside where the proofs go.
+    mkdirSync(`${proofsFolder}.partial-1-1`, { recursive: true });
+    copyFindingProofs({
+      snapshotFolder: snapshot,
+      proofFiles: ["http/185.txt"],
+      proofsFolder,
+    });
+    expect(readFileSync(join(proofsFolder, "http", "185.txt"), "utf8")).toBe(
+      "GET /x",
+    );
+    // A second copy changes nothing: the folder that is there stands.
+    writeFileSync(join(proofsFolder, "http", "185.txt"), "kept");
+    copyFindingProofs({
+      snapshotFolder: snapshot,
+      proofFiles: ["http/185.txt"],
+      proofsFolder,
+    });
+    expect(readFileSync(join(proofsFolder, "http", "185.txt"), "utf8")).toBe(
+      "kept",
+    );
+  });
+});
+
+/* ── The service ────────────────────────────────────────────────────────── */
+
+/** What one scripted check does when it is sent its message. */
+type Script =
+  | {
+      readonly _tag: "verdict";
+      readonly verdict:
+        "valid" | "dismissed" | "couldnt_check" | "accepted" | "returned";
+      readonly reason: string;
+      readonly cause?: string;
+      /** How long before it calls the tool. */
+      readonly after?: number;
+    }
+  | { readonly _tag: "silent" }
+  | { readonly _tag: "hang" };
+
+const world = (options?: {
+  readonly scripts?: Script[];
+  readonly registered?: OperatorMcpServers;
+  readonly holdMs?: number;
+  readonly budgetMs?: number;
+}) => {
+  const root = scratch("bit-reports-");
+  const fleetRoot = join(root, "fleet");
+  const workspace = join(root, "work");
+  const attemptFolder = join(workspace, "attempts", "att-1");
+  mkdirSync(join(attemptFolder, "proofs"), { recursive: true });
+  writeFileSync(join(attemptFolder, "proofs", "185.txt"), "GET /invoices/2");
+  const scripts = [...(options?.scripts ?? [])];
+  const recorder = {
+    created: [] as {
+      sessionId: string;
+      title: string;
+      permissions: string | undefined;
+      directory: string;
+      files: string[];
+    }[],
+    registrations: [] as string[],
+    prompts: [] as string[],
+    ended: [] as string[],
+    told: [] as string[],
+  };
+  const idle = new Map<string, Deferred.Deferred<void>>();
+  const bearers = new Map<string, string>();
+  const submit: {
+    run?: (
+      bearer: string,
+      script: Extract<Script, { _tag: "verdict" }>,
+    ) => Effect.Effect<void>;
+  } = {};
+  const harness = stubHarness({
+    operatorMcpServers: Effect.sync(
+      () =>
+        options?.registered ?? {
+          _tag: "listed",
+          names: ["proxy"],
+          file: "/test/.claude.json",
+        },
+    ),
+    createSession: (input) =>
+      Effect.sync(() => {
+        const id = input.sessionId ?? "ses_none";
+        const files: string[] = [];
+        if (existsSync(join(input.directory, "report.md")))
+          files.push("report.md");
+        if (existsSync(join(input.directory, "proofs", "185.txt")))
+          files.push("proofs/185.txt");
+        recorder.created.push({
+          sessionId: id,
+          title: input.title,
+          permissions: input.permissions,
+          directory: input.directory,
+          files,
+        });
+        idle.set(id, Deferred.makeUnsafe<void>());
+        return { id };
+      }),
+    registerMcpServer: (sessionId, _name, config) =>
+      Effect.sync(() => {
+        bearers.set(
+          sessionId,
+          Redacted.value(
+            config.headers.authorization ?? Redacted.make(""),
+          ).replace(/^Bearer /u, ""),
+        );
+        recorder.registrations.push(config.url);
+      }),
+    prompt: (sessionId, text) =>
+      Effect.gen(function* () {
+        recorder.prompts.push(text);
+        const next = scripts.shift() ?? { _tag: "silent" as const };
+        const done = idle.get(sessionId);
+        if (next._tag === "hang") return { delivered: true };
+        const turnEnds =
+          done === undefined ? Effect.void : Deferred.succeed(done, undefined);
+        if (next._tag === "verdict" && submit.run !== undefined)
+          yield* Effect.forkDetach(
+            Effect.andThen(
+              Effect.andThen(
+                Effect.sleep(Duration.millis(next.after ?? 0)),
+                submit.run(bearers.get(sessionId) ?? "", next),
+              ),
+              turnEnds,
+            ),
+          );
+        else yield* turnEnds;
+        return { delivered: true };
+      }),
+    waitForIdle: (sessionId) => {
+      const done = idle.get(sessionId);
+      return done === undefined ? Effect.void : Deferred.await(done);
+    },
+    endSession: (session) =>
+      Effect.sync(() => {
+        recorder.ended.push(session.id);
+      }),
+  });
+  const supervisor = Layer.succeed(
+    RunSupervisor,
+    RunSupervisor.of({
+      tellReportVerdict: (input: { readonly reportId: string }) =>
+        Effect.sync(() => {
+          recorder.told.push(input.reportId);
+          return true;
+        }),
+    } as unknown as RunSupervisor["Service"]),
+  );
+  const fleet = FleetStore.layer(fleetRoot);
+  const stores = TargetStores.layer.pipe(Layer.provide(fleet));
+  const layer = reportReviewLayer({
+    holdMs: options?.holdMs ?? 3_000,
+    triageBudgetMs: options?.budgetMs ?? 3_000,
+    reviewBudgetMs: options?.budgetMs ?? 3_000,
+    lastWordsMs: 50,
+  }).pipe(
+    Layer.provideMerge(LoopSignals.layer),
+    Layer.provideMerge(McpCredentials.layer),
+    Layer.provideMerge(supervisor),
+    Layer.provideMerge(stores),
+    Layer.provideMerge(fleet),
+    Layer.provideMerge(HarnessResolver.fromHarnesses([harness])),
+    Layer.provide(
+      Layer.succeed(
+        WorkerEndpoints,
+        WorkerEndpoints.of({
+          urls: Effect.succeed({
+            mcp: "http://bit.test/mcp",
+            plannerMcp: "http://bit.test/planner/mcp",
+            challengerMcp: "http://bit.test/challenger/mcp",
+            butlerMcp: "http://bit.test/butler/mcp",
+            triagerMcp: "http://bit.test/triager/mcp",
+            reviewerMcp: "http://bit.test/reviewer/mcp",
+            goalMcp: "http://bit.test/goal/mcp",
+            importerMcp: "http://bit.test/importer/mcp",
+          }),
+        }),
+      ),
+    ),
+  );
+  const runtime = ManagedRuntime.make(layer);
+  const inStore = <A, E>(
+    use: (store: ObservationStore["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    runtime.runPromise(
+      Effect.flatMap(TargetStores, (targets) =>
+        withTargetStore(targets, TARGET, use),
+      ).pipe(Effect.orDie),
+    );
+  const raw = (statement: string, ...values: (string | number)[]) => {
+    const db = new Database(join(fleetRoot, "targets", TARGET, HUNT_FILE));
+    try {
+      db.query(statement).run(...values);
+    } finally {
+      db.close();
+    }
+  };
+
+  const caller: AttemptCaller = {
+    _tag: "attempt",
+    callerScope: callerScopeOf({
+      _tag: "attempt",
+      targetId: TARGET,
+      attemptId: "att-1",
+    }),
+    targetId: TARGET,
+    intentId: INTENT,
+    attemptId: "att-1",
+    harnessSessionId: "ses_att-1",
+    workerId: "worker-1",
+    attemptFence: 0,
+  };
+
+  const ready = runtime.runPromise(
+    Effect.gen(function* () {
+      const registry = yield* FleetStore;
+      yield* registry.register({
+        targetId: TARGET,
+        name: "Acme",
+        scopeNote: "the local fixture only",
+        workspacePath: workspace,
+      });
+      yield* registry.migrateFleet();
+      yield* seedEveryTargetsTestAgents;
+      const targets = yield* TargetStores;
+      const credentials = yield* McpCredentials;
+      const review = yield* ReportReview;
+      // The scripted checker's `submit_verdict`, as either endpoint takes it.
+      submit.run = (bearer, script) =>
+        Effect.gen(function* () {
+          const grant = yield* credentials.resolve(bearer);
+          if (grant === undefined) return;
+          if (grant._tag !== "triager" && grant._tag !== "reviewer") return;
+          const reportId =
+            grant._tag === "triager" ? grant.triageId : grant.reportId;
+          yield* withTargetStore(targets, TARGET, (store) =>
+            store.recordReportRunVerdict({
+              runId: grant.runId,
+              reportId,
+              verdict: script.verdict,
+              reason: script.reason,
+              cause: script.cause ?? null,
+            }),
+          );
+          yield* review.verdictGiven(grant.runId);
+        }).pipe(Effect.orDie);
+      yield* withTargetStore(targets, TARGET, (store) =>
+        Effect.gen(function* () {
+          yield* openStartedGoal(
+            store,
+            { callerScope: operatorScope(TARGET), targetId: TARGET },
+            {
+              operationId: "op_goal",
+              goalId: GOAL,
+              title: "Account isolation.",
+            },
+          );
+          yield* store.seedAttempt({
+            targetId: TARGET,
+            goalId: GOAL,
+            goal: "Account isolation.",
+            intentId: INTENT,
+            question: "GET /invoices/{id} returns another account's invoice.",
+            attemptId: "att-1",
+            workerId: "worker-1",
+            harnessInstanceId: STUB_INSTANCE.instanceId,
+            providerId: "scripted",
+            modelId: "model",
+            modelOptions: null,
+            harnessSessionId: "ses_att-1",
+            chain: { run: 1, index: 0, worker: "{}", resumedFrom: null },
+            folder: attemptFolder,
+          });
+        }),
+      );
+      raw(`UPDATE intents SET kind = 'finding' WHERE id = ?`, INTENT);
+      raw(
+        `INSERT INTO finding_intent_markers (intent_id, position, kind, text) VALUES (?, 0, 'present', ?)`,
+        INTENT,
+        "Alice's token reads Bob's invoice.",
+      );
+      yield* withTargetStore(targets, TARGET, (store) =>
+        store.recordObservation(
+          caller,
+          multiCaseInput({
+            operationId: "op-obs",
+            outcome: "positive",
+            requests: [{ caidoId: "185", kind: "sent" }],
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.orDie),
+  );
+
+  const report = (operationId: string, over: Partial<ReportSubmitInput> = {}) =>
+    ({
+      operationId,
+      claim: "Alice's token reads Bob's invoice.",
+      impact: "Any account reads every invoice.",
+      limitations: "Only issued invoices were tried.",
+      markerResults: [
+        { marker: "P1", result: "observed", requestIds: ["185"] },
+      ],
+      citedRequests: ["185"],
+      reportBody: "1. GET /invoices/2 with Alice's token (185): Bob's invoice.",
+      proofPaths: ["proofs/185.txt"],
+      ...over,
+    }) satisfies ReportSubmitInput;
+
+  const service = <A, E>(
+    use: (review: ReportReview["Service"]) => Effect.Effect<A, E>,
+  ) => runtime.runPromise(Effect.flatMap(ReportReview, use));
+  const submitted = (input: ReportSubmitInput) =>
+    service((review) => review.submit(caller, input));
+  const awaited = (reportId: string) =>
+    service((review) => review.awaitVerdict(caller, reportId));
+  const stateOf = async (reportId: string) =>
+    (await inStore((store) => store.report(reportId)))?.state;
+
+  return {
+    runtime,
+    ready,
+    recorder,
+    inStore,
+    raw,
+    caller,
+    workspace,
+    fleetRoot,
+    attemptFolder,
+    report,
+    service,
+    submitted,
+    awaited,
+    stateOf,
+  };
+};
+
+const eventually = async (
+  holds: () => boolean | Promise<boolean>,
+  ms = 5_000,
+) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await holds()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return holds();
+};
+
+describe("a report's review, in the background of its receipt", () => {
+  test("returned then accepted: a receipt at once and again for the same operation id; triage then review, each its own session, credential and endpoint; the reviewer's folder holds the report and its proofs; the finding's proofs are copied", async () => {
+    const each = world({
+      scripts: [
+        { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+        {
+          _tag: "verdict",
+          verdict: "returned",
+          reason: "Impact: no proof that every invoice is readable.",
+          after: 100,
+        },
+        { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+        { _tag: "verdict", verdict: "accepted", reason: "", after: 100 },
+      ],
+    });
+    try {
+      await each.ready;
+      const receipt = await each.submitted(each.report("op-1"));
+      expect(receipt).toMatchObject({ state: "received", replayed: false });
+      expect(receipt.reportId).toStartWith("rpt_");
+      // The same operation id answers the same receipt, and copies nothing again.
+      const again = await each.submitted(each.report("op-1"));
+      expect(again).toMatchObject({
+        reportId: receipt.reportId,
+        replayed: true,
+      });
+      // Other content under it is a conflict.
+      const conflict = await each.runtime.runPromise(
+        Effect.flatMap(ReportReview, (review) =>
+          Effect.flip(
+            review.submit(
+              each.caller,
+              each.report("op-1", { claim: "Other." }),
+            ),
+          ),
+        ),
+      );
+      expect(conflict).toMatchObject({ reason: "conflict" });
+
+      const first = await each.awaited(receipt.reportId);
+      expect(first).toMatchObject({
+        answer: "returned",
+        notes: "Impact: no proof that every invoice is readable.",
+      });
+      expect(first.next).toContain("The reviewer returned it");
+      expect(each.recorder.registrations).toEqual([
+        "http://bit.test/triager/mcp",
+        "http://bit.test/reviewer/mcp",
+      ]);
+      const [triage, reviewer] = each.recorder.created;
+      expect(triage?.permissions).toBe("preapproved");
+      expect(reviewer?.permissions).toBe("preapproved");
+      expect(triage?.files).toEqual([]);
+      expect(reviewer?.files).toEqual(["report.md", "proofs/185.txt"]);
+      expect(each.recorder.prompts[0]).toContain('kind="triage-claim"');
+      expect(each.recorder.prompts[0]).toContain(
+        "- P1 (Alice's token reads Bob's invoice.): observed, shown by request 185",
+      );
+      expect(each.recorder.prompts[1]).toContain('kind="report-review"');
+      // A waiting worker is answered; no notice is sent.
+      expect(each.recorder.told).toEqual([]);
+
+      const second = await each.submitted(each.report("op-2"));
+      expect(second.reportId).not.toBe(receipt.reportId);
+      const accepted = await each.awaited(second.reportId);
+      expect(accepted).toMatchObject({ answer: "accepted", findingId: "F-1" });
+      // The second review is told what the first returned.
+      expect(each.recorder.prompts[3]).toContain(
+        "Impact: no proof that every invoice is readable.",
+      );
+      // The finding's proofs, in the target's folder, marked copied.
+      expect(
+        readFileSync(
+          join(each.workspace, "findings", "F-1", "proofs", "185.txt"),
+          "utf8",
+        ),
+      ).toBe("GET /invoices/2");
+      expect(
+        await each.inStore((store) => store.findingsMissingProofs(TARGET)),
+      ).toEqual([]);
+      // Every check's session was ended.
+      expect(each.recorder.ended).toHaveLength(4);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("dismissed: the triager's reason, counted; the reviewer never runs", async () => {
+    const each = world({
+      scripts: [
+        {
+          _tag: "verdict",
+          verdict: "dismissed",
+          reason: "185 answers 404 for Alice.",
+          after: 100,
+        },
+      ],
+    });
+    try {
+      await each.ready;
+      const receipt = await each.submitted(each.report("op-1"));
+      const answer = await each.awaited(receipt.reportId);
+      expect(answer).toMatchObject({
+        answer: "dismissed",
+        notes: "185 answers 404 for Alice.",
+      });
+      expect(answer.next).toContain("dismissal 1 of 3");
+      expect(each.recorder.registrations).toEqual([
+        "http://bit.test/triager/mcp",
+      ]);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("a verdict that lands while the worker is not waiting is announced in one line, once; the wait then answers it and marks it told", async () => {
+    const each = world({
+      scripts: [
+        { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+        { _tag: "verdict", verdict: "accepted", reason: "" },
+      ],
+    });
+    try {
+      await each.ready;
+      const receipt = await each.submitted(each.report("op-1"));
+      expect(
+        await eventually(
+          async () => (await each.stateOf(receipt.reportId)) === "accepted",
+        ),
+      ).toBe(true);
+      expect(await eventually(() => each.recorder.told.length === 1)).toBe(
+        true,
+      );
+      expect(each.recorder.told).toEqual([receipt.reportId]);
+      const row = await each.inStore((store) => store.report(receipt.reportId));
+      expect(row?.noticeSentAt).toBeNumber();
+      expect(row?.toldAt).toBeNull();
+      const answer = await each.awaited(receipt.reportId);
+      expect(answer.answer).toBe("accepted");
+      expect(
+        (await each.inStore((store) => store.report(receipt.reportId)))?.toldAt,
+      ).toBeNumber();
+      expect(each.recorder.told).toHaveLength(1);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("a wait that runs out answers still_reviewing; the next one gets the verdict", async () => {
+    const each = world({
+      holdMs: 150,
+      scripts: [
+        {
+          _tag: "verdict",
+          verdict: "valid",
+          reason: "185 shows it.",
+          after: 400,
+        },
+        { _tag: "verdict", verdict: "accepted", reason: "" },
+      ],
+    });
+    try {
+      await each.ready;
+      const receipt = await each.submitted(each.report("op-1"));
+      const early = await each.awaited(receipt.reportId);
+      expect(early.answer).toBe("still_reviewing");
+      expect(early.next).toContain("being triaged");
+      expect(
+        await eventually(
+          async () => (await each.stateOf(receipt.reportId)) === "accepted",
+        ),
+      ).toBe(true);
+      expect((await each.awaited(receipt.reportId)).answer).toBe("accepted");
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("three review runs with no verdict fail the review; the operator's Re-run starts a fresh one; Return needs notes; Accept stores the finding", async () => {
+    const each = world({
+      budgetMs: 300,
+      scripts: [
+        { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+        { _tag: "silent" },
+        { _tag: "hang" },
+        { _tag: "silent" },
+        { _tag: "silent" },
+        { _tag: "silent" },
+        { _tag: "silent" },
+      ],
+    });
+    try {
+      await each.ready;
+      const receipt = await each.submitted(each.report("op-1"));
+      expect(
+        await eventually(
+          async () =>
+            (await each.stateOf(receipt.reportId)) === "review_failed",
+        ),
+      ).toBe(true);
+      const runs = await each.inStore((store) =>
+        store.reportRuns(receipt.reportId),
+      );
+      expect(
+        runs.map(
+          (run) =>
+            `${run.stage}:${String(run.number)}:${run.trigger}:${run.verdict ?? run.cause ?? ""}`,
+        ),
+      ).toEqual([
+        "triage:1:submit:valid",
+        "review:1:submit:failed",
+        "review:2:retry:timed_out",
+        "review:3:retry:failed",
+      ]);
+      const failed = await each.inStore((store) =>
+        store.reviewFailedReports(TARGET),
+      );
+      expect(failed.map((view) => view.stage)).toEqual(["review"]);
+      expect(failed[0]?.failure).toContain(
+        "3 review runs ended without a verdict",
+      );
+      // A worker waiting on it is told it waits for the operator.
+      const waiting = await each
+        .awaited(receipt.reportId)
+        .catch(() => undefined);
+      expect(waiting?.answer).toBe("still_reviewing");
+
+      // Re-run: one fresh run, the operator's.
+      await each.service((review) =>
+        review.decide(TARGET, receipt.reportId, { action: "rerun" }),
+      );
+      expect(
+        await eventually(
+          async () =>
+            (await each.stateOf(receipt.reportId)) === "review_failed",
+        ),
+      ).toBe(true);
+      const after = await each.inStore((store) =>
+        store.reportRuns(receipt.reportId),
+      );
+      expect(
+        after.slice(4).map((run) => `${String(run.number)}:${run.trigger}`),
+      ).toEqual(["4:operator", "5:retry", "6:retry"]);
+      // Return without notes is refused; Accept stores the finding, the operator's.
+      const refused = await each.runtime.runPromise(
+        Effect.flatMap(ReportReview, (review) =>
+          Effect.flip(
+            review.decide(TARGET, receipt.reportId, { action: "return" }),
+          ),
+        ),
+      );
+      expect(refused).toMatchObject({ reason: "invalid" });
+      const accepted = await each.service((review) =>
+        review.decide(TARGET, receipt.reportId, { action: "accept" }),
+      );
+      expect(accepted).toMatchObject({ state: "accepted", findingId: "F-1" });
+      expect(
+        await eventually(() =>
+          existsSync(
+            join(each.workspace, "findings", "F-1", "proofs", "185.txt"),
+          ),
+        ),
+      ).toBe(true);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("no proxy tool to read the cited requests with: no triager is started and the report waits for the operator at once", async () => {
+    const each = world({
+      registered: { _tag: "listed", names: [], file: "/test/.claude.json" },
+    });
+    try {
+      await each.ready;
+      const receipt = await each.submitted(each.report("op-1"));
+      expect(
+        await eventually(
+          async () =>
+            (await each.stateOf(receipt.reportId)) === "review_failed",
+        ),
+      ).toBe(true);
+      expect(each.recorder.created).toEqual([]);
+      const failed = await each.inStore((store) =>
+        store.reviewFailedReports(TARGET),
+      );
+      expect(failed[0]).toMatchObject({ stage: "triage" });
+      expect(failed[0]?.failure).toContain("then Re-run");
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("a proof path that leads out of proofs/ is refused and nothing is recorded", async () => {
+    const each = world();
+    try {
+      await each.ready;
+      writeFileSync(join(each.attemptFolder, "secret.txt"), "x");
+      symlinkSync(
+        join(each.attemptFolder, "secret.txt"),
+        join(each.attemptFolder, "proofs", "link.txt"),
+      );
+      const refused = await each.runtime.runPromise(
+        Effect.flatMap(ReportReview, (review) =>
+          Effect.flip(
+            review.submit(
+              each.caller,
+              each.report("op-1", { proofPaths: ["proofs/link.txt"] }),
+            ),
+          ),
+        ),
+      );
+      expect(refused).toMatchObject({ reason: "invalid" });
+      expect(String((refused as { detail?: string }).detail)).toContain(
+        "leads outside proofs/",
+      );
+      expect(
+        await each.inStore((store) => store.reportsOfIntent(INTENT)),
+      ).toEqual([]);
+      expect(each.recorder.created).toEqual([]);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+});
+
+describe("what a stopped server left (F6b-1 recovery)", () => {
+  /** A report written and its triage run opened, as a server that then stopped left it. */
+  const leftRunning = async (each: ReturnType<typeof world>) => {
+    const snapshot = join(
+      each.fleetRoot,
+      "targets",
+      TARGET,
+      "reports",
+      "rpt_left",
+    );
+    mkdirSync(join(snapshot, "proofs"), { recursive: true });
+    writeFileSync(join(snapshot, "proofs", "185.txt"), "GET /invoices/2");
+    await each.inStore((store) =>
+      Effect.gen(function* () {
+        yield* store.beginReport(each.caller, each.report("op-left"), {
+          reportId: "rpt_left",
+          snapshotFolder: snapshot,
+          proofFiles: ["185.txt"],
+          harnessSessionId: "ses_att-1",
+        });
+        yield* store.startReportRun({
+          runId: "rrun_left",
+          reportId: "rpt_left",
+          stage: "triage",
+          trigger: "submit",
+          definitionId: null,
+          harnessSessionId: null,
+          instanceId: null,
+          driver: null,
+          providerId: null,
+          modelId: null,
+          model: null,
+          thinking: null,
+        });
+      }),
+    );
+  };
+
+  test("at start: its open run is closed and not counted, a fresh check runs, and it goes on to acceptance", async () => {
+    const each = world({
+      scripts: [
+        { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+        { _tag: "verdict", verdict: "accepted", reason: "" },
+      ],
+    });
+    try {
+      await each.ready;
+      await leftRunning(each);
+      await each.service((review) => review.begin);
+      expect(
+        await eventually(
+          async () => (await each.stateOf("rpt_left")) === "accepted",
+        ),
+      ).toBe(true);
+      const runs = await each.inStore((store) => store.reportRuns("rpt_left"));
+      expect(
+        runs.map(
+          (run) =>
+            `${run.stage}:${String(run.number)}:${run.trigger}:${run.verdict ?? run.cause ?? ""}`,
+        ),
+      ).toEqual([
+        "triage:1:submit:server_stopped",
+        "triage:2:restart:valid",
+        "review:1:submit:accepted",
+      ]);
+      expect(
+        (await each.inStore((store) => store.report("rpt_left")))
+          ?.stageFailures,
+      ).toBe(0);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("on a wait: a report a stage runs on and no check runs on here gets one", async () => {
+    const each = world({
+      scripts: [
+        { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+        { _tag: "verdict", verdict: "accepted", reason: "" },
+      ],
+    });
+    try {
+      await each.ready;
+      await leftRunning(each);
+      await each.inStore((store) => store.closeOpenReportRuns(TARGET));
+      const answer = await each.awaited("rpt_left");
+      expect(answer.answer).toBe("accepted");
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("at start: an acceptance whose proofs a stop caught before they were copied has them copied and marked", async () => {
+    const each = world();
+    try {
+      await each.ready;
+      await leftRunning(each);
+      await each.inStore((store) =>
+        Effect.gen(function* () {
+          yield* store.recordReportRunVerdict({
+            runId: "rrun_left",
+            reportId: "rpt_left",
+            verdict: "valid",
+            reason: "185 shows it.",
+            cause: null,
+          });
+          yield* store.finishReportRun("rrun_left");
+          yield* store.settleReportRun("rrun_left", () => "unused");
+          yield* store.startReportRun({
+            runId: "rrun_review",
+            reportId: "rpt_left",
+            stage: "review",
+            trigger: "submit",
+            definitionId: null,
+            harnessSessionId: null,
+            instanceId: null,
+            driver: null,
+            providerId: null,
+            modelId: null,
+            model: null,
+            thinking: null,
+          });
+          yield* store.recordReportRunVerdict({
+            runId: "rrun_review",
+            reportId: "rpt_left",
+            verdict: "accepted",
+            reason: "",
+            cause: null,
+          });
+          yield* store.finishReportRun("rrun_review");
+          yield* store.settleReportRun("rrun_review", (id) =>
+            join(each.workspace, "findings", id, "proofs"),
+          );
+        }),
+      );
+      // The stop came before the copy: a partial folder, nothing marked.
+      const proofs = join(each.workspace, "findings", "F-1", "proofs");
+      mkdirSync(`${proofs}.partial-9-9`, { recursive: true });
+      expect(
+        (
+          await each.inStore((store) => store.findingsMissingProofs(TARGET))
+        ).map((due) => due.findingId),
+      ).toEqual(["F-1"]);
+      await each.service((review) => review.begin);
+      expect(readFileSync(join(proofs, "185.txt"), "utf8")).toBe(
+        "GET /invoices/2",
+      );
+      expect(
+        await each.inStore((store) => store.findingsMissingProofs(TARGET)),
+      ).toEqual([]);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+});

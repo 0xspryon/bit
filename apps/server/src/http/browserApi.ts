@@ -31,6 +31,7 @@
  * unreachable, which is visible and honest, rather than being quietly permitted.
  */
 import { Triage, noTriage, type TriageUnavailable } from "../run/triageApi";
+import { ReportReview, noReportReview } from "../run/reportReviewApi";
 import type { StoredTriage, TriageRefused } from "../persistence/triageStore";
 import { triageRunView, triageView } from "./triageViews";
 import {
@@ -931,6 +932,8 @@ export const goalViewOf = (
   unknownOutcomes: goal.unknownOutcomes,
   // Positives only the operator moves (findings loop F4): the Intents tab's waiting count.
   ...(goal.triagePending > 0 ? { triagePending: goal.triagePending } : {}),
+  // Reports whose review failed (findings loop F6b-1): counted with them.
+  ...(goal.reportsWaiting > 0 ? { reportsWaiting: goal.reportsWaiting } : {}),
   // Side-quests only the operator moves (findings loop F8b fix 1).
   ...(goal.sideQuestsWaiting > 0
     ? { sideQuestsWaiting: goal.sideQuestsWaiting }
@@ -1842,6 +1845,13 @@ const fleetHandlers = HttpApiBuilder.group(
     const triageService = Option.getOrElse(
       yield* Effect.serviceOption(Triage),
       () => noTriage,
+    );
+    // The report pipeline (findings loop F6b-1): the operator's decision on a report whose
+    // review failed goes through the one service that runs its checks. A process with no
+    // harness has none, and refuses in a sentence.
+    const reportService = Option.getOrElse(
+      yield* Effect.serviceOption(ReportReview),
+      () => noReportReview,
     );
     /**
      * One of the operator's actions on a pending positive, answered with the claim as it
@@ -3084,6 +3094,24 @@ const fleetHandlers = HttpApiBuilder.group(
               }),
             ),
         );
+      }),
+
+      /**
+       * The operator's Re-run, Accept or Return on a report whose review failed (findings
+       * loop F6b-1). A report that is not this target's, or no longer waits, is refused.
+       */
+      decideReport: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const move = yield* reportService.decide(
+          row.targetId,
+          params.reportId,
+          payload,
+        );
+        return {
+          reportId: move.reportId,
+          state: move.state,
+          findingId: move.findingId,
+        };
       }),
 
       /**

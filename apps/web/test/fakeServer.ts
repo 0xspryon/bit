@@ -28,6 +28,7 @@ import {
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   TRIAGER_DEFINITION_ID,
+  REPORT_REVIEWER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
   type AgentDefinitionView,
   bareToolName,
@@ -521,6 +522,11 @@ export const chainDefinitions = (): AgentDefinitionView[] => [
     id: TRIAGER_DEFINITION_ID,
     role: "triager",
     description: "Checks a positive against the requests it cites.",
+  },
+  {
+    id: REPORT_REVIEWER_DEFINITION_ID,
+    role: "report_reviewer",
+    description: "Reviews a worker's report against its proofs.",
   },
   {
     id: BUTLER_DEFINITION_ID,
@@ -1987,6 +1993,20 @@ export class FakeServer implements ServerClient {
     ...args: Parameters<ServerClient["dismissTriage"]>
   ) => Answer<"dismissTriage"> = (_baseUrl, _targetId, triageId, reason) =>
     ok(triageView({ triageId, status: "dismissed", cause: null, reason }));
+  /** The operator's decision on a report whose review failed (findings loop F6b-1). */
+  onDecideReport: (
+    ...args: Parameters<ServerClient["decideReport"]>
+  ) => Answer<"decideReport"> = (_baseUrl, _targetId, reportId, decision) =>
+    ok({
+      reportId,
+      state:
+        decision.action === "accept"
+          ? "accepted"
+          : decision.action === "return"
+            ? "returned"
+            : "reviewing",
+      findingId: decision.action === "accept" ? "F-1" : null,
+    });
   onTriageSession: (
     ...args: Parameters<ServerClient["triageSession"]>
   ) => Answer<"triageSession"> = (_baseUrl, targetId, runId) =>
@@ -2618,6 +2638,8 @@ export class FakeServer implements ServerClient {
     this.record("markTriageValid", args, () => this.onMarkTriageValid(...args));
   dismissTriage = (...args: Parameters<ServerClient["dismissTriage"]>) =>
     this.record("dismissTriage", args, () => this.onDismissTriage(...args));
+  decideReport = (...args: Parameters<ServerClient["decideReport"]>) =>
+    this.record("decideReport", args, () => this.onDecideReport(...args));
   triageSession = (...args: Parameters<ServerClient["triageSession"]>) =>
     this.record("triageSession", args, () => this.onTriageSession(...args));
   briefFolder = (...args: Parameters<ServerClient["briefFolder"]>) =>

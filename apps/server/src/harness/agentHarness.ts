@@ -856,7 +856,13 @@ export type NarrationDetail =
        */
       readonly _tag: "sent";
       readonly sender:
-        "operator" | "goal_chat" | "planner" | "constraints" | "facts";
+        | "operator"
+        | "goal_chat"
+        | "planner"
+        | "constraints"
+        | "facts"
+        // A report's verdict notice (findings loop F6b-1).
+        | "reports";
       readonly text: string;
       readonly messageId: string;
     }

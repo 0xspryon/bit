@@ -232,6 +232,7 @@ const world = (options?: {
             challengerMcp: "http://bit.test/challenger/mcp",
             butlerMcp: "http://bit.test/butler/mcp",
             triagerMcp: "http://bit.test/triager/mcp",
+            reviewerMcp: "http://bit.test/reviewer/mcp",
             goalMcp: "http://bit.test/goal/mcp",
             importerMcp: "http://bit.test/importer/mcp",
           }),

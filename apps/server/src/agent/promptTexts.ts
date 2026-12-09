@@ -99,6 +99,7 @@ export const ROLE_DEFINITION: Record<PromptRole, string> = {
   worker: "worker",
   triager: "triager",
   butler: "butler",
+  report_reviewer: "report-reviewer",
 };
 
 /** An agent a session needs is not in the target's loaded set, or has another role. */
@@ -125,6 +126,7 @@ const roleWords = (role: PromptRole): string =>
     worker: "worker",
     triager: "triager",
     butler: "butler",
+    report_reviewer: "report reviewer",
   })[role];
 
 /** The target's loaded agents: the set its last Refresh read, or none before the first. */
@@ -195,7 +197,16 @@ export const agentDefinitionsFor = (
 > =>
   Effect.map(loadedAgents(store, targetId), (agents) =>
     (
-      ["challenger", "main", "worker", "goal", "triager", "butler"] as const
+      [
+        "challenger",
+        "main",
+        "worker",
+        "goal",
+        "triager",
+        "butler",
+        // A goal's report reviewer (findings loop F6b-1).
+        "report_reviewer",
+      ] as const
     ).flatMap((role) =>
       agents
         .filter((agent) => agent.role === role)

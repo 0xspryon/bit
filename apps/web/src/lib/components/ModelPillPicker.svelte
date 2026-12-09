@@ -98,9 +98,14 @@
       ? []
       : [{ id: descriptor.id, value: read.thinking }],
   );
-  /** A triager on its default (findings loop F4): bit picks a fast model, said as such. */
+  /**
+   * A triager on its default (findings loop F4), or a report reviewer on its own, which is
+   * the triager's (F6b): bit picks a fast model, said as such.
+   */
   let triagerDefault = $derived(
-    role === "triager" && value.harness === null && value.model === null,
+    (role === "triager" || role === "report_reviewer") &&
+      value.harness === null &&
+      value.model === null,
   );
   let title = $derived(
     triagerDefault

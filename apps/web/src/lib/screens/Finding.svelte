@@ -24,6 +24,7 @@
    */
   import {
     WITHDRAW_REASON_MAX_CHARS,
+    findingContestedRequestWords,
     findingContestedRequests,
     type FindingRevisionView,
   } from "@bit/contracts";
@@ -427,7 +428,7 @@
                     <span class="contested" data-part="contested"
                       ><IconWarning width="11" height="11" /><span
                         ><span class="mono">{id}</span
-                        >{`, cited by ${mark.observationId}: ${contestedLine(mark.contested)}`}</span
+                        >{`, cited by ${mark.observationId}: ${findingContestedRequestWords(mark.observationId)}`}</span
                       ></span
                     >
                   </li>

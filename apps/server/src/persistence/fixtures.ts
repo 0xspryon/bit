@@ -17,7 +17,7 @@ import { SqlClient } from "effect/sql";
 
 import { migrate } from "./migrations";
 import { sqliteLayer } from "./sql";
-import type { HostContext, ObservationStore } from "./store";
+import type { AttemptCaller, HostContext, ObservationStore } from "./store";
 
 /**
  * Opens a goal and starts it, as the operator's Start does.
@@ -353,3 +353,95 @@ export const writeSummaryFormatDatabase = (filename: string): Promise<void> =>
       }).pipe(Effect.provide(sqliteLayer(filename))),
     ),
   ).then(() => undefined);
+
+let fixtureReports = 0;
+
+/**
+ * The attempt's report on its finding intent, submitted and taken through the given runs
+ * (findings loop F6b-1), each a stage and its verdict. One result per declared marker — a
+ * present one observed, an absent one not, a control held — each over `caidoIds`, which the
+ * attempt's observations must have stored. Answers the report's id and the finding its
+ * acceptance stored, if any.
+ */
+export const reportThrough = (
+  store: ObservationStore["Service"],
+  caller: AttemptCaller,
+  caidoIds: readonly string[],
+  runs: readonly (
+    | readonly ["triage", "valid" | "dismissed" | "couldnt_check"]
+    | readonly ["review", "accepted" | "returned"]
+  )[],
+) =>
+  Effect.gen(function* () {
+    fixtureReports += 1;
+    const reportId = `rpt_fixture_${String(fixtureReports)}`;
+    const intent = yield* store.intent(caller.intentId);
+    yield* store.beginReport(
+      caller,
+      {
+        operationId: `op-${reportId}`,
+        claim: intent?.question ?? "The claim.",
+        impact: "What an attacker gains.",
+        limitations: "What was not shown.",
+        markerResults: (intent?.markers ?? []).map((marker) => ({
+          marker: marker.id,
+          result: marker.kind === "absent" ? "not_observed" : "observed",
+          requestIds: [...caidoIds],
+        })),
+        citedRequests: caidoIds,
+        reportBody: "## Steps",
+        proofPaths: [],
+      },
+      {
+        reportId,
+        snapshotFolder: `/fixture/reports/${reportId}`,
+        proofFiles: [],
+        harnessSessionId: caller.harnessSessionId,
+      },
+    );
+    let findingId: string | null = null;
+    for (const [stage, verdict] of runs) {
+      const runId = `${reportId}-${stage}`;
+      yield* store.startReportRun({
+        runId,
+        reportId,
+        stage,
+        trigger: "submit",
+        definitionId: null,
+        harnessSessionId: null,
+        instanceId: null,
+        driver: null,
+        providerId: null,
+        modelId: null,
+        model: null,
+        thinking: null,
+      });
+      yield* store.recordReportRunVerdict({
+        runId,
+        reportId,
+        verdict,
+        reason: "Shown.",
+        cause: null,
+      });
+      yield* store.finishReportRun(runId);
+      findingId = (yield* store.settleReportRun(
+        runId,
+        (id) => `/fixture/findings/${id}/proofs`,
+      )).findingId;
+    }
+    return { reportId, findingId };
+  });
+
+/** {@link reportThrough} to acceptance: what a finding intent's Positive end needs. */
+export const acceptedReportFor = (
+  store: ObservationStore["Service"],
+  caller: AttemptCaller,
+  caidoIds: readonly string[],
+) =>
+  Effect.map(
+    reportThrough(store, caller, caidoIds, [
+      ["triage", "valid"],
+      ["review", "accepted"],
+    ]),
+    (report) => report.findingId,
+  );

@@ -11173,6 +11173,7 @@ describe("a skill body's shell lines never run (F3 review 1, L1)", () => {
       "goal",
       "importer",
       "main",
+      "report_reviewer",
       "triager",
       "worker",
     ]);

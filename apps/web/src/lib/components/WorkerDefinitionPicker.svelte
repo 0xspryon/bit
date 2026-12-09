@@ -40,9 +40,10 @@
      * The role it picks for (bug-forge D): a worker, or the planner chain's main agent — so
      * the operator can pick another main agent before deleting one (A10 T7b) — or the
      * triager that checks a worker's positives (findings loop F4, A15), or the butler that
-     * runs before a round's chain (surface tree ST3b-1).
+     * runs before a round's chain (surface tree ST3b-1), or the reviewer that checks a
+     * worker's report (findings loop F6b).
      */
-    role?: "worker" | "main" | "triager" | "butler";
+    role?: "worker" | "main" | "triager" | "butler" | "report_reviewer";
     disabled?: boolean;
     ondefinition?: ((action: DefinitionAction) => void) | undefined;
     onchange: (definitionId: string) => void;
@@ -56,7 +57,7 @@
 <MenuButton
   label={`${label}: ${value}`}
   title={current === undefined
-    ? `'${value}' is not a ${role === "main" ? "main agent" : role} in this target's loaded agent definitions. Pick another.`
+    ? `'${value}' is not a ${role === "main" ? "main agent" : role === "report_reviewer" ? "report reviewer" : role} in this target's loaded agent definitions. Pick another.`
     : current.description}
   triggerClass={["worker-definition", current === undefined && "missing"]
     .filter(Boolean)

@@ -68,7 +68,12 @@ import { HarnessResolver } from "../harness/resolver";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
-import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
+import {
+  acceptedReportFor,
+  reportThrough,
+  multiCaseInput,
+  openStartedGoal,
+} from "../persistence/fixtures";
 import { roundChainOf } from "../persistence/chainStore";
 import { LEAVE_KINDS } from "../persistence/goalLoopStore";
 import {
@@ -690,6 +695,7 @@ const newWorld = (
               challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
               butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
               triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
+              reviewerMcp: "http://127.0.0.1:9/api/v1/reviewer/mcp",
               goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
               importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
             }),
@@ -879,6 +885,29 @@ const release = (world: World, sessionId: string) =>
   );
 
 /* ── The pure parts ──────────────────────────────────────────────────────────── */
+
+/** The worker credential's fields for a started attempt, as its endpoint would mint them. */
+const callerOf = (world: World, attemptId: string) =>
+  onStore(world, (store) =>
+    Effect.gen(function* () {
+      const row = yield* store.loadAttempt(attemptId, TARGET);
+      if (row === undefined) throw new Error(`no attempt ${attemptId}`);
+      return {
+        _tag: "attempt" as const,
+        callerScope: callerScopeOf({
+          _tag: "attempt",
+          targetId: TARGET,
+          attemptId,
+        }),
+        targetId: TARGET,
+        intentId: row.intent_id,
+        attemptId,
+        harnessSessionId: row.harness_session_id ?? "",
+        workerId: row.worker_id,
+        attemptFence: row.write_fence,
+      };
+    }),
+  );
 
 describe("the chain's pure parts", () => {
   test("an empty worker list is the goal's default worker, then the operator's", () => {
@@ -9782,28 +9811,6 @@ describe("a fact check or a verification is Positive by its end's result alone (
     return { intentId, lead };
   };
 
-  const callerOf = (world: World, attemptId: string) =>
-    onStore(world, (store) =>
-      Effect.gen(function* () {
-        const row = yield* store.loadAttempt(attemptId, TARGET);
-        if (row === undefined) throw new Error(`no attempt ${attemptId}`);
-        return {
-          _tag: "attempt" as const,
-          callerScope: callerScopeOf({
-            _tag: "attempt",
-            targetId: TARGET,
-            attemptId,
-          }),
-          targetId: TARGET,
-          intentId: row.intent_id,
-          attemptId,
-          harnessSessionId: row.harness_session_id ?? "",
-          workerId: row.worker_id,
-          attemptFence: row.write_fence,
-        };
-      }),
-    );
-
   /** A positive that cites a request, recorded as valid: what a result claim rests on. */
   const citedPositive = async (world: World, attemptId: string) => {
     const caller = await callerOf(world, attemptId);
@@ -9977,7 +9984,7 @@ describe("a fact check or a verification is Positive by its end's result alone (
     }
   });
 
-  test("an exploration and a finding intent are as they were: a positive observation with no end completes the intent", async () => {
+  test("a finding intent is confirmed only by an accepted report (F6b-1): a positive observation with no end completes nothing", async () => {
     const world = newWorld();
     try {
       const { intentId } = await kindIntent(world, "finding");
@@ -9990,8 +9997,71 @@ describe("a fact check or a verification is Positive by its end's result alone (
         () => intentOf(world, intentId),
         (intent) => intent?.status !== "claimed",
       );
+      expect(done?.status).not.toBe("completed_positive");
+      expect((await listed(world, intentId))[0]?.result).not.toBe("positive");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a finding intent whose worker's report was accepted completes Positive though the worker never ended (F6b-1)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      const findingId = await onStore(world, (store) =>
+        acceptedReportFor(store, caller, ["185"]),
+      );
+      await release(world, started.harnessSessionId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(findingId).toBe("F-1");
       expect(done?.status).toBe("completed_positive");
-      expect((await listed(world, intentId))[0]?.result).toBe("positive");
+      // One finding: the intent's completion stores none of its own.
+      expect(
+        (await onStore(world, (store) => store.findingSummaries(TARGET))).map(
+          (each) => each.findingId,
+        ),
+      ).toEqual(["F-1"]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("an accepted report completes its finding intent at the worker's own step: a chain's next worker is never started (F6b-1)", async () => {
+    const world = newWorld();
+    try {
+      // Two workers: the chain's end would count the accepted report too, so only the
+      // step itself tells whether the acceptance completed the intent before worker 2.
+      const { intentId } = await kindIntent(world, "finding", 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      await onStore(world, (store) =>
+        acceptedReportFor(store, caller, ["185"]),
+      );
+      await release(world, started.harnessSessionId);
+      await until(
+        async () => ({
+          intent: await intentOf(world, intentId),
+          attempts: (await attemptsOf(world, intentId)).length,
+        }),
+        (now) => now.intent?.status !== "claimed" || now.attempts > 1,
+      );
+      expect((await intentOf(world, intentId))?.status).toBe(
+        "completed_positive",
+      );
+      expect((await attemptsOf(world, intentId)).map((row) => row.id)).toEqual([
+        started.attemptId,
+      ]);
     } finally {
       await world.runtime.dispose();
     }
@@ -10042,6 +10112,123 @@ describe("a fact check or a verification is Positive by its end's result alone (
     expect(row?.end_result).toBe("confirmed");
     return { intentId, started, triageId };
   };
+
+  test("a report still under review is named in the message after a compaction; one with an untold verdict says so (F6b-1, the PC contributor)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      const { reportId } = await onStore(world, (store) =>
+        reportThrough(store, caller, ["185"], []),
+      );
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-r1");
+      const first = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 1,
+      );
+      expect(first[0]?.text).toContain(
+        `YOUR REPORT ${reportId} IS UNDER REVIEW. Call await_report_verdict with report_id ${reportId}`,
+      );
+      // Its verdict lands and is never collected: the next compaction says it is there.
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          for (const [stage, verdict] of [
+            ["triage", "valid"],
+            ["review", "returned"],
+          ] as const) {
+            const runId = `${reportId}-${stage}`;
+            yield* store.startReportRun({
+              runId,
+              reportId,
+              stage,
+              trigger: "submit",
+              definitionId: null,
+              harnessSessionId: null,
+              instanceId: null,
+              driver: null,
+              providerId: null,
+              modelId: null,
+              model: null,
+              thinking: null,
+            });
+            yield* store.recordReportRunVerdict({
+              runId,
+              reportId,
+              verdict,
+              reason: "Export the response to 185 as a proof.",
+              cause: null,
+            });
+            yield* store.finishReportRun(runId);
+            yield* store.settleReportRun(runId, (id) => `/f/${id}`);
+          }
+        }),
+      );
+      await compacted(world, started.harnessSessionId, "cmp-r2");
+      const second = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 2,
+      );
+      expect(second[1]?.text).toContain(
+        `YOUR REPORT ${reportId} HAS A VERDICT you have not read`,
+      );
+      // Collected: the third says nothing of it.
+      await onStore(world, (store) => store.markReportTold(reportId));
+      await compacted(world, started.harnessSessionId, "cmp-r3");
+      const third = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 3,
+      );
+      expect(third[2]?.text).not.toContain("YOUR REPORT");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a reopened session is told, in its first message, of a report whose verdict it has not read (F6b-1, the resume header)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const { intentId } = await kindIntent(world, "finding");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      const { reportId } = await onStore(world, (store) =>
+        reportThrough(
+          store,
+          caller,
+          ["185"],
+          [
+            ["triage", "valid"],
+            ["review", "returned"],
+          ],
+        ),
+      );
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).toBe(started.harnessSessionId);
+      const opening = lastPrompt(world, started.harnessSessionId);
+      expect(splitKind(opening)).toBe("worker-session-resume");
+      expect(opening).toContain(
+        `YOUR REPORT ${reportId} HAS A VERDICT you have not read: call await_report_verdict with report_id ${reportId} before anything else`,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
 
   test("Stop during the result's triage, then the operator dismisses the pending result: never Confirmed", async () => {
     const world = newWorld();
@@ -10150,13 +10337,22 @@ describe("a fact check or a verification is Positive by its end's result alone (
         endResult: "confirmed",
       }),
     ).toBe(true);
-    // A finding intent's positive end carries no result until reports exist (F6).
+    // A finding intent's Positive end stands beside `confirmed` only (F6b-1): what one
+    // carries once its report was accepted.
     expect(
       positiveVerdictVoided({
         ...base,
         endVerdict: "positive",
         kind: "finding",
         endResult: null,
+      }),
+    ).toBe(true);
+    expect(
+      positiveVerdictVoided({
+        ...base,
+        endVerdict: "positive",
+        kind: "finding",
+        endResult: "confirmed",
       }),
     ).toBe(false);
     // A dismissed result voids it whatever observation stands.
@@ -10171,7 +10367,7 @@ describe("a fact check or a verification is Positive by its end's result alone (
     ).toBe(true);
     expect(unendedOutcomes("fact_check", ["positive"])).toEqual([]);
     expect(unendedOutcomes("verification", ["negative"])).toEqual([]);
-    expect(unendedOutcomes("finding", ["positive"])).toEqual(["positive"]);
+    expect(unendedOutcomes("finding", ["positive"])).toEqual([]);
     expect(unendedOutcomes("exploration", ["positive"])).toEqual(["positive"]);
   });
 });
@@ -12523,18 +12719,18 @@ describe("a worker is given the constraints that reach its intent, and is told w
   );
 });
 
-/* ── A finding intent confirmed through its chain (F6a review 1, L5) ─────────── */
+/* ── A finding intent confirmed through its chain (F6a review 1, L5; F6b-1) ──────── */
 
 /**
- * Every store test of F6a called `endChain` directly. This one runs the chain: a worker of a
- * finding intent records a positive whose triage could not be checked, ends Positive, and
- * is released; the chain holds for the triage; the operator marks it valid; the chain
- * settles the intent — and revision 1 is stored from that settling, once.
+ * The chain, run: a worker of a finding intent records a positive, submits its report and
+ * is gone before the verdict — its session released, no end. The chain holds the intent
+ * for the report; the review finishes without it and accepts, which stores revision 1; the
+ * chain is driven on and completes the intent Positive — once, storing nothing more.
  */
-describe("a finding intent confirmed through its chain stores its finding (F6a review 1, L5)", () => {
+describe("a finding intent confirmed through its chain stores its finding (F6a review 1, L5; F6b-1)", () => {
   const CLAIM = "GET /api/v2/invoices/{id} returns another account's invoice.";
 
-  test("worker ends Positive → its positive's triage held → the operator marks it valid → the chain settles → revision 1, once", async () => {
+  test("report submitted → worker gone → the chain holds for the report → accepted stores revision 1 → the chain settles, once", async () => {
     const world = newWorld();
     try {
       const lead = await seed(world, 0);
@@ -12559,26 +12755,10 @@ describe("a finding intent confirmed through its chain stores its finding (F6a r
       const started = await world.run(
         Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
       );
-      const { observationId, triageId } = await onStore(world, (store) =>
+      const caller = await callerOf(world, started.attemptId);
+      const { observationId, reportId } = await onStore(world, (store) =>
         Effect.gen(function* () {
-          const row = yield* store.loadAttempt(started.attemptId, TARGET);
-          if (row === undefined) throw new Error("no attempt");
-          const caller = {
-            _tag: "attempt" as const,
-            callerScope: callerScopeOf({
-              _tag: "attempt",
-              targetId: TARGET,
-              attemptId: started.attemptId,
-            }),
-            targetId: TARGET,
-            intentId,
-            attemptId: started.attemptId,
-            harnessSessionId: row.harness_session_id ?? "",
-            workerId: row.worker_id,
-            attemptFence: row.write_fence,
-          };
-          // The triager could not check the positive: it is recorded pending.
-          const claim = yield* store.beginTriage(
+          const recorded = yield* store.recordObservation(
             caller,
             multiCaseInput({
               operationId: "obs-confirming",
@@ -12586,29 +12766,36 @@ describe("a finding intent confirmed through its chain stores its finding (F6a r
               requests: [{ caidoId: "185", kind: "sent" }],
             }),
           );
-          if (claim._tag !== "started") throw new Error(claim._tag);
-          const pending = yield* store.settleTriage(claim.triageId, {
-            status: "pending",
-            cause: "triager_failed",
-            reason: "The triager's session failed.",
-          });
-          if (pending._tag !== "recorded") throw new Error(pending._tag);
-          yield* store.recordAttemptEnd(caller, {
-            operationId: "end-positive",
-            verdict: "positive",
-            markerResults: [
-              { marker: "P1", result: "observed" },
-              { marker: "A1", result: "not_observed" },
-              { marker: "N1", result: "observed" },
-            ],
-            reason: "185 returned account B's invoice to alice's token.",
-          });
+          const receipt = yield* store.beginReport(
+            caller,
+            {
+              operationId: "op-report",
+              claim: CLAIM,
+              impact: "Any customer reads any invoice.",
+              limitations: "GET only.",
+              markerResults: [
+                { marker: "P1", result: "observed", requestIds: ["185"] },
+                { marker: "A1", result: "not_observed", requestIds: ["185"] },
+                { marker: "N1", result: "observed", requestIds: ["185"] },
+              ],
+              citedRequests: ["185"],
+              reportBody: "## Steps",
+              proofPaths: [],
+            },
+            {
+              reportId: "rpt_chain",
+              snapshotFolder: "/fleet/reports/rpt_chain",
+              proofFiles: [],
+              harnessSessionId: caller.harnessSessionId,
+            },
+          );
           return {
-            observationId: pending.result.observationId,
-            triageId: claim.triageId,
+            observationId: recorded.observationId,
+            reportId: receipt.reportId,
           };
         }),
       );
+      // The worker is gone before its verdict: no end_attempt.
       await release(world, started.harnessSessionId);
       const chainKinds = () =>
         onStore(world, (store) =>
@@ -12622,22 +12809,55 @@ describe("a finding intent confirmed through its chain stores its finding (F6a r
               .map((event) => event.kind),
           ),
         );
-      // Held for the check: nothing is stored while the positive is unchecked.
+      // Held for the report: nothing is stored while it is under review.
       await until(chainKinds, (kinds) =>
         kinds.includes("intent.chain.triage_pending"),
       );
-      expect((await intentOf(world, intentId))?.status).not.toBe(
-        "completed_positive",
-      );
+      expect((await intentOf(world, intentId))?.status).toBe("open");
       expect(
         await onStore(world, (store) => store.findingSummaries(TARGET)),
       ).toEqual([]);
+      const held = await onStore(world, (store) =>
+        store.reclaimTriageHeld(intentId, LEAVE_KINDS),
+      );
+      // Still under review: the hold is not lifted.
+      expect(held).toBeUndefined();
 
+      // The review finishes without the worker, and accepts.
       await onStore(world, (store) =>
-        store.resolvePendingTriage(triageId, {
-          status: "valid",
-          decidedBy: "operator",
-          reason: null,
+        Effect.gen(function* () {
+          for (const [stage, verdict] of [
+            ["triage", "valid"],
+            ["review", "accepted"],
+          ] as const) {
+            const runId = `run-${stage}`;
+            yield* store.startReportRun({
+              runId,
+              reportId,
+              stage,
+              trigger: "submit",
+              definitionId: null,
+              harnessSessionId: null,
+              instanceId: null,
+              driver: null,
+              providerId: null,
+              modelId: null,
+              model: null,
+              thinking: null,
+            });
+            yield* store.recordReportRunVerdict({
+              runId,
+              reportId,
+              verdict,
+              reason: "Shown.",
+              cause: null,
+            });
+            yield* store.finishReportRun(runId);
+            yield* store.settleReportRun(
+              runId,
+              (id) => `${world.workspace}/findings/${id}/proofs`,
+            );
+          }
         }),
       );
       const afterTriage = () =>
@@ -12671,6 +12891,7 @@ describe("a finding intent confirmed through its chain stores its finding (F6a r
         revision: 1,
         sourceIntent: { intentId },
         sourceAttemptId: started.attemptId,
+        report: { state: "current", sourceRevision: 1 },
       });
       const detail = await onStore(world, (store) =>
         store.findingDetail(TARGET, "F-1"),
@@ -12678,6 +12899,7 @@ describe("a finding intent confirmed through its chain stores its finding (F6a r
       expect(detail?.shown).toMatchObject({
         observationIds: [observationId],
         evidenceIds: ["185"],
+        impact: "Any customer reads any invoice.",
         author: "bit",
       });
       expect(

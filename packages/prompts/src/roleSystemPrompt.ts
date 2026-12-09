@@ -20,6 +20,7 @@ import {
 import { factsBlock, type FactsBlockInput } from "./facts";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
+import { REPORT_REVIEWER_PROTOCOL } from "./reportReview";
 import { TASK_PROTOCOL } from "./task";
 import { TRIAGER_PROTOCOL } from "./triager";
 import {
@@ -60,7 +61,9 @@ export type RoleProtocolInput =
     }
   | { readonly role: "importer" }
   /** The triager (findings loop F4): bit's fixed protocol, no task, no facts. */
-  | { readonly role: "triager" };
+  | { readonly role: "triager" }
+  /** The report reviewer (findings loop F6b): the same, with its own protocol. */
+  | { readonly role: "report_reviewer" };
 
 /** Parts joined as `systemPromptText` joins its own: empty ones dropped, a blank line between. */
 const joined = (parts: readonly string[]): string =>
@@ -97,6 +100,8 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
       return "";
     case "triager":
       return TRIAGER_PROTOCOL;
+    case "report_reviewer":
+      return REPORT_REVIEWER_PROTOCOL;
   }
 };
 
@@ -105,7 +110,7 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
  * pages come in its opening message, and the triager, whose one claim does.
  */
 export const roleReadsTask = (role: RoleProtocolInput["role"]): boolean =>
-  role !== "importer" && role !== "triager";
+  role !== "importer" && role !== "triager" && role !== "report_reviewer";
 
 /** A session's whole system prompt: `persona` (the file's body), the role's protocol, the pointer. */
 export const roleSystemPrompt = (

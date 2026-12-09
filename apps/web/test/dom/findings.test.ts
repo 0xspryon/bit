@@ -529,7 +529,10 @@ describe("a Finding page (A14)", () => {
     );
   });
 
-  test("an observation F5 marks contested, and the request its dismissed check was over, say so with the reason; the rest say nothing (L3)", async () => {
+  test("an observation F5 marks contested says so with the reason whole; the request its dismissed check was over points at it; the rest say nothing (L3; F6a review 2, L1)", async () => {
+    const reason =
+      "Request 5010 is a GET of /api/invoices/inv_77 sent with alice's session cookie, and its response is a 200 carrying an invoice whose owner field reads alice and whose total is 12.00 EUR. So it shows the caller's own invoice, not bob's.";
+    expect(reason.length).toBeGreaterThan(200);
     await showPage("F-6", undefined, (fake) => {
       const page = detail();
       fake.findingPages.set("F-6", {
@@ -539,7 +542,7 @@ describe("a Finding page (A14)", () => {
             ? {
                 ...observation,
                 contested: {
-                  reason: "Request 5010 shows the caller's own invoice.",
+                  reason,
                   decidedBy: "triager",
                   requestIds: ["5010"],
                 },
@@ -548,8 +551,7 @@ describe("a Finding page (A14)", () => {
         ),
       });
     });
-    const mark =
-      "Contested by its attempt's result check: the triager dismissed the result its attempt ended with over request 5010 — \"Request 5010 shows the caller's own invoice.\"";
+    const mark = `Contested by its attempt's result check: the triager dismissed the result its attempt ended with over request 5010 — "${reason}"`;
     expect(text("[data-observation='obs_1'] [data-part='contested']")).toBe(
       mark,
     );
@@ -558,7 +560,9 @@ describe("a Finding page (A14)", () => {
         "[data-observation='obs_9'] [data-part='contested']",
       ),
     ).toBeNull();
-    expect(all("[data-request]")).toEqual([`5010, cited by obs_1: ${mark}`]);
+    expect(all("[data-request]")).toEqual([
+      "5010, cited by obs_1: contested — see the mark on obs_1",
+    ]);
     // Every request is still listed: nothing is left out.
     expect(text("[aria-label='Where it came from']")).toContain("5010 · 5012");
   });

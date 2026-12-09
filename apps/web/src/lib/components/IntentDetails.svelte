@@ -34,6 +34,7 @@
   import MenuButton from "./MenuButton.svelte";
   import IntentKindBlock from "./IntentKindBlock.svelte";
   import TriagePendingCard from "./TriagePendingCard.svelte";
+  import ReportReviewFailedCard from "./ReportReviewFailedCard.svelte";
   import TriageRecords from "./TriageRecords.svelte";
   import {
     attemptChip,
@@ -545,6 +546,15 @@
               attempt.status === "running",
           )}
         />
+      {/each}
+    </section>
+  {/if}
+
+  {#if (intent.reportsWaiting ?? []).length > 0}
+    <!-- Reports whose review failed (findings loop F6b-1): each waits for the operator. -->
+    <section class="block triage-pending">
+      {#each intent.reportsWaiting ?? [] as report (report.reportId)}
+        <ReportReviewFailedCard {app} {report} />
       {/each}
     </section>
   {/if}

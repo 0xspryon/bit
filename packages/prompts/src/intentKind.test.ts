@@ -61,9 +61,16 @@ describe("the worker's brief by intent kind", () => {
     );
     expect(section).toContain("read_intent(intent_id)");
     expect(section).toContain("- int_a\n- int_b");
-    // A positive end reports the markers too, so the page can show what was seen.
+    // A positive end rests on an accepted report (F6b), and reports the markers too, so
+    // the page can show what was seen.
     expect(section).toContain(
-      'verdict "positive" with no finding_result — and marker_results',
+      "A finding intent is confirmed only by a report bit's reviewer accepted",
+    );
+    expect(section).toContain(
+      'accepted: end with verdict "positive" — finding_result "confirmed", or left out — and marker_results as your report gave them.',
+    );
+    expect(section).toContain(
+      "A positive end is refused until a report is accepted.",
     );
     expect(section).toContain('finding_result "markers_absent"');
     expect(section).toContain(
@@ -130,7 +137,7 @@ describe("the worker's brief by intent kind", () => {
     // After the markers, before how it ends.
     expect(section.indexOf("Markers:")).toBeLessThan(section.indexOf(one));
     expect(section.indexOf(one)).toBeLessThan(
-      section.indexOf("How it ends, with end_attempt:"),
+      section.indexOf("How it ends, with end_attempt."),
     );
     // Only a finding intent has markers to re-run.
     expect(

@@ -642,6 +642,7 @@ const world = (
               challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
               butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
               triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
+              reviewerMcp: "http://127.0.0.1:9/api/v1/reviewer/mcp",
               goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
               importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
             }),

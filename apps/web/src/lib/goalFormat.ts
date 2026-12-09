@@ -1031,6 +1031,7 @@ export const attentionLine = (
         GoalView,
         | "pendingCriticalActions"
         | "triagePending"
+        | "reportsWaiting"
         | "sideQuestsWaiting"
         | "status"
       >
@@ -1055,6 +1056,12 @@ export const attentionLine = (
     ...((goal.triagePending ?? 0) > 0
       ? [
           `${String(goal.triagePending)} ${goal.triagePending === 1 ? "positive" : "positives"} waiting for triage`,
+        ]
+      : []),
+    // A report whose review failed (findings loop F6b-1): Re-run, Accept or Return is yours.
+    ...((goal.reportsWaiting ?? 0) > 0
+      ? [
+          `${String(goal.reportsWaiting)} ${goal.reportsWaiting === 1 ? "report" : "reports"} whose review failed`,
         ]
       : []),
     // A side-quest the planner proposed (findings loop F8b fix 1): only you move it.

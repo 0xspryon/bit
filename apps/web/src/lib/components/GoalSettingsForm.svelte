@@ -156,6 +156,14 @@
       resolvePill(draft.triager.pill, instances, "triager").instance?.driver,
     ),
   );
+  /** The same warning for the report reviewer, which is a check too (F6b-1). */
+  let reviewerUnconfined = $derived(
+    triagerUnconfinedWarning(
+      resolvePill(draft.reportReviewer.pill, instances, "report_reviewer")
+        .instance?.driver,
+      "report_reviewer",
+    ),
+  );
   /**
    * The warnings to show. **One source**: the server's, which knows whether each harness is
    * ready right now, for the record it answered with; the form's own only for a draft that
@@ -198,6 +206,7 @@
     path === "maxConcurrent" ||
     path.startsWith("defaultWorker") ||
     path.startsWith("triager") ||
+    path.startsWith("reportReviewer") ||
     path.startsWith("butler") ||
     path.startsWith("compaction") ||
     (showGoalAgent && path === "goalAgent");
@@ -662,6 +671,53 @@
         <p class="field-warning row-warning" role="status">
           Same model as the default worker — a check by the model that made the
           claim adds little.
+        </p>
+      {/if}
+    </div>
+    <!-- The agent that reviews a worker's report (findings loop F6b-1). -->
+    <div class="field" data-field="report-reviewer">
+      <div class="about">
+        <h3>Report reviewer</h3>
+        <p>
+          Reviews each report a worker submits on a finding intent, after the
+          triager has checked its citations. A change applies to the next review
+          run: one under way keeps the reviewer it started with.
+        </p>
+      </div>
+      <div class="control pills">
+        <WorkerDefinitionPicker
+          value={draft.reportReviewer.definitionId}
+          {definitions}
+          disabled={!editable}
+          role="report_reviewer"
+          label="Report reviewer definition"
+          {ondefinition}
+          onchange={(definitionId) =>
+            edit({
+              reportReviewer: { ...draft.reportReviewer, definitionId },
+            })}
+        />
+        <ModelPillPicker
+          value={draft.reportReviewer.pill}
+          {instances}
+          disabled={!editable}
+          role="report_reviewer"
+          label="Report reviewer harness, model and thinking"
+          subject="The report reviewer"
+          note="Saved with these settings; it applies to the next review run."
+          warning={reviewerUnconfined !== undefined}
+          onchange={(next) =>
+            edit({ reportReviewer: { ...draft.reportReviewer, pill: next } })}
+        />
+        {@render fieldProblems("reportReviewer")}
+      </div>
+      {#if reviewerUnconfined !== undefined}
+        <p
+          class="field-warning row-warning"
+          role="status"
+          data-warning="reviewer-unconfined"
+        >
+          {reviewerUnconfined}
         </p>
       {/if}
     </div>

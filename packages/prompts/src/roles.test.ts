@@ -26,6 +26,8 @@ describe("each role's permissions, per harness", () => {
       triager: "preapproved",
       // Housekeeping through bit's tools only (surface tree ST3b-1).
       butler: "preapproved",
+      // Read-only like the triager (findings loop F6b).
+      report_reviewer: "preapproved",
     });
   });
 
@@ -38,6 +40,7 @@ describe("each role's permissions, per harness", () => {
       challenger: "full",
       triager: "full",
       butler: "full",
+      report_reviewer: "full",
     });
   });
 
@@ -121,7 +124,7 @@ describe("a role's card says what its tools write, and nothing its tools cannot 
 
   test("the worker's card names the constraints it proposes", () => {
     expect(ROLES.find((role) => role.id === "worker")?.writes).toBe(
-      "Observations, the assets it finds, and the constraints it proposes for the butler or you to approve",
+      "Observations, the assets it finds, the constraints it proposes for the butler or you to approve, and its report on a finding intent",
     );
   });
 });
@@ -172,6 +175,24 @@ describe("a triager is confined to reading on Claude Code only (F4 review 1, M1)
     expect(fullAccessExplanation("claude-code", "triager")).toBe(
       fullAccessExplanation("claude-code"),
     );
+  });
+});
+
+describe("a report reviewer is a check too, and its sentence names it (F6b-1)", () => {
+  const REVIEWER_ON_PI =
+    "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the report reviewer running commands or sending requests to the target.";
+
+  test("the full-access mark on a Pi reviewer names the reviewer, not the triager", () => {
+    expect(fullAccessExplanation("pi", "report_reviewer")).toBe(REVIEWER_ON_PI);
+  });
+
+  test("the row warning beside a Pi reviewer's pill names it too; none on Claude Code", () => {
+    expect(triagerUnconfinedWarning("pi", "report_reviewer")).toBe(
+      `${REVIEWER_ON_PI} On a Claude Code instance it runs only what that instance's settings allow.`,
+    );
+    expect(
+      triagerUnconfinedWarning("claude-code", "report_reviewer"),
+    ).toBeUndefined();
   });
 });
 

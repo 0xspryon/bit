@@ -350,6 +350,8 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
       ),
     // No worker runs in this suite: nobody to tell of a constraint change. What it was
     // handed is kept, so a test can say which writes reach it.
+    // No worker to tell of a report's verdict (findings loop F6b-1).
+    tellReportVerdict: () => Effect.succeed(false),
     // The same for a fact change (surface tree ST4).
     tellFactChange: (targetId, change) =>
       Effect.sync(() => {
@@ -1956,6 +1958,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "goal-agent.md",
       "importer.md",
       "main-agent.md",
+      "report-reviewer.md",
       "triager.md",
       "worker.md",
     ]);
@@ -1968,7 +1971,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(view.body["defaultFolder"]).toBe(seeded());
     expect(view.body["error"]).toBeNull();
     expect(view.body["problems"]).toEqual([]);
-    expect(view.body["seeded"]).toMatchObject({ count: 7 });
+    expect(view.body["seeded"]).toMatchObject({ count: 8 });
     expect(
       (
         view.body["agents"] as {
@@ -1986,6 +1989,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "goal:goal-agent:default:new",
       "importer:importer:default:new",
       "main:main-agent:default:new",
+      "report_reviewer:report-reviewer:default:new",
       "triager:triager:default:new",
       "worker:worker:default:new",
     ]);
@@ -2033,6 +2037,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "importer:file_missing",
       "main-agent:loaded",
       "racer:loaded",
+      "report-reviewer:file_missing",
       // Not seeded into the operator's own folder: the target already has a record of it.
       "triager:file_missing",
       "worker:loaded",
@@ -2293,7 +2298,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
   });
 
-  test("a workspace whose agents/ already holds a .md file gets only the triager's and the butler's files, which no older set has", async () => {
+  test("a workspace whose agents/ already holds a .md file gets only the triager's, the butler's and the report reviewer's files, which no older set has", async () => {
     const id = "agents-existing";
     const folder = join(workspaceRoot, id, "agent_definitions", "agents");
     mkdirSync(folder, { recursive: true });
@@ -2315,15 +2320,17 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     // Findings loop F4, surface tree ST3b-1: a folder made before the triager and the
     // butler existed has no file for them, so the defaults every set needs are added once
     // — and none of the others.
+    // The report reviewer (findings loop F6b-1) is one more such default.
     expect(readdirSync(folder).sort()).toEqual([
       "butler.md",
       "mine.md",
+      "report-reviewer.md",
       "triager.md",
     ]);
     const view = await read(await signedIn(`/targets/${id}/agent-definitions`));
     expect(
       (view.body["agents"] as { name: string }[]).map((agent) => agent.name),
-    ).toEqual(["butler", "mine", "triager"]);
+    ).toEqual(["butler", "mine", "report-reviewer", "triager"]);
   });
 
   test("the folder routes need a session like everything else", async () => {
@@ -4687,6 +4694,7 @@ describe("what a goal refusal is allowed to claim", () => {
     openPlannerQuestions: 0,
     pendingCriticalActions: 0,
     triagePending: 0,
+    reportsWaiting: 0,
     sideQuestsWaiting: 0,
     proposalsDeclined: 0,
     unknownOutcomes: 0,
@@ -10182,6 +10190,167 @@ describe("a positive's triage, for the operator (findings loop F4)", () => {
     expect((await call("/targets/triage-1/triage-runs/trun_x")).status).toBe(
       401,
     );
+  });
+});
+
+/**
+ * A report whose review failed (findings loop F6b-1): what the goal's page reads of it, and
+ * the operator's decision route. This server runs no harness, so the decision is refused in
+ * a sentence and the report still waits; the decision itself is `reportReview.test.ts`'s.
+ */
+describe("a report whose review failed, for the operator (findings loop F6b-1)", () => {
+  const freshTarget = async () => {
+    const name = "report-1";
+    mkdirSync(join(workspaceRoot, name), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, name), name, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    return name;
+  };
+
+  test("it is on its intent and counted on its goal apart from triage; a decision without a harness is refused and changes nothing", async () => {
+    const targetId = await freshTarget();
+    const goalId = String(
+      (
+        await read(
+          await signedIn(`/targets/${targetId}/goals`, {
+            method: "POST",
+            body: { title: "Account isolation." },
+          }),
+        )
+      ).body["goalId"],
+    );
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(ObservationStore, (store) =>
+          store.seedAttempt({
+            targetId,
+            goalId,
+            goal: "Account isolation.",
+            intentId: "int_rpt",
+            question: "GET /invoices/{id} returns another account's invoice.",
+            attemptId: "att_rpt",
+            workerId: "wk_rpt",
+            harnessInstanceId: "pi",
+            providerId: "openai",
+            modelId: "gpt",
+            modelOptions: null,
+            harnessSessionId: "ses_rpt",
+          }),
+        ).pipe(
+          Effect.provide(
+            ObservationStore.layer(
+              join(fleetRoot, "targets", targetId, HUNT_FILE),
+            ),
+          ),
+        ),
+      ),
+    );
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        `INSERT INTO report_submissions
+           (id, target_id, goal_id, intent_id, attempt_id, session_attempt_id,
+            harness_session_id, operation_key, operation_id, caller_scope, request_hash,
+            claim, impact, limitations, marker_results, cited_requests, body, proof_files,
+            snapshot_folder, state, stage, stage_failures, failure, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "rpt_http",
+          targetId,
+          goalId,
+          "int_rpt",
+          "att_rpt",
+          "att_rpt",
+          "ses_rpt",
+          "key_rpt",
+          "op_rpt",
+          `${targetId}/att_rpt`,
+          "hash",
+          "Alice's token reads Bob's invoice.",
+          "Any account reads every invoice.",
+          "Only issued invoices.",
+          "[]",
+          "[]",
+          "## Steps",
+          "[]",
+          "/nowhere",
+          "review_failed",
+          "review",
+          3,
+          "The reviewer's session ended without a verdict.",
+          1_000,
+          2_000,
+        ],
+      );
+    } finally {
+      database.close();
+    }
+
+    const intents = (
+      await read(await signedIn(`/targets/${targetId}/goals/${goalId}/intents`))
+    ).body["intents"] as Array<Record<string, unknown>>;
+    const WAITING = {
+      reportId: "rpt_http",
+      goalId,
+      intentId: "int_rpt",
+      attemptId: "att_rpt",
+      claim: "Alice's token reads Bob's invoice.",
+      stage: "review",
+      failure: "The reviewer's session ended without a verdict.",
+      failedAt: 2_000,
+      submittedAt: 1_000,
+    };
+    expect(intents[0]?.["reportsWaiting"]).toEqual([WAITING]);
+    const goal = await read(
+      await signedIn(`/targets/${targetId}/goals/${goalId}`),
+    );
+    expect(goal.body["reportsWaiting"]).toBe(1);
+    expect(goal.body["triagePending"] ?? 0).toBe(0);
+    expect((goal.body["attention"] as { reasons: string[] }).reasons).toEqual([
+      "reports_waiting",
+    ]);
+
+    const decided = await read(
+      await signedIn(`/targets/${targetId}/reports/rpt_http/decision`, {
+        method: "POST",
+        body: { action: "accept" },
+      }),
+    );
+    expect([
+      decided.status,
+      decided.body["_tag"],
+      decided.body["reason"],
+    ]).toEqual([409, "ReportDecisionRefused", "busy"]);
+    expect(String(decided.body["detail"])).toContain("no agent harness");
+    const still = (
+      await read(await signedIn(`/targets/${targetId}/goals/${goalId}/intents`))
+    ).body["intents"] as Array<Record<string, unknown>>;
+    expect(still[0]?.["reportsWaiting"]).toEqual([WAITING]);
+
+    // An unknown target is that, and the route needs a session.
+    expect(
+      (
+        await signedIn(`/targets/nobody/reports/rpt_http/decision`, {
+          method: "POST",
+          body: { action: "rerun" },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await call(`/targets/${targetId}/reports/rpt_http/decision`, {
+          method: "POST",
+          body: { action: "rerun" },
+        })
+      ).status,
+    ).toBe(401);
   });
 });
 

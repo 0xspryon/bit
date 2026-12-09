@@ -693,6 +693,13 @@
                 {:else if (intent.triagePending ?? []).length > 0}
                   <span class="aside">waiting for the triager</span>
                 {/if}
+                {#if (intent.reportsWaiting ?? []).length > 0}
+                  <!-- A report of it whose review failed (findings loop F6b-1): it waits
+                       for your Re-run, Accept or Return. -->
+                  <span class="aside warn" data-report-waiting
+                    >report review failed · waiting for you</span
+                  >
+                {/if}
                 {#if intent.status === "claimed" && startedAutomatically(intent)}
                   <span class="aside">started automatically</span>
                 {/if}

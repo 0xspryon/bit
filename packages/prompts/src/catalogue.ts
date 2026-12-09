@@ -41,6 +41,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  REPORT_REVIEWER_DEFINITION_ID,
   TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
   type PromptBriefId,
@@ -51,7 +52,7 @@ import {
   type PromptTemplate,
 } from "@bit/contracts";
 
-import { BUTLER_DESCRIPTION } from "./agents";
+import { BUTLER_DESCRIPTION, REPORT_REVIEWER_DESCRIPTION } from "./agents";
 import {
   GOAL_OPENING,
   GOAL_OPENING_SPEC,
@@ -126,6 +127,7 @@ import {
   AFTER_COMPACTION_SPEC,
   afterCompactionHeader,
   handOffRequest,
+  pendingReportLine,
   sessionStateText,
   type SessionState,
 } from "./sessionState";
@@ -340,6 +342,16 @@ export const BUILT_IN_DEFINITIONS: readonly DefinitionSpec[] = [
     moments: [],
     noMomentsNote:
       "bit sends a triager one message: the claim, the cases it was tested under and the proxy requests it cites. Its rules are bit's own.",
+  },
+  {
+    id: REPORT_REVIEWER_DEFINITION_ID,
+    role: "report_reviewer",
+    description: REPORT_REVIEWER_DESCRIPTION,
+    // Its rules are bit's own (`reportReview.ts`), in its system prompt after its file's
+    // body; the one message it is sent names the report and its proofs.
+    moments: [],
+    noMomentsNote:
+      "bit sends a report reviewer one message: the report's claim, impact, limitations and marker results, and the files — report.md and the proofs — it copied into the reviewer's folder. Its rules are bit's own.",
   },
   {
     id: BUTLER_DEFINITION_ID,
@@ -1320,6 +1332,10 @@ export const afterCompactionMessage = (
           count: input.count,
           handOffAfter: input.handOffAfter,
           kind: input.session.kind?.kind,
+          pendingReportId:
+            input.session.pendingReport?.decided === false
+              ? input.session.pendingReport.reportId
+              : undefined,
         })
       : undefined,
   ].filter((part): part is string => part !== undefined);
@@ -1346,7 +1362,11 @@ export const resumedSessionMessage = (
 ): string =>
   wrapBitMessage({
     kind: "worker-session-resume",
-    framing: `${resumedSessionHeader(input.attemptId, input.previousAttemptId)}\n\n${render(
+    framing: `${resumedSessionHeader(input.attemptId, input.previousAttemptId)}${
+      input.pendingReport === undefined
+        ? ""
+        : `\n\n${pendingReportLine(input.pendingReport)}`
+    }\n\n${render(
       template,
       briefSpec("resumed-session"),
       resumedSessionValues(input),

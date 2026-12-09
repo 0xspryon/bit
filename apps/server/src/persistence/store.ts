@@ -184,6 +184,7 @@ import {
   makeConstraintOperations,
   type ConstraintOperations,
 } from "./constraintStore";
+import { makeReportOperations, type ReportOperations } from "./reportStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
   ChainWriteRefused,
@@ -410,7 +411,8 @@ export type CallerContext =
   | ButlerCaller
   | GoalCaller
   | ImporterCaller
-  | TriagerCaller;
+  | TriagerCaller
+  | ReviewerCaller;
 
 /**
  * A worker attempt: one execution of one intent.
@@ -569,6 +571,20 @@ export interface TriagerCaller {
   readonly runId: string;
 }
 
+/**
+ * One run of the report reviewer on one report (findings loop F6b-1): its credential opens
+ * only the reviewer's endpoint — `read_finding` and `submit_verdict` — and a verdict is
+ * taken only while that run is open (`report_runs.ended_at IS NULL`). No fence, as the
+ * triager's: revoked when the run's scope closes.
+ */
+export interface ReviewerCaller {
+  readonly _tag: "reviewer";
+  readonly callerScope: string;
+  readonly targetId: string;
+  readonly reportId: string;
+  readonly runId: string;
+}
+
 /** An {@link AttemptCaller} before its scope is derived. What a credential is minted from. */
 export type AttemptBinding = Omit<AttemptCaller, "callerScope">;
 /** A {@link RoundCaller} before its scope is derived. */
@@ -582,6 +598,8 @@ export type GoalBinding = Omit<GoalCaller, "callerScope">;
 export type ImporterBinding = Omit<ImporterCaller, "callerScope">;
 /** A {@link TriagerCaller} before its scope is derived. */
 export type TriagerBinding = Omit<TriagerCaller, "callerScope">;
+/** A {@link ReviewerCaller} before its scope is derived. */
+export type ReviewerBinding = Omit<ReviewerCaller, "callerScope">;
 
 /**
  * What a credential may be minted against: one binding per caller tag.
@@ -598,7 +616,8 @@ export type CallerBinding =
   | ButlerBinding
   | GoalBinding
   | ImporterBinding
-  | TriagerBinding;
+  | TriagerBinding
+  | ReviewerBinding;
 
 /** Just enough of a caller to name its scope. See {@link callerScopeOf}. */
 export type CallerIdentity =
@@ -636,6 +655,11 @@ export type CallerIdentity =
     }
   | {
       readonly _tag: "triager";
+      readonly targetId: string;
+      readonly runId: string;
+    }
+  | {
+      readonly _tag: "reviewer";
       readonly targetId: string;
       readonly runId: string;
     };
@@ -744,6 +768,9 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
     case "triager":
       // One run of the triager on one claim (findings loop F4): its own reserved segment.
       return `${binding.targetId}/triage/${binding.runId}`;
+    case "reviewer":
+      // One run of the report reviewer on one report (findings loop F6b-1).
+      return `${binding.targetId}/review/${binding.runId}`;
   }
 };
 
@@ -867,6 +894,8 @@ export const describeCaller = (caller: CallerContext): string => {
       return `the scope importer for import ${caller.importId}`;
     case "triager":
       return `the triager's run ${caller.runId} on claim ${caller.triageId}`;
+    case "reviewer":
+      return `the report reviewer's run ${caller.runId} on report ${caller.reportId}`;
   }
 };
 
@@ -1174,6 +1203,8 @@ export interface StoredGoal {
   readonly pendingCriticalActions: number;
   /** Positives of the goal whose triage is pending (findings loop F4). */
   readonly triagePending: number;
+  /** Reports of the goal whose review failed: the operator's to decide (findings loop F6b-1). */
+  readonly reportsWaiting: number;
   /** Side-quests of the goal still proposed: the operator's to approve or decline (F8b). */
   readonly sideQuestsWaiting: number;
   /**
@@ -1245,6 +1276,8 @@ export const goalAttention = (
   triagePending = 0,
   /** Side-quests still proposed (findings loop F8b fix 1): the operator's to answer. */
   sideQuestsWaiting = 0,
+  /** Reports whose review failed (findings loop F6b-1): the operator's to decide. */
+  reportsWaiting = 0,
 ): GoalAttention => {
   if (status !== "running" && status !== "paused")
     return sideQuestsWaiting > 0
@@ -1261,6 +1294,9 @@ export const goalAttention = (
   // A positive the triager could not check (findings loop F4): bit does not retry on its
   // own, so this is the only thing that surfaces it, running or paused.
   if (triagePending > 0) reasons.push("triage_pending");
+  // A report whose review failed (findings loop F6b-1): bit retried it three times and
+  // stopped; Re-run, Accept or Return is the operator's, running or paused.
+  if (reportsWaiting > 0) reasons.push("reports_waiting");
   // A side-quest waiting for the operator (F8b fix 1, RV-M2), running or paused; an ended
   // goal's is raised above (fix 2, RV2-M1).
   if (sideQuestsWaiting > 0) reasons.push("side_quests");
@@ -1981,6 +2017,28 @@ const constraintIdOf = (input: EndAttemptInput): string | null => {
   return id === "" ? null : id;
 };
 
+/**
+ * Why a finding intent's Positive end was refused (findings loop F6b-1): no accepted report
+ * of the worker's session. Names the newest report when there is one, and what to do.
+ */
+export const positiveFindingEndRefusal = (
+  newest: { readonly id: string; readonly state: string } | undefined,
+): string => {
+  const still = "Nothing was recorded: your attempt is still running";
+  if (newest === undefined)
+    return `a finding intent ends Positive only on a report bit's reviewer accepted, and you have submitted none. ${still}. Export your proofs into proofs/, call submit_report, then await_report_verdict; end Positive once it answers accepted`;
+  switch (newest.state) {
+    case "received":
+    case "triaging":
+    case "reviewing":
+      return `a finding intent ends Positive only on an accepted report, and your report ${newest.id} is still under review. ${still}. Call await_report_verdict with report_id '${newest.id}' and end Positive once it answers accepted`;
+    case "review_failed":
+      return `a finding intent ends Positive only on an accepted report, and your report ${newest.id} is waiting for the operator: its review failed. ${still}. Call await_report_verdict with report_id '${newest.id}' for the operator's decision`;
+    default:
+      return `a finding intent ends Positive only on an accepted report, and your report ${newest.id} was ${newest.state}. ${still}. Fix what its verdict says and submit_report again under a new operation_id, or end negative or inconclusive if the claim does not hold`;
+  }
+};
+
 const hashRequest = (
   caller: CallerContext | HostContext,
   input: unknown,
@@ -2151,6 +2209,7 @@ const GoalRow = Schema.Struct({
   open_questions_count: Schema.Int,
   pending_critical_count: Schema.Int,
   triage_pending_count: Schema.Int,
+  report_failed_count: Schema.Int,
   side_quest_count: Schema.Int,
   declined_count: Schema.Int,
   unknown_outcome_count: Schema.Int,
@@ -2217,6 +2276,9 @@ const goalSelect = `SELECT goals.id AS id, goals.target_id AS target_id,
        INNER JOIN intents AS held ON held.id = observation_triage.intent_id
       WHERE held.goal_id = goals.id
         AND observation_triage.status = 'pending') AS triage_pending_count,
+    (SELECT COUNT(*) FROM report_submissions
+      WHERE report_submissions.goal_id = goals.id
+        AND report_submissions.state = 'review_failed') AS report_failed_count,
     (SELECT COUNT(*) FROM intents WHERE intents.goal_id = goals.id
        AND intents.status = 'proposed'
        AND json_extract(intents.promotion, '$.approvalBy') = 'side_quest'
@@ -2301,10 +2363,12 @@ const goalStatusFacts = (row: typeof GoalRow.Type) => {
       row.pending_critical_count,
       row.triage_pending_count,
       row.side_quest_count,
+      row.report_failed_count,
     ),
     openPlannerQuestions: row.open_questions_count,
     pendingCriticalActions: row.pending_critical_count,
     triagePending: row.triage_pending_count,
+    reportsWaiting: row.report_failed_count,
     sideQuestsWaiting: row.side_quest_count,
     proposalsDeclined: row.declined_count,
     unknownOutcomes: row.unknown_outcome_count,
@@ -3198,9 +3262,9 @@ const makeStore = Effect.fnUntraced(function* () {
     // Outside a chain (an attempt seeded directly, a refused start's give-back) the rule is
     // a chain of one: a `succeeded` attempt with observations under the intent completes it
     // with the derived outcome; anything else returns it to `open`.
-    // A finding intent completed Positive here stores **no finding** (F6a review 1, n9): the
-    // store is `endChain`'s alone (`findingStore.storeConfirmedFinding`). Only fixtures and
-    // spikes reach this path — the supervisor starts every attempt in a chain.
+    // A finding intent completed Positive here stores **no finding**: a finding is stored
+    // only when a report of it is accepted (`reportStore.ts`, findings loop F6b-1). Only
+    // fixtures and spikes reach this path — the supervisor starts every attempt in a chain.
     const released = yield* sql<{ id: string }>`UPDATE intents
       SET status = CASE
             WHEN ${settledStatus} = 'succeeded' AND EXISTS (
@@ -3572,7 +3636,6 @@ const makeStore = Effect.fnUntraced(function* () {
   /** One intent's worker chain (`workerChainStore.ts`, goal-loop slice 5a). */
   const workerChainOperations = yield* makeWorkerChainOperations({
     appendEvent,
-    storeConfirmedFinding: findingOperations.storeConfirmedFinding,
   });
   /** A goal's goal-agent sessions, critical actions and worker messages (slice 6a). */
   const goalSessionOperations = yield* makeGoalSessionOperations({
@@ -4254,6 +4317,11 @@ const makeStore = Effect.fnUntraced(function* () {
           return yield* new MutationError({
             reason: "unauthorized",
             detail: `${describeCaller(caller)} holds one run's authority, which the triage store checks when it takes the verdict; there is no attempt, round or goal to report`,
+          });
+        case "reviewer":
+          return yield* new MutationError({
+            reason: "unauthorized",
+            detail: `${describeCaller(caller)} holds one run's authority, which the report store checks when it takes the verdict; there is no attempt, round or goal to report`,
           });
       }
     },
@@ -5265,6 +5333,29 @@ const makeStore = Effect.fnUntraced(function* () {
             "a positive verdict needs at least one positive observation recorded in this attempt, and it has none. Record the observation that confirms the claim with record_observation first, or end with negative or inconclusive. Nothing was recorded",
         });
       }
+      /*
+       * A finding intent is confirmed only by a report bit's reviewer accepted (findings
+       * loop F6b-1): a Positive end needs one, of this worker's session. The refusal names
+       * the report still under review, or says to submit one. A wind-down's end without a
+       * verdict, a Negative and an Inconclusive end are not held to it.
+       */
+      if (facts.kind === "finding") {
+        const reports = yield* sql<{
+          id: string;
+          state: string;
+        }>`SELECT id, state FROM report_submissions
+            WHERE attempt_id IN ${sql.in(yield* sessionAttempts(worker.attemptId))}
+            ORDER BY (state = 'accepted') DESC, created_at DESC, id DESC`.pipe(
+          Effect.mapError(asDatabaseError("transaction")),
+        );
+        const newest = reports[0];
+        if (newest?.state !== "accepted") {
+          return yield* new MutationError({
+            reason: "invalid",
+            detail: positiveFindingEndRefusal(newest),
+          });
+        }
+      }
     }
     const result = endResultOf(resultInput);
     /*
@@ -5352,11 +5443,15 @@ const makeStore = Effect.fnUntraced(function* () {
     // Positives of the intent nobody has checked yet (findings loop F4) — and a positive
     // result the triager could not check (F5): while there is one the intent is held
     // open, and the answer says so rather than "which completes the intent".
+    // A report under review holds it the same way (findings loop F6b-1).
     const unchecked = yield* sql<{
       n: number;
-    }>`SELECT COUNT(*) AS n FROM observation_triage
+    }>`SELECT (SELECT COUNT(*) FROM observation_triage
         WHERE intent_id = ${worker.intentId}
-          AND status IN ('running', 'pending')`.pipe(
+          AND status IN ('running', 'pending'))
+        + (SELECT COUNT(*) FROM report_submissions
+            WHERE intent_id = ${worker.intentId}
+              AND state IN ('received', 'triaging', 'reviewing', 'review_failed')) AS n`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     );
     const awaitingTriage = unchecked[0]?.n ?? 0;
@@ -5588,7 +5683,7 @@ const makeStore = Effect.fnUntraced(function* () {
             if (
               triaged &&
               checked.result !== null &&
-              resultIsTriaged(checked.result)
+              resultIsTriaged(checked.facts.kind, checked.result)
             ) {
               // What the triager checks it against: the requests this attempt's own
               // standing positive observations cite, each once, in the order cited.
@@ -10114,19 +10209,25 @@ const makeStore = Effect.fnUntraced(function* () {
                 citedIdsOf(check.requests).some((id) => mine.has(id)),
             )
             .at(-1);
-          if (last?.status === "dismissed")
+          if (last?.status === "dismissed") {
+            const over = new Set(citedIdsOf(last.requests));
             triages.set(observation.observationId, {
               ...state,
               contested: {
                 triageId: last.id,
                 reason: last.verdict_reason,
                 decidedBy: last.decided_by,
+                // What the mark matched on (F6a review 2, L1), in the observation's order.
+                requestIds: own
+                  .map((each) => each.caidoId)
+                  .filter((id) => over.has(id)),
                 // Whose result it was, when not the observation's own attempt's.
                 ...(last.attempt_id === observation.provenance.attemptId
                   ? {}
                   : { byAttemptId: last.attempt_id }),
               },
             });
+          }
         }
       }
     }
@@ -10181,12 +10282,7 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     const marks = new Map<
       string,
-      {
-        readonly contested: NonNullable<
-          NonNullable<Observation["triage"]>["contested"]
-        >;
-        readonly cited: readonly string[];
-      }
+      NonNullable<NonNullable<Observation["triage"]>["contested"]>
     >();
     for (const intentId of new Set(
       detail.observations.map((each) => each.intentId),
@@ -10207,38 +10303,24 @@ const makeStore = Effect.fnUntraced(function* () {
         const contested = observation.triage?.contested;
         if (contested === undefined || !wanted.has(observation.observationId))
           continue;
-        marks.set(observation.observationId, {
-          contested,
-          cited: (observation.requests ?? []).map((each) => each.caidoId),
-        });
+        marks.set(observation.observationId, contested);
       }
     if (marks.size === 0) return detail;
-    const checks = yield* sql<{
-      id: string;
-      requests: string;
-    }>`SELECT id, requests
-        FROM observation_triage
-        WHERE id IN ${sql.in([...new Set([...marks.values()].map((each) => each.contested.triageId))])}`.pipe(
-      Effect.mapError(asDatabaseError("query")),
-    );
-    const over = new Map(
-      checks.map((row) => [row.id, new Set(citedIdsOf(row.requests))] as const),
-    );
+    // The requests come with F5's mark (F6a review 2, L1): no second read of the check.
     const view: FindingDetailView = {
       ...detail,
       observations: detail.observations.map((observation) => {
         const mark = marks.get(observation.observationId);
         if (mark === undefined) return observation;
-        const dismissedOver = over.get(mark.contested.triageId) ?? new Set();
         return {
           ...observation,
           contested: {
-            reason: mark.contested.reason,
-            decidedBy: mark.contested.decidedBy,
-            ...(mark.contested.byAttemptId === undefined
+            reason: mark.reason,
+            decidedBy: mark.decidedBy,
+            ...(mark.byAttemptId === undefined
               ? {}
-              : { byAttemptId: mark.contested.byAttemptId }),
-            requestIds: mark.cited.filter((id) => dismissedOver.has(id)),
+              : { byAttemptId: mark.byAttemptId }),
+            requestIds: mark.requestIds ?? [],
           },
         };
       }),
@@ -14790,13 +14872,19 @@ const makeStore = Effect.fnUntraced(function* () {
     setGoalPinned: settingsOperations.setGoalPinned,
   };
 
+  /** A worker's reports and their review (`reportStore.ts`, findings loop F6b-1). */
+  const reportOperations = yield* makeReportOperations({
+    appendEvent,
+    checkAttemptAuthority,
+    sessionAttempts,
+  });
+
   return ObservationStore.of({
     ...goalSettingsOperations,
     ...agentSetOperations,
     ...briefSetOperations,
     ...skillSetOperations,
     ...factOperations,
-    // Not `storeConfirmedFinding`: its one call site is the worker chain's `endChain`.
     findingSummaries: findingOperations.findingSummaries,
     findingsForTarget: findingOperations.findingsForTarget,
     findingDetail,
@@ -14913,6 +15001,7 @@ const makeStore = Effect.fnUntraced(function* () {
     beginTriage,
     settleTriage,
     ...triageOperations,
+    ...reportOperations,
     recordAttemptEnd,
     beginAttemptEnd,
     recordRecovery,
@@ -15077,7 +15166,7 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
-    Omit<FindingOperations, "storeConfirmedFinding"> &
+    FindingOperations &
     GoalReadsOperations &
     ConstraintOperations &
     Omit<
@@ -15091,6 +15180,7 @@ export class ObservationStore extends Context.Service<
       | "copyIntentNodes"
     > &
     TriageOperations &
+    ReportOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &

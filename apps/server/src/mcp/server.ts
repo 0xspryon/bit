@@ -119,6 +119,7 @@ import { ChallengerToolkit, ChallengerToolkitLayer } from "./challengerTools";
 import { ButlerToolkit, ButlerToolkitLayer } from "./butlerTools";
 import { WorkerToolkit, WorkerToolkitLayer } from "./tools";
 import { TriagerToolkit, TriagerToolkitLayer } from "./triagerTools";
+import { ReviewerToolkit, ReviewerToolkitLayer } from "./reviewerTools";
 import { ScopeImportProgress } from "../import/progress";
 import type { CallerContext } from "../persistence/store";
 
@@ -179,6 +180,12 @@ export const IMPORTER_MCP_PATH = apiPath("importer/mcp");
  * credential but a triage run's, and a triage run's credential opens no other endpoint.
  */
 export const TRIAGER_MCP_PATH = apiPath("triager/mcp");
+/**
+ * Where a **report reviewer**'s MCP client connects (findings loop F6b-1): `read_finding`
+ * and `submit_verdict`. Exclusive for the triager's reason: its verdict accepts a worker's
+ * report, so only a review run's credential opens it, and that credential opens no other.
+ */
+export const REVIEWER_MCP_PATH = apiPath("reviewer/mcp");
 
 /**
  * Authenticated MCP requests served, in total and per caller scope.
@@ -422,6 +429,7 @@ const ROLE_NAMES: Readonly<Record<CallerContext["_tag"], string>> = {
   goal: "a goal agent",
   importer: "the scope importer",
   triager: "a triager's run",
+  reviewer: "a report reviewer's run",
 };
 
 /**
@@ -650,6 +658,13 @@ const triagerRegistered = triagerRegistration as Layer.Layer<
   never,
   never,
   Exclude<Layer.Services<typeof triagerRegistration>, McpInvocation>
+>;
+
+const reviewerRegistration = toolkitRegistration(ReviewerToolkit);
+const reviewerRegistered = reviewerRegistration as Layer.Layer<
+  never,
+  never,
+  Exclude<Layer.Services<typeof reviewerRegistration>, McpInvocation>
 >;
 
 const importerRegistration = toolkitRegistration(ImporterToolkit);
@@ -888,6 +903,19 @@ export const mcpApplicationLayer = (options?: {
       serves: "triager",
       registration: triagerRegistered.pipe(
         Layer.provide(TriagerToolkitLayer),
+        Layer.provide(options?.workers ?? Layer.empty),
+      ),
+    }),
+    /**
+     * The report reviewer's endpoint (findings loop F6b-1): `read_finding` and
+     * `submit_verdict`. The seventh pair; its handler reads the review service from
+     * `workers`, as the triager's reads the triage service.
+     */
+    roleEndpoint({
+      path: REVIEWER_MCP_PATH,
+      serves: "reviewer",
+      registration: reviewerRegistered.pipe(
+        Layer.provide(ReviewerToolkitLayer),
         Layer.provide(options?.workers ?? Layer.empty),
       ),
     }),

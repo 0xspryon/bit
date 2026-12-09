@@ -49,6 +49,11 @@ import {
 } from "./constraintTools";
 import { ReadFacts, readFactsHandler } from "./factTools";
 import { ReadFinding, readFindingHandler } from "./findingTools";
+import {
+  AwaitReportVerdict,
+  SubmitReport,
+  reportHandlers,
+} from "./reportTools";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
@@ -613,6 +618,9 @@ export const WorkerToolkit = roleToolkit("worker", {
   read_node_observations: ReadNodeObservations,
   read_ancestor_observations: ReadAncestorObservations,
   read_observation: WorkerReadObservation,
+  // Its report on a finding intent, and the wait for its verdict (findings loop F6b-1).
+  submit_report: SubmitReport,
+  await_report_verdict: AwaitReportVerdict,
   // Its own end (bug-forge C3, A12 W4): verdict, reason, handoff summary.
   end_attempt: EndAttempt,
 });
@@ -789,6 +797,8 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       Option.getOrUndefined(yield* Effect.serviceOption(SessionTasks)),
     );
     const read_task = yield* readTaskHandler;
+    // A finding intent's report and its verdict (findings loop F6b-1).
+    const reports = yield* reportHandlers;
     // Where a committed end_attempt is announced (bug-forge C3 fix 2, M1), when this process
     // runs a supervisor to hear it.
     const ends = yield* Effect.serviceOption(AttemptEnds);
@@ -959,6 +969,8 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         read_constraints: readConstraintsHandler(stores),
         read_facts: readFactsHandler(stores),
         read_finding: readFindingHandler(stores),
+        submit_report: reports.submit_report,
+        await_report_verdict: reports.await_report_verdict,
         // A proposal is a write: behind the task gate and a finding intent's read gate,
         // like record_asset (surface tree ST3b-2).
         propose_constraint: Effect.fn("propose_constraint")(function* (input) {

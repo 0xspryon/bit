@@ -126,15 +126,6 @@ const EventRow = Schema.Struct({
 /** The chain operations, on the target's one connection. */
 export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
-  /**
-   * Stores revision 1 of a finding for a finding intent this transaction completed
-   * Positive (findings loop F6a, `findingStore.ts`): its one call site is {@link endChain}.
-   * Answers the finding's id, or `undefined` when nothing was stored.
-   */
-  readonly storeConfirmedFinding: (input: {
-    readonly intentId: string;
-    readonly settledAt: number;
-  }) => Effect.Effect<string | undefined, DatabaseError>;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -419,18 +410,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
             payload: { attemptId: input.heldBy, ...input.payload },
             at,
           });
-        // A finding intent confirmed (findings loop F6a): its finding is stored in this
-        // transaction, so a settling and its finding commit together or not at all — and
-        // only here, where the UPDATE above moved the intent out of `claimed`, so a replay
-        // of this step (refused `not_held` above) can never store a second one.
-        const findingId =
-          input.status === "completed_positive"
-            ? yield* deps.storeConfirmedFinding({
-                intentId: input.intentId,
-                settledAt: at,
-              })
-            : undefined;
-        return { targetId: row.target_id, goalId: row.goal_id, findingId };
+        // A finding intent's finding is not stored here (findings loop F6b-1): it is stored
+        // when its report is accepted (`reportStore.ts`), which is what completes it.
+        return { targetId: row.target_id, goalId: row.goal_id };
       }),
     );
   });
@@ -504,10 +486,14 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
    * - a Positive verdict counts only beside the kind's own positive result
    *   (`confirmed`, `reproduced`).
    *
-   * Exploration and finding intents are as they were: an exploration's observations are
-   * its answer, and a finding intent's positive end carries no result until reports exist
-   * (F6). `positiveVerdictVoided` and `unendedOutcomes` are this rule in TypeScript, for
-   * the chain's step, the page and `list_attempts`.
+   * **A finding intent is settled by its result too, and confirmed only by an accepted
+   * report** (findings loop F6b-1): a Positive end needs one, and carries `confirmed`; an
+   * attempt whose report was accepted counts Positive whether or not its worker ended it
+   * — a worker gone while its report was reviewed still confirms the intent.
+   *
+   * An exploration intent is as it was: its observations are its answer.
+   * `positiveVerdictVoided` and `unendedOutcomes` are this rule in TypeScript, for the
+   * chain's step, the page and `list_attempts`.
    */
   const chainRunOutcomes = Effect.fn("ObservationStore.chainRunOutcomes")(
     function* (intentId: string, run: number) {
@@ -519,7 +505,13 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
           WHERE observations.intent_id = ${intentId}
             AND attempts.chain_run = ${run}
             AND attempts.end_verdict IS NULL
-            AND intents.kind NOT IN ('fact_check', 'verification')
+            AND intents.kind NOT IN ('fact_check', 'verification', 'finding')
+          UNION ALL
+          SELECT 'positive' AS outcome FROM report_submissions
+          JOIN attempts ON attempts.id = report_submissions.attempt_id
+          WHERE report_submissions.intent_id = ${intentId}
+            AND attempts.chain_run = ${run}
+            AND report_submissions.state = 'accepted'
           UNION ALL
           SELECT attempts.end_verdict AS outcome FROM attempts
           JOIN intents ON intents.id = attempts.intent_id
@@ -532,6 +524,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
                   AND attempts.end_result IS NOT 'confirmed')
                 OR (intents.kind = 'verification'
                   AND attempts.end_result IS NOT 'reproduced')
+                OR (intents.kind = 'finding'
+                  AND attempts.end_result IS NOT 'confirmed')
                 OR (
                   EXISTS (SELECT 1 FROM observation_triage
                            WHERE observation_triage.attempt_id = attempts.id

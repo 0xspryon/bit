@@ -9,6 +9,7 @@
  * and readable, as the briefs' Findings section lists it.
  */
 import {
+  findingContestedRequestWords,
   findingContestedRequests,
   findingContestedWords,
   findingOneLine,
@@ -241,7 +242,7 @@ export const readFindingAnswer = (
     ...findingContestedRequests(detail.shown.evidenceIds, detail.observations),
   ].map(
     ([id, mark]) =>
-      `- ${id}, cited by ${mark.observationId}: ${findingContestedWords(mark.contested)}`,
+      `- ${id}, cited by ${mark.observationId}: ${findingContestedRequestWords(mark.observationId)}`,
   ),
   history: [
     // The withdrawal is its own line, never a revision (F6a review 1, L2).
@@ -317,16 +318,18 @@ export const listFindingsHandler = (stores: TargetStores["Service"]) =>
 export const readFindingHandler = (stores: TargetStores["Service"]) =>
   Effect.fn("read_finding")(function* (input: typeof ReadFindingArgs.Type) {
     const caller = yield* McpInvocation;
+    // The report reviewer reads a finding bit already holds too (findings loop F6b-1).
     switch (caller._tag) {
       case "attempt":
       case "round":
       case "challenger":
       case "goal":
+      case "reviewer":
         break;
       default:
         return yield* refusal(
           "unauthorized",
-          "read_finding is a worker's, a planner stage's and the goal agent's, and this credential is none of those; nothing was read. Do not call it from this session: work from what your brief gives you.",
+          "read_finding is a worker's, a planner stage's, the goal agent's and the report reviewer's, and this credential is none of those; nothing was read. Do not call it from this session: work from what your brief gives you.",
         );
     }
     const revision = countArg(input.revision, 1);

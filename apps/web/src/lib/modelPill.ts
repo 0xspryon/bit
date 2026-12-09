@@ -96,8 +96,11 @@ export const resolvePill = (
 ): ResolvedPill => {
   // A triager's default is not "the first instance's default model" (findings loop F4):
   // a pill that names neither harness nor model reads through the fast-model rule the
-  // server runs it by.
-  const read = role === "triager" ? triagerPillFor(stored, instances) : stored;
+  // server runs it by. The report reviewer's default is the triager's (findings loop F6b).
+  const read =
+    role === "triager" || role === "report_reviewer"
+      ? triagerPillFor(stored, instances)
+      : stored;
   const pill = read;
   const instance =
     pill.harness === null

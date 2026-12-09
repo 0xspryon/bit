@@ -184,6 +184,8 @@ import {
   attemptStopMessage,
   constraintNoticeBubble,
   constraintsChangedMessage,
+  reportNoticeBubble,
+  reportVerdictNoticeMessage,
   factNoticeBubble,
   workerFactsChangedMessage,
   endAttemptReminderMessage,
@@ -315,6 +317,8 @@ export interface WorkerUrls {
   readonly butlerMcp: string;
   /** Where a triager's MCP client connects (findings loop F4). */
   readonly triagerMcp: string;
+  /** Where a report reviewer's MCP client connects (findings loop F6b-1). */
+  readonly reviewerMcp: string;
   /**
    * Where a **goal agent**'s MCP client connects, carrying its goal credential.
    *
@@ -356,6 +360,7 @@ export class WorkerEndpoints extends Context.Service<
           challengerMcp: endpoint.challengerMcpUrl,
           butlerMcp: endpoint.butlerMcpUrl,
           triagerMcp: endpoint.triagerMcpUrl,
+          reviewerMcp: endpoint.reviewerMcpUrl,
           goalMcp: endpoint.goalMcpUrl,
           importerMcp: endpoint.importerMcpUrl,
         }),
@@ -961,6 +966,20 @@ export class RunSupervisor extends Context.Service<
       change: FactChange,
     ) => Effect.Effect<number>;
     /**
+     * Tells a running worker, in one line, that the verdict on its report is in (findings
+     * loop F6b-1) — never the verdict, which reaches it only as `await_report_verdict`'s
+     * answer. Delivered as a steer is, preemptive, under the attempt's lock, to the attempt
+     * running the report's harness session (its own, or the one a Resume carried it into).
+     * Answers whether it was taken. Never fails.
+     */
+    readonly tellReportVerdict: (input: {
+      readonly targetId: string;
+      readonly intentId: string;
+      readonly attemptId: string;
+      readonly harnessSessionId: string | null;
+      readonly reportId: string;
+    }) => Effect.Effect<boolean>;
+    /**
      * A goal-agent session's message into a running attempt of its own goal (goal-loop
      * slice 6a, `message_worker`): the steer's delivery — preemptive, under the attempt's
      * lock — then recorded with the session. A critical one arrives here only once the
@@ -1185,6 +1204,7 @@ export class RunSupervisor extends Context.Service<
       // No harness, so no worker runs here: nobody to tell.
       tellConstraintChange: () => Effect.succeed(0),
       tellFactChange: () => Effect.succeed(0),
+      tellReportVerdict: () => Effect.succeed(false),
       goalMessage: (input) =>
         Effect.fail(
           new AttemptSteerRefused({
@@ -2432,6 +2452,9 @@ const make = Effect.fnUntraced(function* (options?: {
                   (yield* store.factsForIntent(held.targetId, held.intentId))
                     .given,
                 );
+          // A report it has not had the verdict of (findings loop F6b-1): a compaction
+          // can drop the report_id it was answered.
+          const pendingReport = yield* store.pendingReportOf(held.attemptId);
           return {
             contested: contested.map((line) => `- ${line}`).join("\n"),
             dismissed: dismissed.join("\n"),
@@ -2440,6 +2463,7 @@ const make = Effect.fnUntraced(function* (options?: {
               constraints.now.given,
             ),
             factChanges,
+            pendingReport,
           };
         }),
       ),
@@ -2455,6 +2479,7 @@ const make = Effect.fnUntraced(function* (options?: {
             dismissed: "",
             constraintChanges: [] as readonly string[],
             factChanges: [] as readonly string[],
+            pendingReport: undefined,
           },
         ),
       ),
@@ -2469,6 +2494,7 @@ const make = Effect.fnUntraced(function* (options?: {
       dismissed: read.dismissed,
       constraintChanges: read.constraintChanges,
       factChanges: read.factChanges,
+      pendingReport: read.pendingReport,
       windDown:
         held.windingDown === undefined
           ? undefined
@@ -4608,11 +4634,22 @@ const make = Effect.fnUntraced(function* (options?: {
                 ],
               )
             : undefined;
+        // A report the reopened session submitted and has not read the verdict of
+        // (findings loop F6b-1): named in its first message. A read that fails names none.
+        const pendingReport =
+          told === undefined
+            ? undefined
+            : yield* Effect.scoped(
+                Effect.flatMap(stores.open(input.targetId), (store) =>
+                  store.pendingReportOf(told.row.id),
+                ),
+              ).pipe(Effect.orElseSucceed(() => undefined));
         // A reopened session is told what changed, in the brief's own words (bug-forge C4);
         // any other start gets the trigger pointing at its task.
         const task =
           told !== undefined
             ? resumedSessionMessage(resumedTemplate, {
+                pendingReport,
                 attemptId,
                 previousAttemptId: told.row.id,
                 previousNumber: told.number,
@@ -5109,7 +5146,17 @@ const make = Effect.fnUntraced(function* (options?: {
               payload: {
                 chainRun: intent.chainRun,
                 index: attempt.chain_index,
-                triages: unchecked.map((each) => each.triageId),
+                triages: unchecked
+                  .filter((each) => !each.report)
+                  .map((each) => each.triageId),
+                // Reports still under review (findings loop F6b-1).
+                ...(unchecked.some((each) => each.report)
+                  ? {
+                      reports: unchecked
+                        .filter((each) => each.report)
+                        .map((each) => each.triageId),
+                    }
+                  : {}),
                 observations: unchecked.flatMap((each) =>
                   each.observationId === null ? [] : [each.observationId],
                 ),
@@ -5163,6 +5210,20 @@ const make = Effect.fnUntraced(function* (options?: {
           )
         )
           return yield* holdForTriage;
+        /*
+         * A report of the intent still under review, or waiting for the operator (findings
+         * loop F6b-1), holds it whatever the attempt came to — a worker gone, stopped or
+         * wound down while its report was reviewed: the verdict decides whether the intent
+         * is confirmed. Once the report settles, the review service tells the chain, the
+         * claim goes back to this attempt and this step runs again.
+         */
+        if (unchecked.some((each) => each.report)) return yield* holdForTriage;
+        // A finding intent is confirmed by its worker's accepted report (F6b-1), whether or
+        // not the worker ended Positive after it.
+        const acceptedReport =
+          intent.kind === "finding"
+            ? yield* store.acceptedReportOfSession(attempt.id)
+            : undefined;
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
         if (
@@ -5182,12 +5243,14 @@ const make = Effect.fnUntraced(function* (options?: {
         //    does only for a worker that never called end_attempt (the fallback, after its
         //    one reminder): with an end, the verdict is what counts.
         if (
-          !voided &&
-          (ended?.verdict === "positive" ||
-            // Never for a fact check or a verification (F5 review 1, F1): there a positive
-            // observation is knowledge, and only an end's result confirms anything.
-            (ended === undefined &&
-              unendedOutcomes(intent.kind, outcomes).includes("positive")))
+          acceptedReport !== undefined ||
+          (!voided &&
+            (ended?.verdict === "positive" ||
+              // Never for a fact check, a verification or a finding (F5 review 1, F1;
+              // F6b-1): there a positive observation is knowledge, and only an end's
+              // result — a finding's, its accepted report — confirms anything.
+              (ended === undefined &&
+                unendedOutcomes(intent.kind, outcomes).includes("positive"))))
         ) {
           if (unchecked.length > 0) return yield* holdForTriage;
           // A summary taken while its positive waited for triage is kept (findings loop F4).
@@ -5196,9 +5259,11 @@ const make = Effect.fnUntraced(function* (options?: {
               state: "not_asked",
               summary: null,
               reason:
-                ended === undefined
-                  ? "it recorded a positive result, which completed the intent"
-                  : "it ended the attempt Positive, which completed the intent",
+                acceptedReport !== undefined && ended?.verdict !== "positive"
+                  ? `its report ${acceptedReport.reportId} was accepted, which completed the intent`
+                  : ended === undefined
+                    ? "it recorded a positive result, which completed the intent"
+                    : "it ended the attempt Positive, which completed the intent",
             });
           // Workers before it that failed or were skipped are said, as the end of a
           // chain says them (5a review 4, nit 4): "1 of 2 workers ran; worker 1 failed".
@@ -6681,9 +6746,66 @@ const make = Effect.fnUntraced(function* (options?: {
    * A message bit put into a running attempt's session, on the live stream (bug-forge C3):
    * the bubble a watched worker transcript draws. Published only, never stored.
    */
+  const tellReportVerdict: RunSupervisor["Service"]["tellReportVerdict"] = (
+    input,
+  ) =>
+    Effect.gen(function* () {
+      const held = [...supervised.values()].find(
+        (each) =>
+          each.targetId === input.targetId &&
+          each.intentId === input.intentId &&
+          (each.attemptId === input.attemptId ||
+            (input.harnessSessionId !== null &&
+              each.harnessSessionId === input.harnessSessionId)),
+      );
+      if (held === undefined) return false;
+      // One id per report: a notice sent twice is dropped by the harness.
+      const messageId = derivedMessageId(
+        `${held.attemptId}/report`,
+        input.reportId,
+      );
+      return yield* held.lock.withPermit(
+        Effect.gen(function* () {
+          if (held.ending || held.runOver || !held.started) return false;
+          if (yield* endRecorded(held)) return false;
+          const accepted = yield* Effect.result(
+            held.harness.prompt(
+              held.harnessSessionId,
+              reportVerdictNoticeMessage(input.reportId),
+              { _tag: "steer", urgency: "preemptive", messageId },
+            ),
+          );
+          if (accepted._tag === "Failure") {
+            yield* Effect.logWarning(
+              "a harness would not take a report's verdict notice; the worker reads the verdict when it next waits for it, and its resume header says so",
+              {
+                attemptId: held.attemptId,
+                reportId: input.reportId,
+                detail: accepted.failure.message,
+              },
+            );
+            return false;
+          }
+          yield* publishSent(
+            held,
+            "reports",
+            reportNoticeBubble(input.reportId),
+            messageId,
+          );
+          return true;
+        }),
+      );
+    });
+
   const publishSent = (
     held: Supervised,
-    sender: "operator" | "goal_chat" | "planner" | "constraints" | "facts",
+    sender:
+      | "operator"
+      | "goal_chat"
+      | "planner"
+      | "constraints"
+      | "facts"
+      | "reports",
     text: string,
     messageId: string,
   ): Effect.Effect<void> =>
@@ -7420,6 +7542,7 @@ const make = Effect.fnUntraced(function* (options?: {
     steer,
     tellConstraintChange,
     tellFactChange,
+    tellReportVerdict,
     goalMessage,
     operatorMessage,
     untakenMessages,

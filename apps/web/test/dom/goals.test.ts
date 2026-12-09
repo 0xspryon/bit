@@ -1216,6 +1216,9 @@ describe("a goal's Settings tab (H6)", () => {
       // to reading: said in full beside the pill (F4 review 1, M1).
       "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
       "Same model as the default worker — a check by the model that made the claim adds little.",
+      // The report reviewer's default is the triager's, so it is on Pi too, and its own
+      // row says so, naming the reviewer (F6b-1).
+      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the report reviewer running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
     ]);
     // The pill's own full-access mark says the check's sentence, not the harness's.
     expect(
@@ -1237,6 +1240,44 @@ describe("a goal's Settings tab (H6)", () => {
     const draft = sent?.args[3] as { settings: GoalSettings };
     expect(draft.settings.triager).toEqual({
       definitionId: "triager",
+      pill: { harness: null, model: null, thinking: null },
+    });
+  });
+
+  test("the report reviewer's row (findings loop F6b-1) names its definition and pill beside the triager's; a change is sent with the save", async () => {
+    const { fake } = await open([COUPON], {
+      goal: "goal_coupon",
+      tab: "settings",
+    });
+    const row = document.querySelector('[data-field="report-reviewer"]');
+    expect(row?.closest("section")?.querySelector("h2")?.textContent).toBe(
+      "Triage",
+    );
+    expect(text(row?.querySelector(".about") ?? document)).toBe(
+      "Report reviewer Reviews each report a worker submits on a finding intent, after the triager has checked its citations. A change applies to the next review run: one under way keeps the reviewer it started with.",
+    );
+    const picker = row?.querySelector(".worker-definition");
+    expect(picker?.getAttribute("aria-label")).toBe(
+      "Report reviewer definition: report-reviewer",
+    );
+    expect(picker?.classList.contains("missing")).toBe(false);
+    // On its default it reads bit's default for a check, as the triager's does.
+    const pill = row?.querySelector<HTMLElement>(
+      'button[aria-label^="Report reviewer harness, model and thinking"]',
+    );
+    expect(pill?.getAttribute("title") ?? "").toStartWith(
+      "bit's default for a check:",
+    );
+    document
+      .querySelector<HTMLInputElement>("#settings-plan-automatically")
+      ?.click();
+    await settle();
+    click(button("Save"));
+    await settle();
+    const sent = fake.calls.find((call) => call.method === "saveGoalSettings");
+    const draft = sent?.args[3] as { settings: GoalSettings };
+    expect(draft.settings.reportReviewer).toEqual({
+      definitionId: "report-reviewer",
       pill: { harness: null, model: null, thinking: null },
     });
   });
@@ -1464,6 +1505,12 @@ describe("a goal's Settings tab (H6)", () => {
         definitionId: "triager",
         pill: { harness: "claude-code", model: null, thinking: null },
       },
+      // The section's other row (findings loop F6b-1), on Claude Code too: the section then
+      // carries no full-access mark of its own.
+      reportReviewer: {
+        definitionId: "report-reviewer",
+        pill: { harness: "claude-code", model: null, thinking: null },
+      },
     };
     result.fake.onGoalSettings = (_b, _t, goalId) =>
       ok(goalSettingsView({ goalId, settings: onClaudeCode }));
@@ -1508,6 +1555,40 @@ describe("a goal's Settings tab (H6)", () => {
     expect(warning?.closest(".control")).toBeNull();
     expect(warning?.parentElement?.className).toContain("field");
     expect(warning?.className).toContain("row-warning");
+    expect(text(document)).not.toContain("to fix before saving");
+  });
+
+  test("a report reviewer on Pi carries its own not-confined warning, naming the reviewer, under its row (F6b-1)", async () => {
+    const result = await open([COUPON]);
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(
+        goalSettingsView({
+          goalId,
+          settings: {
+            ...builtInGoalSettings(),
+            triager: {
+              definitionId: "triager",
+              pill: { harness: "claude-code", model: null, thinking: null },
+            },
+            reportReviewer: {
+              definitionId: "report-reviewer",
+              pill: { harness: "pi", model: null, thinking: null },
+            },
+          },
+        }),
+      );
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    const row = document.querySelector('[data-field="report-reviewer"]');
+    const warning = row?.querySelector('[data-warning="reviewer-unconfined"]');
+    expect(warning?.textContent ?? "").toContain(
+      "bit cannot stop the report reviewer running commands",
+    );
+    expect(warning?.closest(".control")).toBeNull();
+    // The triager, on Claude Code, says nothing of the kind.
+    expect(
+      document.querySelector('[data-warning="triager-unconfined"]'),
+    ).toBeNull();
     expect(text(document)).not.toContain("to fix before saving");
   });
 

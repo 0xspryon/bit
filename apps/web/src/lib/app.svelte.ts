@@ -114,6 +114,7 @@ import { FactsState } from "./facts.svelte";
 import { FindingsState } from "./findings.svelte";
 import { ConstraintsState } from "./constraints.svelte";
 import { TriageState } from "./triage.svelte";
+import { ReportDecisions } from "./reports.svelte";
 import {
   DEFAULT_GOAL_TAB,
   pathOf,
@@ -811,6 +812,31 @@ export class App {
    * may complete an intent or reopen it, so the open goal's intents are read again after one.
    */
   readonly triage = new TriageState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+    () => {
+      if (this.openGoalId === "") return;
+      void this.loadIntents(this.openGoalId);
+      void this.refreshGoal(this.openGoalId);
+    },
+  );
+  /**
+   * The operator's decisions on reports whose review failed (findings loop F6b-1). One may
+   * accept a finding or reopen the worker's wait, so the open goal is read again after it.
+   */
+  readonly reports = new ReportDecisions(
     ((app: App) => ({
       get client() {
         return app.client;
@@ -7441,6 +7467,9 @@ export class App {
       // A positive's triage moved (findings loop F4): its attempt's records, its intent's
       // pending card and what holds the intent open are all read from the intents.
       !frame.kind.startsWith("triage.") &&
+      // A report moved (findings loop F6b-1): its intent's review-failed card is read from
+      // the intents.
+      !frame.kind.startsWith("report.") &&
       // A worker's session was compacted (findings loop PC): its attempt's count moved, and
       // no record event says so — the live marker is the only signal.
       !(

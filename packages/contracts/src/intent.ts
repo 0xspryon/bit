@@ -41,6 +41,7 @@ import {
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationAssetLink, ObservationOutcome } from "./observation";
+import { ReportReviewFailedView } from "./reports";
 import { ObservationTriage, StoredCitedRequest, TriageView } from "./triage";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
@@ -878,6 +879,12 @@ export const IntentView = Schema.Struct({
    * pending one waits for the operator's Re-triage, Mark valid or Dismiss. Absent when none.
    */
   triagePending: Schema.optionalKey(Schema.Array(TriageView)),
+  /**
+   * This intent's reports whose review failed (findings loop F6b-1): three runs of a stage
+   * gave no verdict, or the stage could not run. Each waits for the operator's Re-run,
+   * Accept or Return. Absent when none.
+   */
+  reportsWaiting: Schema.optionalKey(Schema.Array(ReportReviewFailedView)),
   /**
    * An Open intent whose chain reached its end while a positive of it was unchecked: held
    * open by triage, which neither the loop nor Resume moves — only that positive's triage

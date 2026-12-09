@@ -54,10 +54,32 @@
    */
   let attention = $derived(
     goal?.attention.reasons.some(
-      (reason) => reason !== "triage_pending" && reason !== "side_quests",
+      (reason) =>
+        reason !== "triage_pending" &&
+        reason !== "reports_waiting" &&
+        reason !== "side_quests",
     ) === true,
   );
-  let triageWaiting = $derived(goal?.triagePending ?? 0);
+  /** Positives waiting for triage and reports whose review failed (F6b-1): only you move them. */
+  let triageWaiting = $derived(
+    (goal?.triagePending ?? 0) + (goal?.reportsWaiting ?? 0),
+  );
+  let waitingTitle = $derived.by(() => {
+    const triage = goal?.triagePending ?? 0;
+    const reports = goal?.reportsWaiting ?? 0;
+    const them = triage + reports === 1 ? "it" : "them";
+    const parts = [
+      ...(triage > 0
+        ? [`${String(triage)} ${triage === 1 ? "positive" : "positives"}`]
+        : []),
+      ...(reports > 0
+        ? [`${String(reports)} ${reports === 1 ? "report" : "reports"}`]
+        : []),
+    ];
+    return reports === 0
+      ? `${String(triage)} ${triage === 1 ? "positive is" : "positives are"} waiting for triage: nothing else moves ${them}`
+      : `${parts.join(" and ")} waiting for you: nothing else moves ${them}`;
+  });
   let sideQuestsWaiting = $derived(goal?.sideQuestsWaiting ?? 0);
   /** An ended goal's side-quest can only be declined (F8b fix 2, RV2-N3). */
   let goalOpen = $derived(goalIsOpen(goal?.status ?? "running"));
@@ -154,12 +176,7 @@
                 <!-- Waiting for you (A9b K1b): positives only the operator can move. -->
                 <span
                   class="count waiting"
-                  title="{triageWaiting} {triageWaiting === 1
-                    ? 'positive is'
-                    : 'positives are'} waiting for triage: nothing else moves {triageWaiting ===
-                  1
-                    ? 'it'
-                    : 'them'}"
+                  title={waitingTitle}
                   aria-label="{triageWaiting} waiting for you"
                   >{triageWaiting}</span
                 >

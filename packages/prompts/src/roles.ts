@@ -55,6 +55,14 @@
  *   it can run is the harness's ({@link ROLE_PERMISSIONS}), and Pi limits nothing
  *   ({@link triagerUnconfinedWarning}).
  *
+ * - `report_reviewer` — checks one report a worker submitted on a finding intent against its
+ *   proofs (findings loop F6b), in a fresh session whose folder holds the report and the
+ *   proofs bit copied there, and answers with `submit_verdict`: accepted, or returned with
+ *   what is missing. It reads the proxy as the triager does, and from bit has
+ *   `read_finding` and that one tool. Endpoint `reviewer/mcp`, credential `reviewer`, one
+ *   per review run, revoked when the run ends. Confined to reading on Claude Code only, as
+ *   the triager is.
+ *
  * No role saves a fact (surface tree ST3b-2): `register_fact` is gone from the four roles
  * that had it, and only the operator writes one. A session that still names it is answered
  * with {@link RETIRED_ROLE_TOOLS}' sentence.
@@ -75,7 +83,9 @@
  * Findings (findings loop F6a) are the target's: the goal agent, the main agent and a
  * challenger list them (`list_findings`), and they and a worker read one (`read_finding`).
  * Only the main agent writes one, a new revision (`update_finding`); bit stores revision 1
- * when a finding intent is confirmed, and the operator withdraws one.
+ * when a worker's report is accepted (F6b), and the operator withdraws one. A worker on a
+ * finding intent submits that report (`submit_report`) and waits for its verdict
+ * (`await_report_verdict`).
  *
  * Browser-safe: no imports beyond the contracts.
  */
@@ -155,6 +165,9 @@ export const ROLE_TOOLS = {
     "read_observation",
     // One finding of the target, by id (findings loop F6a): no list, no write.
     "read_finding",
+    // Its report on a finding intent, and the wait for its verdict (findings loop F6b).
+    "submit_report",
+    "await_report_verdict",
     "end_attempt",
   ],
   challenger: [
@@ -177,6 +190,8 @@ export const ROLE_TOOLS = {
     "read_finding",
   ],
   triager: ["submit_verdict"],
+  // Reads the report's files in its folder and the proxy; from bit, these two (F6b).
+  report_reviewer: ["read_finding", "submit_verdict"],
   butler: [
     "read_task",
     "steer_attempt",
@@ -252,6 +267,7 @@ export const ROLE_CALLER = {
   challenger: "challenger",
   triager: "triager",
   butler: "butler",
+  report_reviewer: "reviewer",
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /**
@@ -303,6 +319,9 @@ export const ROLE_PERMISSIONS = {
     // Housekeeping needs no shell (surface tree ST3b-1): it steers, stops and resolves
     // through its bit tools, like a challenger drafts through its own.
     butler: "preapproved",
+    // Read-only like the triager (findings loop F6b): its folder's files, the proxy's read
+    // tools the operator's settings pre-approve, and its two bit tools.
+    report_reviewer: "preapproved",
   },
   pi: {
     importer: "full",
@@ -314,6 +333,7 @@ export const ROLE_PERMISSIONS = {
     // target, and the UI says so wherever a triager is chosen or listed.
     triager: "full",
     butler: "full",
+    report_reviewer: "full",
   },
 } as const satisfies Record<
   PermissionDriver,
@@ -341,15 +361,19 @@ export const runsWithFullAccess = (
     ? ROLE_PERMISSIONS[driver as PermissionDriver]
     : ROLE_PERMISSIONS["claude-code"])[role] === "full";
 
+/** The two roles whose sessions only check — they judge stored evidence and make none. */
+type CheckRole = "triager" | "report_reviewer";
+
 /**
- * What is true of a triager on a harness that does not confine it (F4 review 1, M1). A
- * triager is meant to judge stored evidence and make none; on Claude Code bit runs it under
- * `dontAsk`, so it can only read. Pi has no permission gate, so there the same session can
- * run a shell and send requests, and nothing of bit's stops it — measured live: a Pi triager
- * ran shell commands a Claude Code triager was refused.
+ * What is true of a check on a harness that does not confine it (F4 review 1, M1), naming
+ * the role that runs it: the triager, or the report reviewer (F6b-1). A check is meant to
+ * judge stored evidence and make none; on Claude Code bit runs it under `dontAsk`, so it can
+ * only read. Pi has no permission gate, so there the same session can run a shell and send
+ * requests, and nothing of bit's stops it — measured live: a Pi triager ran shell commands
+ * a Claude Code triager was refused.
  */
-const TRIAGER_UNCONFINED =
-  "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.";
+const checkUnconfined = (role: CheckRole): string =>
+  `On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the ${role === "triager" ? "triager" : "report reviewer"} running commands or sending requests to the target.`;
 
 /**
  * What the "full access" mark means on one harness (slice 6c §7, goal port D1): said by the
@@ -357,30 +381,33 @@ const TRIAGER_UNCONFINED =
  * with the operator's own settings; Pi has nothing to limit it. A driver this server no
  * longer configures reads as Claude Code, as {@link runsWithFullAccess} does.
  *
- * For a **triager** the mark means more than "it can run commands" — a check is supposed
- * only to read — so with `role` the sentence says that instead (F4 review 1, M1).
+ * For a **triager** or a **report reviewer** the mark means more than "it can run commands"
+ * — a check is supposed only to read — so with `role` the sentence says that instead, naming
+ * the role (F4 review 1, M1; F6b-1).
  */
 export const fullAccessExplanation = (
   driver: string | undefined,
   role?: PromptRole,
 ): string =>
-  role === "triager" && runsWithFullAccess("triager", driver)
-    ? TRIAGER_UNCONFINED
+  (role === "triager" || role === "report_reviewer") &&
+  runsWithFullAccess(role, driver)
+    ? checkUnconfined(role)
     : driver === "pi"
       ? "Pi has no permission gate: it can run any command."
       : "Can run any command; your own Claude Code deny rules and hooks still apply.";
 
 /**
- * The warning beside a triager's pill, and on a check session that ran there, when its
- * harness does not confine it; `undefined` where it does. Decided by the one map
+ * The warning beside a triager's or report reviewer's pill, and on a check session that ran
+ * there, when its harness does not confine it; `undefined` where it does. Decided by the one map
  * ({@link runsWithFullAccess}), so a driver added there with a gate needs no edit here. Not
  * a refusal: the operator may choose Pi for triage.
  */
 export const triagerUnconfinedWarning = (
   driver: string | undefined,
+  role: CheckRole = "triager",
 ): string | undefined =>
-  runsWithFullAccess("triager", driver)
-    ? `${TRIAGER_UNCONFINED} On a Claude Code instance it runs only what that instance's settings allow.`
+  runsWithFullAccess(role, driver)
+    ? `${checkUnconfined(role)} On a Claude Code instance it runs only what that instance's settings allow.`
     : undefined;
 
 /** What the "full access" mark says on hover where the harness is not known. */
@@ -438,7 +465,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "worker",
     label: "Worker",
     writes:
-      "Observations, the assets it finds, and the constraints it proposes for the butler or you to approve",
+      "Observations, the assets it finds, the constraints it proposes for the butler or you to approve, and its report on a finding intent",
     tools: ROLE_TOOLS.worker,
   },
   {
@@ -447,6 +474,13 @@ export const ROLES: readonly RoleSpec[] = [
     writes:
       "A verdict on one positive observation, checked against the proxy requests it cites: valid, dismissed or couldn't check",
     tools: ROLE_TOOLS.triager,
+  },
+  {
+    id: "report_reviewer",
+    label: "Report reviewer",
+    writes:
+      "A verdict on one report a worker submitted on a finding intent, checked against its proofs: accepted, or returned with what is missing",
+    tools: ROLE_TOOLS.report_reviewer,
   },
 ];
 

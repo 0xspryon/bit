@@ -27,7 +27,11 @@ import { join } from "node:path";
 import type { MarkerResult } from "@bit/contracts";
 import { Effect } from "effect";
 
-import { multiCaseInput, openStartedGoal } from "../persistence/fixtures";
+import {
+  acceptedReportFor,
+  multiCaseInput,
+  openStartedGoal,
+} from "../persistence/fixtures";
 import {
   ObservationStore,
   operatorScope,
@@ -178,18 +182,18 @@ const settle = (intentId: string, status: string) => {
 };
 
 /**
- * Two findings of the confirmed finding intent (findings loop F6a), as two settlings of it
- * would have stored them: F-1, qualified since (revision 2) under a report written from
- * revision 1, so its report is behind; and F-2, which the operator withdrew.
+ * Two findings of the confirmed finding intent: F-1, which its accepted report stored
+ * (findings loop F6b-1) with that report written from revision 1, qualified since (revision
+ * 2), so its report is behind; and F-2, a second settling's, which the operator withdrew.
  */
 const storeFindings = (confirmedBy: string) => {
   const database = new Database(databaseFile);
   try {
+    database.run(`UPDATE findings SET revision = 2 WHERE id = 'F-1'`);
     database.run(
       `INSERT INTO findings (id, number, target_id, source_goal_id, source_intent_id,
          source_settled_at, revision, created_at, withdrawn_at, withdraw_reason)
-       VALUES ('F-1', 1, ?1, ?2, 'int-f-confirmed', 1, 2, 1, NULL, NULL),
-              ('F-2', 2, ?1, ?2, 'int-f-confirmed', 2, 1, 2, 3,
+       VALUES ('F-2', 2, ?1, ?2, 'int-f-confirmed', 2, 1, 2, 3,
                'Known issue, already reported as #4502.')`,
       [TARGET, GOAL],
     );
@@ -197,18 +201,12 @@ const storeFindings = (confirmedBy: string) => {
       `INSERT INTO finding_revisions (finding_id, revision, claim, impact, limitations,
          observation_ids, evidence_ids, author, round_id, harness_session_id,
          what_changed, created_at)
-       VALUES ('F-1', 1, 'The X-Account header overrides the token on /reports/summary.',
-               NULL, NULL, ?1, '[]', 'bit', NULL, NULL, 'Confirmed.', 1),
-              ('F-1', 2, 'The X-Account header overrides the token on /reports/summary.',
+       VALUES ('F-1', 2, 'The X-Account header overrides the token on /reports/summary.',
                NULL, 'Only for accounts in the same organisation.', ?1, '[]', 'planner',
                'rnd-1', NULL, 'Limited to one organisation.', 2),
               ('F-2', 1, 'The X-Account header overrides the token on /reports/summary.',
                NULL, NULL, ?1, '[]', 'bit', NULL, NULL, 'Confirmed.', 2)`,
       [JSON.stringify([confirmedBy])],
-    );
-    database.run(
-      `INSERT INTO reports (id, finding_id, source_revision, content, created_at)
-       VALUES ('rep-1', 'F-1', 1, 'A report.', 2)`,
     );
   } finally {
     database.close();
@@ -359,6 +357,8 @@ const fixture = (store: Store) =>
       "X-Account with another account's id returns its totals.",
       "The summary returned account B's totals.",
     );
+    // Confirmed by its report, accepted (findings loop F6b-1).
+    yield* acceptedReportFor(store, confirmer, ["5012"]);
     yield* store.recordAttemptEnd(confirmer, {
       operationId: "op-end-confirmed",
       verdict: "positive",

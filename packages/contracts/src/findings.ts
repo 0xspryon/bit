@@ -279,16 +279,16 @@ export const findingOneLine = (text: string, max: number): string => {
   return `${(space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 };
 
-/** The longest a contested mark's reason prints in a line. */
-export const FINDING_CONTESTED_REASON_MAX = 200;
-
 /** Who dismissed a contested observation's result check, in a line's words. */
 const dismisserWords = (contested: FindingContestedView): string =>
   contested.decidedBy === "operator" ? "the operator" : "the triager";
 
 /**
  * A contested observation's mark, as `read_finding` prints it after the observation's line:
- * F5's words, who dismissed which result over which requests, and the dismissal's reason.
+ * F5's words, who dismissed which result over which requests, and the dismissal's reason —
+ * **whole, and only here** (F6a review 2, L1): a triager's reason opens by describing the
+ * requests, so a cut lost the *why*. Each contested request line points here instead
+ * ({@link findingContestedRequestWords}).
  */
 export const findingContestedWords = (
   contested: FindingContestedView,
@@ -300,8 +300,15 @@ export const findingContestedWords = (
   } over ${contested.requestIds.length === 1 ? "request" : "requests"} ${contested.requestIds.join(", ")}${
     contested.reason === null
       ? ""
-      : ` — "${findingOneLine(contested.reason, FINDING_CONTESTED_REASON_MAX)}"`
+      : ` — "${contested.reason.replace(/\s+/gu, " ").trim()}"`
   }`;
+
+/**
+ * What a contested request's own line says (F6a review 2, L1): only which observation's
+ * mark it belongs to. The mark, with its reason, is printed once, on that observation.
+ */
+export const findingContestedRequestWords = (observationId: string): string =>
+  `contested — see the mark on ${observationId}`;
 
 /**
  * The requests a revision cites that a contested observation's dismissed result check was

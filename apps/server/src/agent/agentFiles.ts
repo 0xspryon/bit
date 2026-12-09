@@ -246,7 +246,12 @@ export const seedAgentFolder = (
  * `.md` file, so a target that predates one of these would never get it — and a goal's
  * settings name it by default.
  */
-export const LATER_DEFAULT_NAMES: readonly string[] = ["triager", "butler"];
+export const LATER_DEFAULT_NAMES: readonly string[] = [
+  "triager",
+  "butler",
+  // Findings loop F6b: a goal's settings name the report reviewer by default.
+  "report-reviewer",
+];
 
 /**
  * Writes each of `files` into `folder` **only where no file of that name is there**, each

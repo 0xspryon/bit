@@ -89,7 +89,11 @@ import {
 } from "@bit/contracts";
 import type { RecordedEvent } from "@bit/contracts";
 import { inconclusiveReasonWords } from "@bit/contracts";
-import { CONSTRAINT_NOTICE_SENDER, FACT_NOTICE_SENDER } from "@bit/prompts";
+import {
+  CONSTRAINT_NOTICE_SENDER,
+  FACT_NOTICE_SENDER,
+  REPORT_NOTICE_SENDER,
+} from "@bit/prompts";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
@@ -1879,7 +1883,9 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
                 ? CONSTRAINT_NOTICE_SENDER
                 : detail.sender === "facts"
                   ? FACT_NOTICE_SENDER
-                  : "Planner",
+                  : detail.sender === "reports"
+                    ? REPORT_NOTICE_SENDER
+                    : "Planner",
         body: truncateNarration(detail.text),
         tool: null,
         toolName: null,
