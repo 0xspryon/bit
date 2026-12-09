@@ -62,6 +62,8 @@ describe("the registry", () => {
       ["question", "brief+after-compaction"],
       ["kind", "brief+after-compaction"],
       ["ending", "brief+after-compaction"],
+      // A report the worker waits on (findings loop F6b).
+      ["report", "after-compaction"],
       ["contested", "brief+after-compaction"],
       ["dismissed", "after-compaction"],
       ["skills", "after-compaction"],
@@ -228,7 +230,7 @@ describe("what a worker is told after a compaction", () => {
       "A WIND-DOWN IS IN PROGRESS",
       "YOUR INTENT (int-8)",
       "THIS IS A FINDING INTENT",
-      "How it ends, with end_attempt:",
+      "How it ends, with end_attempt.",
       `${CONTESTED_NOW_HEADING}\n- An observation is contested.`,
       "What an attempt of this intent claimed and no longer stands, whatever a summary says:\n- attempt 1's positive was dismissed by the triager.",
       "Skills for this intent",

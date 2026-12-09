@@ -55,6 +55,14 @@
  *   it can run is the harness's ({@link ROLE_PERMISSIONS}), and Pi limits nothing
  *   ({@link triagerUnconfinedWarning}).
  *
+ * - `report_reviewer` — checks one report a worker submitted on a finding intent against its
+ *   proofs (findings loop F6b), in a fresh session whose folder holds the report and the
+ *   proofs bit copied there, and answers with `submit_verdict`: accepted, or returned with
+ *   what is missing. It reads the proxy as the triager does, and from bit has
+ *   `read_finding` and that one tool. Endpoint `reviewer/mcp`, credential `reviewer`, one
+ *   per review run, revoked when the run ends. Confined to reading on Claude Code only, as
+ *   the triager is.
+ *
  * No role saves a fact (surface tree ST3b-2): `register_fact` is gone from the four roles
  * that had it, and only the operator writes one. A session that still names it is answered
  * with {@link RETIRED_ROLE_TOOLS}' sentence.
@@ -75,7 +83,9 @@
  * Findings (findings loop F6a) are the target's: the goal agent, the main agent and a
  * challenger list them (`list_findings`), and they and a worker read one (`read_finding`).
  * Only the main agent writes one, a new revision (`update_finding`); bit stores revision 1
- * when a finding intent is confirmed, and the operator withdraws one.
+ * when a worker's report is accepted (F6b), and the operator withdraws one. A worker on a
+ * finding intent submits that report (`submit_report`) and waits for its verdict
+ * (`await_report_verdict`).
  *
  * Browser-safe: no imports beyond the contracts.
  */
@@ -177,6 +187,8 @@ export const ROLE_TOOLS = {
     "read_finding",
   ],
   triager: ["submit_verdict"],
+  // Reads the report's files in its folder and the proxy; from bit, these two (F6b).
+  report_reviewer: ["read_finding", "submit_verdict"],
   butler: [
     "read_task",
     "steer_attempt",
@@ -252,6 +264,7 @@ export const ROLE_CALLER = {
   challenger: "challenger",
   triager: "triager",
   butler: "butler",
+  report_reviewer: "reviewer",
 } as const satisfies Record<PromptRole, string | undefined>;
 
 /**
@@ -303,6 +316,9 @@ export const ROLE_PERMISSIONS = {
     // Housekeeping needs no shell (surface tree ST3b-1): it steers, stops and resolves
     // through its bit tools, like a challenger drafts through its own.
     butler: "preapproved",
+    // Read-only like the triager (findings loop F6b): its folder's files, the proxy's read
+    // tools the operator's settings pre-approve, and its two bit tools.
+    report_reviewer: "preapproved",
   },
   pi: {
     importer: "full",
@@ -314,6 +330,7 @@ export const ROLE_PERMISSIONS = {
     // target, and the UI says so wherever a triager is chosen or listed.
     triager: "full",
     butler: "full",
+    report_reviewer: "full",
   },
 } as const satisfies Record<
   PermissionDriver,
@@ -364,7 +381,8 @@ export const fullAccessExplanation = (
   driver: string | undefined,
   role?: PromptRole,
 ): string =>
-  role === "triager" && runsWithFullAccess("triager", driver)
+  (role === "triager" || role === "report_reviewer") &&
+  runsWithFullAccess(role, driver)
     ? TRIAGER_UNCONFINED
     : driver === "pi"
       ? "Pi has no permission gate: it can run any command."
@@ -438,7 +456,7 @@ export const ROLES: readonly RoleSpec[] = [
     id: "worker",
     label: "Worker",
     writes:
-      "Observations, the assets it finds, and the constraints it proposes for the butler or you to approve",
+      "Observations, the assets it finds, the constraints it proposes for the butler or you to approve, and its report on a finding intent",
     tools: ROLE_TOOLS.worker,
   },
   {
@@ -447,6 +465,13 @@ export const ROLES: readonly RoleSpec[] = [
     writes:
       "A verdict on one positive observation, checked against the proxy requests it cites: valid, dismissed or couldn't check",
     tools: ROLE_TOOLS.triager,
+  },
+  {
+    id: "report_reviewer",
+    label: "Report reviewer",
+    writes:
+      "A verdict on one report a worker submitted on a finding intent, checked against its proofs: accepted, or returned with what is missing",
+    tools: ROLE_TOOLS.report_reviewer,
   },
 ];
 

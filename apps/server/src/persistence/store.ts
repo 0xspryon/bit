@@ -5588,7 +5588,7 @@ const makeStore = Effect.fnUntraced(function* () {
             if (
               triaged &&
               checked.result !== null &&
-              resultIsTriaged(checked.result)
+              resultIsTriaged(checked.facts.kind, checked.result)
             ) {
               // What the triager checks it against: the requests this attempt's own
               // standing positive observations cite, each once, in the order cited.

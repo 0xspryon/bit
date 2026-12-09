@@ -74,6 +74,10 @@ export const BIT_MESSAGE_KINDS = [
   "planner-butler",
   // A constraint was approved, edited, moved or retired where a session works (ST3b-2).
   "constraints-changed",
+  // The one report a report reviewer checks (findings loop F6b): its session's only message.
+  "report-review",
+  // A worker's report has a verdict and the worker was not waiting for it (F6b).
+  "report-verdict-notice",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];
 
@@ -142,6 +146,8 @@ const BIT_ONLY_KINDS: ReadonlySet<BitMessageKind> = new Set([
   "after-compaction",
   "constraints-changed",
   "planner-butler",
+  "report-review",
+  "report-verdict-notice",
 ]);
 
 /**

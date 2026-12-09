@@ -18,6 +18,7 @@ import {
   CHALLENGER_DEFINITION_ID,
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
+  REPORT_REVIEWER_DEFINITION_ID,
   SEEDED_COMMENT,
   TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
@@ -38,6 +39,10 @@ export interface AgentFileSpec {
 /** The butler's one-line purpose, in lists and pickers (surface tree ST3b-1). */
 export const BUTLER_DESCRIPTION =
   "Runs first in a round when a worker is running or a note waits: steers or stops workers going astray and resolves housekeeping notes.";
+
+/** The report reviewer's one-line purpose, in lists and pickers (findings loop F6b). */
+export const REPORT_REVIEWER_DESCRIPTION =
+  "Checks a worker's report on a finding against its proofs, and accepts it or returns it with what is missing.";
 
 /** The importer's name, as `import_sessions.agent_id` records it. */
 export const IMPORTER_AGENT_NAME = "importer";
@@ -120,6 +125,22 @@ Answer once, with submit_verdict:
   be another project's (cause request_not_found).
 Never dismiss because you could not look. Between dismissed and couldn't check, choose
 couldn't check.`,
+  },
+  {
+    name: REPORT_REVIEWER_DEFINITION_ID,
+    role: "report_reviewer",
+    description: REPORT_REVIEWER_DESCRIPTION,
+    persona: `You are a report reviewer of bit, a security-testing tool. A worker has submitted a
+report on a finding: a claim about the target, its impact and its limitations, and the
+proofs it exported. You settle one question before bit stores it as a finding: does every
+claim of the report rest on its proofs?
+
+Read report.md and every proof in your folder, and the cited requests in the proxy's
+history when a claim rests on one. Be exact and fair: a claim the proofs show is supported,
+whatever its wording; an impact larger than what the proofs show, a step nobody can
+repeat from the report, or a proof that does not show what the report says it does is not.
+You do not test the target and you do not rewrite the report: you say, one line each, what
+is missing and what would support it, so the worker can fix it.`,
   },
   {
     name: BUTLER_DEFINITION_ID,

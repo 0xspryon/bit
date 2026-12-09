@@ -26,6 +26,8 @@ describe("each role's permissions, per harness", () => {
       triager: "preapproved",
       // Housekeeping through bit's tools only (surface tree ST3b-1).
       butler: "preapproved",
+      // Read-only like the triager (findings loop F6b).
+      report_reviewer: "preapproved",
     });
   });
 
@@ -38,6 +40,7 @@ describe("each role's permissions, per harness", () => {
       challenger: "full",
       triager: "full",
       butler: "full",
+      report_reviewer: "full",
     });
   });
 
@@ -121,7 +124,7 @@ describe("a role's card says what its tools write, and nothing its tools cannot 
 
   test("the worker's card names the constraints it proposes", () => {
     expect(ROLES.find((role) => role.id === "worker")?.writes).toBe(
-      "Observations, the assets it finds, and the constraints it proposes for the butler or you to approve",
+      "Observations, the assets it finds, the constraints it proposes for the butler or you to approve, and its report on a finding intent",
     );
   });
 });

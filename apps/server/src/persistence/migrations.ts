@@ -3668,6 +3668,47 @@ const findingsStore = statements(
 );
 
 /**
+ * `0053`: **the report reviewer's role** (findings loop F6b).
+ *
+ * A target's agent definitions are kept in `agent_records`, whose `role` is held to a
+ * closed list by a CHECK (`0041` last). A `report_reviewer` definition — bit's seeded
+ * `report-reviewer.md`, or the operator's own — would be refused there, and SQLite cannot
+ * alter a CHECK, so the table is rebuilt with the role added: every row and column as it
+ * was. Nothing references the table.
+ */
+const reportReviewerRole = statements(
+  `CREATE TABLE agent_records_with_reviewer (
+     target_id TEXT NOT NULL,
+     name TEXT NOT NULL CHECK (length(name) > 0),
+     role TEXT NOT NULL CHECK (role IN
+       ('importer', 'goal', 'main', 'challenger', 'worker', 'triager', 'butler',
+        'report_reviewer')),
+     description TEXT NOT NULL,
+     body TEXT NOT NULL,
+     file TEXT NOT NULL,
+     file_text TEXT,
+     text_hash TEXT NOT NULL DEFAULT '',
+     loaded_at INTEGER NOT NULL,
+     first_seen_at INTEGER NOT NULL,
+     mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')),
+     state TEXT NOT NULL DEFAULT 'loaded'
+       CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')),
+     claimed_by TEXT NOT NULL DEFAULT '[]',
+     seeded_revision TEXT,
+     PRIMARY KEY (target_id, name)
+   )`,
+  `INSERT INTO agent_records_with_reviewer (
+     target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+     first_seen_at, mark, state, claimed_by, seeded_revision
+   )
+   SELECT target_id, name, role, description, body, file, file_text, text_hash, loaded_at,
+          first_seen_at, mark, state, claimed_by, seeded_revision
+     FROM agent_records`,
+  `DROP TABLE agent_records`,
+  `ALTER TABLE agent_records_with_reviewer RENAME TO agent_records`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3738,6 +3779,7 @@ export const MIGRATIONS: Record<
   "0050_draft_side_quest": draftSideQuest,
   "0051_drop_worker_observations": dropWorkerObservations,
   "0052_findings": findingsStore,
+  "0053_report_reviewer_role": reportReviewerRole,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

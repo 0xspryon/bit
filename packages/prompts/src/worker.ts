@@ -96,7 +96,8 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
 - verdict: "positive" when your observations confirm the intent's claim, "negative" when
   they rule it out, "inconclusive" when you cannot get further either way. A positive
   verdict needs at least one positive observation you recorded in this attempt, or bit
-  refuses it.
+  refuses it — and on a finding intent, a report of yours that bit's reviewer accepted
+  (submit_report, then await_report_verdict; your task says how).
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
   tooling_failure, out_of_time, triage_dismissed, constraint_prohibited or other
@@ -813,6 +814,12 @@ export interface ResumedSessionInput {
   readonly story: ResumedSessionStory;
   /** The tool calls in flight when it was cut off, whose outcome is unknown. */
   readonly uncertainCalls: readonly string[];
+  /**
+   * A report the session submitted and has not read the verdict of (findings loop F6b): bit
+   * names it right after its first line, whatever the brief file says.
+   */
+  readonly pendingReport?:
+    { readonly reportId: string; readonly decided: boolean } | undefined;
 }
 
 const RESUMED_SESSION_STORIES: Record<ResumedSessionStory, string> = {

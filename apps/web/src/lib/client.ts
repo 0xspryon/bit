@@ -252,6 +252,9 @@ export const REFUSAL_TAGS = new Set([
   // says so in the server's sentence.
   "FindingNotFound",
   "FindingWithdrawRefused",
+  // A decision on a report whose review failed that cannot be taken (findings loop F6b):
+  // it is no longer waiting, a Return without notes, or a re-run already started.
+  "ReportDecisionRefused",
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
   // The same three for a constraint (surface tree ST3b-2): one that is no longer on the

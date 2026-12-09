@@ -51,6 +51,12 @@ export const TRIAGER_DEFINITION_ID = "triager";
  */
 export const BUTLER_DEFINITION_ID = "butler";
 
+/**
+ * The report reviewer's definition id (findings loop F6b): checks a worker's report against
+ * its proofs, read-only, and accepts it or returns it with what is missing.
+ */
+export const REPORT_REVIEWER_DEFINITION_ID = "report-reviewer";
+
 /** The most challengers one chain holds, before its main agent. */
 export const MAX_CHALLENGERS = 6;
 /** The longest one-line brief a challenger takes, in characters. */
@@ -170,6 +176,17 @@ export const builtInTriager = (): WorkerChoice => ({
 });
 
 /**
+ * The report reviewer a new record names (findings loop F6b): bit's built-in definition on
+ * the default pill, which for this role means what it means for the triager — the highest
+ * Haiku, else the highest GLM Flash, else the first model of the first instance
+ * ({@link triagerPillFor}, the operator's answer in `findings-boards-review.md`).
+ */
+export const builtInReportReviewer = (): WorkerChoice => ({
+  definitionId: REPORT_REVIEWER_DEFINITION_ID,
+  pill: defaultModelPill(),
+});
+
+/**
  * The butler a new record names (surface tree ST3b-1): bit's built-in definition on the
  * default pill, which for this one role means **the main agent's pill**
  * ({@link butlerPillFor}) — housekeeping decides what a worker loses, so it gets the
@@ -243,6 +260,15 @@ const GoalSettingsFields = Schema.Struct({
    */
   triager: WorkerChoice.pipe(
     Schema.withDecodingDefaultKey(Effect.sync(() => builtInTriager())),
+  ),
+  /**
+   * The agent that reviews a worker's report against its proofs (findings loop F6b), and
+   * where it runs. A pill that names nothing runs where the triager's default would
+   * ({@link triagerPillFor}). A record stored before it existed reads the built-in one. A
+   * change applies to the next review run: one under way keeps the reviewer it started with.
+   */
+  reportReviewer: WorkerChoice.pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => builtInReportReviewer())),
   ),
   /**
    * The planner round's housekeeping stage (surface tree ST3b-1): the agent that steers or
@@ -727,6 +753,31 @@ export const goalSettingsCheck = (
       ),
     );
   }
+  const reviewerRole = roleOf(settings.reportReviewer.definitionId);
+  if (catalogue === undefined) {
+    // No roles are judged without the loaded set (`roleOf`).
+  } else if (reviewerRole === undefined) {
+    add(
+      "reportReviewer.definitionId",
+      `The report reviewer names ${quoted(settings.reportReviewer.definitionId)}, which is not in this target's loaded agent definitions.`,
+    );
+  } else if (reviewerRole !== "report_reviewer") {
+    add(
+      "reportReviewer.definitionId",
+      `The report reviewer names ${quoted(settings.reportReviewer.definitionId)}, a ${reviewerRole} agent, not a report reviewer.`,
+    );
+  }
+  if (catalogue !== undefined) {
+    problems.push(
+      ...pillProblems(
+        settings.reportReviewer.pill,
+        "reportReviewer.pill",
+        "The report reviewer",
+        catalogue.instances,
+        scope.previous?.reportReviewer.pill,
+      ),
+    );
+  }
   const butlerRole = roleOf(settings.butler.definitionId);
   if (catalogue === undefined) {
     // No roles are judged without the loaded set (`roleOf`).
@@ -862,6 +913,10 @@ export const normalizedGoalSettings = <S extends GoalSettingsShape>(
     ...settings.triager,
     pill: normalizedPill(settings.triager.pill),
   },
+  reportReviewer: {
+    ...settings.reportReviewer,
+    pill: normalizedPill(settings.reportReviewer.pill),
+  },
   butler: {
     ...settings.butler,
     pill: normalizedPill(settings.butler.pill),
@@ -939,6 +994,7 @@ export const builtInGoalSettings = (): GoalSettings => ({
   planAutomatically: true,
   maxConcurrent: 1,
   triager: builtInTriager(),
+  reportReviewer: builtInReportReviewer(),
   butler: builtInButler(),
   compaction: builtInCompaction(),
 });
@@ -1012,7 +1068,8 @@ const sectionValue = (
     case "workers":
       return [settings.defaultWorker, settings.compaction];
     case "triage":
-      return settings.triager;
+      // The report reviewer sits beside the triager (findings loop F6b): both check.
+      return [settings.triager, settings.reportReviewer];
     case "briefing":
       return settings.briefing;
     case "running":
@@ -1059,6 +1116,7 @@ export const AgentDefinitionRole = Schema.Literals([
   "goal",
   "triager",
   "butler",
+  "report_reviewer",
 ]);
 export type AgentDefinitionRole = typeof AgentDefinitionRole.Type;
 
@@ -1106,6 +1164,7 @@ export const missingAgentDefinitions = (
     ...settings.plannerChain.map((agent) => agent.definitionId),
     settings.defaultWorker.definitionId,
     settings.triager.definitionId,
+    settings.reportReviewer.definitionId,
     settings.butler.definitionId,
   ];
   return named.filter(

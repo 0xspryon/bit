@@ -118,8 +118,8 @@ const RECORDING =
 const kindEnds = (intent: IntentKindBrief): readonly string[] => {
   if (intent.kind === "finding")
     return [
-      "How it ends, with end_attempt:",
-      '- You saw a present marker: record it with record_observation as a positive, citing the request, then verdict "positive" with no finding_result — and marker_results, one entry per marker, saying what you saw of each.',
+      "How it ends, with end_attempt. A finding intent is confirmed only by a report bit's reviewer accepted:",
+      `- You saw a present marker: ${FINDING_REPORT_FLOW}`,
       '- The markers are absent: verdict "negative", finding_result "markers_absent", and marker_results with one entry per marker ("observed", "not_observed" or "not_checked", and a note naming the request). bit accepts it only when every negative control is "observed": an absent result from a setup that did not work says nothing, and is refused. It also needs an observation of this attempt that cites a stored request: record what you saw of the markers and the control with record_observation first, outcome "negative", listing the requests.',
       '- You could not decide: verdict "inconclusive", finding_result "inconclusive", inconclusive_reason, and marker_results for what you did check.',
       RECORDING,
@@ -142,6 +142,14 @@ const kindEnds = (intent: IntentKindBrief): readonly string[] => {
     ];
   return [];
 };
+
+/**
+ * How a worker on a finding intent gets it confirmed (findings loop F6b): its proofs, its
+ * report, the wait for the verdict, and the end. bit's own words, in the kind's section, so
+ * no brief file can drop them; a worker definition's file says nothing of it.
+ */
+export const FINDING_REPORT_FLOW =
+  'record it with record_observation as a positive, citing the request. Export your proofs — the requests and responses, screenshots or scripts that show it — as files into proofs/ in your attempt folder (your working folder). Then call submit_report: your claim, its impact and its limitations in a sentence or two each, marker_results (one entry per marker, with the request ids that show it), cited_requests, report_body, and proof_paths (files inside proofs/). It answers at once with a report_id. Call await_report_verdict(report_id), and again while it answers still_reviewing. accepted: end with verdict "positive" — finding_result "confirmed", or left out — and marker_results as your report gave them. returned: fix what the reviewer lists and submit again under a new operation_id. dismissed: the triager found your cited requests do not show the marker results you gave; fix the evidence and submit again, and after the third dismissal end inconclusive with inconclusive_reason triage_dismissed. A positive end is refused until a report is accepted.';
 
 /**
  * How an exploration intent ends, said only after a compaction: its brief says nothing of
@@ -219,6 +227,12 @@ export interface SessionState {
   readonly skills?: readonly string[] | undefined;
   /** A wind-down in progress: the session was asked to wrap up, and has not ended. */
   readonly windDown?: { readonly why: SessionWindDownWhy } | undefined;
+  /**
+   * A report of the worker's that bit has not given it the verdict of (findings loop F6b):
+   * still under review, or decided while it was not waiting. Absent: none.
+   */
+  readonly pendingReport?:
+    { readonly reportId: string; readonly decided: boolean } | undefined;
   /** A goal agent's current facts block, whole ({@link factsBlock}). */
   readonly facts?: string | undefined;
   /**
@@ -317,6 +331,17 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
         ? [EXPLORATION_ENDS]
         : ends;
     },
+  },
+  {
+    // The report a worker submitted and has not had the verdict of (findings loop F6b):
+    // after a compaction the worker may not remember it is waiting, and a hand-off asked of
+    // it must wait for the verdict first.
+    id: "report",
+    at: ["after-compaction"],
+    lines: (session) =>
+      session.pendingReport === undefined
+        ? []
+        : [pendingReportLine(session.pendingReport)],
   },
   {
     id: "contested",
@@ -513,6 +538,18 @@ export const afterCompactionCountOf = (framing: string): number | undefined => {
   return count === undefined ? undefined : Number(count);
 };
 
+/**
+ * What a worker is told of a report it is waiting on (findings loop F6b), after a compaction
+ * and in a reopened session's first message: its id, and to get its verdict before it ends.
+ */
+export const pendingReportLine = (report: {
+  readonly reportId: string;
+  readonly decided: boolean;
+}): string =>
+  report.decided
+    ? `YOUR REPORT ${report.reportId} HAS A VERDICT you have not read: call await_report_verdict with report_id ${report.reportId} before anything else, and act on what it answers.`
+    : `YOUR REPORT ${report.reportId} IS UNDER REVIEW. Call await_report_verdict with report_id ${report.reportId} — again while it answers still_reviewing — and act on its verdict before you end your attempt. Do not submit it again meanwhile.`;
+
 /** The line that opens the hand-off request, so a transcript and a test can find it. */
 export const HAND_OFF_HEADING = "HAND OFF NOW.";
 
@@ -542,5 +579,14 @@ export const handOffRequest = (input: {
    */
   readonly handOffAfter?: number | undefined;
   readonly kind?: IntentKind | undefined;
+  /**
+   * A report of the attempt still under review (findings loop F6b; plan PC): the worker
+   * waits for its verdict before it hands off, and ends Positive if it is accepted.
+   */
+  readonly pendingReportId?: string | undefined;
 }): string =>
-  `${HAND_OFF_HEADING} This was compaction ${String(input.count)} of this attempt, and its goal hands an attempt off after ${String(input.handOffAfter ?? input.count)}: a conversation compacted this often has lost too much of its own work. End this attempt now, so the next worker starts in a fresh conversation. Finish only the step you are in the middle of, record what you observed and have not recorded yet, then call end_attempt with verdict "inconclusive", inconclusive_reason "out_of_time"${inconclusiveShape(input.kind)}, your reason, and a handoff_summary: what you tried, naming the requests and the endpoints; what you saw, with the observation ids you recorded; what you could not tell; and what you would try next. If your evidence already settles the intent, end with that verdict instead. Start nothing new. If this attempt is still running at its next compaction, bit winds it down.`;
+  `${HAND_OFF_HEADING} ${
+    input.pendingReportId === undefined
+      ? ""
+      : `First wait for the verdict on your report ${input.pendingReportId}: call await_report_verdict with report_id ${input.pendingReportId}, again while it answers still_reviewing. Accepted: end with verdict "positive", and nothing below applies. Any other answer: end as follows, and say the verdict in your handoff_summary. `
+  }This was compaction ${String(input.count)} of this attempt, and its goal hands an attempt off after ${String(input.handOffAfter ?? input.count)}: a conversation compacted this often has lost too much of its own work. End this attempt now, so the next worker starts in a fresh conversation. Finish only the step you are in the middle of, record what you observed and have not recorded yet, then call end_attempt with verdict "inconclusive", inconclusive_reason "out_of_time"${inconclusiveShape(input.kind)}, your reason, and a handoff_summary: what you tried, naming the requests and the endpoints; what you saw, with the observation ids you recorded; what you could not tell; and what you would try next. If your evidence already settles the intent, end with that verdict instead. Start nothing new. If this attempt is still running at its next compaction, bit winds it down.`;

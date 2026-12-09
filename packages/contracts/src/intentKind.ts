@@ -9,7 +9,7 @@
  * | Kind | Made by | Its result |
  * | --- | --- | --- |
  * | `exploration` | planner (`create_exploration_intent`), operator | none — observations are the answer |
- * | `finding` | planner (`create_finding_intent`) | not confirmed (markers absent / inconclusive); confirmed arrives with reports (F6) |
+ * | `finding` | planner (`create_finding_intent`) | confirmed (an accepted report, F6b) / not confirmed (markers absent / inconclusive) |
  * | `fact_check` | planner (`create_fact_check_intent`) | confirmed / not confirmed |
  * | `verification` | operator only (F7) | reproduced / not reproduced / inconclusive |
  *
@@ -170,10 +170,14 @@ export const markerLines = (markers: readonly IntentMarker[]): string[] =>
 /* ── Results ─────────────────────────────────────────────────────────────────── */
 
 /**
- * A finding intent's result. **Negative only in this slice**: a confirmed finding is a
- * report a reviewer accepted (F6), so a Positive end carries no `finding_result` yet.
+ * A finding intent's result. `confirmed` goes with a Positive end, and bit takes it only
+ * from an attempt whose report a reviewer accepted (findings loop F6b): a confirmed finding
+ * **is** an accepted report, so nothing else — not a positive observation, not the worker's
+ * word — confirms a finding intent. A Positive end that leaves the field out is read as
+ * `confirmed` ({@link endResultOf}); the report rule holds either way.
  */
 export const FindingResult = Schema.Literals([
+  "confirmed",
   "markers_absent",
   "inconclusive",
 ]);
@@ -213,10 +217,10 @@ export const RESULT_FIELD: Readonly<Record<IntentKind, ResultField | null>> = {
 };
 
 /**
- * The result that makes an intent of each kind Positive, for the two kinds whose Positive
- * **is** a result: a fact check `confirmed`, a verification `reproduced`. Null for the two
- * that are answered another way — an exploration intent by its observations, a finding
- * intent by a positive observation until reports exist (F6).
+ * The result that makes an intent of each kind Positive, for the three kinds whose Positive
+ * **is** a result: a fact check `confirmed`, a verification `reproduced`, and a finding
+ * intent `confirmed` — which bit takes only over an accepted report (findings loop F6b).
+ * Null for exploration, which its observations answer.
  *
  * For a kind named here, **nothing but an end carrying this result counts as Positive**
  * (F5 review 1, F1): not a positive observation its worker recorded on the way, and not an
@@ -228,7 +232,7 @@ export const POSITIVE_RESULT: Readonly<
   Record<IntentKind, AttemptResult | null>
 > = {
   exploration: null,
-  finding: null,
+  finding: "confirmed",
   fact_check: "confirmed",
   verification: "reproduced",
 };
@@ -242,6 +246,7 @@ const RESULT_VERDICTS: Readonly<
   Record<ResultField, Readonly<Record<string, readonly AttemptVerdict[]>>>
 > = {
   finding_result: {
+    confirmed: ["positive"],
     markers_absent: ["negative"],
     inconclusive: ["inconclusive"],
   },
@@ -275,9 +280,10 @@ export const END_ATTEMPT_RESULT_LINES: readonly string[] = [
   "exploration intent takes no result: its observations are the answer. Any other kind",
   "takes exactly one result field, the one named for its kind, and it must agree with the",
   "verdict:",
-  `  finding_result      — ${resultPairs("finding_result")}. A positive end carries no`,
-  "                        finding_result: the confirmation is your positive observation.",
-  "                        Give marker_results with it all the same.",
+  `  finding_result      — ${resultPairs("finding_result")}. A positive end is`,
+  "                        taken only once a report of this attempt was accepted",
+  "                        (submit_report, then await_report_verdict); it may leave",
+  "                        finding_result out. Give marker_results with a negative one.",
   `  fact_check_result   — ${resultPairs("fact_check_result")}.`,
   `  verification_result — ${resultPairs("verification_result")}.`,
   "A result field your intent's kind does not take is refused, naming the right one, and",
@@ -309,7 +315,7 @@ const STILL_RUNNING = "Nothing was recorded and your attempt is still running.";
 
 /** The parameter descriptions of the three fields, one line each. */
 export const RESULT_FIELD_PARAMETERS: Readonly<Record<ResultField, string>> = {
-  finding_result: `Only on a finding intent: ${resultPairs("finding_result")}. Leave it out on any other kind, and with a positive verdict.`,
+  finding_result: `Only on a finding intent: ${resultPairs("finding_result")}. Leave it out on any other kind. A positive end needs an accepted report of this attempt, and may leave it out.`,
   fact_check_result: `Only on a fact-check intent: ${resultPairs("fact_check_result")}. Leave it out on any other kind.`,
   verification_result: `Only on a verification intent: ${resultPairs("verification_result")}. Leave it out on any other kind.`,
 };
@@ -351,11 +357,22 @@ const valueOf = (
       ? (input.factCheckResult ?? undefined)
       : (input.verificationResult ?? undefined);
 
-/** The result an accepted end carries, for the attempt's row; null when it carries none. */
+/**
+ * The result an accepted end carries, for the attempt's row; null when it carries none. A
+ * finding intent's Positive end is `confirmed` whether or not the field was given (F6b):
+ * the accepted report bit requires for it is the confirmation.
+ */
 export const endResultOf = (input: EndResultInput): AttemptResult | null => {
   const field = RESULT_FIELD[input.kind];
   if (field === null) return null;
-  return (valueOf(input, field) as AttemptResult | undefined) ?? null;
+  const given = valueOf(input, field) as AttemptResult | undefined;
+  if (
+    given === undefined &&
+    input.kind === "finding" &&
+    input.verdict === "positive"
+  )
+    return "confirmed";
+  return given ?? null;
 };
 
 /**
@@ -426,7 +443,7 @@ const markersAbsentProblem = (input: EndResultInput): string | undefined => {
  * 2. a field of another kind is refused, naming the right one;
  * 3. an end without a verdict (a wind-down) carries no result, and no marker results;
  * 4. the kind's own field is required — except on a finding intent's positive end, which
- *    carries none until reports exist (F6);
+ *    may leave it out: its confirmation is the accepted report bit checks (F6b);
  * 5. the result and the verdict must agree;
  * 6. `marker_results` names only the intent's markers, each once;
  * 7. `markers_absent` stands only over a passing negative control
@@ -467,8 +484,8 @@ export const endResultProblem = (input: EndResultInput): string | undefined => {
   }
 
   if (value === undefined) {
-    // A finding intent's positive: its confirmation is the positive observation (F6 adds
-    // the report). Marker results may ride along; nothing else is asked.
+    // A finding intent's positive: its confirmation is the accepted report the store
+    // checks (F6b). Marker results may ride along; nothing else is asked.
     if (input.kind === "finding" && input.verdict === "positive")
       return markerIdProblem(input);
     return `Intent ${input.intentId} is ${phrase}, so its end needs ${own} beside the verdict: ${resultPairs(own)}. ${STILL_RUNNING} Carry on if your testing is not finished; when it is, call end_attempt with your verdict and ${own}${input.kind === "finding" ? " and marker_results" : ""}.`;
@@ -476,7 +493,7 @@ export const endResultProblem = (input: EndResultInput): string | undefined => {
 
   const verdicts = RESULT_VERDICTS[own][value] ?? [];
   if (!verdicts.includes(input.verdict))
-    return `${own} '${value}' goes with verdict ${verdicts.map((verdict) => `'${verdict}'`).join(" or ")}, and this call's verdict is '${input.verdict}'. ${STILL_RUNNING} Decide which your evidence supports and send the two so they agree: ${resultPairs(own)}${input.kind === "finding" ? "; a positive verdict carries no finding_result" : ""}.`;
+    return `${own} '${value}' goes with verdict ${verdicts.map((verdict) => `'${verdict}'`).join(" or ")}, and this call's verdict is '${input.verdict}'. ${STILL_RUNNING} Decide which your evidence supports and send the two so they agree: ${resultPairs(own)}.`;
 
   if (input.kind !== "finding") return undefined;
   const ids = markerIdProblem(input);
@@ -515,9 +532,16 @@ export const MARKERS_ABSENT_UNCITED_REFUSAL = `finding_result 'markers_absent' i
 
 /* ── A result the triager checks ─────────────────────────────────────────────── */
 
-/** Whether an accepted end's result is triaged before the attempt ends (F4's flow). */
-export const resultIsTriaged = (result: AttemptResult | null): boolean =>
-  result === "confirmed" || result === "reproduced";
+/**
+ * Whether an accepted end's result is triaged before the attempt ends (F4's flow): a fact
+ * check's `confirmed` and a verification's `reproduced`. Never a finding intent's
+ * `confirmed` (F6b): its report was triaged and reviewed before bit took the end.
+ */
+export const resultIsTriaged = (
+  kind: IntentKind,
+  result: AttemptResult | null,
+): boolean =>
+  kind !== "finding" && (result === "confirmed" || result === "reproduced");
 
 /** How many dismissals of one result a worker gets before it is told to give it up. */
 export const MAX_RESULT_DISMISSALS = 3;
@@ -623,7 +647,7 @@ export const resultStrikesRefusal = (kind: IntentKind): string =>
  * and the page's status say. Derived (`intentResultOf`), never stored.
  *
  * - `open` — nothing has settled it: no worker yet, or its chain is running.
- * - `confirmed` — a finding intent a worker ended Positive (its finding arrives with F6),
+ * - `confirmed` — a finding intent whose report a reviewer accepted (F6b),
  *   a fact check confirmed, a verification reproduced.
  * - `not_confirmed` — a finding intent whose workers found the markers absent, a fact check
  *   that did not confirm, a verification that did not reproduce. `workers` is how many
@@ -647,7 +671,7 @@ export const IntentResultView = Schema.Struct({
   state: IntentResultState,
   /** Attempts of its last run that reached the result; 0 when none did. */
   workers: Schema.Int,
-  /** The observations a `confirmed` rests on, for a finding intent before reports exist. */
+  /** The observations a `confirmed` rests on: a finding intent's counted positives. */
   observationIds: Schema.Array(Schema.String),
   /** Why, for `inconclusive`. */
   inconclusiveReason: Schema.optionalKey(InconclusiveReason),

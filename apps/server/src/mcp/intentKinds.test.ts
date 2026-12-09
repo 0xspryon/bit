@@ -1320,7 +1320,7 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
     expect(ended.isError).toBe(false);
     // A finding intent's positive is not a triaged result: reports check it (F6).
     expect(checks).toBe(before);
-    expect((await attemptRow(by.attemptId))?.end_result).toBeNull();
+    expect((await attemptRow(by.attemptId))?.end_result).toBe("confirmed");
   });
 });
 

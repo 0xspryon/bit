@@ -255,14 +255,30 @@ describe("the field for the intent's kind is required, and any other is refused 
     ).toContain("An end without a verdict carries no result");
   });
 
-  test("a finding intent's positive end carries no finding_result until reports exist", () => {
+  test("a finding intent's positive end is 'confirmed', given or left out; any other result with it is refused (F6b)", () => {
     expect(endResultProblem(end({ verdict: "positive" }))).toBeUndefined();
-    expect(endResultOf(end({ verdict: "positive" }))).toBeNull();
+    expect(endResultOf(end({ verdict: "positive" }))).toBe("confirmed");
+    expect(
+      endResultProblem(
+        end({ verdict: "positive", findingResult: "confirmed" }),
+      ),
+    ).toBeUndefined();
+    expect(
+      endResultOf(end({ verdict: "positive", findingResult: "confirmed" })),
+    ).toBe("confirmed");
     expect(
       endResultProblem(
         end({ verdict: "positive", findingResult: "markers_absent" }),
       ),
-    ).toContain("a positive verdict carries no finding_result");
+    ).toContain(
+      "finding_result 'markers_absent' goes with verdict 'negative', and this call's verdict is 'positive'",
+    );
+    // `confirmed` goes with a positive verdict and nothing else.
+    expect(
+      endResultProblem(
+        end({ verdict: "negative", findingResult: "confirmed" }),
+      ),
+    ).toContain("finding_result 'confirmed' goes with verdict 'positive'");
   });
 
   test("marker_results on a kind that declares no markers is refused", () => {

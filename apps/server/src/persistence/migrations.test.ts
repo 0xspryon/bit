@@ -280,12 +280,13 @@ const expectSchemaMatches = async (
  * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
  */
 const BUILT_IN_AT_0005 = (() => {
-  // Without the triager (findings loop F4), the compaction settings (PC) and the butler
-  // (ST3b-1): a record stored before they existed reads the built-in ones through the
-  // schema's decoding default, not from these bytes.
+  // Without the triager (findings loop F4), the compaction settings (PC), the butler
+  // (ST3b-1) and the report reviewer (F6b): a record stored before they existed reads the
+  // built-in ones through the schema's decoding default, not from these bytes.
+  const later = ["triager", "compaction", "butler", "reportReviewer"];
   const then = Object.fromEntries(
     Object.entries(builtInGoalSettings()).filter(
-      ([key]) => key !== "triager" && key !== "compaction" && key !== "butler",
+      ([key]) => !later.includes(key),
     ),
   );
   return { ...then, planAutomatically: false };
@@ -1480,6 +1481,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [50, "draft_side_quest"],
       [51, "drop_worker_observations"],
       [52, "findings"],
+      [53, "report_reviewer_role"],
     ]);
     expect(read.goals).toEqual([
       {

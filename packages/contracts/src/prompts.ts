@@ -96,6 +96,8 @@ export const PromptRole = Schema.Literals([
   "triager",
   // The planner round's housekeeping stage, before the challengers (surface tree ST3b-1).
   "butler",
+  // Checks a worker's report against its proofs, read-only (findings loop F6b).
+  "report_reviewer",
 ]);
 export type PromptRole = typeof PromptRole.Type;
 
