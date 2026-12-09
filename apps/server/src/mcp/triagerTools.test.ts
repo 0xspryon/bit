@@ -573,7 +573,7 @@ describe("what an agent reads of triage afterwards", () => {
       (each) => each["tested_claim"] === "SAVE10 survives a cancelled order.",
     );
     expect(pending?.["triage"]).toBe(
-      "triage pending (proxy unreachable) — its intent stays open until it is checked",
+      "triage pending (no proxy access) — its intent stays open until it is checked",
     );
     // A negative was never triaged: no line, and no citation it did not give.
     const negative = observations.find(

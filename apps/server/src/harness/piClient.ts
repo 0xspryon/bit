@@ -2667,6 +2667,7 @@ export const piHarness = (
         operatorMcpServers: Effect.sync(() =>
           readOperatorMcpServers(
             piMcpFile(options.agentDir ?? piAgentDir(environment())),
+            { honoursEnabled: true },
           ),
         ),
         prompt,

@@ -18,6 +18,9 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
+/** Pi's reading; only `"enabled": false` differs between the two harnesses. */
+const PI = { honoursEnabled: true } as const;
+
 let counter = 0;
 const file = (text: string): string => {
   counter += 1;
@@ -55,14 +58,14 @@ describe("what a file registers", () => {
         projects: { "/p": { mcpServers: { local: {} } } },
       }),
     );
-    expect(readOperatorMcpServers(path)).toEqual({
+    expect(readOperatorMcpServers(path, PI)).toEqual({
       _tag: "listed",
       names: ["caido", "other"],
       file: path,
     });
   });
 
-  test('a server switched off with "enabled": false is not counted', () => {
+  test('"enabled": false switches a server off on Pi only: Claude Code starts it anyway (review 1, M1-1)', () => {
     const path = file(
       JSON.stringify({
         mcpServers: {
@@ -71,31 +74,40 @@ describe("what a file registers", () => {
         },
       }),
     );
-    expect(readOperatorMcpServers(path)).toMatchObject({ names: ["on"] });
+    expect(
+      readOperatorMcpServers(path, { honoursEnabled: true }),
+    ).toMatchObject({ names: ["on"] });
+    expect(
+      readOperatorMcpServers(path, { honoursEnabled: false }),
+    ).toMatchObject({ names: ["off", "on"] });
   });
 
   test("none: a missing file, a file without mcpServers, an empty mcpServers", () => {
     const missing = join(scratch, "absent.json");
-    expect(readOperatorMcpServers(missing)).toEqual({
+    expect(readOperatorMcpServers(missing, PI)).toEqual({
       _tag: "listed",
       names: [],
       file: missing,
     });
-    expect(readOperatorMcpServers(file("{}"))).toMatchObject({ names: [] });
-    expect(readOperatorMcpServers(file('{"mcpServers":{}}'))).toMatchObject({
-      names: [],
-    });
+    expect(readOperatorMcpServers(file("{}"), PI)).toMatchObject({ names: [] });
+    expect(readOperatorMcpServers(file('{"mcpServers":{}}'), PI)).toMatchObject(
+      {
+        names: [],
+      },
+    );
   });
 
   test("a leading byte-order mark is read past, as Pi reads it", () => {
     expect(
-      readOperatorMcpServers(file('\uFEFF{"mcpServers":{"caido":{}}}')),
+      readOperatorMcpServers(file('\uFEFF{"mcpServers":{"caido":{}}}'), PI),
     ).toMatchObject({ _tag: "listed", names: ["caido"] });
   });
 
   test("a file that is not JSON, or cannot be read, is unknown — never none", () => {
-    expect(readOperatorMcpServers(file('{"mcpServers":'))._tag).toBe("unknown");
+    expect(readOperatorMcpServers(file('{"mcpServers":'), PI)._tag).toBe(
+      "unknown",
+    );
     // A folder where the file should be: it exists, and it cannot be read as one.
-    expect(readOperatorMcpServers(scratch)._tag).toBe("unknown");
+    expect(readOperatorMcpServers(scratch, PI)._tag).toBe("unknown");
   });
 });

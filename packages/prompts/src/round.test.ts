@@ -18,6 +18,7 @@ import {
   WHAT_CHANGED_LIST_MAX,
   WORKER_FILES_RULE,
   WORKER_SKILLS_HEADING,
+  challengerOpeningValues,
   challengerOutputFormat,
   fitDrafts,
   queuedSteersText,
@@ -689,14 +690,31 @@ describe("a challenger's side-quest draft (F8b fix 1, RV-M1)", () => {
     expect(challengerOutputFormat(3)).toContain("side_quest_why");
   });
 
-  test("every challenger is told to keep one side-quest draft — the operator's F8b brief clause, word for word, in its locked output format (Follow-ups E, item 4)", () => {
+  test("every challenger is told to keep one side-quest draft — the operator's F8b brief clause, word for word, at the head of its brief (Follow-ups E, item 4; review 1, M4-1)", () => {
     expect(CHALLENGER_SIDE_QUEST_DRAFT).toBe(
       "Keep one draft for a side-quest if the record shows something outside that objective worth testing.",
     );
-    // Right after the sentence that says what a side-quest is, so "that objective" is this
-    // goal's: one line of the format, unbroken by the wrap.
-    expect(challengerOutputFormat(5).replace(/\n\s*/gu, " ")).toContain(
-      `is a draft too, saved with side_quest_why. ${CHALLENGER_SIDE_QUEST_DRAFT} Text output is not parsed`,
+    const values = (challengerBrief: string) =>
+      challengerOpeningValues({
+        goalId: "goal-1",
+        budget: 5,
+        stage: 2,
+        challengerBrief,
+      });
+    // Ahead of the operator's brief, where review 1 measured Haiku drafting it 3 of 3; inside
+    // the output format it drafted it 0 of 3, so it is said there no more.
+    expect(
+      values("Look for angles the last round did not cover.").variables
+        .challenger_brief,
+    ).toBe(
+      `${CHALLENGER_SIDE_QUEST_DRAFT} Look for angles the last round did not cover.`,
+    );
+    // An empty brief leaves bit's sentence alone, with no trailing space.
+    expect(values("  ").variables.challenger_brief).toBe(
+      CHALLENGER_SIDE_QUEST_DRAFT,
+    );
+    expect(challengerOutputFormat(5)).not.toContain(
+      "Keep one draft for a side-quest",
     );
   });
 

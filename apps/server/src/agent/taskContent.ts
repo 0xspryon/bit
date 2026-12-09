@@ -86,9 +86,10 @@ export const workerTask = (
     const goal = yield* store.loadGoal(input.goalId);
     const intents = yield* store.intentsForGoal(input.goalId);
     const own = intents.find((intent) => intent.intentId === input.intentId);
-    // The open question the planner declared it for, with its words (ST5 F2), so a worker can name it without first reading the anchored observation. From the
-    // dimension's own row, so a dismissal of the observation that raised it does not leave
-    // the question without its words (Follow-ups D, RV-N2).
+    // The open question the planner declared it for, with its words (ST5 F2), so a worker
+    // can name it without first reading the anchored observation. From the dimension's own
+    // row, so a dismissal of the observation that raised it does not leave the question
+    // without its words (Follow-ups D, RV-N2).
     const declared =
       own?.addressesDimension === null || own?.addressesDimension === undefined
         ? undefined

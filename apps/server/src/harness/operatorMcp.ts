@@ -83,10 +83,15 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * The `mcpServers` of `file`, by name. A server entry `"enabled": false` (Pi's switch) is
- * left out. A missing file registers nothing; one that cannot be read or parsed is unknown.
+ * The `mcpServers` of `file`, by name. With `honoursEnabled` (Pi's switch), a server entry
+ * `"enabled": false` is left out; Claude Code has no such switch and starts it anyway
+ * (Follow-ups E review 1, M1-1, measured), so its reader counts it. A missing file registers
+ * nothing; one that cannot be read or parsed is unknown.
  */
-export const readOperatorMcpServers = (file: string): OperatorMcpServers => {
+export const readOperatorMcpServers = (
+  file: string,
+  options: { readonly honoursEnabled: boolean },
+): OperatorMcpServers => {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
@@ -110,7 +115,14 @@ export const readOperatorMcpServers = (file: string): OperatorMcpServers => {
   return {
     _tag: "listed",
     names: Object.entries(servers)
-      .filter(([, entry]) => !(isRecord(entry) && entry["enabled"] === false))
+      .filter(
+        ([, entry]) =>
+          !(
+            options.honoursEnabled &&
+            isRecord(entry) &&
+            entry["enabled"] === false
+          ),
+      )
       .map(([name]) => name),
     file,
   };
