@@ -96,11 +96,10 @@ import {
   ReportRefused,
   type ReportMove,
   type ReportRunTrigger,
-  type ReportSubmitInput,
   type StoredReport,
   reportFieldProblem,
 } from "../persistence/reportStore";
-import type { AttemptCaller, ObservationStore } from "../persistence/store";
+import type { ObservationStore } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import {
   REPORT_REVIEW_BUDGET_MS,

@@ -318,12 +318,12 @@ export const listFindingsHandler = (stores: TargetStores["Service"]) =>
 export const readFindingHandler = (stores: TargetStores["Service"]) =>
   Effect.fn("read_finding")(function* (input: typeof ReadFindingArgs.Type) {
     const caller = yield* McpInvocation;
+    // The report reviewer reads a finding bit already holds too (findings loop F6b-1).
     switch (caller._tag) {
       case "attempt":
       case "round":
       case "challenger":
       case "goal":
-      // The report reviewer (findings loop F6b-1): a finding bit already holds.
       case "reviewer":
         break;
       default:
