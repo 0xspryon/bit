@@ -425,9 +425,10 @@
                 {#each [...contestedRequests] as [id, mark] (id)}
                   <li data-request={id}>
                     <span class="contested" data-part="contested"
-                      ><IconWarning width="11" height="11" /><span class="mono"
-                        >{id}</span
-                      >{`, cited by ${mark.observationId}: ${contestedLine(mark.contested)}`}</span
+                      ><IconWarning width="11" height="11" /><span
+                        ><span class="mono">{id}</span
+                        >{`, cited by ${mark.observationId}: ${contestedLine(mark.contested)}`}</span
+                      ></span
                     >
                   </li>
                 {/each}
