@@ -85,7 +85,7 @@ Each is one statement about the target a worker checked; read_intent(intent_id) 
 - obs_000005_att-int-f-absent-1 · negative · as alice/end-user+anonymous · result: PATCH on account B's draft answered 403. · new
 - obs_000006_att-int-f-absent-2 · negative · as alice/end-user+anonymous · result: PATCH on account B's draft answered 403. · new
 - obs_000007_att-int-f-confirmed-1 · positive · as alice/end-user+anonymous · result: The summary returned account B's totals. · new
-- obs_000008_att-int-f-pending-1 · positive · as alice/end-user+anonymous · result: The switch answered 200 for an unlisted account. · triage pending (proxy unreachable) · new
+- obs_000008_att-int-f-pending-1 · positive · as alice/end-user+anonymous · result: The switch answered 200 for an unlisted account. · triage pending (no proxy access) · new
 - obs_000009_att-int-c-confirmed-1 · positive · as alice/end-user+anonymous · result: Invoice 8790's total 48200 renders as $482.00 on its PDF. · new
 - obs_000010_att-int-v-1 · negative · as alice/end-user+anonymous · result: The summary returned the token's own totals. · new
 

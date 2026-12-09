@@ -95,18 +95,6 @@ export const taskOpenQuestion = (
 ): TaskOpenQuestion => ({ address, question, rule: OPEN_QUESTION_RULE });
 
 /**
- * What a worker that pulls its observations is told at the top of its task (surface tree
- * ST2): the reads to make before the task's first step. Its system prompt says the same in
- * full (`workerPulledReads`); it is said again here because a weak model that has just read
- * its task works from the task — measured live, Haiku read its task and started on its first
- * step without the reads its instructions asked for. It says to read without `since` this
- * first time (ST2 review 1, L3): a cursor carried over from anywhere would hide what is
- * already there.
- */
-export const WORKER_READ_FIRST =
-  "bit hands you no earlier observations of this goal: you read them yourself. Before the first step of the task below, for each path in nodes, call read_node_observations(path), then read_ancestor_observations(path) — this first time without since, so you get everything a node holds: a read with a cursor returns only what is new. Your instructions say the rest, under READ WHAT IS ALREADY RECORDED.";
-
-/**
  * A worker's task: its intent, its neighbours and its briefing.
  *
  * The neighbours — the goal's other intents — are one short line each ({@link
@@ -121,16 +109,8 @@ export const workerTaskBody = (input: {
   readonly briefing: string;
   readonly neighbours: readonly string[];
   readonly notListed?: number | undefined;
-  /**
-   * Its intent's node paths, when the attempt pulls its observations and the intent names
-   * any (surface tree ST2). Absent — pushed, the default — and the task is what it was.
-   */
-  readonly readFirst?: readonly string[] | undefined;
 }) => ({
   role: "worker",
-  ...(input.readFirst === undefined || input.readFirst.length === 0
-    ? {}
-    : { read_first: { what: WORKER_READ_FIRST, nodes: input.readFirst } }),
   goal: input.goal,
   intent: input.intent,
   briefing: input.briefing,

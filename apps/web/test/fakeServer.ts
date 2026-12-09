@@ -990,7 +990,7 @@ export const runStopped = (over: Partial<RunStopped> = {}): RunStopped => ({
  * An attempt's conversation as chat items (bug-forge C1), `none` by default: a test that
  * wants items asks for them.
  */
-/** One triaged claim, pending under "proxy unreachable" unless a test says otherwise. */
+/** One triaged claim, pending under "no proxy access" unless a test says otherwise. */
 export const triageView = (
   over: Partial<TriageView> & { readonly triageId: string },
 ): TriageView => ({

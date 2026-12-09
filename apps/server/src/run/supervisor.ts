@@ -85,7 +85,6 @@
  * that turns silence into `uncertain`. Nothing about them changed in the move.
  */
 import {
-  DEFAULT_WORKER_OBSERVATIONS,
   RunRefused,
   bitMcpServerName,
   defaultPillInstance,
@@ -97,7 +96,6 @@ import {
   type RunStarted,
   type RunningAttempt,
   type RunStopped,
-  type WorkerObservations,
   constraintChangeLines,
   constraintLines,
   factChangeLines,
@@ -591,8 +589,6 @@ interface SessionStateBase {
   readonly question: string;
   readonly kind: IntentKindBrief;
   readonly skills: readonly string[];
-  /** It reads the surface tree itself (*Workers' observations: pulled*, surface tree ST2). */
-  readonly pulledReads: boolean;
 }
 
 interface Dispatch extends RunInput {
@@ -656,11 +652,6 @@ interface Dispatch extends RunInput {
    * the start compares this against what reaches the intent then and tells the difference.
    */
   readonly constraintsSent?: AttemptConstraintsInput | undefined;
-  /**
-   * Whether `systemPrompt` tells it to read the surface tree itself, stamped on the attempt
-   * (surface tree ST2).
-   */
-  readonly workerObservations?: WorkerObservations | undefined;
   /** What its brief says of its intent, kept to say again after a compaction (PC). */
   readonly stateBase?: SessionStateBase | undefined;
   readonly fallback: HarnessChoice["fallback"];
@@ -1835,7 +1826,6 @@ const make = Effect.fnUntraced(function* (options?: {
             continuesAttemptId: input.reopen?.fromAttemptId,
             reopenRefused: input.reopenRefused,
             factsRevision: input.factsRevision,
-            workerObservations: input.workerObservations,
             constraints: input.constraints,
           })
         : yield* store.openReplacementAttempt({
@@ -1855,7 +1845,6 @@ const make = Effect.fnUntraced(function* (options?: {
             definitionId: input.definitionId,
             folder: input.folder,
             factsRevision: input.factsRevision,
-            workerObservations: input.workerObservations,
             constraints: input.constraints,
           });
 
@@ -1949,7 +1938,6 @@ const make = Effect.fnUntraced(function* (options?: {
                 goalId: ids.goalId,
                 intentId: ids.intentId,
                 briefing,
-                pulled: input.workerObservations === "pulled",
               }),
             ),
           ),
@@ -2477,7 +2465,6 @@ const make = Effect.fnUntraced(function* (options?: {
       question: held.stateBase?.question,
       kind: held.stateBase?.kind,
       skills: held.stateBase?.skills,
-      pulledReads: held.stateBase?.pulledReads,
       contested: { lines: read.contested, heading: CONTESTED_NOW_HEADING },
       dismissed: read.dismissed,
       constraintChanges: read.constraintChanges,
@@ -4689,30 +4676,8 @@ const make = Effect.fnUntraced(function* (options?: {
         );
         if (facts._tag === "Failure") return yield* refuse(facts.failure);
         /*
-         * Whether this worker reads the goal's observations itself (surface tree ST2): its
-         * goal's setting now, stamped on the attempt. A reopened session keeps the mode it
-         * was opened under, because a harness keeps the system prompt it was first given.
-         * Pulled, its prompt names its intent's nodes as the tree stands.
-         */
-        const workerObservations: WorkerObservations =
-          reopen !== undefined && from !== undefined
-            ? (from.worker_observations ?? DEFAULT_WORKER_OBSERVATIONS)
-            : settings.settings.workerObservations;
-        const pulledNodes =
-          workerObservations === "pulled"
-            ? yield* Effect.result(
-                Effect.scoped(
-                  Effect.flatMap(stores.open(input.targetId), (store) =>
-                    store.intentNodePaths(claim.intentId),
-                  ),
-                ),
-              )
-            : undefined;
-        if (pulledNodes?._tag === "Failure")
-          return yield* refuse(pulledNodes.failure);
-        /*
-         * The constraints this attempt is given (surface tree ST3b-2), in its system prompt in
-         * both observation modes: the approved ones that reach its intent's nodes, and how
+         * The constraints this attempt is given (surface tree ST3b-2), in its system prompt:
+         * the approved ones that reach its intent's nodes, and how
          * many sit below them. The same list is stamped on the attempt, so a later change is
          * compared against what the session holds.
          *
@@ -4769,7 +4734,6 @@ const make = Effect.fnUntraced(function* (options?: {
             facts.success === undefined
               ? null
               : { given: facts.success.given, below: facts.success.below },
-          pulledNodes: pulledNodes?.success,
           constraints: constraints.success.prompt,
         });
 
@@ -4802,7 +4766,6 @@ const make = Effect.fnUntraced(function* (options?: {
             question: claim.question,
             kind: kindBrief,
             skills: briefSkills,
-            pulledReads: workerObservations === "pulled",
           },
           systemPrompt,
           factsRevision: facts.success?.revision,
@@ -4817,7 +4780,6 @@ const make = Effect.fnUntraced(function* (options?: {
                 },
           constraints: constraints.success.stamp,
           constraintsSent: constraints.success.sent,
-          workerObservations,
           fallback: choice.fallback,
           chain: {
             run: claim.chainRun,

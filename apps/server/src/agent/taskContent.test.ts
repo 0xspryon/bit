@@ -178,7 +178,7 @@ describe("the butler's task (surface tree ST3b-1)", () => {
 });
 
 describe("a worker's task carries its intent's declared open question (ST5 F2)", () => {
-  test("the address and the question's words, with the line that says to name it; in both arms, and none for an intent that declared none", async () => {
+  test("the address and the question's words, with the line that says to name it, and none for an intent that declared none", async () => {
     const outcome = await run((store) =>
       Effect.gen(function* () {
         // intent-1's attempt records an observation that leaves two questions open.
@@ -220,12 +220,11 @@ describe("a worker's task carries its intent's declared open question (ST5 F2)",
           anchorObservationIds: [],
           addressesDimension: null,
         });
-        const task = (intentId: string, pulled: boolean) =>
+        const task = (intentId: string) =>
           workerTask(store, {
             goalId: GOAL,
             intentId,
             briefing: "WORKER BRIEF",
-            pulled,
           }).pipe(
             Effect.map(
               (content) =>
@@ -234,9 +233,8 @@ describe("a worker's task carries its intent's declared open question (ST5 F2)",
           );
         return {
           address,
-          pushed: yield* task("intent-declared", false),
-          pulled: yield* task("intent-declared", true),
-          plain: yield* task("intent-plain", false),
+          declared: yield* task("intent-declared"),
+          plain: yield* task("intent-plain"),
         };
       }),
     );
@@ -245,8 +243,7 @@ describe("a worker's task carries its intent's declared open question (ST5 F2)",
       question: "Does bob see carol's orders?",
       rule: OPEN_QUESTION_RULE,
     };
-    expect(outcome.pushed["open_question"]).toEqual(declared);
-    expect(outcome.pulled["open_question"]).toEqual(declared);
+    expect(outcome.declared["open_question"]).toEqual(declared);
     expect(OPEN_QUESTION_RULE).toContain("addresses_dimensions");
     expect(Object.keys(outcome.plain)).not.toContain("open_question");
   });

@@ -1305,15 +1305,8 @@ export const afterCompactionMessage = (
   template: PromptTemplate,
   input: AfterCompactionInput,
 ): string => {
-  // With the hand-off request the worker is told to start nothing new, so the line that
-  // sends it back to its reads is left out of the same message (ST2 review 1, N5).
   const state = input.resendState
-    ? sessionStateText(
-        input.handOff === true
-          ? { ...input.session, pulledReads: false }
-          : input.session,
-        "after-compaction",
-      )
+    ? sessionStateText(input.session, "after-compaction")
     : "";
   const parts = [
     state === ""

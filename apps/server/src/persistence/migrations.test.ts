@@ -280,17 +280,12 @@ const expectSchemaMatches = async (
  * automatically" off as it was until slice 6c turned the built-in record's on (goal port B1).
  */
 const BUILT_IN_AT_0005 = (() => {
-  // Without the triager (findings loop F4), the compaction settings (PC), how workers get
-  // their observations (surface tree ST2) and the butler (ST3b-1): a record stored before
-  // they existed reads the built-in ones through the schema's decoding default, not from
-  // these bytes.
+  // Without the triager (findings loop F4), the compaction settings (PC) and the butler
+  // (ST3b-1): a record stored before they existed reads the built-in ones through the
+  // schema's decoding default, not from these bytes.
   const then = Object.fromEntries(
     Object.entries(builtInGoalSettings()).filter(
-      ([key]) =>
-        key !== "triager" &&
-        key !== "compaction" &&
-        key !== "workerObservations" &&
-        key !== "butler",
+      ([key]) => key !== "triager" && key !== "compaction" && key !== "butler",
     ),
   );
   return { ...then, planAutomatically: false };
@@ -1480,6 +1475,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [48, "fact_check_revision"],
       [49, "drop_fact_check_revision"],
       [50, "draft_side_quest"],
+      [51, "drop_worker_observations"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3603,8 +3599,6 @@ describe("0033: a target's facts (findings loop F2)", () => {
         // 0037's stamps: an older attempt was started under neither setting.
         compaction_resend: null,
         compaction_handoff_after: null,
-        // 0039's: nor told how it gets its observations.
-        worker_observations: null,
         // 0042's: nor given a constraint, nor ended on one.
         constraints_revision: null,
         end_constraint_id: null,
@@ -4007,9 +4001,7 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         ...row,
         compaction_resend: null,
         compaction_handoff_after: null,
-        // 0039's stamp, which the whole chain adds after this migration.
-        worker_observations: null,
-        // 0042's, the same.
+        // 0042's stamps, which the whole chain adds after this migration.
         constraints_revision: null,
         end_constraint_id: null,
         // 0048's, the same (0049 drops its other column).
@@ -4449,8 +4441,14 @@ describe("0039: the nodes an intent names, and how an attempt gets its observati
               VALUES ('i-anchored', ${observation}, ${position}, 30)`;
       }),
     );
+    // Through 0050: 0051 drops the stamp column this migration added (Follow-ups E).
+    const through0050 = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 51,
+      ),
+    );
     expect(
-      (await runChain(path, SqliteMigrator.fromRecord(MIGRATIONS)))._tag,
+      (await runChain(path, SqliteMigrator.fromRecord(through0050)))._tag,
     ).toBe("Success");
     const after = await withSql(path, (sql) =>
       Effect.gen(function* () {
@@ -5222,7 +5220,10 @@ describe("0042: constraints (surface tree ST3b-2)", () => {
     );
     expect(after.attempts).toEqual(
       old.map((row) => ({
-        ...row,
+        // 0039's stamp, which the whole chain drops again in 0051 (Follow-ups E).
+        ...Object.fromEntries(
+          Object.entries(row).filter(([key]) => key !== "worker_observations"),
+        ),
         constraints_revision: null,
         end_constraint_id: null,
         // 0048's, which the whole chain adds after this migration (0049 drops its other).
@@ -5676,6 +5677,81 @@ describe("0050: a challenger's draft may be a side-quest (F8b fix 1, RV-M1)", ()
     expect(after.rows).toEqual([
       { id: "d-1", thesis: "Thesis", why_new: "Why new", side_quest_why: null },
     ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0051: the Workers' observations stamp is dropped (Follow-ups E)", () => {
+  test("upgrading a 0050 database keeps every attempt, a pulled one included, and its other stamps; only worker_observations goes", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 51,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at)
+          VALUES ('i-1', 'g-1', 't', 'Question?', 1)`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at, compaction_resend,
+            compaction_handoff_after, worker_observations)
+          VALUES ('a-pulled', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 1, 1, 5, 'pulled'),
+                 ('a-pushed', 'i-1', 't', 'w', 'p', 'm', 'running', 2, 0, 3, 'pushed'),
+                 ('a-old', 'i-1', 't', 'w', 'p', 'm', 'failed', 3, NULL, NULL, NULL)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          rows: yield* sql<{
+            id: string;
+            status: string;
+            compaction_resend: number | null;
+            compaction_handoff_after: number | null;
+          }>`SELECT id, status, compaction_resend, compaction_handoff_after
+              FROM attempts ORDER BY started_at`,
+          columns: (yield* sql<{
+            name: string;
+          }>`SELECT name FROM pragma_table_info('attempts')`).map(
+            (row) => row.name,
+          ),
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.rows).toEqual([
+      {
+        id: "a-pulled",
+        status: "succeeded",
+        compaction_resend: 1,
+        compaction_handoff_after: 5,
+      },
+      {
+        id: "a-pushed",
+        status: "running",
+        compaction_resend: 0,
+        compaction_handoff_after: 3,
+      },
+      {
+        id: "a-old",
+        status: "failed",
+        compaction_resend: null,
+        compaction_handoff_after: null,
+      },
+    ]);
+    expect(after.columns).not.toContain("worker_observations");
+    expect(after.columns).toContain("compaction_handoff_after");
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

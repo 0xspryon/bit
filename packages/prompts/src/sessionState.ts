@@ -222,11 +222,6 @@ export interface SessionState {
   /** A goal agent's current facts block, whole ({@link factsBlock}). */
   readonly facts?: string | undefined;
   /**
-   * A worker told to read the surface tree itself (*Workers' observations: pulled*, surface
-   * tree ST2): what its reads returned, and their cursors, were in the conversation.
-   */
-  readonly pulledReads?: boolean | undefined;
-  /**
    * What changed between the constraints a worker's system prompt holds and those that reach
    * its intent now (surface tree ST3b-2), as `constraintChangeLines` prints it. Empty or
    * absent: nothing did.
@@ -259,24 +254,6 @@ const blank = (value: string | undefined): boolean =>
 export const intentSkillsLine = (skills: readonly string[]): string =>
   `Skills for this intent: ${skills.join(", ")}. Open one when you are about to do what it describes.`;
 
-/**
- * What a worker that pulls its observations is told after a compaction (surface tree ST2).
- * Its instruction to read is in its system prompt, which a compaction does not touch; what
- * the reads returned and the cursors it kept are not, and a cursor kept from a summary
- * would hide what the summary dropped.
- *
- * It says where the nodes are listed and that there may be none (ST2 fix 1, live): a worker
- * whose intent was made while the tree was empty names no node until the first record, and
- * told only to "read your intent's nodes again", Haiku guessed the host's path and was
- * refused.
- *
- * Not said to a worker that is being asked to stop (ST2 review 1, N5): one winding down,
- * or one whose message carries the hand-off request (`afterCompactionMessage`), is told
- * "Start nothing new", and a round of reads is something new.
- */
-export const PULLED_READS_LINE =
-  "Your earlier reads may be gone; read your intent's nodes again without a cursor. read_intent(your intent id) lists them, and while it lists none there is nothing to read.";
-
 /** What a wind-down in progress asks of its session, said again after a compaction. */
 const windDownLines = (why: SessionWindDownWhy): readonly string[] => [
   `A WIND-DOWN IS IN PROGRESS. ${
@@ -300,9 +277,8 @@ const windDownLines = (why: SessionWindDownWhy): readonly string[] => [
  * are a worker's brief's own lines that F4 and F3 put there and a compaction can drop: what
  * attempts of the intent claimed that triage dismissed afterwards (nothing else tells a
  * running worker of a dismissal made after the fact), and the skills chosen for the intent.
- * A worker that pulls its observations is told its reads may be gone
- * ({@link PULLED_READS_LINE}, surface tree ST2), and one whose constraints changed since
- * its attempt started is told what changed (surface tree ST3b-2).
+ * A worker whose constraints changed since its attempt started is told what changed
+ * (surface tree ST3b-2).
  * Last for a worker's attempt, one line on its task ({@link TASK_UNCHANGED_LINE}, PC-6).
  */
 export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
@@ -371,16 +347,6 @@ export const SESSION_STATE_CONTRIBUTORS: readonly SessionStateContributor[] = [
       (session.skills ?? []).length === 0
         ? []
         : [intentSkillsLine(session.skills ?? [])],
-  },
-  {
-    id: "reads",
-    at: ["after-compaction"],
-    lines: (session) =>
-      session.role === "worker" &&
-      session.pulledReads === true &&
-      session.windDown === undefined
-        ? [PULLED_READS_LINE]
-        : [],
   },
   {
     // What an approval, an edit, a move or a retirement told the worker in a message, which

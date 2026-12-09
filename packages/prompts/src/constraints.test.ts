@@ -119,30 +119,27 @@ describe("a worker's constraints block", () => {
     expect(block).not.toContain("</bit_message>");
   });
 
-  test("it is in a worker's system prompt in both observation modes, before the facts", () => {
-    for (const pulledNodes of [undefined, ["shop.test/admin"]]) {
-      const protocol = roleProtocolText({
-        role: "worker",
-        facts: {
-          given: [
-            {
-              id: "fact_s",
-              body: "The staging host resets nightly.",
-              nodePath: null,
-              contradicted: null,
-            },
-          ],
-          below: 0,
-        },
-        pulledNodes,
-        constraints: { given: [ADMIN], below: 2 },
-      });
-      expect(protocol).toContain("- [con_admin · behavioural]");
-      expect(protocol).toContain("2 approved constraints sit on nodes below");
-      expect(protocol.indexOf(CONSTRAINTS_HEADING)).toBeLessThan(
-        protocol.indexOf("FACTS ABOUT THIS TARGET"),
-      );
-    }
+  test("it is in a worker's system prompt, before the facts", () => {
+    const protocol = roleProtocolText({
+      role: "worker",
+      facts: {
+        given: [
+          {
+            id: "fact_s",
+            body: "The staging host resets nightly.",
+            nodePath: null,
+            contradicted: null,
+          },
+        ],
+        below: 0,
+      },
+      constraints: { given: [ADMIN], below: 2 },
+    });
+    expect(protocol).toContain("- [con_admin · behavioural]");
+    expect(protocol).toContain("2 approved constraints sit on nodes below");
+    expect(protocol.indexOf(CONSTRAINTS_HEADING)).toBeLessThan(
+      protocol.indexOf("FACTS ABOUT THIS TARGET"),
+    );
     // Without the input: the block with none, so the proposal rule is always there.
     expect(roleProtocolText({ role: "worker", facts: null })).toContain(
       NO_CONSTRAINTS_SENTENCE,

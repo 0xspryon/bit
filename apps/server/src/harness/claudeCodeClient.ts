@@ -237,6 +237,7 @@ import {
   writeLearnedModelNames,
 } from "./learnedModelNames";
 import { modelSpellings, type ModelSpellings } from "./modelSpellings";
+import { claudeCodeMcpFile, readOperatorMcpServers } from "./operatorMcp";
 import {
   exitNarration,
   processExitMessage,
@@ -6572,6 +6573,13 @@ export const claudeCodeHarness = (
         switchModel,
         registerMcpServer,
         unregisterMcpServer,
+        // The operator's own user-scope servers of the instance's config folder: the only
+        // ones a session in a folder of bit's sees (Follow-ups E, `operatorMcp.ts`).
+        operatorMcpServers: Effect.sync(() =>
+          readOperatorMcpServers(claudeCodeMcpFile(configDir, process.env), {
+            honoursEnabled: false,
+          }),
+        ),
         prompt,
         waitForIdle,
         sessionStatus,

@@ -3184,35 +3184,6 @@ describe("the nodes an intent names (surface tree ST2)", () => {
       `${HOST} grpc:/acme.v1.Orders/Get [operation] 1/0`,
     );
   });
-
-  test("an attempt is stamped with how its worker gets its observations when the caller says; one started without is not", async () => {
-    const read = await withSeeded((store) =>
-      Effect.gen(function* () {
-        yield* store.seedAttempt({
-          targetId: TARGET,
-          goalId: "goal-1",
-          goal: "Orders are private.",
-          intentId: "intent-2",
-          question: "And the cart?",
-          attemptId: "attempt-2",
-          workerId: "worker-1",
-          harnessInstanceId: "pi",
-          providerId: "openai",
-          modelId: "gpt-5.6-luna",
-          modelOptions: null,
-          harnessSessionId: null,
-          workerObservations: "pulled",
-        });
-        return {
-          unstamped: (yield* store.loadAttempt("attempt-1", TARGET))
-            ?.worker_observations,
-          pulled: (yield* store.loadAttempt("attempt-2", TARGET))
-            ?.worker_observations,
-        };
-      }),
-    );
-    expect(read).toEqual({ unstamped: null, pulled: "pulled" });
-  });
 });
 
 describe("what is recorded on a node, and the structure (surface tree ST2)", () => {

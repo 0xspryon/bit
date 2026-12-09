@@ -1443,40 +1443,17 @@ describe("a goal's Settings tab (H6)", () => {
     });
   });
 
-  test("Workers' observations sits with the workers: pushed unless chosen otherwise, said in full, and sent on a save (surface tree ST2)", async () => {
-    const { fake } = await open([COUPON], {
-      goal: "goal_coupon",
-      tab: "settings",
-    });
-    const pushed = document.querySelector<HTMLInputElement>(
-      "#settings-worker-observations-pushed",
+  test("the Workers section has no Workers' observations row: every worker is a pushed one (Follow-ups E)", async () => {
+    await open([COUPON], { goal: "goal_coupon", tab: "settings" });
+    const workers = [...document.querySelectorAll("section")].find(
+      (section) => text(section.querySelector("h2") ?? document) === "Workers",
     );
-    const pulled = document.querySelector<HTMLInputElement>(
-      "#settings-worker-observations-pulled",
-    );
-    if (pushed === null || pulled === null) throw new Error("no row");
-    const field = pushed.closest(".field");
+    if (workers === undefined) throw new Error("no Workers section");
+    expect(text(workers)).not.toContain("Workers' observations");
+    expect(text(workers)).not.toContain("Pulled");
     expect(
-      text(pushed.closest("section")?.querySelector("h2") ?? document),
-    ).toBe("Workers");
-    expect(text(field?.querySelector(".about") ?? document)).toBe(
-      "Workers' observations Pushed: a worker starts from its brief alone, as before. Pulled: its instructions tell it to read what the goal has recorded on its intent's nodes of the surface tree, and above them, before it tests. After a compaction bit tells it to read them again, but only while Re-send state after a compaction, below, is on. An attempt keeps the setting it started with.",
-    );
-    // One group, named by the row's heading.
-    expect(
-      field
-        ?.querySelector('[role="radiogroup"]')
-        ?.getAttribute("aria-labelledby"),
-    ).toBe("settings-worker-observations-name");
-    expect([pushed.checked, pulled.checked]).toEqual([true, false]);
-
-    pulled.click();
-    await settle();
-    click(button("Save"));
-    await settle();
-    const sent = fake.calls.find((call) => call.method === "saveGoalSettings");
-    const draft = sent?.args[3] as { settings: GoalSettings };
-    expect(draft.settings.workerObservations).toBe("pulled");
+      document.querySelector('[name="settings-worker-observations"]'),
+    ).toBeNull();
   });
 
   test("a triager on a Claude Code instance carries no not-confined warning; the same pill moved to Pi does (F4 review 1, M1)", async () => {
@@ -2077,33 +2054,24 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     });
   });
 
-  test("Workers' observations is a goal default too: shown as stored, saved with the defaults (surface tree ST2)", async () => {
+  test("target defaults that still carry the retired Workers' observations key open with no row for it (Follow-ups E)", async () => {
     const { app, fake } = await open([COUPON]);
     fake.onGoalDefaults = (_b, targetId) =>
       ok(
         goalDefaultsView({
           targetId,
           version: 4,
-          settings: { ...builtInGoalSettings(), workerObservations: "pulled" },
+          settings: {
+            ...builtInGoalSettings(),
+            workerObservations: "pulled",
+          } as GoalSettings,
         }),
       );
     app.openTargetSettings();
     await settle();
-    const pushed = document.querySelector<HTMLInputElement>(
-      "#settings-worker-observations-pushed",
-    );
-    const pulled = document.querySelector<HTMLInputElement>(
-      "#settings-worker-observations-pulled",
-    );
-    if (pushed === null || pulled === null) throw new Error("no row");
-    expect([pushed.checked, pulled.checked]).toEqual([false, true]);
-    pushed.click();
-    await settle();
-    click(button("Save"));
-    await settle();
-    const sent = fake.calls.find((call) => call.method === "saveGoalDefaults");
-    const draft = sent?.args[2] as { version: number; settings: GoalSettings };
-    expect(draft.settings.workerObservations).toBe("pushed");
+    expect(
+      document.querySelector('[name="settings-worker-observations"]'),
+    ).toBeNull();
   });
 
   test("Run at most (whole target) is set on its own, beside the defaults: shown, saved, and said on a goal's Settings tab (goal port W1)", async () => {

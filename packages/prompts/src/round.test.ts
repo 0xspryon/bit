@@ -11,12 +11,14 @@ import {
 } from "./catalogue";
 import {
   BUTLER_UNFINISHED_LINE,
+  CHALLENGER_SIDE_QUEST_DRAFT,
   DRAFTS_SHORT_LINE,
   RECORD_READING_RULES,
   STEER_PROMPT_MARKER,
   WHAT_CHANGED_LIST_MAX,
   WORKER_FILES_RULE,
   WORKER_SKILLS_HEADING,
+  challengerOpeningValues,
   challengerOutputFormat,
   fitDrafts,
   queuedSteersText,
@@ -686,6 +688,40 @@ describe("a challenger's side-quest draft (F8b fix 1, RV-M1)", () => {
     expect(SIDE_QUEST_RULE).toContain("promotes the side-quest");
     expect(SIDE_QUEST_RULE).not.toContain("names it in its output");
     expect(challengerOutputFormat(3)).toContain("side_quest_why");
+  });
+
+  test("every challenger is told to keep one side-quest draft — the operator's F8b brief clause, word for word, at the head of its brief (Follow-ups E, item 4; review 1, M4-1)", () => {
+    expect(CHALLENGER_SIDE_QUEST_DRAFT).toBe(
+      "Keep one draft for a side-quest if the record shows something outside that objective worth testing.",
+    );
+    const values = (challengerBrief: string) =>
+      challengerOpeningValues({
+        goalId: "goal-1",
+        budget: 5,
+        stage: 2,
+        challengerBrief,
+      });
+    // Ahead of the operator's brief, where review 1 measured Haiku drafting it 3 of 3; inside
+    // the output format it drafted it 0 of 3, so it is said there no more.
+    expect(
+      values("Look for angles the last round did not cover.").variables
+        .challenger_brief,
+    ).toBe(
+      `${CHALLENGER_SIDE_QUEST_DRAFT} Look for angles the last round did not cover.`,
+    );
+    // An empty brief leaves bit's sentence alone, with no trailing space.
+    expect(values("  ").variables.challenger_brief).toBe(
+      CHALLENGER_SIDE_QUEST_DRAFT,
+    );
+    expect(challengerOutputFormat(5)).not.toContain(
+      "Keep one draft for a side-quest",
+    );
+  });
+
+  test("a method or route the objective does not name is a side-quest, even on a resource it names (Follow-ups E, F8b review 3 RV3-N3)", () => {
+    expect(SIDE_QUEST_RULE.replace(/\n/gu, " ")).toContain(
+      "A method or route the objective does not name is outside its letter even on a resource the objective names — another verb on the same path, a DELETE included — so it is a side-quest too: the operator decides before anything sends it.",
+    );
   });
 
   test("the main agent passes from_draft_id when the side-quest came from a draft (fix 2, RV2-L1)", () => {

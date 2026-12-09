@@ -322,7 +322,6 @@ const sizesAt = (intents: number, observationsEach: number, linked = false) =>
           goalId: GOAL,
           intentId: workerIntent,
           briefing: WORKER_BRIEFING,
-          pulled: true,
         });
         const butlerTaskText = readTaskText(
           1,

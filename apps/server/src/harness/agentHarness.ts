@@ -105,6 +105,7 @@ import type {
 } from "./errors";
 import type { InstalledSkill } from "../skills/skillStore";
 import type { HarnessInstance, ModelProvenance } from "./identity";
+import type { OperatorMcpServers } from "./operatorMcp";
 
 /** Anything an operation on this seam can fail with as an expected condition. */
 export type HarnessFailure = HarnessTransportError | HarnessDecodeError;
@@ -1568,6 +1569,17 @@ export class AgentHarness extends Context.Service<
       sessionId: string,
       name: string,
     ) => Effect.Effect<void, HarnessFailure>;
+    /**
+     * The MCP servers the operator registered for this instance's sessions, as the file the
+     * harness itself reads lists them (Follow-ups E, `operatorMcp.ts`): Claude Code's
+     * user-scope `.claude.json`, Pi's `mcp.json`. bit's own registration is never among
+     * them. Read now, each time: the operator may add one while the server runs.
+     *
+     * Asked before a triager is started: an instance that registers none would give it no
+     * proxy read tool, so none is started. `unknown` when the file cannot be read — the
+     * caller then starts the triager as before.
+     */
+    readonly operatorMcpServers: Effect.Effect<OperatorMcpServers>;
     /**
      * Gives a session something to do: its first prompt, or a message into a live turn.
      *

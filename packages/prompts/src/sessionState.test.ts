@@ -15,7 +15,6 @@ import {
   CONTESTED_HEADING,
   CONTESTED_NOW_HEADING,
   HAND_OFF_HEADING,
-  PULLED_READS_LINE,
   SESSION_STATE_CONTRIBUTORS,
   TASK_UNCHANGED_LINE,
   afterCompactionCountOf,
@@ -66,8 +65,6 @@ describe("the registry", () => {
       ["contested", "brief+after-compaction"],
       ["dismissed", "after-compaction"],
       ["skills", "after-compaction"],
-      // A worker that pulls its observations (surface tree ST2).
-      ["reads", "after-compaction"],
       // A worker whose constraints changed since its attempt started (surface tree ST3b-2).
       ["constraints", "after-compaction"],
       ["task", "after-compaction"],
@@ -172,78 +169,28 @@ describe("what a worker is told after a compaction", () => {
     ).toBe(TASK_UNCHANGED_LINE);
   });
 
-  test("a worker that pulls its observations is told its reads may be gone, in one line before the task line, after a compaction only; one that does not is told nothing of reads (surface tree ST2)", () => {
-    expect(PULLED_READS_LINE).toBe(
-      "Your earlier reads may be gone; read your intent's nodes again without a cursor. read_intent(your intent id) lists them, and while it lists none there is nothing to read.",
-    );
-    expect(
-      sessionStateText(
-        { role: "worker", attemptId: "att-1", pulledReads: true },
-        "after-compaction",
-      ),
-    ).toBe(`${PULLED_READS_LINE}\n\n${TASK_UNCHANGED_LINE}`);
-    for (const pulledReads of [false, undefined])
-      expect(
-        sessionStateText(
-          { role: "worker", attemptId: "att-1", pulledReads },
-          "after-compaction",
-        ),
-      ).toBe(TASK_UNCHANGED_LINE);
-    // Not a brief's, and not a goal agent's.
-    expect(
-      sessionStateText({ ...FINDING, pulledReads: true }, "brief"),
-    ).not.toContain(PULLED_READS_LINE);
-    expect(
-      sessionStateText(
-        { role: "goal-agent", pulledReads: true },
-        "after-compaction",
-      ),
-    ).toBe("");
-    expect(
-      SESSION_STATE_CONTRIBUTORS.find((each) => each.id === "reads")?.at,
-    ).toEqual(["after-compaction"]);
-  });
-
-  test("a worker that is being asked to stop is not sent back to its reads: not while a wind-down is in progress, and not in the message that carries the hand-off request (ST2 review 1, N5)", () => {
-    const pulled: SessionState = {
-      role: "worker",
-      attemptId: "att-1",
-      pulledReads: true,
-    };
-    // Winding down: told to start nothing new, and nothing about reads.
-    const winding = sessionStateText(
-      { ...pulled, windDown: { why: "compactions" } },
-      "after-compaction",
-    );
-    expect(winding).toContain("A WIND-DOWN IS IN PROGRESS.");
-    expect(winding).toContain("Start nothing new.");
-    expect(winding).not.toContain(PULLED_READS_LINE);
-
-    // An ordinary compaction says it; the one that asks for the hand-off does not, and
-    // keeps everything else the state says.
+  test("the message that carries the hand-off request is the ordinary one plus the request: everything else the state says is kept", () => {
     const ordinary = afterCompactionMessage(TEMPLATE, {
-      session: { ...FINDING, pulledReads: true },
+      session: FINDING,
       count: 2,
       resendState: true,
     });
-    expect(ordinary.split(PULLED_READS_LINE)).toHaveLength(2);
     const handOff = afterCompactionMessage(TEMPLATE, {
-      session: { ...FINDING, pulledReads: true },
+      session: FINDING,
       count: 3,
       resendState: true,
       handOff: true,
     });
-    expect(handOff).not.toContain(PULLED_READS_LINE);
     expect(handOff).toContain(HAND_OFF_HEADING);
     expect(handOff).toContain("Start nothing new.");
     expect(handOff).toContain("YOUR INTENT (int-8)");
     expect(handOff).toContain(TASK_UNCHANGED_LINE);
-    // Apart from the header's count, the request and that one line, the two are the same.
+    // Apart from the header's count and the request, the two are the same.
     expect(
       handOff
         .replace(`\n\n${handOffRequest({ count: 3, kind: "finding" })}`, "")
         .replace("(compaction 3 of", "(compaction 2 of"),
-    ).toBe(ordinary.replace(`${PULLED_READS_LINE}\n\n`, ""));
+    ).toBe(ordinary);
   });
 
   test("an exploration intent has no kind section, so how it ends is said in a line of its own — after a compaction only", () => {

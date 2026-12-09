@@ -361,7 +361,7 @@ describe("the triage-pending card on a result (F5 review 1, L1)", () => {
       document.querySelector('[data-triage="tri_7"].triage-card .head'),
     );
     expect(head).toBe(
-      "Triage pending · the result this attempt ended with could not be checked · holds this intent open Proxy unreachable",
+      "Triage pending · the result this attempt ended with could not be checked · holds this intent open No proxy access",
     );
     expect(head).not.toContain("obs_000300");
     expect(
@@ -374,11 +374,11 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
   test("it leads with the cause and that nothing waits on the worker, shows the positive and its cited requests, and offers the three ways forward", async () => {
     await openGoal("int_1");
     expect(text(card()?.querySelector(".head") ?? null)).toBe(
-      "Triage pending · obs_000231_att_1 could not be checked · holds this intent open Proxy unreachable",
+      "Triage pending · obs_000231_att_1 could not be checked · holds this intent open No proxy access",
     );
     // The worker that recorded it has ended: the sentence says nothing waits on it.
     expect(text(card()?.querySelector(".why") ?? null)).toBe(
-      "Could not be checked: the proxy was unreachable. The worker has finished. Re-triage, or decide yourself.",
+      "Could not be checked: the triager had no proxy access — no proxy MCP server is registered for its instance, or the one registered did not answer. The worker has finished. Re-triage, or decide yourself.",
     );
     expect(text(card()?.querySelector(".claim") ?? null)).toBe(
       "Account A can read account B's invoice by its id.",
@@ -607,7 +607,7 @@ describe("an attempt's triage records (A9b K7)", () => {
       'li[data-attempt="att_1"] [data-triage-records]',
     );
     expect(text(records?.querySelector("summary") ?? null)).toBe(
-      "Triage · 3 checks · 2 dismissed, then pending · proxy unreachable",
+      "Triage · 3 checks · 2 dismissed, then pending · no proxy access",
     );
     expect(
       [...(records?.querySelectorAll(".record") ?? [])].map(
@@ -617,7 +617,7 @@ describe("an attempt's triage records (A9b K7)", () => {
     ).toEqual([
       "dismissed|1|Triage · dismissed|1 of 3|Triager: Request 6204 was sent with bob's own session.",
       "dismissed|2|Triage · dismissed|2 of 3|Triager: The response body is alice's own invoice.",
-      "pending|3|Triage · pending · proxy unreachable||Triager: The proxy MCP did not answer.",
+      "pending|3|Triage · pending · no proxy access||Triager: The proxy MCP did not answer.",
     ]);
     expect(
       [...(records?.querySelectorAll(".next") ?? [])].map((each) => text(each)),
@@ -639,7 +639,7 @@ describe("an attempt's triage records (A9b K7)", () => {
     ].map((each) => text(each));
     expect(observations.length).toBe(1);
     expect(observations[0]).toContain("obs_000231_att_1");
-    expect(observations[0]).toContain("Triage pending · proxy unreachable");
+    expect(observations[0]).toContain("Triage pending · no proxy access");
     expect(observations[0]).toContain(
       "Cited requests: 6204 (sent), 6120 (referenced: it deletes the invoice)",
     );
@@ -856,13 +856,13 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
         },
       });
     expect(couldnt(true)).toEqual({
-      text: "Couldn't check · proxy unreachable · the intent waits on you",
+      text: "Couldn't check · no proxy access · the intent waits on you",
       tone: "warning",
       mark: "unchecked",
     });
     // A later run settled the claim: run 1's row stops asking, and stops being in colour.
     expect(couldnt(false, 2)).toEqual({
-      text: "Couldn't check · proxy unreachable · settled since · run 1 of 2",
+      text: "Couldn't check · no proxy access · settled since · run 1 of 2",
       tone: "muted",
       mark: "unchecked",
     });

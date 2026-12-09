@@ -533,14 +533,26 @@ not available and stop: drafts in prose are not read by anybody.
   block("scope"),
 ];
 
+/**
+ * The sentence that made a challenger keep a side-quest draft at all (Follow-ups E, item 4):
+ * F8b fix 1 measured it as an operator's challenger brief — Haiku drafted the side-quest in
+ * 3 of 4 rounds with it, 0 of 5 without — and the operator made it every challenger's
+ * default. It leads the brief line bit fills in ({@link challengerOpeningValues}), bit's own
+ * words ahead of the operator's: Follow-ups E review 1 (M4-1) measured it there 3 of 3, and
+ * 0 of 3 inside the output format. It reaches a challenger whose definition file the operator
+ * edited, and editing no built-in text the operator can edit marks no target's copy as edited.
+ */
+export const CHALLENGER_SIDE_QUEST_DRAFT =
+  "Keep one draft for a side-quest if the record shows something outside that objective worth testing.";
+
 /** A challenger's output format: its drafts, saved with save_draft. */
 export const challengerOutputFormat = (limit: number): string =>
   `3. Save each draft with save_draft — at most ${String(limit)} in all. Each: thesis,
    conditions, requests that would show it, why it is new. Append a suggestion to an
    earlier draft with append_suggestion. A side-quest — outside this goal's objective
    but worth testing — is a draft too, saved with side_quest_why. Text output is not
-   parsed: a direction you only write about is lost. If nothing is new, save nothing
-   and say so in one line.`;
+   parsed: a direction you only write about is lost. If nothing is new, save
+   nothing and say so in one line.`;
 
 /* ── The butler (surface tree ST3b-1) ────────────────────────────────────── */
 
@@ -1252,7 +1264,12 @@ export interface ChallengerPromptInput {
 /** A challenger's opening values for one stage. */
 export const challengerOpeningValues = (input: ChallengerPromptInput) => ({
   variables: {
-    challenger_brief: input.challengerBrief,
+    challenger_brief: [
+      CHALLENGER_SIDE_QUEST_DRAFT,
+      input.challengerBrief.trim(),
+    ]
+      .filter((part) => part !== "")
+      .join(" "),
     round_intents_limit: String(input.budget),
     goal_id: input.goalId,
     stage_number: String(input.stage),

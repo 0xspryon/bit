@@ -238,6 +238,31 @@ describe("a configured instance", () => {
       ),
     ).toEqual({ providerId: "anthropic", modelId: "claude-sonnet-5" });
   });
+
+  test("the operator's MCP servers are read from the instance's own .claude.json, the file its CLI reads them from (Follow-ups E, 3b)", async () => {
+    const { sdk } = scriptedSdk();
+    const configDir = mkdtempSync(join(tmpdir(), "bit-cc-operator-mcp-"));
+    try {
+      const file = join(configDir, ".claude.json");
+      const read = () =>
+        withHarness(
+          { ...ZAI, configDir, sdk },
+          (harness) => harness.operatorMcpServers,
+        );
+      expect(await read()).toEqual({ _tag: "listed", names: [], file });
+      writeFileSync(
+        file,
+        JSON.stringify({ mcpServers: { caido: { command: "caido-mcp" } } }),
+      );
+      expect(await read()).toEqual({
+        _tag: "listed",
+        names: ["caido"],
+        file,
+      });
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("what each CLI is given", () => {

@@ -270,6 +270,34 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     }
   });
 
+  test("the operator's MCP servers are read from the instance's agent folder's mcp.json, the file Pi's own MCP client reads (Follow-ups E, items 2 and 3b)", async () => {
+    const own = join(root, "agent-mcp");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, "models.json"), fakeModelsJson(model.url));
+    const f = await fixture({ agentDir: own });
+    try {
+      const file = join(own, "mcp.json");
+      const read = () => Effect.runPromise(f.harness.operatorMcpServers);
+      expect(await read()).toEqual({ _tag: "listed", names: [], file });
+      writeFileSync(
+        file,
+        JSON.stringify({
+          mcpServers: {
+            caido: { command: "caido-mcp", exposure: "direct" },
+            off: { command: "x", enabled: false },
+          },
+        }),
+      );
+      expect(await read()).toEqual({
+        _tag: "listed",
+        names: ["caido"],
+        file,
+      });
+    } finally {
+      await close(f);
+    }
+  });
+
   test("a model that reasons offers exactly the thinking levels Pi says it has, and one that does not offers none", async () => {
     const f = await fixture();
     try {

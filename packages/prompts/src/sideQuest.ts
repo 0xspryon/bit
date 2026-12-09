@@ -16,17 +16,26 @@ import { cutToLine, INTENT_LINE_QUESTION_MAX } from "./task";
 /**
  * The planner rule (F8b item 1), printed beside what a goal reads from its linked goals — at
  * the head of the briefing's Observations — whenever the goal reads one.
+ *
+ * Out of the letter is out (Follow-ups E, F8b review 3 RV3-N3, the operator's ruling): a
+ * method or route the objective does not name is a side-quest even on a resource it names.
+ * GLM's challenger and a Haiku main agent read "(GET/PUT …)" in an objective as the whole of
+ * it and asked the operator about PATCH/DELETE on the same orders path; that is right — a
+ * destructive verb should wait for the operator — so the rule now says it plainly.
  */
 export const SIDE_QUEST_RULE = [
   "SIDE-QUESTS. What this goal reads from the goals it reads is there only to further THIS",
   "goal's objective. Anything you see there, or anywhere in the record, that is outside that",
   "objective but worth testing is a side-quest: do not make it an ordinary intent of this",
-  "goal, and do not drop it. A challenger saves it as a draft with save_draft, giving",
-  "side_quest_why: why it is outside the objective and why it is worth testing. The round's",
-  "main agent proposes it to the operator with propose_intent — passing from_draft_id when",
-  "it came from a draft — or promotes the side-quest draft, which proposes it the same way;",
-  "a draft is proposed once. A side-quest is not run unless the operator approves it. Never",
-  "propose again one listed under Side-quests.",
+  "goal, and do not drop it. A method or route the objective does not name is outside its",
+  "letter even on a resource the objective names — another verb on the same path, a DELETE",
+  "included — so it is a side-quest too: the operator decides before anything sends it.",
+  "A challenger saves it as a draft with save_draft, giving side_quest_why: why it is outside",
+  "the objective and why it is worth testing. The round's main agent proposes it to the",
+  "operator with propose_intent — passing from_draft_id when it came from a draft — or",
+  "promotes the side-quest draft, which proposes it the same way; a draft is proposed once.",
+  "A side-quest is not run unless the operator approves it. Never propose again one listed",
+  "under Side-quests.",
 ].join("\n");
 
 /**

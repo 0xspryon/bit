@@ -26,7 +26,6 @@ import {
   WORKER_ASSET_LINKS_PROTOCOL,
   WORKER_CITATIONS_PROTOCOL,
   WORKER_END_PROTOCOL,
-  workerPulledReads,
 } from "./worker";
 
 /** What a role's protocol is rendered from. */
@@ -42,14 +41,8 @@ export type RoleProtocolInput =
        */
       readonly facts: FactsBlockInput | null;
       /**
-       * Its intent's node paths when its goal's *Workers' observations* is **pulled**
-       * (surface tree ST2): the worker is told to read them itself. Absent — pushed, the
-       * default — and nothing is added.
-       */
-      readonly pulledNodes?: readonly string[] | undefined;
-      /**
        * The approved constraints that reach its intent's nodes when its prompt is built,
-       * and how many sit below them (surface tree ST3b-2): in both observation modes.
+       * and how many sit below them (surface tree ST3b-2).
        * Absent reads as none.
        */
       readonly constraints?: WorkerConstraintsInput | undefined;
@@ -85,9 +78,6 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
     case "worker":
       return joined([
         TASK_PROTOCOL,
-        input.pulledNodes === undefined
-          ? ""
-          : workerPulledReads(input.pulledNodes),
         WORKER_ASSET_LINKS_PROTOCOL,
         WORKER_CITATIONS_PROTOCOL,
         WORKER_END_PROTOCOL,

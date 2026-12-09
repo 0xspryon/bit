@@ -11,7 +11,7 @@
  *
  * - **Its system prompt** ({@link workerConstraintsBlock}): the approved constraints that
  *   reach its intent's nodes, grouped by node, and one line counting the ones on nodes
- *   below — in both observation modes, pushed and pulled.
+ *   below.
  * - **A message while it runs** ({@link constraintsChangedMessage}): one was approved,
  *   edited, moved or retired where it reaches, or reached, the attempt.
  * - **After a compaction** (`sessionState.ts`, the `constraints` contributor): what changed
