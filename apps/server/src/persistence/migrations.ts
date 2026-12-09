@@ -3595,6 +3595,79 @@ const dropWorkerObservations = statements(
 );
 
 /**
+ * `0052`: **the findings store** (findings loop F6a; DECISIONS §16, "minimal implementation:
+ * versioned finding, cached report").
+ *
+ * - **`findings`**: one confirmed claim about the target. `id` is its display id, `F-<number>`,
+ *   numbered in this file — one file per target, so per target. It remembers where it came
+ *   from (`source_goal_id`, `source_intent_id`, the attempt that confirmed it) and **which
+ *   settling of that intent made it** (`source_settled_at`, the intent's `completed_at` then):
+ *   `UNIQUE (source_intent_id, source_settled_at)` is the store's once-per-settling rule held
+ *   by the file itself, so a replay or a re-delivery of the same settling cannot add a second
+ *   finding, while the same intent reopened and confirmed again makes a new one (duplicates
+ *   are allowed; the operator withdraws one). `revision` is its current revision. Withdrawal
+ *   (`withdrawn_at`, `withdraw_reason`, both or neither) is stored here and **is not a
+ *   revision**: it never makes a report stale. No un-withdraw.
+ * - **`finding_revisions`**: what the finding said at each revision — claim, impact,
+ *   limitations (null: not written yet), the observation ids and evidence (Caido request) ids
+ *   it rests on as JSON arrays, who wrote it (`bit` for revision 1, `planner` with its round
+ *   and harness session for an update) and a one-line *what changed*. The revision moves only
+ *   on these report-relevant fields.
+ * - **`reports`**: a report written from one revision (`source_revision`), with the
+ *   reviewer's notes and whether it needs the operator. Read here, written by F6b. A report is
+ *   stale iff its `source_revision` is behind the finding's `revision` — derived, never stored.
+ */
+const findingsStore = statements(
+  `CREATE TABLE findings (
+    id TEXT PRIMARY KEY,
+    number INTEGER NOT NULL UNIQUE CHECK (number > 0),
+    target_id TEXT NOT NULL,
+    source_goal_id TEXT NOT NULL REFERENCES goals(id),
+    source_intent_id TEXT NOT NULL REFERENCES intents(id),
+    source_attempt_id TEXT REFERENCES attempts(id),
+    source_settled_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    created_at INTEGER NOT NULL,
+    withdrawn_at INTEGER,
+    withdraw_reason TEXT,
+    CHECK (id = 'F-' || number),
+    CHECK ((withdrawn_at IS NULL) = (withdraw_reason IS NULL)),
+    CHECK (withdraw_reason IS NULL OR length(trim(withdraw_reason)) > 0),
+    UNIQUE (source_intent_id, source_settled_at)
+  )`,
+  `CREATE TABLE finding_revisions (
+    finding_id TEXT NOT NULL REFERENCES findings(id),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    claim TEXT NOT NULL CHECK (length(trim(claim)) > 0),
+    impact TEXT,
+    limitations TEXT,
+    observation_ids TEXT NOT NULL,
+    evidence_ids TEXT NOT NULL,
+    author TEXT NOT NULL CHECK (author IN ('bit', 'planner')),
+    round_id TEXT,
+    harness_session_id TEXT,
+    caller_scope TEXT,
+    operation_id TEXT,
+    what_changed TEXT NOT NULL CHECK (length(trim(what_changed)) > 0),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (finding_id, revision),
+    CHECK ((author = 'planner') = (round_id IS NOT NULL))
+  )`,
+  `CREATE TABLE reports (
+    id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL REFERENCES findings(id),
+    source_revision INTEGER NOT NULL CHECK (source_revision > 0),
+    content TEXT NOT NULL,
+    review_notes TEXT,
+    needs_operator INTEGER NOT NULL DEFAULT 0 CHECK (needs_operator IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (finding_id, source_revision)
+      REFERENCES finding_revisions(finding_id, revision)
+  )`,
+  `CREATE INDEX reports_by_finding ON reports (finding_id, created_at)`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3664,6 +3737,7 @@ export const MIGRATIONS: Record<
   "0049_drop_fact_check_revision": dropFactCheckRevision,
   "0050_draft_side_quest": draftSideQuest,
   "0051_drop_worker_observations": dropWorkerObservations,
+  "0052_findings": findingsStore,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
