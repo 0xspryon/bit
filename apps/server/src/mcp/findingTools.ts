@@ -257,7 +257,7 @@ export const listFindingsHandler = (stores: TargetStores["Service"]) =>
       default:
         return yield* refusal(
           "unauthorized",
-          "list_findings is the goal agent's and a planner stage's, and this credential is neither; nothing was read",
+          "list_findings is the goal agent's and a planner stage's, and this credential is neither; nothing was read. Do not call it from this session: the findings you need are in your brief.",
         );
     }
     const args = pageArgs(input);
@@ -297,7 +297,7 @@ export const readFindingHandler = (stores: TargetStores["Service"]) =>
       default:
         return yield* refusal(
           "unauthorized",
-          "read_finding is a worker's, a planner stage's and the goal agent's, and this credential is none of those; nothing was read",
+          "read_finding is a worker's, a planner stage's and the goal agent's, and this credential is none of those; nothing was read. Do not call it from this session: work from what your brief gives you.",
         );
     }
     const revision = countArg(input.revision, 1);

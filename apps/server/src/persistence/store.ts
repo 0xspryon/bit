@@ -3197,6 +3197,9 @@ const makeStore = Effect.fnUntraced(function* () {
     // Outside a chain (an attempt seeded directly, a refused start's give-back) the rule is
     // a chain of one: a `succeeded` attempt with observations under the intent completes it
     // with the derived outcome; anything else returns it to `open`.
+    // A finding intent completed Positive here stores **no finding** (F6a review 1, n9): the
+    // store is `endChain`'s alone (`findingStore.storeConfirmedFinding`). Only fixtures and
+    // spikes reach this path — the supervisor starts every attempt in a chain.
     const released = yield* sql<{ id: string }>`UPDATE intents
       SET status = CASE
             WHEN ${settledStatus} = 'succeeded' AND EXISTS (
@@ -14707,7 +14710,6 @@ const makeStore = Effect.fnUntraced(function* () {
     findingSummaries: findingOperations.findingSummaries,
     findingsForTarget: findingOperations.findingsForTarget,
     findingDetail: findingOperations.findingDetail,
-    findingsByIntent: findingOperations.findingsByIntent,
     updateFinding: findingOperations.updateFinding,
     withdrawFinding: findingOperations.withdrawFinding,
     recordReport: findingOperations.recordReport,
