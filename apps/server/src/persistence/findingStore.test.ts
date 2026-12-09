@@ -11,7 +11,9 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 
+import { makeFindingOperations } from "./findingStore";
 import { multiCaseInput } from "./fixtures";
+import { sqliteLayer } from "./sql";
 import {
   ObservationStore,
   callerScopeOf,
@@ -282,6 +284,54 @@ describe("revision 1: a finding intent confirmed", () => {
           )
           .run(T, GOAL, row.source_intent_id, row.source_settled_at),
       ).toThrow(/UNIQUE/);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the store step guards itself: a repeated settling is a quiet no-op, and an intent not completed Positive stores none", async () => {
+    // `endChain` calls this only on a Positive end and only once per claim; these call it
+    // directly, so each of its own two guards is checked without the chain's in front of it.
+    const path = newDatabasePath();
+    await onStore(path, (store) =>
+      confirmRun(store, path, { attemptId: "att-1" }),
+    );
+    const before = new Database(path);
+    const settledAt = (
+      before
+        .query(`SELECT source_settled_at FROM findings WHERE id = 'F-1'`)
+        .get() as { source_settled_at: number }
+    ).source_settled_at;
+    before.close();
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const operations = yield* makeFindingOperations({
+          appendEvent: () => Effect.void,
+        });
+        const replayed = yield* operations.storeConfirmedFinding({
+          intentId: INTENT,
+          settledAt,
+        });
+        yield* raw(
+          path,
+          `UPDATE intents SET status = 'completed_negative' WHERE id = ?`,
+          INTENT,
+        );
+        const negative = yield* operations.storeConfirmedFinding({
+          intentId: INTENT,
+          settledAt: settledAt + 1,
+        });
+        return { replayed, negative };
+      }).pipe(Effect.provide(sqliteLayer(path)), Effect.orDie),
+    );
+    expect(read.replayed).toBeUndefined();
+    expect(read.negative).toBeUndefined();
+    const db = new Database(path);
+    try {
+      expect(
+        (db.query(`SELECT count(*) AS n FROM findings`).get() as { n: number })
+          .n,
+      ).toBe(1);
     } finally {
       db.close();
     }
