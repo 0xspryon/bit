@@ -299,6 +299,14 @@ export const LIVE_ITEM_KINDS = [
   "fact.moved",
   "fact.kept",
   "fact.contradicted",
+  /**
+   * A target's findings moved (findings loop F6a): bit stored one when a finding intent
+   * was confirmed, the main agent qualified one, or the operator withdrew one. A reader
+   * that shows the Findings list, a Finding page or the rail's count re-reads them.
+   */
+  "finding.stored",
+  "finding.updated",
+  "finding.withdrawn",
   // Surface tree ST4: a goal's links to the goals it reads from changed.
   "goal.reads.linked",
   "goal.reads.unlinked",

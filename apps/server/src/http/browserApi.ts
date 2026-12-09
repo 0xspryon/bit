@@ -104,6 +104,9 @@ import {
   type TargetCounts,
   FactMoveRefused,
   FactNotFound,
+  FindingNotFound,
+  FindingWithdrawRefused,
+  WITHDRAW_REASON_MAX_CHARS,
   ConstraintMoveRefused,
   ConstraintNotFound,
   ConstraintReasonRequired,
@@ -2104,6 +2107,14 @@ const fleetHandlers = HttpApiBuilder.group(
               targetId,
               (store) => store.waitingConstraintCount(targetId),
             ).pipe(Effect.orDie),
+            findingsNeedYou: yield* withTargetStore(
+              stores,
+              targetId,
+              (store) => store.findingsForTarget(targetId),
+            ).pipe(
+              Effect.map((view) => view.needsYou),
+              Effect.orDie,
+            ),
           } satisfies TargetCounts,
           recoveries: recoveries.map((recovery) => ({
             attemptId: recovery.attempt_id,
@@ -3893,6 +3904,74 @@ const fleetHandlers = HttpApiBuilder.group(
           row.targetId,
           (store) => store.retireFact(row.targetId, params.factId),
         );
+      }),
+
+      /** A target's findings (findings loop F6a): needs the operator first, then newest. */
+      findings: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        return yield* withTargetStore(stores, row.targetId, (store) =>
+          store.findingsForTarget(row.targetId),
+        ).pipe(Effect.orDie);
+      }),
+
+      /** One finding, current or (with `revision`) an old revision read-only (F6a). */
+      finding: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const revision =
+          query.revision === undefined || !/^[1-9]\d{0,8}$/u.test(query.revision)
+            ? undefined
+            : Number(query.revision);
+        if (query.revision !== undefined && revision === undefined)
+          return yield* new FindingNotFound({
+            findingId: params.findingId,
+            detail: `'${query.revision}' is not a revision number.`,
+          });
+        const detail = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.findingDetail(row.targetId, params.findingId, revision),
+        ).pipe(Effect.orDie);
+        if (detail === undefined)
+          return yield* new FindingNotFound({
+            findingId: params.findingId,
+            detail:
+              revision === undefined
+                ? `${params.findingId} is not a finding of this target.`
+                : `${params.findingId} has no revision ${String(revision)}.`,
+          });
+        return detail;
+      }),
+
+      /** The operator withdraws a finding with a reason (F6a): not a revision, no undo. */
+      withdrawFinding: Effect.fn(function* ({ params, payload }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const reason = payload.reason.trim();
+        if (reason.length > WITHDRAW_REASON_MAX_CHARS)
+          return yield* new FindingWithdrawRefused({
+            findingId: params.findingId,
+            detail: `The reason is ${String(reason.length)} characters; at most ${String(WITHDRAW_REASON_MAX_CHARS)}. Nothing changed.`,
+          });
+        yield* withTargetStore(stores, row.targetId, (store) =>
+          store.withdrawFinding(row.targetId, params.findingId, reason),
+        ).pipe(
+          Effect.catch((error) => {
+            if (error._tag !== "FindingWriteRefused") return Effect.die(error);
+            return Effect.fail(
+              error.reason === "unknown_finding"
+                ? new FindingNotFound({
+                    findingId: params.findingId,
+                    detail: error.detail,
+                  })
+                : new FindingWithdrawRefused({
+                    findingId: params.findingId,
+                    detail: error.detail,
+                  }),
+            );
+          }),
+        );
+        const detail = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.findingDetail(row.targetId, params.findingId),
+        ).pipe(Effect.orDie);
+        if (detail === undefined) return yield* Effect.die("withdrawn finding vanished");
+        return detail;
       }),
 
       /** A target's constraints: what waits for the operator, and the approved by node. */
