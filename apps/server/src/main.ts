@@ -176,6 +176,8 @@ import { WorkerActivity } from "./run/workerActivity";
 import { BitSkills, makeBitSkills } from "./skills/skillStore";
 import { triageLayer } from "./run/triage";
 import { Triage } from "./run/triageApi";
+import { reportReviewLayer } from "./run/reportReview";
+import { ReportReview } from "./run/reportReviewApi";
 import {
   AttemptEnds,
   TriageCuts,
@@ -798,6 +800,8 @@ const withoutHarness = Layer.mergeAll(
   AttemptEnds.layer,
   // No triager can run (findings loop F4); present so the endpoint's shape is the same.
   Triage.unavailable,
+  // Nor a report's check (findings loop F6b-1).
+  ReportReview.unavailable,
 );
 
 /**
@@ -901,6 +905,13 @@ const agent =
         // triager endpoint tells it a verdict is in — so there is exactly one, handed to
         // the listener as a value.
         triageLayer({ budgetMs: SETTINGS.triageBudgetMs }),
+        // A finding intent's reports (findings loop F6b-1), for triage's reason: it holds
+        // each check's session and credential, the worker endpoint submits and waits on it,
+        // and the triager's and reviewer's endpoints tell it a verdict is in. It tells a
+        // worker its verdict is ready through this graph's one run supervisor.
+        reportReviewLayer({ holdMs: SETTINGS.reportVerdictHoldMs }).pipe(
+          Layer.provide(runSupervisorLayer),
+        ),
       ).pipe(
         // One resolver for the process, provided to all three: a second would be a second
         // set of built harnesses, each reading its catalogue again.
@@ -1049,6 +1060,10 @@ const endpoint = Layer.unwrap(
       // Triage (findings loop F4): the worker endpoint waits on it, the triager endpoint
       // tells it a verdict is in, and the browser API's Re-triage starts a check through it.
       | Triage
+      // A finding intent's reports (findings loop F6b-1): the worker endpoint submits and
+      // waits, the triager's and reviewer's endpoints tell it a verdict is in, and the
+      // browser API's decisions go through it.
+      | ReportReview
       // What running workers have done (goal-loop slice 5a): the browser's briefing panel
       // shows "Running now" from the one registry the run supervisor writes.
       | WorkerActivity
@@ -1141,6 +1156,8 @@ const endpoint = Layer.unwrap(
           // Triage (findings loop F4): `record_observation` waits on it and
           // `submit_verdict` tells it. The one instance, for `planning`'s reason.
           Layer.succeed(Triage, Context.get(shared, Triage)),
+          // The reports (F6b-1): submit_report, await_report_verdict and both verdicts.
+          Layer.succeed(ReportReview, Context.get(shared, ReportReview)),
         ),
         /**
          * The registry the importer's tool calls land in, as the one instance.
@@ -1586,6 +1603,7 @@ const program = Effect.gen(function* () {
     challengerMcp: control.challengerMcpUrl,
     butlerMcp: control.butlerMcpUrl,
     triagerMcp: control.triagerMcpUrl,
+    reviewerMcp: control.reviewerMcpUrl,
     goalMcp: control.goalMcpUrl,
     importerMcp: control.importerMcpUrl,
   });
@@ -1608,6 +1626,10 @@ const program = Effect.gen(function* () {
   // recorded as awaiting a check and gets its one automatic re-triage, and every intent a
   // triage holds is looked at. Its signals wait in the loop's queue until the loop begins.
   yield* (yield* Triage).begin;
+  // What a stopped server left of reports (findings loop F6b-1): their open runs closed,
+  // each report a stage runs on given a fresh check, and proofs an acceptance left
+  // uncopied copied.
+  yield* (yield* ReportReview).begin;
   // Then the goal loop (slice 6c): heartbeats armed from startup and one dispatch check per
   // goal, only now the sweep is done and the chains are driven on — nothing it starts can
   // race them, and nothing starts twice.

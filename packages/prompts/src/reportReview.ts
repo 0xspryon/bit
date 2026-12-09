@@ -18,7 +18,7 @@
  *
  * Browser-safe.
  */
-import type { ReportMarkerResult } from "@bit/contracts";
+import { reportVerdictNotice, type ReportMarkerResult } from "@bit/contracts";
 
 import { wrapBitMessage } from "./tag";
 import { neutraliseTag } from "./template";
@@ -219,3 +219,21 @@ export const AWAIT_REPORT_VERDICT_DESCRIPTION = [
   "- still_reviewing: no verdict yet. Call it again.",
   "Calling it again after a verdict answers the same verdict.",
 ].join("\n");
+
+/**
+ * The one line bit sends a worker whose report's verdict landed while it was not waiting
+ * for it (F6b-1): never the verdict itself, which reaches it only as the answer to
+ * `await_report_verdict`.
+ */
+export const reportVerdictNoticeMessage = (reportId: string): string =>
+  wrapBitMessage({
+    kind: "report-verdict-notice",
+    framing: reportVerdictNotice(neutraliseTag(reportId)),
+  });
+
+/** Who a report's verdict notice is from, as the worker's transcript draws its bubble. */
+export const REPORT_NOTICE_SENDER = "Reports";
+
+/** The bubble a report's verdict notice is drawn as, live and on replay. */
+export const reportNoticeBubble = (reportId: string): string =>
+  `${REPORT_NOTICE_SENDER}: ${reportVerdictNotice(neutraliseTag(reportId))}`;

@@ -489,21 +489,22 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     effect: Effect.Effect<A, unknown>,
   ): Effect.Effect<A, DatabaseError> =>
     effect.pipe(Effect.mapError(dbFailure("query")));
+  /**
+   * A transaction's failures, as this store's callers read them: its refusal, the worker's
+   * authority check's, or the database. Stated rather than extracted from the body's union,
+   * which TypeScript reduced to the database alone and left callers nothing to narrow.
+   */
+  type TxFailure =
+    DatabaseError | ReportRefused | MutationError | StoredRowError;
   const inTx = <A, E>(
     effect: Effect.Effect<A, E>,
-  ): Effect.Effect<
-    A,
-    | DatabaseError
-    | Extract<E, ReportRefused>
-    | Extract<E, MutationError | StoredRowError>
-  > =>
+  ): Effect.Effect<A, TxFailure> =>
     effect.pipe(
-      Effect.mapError((error) => {
-        if (error instanceof ReportRefused)
-          return error as Extract<E, ReportRefused>;
+      Effect.mapError((error): TxFailure => {
+        if (error instanceof ReportRefused) return error;
         const tag = (error as { _tag?: string } | null)?._tag;
         if (tag === "MutationError" || tag === "StoredRowError")
-          return error as Extract<E, MutationError | StoredRowError>;
+          return error as MutationError | StoredRowError;
         return dbFailure("transaction")(error);
       }),
     );

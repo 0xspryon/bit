@@ -411,7 +411,8 @@ export type CallerContext =
   | ButlerCaller
   | GoalCaller
   | ImporterCaller
-  | TriagerCaller;
+  | TriagerCaller
+  | ReviewerCaller;
 
 /**
  * A worker attempt: one execution of one intent.
@@ -570,6 +571,20 @@ export interface TriagerCaller {
   readonly runId: string;
 }
 
+/**
+ * One run of the report reviewer on one report (findings loop F6b-1): its credential opens
+ * only the reviewer's endpoint — `read_finding` and `submit_verdict` — and a verdict is
+ * taken only while that run is open (`report_runs.ended_at IS NULL`). No fence, as the
+ * triager's: revoked when the run's scope closes.
+ */
+export interface ReviewerCaller {
+  readonly _tag: "reviewer";
+  readonly callerScope: string;
+  readonly targetId: string;
+  readonly reportId: string;
+  readonly runId: string;
+}
+
 /** An {@link AttemptCaller} before its scope is derived. What a credential is minted from. */
 export type AttemptBinding = Omit<AttemptCaller, "callerScope">;
 /** A {@link RoundCaller} before its scope is derived. */
@@ -583,6 +598,8 @@ export type GoalBinding = Omit<GoalCaller, "callerScope">;
 export type ImporterBinding = Omit<ImporterCaller, "callerScope">;
 /** A {@link TriagerCaller} before its scope is derived. */
 export type TriagerBinding = Omit<TriagerCaller, "callerScope">;
+/** A {@link ReviewerCaller} before its scope is derived. */
+export type ReviewerBinding = Omit<ReviewerCaller, "callerScope">;
 
 /**
  * What a credential may be minted against: one binding per caller tag.
@@ -599,7 +616,8 @@ export type CallerBinding =
   | ButlerBinding
   | GoalBinding
   | ImporterBinding
-  | TriagerBinding;
+  | TriagerBinding
+  | ReviewerBinding;
 
 /** Just enough of a caller to name its scope. See {@link callerScopeOf}. */
 export type CallerIdentity =
@@ -637,6 +655,11 @@ export type CallerIdentity =
     }
   | {
       readonly _tag: "triager";
+      readonly targetId: string;
+      readonly runId: string;
+    }
+  | {
+      readonly _tag: "reviewer";
       readonly targetId: string;
       readonly runId: string;
     };
@@ -745,6 +768,9 @@ export const callerScopeOf = (binding: CallerIdentity): string => {
     case "triager":
       // One run of the triager on one claim (findings loop F4): its own reserved segment.
       return `${binding.targetId}/triage/${binding.runId}`;
+    case "reviewer":
+      // One run of the report reviewer on one report (findings loop F6b-1).
+      return `${binding.targetId}/review/${binding.runId}`;
   }
 };
 
@@ -868,6 +894,8 @@ export const describeCaller = (caller: CallerContext): string => {
       return `the scope importer for import ${caller.importId}`;
     case "triager":
       return `the triager's run ${caller.runId} on claim ${caller.triageId}`;
+    case "reviewer":
+      return `the report reviewer's run ${caller.runId} on report ${caller.reportId}`;
   }
 };
 
@@ -4276,6 +4304,11 @@ const makeStore = Effect.fnUntraced(function* () {
           return yield* new MutationError({
             reason: "unauthorized",
             detail: `${describeCaller(caller)} holds one run's authority, which the triage store checks when it takes the verdict; there is no attempt, round or goal to report`,
+          });
+        case "reviewer":
+          return yield* new MutationError({
+            reason: "unauthorized",
+            detail: `${describeCaller(caller)} holds one run's authority, which the report store checks when it takes the verdict; there is no attempt, round or goal to report`,
           });
       }
     },

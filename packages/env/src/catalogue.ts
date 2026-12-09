@@ -448,6 +448,22 @@ const TRIAGE_BUDGET_MS = entry<number, true>({
   bitOnly: true,
 });
 
+/**
+ * How long a worker's `await_report_verdict` holds before it answers "still reviewing"
+ * (findings loop F6b-1). Below the limit either harness holds a silent tool call to when
+ * bit's own raise is lost (300 s, measured for F4); a variable so a live check can measure
+ * a longer hold without a build.
+ */
+const REPORT_VERDICT_HOLD_MS = entry<number, true>({
+  name: "REPORT_VERDICT_HOLD_MS",
+  type: positiveInteger,
+  default: 120_000,
+  description:
+    "How long a worker's wait for its report's verdict holds before it answers that the report is still under review, in milliseconds (two minutes).",
+  secret: false,
+  bitOnly: true,
+});
+
 /*
  * The upload caps (A6 F9). Enforced on the server and **nowhere else** — the browser is
  * not told these figures, so there is no second copy to drift — and a file over one is
@@ -531,6 +547,7 @@ export const CATALOGUE = {
   roundHeartbeatMs: BIT_ROUND_HEARTBEAT_MS,
   windDownMs: GOAL_WIND_DOWN_MS,
   triageBudgetMs: TRIAGE_BUDGET_MS,
+  reportVerdictHoldMs: REPORT_VERDICT_HOLD_MS,
   uploadMaxBytes: UPLOAD_MAX_BYTES,
   uploadMaxFiles: UPLOAD_MAX_FILES,
   uploadMaxImageBytes: UPLOAD_MAX_IMAGE_BYTES,

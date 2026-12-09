@@ -21,6 +21,7 @@ import {
   CONSTRAINT_NOTICE_SENDER,
   constraintNoticeOf,
   FACT_NOTICE_SENDER,
+  REPORT_NOTICE_SENDER,
   factNoticeOf,
   GOAL_CHAT_SENDER,
   PLANNER_SENDER,
@@ -144,6 +145,16 @@ export const attemptUserEntries = (
           entry,
           factNotice,
           { as: "message", headline: FACT_NOTICE_SENDER },
+          keep,
+        );
+        continue;
+      }
+      // A report's verdict notice (findings loop F6b-1): its one line, as the live bubble.
+      if (piece.messageKind === "report-verdict-notice") {
+        push(
+          entry,
+          `${REPORT_NOTICE_SENDER}: ${piece.framing.trim()}`,
+          { as: "message", headline: REPORT_NOTICE_SENDER },
           keep,
         );
         continue;

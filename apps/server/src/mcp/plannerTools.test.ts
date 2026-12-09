@@ -745,6 +745,8 @@ describe("the tool surface matches the authority", () => {
   test("a worker attempt is offered the asset tools and not create_exploration_intent", async () => {
     const names = await toolNames(workerUrl, workerToken);
     expect(names).toEqual([
+      // A finding intent's report and its verdict (findings loop F6b-1).
+      "await_report_verdict",
       "end_attempt",
       "list_assets",
       "list_attempts",
@@ -763,6 +765,7 @@ describe("the tool surface matches the authority", () => {
       "read_task",
       "record_asset",
       "record_observation",
+      "submit_report",
     ]);
     expect(names).not.toContain("create_exploration_intent");
     expect(names).not.toContain("list_findings");

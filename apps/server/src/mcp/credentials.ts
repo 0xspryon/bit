@@ -144,6 +144,7 @@ export type {
   ImporterBinding,
   RoundBinding,
   TriagerBinding,
+  ReviewerBinding,
 } from "../persistence/store";
 
 /**
@@ -292,6 +293,14 @@ export const callerOf = (grant: Grant): CallerContext => {
         triageId: grant.triageId,
         runId: grant.runId,
       };
+    case "reviewer":
+      return {
+        _tag: "reviewer",
+        callerScope: grant.callerScope,
+        targetId: grant.targetId,
+        reportId: grant.reportId,
+        runId: grant.runId,
+      };
   }
 };
 
@@ -316,6 +325,8 @@ const grantOf = (
     case "importer":
       return { ...binding, callerScope, issuedAt, expiresAt };
     case "triager":
+      return { ...binding, callerScope, issuedAt, expiresAt };
+    case "reviewer":
       return { ...binding, callerScope, issuedAt, expiresAt };
   }
 };

@@ -29,6 +29,7 @@ import { Tool } from "effect/ai";
 import { McpInvocation } from "./invocation";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { REPORT_ID_PREFIX, ReportReview } from "../run/reportReviewApi";
 import { Triage } from "../run/triageApi";
 
 export const SubmitVerdictArgs = Schema.Struct({
@@ -88,11 +89,35 @@ export const TriagerToolkit = roleToolkit("triager", {
 export const VERDICT_TAKEN_NEXT =
   "Your verdict is recorded. Call no more tools: bit ends this session.";
 
+/** A verdict write's failure, as the triager reads it. */
+const verdictRefusal = (failure: {
+  readonly _tag: string;
+  readonly reason?: string;
+  readonly detail?: string;
+}): SubmitVerdictRefused =>
+  new SubmitVerdictRefused(
+    failure._tag === "TriageRefused" || failure._tag === "ReportRefused"
+      ? {
+          reason:
+            failure.reason === "run_closed" || failure.reason === "not_found"
+              ? "closed"
+              : "invalid",
+          detail: failure.detail ?? "no verdict was taken",
+        }
+      : {
+          reason: "unavailable",
+          detail:
+            "this target's database could not be reached, so no verdict was taken",
+        },
+  );
+
 export const TriagerToolkitLayer = TriagerToolkit.toLayer(
   Effect.gen(function* () {
     const stores = yield* TargetStores;
     // The triage service, when this process runs triage: told a verdict is in.
     const triage = yield* Effect.serviceOption(Triage);
+    // The report review service (F6b-1), told a report's triage verdict is in.
+    const review = yield* Effect.serviceOption(ReportReview);
     return TriagerToolkit.of(
       roleHandlers("triager", {
         submit_verdict: Effect.fn("submit_verdict")(function* (input) {
@@ -103,38 +128,49 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
               detail:
                 "submit_verdict is a triager's tool, and this credential is not a triager's; no verdict was taken",
             });
-          const taken = yield* withTargetStore(
-            stores,
-            caller.targetId,
-            (store) =>
-              store.recordTriageVerdict(caller, {
-                observationId: input.observation_id,
-                verdict: input.verdict,
-                reason: input.reason,
-                cause: input.cause ?? null,
-              }),
+          // A report's triage (findings loop F6b-1): the same session, tool and verdicts,
+          // written onto the report's run. Its claim id is the report's.
+          const forReport = caller.triageId.startsWith(REPORT_ID_PREFIX);
+          const taken: {
+            readonly verdict: typeof input.verdict;
+            readonly replayed: boolean;
+          } = yield* withTargetStore(stores, caller.targetId, (store) =>
+            forReport
+              ? store
+                  .recordReportRunVerdict({
+                    runId: caller.runId,
+                    reportId: input.observation_id,
+                    verdict: input.verdict,
+                    reason: input.reason,
+                    cause: input.cause ?? null,
+                  })
+                  .pipe(
+                    // The first verdict stands: answered as it was taken.
+                    Effect.map((each) => ({
+                      verdict: each.verdict as typeof input.verdict,
+                      replayed: each.replayed,
+                    })),
+                    Effect.mapError(verdictRefusal),
+                  )
+              : store
+                  .recordTriageVerdict(caller, {
+                    observationId: input.observation_id,
+                    verdict: input.verdict,
+                    reason: input.reason,
+                    cause: input.cause ?? null,
+                  })
+                  .pipe(Effect.mapError(verdictRefusal)),
           ).pipe(
-            Effect.mapError(
-              (failure) =>
-                new SubmitVerdictRefused(
-                  failure._tag === "TriageRefused"
-                    ? {
-                        reason:
-                          failure.reason === "run_closed" ||
-                          failure.reason === "not_found"
-                            ? "closed"
-                            : "invalid",
-                        detail: failure.detail,
-                      }
-                    : {
-                        reason: "unavailable",
-                        detail:
-                          "this target's database could not be reached, so no verdict was taken",
-                      },
-                ),
+            Effect.mapError((failure) =>
+              failure._tag === "SubmitVerdictRefused"
+                ? failure
+                : verdictRefusal(failure),
             ),
           );
-          if (Option.isSome(triage))
+          if (forReport) {
+            if (Option.isSome(review))
+              yield* review.value.verdictGiven(caller.runId);
+          } else if (Option.isSome(triage))
             yield* triage.value.verdictGiven(caller.runId);
           return {
             observation_id: input.observation_id,

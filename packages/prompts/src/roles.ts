@@ -165,6 +165,9 @@ export const ROLE_TOOLS = {
     "read_observation",
     // One finding of the target, by id (findings loop F6a): no list, no write.
     "read_finding",
+    // Its report on a finding intent, and the wait for its verdict (findings loop F6b).
+    "submit_report",
+    "await_report_verdict",
     "end_attempt",
   ],
   challenger: [

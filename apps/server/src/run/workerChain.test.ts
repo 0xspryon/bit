@@ -70,6 +70,7 @@ import { McpCredentials } from "../mcp/credentials";
 import { FleetStore } from "../persistence/fleet";
 import {
   acceptedReportFor,
+  reportThrough,
   multiCaseInput,
   openStartedGoal,
 } from "../persistence/fixtures";
@@ -694,6 +695,7 @@ const newWorld = (
               challengerMcp: "http://127.0.0.1:9/api/v1/challenger/mcp",
               butlerMcp: "http://127.0.0.1:9/api/v1/butler/mcp",
               triagerMcp: "http://127.0.0.1:9/api/v1/triager/mcp",
+              reviewerMcp: "http://127.0.0.1:9/api/v1/reviewer/mcp",
               goalMcp: "http://127.0.0.1:9/api/v1/goal/mcp",
               importerMcp: "http://127.0.0.1:9/api/v1/importer/mcp",
             }),
@@ -10077,6 +10079,123 @@ describe("a fact check or a verification is Positive by its end's result alone (
     expect(row?.end_result).toBe("confirmed");
     return { intentId, started, triageId };
   };
+
+  test("a report still under review is named in the message after a compaction; one with an untold verdict says so (F6b-1, the PC contributor)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      const { reportId } = await onStore(world, (store) =>
+        reportThrough(store, caller, ["185"], []),
+      );
+      await Bun.sleep(30);
+      await compacted(world, started.harnessSessionId, "cmp-r1");
+      const first = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 1,
+      );
+      expect(first[0]?.text).toContain(
+        `YOUR REPORT ${reportId} IS UNDER REVIEW. Call await_report_verdict with report_id ${reportId}`,
+      );
+      // Its verdict lands and is never collected: the next compaction says it is there.
+      await onStore(world, (store) =>
+        Effect.gen(function* () {
+          for (const [stage, verdict] of [
+            ["triage", "valid"],
+            ["review", "returned"],
+          ] as const) {
+            const runId = `${reportId}-${stage}`;
+            yield* store.startReportRun({
+              runId,
+              reportId,
+              stage,
+              trigger: "submit",
+              definitionId: null,
+              harnessSessionId: null,
+              instanceId: null,
+              driver: null,
+              providerId: null,
+              modelId: null,
+              model: null,
+              thinking: null,
+            });
+            yield* store.recordReportRunVerdict({
+              runId,
+              reportId,
+              verdict,
+              reason: "Export the response to 185 as a proof.",
+              cause: null,
+            });
+            yield* store.finishReportRun(runId);
+            yield* store.settleReportRun(runId, (id) => `/f/${id}`);
+          }
+        }),
+      );
+      await compacted(world, started.harnessSessionId, "cmp-r2");
+      const second = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 2,
+      );
+      expect(second[1]?.text).toContain(
+        `YOUR REPORT ${reportId} HAS A VERDICT you have not read`,
+      );
+      // Collected: the third says nothing of it.
+      await onStore(world, (store) => store.markReportTold(reportId));
+      await compacted(world, started.harnessSessionId, "cmp-r3");
+      const third = await until(
+        async () => afterCompactionOf(world, started.harnessSessionId),
+        (sent) => sent.length === 3,
+      );
+      expect(third[2]?.text).not.toContain("YOUR REPORT");
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a reopened session is told, in its first message, of a report whose verdict it has not read (F6b-1, the resume header)", async () => {
+    const world = newWorld();
+    try {
+      world.fake.knobs.reopenable = true;
+      const { intentId } = await kindIntent(world, "finding");
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      const { reportId } = await onStore(world, (store) =>
+        reportThrough(
+          store,
+          caller,
+          ["185"],
+          [
+            ["triage", "valid"],
+            ["review", "returned"],
+          ],
+        ),
+      );
+      await pauseGoal(world);
+      await askWindDown(world, started.attemptId);
+      await release(world, started.harnessSessionId);
+      await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status === "open",
+      );
+      await pauseGoal(world, false);
+      const resumed = await resumedOk(world, intentId, started.attemptId);
+      expect(resumed.harnessSessionId).toBe(started.harnessSessionId);
+      const opening = lastPrompt(world, started.harnessSessionId);
+      expect(splitKind(opening)).toBe("worker-session-resume");
+      expect(opening).toContain(
+        `YOUR REPORT ${reportId} HAS A VERDICT you have not read: call await_report_verdict with report_id ${reportId} before anything else`,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
 
   test("Stop during the result's triage, then the operator dismisses the pending result: never Confirmed", async () => {
     const world = newWorld();

@@ -22,7 +22,7 @@ import type { FindingDetailView } from "@bit/contracts";
 import { Effect, Layer, ManagedRuntime, Redacted, Scope } from "effect";
 
 import { ControlPlaneEndpoint } from "../http/controlPlane";
-import { multiCaseInput } from "../persistence/fixtures";
+import { acceptedReportFor, multiCaseInput } from "../persistence/fixtures";
 import {
   ObservationStore,
   callerScopeOf,
@@ -77,7 +77,7 @@ const raw = (statement: string, ...values: unknown[]) => {
   }
 };
 
-/** A finding intent run to Positive: claimed, a positive recorded, ended, completed. */
+/** A finding intent run to Positive: claimed, a positive recorded, its report accepted, ended. */
 const confirm = (intentId: string, attemptId: string, question: string) =>
   withStore((store) =>
     Effect.gen(function* () {
@@ -106,6 +106,11 @@ const confirm = (intentId: string, attemptId: string, question: string) =>
           requests: [{ caidoId: "5010", kind: "sent" }],
         }),
       );
+      // Confirmed only by an accepted report (findings loop F6b-1): its acceptance stores
+      // revision 1.
+      yield* acceptedReportFor(store, attemptCaller(attemptId, intentId), [
+        "5010",
+      ]);
       raw(
         `UPDATE attempts SET end_at = 1, end_verdict = 'positive' WHERE id = ?`,
         attemptId,
@@ -291,7 +296,8 @@ describe("list_findings", () => {
         revision: 1,
         status: "live",
         withdraw_reason: null,
-        report: "no report yet",
+        // Its report came with it (findings loop F6b-1).
+        report: "report current",
         claim: "GET /api/invoices/{id} returns another account's invoice.",
         source_goal_id: GOAL,
         source_intent_id: "intent-a",
@@ -332,10 +338,13 @@ describe("read_finding and update_finding", () => {
       observation_ids: [observationId],
       evidence_ids: ["5010"],
       author: "bit",
-      impact: null,
+      impact: "What an attacker gains.",
     });
     expect(read.data["history"]).toEqual([
-      "revision 1 · bit · Confirmed: its finding intent completed positive.",
+      // The fixture's report id counts across the whole run: only its shape is fixed.
+      expect.stringMatching(
+        /^revision 1 · bit · Confirmed: bit's reviewer accepted report rpt_fixture_\d+\.$/,
+      ),
     ]);
 
     const updated = await planner("update_finding", {
@@ -380,7 +389,10 @@ describe("read_finding and update_finding", () => {
       revision: 1,
     });
     expect(old.data["current_revision"]).toBe(2);
-    expect(old.data["shown"]).toMatchObject({ revision: 1, limitations: null });
+    expect(old.data["shown"]).toMatchObject({
+      revision: 1,
+      limitations: "What was not shown.",
+    });
 
     const unknownRevision = await planner("read_finding", {
       finding_id: "F-1",
@@ -411,7 +423,10 @@ describe("read_finding and update_finding", () => {
     expect(history[0]).toStartWith("withdrawn by the operator · ");
     expect(history[0]).toContain('"A duplicate of F-1."');
     expect(history.slice(1)).toEqual([
-      "revision 1 · bit · Confirmed: its finding intent completed positive.",
+      // The fixture's report id counts across the whole run: only its shape is fixed.
+      expect.stringMatching(
+        /^revision 1 · bit · Confirmed: bit's reviewer accepted report rpt_fixture_\d+\.$/,
+      ),
     ]);
     expect(read.data["contested_requests"]).toEqual([]);
   });

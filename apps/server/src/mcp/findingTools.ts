@@ -323,11 +323,13 @@ export const readFindingHandler = (stores: TargetStores["Service"]) =>
       case "round":
       case "challenger":
       case "goal":
+      // The report reviewer (findings loop F6b-1): a finding bit already holds.
+      case "reviewer":
         break;
       default:
         return yield* refusal(
           "unauthorized",
-          "read_finding is a worker's, a planner stage's and the goal agent's, and this credential is none of those; nothing was read. Do not call it from this session: work from what your brief gives you.",
+          "read_finding is a worker's, a planner stage's, the goal agent's and the report reviewer's, and this credential is none of those; nothing was read. Do not call it from this session: work from what your brief gives you.",
         );
     }
     const revision = countArg(input.revision, 1);

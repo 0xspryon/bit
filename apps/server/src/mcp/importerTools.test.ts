@@ -444,6 +444,8 @@ describe("the importer's three tools exist here and nowhere else", () => {
     // Asserted as the whole list rather than as three absences, so a fourth tool
     // appearing on the worker's endpoint has to be a deliberate edit to this line.
     expect(offered).toEqual([
+      // A finding intent's report and its verdict (findings loop F6b-1).
+      "await_report_verdict",
       "end_attempt",
       "list_assets",
       "list_attempts",
@@ -461,6 +463,7 @@ describe("the importer's three tools exist here and nowhere else", () => {
       "read_task",
       "record_asset",
       "record_observation",
+      "submit_report",
     ]);
     for (const tool of IMPORTER_TOOLS) expect(offered).not.toContain(tool);
   });

@@ -147,6 +147,9 @@ export const taskKey = (caller: CallerContext): string => {
     // A triager has no task (findings loop F4): its key names its run and nothing reads it.
     case "triager":
       return `triager:${caller.runId}`;
+    // Nor has a report reviewer (findings loop F6b-1).
+    case "reviewer":
+      return `reviewer:${caller.runId}`;
   }
 };
 

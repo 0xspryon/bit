@@ -350,6 +350,8 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
       ),
     // No worker runs in this suite: nobody to tell of a constraint change. What it was
     // handed is kept, so a test can say which writes reach it.
+    // No worker to tell of a report's verdict (findings loop F6b-1).
+    tellReportVerdict: () => Effect.succeed(false),
     // The same for a fact change (surface tree ST4).
     tellFactChange: (targetId, change) =>
       Effect.sync(() => {
@@ -1956,6 +1958,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "goal-agent.md",
       "importer.md",
       "main-agent.md",
+      "report-reviewer.md",
       "triager.md",
       "worker.md",
     ]);
@@ -1968,7 +1971,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(view.body["defaultFolder"]).toBe(seeded());
     expect(view.body["error"]).toBeNull();
     expect(view.body["problems"]).toEqual([]);
-    expect(view.body["seeded"]).toMatchObject({ count: 7 });
+    expect(view.body["seeded"]).toMatchObject({ count: 8 });
     expect(
       (
         view.body["agents"] as {
@@ -1986,6 +1989,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "goal:goal-agent:default:new",
       "importer:importer:default:new",
       "main:main-agent:default:new",
+      "report_reviewer:report-reviewer:default:new",
       "triager:triager:default:new",
       "worker:worker:default:new",
     ]);
@@ -2033,6 +2037,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
       "importer:file_missing",
       "main-agent:loaded",
       "racer:loaded",
+      "report-reviewer:file_missing",
       // Not seeded into the operator's own folder: the target already has a record of it.
       "triager:file_missing",
       "worker:loaded",
@@ -2293,7 +2298,7 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     expect(refused.body["_tag"]).toBe("AgentFolderInvalid");
   });
 
-  test("a workspace whose agents/ already holds a .md file gets only the triager's and the butler's files, which no older set has", async () => {
+  test("a workspace whose agents/ already holds a .md file gets only the triager's, the butler's and the report reviewer's files, which no older set has", async () => {
     const id = "agents-existing";
     const folder = join(workspaceRoot, id, "agent_definitions", "agents");
     mkdirSync(folder, { recursive: true });
@@ -2315,15 +2320,17 @@ describe("a target's agent definitions folder (A10, bug-forge D)", () => {
     // Findings loop F4, surface tree ST3b-1: a folder made before the triager and the
     // butler existed has no file for them, so the defaults every set needs are added once
     // — and none of the others.
+    // The report reviewer (findings loop F6b-1) is one more such default.
     expect(readdirSync(folder).sort()).toEqual([
       "butler.md",
       "mine.md",
+      "report-reviewer.md",
       "triager.md",
     ]);
     const view = await read(await signedIn(`/targets/${id}/agent-definitions`));
     expect(
       (view.body["agents"] as { name: string }[]).map((agent) => agent.name),
-    ).toEqual(["butler", "mine", "triager"]);
+    ).toEqual(["butler", "mine", "report-reviewer", "triager"]);
   });
 
   test("the folder routes need a session like everything else", async () => {
