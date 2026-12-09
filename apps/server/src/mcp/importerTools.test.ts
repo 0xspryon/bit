@@ -454,6 +454,7 @@ describe("the importer's three tools exist here and nowhere else", () => {
       "read_attempt",
       "read_constraints",
       "read_facts",
+      "read_finding",
       "read_intent",
       "read_node_observations",
       "read_observation",

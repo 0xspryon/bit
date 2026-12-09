@@ -96,12 +96,14 @@ export const pageArgs = (input: {
 };
 
 /** What each list read pages through, as its refusal and its next-page line name it. */
-export type ListedThing = "observation" | "intent" | "question";
+export type ListedThing = "observation" | "intent" | "question" | "finding";
 
 const NOT_ONE_OF: Record<ListedThing, string> = {
   observation: "an observation of goal %s or of a goal it reads",
   intent: "an intent of goal %s",
   question: "a question of goal %s",
+  // Findings are the target's, not one goal's (findings loop F6a): %s is the target.
+  finding: "a finding of target %s",
 };
 
 /**
@@ -115,6 +117,8 @@ const DISMISSED_CURSOR: Record<ListedThing, string | undefined> = {
   question:
     "A cursor stops working once the observation that raised its question is dismissed: it is refused, and you read again from the first page.",
   intent: undefined,
+  // A withdrawn finding stays listed (findings loop F6a), so its cursor keeps working.
+  finding: undefined,
 };
 
 /**
@@ -126,7 +130,7 @@ export const unknownCursorRefusal = (
   after: string,
   goalId: string,
 ): string =>
-  `'${after}' is not ${NOT_ONE_OF[what].replace("%s", goalId)}: after takes the cursor a page answered, and a cursor cannot be guessed.${what === "intent" ? "" : ` If a page answered it, what it named has been dismissed since.`} Leave it out for the first page. Nothing was read.`;
+  `'${after}' is not ${NOT_ONE_OF[what].replace("%s", goalId)}: after takes the cursor a page answered, and a cursor cannot be guessed.${DISMISSED_CURSOR[what] === undefined ? "" : ` If a page answered it, what it named has been dismissed since.`} Leave it out for the first page. Nothing was read.`;
 
 /**
  * How the three list reads describe their pages, one paragraph with the noun apart (ST4b

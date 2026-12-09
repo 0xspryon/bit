@@ -16,6 +16,7 @@ import { IntentKind, IntentResultView } from "./intentKind";
 import { IntentStatus } from "./intent";
 import { Observation, ObservationOutcome } from "./observation";
 import { SurfaceStructureNode } from "./surface";
+import { FindingSummary } from "./findings";
 
 /**
  * How far a recorded untested dimension has actually been taken.
@@ -564,6 +565,11 @@ export const GoalBriefing = Schema.Struct({
       more: Schema.Int,
     }),
   ),
+  /**
+   * The target's findings (findings loop F6a), from every goal, withdrawn ones included,
+   * oldest first. Absent while the target has none.
+   */
+  findings: Schema.optionalKey(Schema.Array(FindingSummary)),
   /**
    * Present when the briefing was fitted to the size an agent reads in one piece (ST3c,
    * item 9): the observations and the open questions its two long lists show, the rest

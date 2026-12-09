@@ -178,6 +178,44 @@ const settle = (intentId: string, status: string) => {
 };
 
 /**
+ * Two findings of the confirmed finding intent (findings loop F6a), as two settlings of it
+ * would have stored them: F-1, qualified since (revision 2) under a report written from
+ * revision 1, so its report is behind; and F-2, which the operator withdrew.
+ */
+const storeFindings = (confirmedBy: string) => {
+  const database = new Database(databaseFile);
+  try {
+    database.run(
+      `INSERT INTO findings (id, number, target_id, source_goal_id, source_intent_id,
+         source_settled_at, revision, created_at, withdrawn_at, withdraw_reason)
+       VALUES ('F-1', 1, ?1, ?2, 'int-f-confirmed', 1, 2, 1, NULL, NULL),
+              ('F-2', 2, ?1, ?2, 'int-f-confirmed', 2, 1, 2, 3,
+               'Known issue, already reported as #4502.')`,
+      [TARGET, GOAL],
+    );
+    database.run(
+      `INSERT INTO finding_revisions (finding_id, revision, claim, impact, limitations,
+         observation_ids, evidence_ids, author, round_id, harness_session_id,
+         what_changed, created_at)
+       VALUES ('F-1', 1, 'The X-Account header overrides the token on /reports/summary.',
+               NULL, NULL, ?1, '[]', 'bit', NULL, NULL, 'Confirmed.', 1),
+              ('F-1', 2, 'The X-Account header overrides the token on /reports/summary.',
+               NULL, 'Only for accounts in the same organisation.', ?1, '[]', 'planner',
+               'rnd-1', NULL, 'Limited to one organisation.', 2),
+              ('F-2', 1, 'The X-Account header overrides the token on /reports/summary.',
+               NULL, NULL, ?1, '[]', 'bit', NULL, NULL, 'Confirmed.', 2)`,
+      [JSON.stringify([confirmedBy])],
+    );
+    database.run(
+      `INSERT INTO reports (id, finding_id, source_revision, content, created_at)
+       VALUES ('rep-1', 'F-1', 1, 'A report.', 2)`,
+    );
+  } finally {
+    database.close();
+  }
+};
+
+/**
  * Gives the fixture's intents one creation time each, in the order they were made: within
  * one millisecond the store orders intents by id, so without this the brief's order would
  * depend on how fast the fixture ran.
@@ -440,6 +478,7 @@ const built = Effect.runPromise(
       settle("int-f-confirmed", "completed_positive");
       settle("int-c-confirmed", "completed_positive");
       settle("int-c-not", "completed_inconclusive");
+      storeFindings(ids.confirmedBy);
       const prepared = yield* buildGoalBriefing(GOAL);
       return { ids, prepared };
     }).pipe(Effect.provide(ObservationStore.layer(databaseFile))),
@@ -490,10 +529,30 @@ describe("the planner's brief folds each intent kind to its line (findings loop 
     expect(line("int-f-confirmed")).toContain(
       `· confirmed — The X-Account header overrides the token on /reports/summary. · confirmed by ${ids.confirmedBy}`,
     );
+    // Each finding its confirmations stored, with its report's state (findings loop F6a).
+    expect(line("int-f-confirmed")).toContain(
+      " → F-1, report behind; F-2, withdrawn by the operator",
+    );
     expect(line("int-f-pending")).toContain("· triage pending —");
     expect(line("int-f-withdrawn")).toContain("· withdrawn —");
     // Never an exploration's word for a claim that failed to confirm.
     expect(findings).not.toMatch(/negative/i);
+  });
+
+  test("the target's findings are one index line each, a withdrawn one with the operator's reason (findings loop F6a)", async () => {
+    const { prepared } = await built;
+    expect(section(prepared.rendered, "## Findings (2)").trimEnd()).toBe(
+      [
+        "## Findings (2)",
+        "",
+        "What finding intents confirmed on this target, from any goal. A finding the operator withdrew stays listed with the reason: do not pursue it again. read_finding(finding_id) reads one whole.",
+        "",
+        "- F-1 · revision 2 · live · report behind the finding (written from revision 1, finding at 2) · from goal goal-1 — The X-Account header overrides the token on /reports/summary.",
+        "- F-2 · revision 1 · WITHDRAWN by the operator: Known issue, already reported as #4502. · no report yet · from goal goal-1 — The X-Account header overrides the token on /reports/summary.",
+      ].join("\n"),
+    );
+    // Verification is not shown (v2).
+    expect(section(prepared.rendered, "## Findings (2)")).not.toMatch(/verif/i);
   });
 
   test("a fact check is one line: confirmed, checked: not confirmed, or open", async () => {

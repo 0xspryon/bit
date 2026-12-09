@@ -48,6 +48,7 @@ import {
   readConstraintsHandler,
 } from "./constraintTools";
 import { ReadFacts, readFactsHandler } from "./factTools";
+import { ReadFinding, readFindingHandler } from "./findingTools";
 import { ReadTask, gatedWrite, readTaskHandler } from "./taskTool";
 import {
   AssetKind,
@@ -598,6 +599,8 @@ export const WorkerToolkit = roleToolkit("worker", {
   propose_constraint: ProposeConstraint,
   read_constraints: ReadConstraints,
   read_facts: ReadFacts,
+  // One finding of the target, by id (findings loop F6a).
+  read_finding: ReadFinding,
   list_assets: ListAssets,
   // Its own intent, and the exploration intents a finding intent builds on (findings
   // loop F5): the read the read gate waits for.
@@ -955,6 +958,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         read_ancestor_observations: surface.read_ancestor_observations,
         read_constraints: readConstraintsHandler(stores),
         read_facts: readFactsHandler(stores),
+        read_finding: readFindingHandler(stores),
         // A proposal is a write: behind the task gate and a finding intent's read gate,
         // like record_asset (surface tree ST3b-2).
         propose_constraint: Effect.fn("propose_constraint")(function* (input) {
