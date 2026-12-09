@@ -111,6 +111,7 @@ import { GoalSettingsState } from "./goalSettings.svelte";
 import { AgentFolderState } from "./agentFolder.svelte";
 import { BriefFolderState } from "./briefFolder.svelte";
 import { FactsState } from "./facts.svelte";
+import { FindingsState } from "./findings.svelte";
 import { ConstraintsState } from "./constraints.svelte";
 import { TriageState } from "./triage.svelte";
 import {
@@ -917,6 +918,23 @@ export class App {
     | undefined
   >(undefined);
   /** Titles already read, by row key, which a refresh that asks for none keeps. */
+  /** The target's findings (A13, A14, findings loop F6a), as the server last said. */
+  readonly findings = new FindingsState(
+    ((app: App) => ({
+      get client() {
+        return app.client;
+      },
+      get serverUrl() {
+        return app.serverUrl;
+      },
+      get viewTargetId() {
+        return app.viewTargetId;
+      },
+      signOut(reason: "expired") {
+        app.signOut(reason);
+      },
+    }))(this),
+  );
   #agentTitles = new Map<string, string>();
   /** The newest read of the list: an older answer that lands after it is dropped. */
   #agentSessionsRead = 0;
@@ -928,6 +946,8 @@ export class App {
   #factsRefresh: (() => void) | undefined;
   /** The pending re-read of the target's constraints, or none. */
   #constraintsRefresh: (() => void) | undefined;
+  /** The pending re-read of the target's findings ({@link #refreshFindingsFor}), or none. */
+  #findingsRefresh: (() => void) | undefined;
   /**
    * The order the rail's counts were asked for in, by every read that carries them — the
    * page's and the rail's own — and the newest whose answer has been applied. An answer
@@ -1744,6 +1764,12 @@ export class App {
       const waiting = this.#constraintsWaiting();
       return waiting > 0 ? waiting : undefined;
     }
+    if (id === "findings") {
+      // Live findings whose report was flagged for the operator (findings loop F6a): a
+      // muted count, never the warning colour, and a report behind its finding is not one.
+      const needsYou = this.#findingsNeedYou();
+      return needsYou > 0 ? needsYou : undefined;
+    }
     if (id === "observations") return this.viewCounts?.observations;
     if (id === "assets") return this.viewCounts?.assets;
     if (id === "agent-sessions") {
@@ -1773,6 +1799,15 @@ export class App {
       counts.targetId === this.viewTargetId &&
       counts.needsYou > 0
     );
+  }
+
+  /** How many findings need the operator on the open target: the list's answer once read. */
+  #findingsNeedYou(): number {
+    const view =
+      this.findings.targetId === this.viewTargetId
+        ? this.findings.view
+        : undefined;
+    return view?.needsYou ?? this.viewCounts?.findingsNeedYou ?? 0;
   }
 
   /** How many constraints wait for the operator on the open target. */
@@ -2772,6 +2807,12 @@ export class App {
     if (id === "facts" && this.viewTargetId !== "") {
       void this.facts.load(this.viewTargetId);
     }
+    // The Findings list (findings loop F6a), read on every visit: a confirmation stores one
+    // while the operator is elsewhere. Going to the section is going to its list.
+    if (id === "findings" && this.viewTargetId !== "") {
+      this.findings.close();
+      void this.findings.load(this.viewTargetId);
+    }
     // Read on every visit: workers propose constraints while the operator is elsewhere.
     if (id === "constraints" && this.viewTargetId !== "") {
       void this.constraints.load(this.viewTargetId);
@@ -2839,6 +2880,7 @@ export class App {
     this.openBriefMoment = "";
     this.briefFolder.clear();
     this.facts.clear();
+    this.findings.clear();
     this.constraints.clear();
     this.goalSettings.clear();
     this.goalSettingsFrom = "defaults";
@@ -7369,6 +7411,7 @@ export class App {
     this.#refreshPlannerChannelsFor(targetId, frame);
     this.#refreshFactsFor(targetId, frame);
     this.#refreshConstraintsFor(targetId, frame);
+    this.#refreshFindingsFor(targetId, frame);
     if (sessionFrame(frame)) this.#agentSessionsStale(targetId);
   }
 
@@ -7479,6 +7522,42 @@ export class App {
       this.#constraintsRefresh = undefined;
       if (this.viewTargetId === targetId) void this.constraints.load(targetId);
     });
+  }
+
+  /**
+   * Re-reads the target's findings when the record says one moved (findings loop F6a): bit
+   * stored one, the main agent qualified one, or the operator withdrew one. Whatever screen
+   * is open, for the rail's count; the open Finding page too.
+   *
+   * Debounced by {@link GOALS_REFRESH_MS}, and only once the history has arrived, for
+   * {@link #refreshIntentsFor}'s reason.
+   */
+  #refreshFindingsFor(targetId: string, frame: LiveItem) {
+    if (!this.liveCaughtUp || this.viewTargetId !== targetId) return;
+    if (frame.origin !== "record" || !frame.kind.startsWith("finding.")) return;
+    if (this.#findingsRefresh !== undefined) return;
+    this.#findingsRefresh = this.countdown.after(GOALS_REFRESH_MS, () => {
+      this.#findingsRefresh = undefined;
+      if (this.viewTargetId !== targetId) return;
+      void this.findings.load(targetId);
+      if (this.navItem === "findings" && this.findings.openId !== "")
+        void this.findings.reload();
+    });
+  }
+
+  /**
+   * Opens one finding's page (A14, findings loop F6a), at its current revision or an old
+   * one read-only: from the list, from a link, or from the address bar.
+   */
+  openFinding(findingId: string, revision?: number) {
+    if (this.navItem !== "findings") this.toSection("findings");
+    void this.findings.open(findingId, revision);
+  }
+
+  /** Back to the Findings list from a finding's page. */
+  closeFinding() {
+    this.findings.close();
+    if (this.viewTargetId !== "") void this.findings.load(this.viewTargetId);
   }
 
   /** Whether the open screen is `targetId`'s Goals list. */

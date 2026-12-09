@@ -364,6 +364,8 @@ describe("a fresh database", () => {
       "facts",
       "finding_intent_links",
       "finding_intent_markers",
+      "finding_revisions",
+      "findings",
       "goal_critical_actions",
       "goal_defaults",
       "goal_reads",
@@ -388,6 +390,7 @@ describe("a fresh database", () => {
       "planner_question_answers",
       "planner_questions",
       "planner_rounds",
+      "reports",
       "retired_prompt_edits",
       "round_drafts",
       "round_notes",
@@ -1476,6 +1479,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [49, "drop_fact_check_revision"],
       [50, "draft_side_quest"],
       [51, "drop_worker_observations"],
+      [52, "findings"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -5752,6 +5756,84 @@ describe("0051: the Workers' observations stamp is dropped (Follow-ups E)", () =
     ]);
     expect(after.columns).not.toContain("worker_observations");
     expect(after.columns).toContain("compaction_handoff_after");
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0052: findings, their revisions and reports (findings loop F6a)", () => {
+  test("upgrading a 0051 database adds the three tables empty — a finding intent confirmed before the upgrade is not backfilled — and their checks hold", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 52,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at,
+            kind, status)
+          VALUES ('i-1', 'g-1', 't', 'Question?', 1, 'finding', 'completed_positive')`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const empty = yield* sql<{
+          n: number;
+        }>`SELECT (SELECT COUNT(*) FROM findings) + (SELECT COUNT(*) FROM finding_revisions)
+              + (SELECT COUNT(*) FROM reports) AS n`;
+        const refused = (statement: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(statement), (result) => result._tag);
+        yield* sql`INSERT INTO findings (id, number, target_id, source_goal_id,
+            source_intent_id, source_settled_at, revision, created_at)
+          VALUES ('F-1', 1, 't', 'g-1', 'i-1', 5, 1, 5)`;
+        yield* sql`INSERT INTO finding_revisions (finding_id, revision, claim,
+            observation_ids, evidence_ids, author, what_changed, created_at)
+          VALUES ('F-1', 1, 'Claim.', '[]', '[]', 'bit', 'Confirmed.', 5)`;
+        return {
+          empty: empty[0]?.n,
+          wrongId:
+            yield* refused(sql`INSERT INTO findings (id, number, target_id,
+              source_goal_id, source_intent_id, source_settled_at, revision, created_at)
+            VALUES ('F-9', 2, 't', 'g-1', 'i-1', 6, 1, 6)`),
+          sameSettling:
+            yield* refused(sql`INSERT INTO findings (id, number, target_id,
+              source_goal_id, source_intent_id, source_settled_at, revision, created_at)
+            VALUES ('F-2', 2, 't', 'g-1', 'i-1', 5, 1, 6)`),
+          reasonless: yield* refused(
+            sql`UPDATE findings SET withdrawn_at = 9 WHERE id = 'F-1'`,
+          ),
+          plannerWithoutRound: yield* refused(sql`INSERT INTO finding_revisions
+              (finding_id, revision, claim, observation_ids, evidence_ids, author,
+               what_changed, created_at)
+            VALUES ('F-1', 2, 'Claim.', '[]', '[]', 'planner', 'X.', 6)`),
+          reportOnMissingRevision: yield* refused(sql`INSERT INTO reports (id,
+              finding_id, source_revision, content, created_at)
+            VALUES ('rep-1', 'F-1', 3, 'Body.', 7)`),
+          reportOnRevision:
+            yield* refused(sql`INSERT INTO reports (id, finding_id,
+              source_revision, content, created_at)
+            VALUES ('rep-2', 'F-1', 1, 'Body.', 7)`),
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.empty).toBe(0);
+    expect(after.wrongId).toBe("Failure");
+    expect(after.sameSettling).toBe("Failure");
+    expect(after.reasonless).toBe("Failure");
+    expect(after.plannerWithoutRound).toBe("Failure");
+    expect(after.reportOnMissingRevision).toBe("Failure");
+    expect(after.reportOnRevision).toBe("Success");
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

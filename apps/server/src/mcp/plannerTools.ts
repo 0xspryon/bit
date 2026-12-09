@@ -89,6 +89,12 @@ import { roleHandlers, roleToolkit } from "./roleToolkit";
 
 import { McpInvocation } from "./invocation";
 import {
+  ListFindings,
+  ReadFinding,
+  listFindingsHandler,
+  readFindingHandler,
+} from "./findingTools";
+import {
   AttemptReadRefused,
   READ_ATTEMPT_DESCRIPTION,
   ReadAttemptArgs,
@@ -219,6 +225,14 @@ export class PlannerToolRefused extends Schema.TaggedError<PlannerToolRefused>()
       "unread",
       /** A creation tool's `nodes` names a path that is no node, or names none (ST2). */
       "unknown_node",
+      /** `update_finding` named no finding of this target (findings loop F6a). */
+      "unknown_finding",
+      /** `update_finding`'s base_revision is not the finding's current one (F6a). */
+      "base_revision",
+      /** `update_finding` on a finding the operator withdrew (F6a). */
+      "withdrawn",
+      /** `update_finding` named an observation or request this target does not hold (F6a). */
+      "unknown_ids",
     ]),
     detail: Schema.String,
     /**
@@ -250,6 +264,18 @@ export const CHAIN_REASONS = [
   "worker_stage",
   "citation",
   "worker_skills",
+] as const;
+
+/** The findings store's reasons, answered as they are (findings loop F6a). */
+export const FINDING_REASONS = [
+  "invalid",
+  "conflict",
+  "unauthorized",
+  "stale",
+  "unknown_finding",
+  "base_revision",
+  "withdrawn",
+  "unknown_ids",
 ] as const;
 
 /**
@@ -1591,6 +1617,79 @@ export const AskOperator = Tool.make("ask_operator", {
   failureMode: "return",
 }).addDependency(McpInvocation);
 
+/* ── update_finding (findings loop F6a) ─────────────────────────────────────── */
+
+export const UpdateFindingArgs = Schema.Struct({
+  operation_id: Schema.NonEmptyString.annotate({
+    description:
+      "Stable operation identity. An exact retry replays; the same id with different arguments is refused as a conflict.",
+  }),
+  finding_id: Schema.NonEmptyString.annotate({
+    description: "The finding, by its id: F-1, F-2 …",
+  }),
+  base_revision: Schema.Int.annotate({
+    description:
+      "The revision you read and are changing: read_finding's current_revision. Refused when the finding has moved past it.",
+  }),
+  claim: optionalNone(Schema.String, {
+    description:
+      "The claim, rewritten whole. Omit it (or null) to keep the current one.",
+  }),
+  impact: optionalNone(Schema.String, {
+    description:
+      "What the issue lets an attacker do, rewritten whole. Omit it (or null) to keep the current one.",
+  }),
+  limitations: optionalNone(Schema.String, {
+    description:
+      "What limits the finding — where it does not hold, what it needs — rewritten whole. Omit it (or null) to keep the current one.",
+  }),
+  observation_ids: optionalNone(Schema.Array(Schema.String), {
+    description:
+      "The observations it rests on, by id, the whole list: it replaces the current one and may not be empty. Omit it (or null) to keep the current list.",
+  }),
+  evidence_ids: optionalNone(Schema.Array(Schema.String), {
+    description:
+      "The proxy requests it rests on, by the Caido ids observations cite, the whole list: it replaces the current one. Omit it (or null) to keep the current list.",
+  }),
+  what_changed: Schema.NonEmptyString.annotate({
+    description:
+      "One line on what this revision changes and why, naming the observation that showed it.",
+  }),
+});
+
+export const UpdateFindingOutcome = Schema.Struct({
+  finding_id: Schema.String,
+  /** The finding's revision after the call. */
+  revision: Schema.Int,
+  /** False: nothing differed from the base revision, and no revision was made. */
+  changed: Schema.Boolean,
+  /** This answer is the stored one, for a retried operation_id. */
+  replayed: Schema.Boolean,
+  /** One line on what happened. */
+  note: Schema.String,
+});
+
+export const UPDATE_FINDING_DESCRIPTION = [
+  "Qualify a finding of this target: write a new revision of its claim, impact,",
+  "limitations, or the observations and proxy requests it rests on. Use it when an",
+  "observation changes what a finding claims or where it stops holding.",
+  "",
+  "Read it first: base_revision is read_finding's current_revision, and a call whose",
+  "base is no longer current is refused, naming the current revision — read the",
+  "finding again and send the change against it. Name only what changes; an omitted",
+  "field is kept. A call that changes nothing makes no revision. Ids must be",
+  "observations and requests recorded on this target. A finding the operator",
+  "withdrew is not updated.",
+].join("\n");
+
+export const UpdateFinding = Tool.make("update_finding", {
+  description: UPDATE_FINDING_DESCRIPTION,
+  parameters: UpdateFindingArgs,
+  success: UpdateFindingOutcome,
+  failure: PlannerToolRefused,
+  failureMode: "return",
+}).addDependency(McpInvocation);
+
 /* ── resolve_planner_note (goal-loop slice 4b) ───────────────────────────────── */
 
 export const RESOLVE_NOTE_DESCRIPTION = [
@@ -1846,6 +1945,10 @@ export const PlannerToolkit = roleToolkit("main", {
   // The approved constraints by node (surface tree ST3b-2).
   read_constraints: ReadConstraints,
   read_facts: ReadFacts,
+  // The target's findings (findings loop F6a): read, and qualified by the main agent alone.
+  list_findings: ListFindings,
+  read_finding: ReadFinding,
+  update_finding: UpdateFinding,
   read_node_observations: PlannerReadNodeObservations,
   read_ancestor_observations: PlannerReadAncestorObservations,
   list_open_questions: ListOpenQuestions,
@@ -1963,6 +2066,11 @@ const asRefusal = (error: {
       return refused(
         CHANNEL_REASONS.find((reason) => reason === error.reason) ?? "invalid",
         error.detail ?? error.message ?? "that write was refused",
+      );
+    case "FindingWriteRefused":
+      return refused(
+        FINDING_REASONS.find((reason) => reason === error.reason) ?? "invalid",
+        error.detail ?? error.message ?? "that update was refused",
       );
     case "IntentKindRefused":
       return refused(
@@ -3150,6 +3258,44 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           read_surface: surface.read_surface,
           read_constraints: readConstraintsHandler(stores),
           read_facts: readFactsHandler(stores),
+          list_findings: listFindingsHandler(stores),
+          read_finding: readFindingHandler(stores),
+          update_finding: Effect.fn("update_finding")(function* (input) {
+            const caller = yield* roundCaller();
+            const updated = yield* onCallersStore(
+              stores,
+              caller.targetId,
+              (store) =>
+                store.updateFinding(caller, {
+                  operationId: input.operation_id,
+                  findingId: input.finding_id,
+                  baseRevision: input.base_revision,
+                  ...(input.claim === undefined ? {} : { claim: input.claim }),
+                  ...(input.impact === undefined
+                    ? {}
+                    : { impact: input.impact }),
+                  ...(input.limitations === undefined
+                    ? {}
+                    : { limitations: input.limitations }),
+                  ...(input.observation_ids === undefined
+                    ? {}
+                    : { observationIds: input.observation_ids }),
+                  ...(input.evidence_ids === undefined
+                    ? {}
+                    : { evidenceIds: input.evidence_ids }),
+                  whatChanged: input.what_changed,
+                }),
+            );
+            return {
+              finding_id: updated.findingId,
+              revision: updated.revision,
+              changed: updated.changed,
+              replayed: updated.replayed,
+              note: updated.changed
+                ? `${updated.findingId} is at revision ${String(updated.revision)}.`
+                : `Nothing in this call differs from revision ${String(updated.revision)}, so no revision was made.`,
+            };
+          }),
           read_node_observations: surface.read_node_observations,
           read_ancestor_observations: surface.read_ancestor_observations,
 
@@ -3193,6 +3339,7 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
           "record_round_disposition",
           "resolve_planner_note",
           "ask_operator",
+          "update_finding",
         ],
         (detail) =>
           new PlannerToolRefused({

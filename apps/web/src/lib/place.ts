@@ -180,6 +180,16 @@ export type Place =
        */
       readonly session?: string | undefined;
     }
+  /**
+   * One finding's page (A14, findings loop F6a): `/t/<id>/findings/<F-n>`, and an old
+   * revision open read-only as `?revision=<n>`. The Findings list is the plain section.
+   */
+  | {
+      readonly kind: "finding";
+      readonly targetId: string;
+      readonly findingId: string;
+      readonly revision?: number | undefined;
+    }
   /** Target settings, on one of its pages (A10). */
   | {
       readonly kind: "targetSettings";
@@ -254,6 +264,8 @@ const FILTER_PARAM = "filter";
 
 /** The query parameter the Intents tab's open intent travels in (slice 5b fix 1, L7). */
 const INTENT_PARAM = "intent";
+/** An old revision of a finding, open read-only (findings loop F6a). */
+const REVISION_PARAM = "revision";
 const OBSERVATION_PARAM = "observation";
 /** An attempt to bring into view on the open intent (bug-forge 7). */
 const ATTEMPT_PARAM = "attempt";
@@ -390,6 +402,18 @@ export const placeOf = (app: App): Place => {
    * design noted that staleness while it was invisible; it is now visible, and whichever
    * slice puts the attempt list on Workers still owns closing it.
    */
+  // A finding's page (A14, findings loop F6a); the list is the plain section below.
+  if (app.navItem === "findings" && app.findings.openId !== "") {
+    return {
+      kind: "finding",
+      targetId,
+      findingId: app.findings.openId,
+      ...(app.findings.openRevision === undefined
+        ? {}
+        : { revision: app.findings.openRevision }),
+    };
+  }
+
   if (app.navItem === "workers" && app.transcriptAttemptId !== "") {
     return { kind: "attempt", targetId, attemptId: app.transcriptAttemptId };
   }
@@ -432,6 +456,12 @@ export const pathOf = (place: Place): string => {
       return target;
     case "section":
       return `${target}/${place.section}`;
+    case "finding":
+      return `${target}/findings/${segment(place.findingId)}${
+        place.revision === undefined
+          ? ""
+          : `?${REVISION_PARAM}=${String(place.revision)}`
+      }`;
     case "goal":
       return place.tab === DEFAULT_GOAL_TAB
         ? `${target}/goals/${segment(place.goalId)}`
@@ -598,6 +628,19 @@ export const parsePath = (path: string): Place => {
         : { kind: "targetSettings", targetId, page };
   }
 
+  // A finding's page (A14, findings loop F6a); no id is the list.
+  if (second === "findings" && third !== "") {
+    const asked = new URLSearchParams(query).get(REVISION_PARAM) ?? "";
+    // A revision that is not a whole number from 1 is the finding as it is: one level out.
+    const revision = /^[1-9]\d{0,8}$/u.test(asked) ? Number(asked) : undefined;
+    return {
+      kind: "finding",
+      targetId,
+      findingId: third,
+      ...(revision === undefined ? {} : { revision }),
+    };
+  }
+
   if (second === ATTEMPTS) {
     // The collection has no page of its own: the attempts of a target are the Workers
     // section, which is also where replaying a transcript puts the rail.
@@ -690,6 +733,16 @@ export const applyPlace = (app: App, place: Place): Promise<void> => {
       return SETTLED;
     case "section":
       app.toSection(place.section);
+      return SETTLED;
+    case "finding":
+      // Already on it, at that revision: nothing to do (a Back between two revisions is not).
+      if (
+        app.navItem === "findings" &&
+        app.findings.openId === place.findingId &&
+        app.findings.openRevision === place.revision
+      )
+        return SETTLED;
+      app.openFinding(place.findingId, place.revision);
       return SETTLED;
     case "targetSettings":
       if (app.navItem !== SETTINGS || app.targetSettingsPage !== place.page) {

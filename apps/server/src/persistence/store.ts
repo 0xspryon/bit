@@ -168,6 +168,7 @@ import {
   type SkillSetOperations,
 } from "./skillSetStore";
 import { makeFactOperations, type FactOperations } from "./factStore";
+import { makeFindingOperations, type FindingOperations } from "./findingStore";
 import {
   makeGoalReadsOperations,
   type GoalReadsOperations,
@@ -3562,9 +3563,12 @@ const makeStore = Effect.fnUntraced(function* () {
     appendEvent,
     roundStages: chainOperations.roundStages,
   });
+  /** This target's findings (`findingStore.ts`, findings loop F6a). */
+  const findingOperations = yield* makeFindingOperations({ appendEvent });
   /** One intent's worker chain (`workerChainStore.ts`, goal-loop slice 5a). */
   const workerChainOperations = yield* makeWorkerChainOperations({
     appendEvent,
+    storeConfirmedFinding: findingOperations.storeConfirmedFinding,
   });
   /** A goal's goal-agent sessions, critical actions and worker messages (slice 6a). */
   const goalSessionOperations = yield* makeGoalSessionOperations({
@@ -14699,6 +14703,14 @@ const makeStore = Effect.fnUntraced(function* () {
     ...briefSetOperations,
     ...skillSetOperations,
     ...factOperations,
+    // Not `storeConfirmedFinding`: its one call site is the worker chain's `endChain`.
+    findingSummaries: findingOperations.findingSummaries,
+    findingsForTarget: findingOperations.findingsForTarget,
+    findingDetail: findingOperations.findingDetail,
+    findingsByIntent: findingOperations.findingsByIntent,
+    updateFinding: findingOperations.updateFinding,
+    withdrawFinding: findingOperations.withdrawFinding,
+    recordReport: findingOperations.recordReport,
     ...goalReadsOperations,
     ...constraintOperations,
     surfaceNodeOrder: surfaceOperations.surfaceNodeOrder,
@@ -14973,6 +14985,7 @@ export class ObservationStore extends Context.Service<
     BriefSetOperations &
     SkillSetOperations &
     FactOperations &
+    Omit<FindingOperations, "storeConfirmedFinding"> &
     GoalReadsOperations &
     ConstraintOperations &
     Omit<

@@ -1,0 +1,798 @@
+/**
+ * A target's findings against a real SQLite file (findings loop F6a): every statement of
+ * `findingStore.ts` — revision 1 stored once per settling of a finding intent, the planner's
+ * update and its refusals, the operator's withdrawal, and a report's stale state derived.
+ */
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+
+import { makeFindingOperations } from "./findingStore";
+import { multiCaseInput } from "./fixtures";
+import { sqliteLayer } from "./sql";
+import {
+  ObservationStore,
+  callerScopeOf,
+  type AttemptCaller,
+  type RoundCaller,
+} from "./store";
+
+type Store = ObservationStore["Service"];
+
+const directories: string[] = [];
+afterEach(() => {
+  // Left for the system's own /tmp cleaning: a test file never deletes recursively here.
+  directories.length = 0;
+});
+
+const newDatabasePath = () => {
+  const directory = mkdtempSync(join(tmpdir(), "bit-finding-store-"));
+  directories.push(directory);
+  return join(directory, "hunt.sqlite");
+};
+
+const onStore = <A, E>(
+  path: string,
+  use: (store: Store) => Effect.Effect<A, E>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.flatMap(ObservationStore, use).pipe(
+      Effect.scoped,
+      Effect.provide(ObservationStore.layer(path)),
+      Effect.orDie,
+    ),
+  );
+
+/** The refusal's reason, detail and current revision, or "ok". */
+const refusalOf = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.map(Effect.result(effect), (result) =>
+    result._tag === "Success"
+      ? { reason: "ok", detail: "", current: null as number | null }
+      : {
+          reason: (result.failure as { reason?: string }).reason ?? "failed",
+          detail: (result.failure as { detail?: string }).detail ?? "",
+          current:
+            (result.failure as { currentRevision?: number | null })
+              .currentRevision ?? null,
+        },
+  );
+
+const T = "acme";
+const HOST = { callerScope: `${T}/operator`, targetId: T };
+const GOAL = "goal-1";
+const INTENT = "intent-1";
+const CLAIM =
+  "GET /api/v2/invoices/{id} returns another account's invoice to a signed-in customer.";
+
+/** Runs a statement on the file beside the store: the kind and the end no tool writes here. */
+const raw = (path: string, statement: string, ...values: unknown[]) =>
+  Effect.sync(() => {
+    const db = new Database(path);
+    try {
+      db.query(statement).run(...(values as never[]));
+    } finally {
+      db.close();
+    }
+  });
+
+const seed = (
+  store: Store,
+  attemptId: string,
+  over: { intentId?: string; run?: number; goalId?: string } = {},
+) =>
+  store.seedAttempt({
+    targetId: T,
+    goalId: over.goalId ?? GOAL,
+    goal: "Account isolation",
+    intentId: over.intentId ?? INTENT,
+    question: CLAIM,
+    attemptId,
+    workerId: "worker-1",
+    harnessInstanceId: "pi-main",
+    providerId: "openai",
+    modelId: "gpt-5.6-luna",
+    modelOptions: null,
+    harnessSessionId: `ses_${attemptId}`,
+    chain: { run: over.run ?? 1, index: 0, worker: "{}", resumedFrom: null },
+  });
+
+const callerFor = (attemptId: string, intentId = INTENT): AttemptCaller => ({
+  _tag: "attempt",
+  callerScope: callerScopeOf({ _tag: "attempt", targetId: T, attemptId }),
+  targetId: T,
+  intentId,
+  attemptId,
+  harnessSessionId: `ses_${attemptId}`,
+  workerId: "worker-1",
+  attemptFence: 0,
+});
+
+const positive = (operationId: string, caidoIds: readonly string[]) =>
+  multiCaseInput({
+    operationId,
+    outcome: "positive",
+    requests: caidoIds.map((caidoId) => ({
+      caidoId,
+      kind: "sent" as const,
+    })),
+  });
+
+/**
+ * One run of a finding intent that ends Positive: the attempt claims it, records a positive
+ * citing `caidoIds`, ends Positive and settles; the chain then completes the intent.
+ */
+const confirmRun = (
+  store: Store,
+  path: string,
+  input: {
+    readonly attemptId: string;
+    readonly run?: number;
+    readonly intentId?: string;
+    readonly kind?: string;
+    readonly status?: "completed_positive" | "completed_negative";
+    readonly caidoIds?: readonly string[];
+  },
+) =>
+  Effect.gen(function* () {
+    const intentId = input.intentId ?? INTENT;
+    yield* seed(store, input.attemptId, {
+      intentId,
+      ...(input.run === undefined ? {} : { run: input.run }),
+    });
+    yield* raw(
+      path,
+      `UPDATE intents SET kind = ? WHERE id = ?`,
+      input.kind ?? "finding",
+      intentId,
+    );
+    yield* store.claimIntent(HOST, intentId, input.attemptId);
+    const recorded = yield* store.recordObservation(
+      callerFor(input.attemptId, intentId),
+      positive(`op-${input.attemptId}`, input.caidoIds ?? ["5010", "5012"]),
+    );
+    yield* raw(
+      path,
+      `UPDATE attempts SET end_at = 1, end_verdict = 'positive',
+         end_marker_results = ? WHERE id = ?`,
+      JSON.stringify([
+        { marker: "P1", result: "observed", note: "req 5012" },
+        { marker: "N1", result: "observed", note: null },
+      ]),
+      input.attemptId,
+    );
+    yield* store.settleAttempt(input.attemptId, "succeeded");
+    const ended = yield* store.endChain({
+      intentId,
+      heldBy: input.attemptId,
+      status: input.status ?? "completed_positive",
+      kind: "intent.completed",
+      payload: { chainRun: input.run ?? 1 },
+    });
+    return { ended, observationId: recorded.observationId };
+  });
+
+const round = (roundId: string, fence = 0): RoundCaller => ({
+  _tag: "round",
+  callerScope: callerScopeOf({ _tag: "round", targetId: T, roundId }),
+  targetId: T,
+  goalId: GOAL,
+  roundId,
+  roundFence: fence,
+});
+
+const openRound = (store: Store, roundId: string) =>
+  store.openRound(HOST, {
+    goalId: GOAL,
+    roundId,
+    budget: 5,
+    harnessInstanceId: "pi-main",
+    providerId: "openai",
+    modelId: "gpt-5.6-sol",
+    harnessSessionId: `ses_${roundId}`,
+  });
+
+const findingEvents = (store: Store) =>
+  Effect.map(store.eventsAfter(0), (events) =>
+    events
+      .filter((event) => event.kind.startsWith("finding."))
+      .map((event) => `${event.kind}:${event.subjectId}`),
+  );
+
+describe("revision 1: a finding intent confirmed", () => {
+  test("completing Positive stores revision 1 — the intent's claim, its positives and their requests, impact and limitations empty — once", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        const { ended, observationId } = yield* confirmRun(store, path, {
+          attemptId: "att-1",
+        });
+        // A replay of the same step: the intent is no longer claimed, so nothing is stored.
+        const replay = yield* refusalOf(
+          store.endChain({
+            intentId: INTENT,
+            heldBy: "att-1",
+            status: "completed_positive",
+            kind: "intent.completed",
+            payload: { chainRun: 1 },
+          }),
+        );
+        const detail = yield* store.findingDetail(T, "F-1");
+        return {
+          ended,
+          observationId,
+          replay: replay.reason,
+          summaries: yield* store.findingSummaries(T),
+          detail,
+          events: yield* findingEvents(store),
+        };
+      }),
+    );
+    expect(read.ended.findingId).toBe("F-1");
+    expect(read.replay).toBe("not_held");
+    expect(read.summaries).toHaveLength(1);
+    expect(read.summaries[0]).toMatchObject({
+      findingId: "F-1",
+      number: 1,
+      claim: CLAIM,
+      revision: 1,
+      withdrawnAt: null,
+      withdrawReason: null,
+      report: { state: "none", sourceRevision: null, needsOperator: false },
+      sourceGoal: { goalId: GOAL, title: "Account isolation", ended: false },
+      sourceIntent: { intentId: INTENT, question: CLAIM },
+      sourceAttemptId: "att-1",
+    });
+    expect(read.detail?.shown).toMatchObject({
+      revision: 1,
+      claim: CLAIM,
+      impact: null,
+      limitations: null,
+      observationIds: [read.observationId],
+      evidenceIds: ["5010", "5012"],
+      author: "bit",
+      roundId: null,
+    });
+    expect(read.detail?.history.map((each) => each.revision)).toEqual([1]);
+    expect(read.detail?.observations.map((each) => each.observationId)).toEqual(
+      [read.observationId],
+    );
+    expect(read.events).toEqual(["finding.stored:F-1"]);
+  });
+
+  test("the file holds the rule too: a second finding for the same settling is refused by its unique key", async () => {
+    const path = newDatabasePath();
+    await onStore(path, (store) =>
+      confirmRun(store, path, { attemptId: "att-1" }),
+    );
+    const db = new Database(path);
+    try {
+      const row = db
+        .query(
+          `SELECT source_intent_id, source_settled_at FROM findings WHERE id = 'F-1'`,
+        )
+        .get() as { source_intent_id: string; source_settled_at: number };
+      expect(() =>
+        db
+          .query(
+            `INSERT INTO findings (id, number, target_id, source_goal_id, source_intent_id,
+               source_settled_at, revision, created_at)
+             VALUES ('F-2', 2, ?, ?, ?, ?, 1, 1)`,
+          )
+          .run(T, GOAL, row.source_intent_id, row.source_settled_at),
+      ).toThrow(/UNIQUE/);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the store step guards itself: a repeated settling is a quiet no-op, and an intent not completed Positive stores none", async () => {
+    // `endChain` calls this only on a Positive end and only once per claim; these call it
+    // directly, so each of its own two guards is checked without the chain's in front of it.
+    const path = newDatabasePath();
+    await onStore(path, (store) =>
+      confirmRun(store, path, { attemptId: "att-1" }),
+    );
+    const before = new Database(path);
+    const settledAt = (
+      before
+        .query(`SELECT source_settled_at FROM findings WHERE id = 'F-1'`)
+        .get() as { source_settled_at: number }
+    ).source_settled_at;
+    before.close();
+    const read = await Effect.runPromise(
+      Effect.gen(function* () {
+        const operations = yield* makeFindingOperations({
+          appendEvent: () => Effect.void,
+        });
+        const replayed = yield* operations.storeConfirmedFinding({
+          intentId: INTENT,
+          settledAt,
+        });
+        yield* raw(
+          path,
+          `UPDATE intents SET status = 'completed_negative' WHERE id = ?`,
+          INTENT,
+        );
+        const negative = yield* operations.storeConfirmedFinding({
+          intentId: INTENT,
+          settledAt: settledAt + 1,
+        });
+        return { replayed, negative };
+      }).pipe(Effect.provide(sqliteLayer(path)), Effect.orDie),
+    );
+    expect(read.replayed).toBeUndefined();
+    expect(read.negative).toBeUndefined();
+    const db = new Database(path);
+    try {
+      expect(
+        (db.query(`SELECT count(*) AS n FROM findings`).get() as { n: number })
+          .n,
+      ).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an exploration intent, and a finding intent that completed Negative, store none", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        const exploration = yield* confirmRun(store, path, {
+          attemptId: "att-1",
+          kind: "exploration",
+        });
+        const negative = yield* confirmRun(store, path, {
+          attemptId: "att-2",
+          intentId: "intent-2",
+          status: "completed_negative",
+        });
+        return {
+          exploration: exploration.ended.findingId,
+          negative: negative.ended.findingId,
+          summaries: yield* store.findingSummaries(T),
+        };
+      }),
+    );
+    expect(read.exploration).toBeUndefined();
+    expect(read.negative).toBeUndefined();
+    expect(read.summaries).toEqual([]);
+  });
+
+  test("reopened and confirmed again, the same intent makes a second finding: duplicates are allowed", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* confirmRun(store, path, { attemptId: "att-1" });
+        yield* store.reopenIntent(HOST, INTENT);
+        yield* Effect.sleep("3 millis");
+        const again = yield* confirmRun(store, path, {
+          attemptId: "att-2",
+          run: 2,
+          caidoIds: ["6001"],
+        });
+        return {
+          again: again.ended.findingId,
+          summaries: (yield* store.findingSummaries(T)).map((each) => [
+            each.findingId,
+            each.sourceAttemptId,
+          ]),
+          second: yield* store.findingDetail(T, "F-2"),
+        };
+      }),
+    );
+    expect(read.again).toBe("F-2");
+    expect(read.summaries).toEqual([
+      ["F-1", "att-1"],
+      ["F-2", "att-2"],
+    ]);
+    // The second rests on its own run's positive only.
+    expect(read.second?.shown.evidenceIds).toEqual(["6001"]);
+  });
+});
+
+describe("update_finding: the revision moves only on report-relevant content", () => {
+  const update = (
+    store: Store,
+    over: Partial<Parameters<Store["updateFinding"]>[1]> = {},
+    caller: RoundCaller = round("rnd-1"),
+  ) =>
+    store.updateFinding(caller, {
+      operationId: "op-u1",
+      findingId: "F-1",
+      baseRevision: 1,
+      limitations: "Only issued invoices are returned; drafts answer 404.",
+      whatChanged: "Limitation added from obs-2.",
+      ...over,
+    });
+
+  test("a change makes revision 2, written by the planner with its round; a no-op makes none; a replay answers the first call", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* confirmRun(store, path, { attemptId: "att-1" });
+        yield* openRound(store, "rnd-1");
+        const first = yield* update(store);
+        const replay = yield* update(store);
+        const noop = yield* update(store, {
+          operationId: "op-u2",
+          baseRevision: 2,
+          whatChanged: "Nothing new.",
+        });
+        const detail = yield* store.findingDetail(T, "F-1");
+        const old = yield* store.findingDetail(T, "F-1", 1);
+        return {
+          first,
+          replay,
+          noop,
+          detail,
+          old: old?.shown,
+          events: yield* findingEvents(store),
+        };
+      }),
+    );
+    expect(read.first).toEqual({
+      findingId: "F-1",
+      revision: 2,
+      changed: true,
+      replayed: false,
+    });
+    expect(read.replay).toEqual({ ...read.first, replayed: true });
+    expect(read.noop).toEqual({
+      findingId: "F-1",
+      revision: 2,
+      changed: false,
+      replayed: false,
+    });
+    expect(read.detail?.finding.revision).toBe(2);
+    expect(read.detail?.shown).toMatchObject({
+      revision: 2,
+      claim: CLAIM,
+      limitations: "Only issued invoices are returned; drafts answer 404.",
+      author: "planner",
+      roundId: "rnd-1",
+      harnessSessionId: "ses_rnd-1",
+      whatChanged: "Limitation added from obs-2.",
+    });
+    expect(read.detail?.history.map((each) => each.revision)).toEqual([2, 1]);
+    // The old revision opens as it was.
+    expect(read.old).toMatchObject({ revision: 1, limitations: null });
+    expect(read.events).toEqual(["finding.stored:F-1", "finding.updated:F-1"]);
+  });
+
+  test("a base revision that is not current is refused naming the current one, and nothing is overwritten", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* confirmRun(store, path, { attemptId: "att-1" });
+        yield* openRound(store, "rnd-1");
+        yield* update(store);
+        const stale = yield* refusalOf(
+          update(store, {
+            operationId: "op-u3",
+            baseRevision: 1,
+            limitations: "Something else.",
+          }),
+        );
+        return { stale, detail: yield* store.findingDetail(T, "F-1") };
+      }),
+    );
+    expect(read.stale.reason).toBe("base_revision");
+    expect(read.stale.current).toBe(2);
+    expect(read.stale.detail).toContain("is at revision 2");
+    expect(read.stale.detail).toContain("nothing was recorded");
+    expect(read.stale.detail).toContain('read_finding("F-1")');
+    expect(read.detail?.finding.revision).toBe(2);
+    expect(read.detail?.shown.limitations).toBe(
+      "Only issued invoices are returned; drafts answer 404.",
+    );
+  });
+
+  test("every other refusal says what was wrong and records nothing", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        const { observationId } = yield* confirmRun(store, path, {
+          attemptId: "att-1",
+        });
+        yield* openRound(store, "rnd-1");
+        const conflictFirst = yield* update(store, { operationId: "op-c" });
+        const conflict = yield* refusalOf(
+          update(store, {
+            operationId: "op-c",
+            baseRevision: 2,
+            limitations: "Different.",
+          }),
+        );
+        const unknown = yield* refusalOf(
+          update(store, { operationId: "op-x", findingId: "F-9" }),
+        );
+        const badObservation = yield* refusalOf(
+          update(store, {
+            operationId: "op-o",
+            baseRevision: 2,
+            observationIds: [observationId, "obs-nope"],
+          }),
+        );
+        const badEvidence = yield* refusalOf(
+          update(store, {
+            operationId: "op-e",
+            baseRevision: 2,
+            evidenceIds: ["5010", "9999"],
+          }),
+        );
+        const emptyObservations = yield* refusalOf(
+          update(store, {
+            operationId: "op-eo",
+            baseRevision: 2,
+            observationIds: [],
+          }),
+        );
+        const blank = yield* refusalOf(
+          update(store, {
+            operationId: "op-b",
+            baseRevision: 2,
+            claim: "   ",
+          }),
+        );
+        const noWhat = yield* refusalOf(
+          update(store, {
+            operationId: "op-w",
+            baseRevision: 2,
+            impact: "Reads totals.",
+            whatChanged: " ",
+          }),
+        );
+        const superseded = yield* refusalOf(
+          update(
+            store,
+            { operationId: "op-f", baseRevision: 2, impact: "X." },
+            round("rnd-1", 7),
+          ),
+        );
+        const elsewhere = yield* refusalOf(
+          update(
+            store,
+            { operationId: "op-r", baseRevision: 2, impact: "X." },
+            round("rnd-nope"),
+          ),
+        );
+        yield* store.withdrawFinding(T, "F-1", "A duplicate of F-0.");
+        const withdrawn = yield* refusalOf(
+          update(store, {
+            operationId: "op-wd",
+            baseRevision: 2,
+            impact: "Reads totals.",
+          }),
+        );
+        return {
+          conflictFirst,
+          conflict,
+          unknown,
+          badObservation,
+          badEvidence,
+          emptyObservations,
+          blank,
+          noWhat,
+          superseded,
+          elsewhere,
+          withdrawn,
+          detail: yield* store.findingDetail(T, "F-1"),
+        };
+      }),
+    );
+    expect(read.conflictFirst.revision).toBe(2);
+    expect(read.conflict.reason).toBe("conflict");
+    expect(read.unknown.reason).toBe("unknown_finding");
+    expect(read.unknown.detail).toContain("list_findings");
+    expect(read.badObservation.reason).toBe("unknown_ids");
+    expect(read.badObservation.detail).toContain("obs-nope");
+    expect(read.badEvidence.reason).toBe("unknown_ids");
+    expect(read.badEvidence.detail).toContain("9999");
+    expect(read.badEvidence.detail).not.toContain("5010,");
+    expect(read.emptyObservations.reason).toBe("invalid");
+    expect(read.blank.reason).toBe("invalid");
+    expect(read.noWhat.reason).toBe("invalid");
+    expect(read.superseded.reason).toBe("stale");
+    expect(read.elsewhere.reason).toBe("unauthorized");
+    expect(read.withdrawn.reason).toBe("withdrawn");
+    expect(read.withdrawn.detail).toContain("A duplicate of F-0.");
+    for (const each of [
+      read.conflict,
+      read.unknown,
+      read.badObservation,
+      read.badEvidence,
+      read.emptyObservations,
+      read.blank,
+      read.noWhat,
+      read.superseded,
+      read.elsewhere,
+      read.withdrawn,
+    ])
+      expect(each.detail.toLowerCase()).toContain("nothing was recorded");
+    // Only the first update made a revision.
+    expect(read.detail?.finding.revision).toBe(2);
+    expect(read.detail?.history.map((each) => each.revision)).toEqual([2, 1]);
+  });
+
+  test("a round that has settled may not update", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* confirmRun(store, path, { attemptId: "att-1" });
+        yield* openRound(store, "rnd-1");
+        yield* store.settleRound("rnd-1", "settled", { _tag: "supervisor" });
+        return yield* refusalOf(update(store));
+      }),
+    );
+    expect(read.reason).toBe("stale");
+  });
+});
+
+describe("withdrawal and the report's state", () => {
+  test("withdrawal is not a revision and leaves a current report current; a revision makes it stale; no un-withdraw", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* confirmRun(store, path, { attemptId: "att-1" });
+        yield* store.recordReport({
+          findingId: "F-1",
+          sourceRevision: 1,
+          content: "## Report\nBody.",
+        });
+        const fresh = (yield* store.findingSummaries(T))[0]?.report;
+        yield* openRound(store, "rnd-1");
+        yield* store.updateFinding(round("rnd-1"), {
+          operationId: "op-u1",
+          findingId: "F-1",
+          baseRevision: 1,
+          impact: "Reads another account's totals.",
+          whatChanged: "Impact written.",
+        });
+        const stale = (yield* store.findingSummaries(T))[0]?.report;
+        yield* store.recordReport({
+          findingId: "F-1",
+          sourceRevision: 2,
+          content: "## Report v2",
+          needsOperator: true,
+          reviewNotes: "Returned three times.",
+        });
+        const flagged = yield* store.findingsForTarget(T);
+        const blank = yield* refusalOf(store.withdrawFinding(T, "F-1", "  "));
+        yield* store.withdrawFinding(T, "F-1", "Known issue #4502.");
+        const twice = yield* refusalOf(
+          store.withdrawFinding(T, "F-1", "Again."),
+        );
+        const unknown = yield* refusalOf(
+          store.withdrawFinding(T, "F-7", "Why."),
+        );
+        const after = yield* store.findingsForTarget(T);
+        const detail = yield* store.findingDetail(T, "F-1");
+        return {
+          fresh,
+          stale,
+          flagged,
+          blank,
+          twice,
+          unknown,
+          after,
+          detail,
+          events: yield* findingEvents(store),
+        };
+      }),
+    );
+    expect(read.fresh).toEqual({
+      state: "current",
+      sourceRevision: 1,
+      needsOperator: false,
+    });
+    expect(read.stale).toEqual({
+      state: "stale",
+      sourceRevision: 1,
+      needsOperator: false,
+    });
+    expect(read.flagged.needsYou).toBe(1);
+    expect(read.flagged.findings[0]?.report).toEqual({
+      state: "current",
+      sourceRevision: 2,
+      needsOperator: true,
+    });
+    expect(read.blank.reason).toBe("invalid");
+    expect(read.twice.reason).toBe("withdrawn");
+    expect(read.unknown.reason).toBe("unknown_finding");
+    // Withdrawn: the revision and the report's state are as they were; a withdrawn
+    // finding needs nobody.
+    expect(read.after.needsYou).toBe(0);
+    expect(read.after.findings[0]).toMatchObject({
+      revision: 2,
+      withdrawReason: "Known issue #4502.",
+      report: { state: "current", sourceRevision: 2 },
+    });
+    expect(read.after.findings[0]?.withdrawnAt).not.toBeNull();
+    expect(read.detail?.history.map((each) => each.revision)).toEqual([2, 1]);
+    expect(read.detail?.report).toMatchObject({
+      sourceRevision: 2,
+      content: "## Report v2",
+      needsOperator: true,
+      reviewNotes: "Returned three times.",
+    });
+    expect(read.events).toEqual([
+      "finding.stored:F-1",
+      "finding.updated:F-1",
+      "finding.withdrawn:F-1",
+    ]);
+  });
+
+  test("the page lists what needs the operator first, then newest; the detail carries markers with the confirming worker's results", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* confirmRun(store, path, { attemptId: "att-1" });
+        yield* raw(
+          path,
+          `INSERT INTO finding_intent_markers (intent_id, position, kind, text) VALUES
+             (?, 0, 'present', 'alice reads bob''s invoice'),
+             (?, 1, 'absent', 'a 403'),
+             (?, 2, 'negative_control', 'alice reads her own')`,
+          "intent-2",
+          "intent-2",
+          "intent-2",
+        );
+        yield* confirmRun(store, path, {
+          attemptId: "att-2",
+          intentId: "intent-2",
+        });
+        yield* confirmRun(store, path, {
+          attemptId: "att-3",
+          intentId: "intent-3",
+        });
+        yield* store.recordReport({
+          findingId: "F-1",
+          sourceRevision: 1,
+          content: "Flagged.",
+          needsOperator: true,
+        });
+        return {
+          page: yield* store.findingsForTarget(T),
+          detail: yield* store.findingDetail(T, "F-2"),
+          noRevision: yield* store.findingDetail(T, "F-2", 9),
+          otherTarget: yield* store.findingDetail("other", "F-2"),
+        };
+      }),
+    );
+    expect(read.page.findings.map((each) => each.findingId)).toEqual([
+      "F-1",
+      "F-3",
+      "F-2",
+    ]);
+    expect(read.page.needsYou).toBe(1);
+    expect(read.detail?.markers).toEqual([
+      {
+        kind: "present",
+        text: "alice reads bob's invoice",
+        result: "observed",
+        note: "req 5012",
+      },
+      { kind: "absent", text: "a 403", result: null, note: null },
+      {
+        kind: "negative_control",
+        text: "alice reads her own",
+        result: "observed",
+        note: null,
+      },
+    ]);
+    expect(read.detail?.attempts).toEqual([
+      expect.objectContaining({
+        attemptId: "att-2",
+        number: 1,
+        verdict: "positive",
+        worker: "pi-main · gpt-5.6-luna",
+      }),
+    ]);
+    expect(read.noRevision).toBeUndefined();
+    expect(read.otherTarget).toBeUndefined();
+  });
+});

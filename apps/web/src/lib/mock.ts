@@ -31,6 +31,7 @@ export const previewCounts: TargetCounts = {
   assets: 37,
   events: 212,
   waitingConstraints: 0,
+  findingsNeedYou: 0,
 };
 
 /**
@@ -173,7 +174,7 @@ export interface NavItem {
    * `Target.svelte` draws on a page that says "Placeholder content" on it.
    */
   readonly placeholderRows?: number;
-  /** Only Blockers and Findings may demand attention. */
+  /** Only Blockers demands attention; Findings' count is muted (findings loop F6a). */
   readonly attention?: boolean;
 }
 
@@ -200,13 +201,9 @@ export const navGroups: ReadonlyArray<{
       // The rules agents are given per node of the surface tree (surface tree ST3b-2):
       // beside Facts, with the count of those that wait for the operator.
       { id: "constraints", label: "Constraints", icon: "constraints" },
-      {
-        id: "findings",
-        label: "Findings",
-        icon: "findings",
-        placeholderRows: 2,
-        attention: true,
-      },
+      // What finding intents confirmed (A13, findings loop F6a): a real page, with a muted
+      // count of findings whose report needs the operator; one behind its finding is not.
+      { id: "findings", label: "Findings", icon: "findings" },
       { id: "observations", label: "Observations", icon: "observations" },
       { id: "assets", label: "Assets", icon: "assets" },
       {

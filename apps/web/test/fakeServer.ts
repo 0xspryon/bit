@@ -37,6 +37,9 @@ import {
   goalGlance,
   claudeCodeToolName,
   type FactsView,
+  type FindingDetailView,
+  type FindingsView,
+  FindingNotFound,
   type GoalReadsView,
   type ConstraintsView,
 } from "@bit/contracts";
@@ -450,6 +453,7 @@ export const targetCounts = (
   assets: 5,
   events: 6,
   waitingConstraints: 0,
+  findingsNeedYou: 0,
   ...over,
 });
 
@@ -1827,6 +1831,55 @@ export class FakeServer implements ServerClient {
       refusal: null,
     } satisfies AgentDeletePlan);
 
+  /** The target's findings (findings loop F6a): a test replaces the list or its pages. */
+  findingsPage: FindingsView = { findings: [], needsYou: 0 };
+  /** One finding's page by id; one not here answers `FindingNotFound`. */
+  findingPages = new Map<string, FindingDetailView>();
+  onFindings: (
+    ...args: Parameters<ServerClient["findings"]>
+  ) => Answer<"findings"> = () => ok(this.findingsPage);
+  onFinding: (
+    ...args: Parameters<ServerClient["finding"]>
+  ) => Answer<"finding"> = (_baseUrl, _targetId, findingId, revision) => {
+    const page = this.findingPages.get(findingId);
+    if (page === undefined)
+      return refused(
+        new FindingNotFound({
+          findingId,
+          detail: `${findingId} is not a finding of this target.`,
+        }),
+      );
+    if (revision === undefined) return ok(page);
+    const shown = page.history.find((each) => each.revision === revision);
+    return shown === undefined
+      ? refused(
+          new FindingNotFound({
+            findingId,
+            detail: `${findingId} has no revision ${String(revision)}.`,
+          }),
+        )
+      : ok({ ...page, shown });
+  };
+  onWithdrawFinding: (
+    ...args: Parameters<ServerClient["withdrawFinding"]>
+  ) => Answer<"withdrawFinding"> = (_baseUrl, _targetId, findingId, reason) => {
+    const page = this.findingPages.get(findingId);
+    if (page === undefined)
+      return refused(
+        new FindingNotFound({ findingId, detail: "No such finding." }),
+      );
+    const next: FindingDetailView = {
+      ...page,
+      finding: {
+        ...page.finding,
+        withdrawnAt: 1_800_000_000_000,
+        withdrawReason: reason,
+      },
+    };
+    this.findingPages.set(findingId, next);
+    return ok(next);
+  };
+
   /** The target's facts page (findings loop F2): a test replaces it, or its writes. */
   factsPage: FactsView = {
     targetId: "acme-corp",
@@ -2509,6 +2562,12 @@ export class FakeServer implements ServerClient {
     this.record("agentDeletePlan", args, () => this.onAgentDeletePlan(...args));
   deleteAgent = (...args: Parameters<ServerClient["deleteAgent"]>) =>
     this.record("deleteAgent", args, () => this.onDeleteAgent(...args));
+  findings = (...args: Parameters<ServerClient["findings"]>) =>
+    this.record("findings", args, () => this.onFindings(...args));
+  finding = (...args: Parameters<ServerClient["finding"]>) =>
+    this.record("finding", args, () => this.onFinding(...args));
+  withdrawFinding = (...args: Parameters<ServerClient["withdrawFinding"]>) =>
+    this.record("withdrawFinding", args, () => this.onWithdrawFinding(...args));
   facts = (...args: Parameters<ServerClient["facts"]>) =>
     this.record("facts", args, () => this.onFacts(...args));
   writeFact = (...args: Parameters<ServerClient["writeFact"]>) =>

@@ -55,6 +55,15 @@ const INVENTORY: readonly (readonly [string, Place])[] = [
     "/t/acme-corp/findings",
     { kind: "section", targetId: T, section: "findings" },
   ],
+  // One finding's page, and an old revision of it read-only (findings loop F6a).
+  [
+    "/t/acme-corp/findings/F-6",
+    { kind: "finding", targetId: T, findingId: "F-6" },
+  ],
+  [
+    "/t/acme-corp/findings/F-6?revision=2",
+    { kind: "finding", targetId: T, findingId: "F-6", revision: 2 },
+  ],
   [
     "/t/acme-corp/goals/goal_1",
     { kind: "goal", targetId: T, goalId: "goal_1", tab: "overview" },
@@ -877,5 +886,16 @@ describe("the open goal-agent session on the Chat tab (slice 6a)", () => {
         "/t/acme/goals/goal_1/chat?session=gas_2",
       ),
     ).toBe("replace");
+  });
+});
+
+describe("a finding's revision in the address (findings loop F6a)", () => {
+  test("a revision that is not a whole number from 1 is the finding as it is", () => {
+    for (const asked of ["0", "-1", "x", "1.5", ""])
+      expect(parsePath(`/t/acme-corp/findings/F-6?revision=${asked}`)).toEqual({
+        kind: "finding",
+        targetId: T,
+        findingId: "F-6",
+      });
   });
 });

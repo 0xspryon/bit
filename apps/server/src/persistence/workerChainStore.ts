@@ -126,6 +126,15 @@ const EventRow = Schema.Struct({
 /** The chain operations, on the target's one connection. */
 export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
+  /**
+   * Stores revision 1 of a finding for a finding intent this transaction completed
+   * Positive (findings loop F6a, `findingStore.ts`): its one call site is {@link endChain}.
+   * Answers the finding's id, or `undefined` when nothing was stored.
+   */
+  readonly storeConfirmedFinding: (input: {
+    readonly intentId: string;
+    readonly settledAt: number;
+  }) => Effect.Effect<string | undefined, DatabaseError>;
 }) {
   const sql = yield* SqlClient.SqlClient;
 
@@ -410,7 +419,18 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
             payload: { attemptId: input.heldBy, ...input.payload },
             at,
           });
-        return { targetId: row.target_id, goalId: row.goal_id };
+        // A finding intent confirmed (findings loop F6a): its finding is stored in this
+        // transaction, so a settling and its finding commit together or not at all — and
+        // only here, where the UPDATE above moved the intent out of `claimed`, so a replay
+        // of this step (refused `not_held` above) can never store a second one.
+        const findingId =
+          input.status === "completed_positive"
+            ? yield* deps.storeConfirmedFinding({
+                intentId: input.intentId,
+                settledAt: at,
+              })
+            : undefined;
+        return { targetId: row.target_id, goalId: row.goal_id, findingId };
       }),
     );
   });

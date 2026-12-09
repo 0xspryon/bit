@@ -54,6 +54,8 @@ Every intent has a kind, fixed when you create it, and one tool creates each:
   worker before you write intents that depend on it.
 All three count against this round's limit, and what this protocol says of
 create_exploration_intent's limit, approval and workers holds for each.
+When an observation changes what a finding claims or where it stops holding, qualify
+the finding with update_finding.
 
 HOW TO WORK
 

@@ -100,6 +100,8 @@ CREATE INDEX planner_questions_goal_idx ON planner_questions(goal_id, state)
 CREATE INDEX planner_questions_round_idx ON planner_questions(round_id)
 ## index planner_rounds_goal_idx (on planner_rounds)
 CREATE INDEX planner_rounds_goal_idx ON planner_rounds(goal_id, status)
+## index reports_by_finding (on reports)
+CREATE INDEX reports_by_finding ON reports (finding_id, created_at)
 ## index round_drafts_round_idx (on round_drafts)
 CREATE INDEX round_drafts_round_idx ON round_drafts(round_id, stage, created_at)
 ## index round_notes_note_idx (on round_notes)
@@ -174,6 +176,10 @@ CREATE TABLE facts ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, body TEXT NOT
 CREATE TABLE finding_intent_links ( finding_intent_id TEXT NOT NULL REFERENCES intents(id), exploration_intent_id TEXT NOT NULL REFERENCES intents(id), position INTEGER NOT NULL, PRIMARY KEY (finding_intent_id, position), UNIQUE (finding_intent_id, exploration_intent_id) )
 ## table finding_intent_markers (on finding_intent_markers)
 CREATE TABLE finding_intent_markers ( intent_id TEXT NOT NULL REFERENCES intents(id), position INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('present', 'absent', 'negative_control')), text TEXT NOT NULL CHECK (length(text) > 0), PRIMARY KEY (intent_id, position) )
+## table finding_revisions (on finding_revisions)
+CREATE TABLE finding_revisions ( finding_id TEXT NOT NULL REFERENCES findings(id), revision INTEGER NOT NULL CHECK (revision > 0), claim TEXT NOT NULL CHECK (length(trim(claim)) > 0), impact TEXT, limitations TEXT, observation_ids TEXT NOT NULL, evidence_ids TEXT NOT NULL, author TEXT NOT NULL CHECK (author IN ('bit', 'planner')), round_id TEXT, harness_session_id TEXT, caller_scope TEXT, operation_id TEXT, what_changed TEXT NOT NULL CHECK (length(trim(what_changed)) > 0), created_at INTEGER NOT NULL, PRIMARY KEY (finding_id, revision), CHECK ((author = 'planner') = (round_id IS NOT NULL)) )
+## table findings (on findings)
+CREATE TABLE findings ( id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE CHECK (number > 0), target_id TEXT NOT NULL, source_goal_id TEXT NOT NULL REFERENCES goals(id), source_intent_id TEXT NOT NULL REFERENCES intents(id), source_attempt_id TEXT REFERENCES attempts(id), source_settled_at INTEGER NOT NULL, revision INTEGER NOT NULL CHECK (revision > 0), created_at INTEGER NOT NULL, withdrawn_at INTEGER, withdraw_reason TEXT, CHECK (id = 'F-' || number), CHECK ((withdrawn_at IS NULL) = (withdraw_reason IS NULL)), CHECK (withdraw_reason IS NULL OR length(trim(withdraw_reason)) > 0), UNIQUE (source_intent_id, source_settled_at) )
 ## table goal_critical_actions (on goal_critical_actions)
 CREATE TABLE goal_critical_actions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, goal_session_id TEXT NOT NULL REFERENCES goal_sessions(id), kind TEXT NOT NULL CHECK (kind IN ('message', 'stop')), attempt_id TEXT NOT NULL REFERENCES attempts(id), intent_id TEXT NOT NULL REFERENCES intents(id), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT, why TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'read_only', 'denied', 'dismissed', 'withdrawn')), outcome TEXT, requested_at INTEGER NOT NULL, settled_at INTEGER, claim TEXT CHECK (claim IS NULL OR claim IN ('approving', 'stopping')), claimed_at INTEGER, agent_told_at INTEGER, CHECK ((kind = 'message') = (message IS NOT NULL)), CHECK ((state = 'pending') = (settled_at IS NULL)), UNIQUE (caller_scope, operation_id) )
 ## table goal_defaults (on goal_defaults)
@@ -222,6 +228,8 @@ CREATE TABLE planner_question_answers ( id TEXT PRIMARY KEY, question_id TEXT NO
 CREATE TABLE planner_questions ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, number INTEGER NOT NULL CHECK (number >= 1), round_id TEXT NOT NULL REFERENCES planner_rounds(id), stage INTEGER NOT NULL CHECK (stage >= 1), caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), question TEXT NOT NULL CHECK (length(question) > 0), suggested_answers TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL, intent_ids TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'withdrawn')), asked_at INTEGER NOT NULL, UNIQUE (goal_id, number) )
 ## table planner_rounds (on planner_rounds)
 CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, status TEXT NOT NULL, write_fence INTEGER NOT NULL DEFAULT 0, harness_session_id TEXT, harness_instance_id TEXT, provider_id TEXT, model_id TEXT, started_at_sequence INTEGER NOT NULL, budget INTEGER NOT NULL, disposition TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, disposition_rationale TEXT , chain TEXT, nothing_new INTEGER CHECK (nothing_new IN (0, 1)), nothing_new_streak INTEGER NOT NULL DEFAULT 0, ended_at_sequence INTEGER, started_by TEXT CHECK (started_by IS NULL OR started_by IN ('plan_next', 'goal_agent', 'heartbeat', 'intent_completed')), started_for TEXT, nothing_new_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (nothing_new_in_flight IN (0, 1)), briefed_at_sequence INTEGER, briefed_at INTEGER, wind_down_at INTEGER, wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed')), wind_down_message TEXT, force_stopped_at INTEGER)
+## table reports (on reports)
+CREATE TABLE reports ( id TEXT PRIMARY KEY, finding_id TEXT NOT NULL REFERENCES findings(id), source_revision INTEGER NOT NULL CHECK (source_revision > 0), content TEXT NOT NULL, review_notes TEXT, needs_operator INTEGER NOT NULL DEFAULT 0 CHECK (needs_operator IN (0, 1)), created_at INTEGER NOT NULL, FOREIGN KEY (finding_id, source_revision) REFERENCES finding_revisions(finding_id, revision) )
 ## table retired_prompt_edits (on retired_prompt_edits)
 CREATE TABLE retired_prompt_edits ( target_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('definition', 'brief')), record_id TEXT NOT NULL, role TEXT, description TEXT, opening TEXT, follow_up TEXT, resume TEXT, text TEXT, archived INTEGER NOT NULL DEFAULT 0, written_at INTEGER, PRIMARY KEY (target_id, kind, record_id) )
 ## table round_drafts (on round_drafts)
@@ -559,6 +567,33 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   kind TEXT notnull=1 default=- pk=0
   position INTEGER notnull=1 default=- pk=2
   text TEXT notnull=1 default=- pk=0
+## columns finding_revisions
+  author TEXT notnull=1 default=- pk=0
+  caller_scope TEXT notnull=0 default=- pk=0
+  claim TEXT notnull=1 default=- pk=0
+  created_at INTEGER notnull=1 default=- pk=0
+  evidence_ids TEXT notnull=1 default=- pk=0
+  finding_id TEXT notnull=1 default=- pk=1
+  harness_session_id TEXT notnull=0 default=- pk=0
+  impact TEXT notnull=0 default=- pk=0
+  limitations TEXT notnull=0 default=- pk=0
+  observation_ids TEXT notnull=1 default=- pk=0
+  operation_id TEXT notnull=0 default=- pk=0
+  revision INTEGER notnull=1 default=- pk=2
+  round_id TEXT notnull=0 default=- pk=0
+  what_changed TEXT notnull=1 default=- pk=0
+## columns findings
+  created_at INTEGER notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  number INTEGER notnull=1 default=- pk=0
+  revision INTEGER notnull=1 default=- pk=0
+  source_attempt_id TEXT notnull=0 default=- pk=0
+  source_goal_id TEXT notnull=1 default=- pk=0
+  source_intent_id TEXT notnull=1 default=- pk=0
+  source_settled_at INTEGER notnull=1 default=- pk=0
+  target_id TEXT notnull=1 default=- pk=0
+  withdraw_reason TEXT notnull=0 default=- pk=0
+  withdrawn_at INTEGER notnull=0 default=- pk=0
 ## columns goal_critical_actions
   agent_told_at INTEGER notnull=0 default=- pk=0
   attempt_id TEXT notnull=1 default=- pk=0
@@ -850,6 +885,14 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   wind_down_message TEXT notnull=0 default=- pk=0
   wind_down_why TEXT notnull=0 default=- pk=0
   write_fence INTEGER notnull=1 default=0 pk=0
+## columns reports
+  content TEXT notnull=1 default=- pk=0
+  created_at INTEGER notnull=1 default=- pk=0
+  finding_id TEXT notnull=1 default=- pk=0
+  id TEXT notnull=0 default=- pk=1
+  needs_operator INTEGER notnull=1 default=0 pk=0
+  review_notes TEXT notnull=0 default=- pk=0
+  source_revision INTEGER notnull=1 default=- pk=0
 ## columns retired_prompt_edits
   archived INTEGER notnull=1 default=0 pk=0
   description TEXT notnull=0 default=- pk=0
@@ -1098,6 +1141,16 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
 ## structure finding_intent_markers
   index sqlite_autoindex_finding_intent_markers_1 unique=1 origin=pk partial=0 cols=intent_id/asc/BINARY/key|position/asc/BINARY/key|rowid/asc/BINARY/incl
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+## structure finding_revisions
+  index sqlite_autoindex_finding_revisions_1 unique=1 origin=pk partial=0 cols=finding_id/asc/BINARY/key|revision/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk finding_id -> findings.id update=NO ACTION delete=NO ACTION match=NONE
+## structure findings
+  index sqlite_autoindex_findings_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_findings_2 unique=1 origin=u partial=0 cols=number/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_findings_3 unique=1 origin=u partial=0 cols=source_intent_id/asc/BINARY/key|source_settled_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk source_attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk source_goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+  fk source_intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure goal_critical_actions
   index goal_critical_actions_attempt_idx unique=0 origin=c partial=0 cols=attempt_id/asc/BINARY/key|requested_at/asc/BINARY/key|rowid/asc/BINARY/incl
   index goal_critical_actions_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|state/asc/BINARY/key|rowid/asc/BINARY/incl
@@ -1219,6 +1272,12 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   index planner_rounds_goal_idx unique=0 origin=c partial=0 cols=goal_id/asc/BINARY/key|status/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_planner_rounds_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
+## structure reports
+  index reports_by_finding unique=0 origin=c partial=0 cols=finding_id/asc/BINARY/key|created_at/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_reports_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk finding_id -> finding_revisions.finding_id update=NO ACTION delete=NO ACTION match=NONE
+  fk source_revision -> finding_revisions.revision update=NO ACTION delete=NO ACTION match=NONE
+  fk finding_id -> findings.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure retired_prompt_edits
   index sqlite_autoindex_retired_prompt_edits_1 unique=1 origin=pk partial=0 cols=target_id/asc/BINARY/key|kind/asc/BINARY/key|record_id/asc/BINARY/key|rowid/asc/BINARY/incl
 ## structure round_drafts

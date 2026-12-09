@@ -247,6 +247,11 @@ export const REFUSAL_TAGS = new Set([
   // the server's sentence and shows what is there now.
   "FactNotFound",
   "FactMoveRefused",
+  // A finding the target does not hold, or a revision it never had, and a withdrawal refused
+  // — a blank reason, or one already withdrawn in another tab (findings loop F6a): the page
+  // says so in the server's sentence.
+  "FindingNotFound",
+  "FindingWithdrawRefused",
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
   // The same three for a constraint (surface tree ST3b-2): one that is no longer on the
@@ -927,6 +932,44 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.retireFact({ params: { targetId, factId } }),
+      ),
+    ),
+
+  /** A target's findings (findings loop F6a): needs the operator first, then newest. */
+  findings: (baseUrl: string, targetId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.findings({ params: { targetId } }),
+      ),
+    ),
+  /** One finding, current or (with `revision`) an old revision read-only (F6a). */
+  finding: (
+    baseUrl: string,
+    targetId: string,
+    findingId: string,
+    revision?: number,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.finding({
+          params: { targetId, findingId },
+          query: revision === undefined ? {} : { revision: String(revision) },
+        }),
+      ),
+    ),
+  /** The operator withdraws a finding with a reason (F6a): not a revision, no undo. */
+  withdrawFinding: (
+    baseUrl: string,
+    targetId: string,
+    findingId: string,
+    reason: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.withdrawFinding({
+          params: { targetId, findingId },
+          payload: { reason },
+        }),
       ),
     ),
 

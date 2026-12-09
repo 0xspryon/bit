@@ -695,6 +695,8 @@ describe("the tool surface matches the authority", () => {
       "create_exploration_intent",
       "create_fact_check_intent",
       "create_finding_intent",
+      // The target's findings (findings loop F6a); update_finding is the main agent's alone.
+      "list_findings",
       "list_harnesses",
       "list_intents",
       "list_observations",
@@ -707,6 +709,7 @@ describe("the tool surface matches the authority", () => {
       "read_constraints",
       "read_drafts",
       "read_facts",
+      "read_finding",
       "read_intent",
       "read_node_observations",
       "read_observation",
@@ -715,6 +718,7 @@ describe("the tool surface matches the authority", () => {
       "read_task",
       "record_round_disposition",
       "resolve_planner_note",
+      "update_finding",
     ]);
     // Steering and stopping a worker are the butler's (surface tree ST3b-1).
     expect(names).not.toContain("steer_attempt");
@@ -751,6 +755,8 @@ describe("the tool surface matches the authority", () => {
       "read_attempt",
       "read_constraints",
       "read_facts",
+      // One finding of the target, by id (findings loop F6a).
+      "read_finding",
       "read_intent",
       "read_node_observations",
       "read_observation",
@@ -759,6 +765,8 @@ describe("the tool surface matches the authority", () => {
       "record_observation",
     ]);
     expect(names).not.toContain("create_exploration_intent");
+    expect(names).not.toContain("list_findings");
+    expect(names).not.toContain("update_finding");
     expect(names).not.toContain("record_round_disposition");
   });
 
@@ -1706,6 +1714,7 @@ describe("a challenger stage's grant is its tool list", () => {
     const names = await toolNames(challengerUrl, challengerToken);
     expect(names).toEqual([
       "append_suggestion",
+      "list_findings",
       "list_intents",
       "list_observations",
       "list_open_questions",
@@ -1713,6 +1722,7 @@ describe("a challenger stage's grant is its tool list", () => {
       "read_constraints",
       "read_drafts",
       "read_facts",
+      "read_finding",
       "read_intent",
       "read_node_observations",
       "read_observation",
@@ -1725,6 +1735,7 @@ describe("a challenger stage's grant is its tool list", () => {
       "close_draft",
       "record_round_disposition",
       "record_observation",
+      "update_finding",
     ])
       expect(names).not.toContain(forbidden);
   });

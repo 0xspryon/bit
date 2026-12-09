@@ -959,6 +959,32 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       const [headline, body] = words[event.kind];
       return { ...base, kind: event.kind, headline, body, outcome: null };
     }
+    // A target's findings (findings loop F6a): each move in words, under its own kind, so a
+    // reader can re-read the findings on it.
+    case "finding.stored":
+      return {
+        ...base,
+        kind: event.kind,
+        headline: "Finding stored",
+        body: `Finding intent ${text(event.payload, "intentId")} was confirmed, and bit stored it as ${text(event.payload, "findingId")}: “${text(event.payload, "claim")}”`,
+        outcome: null,
+      };
+    case "finding.updated":
+      return {
+        ...base,
+        kind: event.kind,
+        headline: "Finding qualified",
+        body: `The main agent of round ${text(event.payload, "roundId")} wrote revision ${String(count(event.payload, "revision"))} of ${text(event.payload, "findingId")}: ${text(event.payload, "whatChanged")}`,
+        outcome: null,
+      };
+    case "finding.withdrawn":
+      return {
+        ...base,
+        kind: event.kind,
+        headline: "Finding withdrawn",
+        body: `The operator withdrew ${text(event.payload, "findingId")}: ${text(event.payload, "reason")}`,
+        outcome: null,
+      };
     // A goal's links to the goals it reads (surface tree ST4).
     case "goal.reads.linked":
     case "goal.reads.unlinked": {

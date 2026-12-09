@@ -1601,6 +1601,7 @@ describe("opening a target", () => {
       assets: 0,
       events: 0,
       waitingConstraints: 0,
+      findingsNeedYou: 0,
     });
     expect((response.body as { recoveries: unknown[] }).recoveries).toEqual([]);
   });
@@ -10926,6 +10927,160 @@ describe("a target's constraints (surface tree ST3b-2)", () => {
     }
     const unknown = await read(
       await signedIn("/targets/no-such-target/constraints"),
+    );
+    expect([unknown.status, unknown.body["_tag"]]).toEqual([
+      404,
+      "TargetNotFound",
+    ]);
+  });
+});
+
+describe("a target's findings (findings loop F6a)", () => {
+  const T = "findings-target";
+  const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, T), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, T), name: T, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    // Opened once, so the file and its tables exist before rows are written beside it.
+    expect((await signedIn(`/targets/${T}/findings`).then(read)).status).toBe(
+      200,
+    );
+    // Two findings as two confirmations stored them: F-1 at revision 2 with a report
+    // flagged for the operator, written from revision 2; F-2 with none.
+    const database = new Database(hunt());
+    try {
+      database.run(
+        `INSERT INTO goals (id, target_id, title, created_at)
+         VALUES ('g-1', ?, 'Invoices stay with their account', 1)`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, kind, status)
+         VALUES ('i-1', 'g-1', ?1, 'GET /invoices/{id} returns any invoice.', 1,
+                 'finding', 'completed_positive'),
+                ('i-2', 'g-1', ?1, 'PATCH /invoices/{id} edits any invoice.', 2,
+                 'finding', 'completed_positive')`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO findings (id, number, target_id, source_goal_id, source_intent_id,
+           source_settled_at, revision, created_at)
+         VALUES ('F-1', 1, ?1, 'g-1', 'i-1', 10, 2, 10),
+                ('F-2', 2, ?1, 'g-1', 'i-2', 20, 1, 20)`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO finding_revisions (finding_id, revision, claim, observation_ids,
+           evidence_ids, author, round_id, what_changed, created_at)
+         VALUES ('F-1', 1, 'GET /invoices/{id} returns any invoice.', '[]', '[]', 'bit',
+                 NULL, 'Confirmed.', 10),
+                ('F-1', 2, 'GET /invoices/{id} returns any issued invoice.', '[]', '[]',
+                 'planner', 'rnd-1', 'Drafts answer 404.', 15),
+                ('F-2', 1, 'PATCH /invoices/{id} edits any invoice.', '[]', '[]', 'bit',
+                 NULL, 'Confirmed.', 20)`,
+      );
+      database.run(
+        `INSERT INTO reports (id, finding_id, source_revision, content, needs_operator,
+           created_at)
+         VALUES ('rep-1', 'F-1', 2, '## F-1', 1, 16)`,
+      );
+    } finally {
+      database.close();
+    }
+  });
+
+  const findings = (path = "", options?: { method?: string; body?: unknown }) =>
+    signedIn(`/targets/${T}/findings${path}`, options).then(read);
+
+  test("the list puts what needs the operator first, and the target's counts carry it for the rail", async () => {
+    const listed = await findings();
+    expect(listed.status).toBe(200);
+    const view = listed.body as unknown as {
+      findings: { findingId: string; revision: number; report: unknown }[];
+      needsYou: number;
+    };
+    expect(view.findings.map((each) => each.findingId)).toEqual(["F-1", "F-2"]);
+    expect(view.needsYou).toBe(1);
+    expect(view.findings[0]?.report).toEqual({
+      state: "current",
+      sourceRevision: 2,
+      needsOperator: true,
+    });
+    const target = await signedIn(`/targets/${T}`).then(read);
+    expect(
+      (target.body as unknown as { counts: { findingsNeedYou: number } }).counts
+        .findingsNeedYou,
+    ).toBe(1);
+  });
+
+  test("one finding, an old revision read-only, and 404 for what the target does not hold", async () => {
+    const current = await findings("/F-1");
+    expect(current.status).toBe(200);
+    expect(current.body).toMatchObject({
+      finding: { findingId: "F-1", revision: 2 },
+      shown: { revision: 2, author: "planner", roundId: "rnd-1" },
+      report: { sourceRevision: 2, content: "## F-1", needsOperator: true },
+    });
+    const old = await findings("/F-1?revision=1");
+    expect(old.body).toMatchObject({
+      finding: { revision: 2 },
+      shown: { revision: 1, claim: "GET /invoices/{id} returns any invoice." },
+    });
+    for (const path of ["/F-9", "/F-1?revision=3", "/F-1?revision=x"]) {
+      const missing = await findings(path);
+      expect([missing.status, missing.body["_tag"]]).toEqual([
+        404,
+        "FindingNotFound",
+      ]);
+    }
+  });
+
+  test("withdrawal needs a reason, is not a revision, has no undo, and the rail stops counting it", async () => {
+    const blank = await findings("/F-1/withdraw", {
+      method: "POST",
+      body: { reason: "   " },
+    });
+    expect([blank.status, blank.body["_tag"]]).toEqual([
+      409,
+      "FindingWithdrawRefused",
+    ]);
+    const withdrawn = await findings("/F-1/withdraw", {
+      method: "POST",
+      body: { reason: "Known issue #4502." },
+    });
+    expect(withdrawn.status).toBe(200);
+    expect(withdrawn.body).toMatchObject({
+      finding: { revision: 2, withdrawReason: "Known issue #4502." },
+    });
+    const again = await findings("/F-1/withdraw", {
+      method: "POST",
+      body: { reason: "Again." },
+    });
+    expect([again.status, again.body["_tag"]]).toEqual([
+      409,
+      "FindingWithdrawRefused",
+    ]);
+    const missing = await findings("/F-9/withdraw", {
+      method: "POST",
+      body: { reason: "Why." },
+    });
+    expect(missing.status).toBe(404);
+    expect(
+      ((await findings()).body as unknown as { needsYou: number }).needsYou,
+    ).toBe(0);
+  });
+
+  test("the routes need a session, and a target that exists", async () => {
+    expect((await call(`/targets/${T}/findings`)).status).toBe(401);
+    const unknown = await read(
+      await signedIn("/targets/no-such-target/findings"),
     );
     expect([unknown.status, unknown.body["_tag"]]).toEqual([
       404,

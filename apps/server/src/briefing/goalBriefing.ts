@@ -44,6 +44,8 @@
  * sections, and a provider's prefix cache reuses only the framing before the briefing.
  */
 import {
+  findingIndexLine,
+  type FindingSummary,
   CONTESTED_MARK,
   constraintLines,
   constraintNodeLabel,
@@ -375,6 +377,8 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
   // waiting — the set a round started on this briefing takes. The notes are printed through
   // the target's own "Planner notes" brief.
   const operatorQuestions = yield* store.briefingQuestions(goalId);
+  // The target's findings (findings loop F6a): every goal's brief lists them all.
+  const findings = yield* store.findingSummaries(goal.targetId);
   const waitingNotes = yield* store.waitingNotes(goalId);
   const noteIds = options.noteIds;
   const operatorNotes =
@@ -639,6 +643,7 @@ export const buildGoalBriefing = Effect.fn("buildGoalBriefing")(function* (
     ...(runningNow.length === 0 ? {} : { runningNow }),
     ...(constraints === undefined ? {} : { constraints }),
     ...(untestedEndpoints === undefined ? {} : { untestedEndpoints }),
+    ...(findings.length === 0 ? {} : { findings }),
   };
 
   const form = { running: options.running ?? "detail" } as const;
@@ -759,11 +764,14 @@ export const renderGoalBriefing = (
         briefing.intents.filter((intent) => !listedAsSideQuest(intent)).length,
       ),
     );
-    lines.push(...renderFindingIntents(briefing.intents));
+    lines.push(
+      ...renderFindingIntents(briefing.intents, briefing.findings ?? []),
+    );
     lines.push(...renderFactChecks(briefing.intents));
     lines.push(...renderCompleted({ ...briefing, intents: exploration }));
     lines.push(...renderClosed(exploration));
   }
+  lines.push(...renderFindings(briefing.findings ?? []));
   lines.push(...renderSideQuests(briefing));
   lines.push(
     ...(options.running === "lines"
@@ -884,12 +892,13 @@ const foldedLine = (intent: GoalBriefingIntent, words: string): string =>
  * what backs it. A *not confirmed* says how many workers reached it: one "no" is weaker
  * than three. Absent when the goal has none.
  *
- * A confirmed finding intent names the positive observations it rests on. Its finding, the
- * finding's verification state and its report arrive with the findings store (F6): until
- * then there is nothing more to name, and nothing is invented.
+ * A confirmed finding intent names the positive observations it rests on, and the finding
+ * each confirmation stored with its report's state (findings loop F6a): one per confirmation,
+ * so a reopened and reconfirmed intent names two. Verification is not shown (v2).
  */
 const renderFindingIntents = (
   intents: readonly GoalBriefingIntent[],
+  stored: readonly FindingSummary[],
 ): readonly string[] => {
   const findings = intents.filter((intent) => intent.kind === "finding");
   if (findings.length === 0) return [];
@@ -906,8 +915,20 @@ const renderFindingIntents = (
       intent.result.observationIds.length > 0
         ? ` · confirmed by ${intent.result.observationIds.join(", ")}`
         : "";
+    const own = stored.filter(
+      (finding) => finding.sourceIntent.intentId === intent.intentId,
+    );
+    const named =
+      own.length === 0
+        ? ""
+        : ` → ${own
+            .map(
+              (finding) =>
+                `${finding.findingId}, ${finding.withdrawnAt === null ? SHORT_REPORT_WORDS[finding.report.state] : "withdrawn by the operator"}`,
+            )
+            .join("; ")}`;
     lines.push(
-      `${foldedLine(intent, intent.question)}${backing}${
+      `${foldedLine(intent, intent.question)}${backing}${named}${
         intent.linkedIntentIds === undefined ||
         intent.linkedIntentIds.length === 0
           ? ""
@@ -924,6 +945,43 @@ const renderFindingIntents = (
       );
   }
   return lines;
+};
+
+/** A report's state in the fewest words, for a finding intent's line: its finding's line has the rest. */
+const SHORT_REPORT_WORDS = {
+  none: "no report yet",
+  current: "report current",
+  stale: "report behind",
+} as const;
+
+/** The most findings a brief lists; the older rest are counted, with the read that lists them. */
+export const FINDINGS_IN_BRIEF = 30;
+
+/**
+ * The target's findings, one index line each (findings loop F6a): what every goal's finding
+ * intents confirmed, withdrawn ones included with the operator's reason, so no goal pursues
+ * a withdrawn one again. The newest {@link FINDINGS_IN_BRIEF}; the older rest are counted.
+ * Absent when the target has none.
+ */
+const renderFindings = (
+  findings: readonly FindingSummary[],
+): readonly string[] => {
+  if (findings.length === 0) return [];
+  const shown = findings.slice(-FINDINGS_IN_BRIEF);
+  const older = findings.length - shown.length;
+  return [
+    ``,
+    `## Findings (${String(findings.length)})`,
+    ``,
+    `What finding intents confirmed on this target, from any goal. A finding the operator withdrew stays listed with the reason: do not pursue it again. read_finding(finding_id) reads one whole.`,
+    ``,
+    ...shown.map(findingIndexLine),
+    ...(older === 0
+      ? []
+      : [
+          `- ${String(older)} older finding${older === 1 ? " is" : "s are"} not listed here: list_findings lists every one.`,
+        ]),
+  ];
 };
 
 /**

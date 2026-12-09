@@ -33,6 +33,8 @@
   import Assets from "./Assets.svelte";
   import AutoLoad from "./AutoLoad.svelte";
   import Facts from "./Facts.svelte";
+  import Finding from "./Finding.svelte";
+  import Findings from "./Findings.svelte";
   import Constraints from "./Constraints.svelte";
   import Goals from "./Goals.svelte";
   import PageFrame from "../components/PageFrame.svelte";
@@ -89,6 +91,12 @@
       <Facts {app} />
     {:else if app.navItem === "constraints"}
       <Constraints {app} />
+    {:else if app.navItem === "findings"}
+      {#if app.findings.openId === ""}
+        <Findings {app} />
+      {:else}
+        <Finding {app} />
+      {/if}
     {:else if app.navItem === "agent-sessions"}
       <AgentSessions {app} />
     {:else}

@@ -66,6 +66,13 @@ import {
   FactsView,
 } from "./facts";
 import {
+  FindingDetailView,
+  FindingNotFound,
+  FindingWithdrawal,
+  FindingWithdrawRefused,
+  FindingsView,
+} from "./findings";
+import {
   ConstraintApproval,
   ConstraintDraft,
   ConstraintEdit,
@@ -428,6 +435,11 @@ export const TargetCounts = Schema.Struct({
    * goal's butler sent on. The rail's count.
    */
   waitingConstraints: Schema.Int,
+  /**
+   * Live findings whose report was flagged as needing the operator (findings loop F6a):
+   * the rail's muted count. A report behind its finding does not count.
+   */
+  findingsNeedYou: Schema.Int,
 });
 export type TargetCounts = typeof TargetCounts.Type;
 
@@ -2595,6 +2607,45 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         error: [
           FactNotFound,
           FactMoveRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
+     * A target's findings (findings loop F6a): what its finding intents confirmed, needs the
+     * operator first, then newest; withdrawn ones included. `needsYou` is the rail's count.
+     */
+    HttpApiEndpoint.get("findings", "/targets/:targetId/findings", {
+      params: { targetId: Schema.String },
+      success: FindingsView,
+      error: [TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * One finding (findings loop F6a), at its current revision or, with `revision`, an old
+     * one shown read-only. A finding or revision this target does not hold is `404`.
+     */
+    HttpApiEndpoint.get("finding", "/targets/:targetId/findings/:findingId", {
+      params: { targetId: Schema.String, findingId: Schema.String },
+      query: { revision: Schema.optional(Schema.String) },
+      success: FindingDetailView,
+      error: [FindingNotFound, TargetNotFound, TargetUnavailable],
+    }),
+    /**
+     * The operator withdraws a finding, with a reason (findings loop F6a). Not a revision,
+     * and there is no un-withdraw. A blank reason, or a finding already withdrawn, is `409`;
+     * nothing changed. Answers the finding as it stands afterwards.
+     */
+    HttpApiEndpoint.post(
+      "withdrawFinding",
+      "/targets/:targetId/findings/:findingId/withdraw",
+      {
+        params: { targetId: Schema.String, findingId: Schema.String },
+        payload: FindingWithdrawal,
+        success: FindingDetailView,
+        error: [
+          FindingNotFound,
+          FindingWithdrawRefused,
           TargetNotFound,
           TargetUnavailable,
         ],

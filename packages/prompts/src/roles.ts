@@ -72,6 +72,11 @@
  * (`read_constraints`). Nobody but a worker and the operator writes one. The operator's
  * facts are read the same way (`read_facts`, surface tree ST4); only the operator writes one.
  *
+ * Findings (findings loop F6a) are the target's: the goal agent, the main agent and a
+ * challenger list them (`list_findings`), and they and a worker read one (`read_finding`).
+ * Only the main agent writes one, a new revision (`update_finding`); bit stores revision 1
+ * when a finding intent is confirmed, and the operator withdraws one.
+ *
  * Browser-safe: no imports beyond the contracts.
  */
 import type { PromptRole } from "@bit/contracts";
@@ -101,6 +106,9 @@ export const ROLE_TOOLS = {
     "read_node_observations",
     "read_ancestor_observations",
     "list_open_questions",
+    // The target's findings (findings loop F6a): read only.
+    "list_findings",
+    "read_finding",
   ],
   main: [
     "read_task",
@@ -126,6 +134,10 @@ export const ROLE_TOOLS = {
     "read_attempt",
     "read_constraints",
     "read_facts",
+    // The target's findings (findings loop F6a): the main agent alone qualifies one.
+    "list_findings",
+    "read_finding",
+    "update_finding",
   ],
   worker: [
     "read_task",
@@ -141,6 +153,8 @@ export const ROLE_TOOLS = {
     "read_node_observations",
     "read_ancestor_observations",
     "read_observation",
+    // One finding of the target, by id (findings loop F6a): no list, no write.
+    "read_finding",
     "end_attempt",
   ],
   challenger: [
@@ -158,6 +172,9 @@ export const ROLE_TOOLS = {
     "list_open_questions",
     "read_constraints",
     "read_facts",
+    // The target's findings (findings loop F6a): read only.
+    "list_findings",
+    "read_finding",
   ],
   triager: ["submit_verdict"],
   butler: [
