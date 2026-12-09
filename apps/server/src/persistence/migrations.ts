@@ -3709,6 +3709,115 @@ const reportReviewerRole = statements(
 );
 
 /**
+ * `0054`: **the report pipeline** (findings loop F6b-1).
+ *
+ * - **`report_submissions`**: one report a worker submitted on a finding intent
+ *   (`submit_report`), and where it stands: `received → triaging → reviewing → accepted |
+ *   returned | dismissed`, or `review_failed` waiting for the operator. Its id is the report
+ *   id the worker holds (`rpt_…`), and the row is its own receipt: `operation_key` (the
+ *   caller's scope, the tool and the operation id) is unique, `request_hash` says whether a
+ *   second call under it was the same input. `session_attempt_id` is the attempt that opened
+ *   the worker's harness session — a Resume reopens it under a new attempt — which is what
+ *   the dismissal and return counts are kept under. The fields are the worker's as sent:
+ *   short claim, impact and limitations, marker results with their request ids, the cited
+ *   requests, the body, and the proof files, copied at submission into `snapshot_folder`, a
+ *   folder bit owns, so a worker that edits its `proofs/` afterwards changes nothing that is
+ *   under review. `stage` is the stage the report is in or failed in, `stage_failures` the
+ *   runs of it that gave no verdict since it was entered (or re-run). `verdict_reason` is
+ *   the triager's dismissal or the reviewer's notes, `decided_by` who settled it. `told_at`:
+ *   when the worker was answered the verdict by `await_report_verdict`; `notice_sent_at`:
+ *   when bit sent it the one-line notice instead.
+ * - **`report_runs`**: each run of a stage on a report — a harness session of its own, as
+ *   `triage_runs` is for a claim — numbered per report and stage, with the verdict it gave
+ *   or why it gave none.
+ * - **`findings`** gains where it came from when a report made it (`source_report_id`,
+ *   unique) and its proofs' folder in the workspace (`proofs_folder`), with when the copy
+ *   finished (`proofs_copied_at`; null is *proofs missing*, which a restart retries).
+ * - A finding intent's attempt that ended Positive before this carries `end_result`
+ *   `confirmed`, as one does from now on (`endResultOf`): a finding intent is now settled
+ *   by its result like a fact check, and an older Positive end, written when a finding's
+ *   positive carried no result, would otherwise read as voided.
+ */
+const reportPipeline = statements(
+  `CREATE TABLE report_submissions (
+    id TEXT PRIMARY KEY,
+    target_id TEXT NOT NULL,
+    goal_id TEXT NOT NULL REFERENCES goals(id),
+    intent_id TEXT NOT NULL REFERENCES intents(id),
+    attempt_id TEXT NOT NULL REFERENCES attempts(id),
+    session_attempt_id TEXT NOT NULL REFERENCES attempts(id),
+    harness_session_id TEXT,
+    operation_key TEXT NOT NULL UNIQUE,
+    operation_id TEXT NOT NULL,
+    caller_scope TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    claim TEXT NOT NULL CHECK (length(trim(claim)) > 0),
+    impact TEXT NOT NULL,
+    limitations TEXT NOT NULL,
+    marker_results TEXT NOT NULL,
+    cited_requests TEXT NOT NULL,
+    body TEXT NOT NULL,
+    proof_files TEXT NOT NULL,
+    snapshot_folder TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN
+      ('received', 'triaging', 'reviewing', 'accepted', 'returned', 'dismissed',
+       'review_failed')),
+    stage TEXT NOT NULL DEFAULT 'triage' CHECK (stage IN ('triage', 'review')),
+    stage_failures INTEGER NOT NULL DEFAULT 0 CHECK (stage_failures >= 0),
+    failure TEXT,
+    verdict_reason TEXT,
+    decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN
+      ('triager', 'reviewer', 'operator')),
+    needs_operator INTEGER NOT NULL DEFAULT 0 CHECK (needs_operator IN (0, 1)),
+    finding_id TEXT REFERENCES findings(id),
+    settled_at INTEGER,
+    told_at INTEGER,
+    notice_sent_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK ((state = 'accepted') = (finding_id IS NOT NULL)),
+    CHECK ((state IN ('accepted', 'returned', 'dismissed')) = (settled_at IS NOT NULL)),
+    CHECK ((state = 'review_failed') = (failure IS NOT NULL))
+  )`,
+  `CREATE INDEX report_submissions_by_intent
+     ON report_submissions (intent_id, created_at)`,
+  `CREATE INDEX report_submissions_by_session
+     ON report_submissions (session_attempt_id, created_at)`,
+  `CREATE INDEX report_submissions_by_state ON report_submissions (target_id, state)`,
+  `CREATE TABLE report_runs (
+    id TEXT PRIMARY KEY,
+    report_id TEXT NOT NULL REFERENCES report_submissions(id),
+    target_id TEXT NOT NULL,
+    stage TEXT NOT NULL CHECK (stage IN ('triage', 'review')),
+    number INTEGER NOT NULL CHECK (number > 0),
+    trigger TEXT NOT NULL CHECK (trigger IN ('submit', 'retry', 'restart', 'operator')),
+    definition_id TEXT,
+    harness_session_id TEXT,
+    harness_instance_id TEXT,
+    driver TEXT,
+    provider_id TEXT,
+    model_id TEXT,
+    model TEXT,
+    thinking TEXT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    verdict TEXT CHECK (verdict IS NULL OR verdict IN
+      ('valid', 'dismissed', 'couldnt_check', 'accepted', 'returned')),
+    cause TEXT,
+    reason TEXT,
+    UNIQUE (report_id, stage, number)
+  )`,
+  `ALTER TABLE findings ADD COLUMN source_report_id TEXT REFERENCES report_submissions(id)`,
+  `ALTER TABLE findings ADD COLUMN proofs_folder TEXT`,
+  `ALTER TABLE findings ADD COLUMN proofs_copied_at INTEGER`,
+  `CREATE UNIQUE INDEX findings_by_source_report ON findings (source_report_id)
+     WHERE source_report_id IS NOT NULL`,
+  `UPDATE attempts SET end_result = 'confirmed'
+     WHERE end_verdict = 'positive' AND end_result IS NULL
+       AND intent_id IN (SELECT id FROM intents WHERE kind = 'finding')`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3780,6 +3889,7 @@ export const MIGRATIONS: Record<
   "0051_drop_worker_observations": dropWorkerObservations,
   "0052_findings": findingsStore,
   "0053_report_reviewer_role": reportReviewerRole,
+  "0054_report_pipeline": reportPipeline,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

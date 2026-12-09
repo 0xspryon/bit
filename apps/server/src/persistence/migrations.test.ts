@@ -391,6 +391,8 @@ describe("a fresh database", () => {
       "planner_question_answers",
       "planner_questions",
       "planner_rounds",
+      "report_runs",
+      "report_submissions",
       "reports",
       "retired_prompt_edits",
       "round_drafts",
@@ -1482,6 +1484,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [51, "drop_worker_observations"],
       [52, "findings"],
       [53, "report_reviewer_role"],
+      [54, "report_pipeline"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -5836,6 +5839,215 @@ describe("0052: findings, their revisions and reports (findings loop F6a)", () =
     expect(after.plannerWithoutRound).toBe("Failure");
     expect(after.reportOnMissingRevision).toBe("Failure");
     expect(after.reportOnRevision).toBe("Success");
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0053: the report reviewer's role (findings loop F6b-1)", () => {
+  test("upgrading a 0052 database keeps every agent record as it was, and takes a report_reviewer definition it refused before", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 53,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    const records = (sql: SqlClient.SqlClient) =>
+      sql<
+        Record<string, unknown>
+      >`SELECT * FROM agent_records ORDER BY target_id, name`;
+    const insert = (sql: SqlClient.SqlClient, name: string, role: string) =>
+      Effect.map(
+        Effect.exit(
+          sql`INSERT INTO agent_records (target_id, name, role, description, body, file,
+                loaded_at, first_seen_at)
+              VALUES ('t', ${name}, ${role}, 'D', 'B', ${`${name}.md`}, 1, 1)`,
+        ),
+        (exit) => exit._tag,
+      );
+    const old = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO agent_records (target_id, name, role, description, body,
+              file, file_text, text_hash, loaded_at, first_seen_at, mark, state,
+              claimed_by, seeded_revision)
+            VALUES ('t', 'butler', 'butler', 'Tidies', 'BODY', 'butler.md', 'TEXT',
+                    'hash', 5, 4, 'new', 'claimed_twice', '["b.md"]', 'rev-2')`;
+        const reviewer = yield* insert(
+          sql,
+          "report-reviewer",
+          "report_reviewer",
+        );
+        return { rows: yield* records(sql), reviewer };
+      }),
+    );
+    expect(old.reviewer).toBe("Failure");
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const rows = yield* records(sql);
+        const reviewer = yield* insert(
+          sql,
+          "report-reviewer",
+          "report_reviewer",
+        );
+        const unknown = yield* insert(sql, "stranger", "stranger");
+        return { rows, reviewer, unknown };
+      }),
+    );
+    expect(after.rows).toEqual(old.rows);
+    expect(after.reviewer).toBe("Success");
+    expect(after.unknown).toBe("Failure");
+  });
+});
+
+describe("0054: the report pipeline (findings loop F6b-1)", () => {
+  test("upgrading a 0053 database adds the two tables empty and the findings' report columns null — a finding stored before is left as it was — and their checks hold", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 54,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at,
+            kind, status)
+          VALUES ('i-1', 'g-1', 't', 'Question?', 1, 'finding', 'completed_positive')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'running', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at,
+            kind, status)
+          VALUES ('i-2', 'g-1', 't', 'Explore?', 1, 'exploration', 'completed_positive')`;
+        // A finding's Positive end from before: no result. An exploration's, and a
+        // finding's negative, are left alone.
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at, end_at, end_verdict, end_result)
+          VALUES ('a-pos', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 1, 2, 'positive', NULL),
+                 ('a-neg', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 1, 2, 'negative',
+                  'markers_absent'),
+                 ('a-exp', 'i-2', 't', 'w', 'p', 'm', 'succeeded', 1, 2, 'positive', NULL)`;
+        yield* sql`INSERT INTO findings (id, number, target_id, source_goal_id,
+            source_intent_id, source_settled_at, revision, created_at)
+          VALUES ('F-1', 1, 't', 'g-1', 'i-1', 5, 1, 5)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const refused = (statement: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(statement), (result) => result._tag);
+        const old = yield* sql<{
+          source_report_id: string | null;
+          proofs_folder: string | null;
+          proofs_copied_at: number | null;
+        }>`SELECT source_report_id, proofs_folder, proofs_copied_at FROM findings`;
+        const empty = yield* sql<{
+          n: number;
+        }>`SELECT (SELECT COUNT(*) FROM report_submissions)
+              + (SELECT COUNT(*) FROM report_runs) AS n`;
+        const submission = (
+          id: string,
+          key: string,
+          state: string,
+          extra: { finding?: string; settled?: number; failure?: string } = {},
+        ) =>
+          sql`INSERT INTO report_submissions (id, target_id, goal_id, intent_id,
+              attempt_id, session_attempt_id, operation_key, operation_id, caller_scope,
+              request_hash, claim, impact, limitations, marker_results, cited_requests,
+              body, proof_files, snapshot_folder, state, finding_id, settled_at, failure,
+              created_at, updated_at)
+            VALUES (${id}, 't', 'g-1', 'i-1', 'a-1', 'a-1', ${key}, 'op', 's', 'h',
+              'Claim.', 'Impact.', 'None.', '[]', '[]', 'Body.', '[]', '/snap', ${state},
+              ${extra.finding ?? null}, ${extra.settled ?? null}, ${extra.failure ?? null},
+              7, 7)`;
+        const received = yield* refused(submission("rpt_1", "k1", "received"));
+        const sameKey = yield* refused(submission("rpt_2", "k1", "received"));
+        const acceptedWithoutFinding = yield* refused(
+          submission("rpt_3", "k3", "accepted", { settled: 8 }),
+        );
+        const acceptedUnsettled = yield* refused(
+          submission("rpt_4", "k4", "accepted", { finding: "F-1" }),
+        );
+        const failedWithoutWhy = yield* refused(
+          submission("rpt_5", "k5", "review_failed"),
+        );
+        const unknownState = yield* refused(submission("rpt_6", "k6", "lost"));
+        const accepted = yield* refused(
+          submission("rpt_7", "k7", "accepted", { finding: "F-1", settled: 8 }),
+        );
+        const run = (id: string, number: number, stage: string) =>
+          sql`INSERT INTO report_runs (id, report_id, target_id, stage, number, trigger,
+              started_at)
+            VALUES (${id}, 'rpt_1', 't', ${stage}, ${number}, 'submit', 9)`;
+        const firstRun = yield* refused(run("rr-1", 1, "triage"));
+        const sameNumber = yield* refused(run("rr-2", 1, "triage"));
+        const otherStage = yield* refused(run("rr-3", 1, "review"));
+        const linked = yield* refused(
+          sql`UPDATE findings SET source_report_id = 'rpt_7' WHERE id = 'F-1'`,
+        );
+        yield* sql`INSERT INTO findings (id, number, target_id, source_goal_id,
+            source_intent_id, source_settled_at, revision, created_at)
+          VALUES ('F-2', 2, 't', 'g-1', 'i-1', 6, 1, 6)`;
+        const linkedTwice = yield* refused(
+          sql`UPDATE findings SET source_report_id = 'rpt_7' WHERE id = 'F-2'`,
+        );
+        const results = yield* sql<{
+          id: string;
+          end_result: string | null;
+        }>`SELECT id, end_result FROM attempts WHERE end_at IS NOT NULL ORDER BY id`;
+        return {
+          old,
+          results,
+          empty: empty[0]?.n,
+          received,
+          sameKey,
+          acceptedWithoutFinding,
+          acceptedUnsettled,
+          failedWithoutWhy,
+          unknownState,
+          accepted,
+          firstRun,
+          sameNumber,
+          otherStage,
+          linked,
+          linkedTwice,
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.old).toEqual([
+      { source_report_id: null, proofs_folder: null, proofs_copied_at: null },
+    ]);
+    expect(after.results).toEqual([
+      { id: "a-exp", end_result: null },
+      { id: "a-neg", end_result: "markers_absent" },
+      { id: "a-pos", end_result: "confirmed" },
+    ]);
+    expect(after.empty).toBe(0);
+    expect(after.received).toBe("Success");
+    expect(after.sameKey).toBe("Failure");
+    expect(after.acceptedWithoutFinding).toBe("Failure");
+    expect(after.acceptedUnsettled).toBe("Failure");
+    expect(after.failedWithoutWhy).toBe("Failure");
+    expect(after.unknownState).toBe("Failure");
+    expect(after.accepted).toBe("Success");
+    expect(after.firstRun).toBe("Success");
+    expect(after.sameNumber).toBe("Failure");
+    expect(after.otherStage).toBe("Success");
+    expect(after.linked).toBe("Success");
+    expect(after.linkedTwice).toBe("Failure");
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

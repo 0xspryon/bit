@@ -184,6 +184,7 @@ import {
   makeConstraintOperations,
   type ConstraintOperations,
 } from "./constraintStore";
+import { makeReportOperations, type ReportOperations } from "./reportStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
   ChainWriteRefused,
@@ -14777,6 +14778,13 @@ const makeStore = Effect.fnUntraced(function* () {
     setGoalPinned: settingsOperations.setGoalPinned,
   };
 
+  /** A worker's reports and their review (`reportStore.ts`, findings loop F6b-1). */
+  const reportOperations = yield* makeReportOperations({
+    appendEvent,
+    checkAttemptAuthority,
+    sessionAttempts,
+  });
+
   return ObservationStore.of({
     ...goalSettingsOperations,
     ...agentSetOperations,
@@ -14900,6 +14908,7 @@ const makeStore = Effect.fnUntraced(function* () {
     beginTriage,
     settleTriage,
     ...triageOperations,
+    ...reportOperations,
     recordAttemptEnd,
     beginAttemptEnd,
     recordRecovery,
@@ -15078,6 +15087,7 @@ export class ObservationStore extends Context.Service<
       | "copyIntentNodes"
     > &
     TriageOperations &
+    ReportOperations &
     Omit<ChainOperations, "insertStages" | "closeOpenStages"> &
     Omit<PlannerChannelOperations, "takeNotes" | "unresolvedRoundNotes"> &
     WorkerChainOperations &
