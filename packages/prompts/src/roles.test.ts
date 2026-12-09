@@ -178,6 +178,24 @@ describe("a triager is confined to reading on Claude Code only (F4 review 1, M1)
   });
 });
 
+describe("a report reviewer is a check too, and its sentence names it (F6b-1)", () => {
+  const REVIEWER_ON_PI =
+    "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the report reviewer running commands or sending requests to the target.";
+
+  test("the full-access mark on a Pi reviewer names the reviewer, not the triager", () => {
+    expect(fullAccessExplanation("pi", "report_reviewer")).toBe(REVIEWER_ON_PI);
+  });
+
+  test("the row warning beside a Pi reviewer's pill names it too; none on Claude Code", () => {
+    expect(triagerUnconfinedWarning("pi", "report_reviewer")).toBe(
+      `${REVIEWER_ON_PI} On a Claude Code instance it runs only what that instance's settings allow.`,
+    );
+    expect(
+      triagerUnconfinedWarning("claude-code", "report_reviewer"),
+    ).toBeUndefined();
+  });
+});
+
 describe("what bit's own rules tell a triager, on any harness (F4 review 1)", () => {
   const prompt = roleSystemPrompt("persona", { role: "triager" });
 

@@ -361,15 +361,19 @@ export const runsWithFullAccess = (
     ? ROLE_PERMISSIONS[driver as PermissionDriver]
     : ROLE_PERMISSIONS["claude-code"])[role] === "full";
 
+/** The two roles whose sessions only check — they judge stored evidence and make none. */
+type CheckRole = "triager" | "report_reviewer";
+
 /**
- * What is true of a triager on a harness that does not confine it (F4 review 1, M1). A
- * triager is meant to judge stored evidence and make none; on Claude Code bit runs it under
- * `dontAsk`, so it can only read. Pi has no permission gate, so there the same session can
- * run a shell and send requests, and nothing of bit's stops it — measured live: a Pi triager
- * ran shell commands a Claude Code triager was refused.
+ * What is true of a check on a harness that does not confine it (F4 review 1, M1), naming
+ * the role that runs it: the triager, or the report reviewer (F6b-1). A check is meant to
+ * judge stored evidence and make none; on Claude Code bit runs it under `dontAsk`, so it can
+ * only read. Pi has no permission gate, so there the same session can run a shell and send
+ * requests, and nothing of bit's stops it — measured live: a Pi triager ran shell commands
+ * a Claude Code triager was refused.
  */
-const TRIAGER_UNCONFINED =
-  "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.";
+const checkUnconfined = (role: CheckRole): string =>
+  `On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the ${role === "triager" ? "triager" : "report reviewer"} running commands or sending requests to the target.`;
 
 /**
  * What the "full access" mark means on one harness (slice 6c §7, goal port D1): said by the
@@ -377,8 +381,9 @@ const TRIAGER_UNCONFINED =
  * with the operator's own settings; Pi has nothing to limit it. A driver this server no
  * longer configures reads as Claude Code, as {@link runsWithFullAccess} does.
  *
- * For a **triager** the mark means more than "it can run commands" — a check is supposed
- * only to read — so with `role` the sentence says that instead (F4 review 1, M1).
+ * For a **triager** or a **report reviewer** the mark means more than "it can run commands"
+ * — a check is supposed only to read — so with `role` the sentence says that instead, naming
+ * the role (F4 review 1, M1; F6b-1).
  */
 export const fullAccessExplanation = (
   driver: string | undefined,
@@ -386,22 +391,23 @@ export const fullAccessExplanation = (
 ): string =>
   (role === "triager" || role === "report_reviewer") &&
   runsWithFullAccess(role, driver)
-    ? TRIAGER_UNCONFINED
+    ? checkUnconfined(role)
     : driver === "pi"
       ? "Pi has no permission gate: it can run any command."
       : "Can run any command; your own Claude Code deny rules and hooks still apply.";
 
 /**
- * The warning beside a triager's pill, and on a check session that ran there, when its
- * harness does not confine it; `undefined` where it does. Decided by the one map
+ * The warning beside a triager's or report reviewer's pill, and on a check session that ran
+ * there, when its harness does not confine it; `undefined` where it does. Decided by the one map
  * ({@link runsWithFullAccess}), so a driver added there with a gate needs no edit here. Not
  * a refusal: the operator may choose Pi for triage.
  */
 export const triagerUnconfinedWarning = (
   driver: string | undefined,
+  role: CheckRole = "triager",
 ): string | undefined =>
-  runsWithFullAccess("triager", driver)
-    ? `${TRIAGER_UNCONFINED} On a Claude Code instance it runs only what that instance's settings allow.`
+  runsWithFullAccess(role, driver)
+    ? `${checkUnconfined(role)} On a Claude Code instance it runs only what that instance's settings allow.`
     : undefined;
 
 /** What the "full access" mark says on hover where the harness is not known. */

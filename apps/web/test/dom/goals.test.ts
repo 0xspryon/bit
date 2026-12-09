@@ -1216,6 +1216,9 @@ describe("a goal's Settings tab (H6)", () => {
       // to reading: said in full beside the pill (F4 review 1, M1).
       "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
       "Same model as the default worker — a check by the model that made the claim adds little.",
+      // The report reviewer's default is the triager's, so it is on Pi too, and its own
+      // row says so, naming the reviewer (F6b-1).
+      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the report reviewer running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
     ]);
     // The pill's own full-access mark says the check's sentence, not the harness's.
     expect(
@@ -1552,6 +1555,40 @@ describe("a goal's Settings tab (H6)", () => {
     expect(warning?.closest(".control")).toBeNull();
     expect(warning?.parentElement?.className).toContain("field");
     expect(warning?.className).toContain("row-warning");
+    expect(text(document)).not.toContain("to fix before saving");
+  });
+
+  test("a report reviewer on Pi carries its own not-confined warning, naming the reviewer, under its row (F6b-1)", async () => {
+    const result = await open([COUPON]);
+    result.fake.onGoalSettings = (_b, _t, goalId) =>
+      ok(
+        goalSettingsView({
+          goalId,
+          settings: {
+            ...builtInGoalSettings(),
+            triager: {
+              definitionId: "triager",
+              pill: { harness: "claude-code", model: null, thinking: null },
+            },
+            reportReviewer: {
+              definitionId: "report-reviewer",
+              pill: { harness: "pi", model: null, thinking: null },
+            },
+          },
+        }),
+      );
+    result.app.openGoal("goal_coupon", "settings");
+    await settle();
+    const row = document.querySelector('[data-field="report-reviewer"]');
+    const warning = row?.querySelector('[data-warning="reviewer-unconfined"]');
+    expect(warning?.textContent ?? "").toContain(
+      "bit cannot stop the report reviewer running commands",
+    );
+    expect(warning?.closest(".control")).toBeNull();
+    // The triager, on Claude Code, says nothing of the kind.
+    expect(
+      document.querySelector('[data-warning="triager-unconfined"]'),
+    ).toBeNull();
     expect(text(document)).not.toContain("to fix before saving");
   });
 

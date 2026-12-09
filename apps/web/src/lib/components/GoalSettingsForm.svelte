@@ -156,6 +156,14 @@
       resolvePill(draft.triager.pill, instances, "triager").instance?.driver,
     ),
   );
+  /** The same warning for the report reviewer, which is a check too (F6b-1). */
+  let reviewerUnconfined = $derived(
+    triagerUnconfinedWarning(
+      resolvePill(draft.reportReviewer.pill, instances, "report_reviewer")
+        .instance?.driver,
+      "report_reviewer",
+    ),
+  );
   /**
    * The warnings to show. **One source**: the server's, which knows whether each harness is
    * ready right now, for the record it answered with; the form's own only for a draft that
@@ -697,11 +705,21 @@
           label="Report reviewer harness, model and thinking"
           subject="The report reviewer"
           note="Saved with these settings; it applies to the next review run."
+          warning={reviewerUnconfined !== undefined}
           onchange={(next) =>
             edit({ reportReviewer: { ...draft.reportReviewer, pill: next } })}
         />
         {@render fieldProblems("reportReviewer")}
       </div>
+      {#if reviewerUnconfined !== undefined}
+        <p
+          class="field-warning row-warning"
+          role="status"
+          data-warning="reviewer-unconfined"
+        >
+          {reviewerUnconfined}
+        </p>
+      {/if}
     </div>
   </section>
 
