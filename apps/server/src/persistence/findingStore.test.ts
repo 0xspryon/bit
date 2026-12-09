@@ -922,6 +922,43 @@ describe("update_finding: the revision moves only on report-relevant content", (
     expect(read.detail?.history.map((each) => each.revision)).toEqual([2, 1]);
   });
 
+  test("a different set of the same size is a change: it makes a revision (F6a review 2, L3)", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* confirmRun(store, path, {
+          attemptId: "att-1",
+          caidoIds: ["5010", "5012", "5020"],
+        });
+        yield* openRound(store, "rnd-1");
+        const narrowed = yield* update(store, {
+          operationId: "op-s1",
+          limitations: undefined,
+          evidenceIds: ["5010", "5012"],
+          whatChanged: "5020 shows nothing of the claim.",
+        });
+        const swapped = yield* update(store, {
+          operationId: "op-s2",
+          baseRevision: 2,
+          limitations: undefined,
+          evidenceIds: ["5010", "5020"],
+          whatChanged: "5020 shows it after all; 5012 does not.",
+        });
+        const detail = yield* store.findingDetail(T, "F-1");
+        return { narrowed, swapped, detail };
+      }),
+    );
+    expect(read.narrowed.revision).toBe(2);
+    // Two ids before, two ids after, not the same two: a revision.
+    expect(read.swapped).toEqual({
+      findingId: "F-1",
+      revision: 3,
+      changed: true,
+      replayed: false,
+    });
+    expect(read.detail?.shown.evidenceIds).toEqual(["5010", "5020"]);
+  });
+
   test("a round that has settled may not update", async () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>

@@ -385,6 +385,12 @@ export const ObservationTriage = Schema.Struct({
        * continued (L5). Absent when it was the observation's own attempt.
        */
       byAttemptId: Schema.optionalKey(Schema.String),
+      /**
+       * The requests this observation cites that the dismissed result check was over: what
+       * the mark matched on (F6a review 2, L1), so a reader that flags those requests needs
+       * no second read of the check.
+       */
+      requestIds: Schema.optionalKey(Schema.Array(Schema.String)),
     }),
   ),
 });

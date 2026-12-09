@@ -482,7 +482,7 @@ const detailOf = (over: {
         outcome: "positive",
         line: "Bob's invoice came back to alice.",
         contested: {
-          reason: "Request 5010 shows the caller's own invoice.",
+          reason: LONG_REASON,
           decidedBy: "triager",
           requestIds: ["5010"],
         },
@@ -500,6 +500,10 @@ const detailOf = (over: {
   };
 };
 
+/** A triager's reason over 200 characters, whose *why* comes last (F6a review 2, L1). */
+const LONG_REASON =
+  "Request 5010 is a GET of /api/invoices/inv_77 sent with alice's session cookie, and its response is a 200 carrying an invoice whose owner field reads alice and whose total is 12.00 EUR. So it shows the caller's own invoice, not bob's: the claim that bob's invoice came back is not shown.";
+
 describe("read_finding's lines", () => {
   test("a withdrawal is its own history line, newest, with who, when and why — and not a revision (L2)", () => {
     const at = Date.UTC(2026, 11, 9, 10, 30);
@@ -516,18 +520,32 @@ describe("read_finding's lines", () => {
     expect(readFindingAnswer(detailOf({})).history).toHaveLength(2);
   });
 
-  test("a contested observation and the request its dismissed check was over carry the mark and the reason; the rest carry none (L3)", () => {
+  test("a contested observation carries the mark with the reason whole, once; the request line only points at it (L3; F6a review 2, L1)", () => {
+    expect(LONG_REASON.length).toBeGreaterThan(200);
     const answer = readFindingAnswer(detailOf({}));
-    const mark =
-      "contested by its attempt's result check: the triager dismissed the result its attempt ended with over request 5010 — \"Request 5010 shows the caller's own invoice.\"";
+    const mark = `contested by its attempt's result check: the triager dismissed the result its attempt ended with over request 5010 — "${LONG_REASON}"`;
     expect(answer.observations).toEqual([
       `- [obs-1] positive — Bob's invoice came back to alice. · ${mark}`,
       "- [obs-2] positive — 6001 returned account B's invoice.",
     ]);
     expect(answer.contested_requests).toEqual([
-      `- 5010, cited by obs-1: ${mark}`,
+      "- 5010, cited by obs-1: contested — see the mark on obs-1",
     ]);
+    // The reason is printed once in the whole answer.
+    expect(JSON.stringify(answer).split("is not shown.").length - 1).toBe(1);
     // Nothing is left out: the shown revision still names every id.
     expect(answer.shown.evidence_ids).toEqual(["5010", "5011", "6001"]);
+  });
+
+  test("a request the shown revision no longer cites is no longer flagged; its observation keeps the mark (F6a review 2, n1)", () => {
+    const detail = detailOf({});
+    const answer = readFindingAnswer({
+      ...detail,
+      shown: { ...detail.shown, evidenceIds: ["5011", "6001"] },
+    });
+    expect(answer.contested_requests).toEqual([]);
+    expect(answer.observations[0]).toContain(
+      "contested by its attempt's result check",
+    );
   });
 });

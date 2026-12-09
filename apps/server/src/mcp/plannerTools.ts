@@ -1649,7 +1649,7 @@ export const UpdateFindingArgs = Schema.Struct({
   }),
   evidence_ids: optionalNone(Schema.Array(Schema.String), {
     description:
-      "The proxy requests it rests on, by the Caido ids observations cite, the whole list: it replaces the current one. Omit it (or null) to keep the current list.",
+      "The proxy requests it rests on, by the Caido ids observations cite, the whole list: it replaces the current one and may not be empty. Omit it (or null) to keep the current list.",
   }),
   what_changed: Schema.NonEmptyString.annotate({
     description:

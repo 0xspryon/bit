@@ -10114,19 +10114,25 @@ const makeStore = Effect.fnUntraced(function* () {
                 citedIdsOf(check.requests).some((id) => mine.has(id)),
             )
             .at(-1);
-          if (last?.status === "dismissed")
+          if (last?.status === "dismissed") {
+            const over = new Set(citedIdsOf(last.requests));
             triages.set(observation.observationId, {
               ...state,
               contested: {
                 triageId: last.id,
                 reason: last.verdict_reason,
                 decidedBy: last.decided_by,
+                // What the mark matched on (F6a review 2, L1), in the observation's order.
+                requestIds: own
+                  .map((each) => each.caidoId)
+                  .filter((id) => over.has(id)),
                 // Whose result it was, when not the observation's own attempt's.
                 ...(last.attempt_id === observation.provenance.attemptId
                   ? {}
                   : { byAttemptId: last.attempt_id }),
               },
             });
+          }
         }
       }
     }
@@ -10181,12 +10187,7 @@ const makeStore = Effect.fnUntraced(function* () {
     );
     const marks = new Map<
       string,
-      {
-        readonly contested: NonNullable<
-          NonNullable<Observation["triage"]>["contested"]
-        >;
-        readonly cited: readonly string[];
-      }
+      NonNullable<NonNullable<Observation["triage"]>["contested"]>
     >();
     for (const intentId of new Set(
       detail.observations.map((each) => each.intentId),
@@ -10207,38 +10208,24 @@ const makeStore = Effect.fnUntraced(function* () {
         const contested = observation.triage?.contested;
         if (contested === undefined || !wanted.has(observation.observationId))
           continue;
-        marks.set(observation.observationId, {
-          contested,
-          cited: (observation.requests ?? []).map((each) => each.caidoId),
-        });
+        marks.set(observation.observationId, contested);
       }
     if (marks.size === 0) return detail;
-    const checks = yield* sql<{
-      id: string;
-      requests: string;
-    }>`SELECT id, requests
-        FROM observation_triage
-        WHERE id IN ${sql.in([...new Set([...marks.values()].map((each) => each.contested.triageId))])}`.pipe(
-      Effect.mapError(asDatabaseError("query")),
-    );
-    const over = new Map(
-      checks.map((row) => [row.id, new Set(citedIdsOf(row.requests))] as const),
-    );
+    // The requests come with F5's mark (F6a review 2, L1): no second read of the check.
     const view: FindingDetailView = {
       ...detail,
       observations: detail.observations.map((observation) => {
         const mark = marks.get(observation.observationId);
         if (mark === undefined) return observation;
-        const dismissedOver = over.get(mark.contested.triageId) ?? new Set();
         return {
           ...observation,
           contested: {
-            reason: mark.contested.reason,
-            decidedBy: mark.contested.decidedBy,
-            ...(mark.contested.byAttemptId === undefined
+            reason: mark.reason,
+            decidedBy: mark.decidedBy,
+            ...(mark.byAttemptId === undefined
               ? {}
-              : { byAttemptId: mark.contested.byAttemptId }),
-            requestIds: mark.cited.filter((id) => dismissedOver.has(id)),
+              : { byAttemptId: mark.byAttemptId }),
+            requestIds: mark.requestIds ?? [],
           },
         };
       }),

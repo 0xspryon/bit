@@ -9,6 +9,7 @@
  * and readable, as the briefs' Findings section lists it.
  */
 import {
+  findingContestedRequestWords,
   findingContestedRequests,
   findingContestedWords,
   findingOneLine,
@@ -241,7 +242,7 @@ export const readFindingAnswer = (
     ...findingContestedRequests(detail.shown.evidenceIds, detail.observations),
   ].map(
     ([id, mark]) =>
-      `- ${id}, cited by ${mark.observationId}: ${findingContestedWords(mark.contested)}`,
+      `- ${id}, cited by ${mark.observationId}: ${findingContestedRequestWords(mark.observationId)}`,
   ),
   history: [
     // The withdrawal is its own line, never a revision (F6a review 1, L2).
