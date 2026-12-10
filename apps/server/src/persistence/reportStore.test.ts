@@ -13,7 +13,11 @@ import { join } from "node:path";
 import { Effect } from "effect";
 
 import { multiCaseInput } from "./fixtures";
-import type { ReportSubmitInput } from "./reportStore";
+import {
+  sentBackCounts,
+  type CountedReport,
+  type ReportSubmitInput,
+} from "./reportStore";
 import { ObservationStore, callerScopeOf, type AttemptCaller } from "./store";
 
 type Store = ObservationStore["Service"];
@@ -673,6 +677,123 @@ describe("the pipeline: each move", () => {
       needsOperator: true,
     });
     expect(read.again.reason).toBe("already_accepted");
+  });
+
+  test("an operator's Return is none of the reviewer's three: the last return is the third the reviewer made, and every count says so (F6b-2 review 1, n5)", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const r1 = yield* submit(store, "att-1", "op-1");
+        yield* run(store, r1.reportId, "triage", VALID);
+        const m1 = yield* run(store, r1.reportId, "review", returned("One."));
+        // Its next report could not be reviewed, and the operator returned it. (A pause
+        // before each submission: the count orders them by when they were submitted.)
+        yield* Effect.sleep("3 millis");
+        const r2 = yield* submit(store, "att-1", "op-2");
+        yield* store.failReportStage(r2.reportId, "review", "No reviewer.");
+        const byOperator = yield* store.decideReport(
+          T,
+          r2.reportId,
+          { action: "return", notes: "Show B's session cookie." },
+          PROOFS,
+        );
+        // The reviewer's second return is still a return, not the last.
+        yield* Effect.sleep("3 millis");
+        const r3 = yield* submit(store, "att-1", "op-3");
+        yield* run(store, r3.reportId, "triage", VALID);
+        const m3 = yield* run(store, r3.reportId, "review", returned("Two."));
+        yield* Effect.sleep("3 millis");
+        const r4 = yield* submit(store, "att-1", "op-4");
+        yield* run(store, r4.reportId, "triage", VALID);
+        const m4 = yield* run(store, r4.reportId, "review", returned("Three."));
+        const reports = yield* store.reportsOfIntent(INTENT);
+        const runs = yield* store.reportRunsOfTarget(T, 50);
+        return { ids: [r1, r2, r3, r4], m1, byOperator, m3, m4, reports, runs };
+      }),
+    );
+    expect([
+      read.m1.state,
+      read.byOperator.state,
+      read.m3.state,
+      read.m4.state,
+    ]).toEqual(["returned", "returned", "returned", "accepted"]);
+    const [r1 = "", r2 = "", r3 = "", r4 = ""] = read.ids.map(
+      (each) => each.reportId,
+    );
+    const counts = sentBackCounts(read.reports);
+    expect([r1, r2, r3, r4].map((id) => counts.get(id)?.count ?? null)).toEqual(
+      [1, null, 2, 3],
+    );
+    // The check-session list reads the same numbers: a review run by its report's.
+    expect(
+      read.runs
+        .filter((each) => each.run.stage === "review")
+        .map((each) => [each.run.reportId, each.run.verdict, each.count])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    ).toEqual([
+      [r1, "returned", 1],
+      [r3, "returned", 2],
+      [r4, "returned", 3],
+    ]);
+  });
+
+  test("the one count: per worker session, oldest first; reviewer returns and dismissals each their own; an operator's Return and an acceptance have none (F6b-2 review 1, L3, n5)", () => {
+    const report = (
+      reportId: string,
+      sessionAttemptId: string,
+      createdAt: number,
+      state: CountedReport["state"],
+      over: Partial<CountedReport> = {},
+    ): CountedReport => ({
+      reportId,
+      sessionAttemptId,
+      createdAt,
+      state,
+      decidedBy: state === "dismissed" ? "triager" : "reviewer",
+      needsOperator: false,
+      ...over,
+    });
+    // Two worker sessions on one intent, their reports interleaved in time and handed
+    // over out of order.
+    const counts = sentBackCounts([
+      report("b-2", "att-b", 6, "returned"),
+      report("a-1", "att-a", 1, "returned"),
+      report("b-1", "att-b", 2, "returned"),
+      report("a-2", "att-a", 3, "dismissed"),
+      report("a-3", "att-a", 4, "returned", { decidedBy: "operator" }),
+      report("a-4", "att-a", 5, "returned"),
+      report("a-5", "att-a", 7, "dismissed"),
+      // The last return of a session is stored accepted, flagged, and is still a return.
+      report("a-6", "att-a", 8, "accepted", { needsOperator: true }),
+      report("b-3", "att-b", 9, "accepted"),
+      report("b-4", "att-b", 10, "reviewing", { decidedBy: null }),
+      report("b-5", "att-b", 11, "review_failed", { decidedBy: null }),
+    ]);
+    expect(
+      [...counts.entries()]
+        .map(
+          ([id, each]) =>
+            `${id} ${String(each.count)}/${String(each.ofSession)}`,
+        )
+        .sort(),
+    ).toEqual([
+      "a-1 1/3",
+      "a-2 1/2",
+      "a-4 2/3",
+      "a-5 2/2",
+      "a-6 3/3",
+      "b-1 1/2",
+      "b-2 2/2",
+    ]);
+    // Two reports submitted in the same millisecond are placed by id, as the store orders
+    // them.
+    expect(
+      sentBackCounts([
+        report("r-b", "att-a", 1, "returned"),
+        report("r-a", "att-a", 1, "returned"),
+      ]).get("r-b")?.count,
+    ).toBe(2);
   });
 
   test("a triager that could not check fails the review at once, for the operator", async () => {

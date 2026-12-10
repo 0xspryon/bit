@@ -170,11 +170,27 @@ export const IntentReportView = Schema.Struct({
   /** The stage it is at, or the one it was settled or failed in. */
   stage: ReportStage,
   /**
-   * Which return (or dismissal) of its worker session this was, for a returned or a
-   * dismissed report: "1 of 3". For an accepted one flagged needs-the-operator, the return
-   * that accepted it ({@link MAX_REPORT_RETURNS}). Null otherwise.
+   * Which return (or dismissal) of its worker session this was, for a report the reviewer
+   * returned or the triager dismissed: "1 of 3". Null otherwise — for a report the
+   * operator returned too, which is none of the reviewer's {@link MAX_REPORT_RETURNS}.
    */
   count: Schema.NullOr(Schema.Int),
+  /**
+   * For a returned or a dismissed report: the later attempt whose worker was handed it —
+   * the chain's next worker, or the one Resume in another worker… started from its attempt
+   * — or null when no worker has been (F6b-2 review 1, M3). Only a hand-off names a
+   * sent-back report; a fresh run of the intent, after Reopen too, is told nothing. Absent
+   * for any other report.
+   */
+  toldAttempt: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        attemptId: Schema.String,
+        number: Schema.Int,
+        chainIndex: Schema.NullOr(Schema.Int),
+      }),
+    ),
+  ),
   /** The reviewer's or the operator's notes, or the triager's reason. */
   notes: Schema.NullOr(Schema.String),
   decidedBy: Schema.NullOr(
@@ -288,7 +304,10 @@ export const ReportCheckedView = Schema.Struct({
   proofFiles: Schema.Array(Schema.String),
   /** The finding its acceptance stored, for an accepted report. */
   findingId: Schema.NullOr(Schema.String),
-  /** Which return or dismissal of its worker session it was: "1 of 3". */
+  /**
+   * Which return or dismissal of its worker session it was: "1 of 3". The last return,
+   * stored accepted, keeps its number. Null for a report that was neither.
+   */
   count: Schema.NullOr(Schema.Int),
 });
 export type ReportCheckedView = typeof ReportCheckedView.Type;

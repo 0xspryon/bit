@@ -214,6 +214,77 @@ export interface StoredReport {
   readonly updatedAt: number;
 }
 
+/** What the count reads of a report: nothing but where it stands and whose it is. */
+export type CountedReport = Pick<
+  StoredReport,
+  | "reportId"
+  | "sessionAttemptId"
+  | "state"
+  | "decidedBy"
+  | "needsOperator"
+  | "createdAt"
+>;
+
+/** A report's place among the ones its worker session had sent back. */
+export interface SentBackCount {
+  /** Which return, or which dismissal, of its worker session it was, from 1. */
+  readonly count: number;
+  /** How many of that kind its session has had in all. */
+  readonly ofSession: number;
+}
+
+/**
+ * A return the **reviewer** made: one of the {@link MAX_REPORT_RETURNS} a worker session
+ * gets. The last of them is stored accepted and flagged for the operator, and is a return
+ * all the same. An operator's Return is not one (F6b-2 review 1, n5): it is the operator's
+ * own decision on a report whose check failed, and it uses up none of the reviewer's three.
+ */
+export const isReviewerReturn = (
+  report: Pick<CountedReport, "state" | "decidedBy" | "needsOperator">,
+): boolean =>
+  (report.state === "returned" && report.decidedBy !== "operator") ||
+  (report.state === "accepted" && report.needsOperator);
+
+/**
+ * **The one count** (F6b-2 review 1, L3, n5): which return or which dismissal of its worker
+ * session each report was, by report id. A report that was neither has no entry.
+ *
+ * Everything that says "2 of 3" reads it from here — `await_report_verdict`'s answer, the
+ * goal page's records, the check-session list and the opened check session — and the rule
+ * that stores the last return accepted counts with {@link isReviewerReturn} too, so none of
+ * them can drift from another. Counted per **worker session** (`sessionAttemptId`: a
+ * session reopened under a new attempt counts on), oldest first by submission.
+ */
+export const sentBackCounts = (
+  reports: readonly CountedReport[],
+): ReadonlyMap<string, SentBackCount> => {
+  const oldestFirst = [...reports].sort(
+    (a, b) =>
+      a.createdAt - b.createdAt ||
+      (a.reportId < b.reportId ? -1 : a.reportId > b.reportId ? 1 : 0),
+  );
+  const totals = new Map<string, number>();
+  const placed: { reportId: string; key: string; count: number }[] = [];
+  for (const report of oldestFirst) {
+    const kind = isReviewerReturn(report)
+      ? "return"
+      : report.state === "dismissed"
+        ? "dismissal"
+        : undefined;
+    if (kind === undefined) continue;
+    const key = `${kind} ${report.sessionAttemptId}`;
+    const count = (totals.get(key) ?? 0) + 1;
+    totals.set(key, count);
+    placed.push({ reportId: report.reportId, key, count });
+  }
+  return new Map(
+    placed.map((each) => [
+      each.reportId,
+      { count: each.count, ofSession: totals.get(each.key) ?? each.count },
+    ]),
+  );
+};
+
 /** Where a report stands after a run is settled or a decision taken. */
 export interface ReportMove {
   readonly reportId: string;
@@ -542,8 +613,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
    * Every run on a target's reports, newest first and bounded: each a check session of its
    * own on Agent sessions (findings loop F6b-2, A7 E9), with what its row says beside it —
    * where the report stands now, how many runs its stage has had, and which return or
-   * dismissal of its worker session the report was (counted as `await_report_verdict`
-   * counts it: the session's reports in the same state, oldest first).
+   * dismissal of its worker session the report was ({@link sentBackCounts}, as everything
+   * else counts it).
    */
   const reportRunsOfTarget = Effect.fn("ObservationStore.reportRunsOfTarget")(
     function* (targetId: string, limit: number) {
@@ -556,8 +627,6 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
             readonly report_state: ReportState;
             readonly report_finding_id: string | null;
             readonly stage_runs: number;
-            readonly place: number;
-            readonly returns_before: number;
           }
         >`SELECT report_runs.*,
               r.attempt_id AS report_attempt_id,
@@ -567,22 +636,35 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
               r.finding_id AS report_finding_id,
               (SELECT COUNT(*) FROM report_runs AS o
                 WHERE o.report_id = report_runs.report_id
-                  AND o.stage = report_runs.stage) AS stage_runs,
-              (SELECT COUNT(*) FROM report_submissions AS p
-                WHERE p.session_attempt_id = r.session_attempt_id
-                  AND p.state = r.state
-                  AND (p.created_at < r.created_at
-                    OR (p.created_at = r.created_at AND p.id <= r.id))) AS place,
-              (SELECT COUNT(*) FROM report_submissions AS p
-                WHERE p.session_attempt_id = r.session_attempt_id
-                  AND p.state = 'returned'
-                  AND (p.created_at < r.created_at
-                    OR (p.created_at = r.created_at AND p.id < r.id))) AS returns_before
+                  AND o.stage = report_runs.stage) AS stage_runs
             FROM report_runs
             INNER JOIN report_submissions AS r ON r.id = report_runs.report_id
             WHERE report_runs.target_id = ${targetId}
             ORDER BY report_runs.started_at DESC, report_runs.id DESC
             LIMIT ${limit}`,
+      );
+      // The target's reports, as thin as the count needs them: a run's report may be any
+      // of its session's, and the count is over the whole session.
+      const counted = yield* query(
+        sql<{
+          readonly id: string;
+          readonly session_attempt_id: string;
+          readonly state: ReportState;
+          readonly decided_by: ReportDecider | null;
+          readonly needs_operator: number;
+          readonly created_at: number;
+        }>`SELECT id, session_attempt_id, state, decided_by, needs_operator, created_at
+            FROM report_submissions WHERE target_id = ${targetId}`,
+      );
+      const counts = sentBackCounts(
+        counted.map((row) => ({
+          reportId: row.id,
+          sessionAttemptId: row.session_attempt_id,
+          state: row.state,
+          decidedBy: row.decided_by,
+          needsOperator: Number(row.needs_operator) === 1,
+          createdAt: row.created_at,
+        })),
       );
       return rows.map((row) => ({
         run: runOf(row),
@@ -592,14 +674,9 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
         reportState: row.report_state,
         findingId: row.report_finding_id,
         runs: Number(row.stage_runs),
-        // Which return or dismissal the report was. A last return is stored accepted
-        // (flagged for the operator), so its count is the returns before it, plus itself.
-        count:
-          row.report_state === "returned" || row.report_state === "dismissed"
-            ? Number(row.place)
-            : row.report_state === "accepted" && row.verdict === "returned"
-              ? Number(row.returns_before) + 1
-              : null,
+        // Which return or dismissal the report was; null for one that was neither. A last
+        // return is stored accepted (flagged for the operator) and is still that return.
+        count: counts.get(row.report_id)?.count ?? null,
       }));
     },
   );
@@ -1464,11 +1541,16 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     yield* moveEvent(row, "report.review_failed", { stage, failure }, at);
   });
 
-  /** How many of the session's reports were returned before. */
+  /**
+   * How many returns the reviewer has made of the session's other reports: what decides
+   * whether this one is the last ({@link isReviewerReturn}, the count's own rule).
+   */
   const returnsBefore = (row: ReportRow) =>
-    sql<{ n: number }>`SELECT COUNT(*) AS n FROM report_submissions
-        WHERE session_attempt_id = ${row.session_attempt_id}
-          AND state = 'returned' AND id <> ${row.id}`;
+    Effect.map(
+      sql<ReportRow>`SELECT * FROM report_submissions
+          WHERE session_attempt_id = ${row.session_attempt_id} AND id <> ${row.id}`,
+      (others) => others.map(reportOf).filter(isReviewerReturn).length,
+    );
 
   /**
    * Moves a report by a closed run: the run's verdict, or its lack of one.
@@ -1557,7 +1639,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
               return move("accepted", "review", findingId);
             }
             case "returned": {
-              const before = Number((yield* returnsBefore(row))[0]?.n ?? 0);
+              const before = yield* returnsBefore(row);
               if (before + 1 >= MAX_REPORT_RETURNS) {
                 const findingId = yield* acceptInTx(row, {
                   decidedBy: "reviewer",

@@ -184,6 +184,7 @@ import {
   type StoredRound,
   type StoredSteer,
 } from "../persistence/store";
+import { sentBackCounts } from "../persistence/reportStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { proofsOnDisk, readProofFile } from "./findingProofs";
 import type { SurfaceRefused } from "../persistence/surfaceStore";
@@ -3234,19 +3235,11 @@ const fleetHandlers = HttpApiBuilder.group(
           siblings: [],
           untaken: () => Effect.succeed([]),
         });
-        // Which return or dismissal of its worker session it was, counted as
-        // `await_report_verdict` counts it.
-        const peers =
-          report.state === "returned" || report.state === "dismissed"
-            ? found.ofIntent.filter(
-                (each) =>
-                  each.sessionAttemptId === report.sessionAttemptId &&
-                  each.state === report.state,
-              )
-            : [];
-        const place = peers.findIndex(
-          (each) => each.reportId === report.reportId,
-        );
+        // Which return or dismissal of its worker session it was: the one count, so the
+        // page says what its row in the list says — a third return, stored accepted,
+        // included (F6b-2 review 1, L3).
+        const count =
+          sentBackCounts(found.ofIntent).get(report.reportId)?.count ?? null;
         const at = found.attempts.findIndex(
           (attempt) => attempt.id === report.attemptId,
         );
@@ -3278,7 +3271,7 @@ const fleetHandlers = HttpApiBuilder.group(
             citedRequests: report.citedRequests,
             proofFiles: report.proofFiles,
             findingId: report.findingId,
-            count: place < 0 ? null : place + 1,
+            count,
           },
           attemptNumber: at < 0 ? null : at + 1,
           question: found.intent?.question ?? null,

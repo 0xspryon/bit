@@ -9,7 +9,6 @@
 import { dayText } from "./dates";
 import {
   MAX_REPORT_DISMISSALS,
-  MAX_REPORT_RETURNS,
   MAX_TRIAGE_DISMISSALS,
   TRIAGE_CAUSE_LABELS,
   type AgentSessionKind,
@@ -18,6 +17,7 @@ import {
 } from "@bit/contracts";
 
 import type { Place } from "./place";
+import { returnedCheckWords } from "./reportsText";
 
 export const KIND_LABEL: Record<AgentSessionKind, string> = {
   goal: "Goal",
@@ -279,7 +279,7 @@ export const reportCheckLine = (
       };
     case "returned":
       return {
-        text: `Returned${reason === "" ? "" : ` · ${reason}`}${check.count === null ? "" : ` · return ${String(check.count)} of ${String(MAX_REPORT_RETURNS)}`}${check.reportState === "accepted" && check.findingId !== null ? ` · stored as ${check.findingId} anyway, needs your attention` : ""}${run}`,
+        text: `Returned${reason === "" ? "" : ` · ${reason}`}${returnedCheckWords(check)}${run}`,
         tone: "muted",
         mark: "dismissed",
       };

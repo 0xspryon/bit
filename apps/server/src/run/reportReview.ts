@@ -102,6 +102,7 @@ import {
   type ReportRunTrigger,
   type StoredReport,
   reportFieldProblem,
+  sentBackCounts,
 } from "../persistence/reportStore";
 import type { ObservationStore } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
@@ -1114,27 +1115,24 @@ export const reportReviewLayer = (options?: {
       /** The answer for a report as it stands, and its worker marked told when settled. */
       const answerFor = (report: StoredReport) =>
         Effect.gen(function* () {
-          // Its session's reports sent back the same way, oldest first: how many
-          // dismissals it has had, and which one — or which return — this is.
-          const peers =
+          // Which return or dismissal of its session this is, and how many dismissals the
+          // session has had: the one count (review 1, L3), over the intent's reports — a
+          // worker session stays on one intent.
+          const sentBack =
             report.state === "dismissed" || report.state === "returned"
-              ? (yield* withStore(report.targetId, (store) =>
-                  store.reportsOfIntent(report.intentId),
-                )).filter(
-                  (each) =>
-                    each.sessionAttemptId === report.sessionAttemptId &&
-                    each.state === report.state,
-                )
-              : [];
-          const dismissals = report.state === "dismissed" ? peers.length : 0;
-          const at = peers.findIndex(
-            (each) => each.reportId === report.reportId,
-          );
+              ? sentBackCounts(
+                  yield* withStore(report.targetId, (store) =>
+                    store.reportsOfIntent(report.intentId),
+                  ),
+                ).get(report.reportId)
+              : undefined;
+          const dismissals =
+            report.state === "dismissed" ? (sentBack?.ofSession ?? 0) : 0;
           if (SETTLED.includes(report.state))
             yield* withStore(report.targetId, (store) =>
               store.markReportTold(report.reportId),
             );
-          return verdictAnswerOf(report, dismissals, at < 0 ? null : at + 1);
+          return verdictAnswerOf(report, dismissals, sentBack?.count ?? null);
         });
 
       const awaitVerdict: ReportReview["Service"]["awaitVerdict"] = (

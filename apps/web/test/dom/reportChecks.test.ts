@@ -273,6 +273,45 @@ describe("report-reviewer sessions on Agent sessions (findings loop F6b-2, A7 E9
     expect(text(panel)).toContain("Triager sessions can't be messaged");
   });
 
+  test("a third return reads the same opened as in the list: return 3 of 3, stored anyway (F6b-2 review 1, L3)", async () => {
+    const THIRD: AgentSessionView = {
+      ...REVIEW,
+      reportCheck: {
+        ...REVIEW.reportCheck!,
+        reason: "Quote the response.",
+        reportState: "accepted",
+        findingId: "F-2",
+        count: 3,
+      },
+    };
+    const { fake } = await openSessions(() => ({
+      sessions: [THIRD],
+      checks: 0,
+    }));
+    const said = "return 3 of 3 · stored as F-2 anyway, needs your attention";
+    expect(text(document.querySelector(".rows .row-item"))).toContain(
+      `Returned · Quote the response. · ${said}`,
+    );
+    fake.onReportSession = (_b, targetId, runId) => {
+      const view = reportSessionView({ targetId, runId });
+      return ok({
+        ...view,
+        report: {
+          ...view.report,
+          state: "accepted",
+          findingId: "F-2",
+          count: 3,
+        },
+      });
+    };
+    click(document.querySelector(".rows .row-item a.row") as HTMLElement);
+    await settle();
+    await settle();
+    expect(
+      text(document.querySelector("[data-report-check] .verdict-word") ?? null),
+    ).toBe(`Returned · ${said}`);
+  });
+
   test("a session the server cannot find says so in its sentence", async () => {
     const { fake } = await openSessions(() => ({
       sessions: [REVIEW],

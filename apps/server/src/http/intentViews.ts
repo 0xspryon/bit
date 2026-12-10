@@ -21,7 +21,6 @@ import {
   type LinkedIntentView,
   type IntentWorker,
   type IntentReportView,
-  MAX_REPORT_RETURNS,
   type Observation,
   type ObservationOutcome,
   type ReportReviewFailedView,
@@ -50,7 +49,7 @@ import {
   type ObservationStore,
   type StoredIntent,
 } from "../persistence/store";
-import type { StoredReport } from "../persistence/reportStore";
+import { sentBackCounts, type StoredReport } from "../persistence/reportStore";
 import {
   attemptEndOf,
   attemptPill,
@@ -64,28 +63,75 @@ import {
 
 type Store = ObservationStore["Service"];
 
+/** What {@link handedTo} reads of an attempt. */
+type HandedAttempt = Pick<
+  AttemptRow,
+  | "id"
+  | "chain_run"
+  | "chain_index"
+  | "resumed_from"
+  | "start_refusal"
+  | "started_at"
+>;
+
+/**
+ * The attempt whose worker was handed a sent-back report, or null when no worker has been
+ * (F6b-2 review 1, M3): what the goal page may say of "the next worker".
+ *
+ * A hand-off names the returned and dismissed reports of the session it comes from
+ * (`handoffFrom` in the supervisor), and only a hand-off does: the chain moving on to its
+ * next worker, or Resume in another worker… . A fresh run — Run this intent, or the first
+ * one after Reopen — gets no hand-off, so its worker is told nothing, and the page must not
+ * promise that it is.
+ */
+const handedTo = (
+  report: Pick<StoredReport, "attemptId" | "settledAt" | "updatedAt">,
+  attempts: readonly HandedAttempt[],
+): NonNullable<IntentReportView["toldAttempt"]> | null => {
+  const at = attempts.findIndex((row) => row.id === report.attemptId);
+  const from = attempts[at];
+  if (from === undefined) return null;
+  const sentBackAt = report.settledAt ?? report.updatedAt;
+  for (let index = at + 1; index < attempts.length; index += 1) {
+    const later = attempts[index];
+    if (later === undefined || later.start_refusal !== null) continue;
+    const handed =
+      later.resumed_from === from.id ||
+      (later.resumed_from === null &&
+        from.chain_run !== null &&
+        later.chain_run === from.chain_run &&
+        (later.chain_index ?? 0) > (from.chain_index ?? 0));
+    // Handed before the report was sent back, it was not told of it.
+    if (handed && later.started_at >= sentBackAt)
+      return {
+        attemptId: later.id,
+        number: index + 1,
+        chainIndex: later.chain_index,
+      };
+  }
+  return null;
+};
+
 /**
  * An intent's reports as the goal page carries them (findings loop F6b-2, A9b K3–K3c), in
  * the order given: each returned or dismissed one numbered within its worker session ("1
- * of 3"), and an acceptance after the last return numbered as that return.
+ * of 3") by {@link sentBackCounts}, the one count. An operator's Return has no number, and
+ * neither has an accepted report: the page never shows one for it (F6b-2 review 1, n8).
  */
 export const intentReportViews = (
   reports: readonly StoredReport[],
+  /** The intent's attempts, oldest first: who was handed a sent-back report. */
+  attempts: readonly HandedAttempt[] = [],
 ): IntentReportView[] => {
-  const returned = new Map<string, number>();
-  const dismissed = new Map<string, number>();
+  const counts = sentBackCounts(reports);
   return reports.map((report) => {
-    const session = report.sessionAttemptId;
-    let count: number | null = null;
-    if (report.state === "returned") {
-      count = (returned.get(session) ?? 0) + 1;
-      returned.set(session, count);
-    } else if (report.state === "dismissed") {
-      count = (dismissed.get(session) ?? 0) + 1;
-      dismissed.set(session, count);
-    } else if (report.state === "accepted" && report.needsOperator)
-      count = MAX_REPORT_RETURNS;
+    const sentBack =
+      report.state === "returned" || report.state === "dismissed";
+    const count = sentBack
+      ? (counts.get(report.reportId)?.count ?? null)
+      : null;
     return {
+      ...(sentBack ? { toldAttempt: handedTo(report, attempts) } : {}),
       reportId: report.reportId,
       attemptId: report.attemptId,
       state: report.state,
@@ -876,7 +922,7 @@ const intentViewOf = (
     const unchecked = triages.filter(holdsIntent);
     // Its reports whose review failed (findings loop F6b-1): the operator's to decide.
     const reportsWaiting = goal.reviewFailed ?? [];
-    const reports = intentReportViews(goal.reports ?? []);
+    const reports = intentReportViews(goal.reports ?? [], attempts);
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
     const held =
       intent.status === "open"

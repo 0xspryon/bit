@@ -16,6 +16,22 @@ import {
 const ofThree = (count: number | null, max: number): string =>
   count === null ? "" : `${String(count)} of ${String(max)}`;
 
+/**
+ * What follows "Returned" for a reviewer's return, on a check session's row and on the
+ * opened session alike (F6b-2 review 1, L3): which return of the worker's session it was —
+ * and, for the last one, that the report was stored anyway and waits for the operator.
+ */
+export const returnedCheckWords = (check: {
+  readonly count: number | null;
+  readonly reportState: IntentReportView["state"];
+  readonly findingId: string | null;
+}): string =>
+  `${check.count === null ? "" : ` · return ${String(check.count)} of ${String(MAX_REPORT_RETURNS)}`}${
+    check.reportState === "accepted" && check.findingId !== null
+      ? ` · stored as ${check.findingId} anyway, needs your attention`
+      : ""
+  }`;
+
 /** Who looks at a stage, by name. */
 const checkerOf = (stage: "triage" | "review"): string =>
   stage === "triage" ? "triager" : "reviewer";
@@ -47,7 +63,14 @@ export const reportRowWords = (
     case "reviewing":
       return "report under review";
     case "returned":
-      return `report returned (${ofThree(newest.count, MAX_REPORT_RETURNS)})${fixing}`;
+      // An operator's Return is none of the reviewer's three: it has no number.
+      return `report returned${
+        newest.decidedBy === "operator"
+          ? " by you"
+          : newest.count === null
+            ? ""
+            : ` (${ofThree(newest.count, MAX_REPORT_RETURNS)})`
+      }${fixing}`;
     case "dismissed":
       return `report dismissed (${ofThree(newest.count, MAX_REPORT_DISMISSALS)})${fixing}`;
     case "accepted":
@@ -159,6 +182,21 @@ export const acceptedByWords = (report: {
       ? `Accepted by the reviewer after ${String(MAX_REPORT_RETURNS)} returns · needs your attention`
       : "Accepted by the reviewer";
 
+/**
+ * A report sent back after its worker had ended: who was told (F6b-2 review 1, M3). Only a
+ * hand-off names a sent-back report, so the line names the attempt whose worker got one —
+ * and otherwise says that no worker has been told, and that a fresh run is not told either.
+ * It used to promise "the next worker is told" whether or not there was one.
+ */
+const toldWords = (
+  report: IntentReportView,
+  worker: string,
+  how: "returned" | "dismissed",
+): string =>
+  report.toldAttempt == null
+    ? `${worker} had ended, and no worker has been told it was ${how}. Reopen, or a new run, starts a fresh worker, which is not told either.`
+    : `${worker} had ended; the worker of attempt ${String(report.toldAttempt.number)} was told it was ${how}, in its hand-off.`;
+
 /** The quiet line under a record: what is happening, and who is waiting on what. */
 export const reportRecordNote = (
   report: IntentReportView,
@@ -181,11 +219,11 @@ export const reportRecordNote = (
     case "returned":
       return workerRunning
         ? `${worker} is fixing the report. Nothing waits on you: after ${String(MAX_REPORT_RETURNS)} returns without agreement the reviewer leaves it to you on the finding page.`
-        : `${worker} had ended; the next worker is told it was returned.`;
+        : toldWords(report, worker, "returned");
     case "dismissed":
       return workerRunning
         ? `${worker} is fixing its evidence.`
-        : `${worker} had ended; the next worker is told it was dismissed.`;
+        : toldWords(report, worker, "dismissed");
     case "accepted":
       return acceptedByWords(report);
     case "review_failed":

@@ -12,7 +12,6 @@
    */
   import {
     MAX_REPORT_DISMISSALS,
-    MAX_REPORT_RETURNS,
     type MarkerResultValue,
     type ReportSessionView,
   } from "@bit/contracts";
@@ -22,6 +21,7 @@
 
   import type { App } from "../app.svelte";
   import { modelNameIn } from "../modelNames";
+  import { returnedCheckWords } from "../reportsText";
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
@@ -68,9 +68,12 @@
           ? "Accepted"
           : `Accepted · stored as ${report.findingId}, revision 1`;
       case "returned":
-        return report.count === null
-          ? "Returned"
-          : `Returned · return ${String(report.count)} of ${String(MAX_REPORT_RETURNS)}`;
+        // As its row in the list says it, the last return included (review 1, L3).
+        return `Returned${returnedCheckWords({
+          count: report.count,
+          reportState: report.state,
+          findingId: report.findingId,
+        })}`;
       case "dismissed":
         return report.count === null
           ? "Dismissed"
