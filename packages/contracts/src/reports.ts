@@ -133,7 +133,8 @@ export const ReportReviewFailedView = Schema.Struct({
   failure: Schema.String,
   /**
    * How it failed (F6b-1 review 1, n2), so the card's head says the right thing:
-   * `no_verdict` — its runs ended without a verdict, {@link MAX_REPORT_STAGE_FAILURES} times;
+   * `no_verdict` — its runs ended without a verdict, {@link MAX_REPORT_STAGE_FAILURES} times
+   * since it was last sent to the stage;
    * `could_not_run` — the stage could not be started at all (no proxy tool, no checker);
    * `couldnt_check` — the triager ran and could not reach what the report rests on.
    */
@@ -142,7 +143,11 @@ export const ReportReviewFailedView = Schema.Struct({
     "could_not_run",
     "couldnt_check",
   ]),
-  /** The stage's runs that ended without a verdict, oldest first: when, and why. */
+  /**
+   * The stage's runs that ended without a verdict, oldest first: when, and why. All of
+   * them — a Re-run that fails again adds its runs to the earlier ones (F6b-2 review 1,
+   * n11), so the page counts what actually failed.
+   */
   failedRuns: Schema.Array(
     Schema.Struct({ endedAt: Schema.Finite, reason: Schema.String }),
   ),

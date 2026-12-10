@@ -724,6 +724,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
               : Number(row.stage_failures) >= MAX_REPORT_STAGE_FAILURES
                 ? "no_verdict"
                 : "could_not_run",
+          // Every one of them, the runs before a Re-run included (review 1, n11): the
+          // card counts what failed, not only the last round.
           failedRuns: own
             // A run a server stop closed is not a failure (F6b-1 D5).
             .filter(
@@ -732,7 +734,6 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
                 run.ended_at !== null &&
                 run.cause !== "stopped",
             )
-            .slice(-MAX_REPORT_STAGE_FAILURES)
             .map((run) => ({
               endedAt: run.ended_at ?? row.updated_at,
               reason: run.reason ?? "",

@@ -191,6 +191,40 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
     ).toBe("Review failed");
   });
 
+  test("after a Re-run that failed again the card counts every run that failed, not three (F6b-2 review 1, n11)", async () => {
+    const run = (at: number) => ({ endedAt: AT + at, reason: "no verdict" });
+    await openGoal(
+      undefined,
+      waitingWith({
+        ...REPORT,
+        failedRuns: [
+          run(50_000),
+          run(70_000),
+          run(90_000),
+          run(200_000),
+          run(220_000),
+          run(240_000),
+        ],
+        failedAt: AT + 240_000,
+      }),
+    );
+    expect(text(card()?.querySelector('[data-part="cause"]') ?? null)).toBe(
+      "Could not be reviewed: the report reviewer ended without a verdict 6 times in all, 3 of them since your last Re-run. Re-run the review, or decide yourself.",
+    );
+    expect(
+      text(
+        document.querySelector(
+          '[data-report-records] [data-part="failed-runs"]',
+        ) ?? null,
+      ),
+    ).toBe(
+      `The reviewer's session ended without a verdict 6 times, the last 3 at ${clockLabel(AT + 200_000)}, ${clockLabel(AT + 220_000)} and ${clockLabel(AT + 240_000)}. The report is as Worker 1 submitted it at ${clockLabel(AT + 30_000)}; no claim was checked.`,
+    );
+    expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
+      "review failed · reviewer gave no verdict 6 times · waiting for you",
+    );
+  });
+
   test("says which failure happened (F6b-1 review 1, n2): a reviewer that could not be started, a triager that could not check", async () => {
     await openGoal(
       undefined,

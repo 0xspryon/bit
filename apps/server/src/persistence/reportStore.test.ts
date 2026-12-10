@@ -722,9 +722,23 @@ describe("the pipeline: each move", () => {
         const r2 = yield* run(store, reportId, "review", null);
         const r3 = yield* run(store, reportId, "review", null);
         const stored = yield* store.report(reportId);
-        return { t1, t2, valid, r1, r2, r3, stored };
+        const waiting = yield* store.reviewFailedReports(T);
+        // The operator's Re-run fails the same way: three more runs.
+        yield* store.decideReport(T, reportId, { action: "rerun" }, PROOFS);
+        for (let again = 0; again < 3; again += 1)
+          yield* run(store, reportId, "review", null);
+        const afterRerun = yield* store.reviewFailedReports(T);
+        return { t1, t2, valid, r1, r2, r3, stored, waiting, afterRerun };
       }),
     );
+    // The card is told every run of the stage that failed, not only the last three
+    // (F6b-2 review 1, n11): after a Re-run that failed again, six did.
+    expect(read.waiting[0]?.failedRuns.length).toBe(3);
+    expect(read.afterRerun[0]).toMatchObject({
+      stage: "review",
+      failureKind: "no_verdict",
+    });
+    expect(read.afterRerun[0]?.failedRuns.length).toBe(6);
     expect(read.t1).toMatchObject({ state: "triaging", runAgain: true });
     expect(read.t2).toMatchObject({ state: "triaging", runAgain: true });
     expect(read.valid).toMatchObject({ state: "reviewing", runAgain: true });

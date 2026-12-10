@@ -58,6 +58,14 @@ export const reportRowWords = (
 };
 
 /**
+ * How many runs of the failed stage ended without a verdict, in all (F6b-2 review 1, n11):
+ * {@link MAX_REPORT_STAGE_FAILURES} the first time, and as many again for each Re-run that
+ * failed the same way. Never fewer than the limit that failed it.
+ */
+const noVerdictRuns = (view: ReportReviewFailedView): number =>
+  Math.max(view.failedRuns.length, MAX_REPORT_STAGE_FAILURES);
+
+/**
  * How a failed review reads on its intent's row, after *Review failed* (A9b K3c):
  * `reviewer gave no verdict 3 times`, `triager could not be started`, `triager could not
  * check`. Said by how it failed (F6b-1 review 1, n2), never "crashed" for a stage that
@@ -67,7 +75,7 @@ export const reviewFailedRowWords = (view: ReportReviewFailedView): string => {
   const who = checkerOf(view.stage);
   switch (view.failureKind) {
     case "no_verdict":
-      return `${who} gave no verdict ${String(MAX_REPORT_STAGE_FAILURES)} times`;
+      return `${who} gave no verdict ${String(noVerdictRuns(view))} times`;
     case "could_not_run":
       return `${who} could not be started`;
     case "couldnt_check":
@@ -87,8 +95,16 @@ export const reviewFailedCause = (view: ReportReviewFailedView): string => {
   const checked = checkedWord(view.stage);
   const again = view.stage === "triage" ? "triage" : "review";
   switch (view.failureKind) {
-    case "no_verdict":
-      return `Could not be ${checked}: the report ${checkerOf(view.stage)} ended without a verdict ${String(MAX_REPORT_STAGE_FAILURES)} times. Re-run the ${again}, or decide yourself.`;
+    case "no_verdict": {
+      const runs = noVerdictRuns(view);
+      // After a Re-run that failed again: the true total, and the round the stored
+      // sentence under it speaks of.
+      const times =
+        runs > MAX_REPORT_STAGE_FAILURES
+          ? `${String(runs)} times in all, ${String(MAX_REPORT_STAGE_FAILURES)} of them since your last Re-run`
+          : `${String(runs)} times`;
+      return `Could not be ${checked}: the report ${checkerOf(view.stage)} ended without a verdict ${times}. Re-run the ${again}, or decide yourself.`;
+    }
     case "could_not_run":
       return `Could not be ${checked}: the ${checkerOf(view.stage)} could not be started, so nothing checked it. Fix what the line below names and Re-run the ${again}, or decide yourself.`;
     case "couldnt_check":
@@ -187,7 +203,9 @@ export const failedRunsLine = (
   worker: string,
 ): string => {
   const who = view.stage === "triage" ? "triager's" : "reviewer's";
-  const times = view.failedRuns.map((run) => time(run.endedAt));
+  const all = view.failedRuns.map((run) => time(run.endedAt));
+  // The last round's times; earlier rounds are counted, not listed (review 1, n11).
+  const times = all.slice(-MAX_REPORT_STAGE_FAILURES);
   const list =
     times.length <= 1
       ? (times[0] ?? "")
@@ -197,6 +215,8 @@ export const failedRunsLine = (
       ? `The triager could not check the cited requests at ${time(view.failedAt)}.`
       : times.length === 0
         ? `The ${checkerOf(view.stage)} was never started.`
-        : `The ${who} session ended without a verdict at ${list}.`;
+        : all.length > times.length
+          ? `The ${who} session ended without a verdict ${String(all.length)} times, the last ${String(times.length)} at ${list}.`
+          : `The ${who} session ended without a verdict at ${list}.`;
   return `${runs} The report is as ${worker} submitted it at ${time(view.submittedAt)}; ${view.stage === "review" ? "no claim was checked" : "no cited request was checked"}.`;
 };
