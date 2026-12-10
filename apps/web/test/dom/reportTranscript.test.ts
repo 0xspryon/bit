@@ -24,6 +24,7 @@ import { App } from "../../src/lib/app.svelte";
 import Target from "../../src/lib/screens/Target.svelte";
 import TitleBar from "../../src/lib/components/TitleBar.svelte";
 import { applyPlace, parsePath } from "../../src/lib/place";
+import { reportToolRow } from "../../src/lib/reportRows";
 import { FakeCountdown } from "../fakeCountdown";
 import {
   FakeServer,
@@ -488,6 +489,36 @@ describe("end_attempt on a finding intent (A12 W8)", () => {
     );
     expect(card()).toContain(
       "Handoff summary · for the next worker The report is with the operator.",
+    );
+  });
+});
+
+describe("a submit_report call whose input the replay shortened (found live, F6b-2)", () => {
+  // The replay keeps an input's first 4000 characters, then "… (shortened)": a long report
+  // body cuts the JSON, and the title still counts what is whole before the cut.
+  const shortened = (fields: string) =>
+    `{${fields}"body":"${"x".repeat(4100)}`.slice(0, 4000) + "\n… (shortened)";
+  const title = (input: string) =>
+    reportToolRow(
+      { toolName: "submit_report", tool: null, headline: "", input },
+      { output: '{"report_id":"rpt_1","state":"received"}', outcome: "ok" },
+    )?.title;
+
+  test("arrays whole before the cut are counted; a key cut off is left out", () => {
+    expect(
+      title(
+        shortened(
+          '"cited_requests":["7","8"],"marker_results":[{"marker":"M1","result":"observed","request_ids":["8"]},{"marker":"M2","result":"not_checked","request_ids":[]}],"proof_paths":["proofs/a.txt"],',
+        ),
+      ),
+    ).toBe("Submitted the report · 2 markers · cites 7, 8 · 1 proof file");
+    // The body comes first: only the field before it is counted.
+    expect(title(shortened('"cited_requests":["7"],'))).toBe(
+      "Submitted the report · cites 7",
+    );
+    // A bracket inside a string does not end the array early.
+    expect(title(shortened('"cited_requests":["a]b","c"],'))).toBe(
+      "Submitted the report · cites a]b, c",
     );
   });
 });

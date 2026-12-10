@@ -63,6 +63,56 @@ const listed = (ids: readonly string[]): string =>
     ? ids.join(", ")
     : `${ids.slice(0, 4).join(", ")} and ${String(ids.length - 4)} more`;
 
+/**
+ * One field of a call's input that the replay shortened (the transcript keeps the first
+ * 4000 characters of an input, then "… (shortened)"): its value when it is whole before
+ * the cut, read by walking to its closing bracket; `undefined` when the cut falls inside
+ * it, or it is not there. A long report body comes before none of the fields the title
+ * counts only by luck of key order, so each is recovered on its own.
+ */
+const shortenedField = (text: string, key: string): unknown => {
+  const at = text.indexOf(`"${key}":`);
+  if (at < 0) return undefined;
+  const start = at + key.length + 3;
+  let depth = 0;
+  let inString = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "[" || char === "{") depth += 1;
+    else if (char === "]" || char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          return JSON.parse(text.slice(start, index + 1)) as unknown;
+        } catch {
+          return undefined;
+        }
+      }
+    }
+  }
+  return undefined;
+};
+
+/** The fields the submit title counts, from a whole input or a shortened one. */
+const submitFields = (
+  json: string | null,
+): Record<string, unknown> | undefined => {
+  const whole = objectOf(json);
+  if (whole !== undefined || json === null) return whole;
+  const fields: Record<string, unknown> = {};
+  for (const key of ["marker_results", "cited_requests", "proof_paths"]) {
+    const value = shortenedField(json, key);
+    if (value !== undefined) fields[key] = value;
+  }
+  return Object.keys(fields).length === 0 ? undefined : fields;
+};
+
 const submitTitle = (input: Record<string, unknown> | undefined): string => {
   if (input === undefined) return "Submitted the report";
   const parts = ["Submitted the report"];
@@ -104,7 +154,7 @@ export const reportToolRow = (
   const reportId =
     stringOf(output?.["report_id"]) ?? stringOf(input?.["report_id"]);
   if (name === "submit_report") {
-    const title = submitTitle(input);
+    const title = submitTitle(submitFields(call.input));
     if (output === undefined || reportId === undefined)
       return { title, answer: null, quote: null, tone: "" };
     return {
