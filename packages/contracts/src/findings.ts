@@ -258,6 +258,11 @@ export const FindingProofContentView = Schema.Struct({
   size: Schema.Int,
   /** As captured, up to {@link FINDING_PROOF_READ_MAX_BYTES}. */
   content: Schema.String,
+  /**
+   * How many bytes of the file {@link content} is (F6b-2 review 1, n6): the file's size,
+   * or where it was cut — on a character boundary, so at most three bytes under the cap.
+   */
+  shownBytes: Schema.Int,
   /** Cut at {@link FINDING_PROOF_READ_MAX_BYTES}. */
   truncated: Schema.Boolean,
 });

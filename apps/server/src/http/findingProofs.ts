@@ -10,23 +10,28 @@
  *
  * - **only a file the accepted report listed**: the name must be one of the submission's
  *   stored `proof_files`, so no name the browser makes up is ever a path;
- * - **only inside that finding's own proofs folder, by real path**: the folder must be a
- *   folder of its own, not a link, and the file's real path must sit inside the folder's
- *   real path — a link in the folder that leads out of it is refused, as is a name with
- *   `..` or an absolute one, before anything is touched;
- * - **a regular file**, read up to {@link FINDING_PROOF_READ_MAX_BYTES}.
+ * - **only inside that finding's own proofs folder, by real path**: the finding's folder
+ *   and its `proofs/` must each be a folder of its own, not a link, and the file's real
+ *   path must sit inside the folder's real path — a link in the folder that leads out of
+ *   it is refused, as is a name with `..` or an absolute one, before anything is touched;
+ * - **a regular file this process can read**, checked before it is opened, read up to
+ *   {@link FINDING_PROOF_READ_MAX_BYTES} and cut on a character boundary. Anything else
+ *   under a listed name — a folder, a FIFO, a file that cannot be opened — is *missing*,
+ *   to the page's rows and to the route alike.
  *
  * Plain synchronous filesystem reads: never inside a transaction (AGENTS.md).
  */
 import {
+  accessSync,
   closeSync,
+  constants,
   lstatSync,
   openSync,
   readSync,
   realpathSync,
   statSync,
 } from "node:fs";
-import { isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 
 import {
   FINDING_PROOF_READ_MAX_BYTES,
@@ -53,36 +58,13 @@ const ownFolder = (path: string): boolean => {
   }
 };
 
-/** A regular file's size, not following a link; null for anything else or nothing. */
-const fileSize = (path: string): number | null => {
-  try {
-    const stat = lstatSync(path);
-    return stat.isFile() ? stat.size : null;
-  } catch {
-    return null;
-  }
-};
-
-/** A finding's proofs as they stand on disk now: the page's Proofs block. */
-export const proofsOnDisk = (stored: StoredProofs): FindingProofsView => {
-  const there = ownFolder(stored.folder);
-  const state =
-    stored.copiedAt === null ? "not_copied" : there ? "copied" : "missing";
-  return {
-    folder: stored.folder,
-    state,
-    files: stored.files.map((name) => {
-      const size =
-        there && safeName(name) ? fileSize(join(stored.folder, name)) : null;
-      return {
-        name,
-        size,
-        present: size !== null,
-        requestId: proofRequestOf(name, stored.cited),
-      };
-    }),
-  };
-};
+/**
+ * Whether a finding's proofs folder is its own (F6b-2 review 1, n2): `proofs/` a real
+ * folder, inside a finding folder (`findings/<F-n>`) that is a real folder too. Anchoring
+ * on `proofs/` alone read another tree when the finding's folder was a link to it.
+ */
+const ownProofsFolder = (folder: string): boolean =>
+  ownFolder(dirname(folder)) && ownFolder(folder);
 
 /** A name that is a relative path with no `..`, no empty part and no NUL. */
 const safeName = (name: string): boolean =>
@@ -99,15 +81,18 @@ export type ProofReadRefusal = {
 };
 
 /**
- * One proof file of a finding, read by the rule in this module's header. Answers its
- * content, or why it is refused.
+ * Where one listed proof file is, by this module's rule, or why it is not read: the one
+ * check behind both the page's rows and the route's read, so the two never disagree
+ * (F6b-2 review 1, L1). Nothing is opened here: a name that is not a regular file — a
+ * folder, a FIFO, a device — is refused on its `stat`, before any open could block on it
+ * (L7), and one this process may not read is missing to the page as it is to the route.
  */
-export const readProofFile = (
+const locate = (
   findingId: string,
   stored: StoredProofs,
   name: string,
 ):
-  | { readonly _tag: "read"; readonly view: FindingProofContentView }
+  | { readonly _tag: "file"; readonly real: string; readonly size: number }
   | ({ readonly _tag: "refused" } & ProofReadRefusal) => {
   if (!safeName(name) || !stored.files.includes(name))
     return {
@@ -115,18 +100,17 @@ export const readProofFile = (
       reason: "not_a_proof",
       detail: `'${name}' is not one of ${findingId}'s proof files.`,
     };
-  if (!ownFolder(stored.folder))
+  if (!ownProofsFolder(stored.folder))
     return {
       _tag: "refused",
       reason: "missing",
       detail: `${findingId}'s proofs folder is not on disk at ${stored.folder}, or is not a folder of its own.`,
     };
-  const path = join(stored.folder, name);
   let real: string;
   let realFolder: string;
   try {
     realFolder = realpathSync(stored.folder);
-    real = realpathSync(path);
+    real = realpathSync(join(stored.folder, name));
   } catch {
     return {
       _tag: "refused",
@@ -140,40 +124,113 @@ export const readProofFile = (
       reason: "outside",
       detail: `${name} leads outside ${findingId}'s proofs folder: it is not read.`,
     };
-  const size = (() => {
-    try {
-      const stat = statSync(real);
-      return stat.isFile() ? stat.size : null;
-    } catch {
-      return null;
-    }
-  })();
-  if (size === null)
-    return {
-      _tag: "refused",
-      reason: "missing",
-      detail: `${name} is not a file in ${findingId}'s proofs folder.`,
-    };
+  try {
+    const stat = statSync(real);
+    if (!stat.isFile())
+      return {
+        _tag: "refused",
+        reason: "missing",
+        detail: `${name} is not a file in ${findingId}'s proofs folder.`,
+      };
+    accessSync(real, constants.R_OK);
+    return { _tag: "file", real, size: stat.size };
+  } catch {
+    return unreadable(findingId, name);
+  }
+};
+
+/** A listed file that is there and cannot be opened or read: missing, to the page. */
+const unreadable = (
+  findingId: string,
+  name: string,
+): { readonly _tag: "refused" } & ProofReadRefusal => ({
+  _tag: "refused",
+  reason: "missing",
+  detail: `${name} cannot be read in ${findingId}'s proofs folder.`,
+});
+
+/** A finding's proofs as they stand on disk now: the page's Proofs block. */
+export const proofsOnDisk = (stored: StoredProofs): FindingProofsView => {
+  const there = ownProofsFolder(stored.folder);
+  const state =
+    stored.copiedAt === null ? "not_copied" : there ? "copied" : "missing";
+  return {
+    folder: stored.folder,
+    state,
+    files: stored.files.map((name) => {
+      const found = there ? locate("", stored, name) : undefined;
+      const size = found?._tag === "file" ? found.size : null;
+      return {
+        name,
+        size,
+        present: size !== null,
+        requestId: proofRequestOf(name, stored.cited),
+      };
+    }),
+  };
+};
+
+/**
+ * Where a cut of `length` bytes ends without splitting a UTF-8 character (F6b-2 review 1,
+ * n6): at `length`, or up to three bytes before it when the last character's bytes run
+ * past the cut. Bytes that are no UTF-8 at all are left where they are.
+ */
+const characterBoundary = (buffer: Buffer, length: number): number => {
+  for (let back = 1; back <= 4 && back <= length; back += 1) {
+    const byte = buffer[length - back] ?? 0;
+    // A continuation byte: the character began earlier.
+    if ((byte & 0xc0) === 0x80) continue;
+    const needs = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return needs > back ? length - back : length;
+  }
+  return length;
+};
+
+/**
+ * One proof file of a finding, read by the rule in this module's header. Answers its
+ * content, or why it is refused. A file that cannot be opened or read after it was found
+ * — its mode changed, it was removed between the check and the open — is missing, never a
+ * failure of the request (F6b-2 review 1, L1).
+ */
+export const readProofFile = (
+  findingId: string,
+  stored: StoredProofs,
+  name: string,
+):
+  | { readonly _tag: "read"; readonly view: FindingProofContentView }
+  | ({ readonly _tag: "refused" } & ProofReadRefusal) => {
+  const found = locate(findingId, stored, name);
+  if (found._tag === "refused") return found;
+  const { real, size } = found;
   const length = Math.min(size, FINDING_PROOF_READ_MAX_BYTES);
   const buffer = Buffer.alloc(length);
-  const handle = openSync(real, "r");
   let read = 0;
   try {
-    while (read < length) {
-      const got = readSync(handle, buffer, read, length - read, read);
-      if (got === 0) break;
-      read += got;
+    // Never blocking: what was a regular file a moment ago is opened as one, whatever
+    // it has been swapped for since.
+    const handle = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      while (read < length) {
+        const got = readSync(handle, buffer, read, length - read, read);
+        if (got === 0) break;
+        read += got;
+      }
+    } finally {
+      closeSync(handle);
     }
-  } finally {
-    closeSync(handle);
+  } catch {
+    return unreadable(findingId, name);
   }
+  const truncated = size > read;
+  const shown = truncated ? characterBoundary(buffer, read) : read;
   return {
     _tag: "read",
     view: {
       name,
       size,
-      content: buffer.subarray(0, read).toString("utf8"),
-      truncated: size > read,
+      content: buffer.subarray(0, shown).toString("utf8"),
+      shownBytes: shown,
+      truncated,
     },
   };
 };

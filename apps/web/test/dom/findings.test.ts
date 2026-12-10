@@ -688,6 +688,28 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
     );
   });
 
+  test("a capture that was cut says where in bytes, not characters (F6b-2 review 1, n6)", async () => {
+    const { fake } = await page();
+    // 600 two-byte characters shown of a 2 KB file: 1,200 bytes, not 600.
+    fake.onFindingProof = (_baseUrl, _targetId, _findingId, file) =>
+      ok({
+        name: file,
+        size: 2_048,
+        content: "é".repeat(600),
+        shownBytes: 1_200,
+        truncated: true,
+      });
+    click(
+      document.querySelector<HTMLButtonElement>(
+        "[data-proof='req-5012.http'] .proof-row",
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    expect(text("[data-proof='req-5012.http'] .note")).toBe(
+      `Cut at 1.2 KB of 2.0 KB: the whole file is at ${FOLDER}/req-5012.http.`,
+    );
+  });
+
   test("a cited request in the report lights its proof row on hover and opens it on a click; a longer id is not it", async () => {
     await page();
     expect(all("[data-part='report-text'] [data-cite]")).toEqual([
@@ -774,10 +796,10 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
     ]);
   });
 
-  test("not copied yet says bit finishes the copy when it next starts; a finding with no proofs says so", async () => {
+  test("not copied says bit tries again at each start, and that a note that stays means the copy is failing (n9); a finding with no proofs says so", async () => {
     await page({}, "not_copied");
     expect(text("[data-part='proofs-state']")).toBe(
-      `Not copied yet: the report was accepted, and bit copies its proofs into ${FOLDER} when it next starts.`,
+      `Not copied: the report was accepted, and its proofs are not in ${FOLDER} yet. bit tries the copy again each time it starts. If this note is still here after a restart, the copy is failing, and the server's log says why.`,
     );
     unmount();
     await showPage("F-6");

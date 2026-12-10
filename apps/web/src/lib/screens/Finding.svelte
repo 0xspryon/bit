@@ -454,7 +454,7 @@
                           .proof.content}</pre>
                       {#if findings.proof.truncated}
                         <p class="note">
-                          Cut at {proofSize(findings.proof.content.length)} of {proofSize(
+                          Cut at {proofSize(findings.proof.shownBytes)} of {proofSize(
                             findings.proof.size,
                           )}: the whole file is at {page.proofs
                             .folder}/{file.name}.

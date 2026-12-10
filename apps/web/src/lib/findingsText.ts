@@ -171,7 +171,9 @@ export const proofsStateNote = (proofs: {
   proofs.state === "missing"
     ? `The proofs folder is not on disk. ${proofs.folder} was moved or deleted. The rows stay; the raw requests and responses show again once the folder is back at that path.`
     : proofs.state === "not_copied"
-      ? `Not copied yet: the report was accepted, and bit copies its proofs into ${proofs.folder} when it next starts.`
+      ? // F6b-2 review 1, n9: no promise that the next start copies them — a copy that
+        // keeps failing would make it a false one.
+        `Not copied: the report was accepted, and its proofs are not in ${proofs.folder} yet. bit tries the copy again each time it starts. If this note is still here after a restart, the copy is failing, and the server's log says why.`
       : undefined;
 
 /** One piece of a report's text: plain, or a request id that has a proof row. */

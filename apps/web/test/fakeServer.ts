@@ -1931,7 +1931,13 @@ export class FakeServer implements ServerClient {
             detail: `${file} is not in ${findingId}'s proofs folder any more.`,
           }),
         )
-      : ok({ name: file, size: content.length, content, truncated: false });
+      : ok({
+          name: file,
+          size: content.length,
+          content,
+          shownBytes: content.length,
+          truncated: false,
+        });
   };
   onWithdrawFinding: (
     ...args: Parameters<ServerClient["withdrawFinding"]>

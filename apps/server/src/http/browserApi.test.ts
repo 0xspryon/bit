@@ -11238,6 +11238,7 @@ describe("a finding's proofs and who accepted its report (findings loop F6b-2, A
         name: "req-5012.http",
         size: 22,
         content: "GET /invoices/inv_8790",
+        shownBytes: 22,
         truncated: false,
       },
     ]);
@@ -11265,6 +11266,55 @@ describe("a finding's proofs and who accepted its report (findings loop F6b-2, A
       (await call(`/targets/${T}/findings/F-1/proof?file=req-5012.http`))
         .status,
     ).toBe(401);
+  });
+
+  test("a listed proof that cannot be opened is 404 missing, never a bare 500, and the page's row agrees (F6b-2 review 1, L1)", async () => {
+    // Root opens anything: the case cannot be made there.
+    if (process.getuid?.() === 0) return;
+    const file = join(folder(), "req-5012.http");
+    chmodSync(file, 0o000);
+    try {
+      const refused = await findings("/F-1/proof?file=req-5012.http");
+      expect([
+        refused.status,
+        refused.body["_tag"],
+        refused.body["reason"],
+        refused.body["detail"],
+      ]).toEqual([
+        404,
+        "FindingProofRefused",
+        "missing",
+        "req-5012.http cannot be read in F-1's proofs folder.",
+      ]);
+      const listed = await findings("/F-1");
+      expect(listed.body).toMatchObject({
+        proofs: {
+          state: "copied",
+          files: [{ name: "req-5012.http", present: false, size: null }],
+        },
+      });
+    } finally {
+      chmodSync(file, 0o600);
+    }
+  });
+
+  test("a listed name that is a FIFO is 404 missing at once: nothing waits on it (F6b-2 review 1, L7)", async () => {
+    const file = join(folder(), "req-5012.http");
+    renameSync(file, `${file}.kept`);
+    try {
+      expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
+      const refused = await findings("/F-1/proof?file=req-5012.http");
+      expect([refused.status, refused.body["reason"]]).toEqual([
+        404,
+        "missing",
+      ]);
+      expect((await findings("/F-1")).body).toMatchObject({
+        proofs: { files: [{ name: "req-5012.http", present: false }] },
+      });
+    } finally {
+      rmSync(file);
+      renameSync(`${file}.kept`, file);
+    }
   });
 
   test("moved away, the folder reads as missing and its rows stay", async () => {
