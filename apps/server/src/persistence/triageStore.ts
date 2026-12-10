@@ -442,11 +442,13 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
           id: string;
           observation_id: string | null;
           report: number;
-        }>`SELECT id, observation_id, 0 AS report, created_at
+          with_operator: number;
+        }>`SELECT id, observation_id, 0 AS report, 0 AS with_operator, created_at
             FROM observation_triage
             WHERE intent_id = ${intentId} AND status IN ('running', 'pending')
           UNION ALL
-          SELECT id, NULL AS observation_id, 1 AS report, created_at
+          SELECT id, NULL AS observation_id, 1 AS report,
+                 (state = 'review_failed') AS with_operator, created_at
             FROM report_submissions
             WHERE intent_id = ${intentId}
               AND state IN ('received', 'triaging', 'reviewing', 'review_failed')
@@ -456,6 +458,9 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
         triageId: row.id,
         observationId: row.observation_id,
         report: Number(row.report) === 1,
+        // A report whose review failed: the operator's to decide, not a check still
+        // running (F6b-2 review 1, L4).
+        withOperator: Number(row.with_operator) === 1,
       }));
     },
   );

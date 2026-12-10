@@ -28,6 +28,7 @@ import {
 } from "@bit/contracts";
 import {
   inconclusiveReasonWords,
+  intentHeldWords,
   isSideQuest,
   intentInconclusiveReason,
   settledByResultOnly,
@@ -116,6 +117,65 @@ const field = (payload: unknown, key: string): unknown =>
 
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
+
+/**
+ * Why a chain left its intent open under {@link TRIAGE_HOLD_KIND}, as its history says it
+ * (F5 review 1, L1; F6b-2 review 1, L4). What holds it is said as what it is:
+ *
+ * - a positive the triager has not checked, or the result the attempt ended with: the
+ *   operator may Re-triage it or decide — the only case that wording is true of;
+ * - a report that could not be checked — its triage or its review failed — and waits for
+ *   the operator, who decides it on its card: no re-triage moves it;
+ * - a report still under review: nothing is asked of anyone.
+ */
+const triageHoldWords = (payload: unknown): string => {
+  const ids = (key: string): string[] => {
+    const list = field(payload, key);
+    return Array.isArray(list)
+      ? list.filter((each): each is string => typeof each === "string")
+      : [];
+  };
+  const withOperator = ids("reportsWithOperator");
+  const reviewing = ids("reports").filter((id) => !withOperator.includes(id));
+  const positives = ids("triages").length > 0 || ids("reports").length === 0;
+  const named = (list: readonly string[]): string =>
+    `${list.length === 1 ? "report" : "reports"} ${list.join(", ")}`;
+  const one = withOperator.length === 1;
+  const parts: string[] = [];
+  if (positives)
+    parts.push(
+      `${field(payload, "result") === true ? "the result it ended with" : "a positive it recorded"} has not been checked by the triager`,
+    );
+  if (withOperator.length > 0)
+    parts.push(
+      `${named(withOperator)} could not be checked and ${one ? "waits" : "wait"} for your decision`,
+    );
+  if (reviewing.length > 0)
+    parts.push(
+      `${named(reviewing)} ${reviewing.length === 1 ? "is" : "are"} still under review`,
+    );
+  const until = [
+    ...(positives ? ["that check is made"] : []),
+    ...(withOperator.length > 0 ? [`you decide ${one ? "it" : "them"}`] : []),
+    ...(reviewing.length > 0
+      ? [
+          `${reviewing.length === 1 ? "its verdict is" : "their verdicts are"} in`,
+        ]
+      : []),
+  ];
+  const act = [
+    ...(positives ? ["Re-triage it, or decide yourself."] : []),
+    ...(withOperator.length > 0
+      ? [
+          `Re-run ${one ? "its check" : "their checks"}, or decide ${one ? "it" : "them"} yourself, on ${one ? "its card" : "their cards"}.`,
+        ]
+      : []),
+    ...(positives || withOperator.length > 0
+      ? []
+      : ["Nothing is asked of you."]),
+  ];
+  return `Its worker finished, and ${parts.join(", and ")}, so the intent stays open: no outcome is recorded until ${until.join(" and ")}. ${act.join(" ")}`;
+};
 
 /**
  * A chain event's skipped workers, each as "worker N was skipped: why" — and, from the
@@ -277,7 +337,22 @@ export const historyLine = (
       // Positives of the intent that were unchecked when it ended (findings loop F4): the
       // intent was held open, so a Positive end did not complete it (F4 review 1, N1).
       const awaiting = field(payload, "awaitingTriage");
-      const held = typeof awaiting === "number" && awaiting > 0;
+      // Reports of the intent that held it too (F6b-2 review 1, L4): one under review, or
+      // one waiting for the operator — said as that, never as a positive awaiting triage.
+      const byReports = field(payload, "heldByReports");
+      const count = (key: string): number => {
+        const value = field(byReports, key);
+        return typeof value === "number" ? value : 0;
+      };
+      const heldWords = intentHeldWords(
+        typeof awaiting === "number" ? awaiting : 0,
+        {
+          underReview: count("underReview"),
+          withOperator: count("withOperator"),
+        },
+        "operator",
+      );
+      const held = heldWords !== undefined;
       return {
         at,
         who: "loop",
@@ -290,7 +365,7 @@ export const historyLine = (
               : `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
             : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` (${why})`}${
                 held
-                  ? "; a positive of the intent was still awaiting triage, so the intent stays open until it is checked."
+                  ? `; ${heldWords}.`
                   : verdict === "positive"
                     ? ", which completes the intent."
                     : "."
@@ -370,7 +445,7 @@ export const historyLine = (
         who: "loop",
         // What is unchecked is said as what it is (F5 review 1, L1): the result the
         // attempt ended with, when that is what holds the intent.
-        text: `Its worker finished, and ${field(payload, "result") === true ? "the result it ended with" : "a positive it recorded"} has not been checked by the triager, so the intent stays open: no outcome is recorded until that check is made. Re-triage it, or decide yourself.`,
+        text: triageHoldWords(payload),
       };
     case "intent.dispatch.refused":
       // Plan automatically could not start it (goal port B1): bit's sentence names the

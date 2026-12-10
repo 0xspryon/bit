@@ -180,6 +180,55 @@ const LAST_WORDS =
   "Say your last words now and call no more tools: bit ends your session within seconds, and at once if you start another tool call.";
 
 /**
+ * What holds an intent open when an attempt of it ends, as a sentence without its full
+ * stop, or `undefined` when nothing does: positives nobody has triaged yet, a report still
+ * under review, a report that could not be checked and waits for the operator — each said
+ * as what it is (F6b-2 review 1, L4).
+ *
+ * `reader` is who reads it: the worker, as its attempt ends ("A report of this intent
+ * waits for the operator's decision"), or the operator, in the intent's history afterwards
+ * ("a report of the intent waited for your decision").
+ */
+export const intentHeldWords = (
+  awaitingTriage: number,
+  reports: { readonly underReview: number; readonly withOperator: number },
+  reader: "worker" | "operator" = "worker",
+): string | undefined => {
+  const past = reader === "operator";
+  const intent = past ? "the intent" : "this intent";
+  const of = (count: number, one: string, many: string): string =>
+    count === 1
+      ? `a ${one} of ${intent}`
+      : `${String(count)} ${many} of ${intent}`;
+  const be = (count: number): string =>
+    count === 1 ? (past ? "was" : "is") : past ? "were" : "are";
+  const holding: { readonly words: string; readonly until: string }[] = [];
+  if (awaitingTriage > 0)
+    holding.push({
+      words: `${of(awaitingTriage, "positive", "positives")} ${be(awaitingTriage)} still awaiting triage`,
+      until: awaitingTriage === 1 ? "it is checked" : "they are checked",
+    });
+  if (reports.underReview > 0)
+    holding.push({
+      words: `${of(reports.underReview, "report", "reports")} ${be(reports.underReview)} still under review`,
+      until:
+        reports.underReview === 1
+          ? "its verdict is in"
+          : "their verdicts are in",
+    });
+  if (reports.withOperator > 0)
+    holding.push({
+      // Its triage or its review failed, whichever it was: "could not be checked".
+      words: `${of(reports.withOperator, "report", "reports")} could not be checked and ${past ? "waited" : reports.withOperator === 1 ? "waits" : "wait"} for ${past ? "your" : "the operator's"} decision`,
+      until: `${past ? "you decide" : "the operator decides"} ${reports.withOperator === 1 ? "it" : "them"}`,
+    });
+  const [first] = holding;
+  if (first === undefined) return undefined;
+  const words = `${holding.map((each) => each.words).join(", and ")}, so the intent stays open until ${holding.length === 1 ? first.until : "each is settled"}`;
+  return past ? words : `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+};
+
+/**
  * What the worker is told comes next, by verdict. bit ends its session after a short grace,
  * or at its next tool call (bug-forge C3 fix 1, M1).
  *
@@ -187,6 +236,11 @@ const LAST_WORDS =
  * loop F4). While there is one the intent is **held open**: a Positive verdict does not
  * complete it and no next worker starts, until each is settled. The answer used to say
  * "which completes the intent" regardless (F4 review 1, N1); it says what is true.
+ *
+ * `reports` is how many **reports** of the intent hold it the same way (findings loop
+ * F6b-1), said as what they are (F6b-2 review 1, L4): one still under review, or one that
+ * could not be checked and waits for the operator's decision. Neither is a positive awaiting
+ * triage, and no re-triage moves it.
  *
  * `windDownWhy` is why the **attempt** is winding down, when it is. An end without a
  * verdict is allowed only then, and what follows depends on whose wind-down it is: the
@@ -200,15 +254,20 @@ export const attemptEndNext = (
   windDownWhy: string | null = null,
   /** It ended inconclusive `constraint_prohibited`: its chain ends here (ST3c, item 13). */
   prohibited = false,
+  reports: {
+    readonly underReview: number;
+    readonly withOperator: number;
+  } = { underReview: 0, withOperator: 0 },
 ): string => {
-  const held =
-    awaitingTriage <= 0
-      ? undefined
-      : `${awaitingTriage === 1 ? "A positive of this intent is" : `${String(awaitingTriage)} positives of this intent are`} still awaiting triage, so the intent stays open until ${awaitingTriage === 1 ? "it is" : "they are"} checked`;
+  const held = intentHeldWords(awaitingTriage, reports);
+  const positiveThen =
+    awaitingTriage > 0
+      ? "if a positive of yours stands"
+      : "if the report is accepted";
   if (verdict === "positive")
     return held === undefined
       ? `Your attempt has ended Positive, which completes the intent. ${LAST_WORDS}`
-      : `Your attempt has ended Positive. ${held}: it completes then, if a positive of yours stands. ${LAST_WORDS}`;
+      : `Your attempt has ended Positive. ${held}: it completes then, ${positiveThen}. ${LAST_WORDS}`;
   if (verdict === null)
     return windDownWhy === "compactions"
       ? `Your attempt has ended without a verdict: bit ended it because your session compacted again after bit asked you to hand off. The goal is not winding down: the next worker on this intent, if there is one, starts now in a fresh session and continues from your summary. ${LAST_WORDS}`

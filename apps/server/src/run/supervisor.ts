@@ -5177,6 +5177,15 @@ const make = Effect.fnUntraced(function* (options?: {
                         .map((each) => each.triageId),
                     }
                   : {}),
+                // Those of them that could not be checked and wait for the operator
+                // (F6b-2 review 1, L4): the history says that, not "Re-triage it".
+                ...(unchecked.some((each) => each.withOperator)
+                  ? {
+                      reportsWithOperator: unchecked
+                        .filter((each) => each.withOperator)
+                        .map((each) => each.triageId),
+                    }
+                  : {}),
                 observations: unchecked.flatMap((each) =>
                   each.observationId === null ? [] : [each.observationId],
                 ),

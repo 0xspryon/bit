@@ -198,7 +198,12 @@ describe("a positive's claim is persisted as triage running, and nothing else", 
     expect(read.events).toEqual(["observation.triage.started"]);
     // Running holds the intent as pending does.
     expect(read.unchecked).toEqual([
-      { triageId: read.triageId, observationId: null, report: false },
+      {
+        triageId: read.triageId,
+        observationId: null,
+        report: false,
+        withOperator: false,
+      },
     ]);
     expect(JSON.parse(read.claim?.input ?? "{}").testedClaim).toBe(
       positive("op-1").testedClaim,
