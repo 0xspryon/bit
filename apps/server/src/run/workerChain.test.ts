@@ -10151,6 +10151,94 @@ describe("a fact check or a verification is Positive by its end's result alone (
     }
   });
 
+  test("a report accepted after another attempt ran on the held intent still completes it Positive, once, with one finding; a Reopen starts over without it (F6b-2 review 1, M2)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding");
+      const first = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, first.attemptId);
+      const caller = await callerOf(world, first.attemptId);
+      // Its review failed: the report waits for the operator, and its worker ends.
+      const waiting = await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const report = yield* reportThrough(store, caller, ["185"], []);
+          yield* store.failReportStage(
+            report.reportId,
+            "review",
+            "3 review runs ended without a verdict",
+          );
+          return report.reportId;
+        }),
+      );
+      await release(world, first.harnessSessionId);
+      await until(
+        () => chainKinds(world, intentId),
+        (kinds) => kinds.includes("intent.chain.triage_pending"),
+      );
+      // The operator starts another run on the held intent. It records nothing and ends.
+      const second = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      expect(second.attemptId).not.toBe(first.attemptId);
+      await release(world, second.harnessSessionId);
+      await until(
+        () => chainKinds(world, intentId),
+        (kinds) =>
+          kinds.filter((kind) => kind === "intent.chain.triage_pending")
+            .length === 2,
+      );
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      // Then the operator accepts the first attempt's report.
+      const move = await onStore(world, (store) =>
+        store.decideReport(
+          TARGET,
+          waiting,
+          { action: "accept" },
+          (id) => `/fixture/findings/${id}/proofs`,
+        ),
+      );
+      expect(move.findingId).toBe("F-1");
+      await afterTriage(world, intentId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "open" && intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_positive");
+      const kinds = await chainKinds(world, intentId);
+      expect(kinds.filter((kind) => kind === "intent.completed")).toEqual([
+        "intent.completed",
+      ]);
+      expect(
+        (await onStore(world, (store) => store.findingSummaries(TARGET))).map(
+          (each) => each.findingId,
+        ),
+      ).toEqual(["F-1"]);
+      expect((await attemptsOf(world, intentId)).length).toBe(2);
+
+      // Reopened, a third run that records nothing is not confirmed by the old report: the
+      // completion above counted it.
+      await onStore(world, (store) => store.reopenIntent(HOST, intentId));
+      const third = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await release(world, third.harnessSessionId);
+      const again = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(again?.status).not.toBe("completed_positive");
+      expect(
+        (await chainKinds(world, intentId)).filter(
+          (kind) => kind === "intent.completed",
+        ).length,
+      ).toBe(1);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   /**
    * The reviewer's live route: the result's triage is running when the operator stops the
    * attempt. The attempt settles first; the cut-short check is then recorded pending.

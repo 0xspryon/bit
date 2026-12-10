@@ -990,7 +990,17 @@ describe("what the worker reads", () => {
         const stillDecided = yield* store.pendingReportOf("att-1");
         yield* store.markReportTold(reportId);
         const told = yield* store.pendingReportOf("att-1");
-        const accepted = yield* store.acceptedReportOfSession("att-1");
+        const accepted = yield* store.acceptedReportOfIntent(INTENT);
+        // Once the intent has completed on it, it confirms nothing again (M2): a Reopen
+        // starts over.
+        yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-1",
+          status: "completed_positive",
+          kind: "intent.completed",
+          payload: { outcome: "completed_positive" },
+        });
+        const counted = yield* store.acceptedReportOfIntent(INTENT);
         return {
           reportId,
           none,
@@ -1001,6 +1011,7 @@ describe("what the worker reads", () => {
           stillDecided,
           told,
           accepted,
+          counted,
         };
       }),
     );
@@ -1016,7 +1027,9 @@ describe("what the worker reads", () => {
     expect(read.told).toBeUndefined();
     expect(read.accepted).toEqual({
       reportId: read.reportId,
+      attemptId: "att-1",
       findingId: "F-1",
     });
+    expect(read.counted).toBeUndefined();
   });
 });

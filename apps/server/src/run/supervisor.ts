@@ -5238,11 +5238,13 @@ const make = Effect.fnUntraced(function* (options?: {
          * claim goes back to this attempt and this step runs again.
          */
         if (unchecked.some((each) => each.report)) return yield* holdForTriage;
-        // A finding intent is confirmed by its worker's accepted report (F6b-1), whether or
-        // not the worker ended Positive after it.
+        // A finding intent is confirmed by its accepted report (F6b-1), whether or not its
+        // worker ended Positive after it — and whichever attempt of the intent holds the
+        // claim now (F6b-2 review 1, M2): the operator may have started another run while
+        // the report waited, and the Accept that came later is still the intent's.
         const acceptedReport =
           intent.kind === "finding"
-            ? yield* store.acceptedReportOfSession(attempt.id)
+            ? yield* store.acceptedReportOfIntent(intentId)
             : undefined;
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
@@ -5280,7 +5282,9 @@ const make = Effect.fnUntraced(function* (options?: {
               summary: null,
               reason:
                 acceptedReport !== undefined && ended?.verdict !== "positive"
-                  ? `its report ${acceptedReport.reportId} was accepted, which completed the intent`
+                  ? acceptedReport.attemptId === attempt.id
+                    ? `its report ${acceptedReport.reportId} was accepted, which completed the intent`
+                    : `report ${acceptedReport.reportId} of an earlier attempt was accepted, which completed the intent`
                   : ended === undefined
                     ? "it recorded a positive result, which completed the intent"
                     : "it ended the attempt Positive, which completed the intent",

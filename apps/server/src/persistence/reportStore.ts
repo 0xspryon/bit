@@ -793,22 +793,43 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     return rows.map(reportOf);
   });
 
-  /** Whether one of the session's attempts has an accepted report: what lets it end Positive. */
-  const acceptedReportOfSession = Effect.fn(
-    "ObservationStore.acceptedReportOfSession",
-  )(function* (attemptId: string) {
-    const chain = yield* query(deps.sessionAttempts(attemptId));
+  /**
+   * The accepted report an intent has not completed on yet, or `undefined`: what confirms
+   * a finding intent when its chain's step runs (F6b-2 review 1, M2).
+   *
+   * Read across **every attempt of the intent**, not only the one that holds the claim.
+   * A report can wait for the operator after its worker ended, and the operator may start
+   * another run meanwhile: the Accept that follows stored a finding for the intent, and
+   * the attempt that happens to hold the claim then is not the one that wrote the report.
+   *
+   * "Not completed on yet" is what keeps an earlier life of the intent out: a report
+   * accepted before the intent's last `intent.completed` was counted by that completion,
+   * and a Reopen starts over without it. A completion cannot fall between a report being
+   * in flight and its acceptance being read here, because a report in flight holds the
+   * intent open.
+   */
+  const acceptedReportOfIntent = Effect.fn(
+    "ObservationStore.acceptedReportOfIntent",
+  )(function* (intentId: string) {
     const rows = yield* query(
       sql<{
         id: string;
+        attempt_id: string;
         finding_id: string | null;
-      }>`SELECT id, finding_id FROM report_submissions
-          WHERE attempt_id IN ${sql.in(chain)} AND state = 'accepted'
-          ORDER BY settled_at DESC LIMIT 1`,
+      }>`SELECT id, attempt_id, finding_id FROM report_submissions
+          WHERE intent_id = ${intentId} AND state = 'accepted'
+            AND settled_at > COALESCE(
+              (SELECT MAX(recorded_at) FROM events
+                WHERE subject_id = ${intentId} AND kind = 'intent.completed'), 0)
+          ORDER BY settled_at DESC, id DESC LIMIT 1`,
     );
     return rows[0] === undefined
       ? undefined
-      : { reportId: rows[0].id, findingId: rows[0].finding_id };
+      : {
+          reportId: rows[0].id,
+          attemptId: rows[0].attempt_id,
+          findingId: rows[0].finding_id,
+        };
   });
 
   /** What a reviewer is told beside the report. */
@@ -1741,7 +1762,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     reportsOfGoal,
     pendingReportOf,
     sentBackReportsOfSession,
-    acceptedReportOfSession,
+    acceptedReportOfIntent,
     reportReviewContext,
     findingsMissingProofs,
     beginReport,
