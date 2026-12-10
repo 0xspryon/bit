@@ -51,6 +51,7 @@ import {
   checkProofPaths,
   copyFindingProofs,
   proofsCopyComplete,
+  pickUpAtStart,
   removeLeftoverPartials,
   ReportReview,
   reportReviewLayer,
@@ -205,6 +206,54 @@ describe("an accepted report's proofs are copied into its finding's folder, cras
     expect(leftovers(root)).toEqual([]);
     expect(existsSync(join(proofsFolder, "http", "185.txt"))).toBe(true);
     expect(removeLeftoverPartials(join(root, "nowhere"))).toBe(0);
+  });
+
+  test("startup sweeps the leftover partial copies before it restarts a check or copies a proof (F6b-2 review 2, L2 b)", async () => {
+    const { root, proofsFolder, snapshot } = snapshotWith({ "a.txt": "x" });
+    // A crash's leftover, and what this process's own copy leaves while it runs.
+    mkdirSync(`${proofsFolder}.partial-1-1`, { recursive: true });
+    const order: string[] = [];
+    const seen: Record<string, readonly string[]> = {};
+    const step = (name: string, run: () => number) =>
+      Effect.sync(() => {
+        order.push(name);
+        seen[name] = leftovers(root);
+        return run();
+      });
+    const picked = await Effect.runPromise(
+      pickUpAtStart({
+        closeRuns: step("close", () => 0),
+        sweepPartials: step("sweep", () =>
+          removeLeftoverPartials(join(root, "findings")),
+        ),
+        // A restarted review that accepts at once: its copy is under way, partial folder
+        // and all, when the next step runs.
+        restartChecks: step("restart", () => {
+          mkdirSync(`${proofsFolder}.partial-2-2`, { recursive: true });
+          return 1;
+        }),
+        copyProofs: step("copy", () => {
+          copyFindingProofs({
+            snapshotFolder: snapshot,
+            proofFiles: ["a.txt"],
+            proofsFolder,
+          });
+          return 1;
+        }),
+      }),
+    );
+    expect(order).toEqual(["close", "sweep", "restart", "copy"]);
+    // Nothing of this process had a partial open when the sweep ran…
+    expect(seen["sweep"]).toEqual(["proofs.partial-1-1"]);
+    expect(seen["restart"]).toEqual([]);
+    // …so the one a restarted check opened is still there after it: never swept.
+    expect(leftovers(root)).toEqual(["proofs.partial-2-2"]);
+    expect(picked).toEqual({
+      stoppedRuns: 0,
+      restarted: 1,
+      proofsCopied: 1,
+      partialCopiesRemoved: 1,
+    });
   });
 
   test("an empty or partial proofs/ is not a finished copy: it is replaced (L2)", () => {

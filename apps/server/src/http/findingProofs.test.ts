@@ -20,6 +20,7 @@ import { FINDING_PROOF_READ_MAX_BYTES, proofRequestOf } from "@bit/contracts";
 
 import {
   proofsOnDisk,
+  readLocatedProof,
   readProofFile,
   type StoredProofs,
 } from "./findingProofs";
@@ -313,6 +314,24 @@ describe("reading one proof file (A14 P1): the path rule", () => {
     expect(
       whole._tag === "read" && [whole.view.shownBytes, whole.view.truncated],
     ).toEqual([3, false]);
+  });
+
+  test("a file found and then gone before it is opened is missing, never a failure (F6b-2 review 2, L2 a)", () => {
+    const { folder } = world();
+    // What the check answered a moment ago: a regular file of 29 bytes. It is removed
+    // before the open — the window between the two that no request can hold open.
+    const real = join(folder, "req-5012.http");
+    rmSync(real);
+    expect(readLocatedProof("F-1", "req-5012.http", real, 29)).toEqual({
+      _tag: "refused",
+      reason: "missing",
+      detail: "req-5012.http cannot be read in F-1's proofs folder.",
+    });
+    // Swapped for a folder since: the open succeeds and the read fails, answered the same.
+    mkdirSync(real);
+    expect(readLocatedProof("F-1", "req-5012.http", real, 29)._tag).toBe(
+      "refused",
+    );
   });
 });
 

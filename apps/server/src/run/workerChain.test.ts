@@ -2067,7 +2067,10 @@ describe("history wording (slice 5b fix 1)", () => {
   });
 
   /** A chain's hold on its intent, as the history says it. */
-  const holdLine = (payload: Record<string, unknown>) =>
+  const holdLine = (
+    payload: Record<string, unknown>,
+    failedNow: readonly string[] = [],
+  ) =>
     historyLine(
       {
         kind: "intent.chain.triage_pending",
@@ -2076,6 +2079,11 @@ describe("history wording (slice 5b fix 1)", () => {
         callerScope: null,
       },
       () => null,
+      false,
+      () => null,
+      false,
+      false,
+      new Set(failedNow),
     )?.text;
 
   test("an intent held by a report is said as that, to the worker and in the history; Re-triage is offered only for an unchecked positive (F6b-2 review 1, L4)", () => {
@@ -2137,6 +2145,14 @@ describe("history wording (slice 5b fix 1)", () => {
     // A hold recorded before this fix names its reports only: under review.
     expect(holdLine({ reports: ["rpt_1", "rpt_2"] })).toBe(
       "Its worker finished, and reports rpt_1, rpt_2 are still under review, so the intent stays open: no outcome is recorded until their verdicts are in. Nothing is asked of you.",
+    );
+    // One of them failed its review since (F6b-2 review 2, n5): the line recorded while
+    // it was under review now says it waits for the operator, as the card above it does.
+    expect(holdLine({ reports: ["rpt_1", "rpt_2"] }, ["rpt_2"])).toBe(
+      "Its worker finished, and report rpt_2 could not be checked and waits for your decision, and report rpt_1 is still under review, so the intent stays open: no outcome is recorded until you decide it and its verdict is in. Re-run its check, or decide it yourself, on its card.",
+    );
+    expect(holdLine({ reports: ["rpt_1"] }, ["rpt_1"])).not.toContain(
+      "Nothing is asked of you",
     );
     expect(
       holdLine({

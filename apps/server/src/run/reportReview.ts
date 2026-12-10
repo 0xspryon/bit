@@ -386,6 +386,28 @@ export const removeLeftoverPartials = (findingsRoot: string): number => {
   return removed;
 };
 
+/**
+ * What startup does with one target's reports, in the one order that is safe (F6b-1 review
+ * 1, L2; F6b-2 review 1, n7): the runs a stopped server left open are closed, **then the
+ * partial copies a crash left are swept, and only then** is any check restarted or any
+ * proof copied — a restarted review that accepts at once writes a partial folder of its
+ * own, and a sweep after it would take that one too. Its own function so the order has a
+ * test (F6b-2 review 2, L2 b). Answers what each step did.
+ */
+export const pickUpAtStart = <E, R>(steps: {
+  readonly closeRuns: Effect.Effect<number, E, R>;
+  readonly sweepPartials: Effect.Effect<number, E, R>;
+  readonly restartChecks: Effect.Effect<number, E, R>;
+  readonly copyProofs: Effect.Effect<number, E, R>;
+}) =>
+  Effect.gen(function* () {
+    const stoppedRuns = yield* steps.closeRuns;
+    const partialCopiesRemoved = yield* steps.sweepPartials;
+    const restarted = yield* steps.restartChecks;
+    const proofsCopied = yield* steps.copyProofs;
+    return { stoppedRuns, restarted, proofsCopied, partialCopiesRemoved };
+  });
+
 /** The report file a reviewer reads, from the stored report. */
 export const reportMarkdown = (report: StoredReport): string =>
   [
@@ -1234,45 +1256,39 @@ export const reportReviewLayer = (options?: {
           if (target.archivedAt !== undefined) continue;
           const targetId = target.targetId;
           yield* Effect.gen(function* () {
-            // Runs a stopped server left open: closed, and not counted as failures.
-            const stopped = yield* withStore(targetId, (store) =>
-              store.closeOpenReportRuns(targetId),
-            );
-            // Partial copies a crash left (F6b-1 review 1, L2): bit's own, never read.
-            // Swept before anything of this process can copy (F6b-2 review 1, n7): a
-            // restarted review that accepts at once writes a partial folder of its own.
             const findingsRoot = dirname(
               dirname((yield* proofsBase(targetId))("_")),
             );
-            const swept = yield* Effect.try(() =>
-              removeLeftoverPartials(findingsRoot),
-            ).pipe(Effect.orElseSucceed(() => 0));
-            const inFlight = yield* withStore(targetId, (store) =>
-              store.reportsInFlight(targetId),
-            );
-            for (const report of inFlight)
-              yield* drive(targetId, report.reportId, "restart");
-            // Proofs a stop caught between acceptance and their copy.
-            const due = yield* withStore(targetId, (store) =>
-              store.findingsMissingProofs(targetId),
-            );
-            for (const finding of due)
-              yield* copyProofs(targetId, finding.findingId);
-            if (
-              stopped.length > 0 ||
-              inFlight.length > 0 ||
-              due.length > 0 ||
-              swept > 0
-            )
+            const picked = yield* pickUpAtStart({
+              // Runs a stopped server left open: closed, and not counted as failures.
+              closeRuns: withStore(targetId, (store) =>
+                store.closeOpenReportRuns(targetId),
+              ).pipe(Effect.map((stopped) => stopped.length)),
+              sweepPartials: Effect.try(() =>
+                removeLeftoverPartials(findingsRoot),
+              ).pipe(Effect.orElseSucceed(() => 0)),
+              restartChecks: Effect.gen(function* () {
+                const inFlight = yield* withStore(targetId, (store) =>
+                  store.reportsInFlight(targetId),
+                );
+                for (const report of inFlight)
+                  yield* drive(targetId, report.reportId, "restart");
+                return inFlight.length;
+              }),
+              // Proofs a stop caught between acceptance and their copy.
+              copyProofs: Effect.gen(function* () {
+                const due = yield* withStore(targetId, (store) =>
+                  store.findingsMissingProofs(targetId),
+                );
+                for (const finding of due)
+                  yield* copyProofs(targetId, finding.findingId);
+                return due.length;
+              }),
+            });
+            if (Object.values(picked).some((count) => count > 0))
               yield* Effect.logInfo(
                 "reports left by a stopped server were picked up",
-                {
-                  targetId,
-                  stoppedRuns: stopped.length,
-                  restarted: inFlight.length,
-                  proofsCopied: due.length,
-                  partialCopiesRemoved: swept,
-                },
+                { targetId, ...picked },
               );
           }).pipe(
             Effect.catchCause((cause) =>

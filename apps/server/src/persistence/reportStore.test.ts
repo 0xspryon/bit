@@ -794,6 +794,15 @@ describe("the pipeline: each move", () => {
         report("r-a", "att-a", 1, "returned"),
       ]).get("r-b")?.count,
     ).toBe(2);
+    // Submission time comes first (F6b-2 review 2, L2 c): a report submitted earlier is the
+    // earlier return, whatever its id sorts as.
+    const byTime = sentBackCounts([
+      report("r-a", "att-a", 2, "returned"),
+      report("r-b", "att-a", 1, "returned"),
+    ]);
+    expect([byTime.get("r-b")?.count, byTime.get("r-a")?.count]).toEqual([
+      1, 2,
+    ]);
   });
 
   test("a triager that could not check fails the review at once, for the operator", async () => {

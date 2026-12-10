@@ -174,14 +174,27 @@ const text = (value: unknown): string | null =>
  *   the operator, who decides it on its card: no re-triage moves it;
  * - a report still under review: nothing is asked of anyone.
  */
-const triageHoldWords = (payload: unknown): string => {
+const triageHoldWords = (
+  payload: unknown,
+  /**
+   * The reports whose review has failed **by now** (F6b-2 review 2, n5): one that was
+   * still under review when the hold was recorded and has failed since waits for the
+   * operator, and the line says so rather than "Nothing is asked of you".
+   */
+  failedNow: ReadonlySet<string> = new Set(),
+): string => {
   const ids = (key: string): string[] => {
     const list = field(payload, key);
     return Array.isArray(list)
       ? list.filter((each): each is string => typeof each === "string")
       : [];
   };
-  const withOperator = ids("reportsWithOperator");
+  const withOperator = [
+    ...new Set([
+      ...ids("reportsWithOperator"),
+      ...ids("reports").filter((id) => failedNow.has(id)),
+    ]),
+  ];
   const reviewing = ids("reports").filter((id) => !withOperator.includes(id));
   const positives = ids("triages").length > 0 || ids("reports").length === 0;
   const named = (list: readonly string[]): string =>
@@ -277,6 +290,8 @@ export const historyLine = (
    * proposal it was, not as a promotion.
    */
   sideQuest = false,
+  /** The intent's reports whose review has failed and waits for the operator, now. */
+  reportsFailedNow: ReadonlySet<string> = new Set(),
 ): IntentHistoryEntry | undefined => {
   const at = event.recordedAt;
   const operator = event.callerScope?.endsWith("/operator") ?? false;
@@ -491,7 +506,7 @@ export const historyLine = (
         who: "loop",
         // What is unchecked is said as what it is (F5 review 1, L1): the result the
         // attempt ended with, when that is what holds the intent.
-        text: triageHoldWords(payload),
+        text: triageHoldWords(payload, reportsFailedNow),
       };
     case "intent.dispatch.refused":
       // Plan automatically could not start it (goal port B1): bit's sentence names the
@@ -1192,6 +1207,7 @@ const intentViewOf = (
           },
           goal.ended === true,
           isSideQuest(intent),
+          new Set(reportsWaiting.map((report) => report.reportId)),
         );
         return line === undefined ? [] : [line];
       }),

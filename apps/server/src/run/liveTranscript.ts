@@ -1174,10 +1174,10 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
       };
     /*
      * A report's moves through its review (findings loop F6b-1; F6b-2 review 1, M1): one
-     * item per Event-log entry, in words, under the attempt that submitted it. They are
-     * what a goal's page re-reads its intents on. The worker's transcript draws none of
-     * them: its `submit_report` and `await_report_verdict` rows already say where the
-     * report stands (A12 W7, "there is no separate stage line").
+     * item per Event-log entry, under the attempt that submitted it. They are what a goal's
+     * page re-reads its intents on, and nothing else: no screen draws them (F6b-2 review 2,
+     * n4) — the worker's `submit_report` and `await_report_verdict` rows already say where
+     * the report stands (A12 W7) — so they carry their kind and no words.
      */
     case "report.submitted":
     case "report.triaging":
@@ -1186,55 +1186,14 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
     case "report.returned":
     case "report.dismissed":
     case "report.review_failed":
-    case "report.rerun": {
-      const report = text(event.payload, "reportId") || event.subjectId;
-      const reason = text(event.payload, "reason");
-      const by =
-        text(event.payload, "decidedBy") === "operator"
-          ? "you"
-          : event.kind === "report.dismissed"
-            ? "the triager"
-            : "the reviewer";
-      const stage =
-        text(event.payload, "stage") === "triage" ? "triage" : "review";
-      const finding = text(event.payload, "findingId");
-      const words: Record<typeof event.kind, readonly [string, string]> = {
-        "report.submitted": [
-          "Report submitted",
-          `The worker submitted report ${report}. bit triages it, then its reviewer reads it.`,
-        ],
-        "report.triaging": [
-          "Report being triaged",
-          `The triager is checking the requests report ${report} cites.`,
-        ],
-        "report.reviewing": [
-          "Report under review",
-          `The triager found report ${report} valid; the report reviewer is reading it.`,
-        ],
-        "report.accepted": [
-          "Report accepted",
-          `Report ${report} was accepted by ${by}${finding === "" ? "" : ` and stored as ${finding}`}${field(event.payload, "needsOperator") === true ? ", after its last return: it needs your attention" : ""}.`,
-        ],
-        "report.returned": [
-          "Report returned",
-          `Report ${report} was returned by ${by}${reason === "" ? "." : `: ${reason}`}`,
-        ],
-        "report.dismissed": [
-          "Report dismissed",
-          `Report ${report} was dismissed by ${by}${reason === "" ? "." : `: ${reason}`}`,
-        ],
-        "report.review_failed": [
-          "Report review failed",
-          `The ${stage} of report ${report} could not be completed, so it waits for you: ${text(event.payload, "failure")}`,
-        ],
-        "report.rerun": [
-          "Report check re-run by you",
-          `You asked for the ${stage} of report ${report} to be run again.`,
-        ],
+    case "report.rerun":
+      return {
+        ...base,
+        kind: event.kind,
+        headline: "",
+        body: "",
+        outcome: null,
       };
-      const [headline, body] = words[event.kind];
-      return { ...base, kind: event.kind, headline, body, outcome: null };
-    }
     // The operator's corrections to the surface tree (surface tree ST1; review 1, L4):
     // plain lines in words, like the goal defaults below. The paths are the payload's, as
     // the nodes stood — the record of the change; the node id beside them is not, since a
