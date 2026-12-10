@@ -255,6 +255,11 @@ export const REFUSAL_TAGS = new Set([
   // A decision on a report whose review failed that cannot be taken (findings loop F6b):
   // it is no longer waiting, a Return without notes, or a re-run already started.
   "ReportDecisionRefused",
+  // A proof file a finding's page asked for that is not one of its proofs, leads out of its
+  // folder, or is gone (F6b-2, A14 P1); and a report check session no run of this target
+  // has (A7 E10). Both are shown in their sentence.
+  "FindingProofRefused",
+  "ReportRunNotFound",
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
   // The same three for a constraint (surface tree ST3b-2): one that is no longer on the

@@ -922,7 +922,9 @@ describe("a report's review, in the background of its receipt", () => {
         ),
       );
       expect(second.reportId).toBe(first.reportId);
-      expect([first.replayed, second.replayed].sort()).toEqual([false, true]);
+      expect(
+        [first.replayed, second.replayed].sort((a, b) => Number(a) - Number(b)),
+      ).toEqual([false, true]);
       expect(
         readdirSync(join(each.fleetRoot, "targets", TARGET, "reports")),
       ).toEqual([first.reportId]);

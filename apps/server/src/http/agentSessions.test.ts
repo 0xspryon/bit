@@ -1294,12 +1294,11 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9)", () => {
       { rows, workersOmitted: 0 },
       { ...base, agent: "report_reviewer" },
     );
-    expect(chosen.sessions.map((row) => row.subjectId).sort()).toEqual([
-      "live",
-      "pi",
-      "rv1",
-      "rv2",
-    ]);
+    expect(
+      chosen.sessions
+        .map((row) => row.subjectId)
+        .sort((a, b) => a.localeCompare(b)),
+    ).toEqual(["live", "pi", "rv1", "rv2"]);
     expect(chosen.hidden.checks).toBeUndefined();
     const shown = pageAgentSessions(
       { rows, workersOmitted: 0 },
