@@ -35,6 +35,7 @@
   import IntentKindBlock from "./IntentKindBlock.svelte";
   import TriagePendingCard from "./TriagePendingCard.svelte";
   import ReportReviewFailedCard from "./ReportReviewFailedCard.svelte";
+  import ReportRecords from "./ReportRecords.svelte";
   import TriageRecords from "./TriageRecords.svelte";
   import {
     attemptChip,
@@ -273,6 +274,38 @@
     const round = app.planRounds.find((each) => each.roundId === roundId);
     return round === undefined ? "" : `, round ${String(round.number)}`;
   });
+  /**
+   * The chip a running attempt's newest report gives it (findings loop F6b-2, A9b K3b and
+   * K3c): Being triaged, Under review, Fixing report; a review that failed is Review
+   * failed in warning, whether or not its worker still runs.
+   */
+  const reportChip = (
+    attempt: (typeof intent.attemptList)[number],
+  ): { readonly label: string; readonly tone: string } | undefined => {
+    const newest = (intent.reports ?? [])
+      .filter((report) => report.attemptId === attempt.attemptId)
+      .at(-1);
+    if (newest === undefined) return undefined;
+    if (newest.state === "review_failed")
+      return {
+        label: newest.stage === "triage" ? "Triage failed" : "Review failed",
+        tone: "pending",
+      };
+    if (attempt.status !== "running") return undefined;
+    switch (newest.state) {
+      case "received":
+      case "triaging":
+        return { label: "Report being triaged", tone: "" };
+      case "reviewing":
+        return { label: "Under review", tone: "" };
+      case "returned":
+      case "dismissed":
+        return { label: "Fixing report", tone: "" };
+      default:
+        return undefined;
+    }
+  };
+
   /** Proposed by the planner as a side-quest (findings loop F8b), with its why. */
   let sideQuest = $derived(sideQuestMark(intent));
   /** Reopen in the box (H4d2) only where the row's menu offers it too. */
@@ -554,7 +587,16 @@
     <!-- Reports whose review failed (findings loop F6b-1): each waits for the operator. -->
     <section class="block triage-pending">
       {#each intent.reportsWaiting ?? [] as report (report.reportId)}
-        <ReportReviewFailedCard {app} {report} />
+        {@const by = intent.attemptList.find(
+          (attempt) => attempt.attemptId === report.attemptId,
+        )}
+        <ReportReviewFailedCard
+          {app}
+          {report}
+          worker={by === undefined || by.chainIndex === null
+            ? "the worker"
+            : `Worker ${String(by.chainIndex + 1)}`}
+        />
       {/each}
     </section>
   {/if}
@@ -760,6 +802,13 @@
                     ? "The result this attempt ended with could not be checked: it holds the intent open"
                     : "A positive of this attempt could not be checked: it holds the intent open"}
                   >Triage pending</span
+                >
+              {/if}
+              {#if reportChip(attempt) !== undefined}
+                <!-- Where its newest report stands while it runs (F6b-2, A9b K3b/K3c). -->
+                <span
+                  class={["triage-chip", reportChip(attempt)?.tone]}
+                  data-report-chip>{reportChip(attempt)?.label}</span
                 >
               {/if}
               <span
@@ -1017,6 +1066,34 @@
                     itself.
                   </p>
                 {/if}
+              {/if}
+              {#if (intent.reports ?? []).some((report) => report.attemptId === attempt.attemptId)}
+                <!-- Its reports and where each went (findings loop F6b-2, A9b K3b–K3c). -->
+                <ReportRecords
+                  reports={(intent.reports ?? []).filter(
+                    (report) => report.attemptId === attempt.attemptId,
+                  )}
+                  failed={intent.reportsWaiting ?? []}
+                  {now}
+                  worker={attempt.chainIndex === null
+                    ? "The worker"
+                    : `Worker ${String(attempt.chainIndex + 1)}`}
+                  workerRunning={attempt.status === "running"}
+                  findingPlace={(findingId) => ({
+                    kind: "finding",
+                    targetId: app.viewTargetId,
+                    findingId,
+                  })}
+                  openFinding={(findingId, event) => {
+                    if (!routedInApp(event)) return;
+                    event.preventDefault();
+                    void applyPlace(app, {
+                      kind: "finding",
+                      targetId: app.viewTargetId,
+                      findingId,
+                    });
+                  }}
+                />
               {/if}
               {#if (attempt.triage ?? []).length > 0}
                 <!-- Its positives and what the triager made of each (F4, A9b K7). A

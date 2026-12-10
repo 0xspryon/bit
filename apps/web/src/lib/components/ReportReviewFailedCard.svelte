@@ -1,49 +1,68 @@
 <script lang="ts">
   /**
-   * A report whose review failed (findings loop F6b-1, A9b): bit ran the stage three times
-   * with no verdict, or could not run it, and stopped. Only the operator moves it on.
+   * A report whose review failed (findings loop F6b-1, brought to A9b K3c in F6b-2): bit ran
+   * the stage three times with no verdict, could not start it, or its triager could not
+   * check, and stopped. Only the operator moves it on, and the intent is held open until
+   * then.
    *
-   * Its first line says which stage failed and that the worker is still waiting; then the
-   * worker's claim and the last failure; then the three ways forward. **Re-run** gives the
-   * stage a fresh session. **Accept** stores the finding without the reviewer. **Return…**
-   * needs notes — its button stays disabled until there are some — and sends the report back
-   * to the worker with them.
+   * In the triage-pending card's shape: the warning border, the head (*Review failed · the
+   * report could not be reviewed · holds this intent open*), the cause as its first line —
+   * said by how it failed (F6b-1 review 1, n2) — what the report claims, its triage, the
+   * stored failure, then the three ways forward. **Re-run** gives the stage a fresh session.
+   * **Accept** asks once and stores the finding without the reviewer. **Return…** needs
+   * notes — its button stays disabled until there are some — and sends the report back as a
+   * reviewer's return would. *bit does not retry on its own.*
    */
   import type { ReportReviewFailedView } from "@bit/contracts";
 
   import type { App } from "../app.svelte";
+  import { reviewFailedCause, reviewFailedHead } from "../reportsText";
   import Button from "./Button.svelte";
   import CopyButton from "./CopyButton.svelte";
 
-  let { app, report }: { app: App; report: ReportReviewFailedView } = $props();
+  let {
+    app,
+    report,
+    worker = "the worker",
+  }: {
+    app: App;
+    report: ReportReviewFailedView;
+    /** "Worker 1": who the report goes back to on Return. */
+    worker?: string;
+  } = $props();
 
   let returning = $state(false);
   let accepting = $state(false);
   let notes = $state("");
   let busy = $derived(app.reports.busy === report.reportId);
   let refusal = $derived(app.reports.refusals[report.reportId] ?? "");
-  let stage = $derived(report.stage === "triage" ? "triage" : "review");
 </script>
 
 <section
   class="report-card"
   data-report={report.reportId}
+  data-failure={report.failureKind}
   aria-label="Report review failed"
 >
   <p class="head">
-    <strong>Report review failed</strong>
-    <span class="what"
-      >· <span class="mono">{report.reportId}</span>
-      <CopyButton text={report.reportId} label="Copy report id" /> · its {stage} gave
-      no verdict</span
+    <strong
+      >{report.stage === "triage" ? "Triage failed" : "Review failed"}</strong
     >
+    <span class="what"
+      >· {reviewFailedHead(report)} ·
+      <span class="mono">{report.reportId}</span>
+      <CopyButton text={report.reportId} label="Copy report id" /></span
+    >
+    <span class="holds">· holds this intent open</span>
   </p>
-  <p class="why">
-    bit stopped checking this report. Its worker's wait answers "still
-    reviewing" until you decide.
-  </p>
+  <p class="why" data-part="cause">{reviewFailedCause(report)}</p>
   <p class="claim">{report.claim}</p>
-  <p class="detail">{report.failure}</p>
+  {#if report.stage === "review"}
+    <p class="detail" data-part="triage">
+      Triage was valid: the cited requests show the marker results.
+    </p>
+  {/if}
+  <p class="detail" data-part="failure">{report.failure}</p>
 
   {#if returning}
     <div class="decide">
@@ -55,7 +74,9 @@
           placeholder="What the report is missing or gets wrong"></textarea>
       </label>
       <p class="follows">
-        The worker reads your notes with the verdict, and may submit again.
+        It goes back to {worker} with your note, the same as a reviewer return: the
+        worker fixes it and submits again, or, if it has ended, the next worker is
+        told.
       </p>
       <div class="actions">
         <Button
@@ -81,8 +102,8 @@
   {:else if accepting}
     <div class="decide">
       <p class="follows">
-        You are accepting this report without the reviewer: its finding is
-        stored.
+        You are accepting this without the reviewer. The finding is created from
+        the report as {worker} wrote it, and says it was accepted by you without review.
       </p>
       <div class="actions">
         <Button
@@ -109,7 +130,7 @@
         size="sm"
         disabled={busy}
         onclick={() => void app.reports.decide(report.reportId, "rerun")}
-        >Re-run</Button
+        >Re-run {report.stage === "triage" ? "triage" : "review"}</Button
       >
       <Button
         size="sm"
@@ -126,6 +147,7 @@
         }}>Return…</Button
       >
     </div>
+    <p class="quiet">bit does not retry on its own.</p>
   {/if}
   {#if refusal !== ""}
     <p class="refusal" role="alert">{refusal}</p>
@@ -165,6 +187,14 @@
   }
   .mono {
     font-family: var(--font-mono);
+  }
+  .holds {
+    color: var(--text-muted);
+  }
+  .quiet {
+    margin: 0;
+    color: var(--text-faint);
+    font: 400 12px/16px var(--font-sans);
   }
   .why {
     margin: 0;

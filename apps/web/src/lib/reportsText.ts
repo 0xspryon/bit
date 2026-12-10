@@ -1,0 +1,202 @@
+/**
+ * A finding intent's report in words (findings loop F6b-2, A9b K3–K3c, A14 P2): where it
+ * stands on the intent's row, what each attempt's report records say, and how a review that
+ * failed reads on its card. Pure: what the server sent, in the page's words. Nothing here
+ * decides a state.
+ */
+import {
+  MAX_REPORT_DISMISSALS,
+  MAX_REPORT_RETURNS,
+  MAX_REPORT_STAGE_FAILURES,
+  type IntentReportView,
+  type ReportReviewFailedView,
+} from "@bit/contracts";
+
+/** "1 of 3": which return or dismissal of its worker session a report was. */
+const ofThree = (count: number | null, max: number): string =>
+  count === null ? "" : `${String(count)} of ${String(max)}`;
+
+/** Who looks at a stage, by name. */
+const checkerOf = (stage: "triage" | "review"): string =>
+  stage === "triage" ? "triager" : "reviewer";
+
+/** "reviewed" / "triaged". */
+const checkedWord = (stage: "triage" | "review"): string =>
+  stage === "triage" ? "triaged" : "reviewed";
+
+/**
+ * Where an intent's newest report stands, as its row's quiet second line (A9b K3, K3b, K3c):
+ * `report received`, `report being triaged`, `report under review`, `report returned (1 of
+ * 3) · worker fixing`, `report dismissed (2 of 3)`, `accepted → F-6`. Undefined with no
+ * report, and for one whose review failed: that is the row's warning, said by
+ * {@link reviewFailedRowWords}.
+ */
+export const reportRowWords = (
+  reports: readonly IntentReportView[] | undefined,
+  /** Whether the newest report's worker is still running: it is the one fixing it. */
+  workerRunning: boolean,
+): string | undefined => {
+  const newest = reports?.at(-1);
+  if (newest === undefined) return undefined;
+  const fixing = workerRunning ? " · worker fixing" : "";
+  switch (newest.state) {
+    case "received":
+      return "report received";
+    case "triaging":
+      return "report being triaged";
+    case "reviewing":
+      return "report under review";
+    case "returned":
+      return `report returned (${ofThree(newest.count, MAX_REPORT_RETURNS)})${fixing}`;
+    case "dismissed":
+      return `report dismissed (${ofThree(newest.count, MAX_REPORT_DISMISSALS)})${fixing}`;
+    case "accepted":
+      return `accepted → ${newest.findingId ?? "a finding"}`;
+    case "review_failed":
+      return undefined;
+  }
+};
+
+/**
+ * How a failed review reads on its intent's row, after *Review failed* (A9b K3c):
+ * `reviewer gave no verdict 3 times`, `triager could not be started`, `triager could not
+ * check`. Said by how it failed (F6b-1 review 1, n2), never "crashed" for a stage that
+ * never ran.
+ */
+export const reviewFailedRowWords = (view: ReportReviewFailedView): string => {
+  const who = checkerOf(view.stage);
+  switch (view.failureKind) {
+    case "no_verdict":
+      return `${who} gave no verdict ${String(MAX_REPORT_STAGE_FAILURES)} times`;
+    case "could_not_run":
+      return `${who} could not be started`;
+    case "couldnt_check":
+      return `${who} could not check`;
+  }
+};
+
+/** The card's head: "Review failed · the report could not be reviewed". */
+export const reviewFailedHead = (view: ReportReviewFailedView): string =>
+  `the report could not be ${checkedWord(view.stage)}`;
+
+/**
+ * The card's first line, its cause (A9b K3c; F6b-1 review 1, n2): which stage, how it
+ * failed, and what the operator can do. The stored failure sentence follows it.
+ */
+export const reviewFailedCause = (view: ReportReviewFailedView): string => {
+  const checked = checkedWord(view.stage);
+  const again = view.stage === "triage" ? "triage" : "review";
+  switch (view.failureKind) {
+    case "no_verdict":
+      return `Could not be ${checked}: the report ${checkerOf(view.stage)} ended without a verdict ${String(MAX_REPORT_STAGE_FAILURES)} times. Re-run the ${again}, or decide yourself.`;
+    case "could_not_run":
+      return `Could not be ${checked}: the ${checkerOf(view.stage)} could not be started, so nothing checked it. Fix what the line below names and Re-run the ${again}, or decide yourself.`;
+    case "couldnt_check":
+      return `Could not be ${checked}: the triager could not check the requests the report cites. Re-run the triage, or decide yourself.`;
+  }
+};
+
+/** The label of a report record under its attempt, in the page's words. */
+export const reportRecordHead = (report: IntentReportView): string => {
+  switch (report.state) {
+    case "received":
+    case "triaging":
+      return "Report submitted · being triaged";
+    case "reviewing":
+      return "Report submitted · under review";
+    case "returned":
+      return report.decidedBy === "operator"
+        ? "Report returned by you"
+        : "Report returned by the reviewer";
+    case "dismissed":
+      return report.decidedBy === "operator"
+        ? "Report dismissed by you"
+        : "Report dismissed by the triager";
+    case "accepted":
+      return `Report accepted → ${report.findingId ?? "a finding"}`;
+    case "review_failed":
+      return report.stage === "triage" ? "Triage failed" : "Review failed";
+  }
+};
+
+/** "1 of 3 returns", "2 of 3", or "" — the count after a record's head. */
+export const reportRecordCount = (report: IntentReportView): string => {
+  if (report.state === "returned" && report.decidedBy !== "operator")
+    return `${ofThree(report.count, MAX_REPORT_RETURNS)} returns`;
+  if (report.state === "dismissed" && report.decidedBy !== "operator")
+    return ofThree(report.count, MAX_REPORT_DISMISSALS);
+  return "";
+};
+
+/**
+ * Who accepted a report (A14 P2; F6b-2's *Accepted without review*): the reviewer; the
+ * reviewer after the third return, flagged for the operator; or the operator, without a
+ * review. Said wherever an accepted report is shown.
+ */
+export const acceptedByWords = (report: {
+  readonly decidedBy: "triager" | "reviewer" | "operator" | null;
+  readonly needsOperator: boolean;
+}): string =>
+  report.decidedBy === "operator"
+    ? "Accepted by you without review"
+    : report.needsOperator
+      ? `Accepted by the reviewer after ${String(MAX_REPORT_RETURNS)} returns · needs your attention`
+      : "Accepted by the reviewer";
+
+/** The quiet line under a record: what is happening, and who is waiting on what. */
+export const reportRecordNote = (
+  report: IntentReportView,
+  worker: string,
+  workerRunning: boolean,
+  /** The report its worker submitted after this one, if any: this one is history. */
+  next?: string,
+): string | undefined => {
+  if (
+    next !== undefined &&
+    (report.state === "returned" || report.state === "dismissed")
+  )
+    return `${worker} submitted it again as ${next}.`;
+  switch (report.state) {
+    case "received":
+    case "triaging":
+      return `The triager is checking the requests it cites against its marker results. ${worker} is waiting; nothing is asked of anyone.`;
+    case "reviewing":
+      return `Triage was valid. The reviewer is checking each claim in the report against the proofs. ${worker} is waiting; nothing is asked of anyone.`;
+    case "returned":
+      return workerRunning
+        ? `${worker} is fixing the report. Nothing waits on you: after ${String(MAX_REPORT_RETURNS)} returns without agreement the reviewer leaves it to you on the finding page.`
+        : `${worker} had ended; the next worker is told it was returned.`;
+    case "dismissed":
+      return workerRunning
+        ? `${worker} is fixing its evidence.`
+        : `${worker} had ended; the next worker is told it was dismissed.`;
+    case "accepted":
+      return acceptedByWords(report);
+    case "review_failed":
+      return undefined;
+  }
+};
+
+/**
+ * The failed runs of a review that failed, in one sentence (A9b K3c: "one box with their
+ * times"), given each time as the page formats it.
+ */
+export const failedRunsLine = (
+  view: ReportReviewFailedView,
+  time: (at: number) => string,
+  worker: string,
+): string => {
+  const who = view.stage === "triage" ? "triager's" : "reviewer's";
+  const times = view.failedRuns.map((run) => time(run.endedAt));
+  const list =
+    times.length <= 1
+      ? (times[0] ?? "")
+      : `${times.slice(0, -1).join(", ")} and ${times.at(-1) ?? ""}`;
+  const runs =
+    view.failureKind === "couldnt_check"
+      ? `The triager could not check the cited requests at ${time(view.failedAt)}.`
+      : times.length === 0
+        ? `The ${checkerOf(view.stage)} was never started.`
+        : `The ${who} session ended without a verdict at ${list}.`;
+  return `${runs} The report is as ${worker} submitted it at ${time(view.submittedAt)}; ${view.stage === "review" ? "no claim was checked" : "no cited request was checked"}.`;
+};

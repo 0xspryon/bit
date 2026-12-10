@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { IntentView, ReportReviewFailedView } from "@bit/contracts";
 
 import { App } from "../../src/lib/app.svelte";
+import { clockLabel } from "../../src/lib/chatShell";
 import { attentionLine } from "../../src/lib/goalFormat";
 import Target from "../../src/lib/screens/Target.svelte";
 import { FakeCountdown } from "../fakeCountdown";
@@ -40,21 +41,71 @@ const REPORT: ReportReviewFailedView = {
   stage: "review",
   failure: "The reviewer's session ended without a verdict.",
   failureKind: "no_verdict",
-  failedRuns: [],
+  failedRuns: [
+    { endedAt: AT + 50_000, reason: "no verdict" },
+    { endedAt: AT + 70_000, reason: "no verdict" },
+    { endedAt: AT + 90_000, reason: "no verdict" },
+  ],
   failedAt: AT + 90_000,
   submittedAt: AT + 30_000,
 };
 
-const WAITING: IntentView = intentView({
-  intentId: "int_1",
-  question: "Can one tenant read another's invoice?",
-  status: "claimed",
-  attempts: 1,
-  reportsWaiting: [REPORT],
-});
+type Attempt = IntentView["attemptList"][number];
+
+/** Worker 1's attempt, ended: the report it submitted is the one waiting. */
+const ATTEMPT: Attempt = {
+  attemptId: "att_1",
+  number: 1,
+  status: "succeeded",
+  chainIndex: 0,
+  pill: { harness: null, model: "claude-haiku-4-5", thinking: null },
+  definitionId: "worker",
+  harnessSessionId: "ses_1",
+  startedAt: AT,
+  endedAt: AT + 120_000,
+  result: "inconclusive",
+  observationCount: 1,
+  conditions: "",
+  handoff: null,
+  stop: null,
+  failure: null,
+  resumedFrom: null,
+  startRefusal: null,
+  steers: [],
+  goalMessages: [],
+  criticalRequests: [],
+};
+
+const waitingWith = (report: ReportReviewFailedView): IntentView =>
+  intentView({
+    attemptList: [ATTEMPT],
+    intentId: "int_1",
+    question: "Can one tenant read another's invoice?",
+    status: "claimed",
+    attempts: 1,
+    reportsWaiting: [report],
+    reports: [
+      {
+        reportId: report.reportId,
+        attemptId: "att_1",
+        state: "review_failed",
+        stage: report.stage,
+        count: null,
+        notes: null,
+        decidedBy: null,
+        needsOperator: false,
+        findingId: null,
+        submittedAt: report.submittedAt,
+        updatedAt: report.failedAt,
+      },
+    ],
+  });
+
+const WAITING: IntentView = waitingWith(REPORT);
 
 const openGoal = async (
   setup: (fake: FakeServer) => void = () => undefined,
+  intent: IntentView = WAITING,
 ): Promise<{ app: App; fake: FakeServer }> => {
   const fake = new FakeServer();
   const goal = goalView({
@@ -67,7 +118,7 @@ const openGoal = async (
   fake.onGoals = () => ok({ goals: [goal] });
   fake.onGoal = () => ok(goal);
   fake.onHarnesses = () => ok([]);
-  fake.onIntents = () => ok({ intents: [WAITING] });
+  fake.onIntents = () => ok({ intents: [intent] });
   setup(fake);
   const app = new App(fake, new FakeCountdown());
   app.password = "correct-horse";
@@ -100,27 +151,107 @@ const calls = (fake: FakeServer, method: string) =>
   fake.calls.filter((call) => call.method === method);
 
 describe("a report whose review failed (findings loop F6b-1)", () => {
-  test("is a card on its intent: the stage that failed, the claim, the failure and three ways forward", async () => {
+  test("is a card on its intent (A9b K3c): the stage that failed and how, the claim, its triage, the failure and three ways forward", async () => {
     await openGoal();
     expect(text(card()?.querySelector(".head") ?? null)).toBe(
-      "Report review failed · rpt_7 · its review gave no verdict",
+      "Review failed · the report could not be reviewed · rpt_7 · holds this intent open",
+    );
+    expect(card()?.getAttribute("data-failure")).toBe("no_verdict");
+    expect(text(card()?.querySelector('[data-part="cause"]') ?? null)).toBe(
+      "Could not be reviewed: the report reviewer ended without a verdict 3 times. Re-run the review, or decide yourself.",
     );
     expect(text(card()?.querySelector(".claim") ?? null)).toBe(
       "Alice reads Bob's invoice by its id.",
     );
-    expect(text(card()?.querySelector(".detail") ?? null)).toBe(
+    expect(text(card()?.querySelector('[data-part="triage"]') ?? null)).toBe(
+      "Triage was valid: the cited requests show the marker results.",
+    );
+    expect(text(card()?.querySelector('[data-part="failure"]') ?? null)).toBe(
       "The reviewer's session ended without a verdict.",
     );
     const buttons = [...(card()?.querySelectorAll(".actions button") ?? [])]
       .map((each) => text(each))
       .join(" | ");
-    expect(buttons).toBe("Re-run | Accept | Return…");
+    expect(buttons).toBe("Re-run review | Accept | Return…");
+    expect(text(card()?.querySelector(".quiet") ?? null)).toBe(
+      "bit does not retry on its own.",
+    );
+    // Its record under the attempt gives the three runs' times in one line.
+    expect(
+      text(
+        document.querySelector(
+          '[data-report-records] [data-part="failed-runs"]',
+        ) ?? null,
+      ),
+    ).toBe(
+      `The reviewer's session ended without a verdict at ${clockLabel(AT + 50_000)}, ${clockLabel(AT + 70_000)} and ${clockLabel(AT + 90_000)}. The report is as Worker 1 submitted it at ${clockLabel(AT + 30_000)}; no claim was checked.`,
+    );
+    expect(
+      text(document.querySelector("[data-report-records] .verdict") ?? null),
+    ).toBe("Review failed");
+  });
+
+  test("says which failure happened (F6b-1 review 1, n2): a reviewer that could not be started, a triager that could not check", async () => {
+    await openGoal(
+      undefined,
+      waitingWith({
+        ...REPORT,
+        failureKind: "could_not_run",
+        failedRuns: [],
+        failure:
+          "The report reviewer could not be started: its harness instance has no proxy MCP.",
+      }),
+    );
+    expect(card()?.getAttribute("data-failure")).toBe("could_not_run");
+    expect(text(card()?.querySelector('[data-part="cause"]') ?? null)).toBe(
+      "Could not be reviewed: the reviewer could not be started, so nothing checked it. Fix what the line below names and Re-run the review, or decide yourself.",
+    );
+    expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
+      "review failed · reviewer could not be started · waiting for you",
+    );
+    // Its record under the attempt says no run of it ever started.
+    expect(
+      text(
+        document.querySelector(
+          '[data-report-records] [data-part="failed-runs"]',
+        ) ?? null,
+      ),
+    ).toContain("The reviewer was never started.");
+    for (const each of mounted) each.destroy();
+    mounted = [];
+
+    await openGoal(
+      undefined,
+      waitingWith({
+        ...REPORT,
+        stage: "triage",
+        failureKind: "couldnt_check",
+        failedRuns: [],
+        failure: "The triager could not reach the proxy.",
+      }),
+    );
+    expect(text(card()?.querySelector(".head strong") ?? null)).toBe(
+      "Triage failed",
+    );
+    expect(text(card()?.querySelector('[data-part="cause"]') ?? null)).toBe(
+      "Could not be triaged: the triager could not check the requests the report cites. Re-run the triage, or decide yourself.",
+    );
+    // A triage that failed has no valid triage to tell of.
+    expect(card()?.querySelector('[data-part="triage"]')).toBeNull();
+    expect(
+      [...(card()?.querySelectorAll(".actions button") ?? [])]
+        .map((each) => text(each))
+        .join(" | "),
+    ).toBe("Re-run triage | Accept | Return…");
+    expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
+      "triage failed · triager could not check · waiting for you",
+    );
   });
 
   test("its row and the goal's Intents tab say it waits for you; the attention line counts it as a report", async () => {
     await openGoal();
     expect(text(document.querySelector("[data-report-waiting]") ?? null)).toBe(
-      "report review failed · waiting for you",
+      "review failed · reviewer gave no verdict 3 times · waiting for you",
     );
     const tab = document.querySelector(".count.waiting");
     expect(text(tab)).toBe("1");
@@ -141,7 +272,7 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
   test("Re-run sends the decision at once and the intents are read again", async () => {
     const { fake } = await openGoal();
     const before = calls(fake, "intents").length;
-    click(cardButton("Re-run"));
+    click(cardButton("Re-run review"));
     await settle();
     await settle();
     const sent = calls(fake, "decideReport");
@@ -152,12 +283,12 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
     expect(calls(fake, "intents").length).toBeGreaterThan(before);
   });
 
-  test("Accept asks once, saying the finding is stored without the reviewer; Cancel sends nothing", async () => {
+  test("Accept asks once, saying the finding will say it was accepted by you without review; Cancel sends nothing", async () => {
     const { fake } = await openGoal();
     click(cardButton("Accept"));
     await settle();
     expect(text(card()?.querySelector(".follows") ?? null)).toBe(
-      "You are accepting this report without the reviewer: its finding is stored.",
+      "You are accepting this without the reviewer. The finding is created from the report as Worker 1 wrote it, and says it was accepted by you without review.",
     );
     click(cardButton("Cancel"));
     await settle();
@@ -209,7 +340,7 @@ describe("a report whose review failed (findings loop F6b-1)", () => {
           detail: "Report rpt_7 is no longer waiting for you: it is reviewing.",
         } as never);
     });
-    click(cardButton("Re-run"));
+    click(cardButton("Re-run review"));
     await settle();
     await settle();
     expect(text(card()?.querySelector(".refusal") ?? null)).toBe(
