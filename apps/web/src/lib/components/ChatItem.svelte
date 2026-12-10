@@ -405,9 +405,15 @@
     -->
     {@const call = proposedBy ?? (item.kind === "tool.call" ? item : null)}
     {@const report = reportToolRow(call, result)}
+    <!--
+      A report row says its own answer, or none: a returned or dismissed one has its notes
+      quoted under the title, and the raw JSON answer adds nothing to them (F6b-2 review 1,
+      n4). Only a failed call keeps the generic line, which is the refusal's reason.
+    -->
     {@const answer =
-      report?.answer ??
-      resultLine(result ?? (item.kind === "tool.result" ? item : null))}
+      report !== undefined && result?.outcome !== "failed"
+        ? report.answer
+        : resultLine(result ?? (item.kind === "tool.result" ? item : null))}
     <li
       class="block"
       data-origin={item.origin}

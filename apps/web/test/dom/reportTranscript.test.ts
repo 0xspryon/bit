@@ -285,6 +285,18 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
     expect(words(page()?.querySelector('[data-part="report-notes"]'))).toBe(
       "The report says every invoice route is affected, but the proofs only show GET /api/v2/invoices/{id}.",
     );
+    // And nothing else under them: not the raw answer the notes came out of (review 1, n4).
+    const returned = [
+      ...(page()?.querySelectorAll('[data-report-row="warning"]') ?? []),
+    ].find((row) => words(row).includes("returned by the reviewer"));
+    expect(
+      returned?.querySelector('[data-part="report-notes"]'),
+    ).not.toBeNull();
+    expect(
+      [...(returned?.querySelectorAll(".ret") ?? [])].map((line) =>
+        words(line),
+      ),
+    ).toEqual([]);
     // Never folded into "Ran N commands".
     expect(said).not.toContain("Ran 1 command");
     expect(said).not.toContain("Ran 2 commands");
@@ -336,7 +348,7 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
     );
   });
 
-  test("a call still waiting says so; a refused one keeps the server's failure line", async () => {
+  test("a call still waiting says so; a refused one says it was refused, over the server's failure line (review 1, n3)", async () => {
     await arrived({
       items: [
         call(1, "submit_report", SUBMIT, "c-sub"),
@@ -352,9 +364,15 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
       ],
     });
     expect(reportRows()).toEqual([
-      "Submitted the report · 3 markers · cites req-5010, req-5011, req-5012 · 3 proof files submit_report",
+      "Report refused · 3 markers · cites req-5010, req-5011, req-5012 · 3 proof files submit_report",
       "Waiting for the verdict on rpt_12 await_report_verdict",
     ]);
+    expect(
+      page()
+        ?.querySelector("[data-report-row]")
+        ?.getAttribute("data-report-row"),
+    ).toBe("warning");
+    expect(thread()).not.toContain("Submitted the report");
     expect(thread()).toContain("→ failed: ");
     expect(thread()).toContain("proofs/ is a link");
   });

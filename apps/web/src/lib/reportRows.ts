@@ -23,7 +23,10 @@ import {
 /** A report call's row: its title, its one-line answer, a quoted note, and a tone. */
 export interface ReportToolRow {
   readonly title: string;
-  /** The line after `→`; null leaves the row's generic result line. */
+  /**
+   * The line after `→`. Null draws none — the title and the quote have said it — unless
+   * the call failed, which keeps the row's generic `failed: …` line.
+   */
   readonly answer: string | null;
   /** The reviewer's notes or the triager's reason, quoted in full. */
   readonly quote: string | null;
@@ -113,9 +116,14 @@ const submitFields = (
   return Object.keys(fields).length === 0 ? undefined : fields;
 };
 
-const submitTitle = (input: Record<string, unknown> | undefined): string => {
-  if (input === undefined) return "Submitted the report";
-  const parts = ["Submitted the report"];
+const submitTitle = (
+  input: Record<string, unknown> | undefined,
+  /** The call was refused: nothing was submitted, and the title says so (review 1, n3). */
+  refused: boolean,
+): string => {
+  const lead = refused ? "Report refused" : "Submitted the report";
+  if (input === undefined) return lead;
+  const parts = [lead];
   const markers = input["marker_results"];
   if (Array.isArray(markers))
     parts.push(plural(markers.length, "marker", "markers"));
@@ -136,8 +144,9 @@ const ofThree = (count: unknown, max: number): string =>
   typeof count === "number" ? ` · ${String(count)} of ${String(max)}` : "";
 
 /**
- * A report call's row, or `undefined` for any other call — and for a report call whose
- * answer is a refusal, which keeps the generic `failed: …` line.
+ * A report call's row, or `undefined` for any other call. A report call whose answer is a
+ * refusal has a row too: its title says it was refused, and the generic `failed: …` line
+ * under it says why.
  */
 export const reportToolRow = (
   call: Pick<LiveItem, "toolName" | "tool" | "headline" | "input"> | null,
@@ -154,9 +163,15 @@ export const reportToolRow = (
   const reportId =
     stringOf(output?.["report_id"]) ?? stringOf(input?.["report_id"]);
   if (name === "submit_report") {
-    const title = submitTitle(submitFields(call.input));
+    const refused = result?.outcome === "failed";
+    const title = submitTitle(submitFields(call.input), refused);
     if (output === undefined || reportId === undefined)
-      return { title, answer: null, quote: null, tone: "" };
+      return {
+        title,
+        answer: null,
+        quote: null,
+        tone: refused ? "warning" : "",
+      };
     return {
       title,
       answer:
