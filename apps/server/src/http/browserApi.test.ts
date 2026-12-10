@@ -11368,6 +11368,62 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9/E10)", () => {
                  'accepted', NULL, 'Every claim has its proof.')`,
         [T],
       );
+      // A second worker session whose report was returned three times: the third return
+      // is stored accepted, flagged for the operator, and its run still says 3 of 3.
+      database.run(
+        `INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id, model_id,
+           status, started_at)
+         VALUES ('att_2', 'i-1', ?, 'w-1', 'anthropic', 'claude-haiku-4-5', 'succeeded', 20)`,
+        [T],
+      );
+      for (const [id, state, finding, settled] of [
+        ["R-3", "returned", null, 25],
+        ["R-4", "returned", null, 35],
+        ["R-5", "accepted", "F-2", 45],
+      ] as const)
+        database.run(
+          `INSERT INTO report_submissions
+             (id, target_id, goal_id, intent_id, attempt_id, session_attempt_id,
+              harness_session_id, operation_key, operation_id, caller_scope, request_hash,
+              claim, impact, limitations, marker_results, cited_requests, body, proof_files,
+              snapshot_folder, state, stage, stage_failures, failure, decided_by,
+              needs_operator, finding_id, settled_at, created_at, updated_at)
+           VALUES (?, ?, 'g-1', 'i-1', 'att_2', 'att_2', 'ses_2', ?, 'op', ?, 'hash',
+                   ?, 'Impact.', 'None.',
+                   '[{"marker":"M1","result":"observed","requestIds":["5012"]}]',
+                   '["5012"]', '## Steps', '["req-5012.http"]', '/nowhere', ?, 'review',
+                   0, NULL, 'reviewer', ?, ?, ?, ?, ?)`,
+          [
+            id,
+            T,
+            `key_${id}`,
+            `${T}/att_2`,
+            `Claim of ${id}.`,
+            state,
+            finding === null ? 0 : 1,
+            finding,
+            settled,
+            settled - 4,
+            settled,
+          ],
+        );
+      database.run(
+        `INSERT INTO findings (id, number, target_id, source_goal_id, source_intent_id,
+           source_settled_at, revision, created_at, source_report_id)
+         VALUES ('F-2', 2, ?, 'g-1', 'i-1', 45, 1, 45, 'R-5')`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO report_runs (id, report_id, target_id, stage, number, trigger,
+           harness_instance_id, driver, model, started_at, ended_at, verdict, cause, reason)
+         VALUES ('rr_w3', 'R-3', ?1, 'review', 1, 'submit', 'cc', 'claude-code', 'm', 22, 23,
+                 'returned', NULL, 'Quote the response.'),
+                ('rr_w4', 'R-4', ?1, 'review', 1, 'submit', 'cc', 'claude-code', 'm', 32, 33,
+                 'returned', NULL, 'Quote the response.'),
+                ('rr_w5', 'R-5', ?1, 'review', 1, 'submit', 'cc', 'claude-code', 'm', 42, 43,
+                 'returned', NULL, 'Quote the response.')`,
+        [T],
+      );
     } finally {
       database.close();
     }
@@ -11381,7 +11437,7 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9/E10)", () => {
     expect(hidden.status).toBe(200);
     expect(hidden.body["sessions"]).toEqual([]);
     expect((hidden.body["hidden"] as Record<string, unknown>)["checks"]).toBe(
-      4,
+      7,
     );
     const chosen = await sessions("&agent=report_reviewer");
     const rows = chosen.body["sessions"] as Record<string, unknown>[];
@@ -11395,6 +11451,9 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9/E10)", () => {
         (row["reportCheck"] as Record<string, unknown>)["findingId"],
       ]),
     ).toEqual([
+      ["Report review · R-5", "returned", 3, 1, 1, "F-2"],
+      ["Report review · R-4", "returned", 2, 1, 1, null],
+      ["Report review · R-3", "returned", 1, 1, 1, null],
       ["Report review · R-2", "accepted", null, 2, 2, "F-1"],
       ["Report review · R-2", null, null, 1, 2, "F-1"],
       ["Report review · R-1", "returned", 1, 1, 1, null],

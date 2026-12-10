@@ -304,6 +304,29 @@ describe("a report check's second line (findings loop F6b-2, A7 E9)", () => {
       reportCheck: { ...REVIEW.reportCheck!, ...over },
     });
 
+  test("a third return keeps its 3 of 3 and says the report was stored anyway, for you to look at", () => {
+    expect(
+      line({
+        verdict: "returned",
+        reason: "Quote the response.",
+        count: 3,
+        reportState: "accepted",
+        findingId: "F-2",
+      }).text,
+    ).toBe(
+      "Returned · Quote the response. · return 3 of 3 · stored as F-2 anyway, needs your attention",
+    );
+    expect(
+      line({
+        verdict: "returned",
+        reason: "Quote the response.",
+        count: 1,
+        reportState: "returned",
+        findingId: null,
+      }).text,
+    ).toBe("Returned · Quote the response. · return 1 of 3");
+  });
+
   test("running, it says what it checks the report against", () => {
     expect(line({ verdict: null }, "live").text).toBe(
       "Reviewing R-11 against its proofs",

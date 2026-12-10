@@ -279,7 +279,7 @@ export const reportCheckLine = (
       };
     case "returned":
       return {
-        text: `Returned${reason === "" ? "" : ` · ${reason}`}${check.count === null ? "" : ` · return ${String(check.count)} of ${String(MAX_REPORT_RETURNS)}`}${run}`,
+        text: `Returned${reason === "" ? "" : ` · ${reason}`}${check.count === null ? "" : ` · return ${String(check.count)} of ${String(MAX_REPORT_RETURNS)}`}${check.reportState === "accepted" && check.findingId !== null ? ` · stored as ${check.findingId} anyway, needs your attention` : ""}${run}`,
         tone: "muted",
         mark: "dismissed",
       };

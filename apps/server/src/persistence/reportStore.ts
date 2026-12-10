@@ -557,6 +557,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
             readonly report_finding_id: string | null;
             readonly stage_runs: number;
             readonly place: number;
+            readonly returns_before: number;
           }
         >`SELECT report_runs.*,
               r.attempt_id AS report_attempt_id,
@@ -571,7 +572,12 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
                 WHERE p.session_attempt_id = r.session_attempt_id
                   AND p.state = r.state
                   AND (p.created_at < r.created_at
-                    OR (p.created_at = r.created_at AND p.id <= r.id))) AS place
+                    OR (p.created_at = r.created_at AND p.id <= r.id))) AS place,
+              (SELECT COUNT(*) FROM report_submissions AS p
+                WHERE p.session_attempt_id = r.session_attempt_id
+                  AND p.state = 'returned'
+                  AND (p.created_at < r.created_at
+                    OR (p.created_at = r.created_at AND p.id < r.id))) AS returns_before
             FROM report_runs
             INNER JOIN report_submissions AS r ON r.id = report_runs.report_id
             WHERE report_runs.target_id = ${targetId}
@@ -586,10 +592,14 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
         reportState: row.report_state,
         findingId: row.report_finding_id,
         runs: Number(row.stage_runs),
+        // Which return or dismissal the report was. A last return is stored accepted
+        // (flagged for the operator), so its count is the returns before it, plus itself.
         count:
           row.report_state === "returned" || row.report_state === "dismissed"
             ? Number(row.place)
-            : null,
+            : row.report_state === "accepted" && row.verdict === "returned"
+              ? Number(row.returns_before) + 1
+              : null,
       }));
     },
   );
