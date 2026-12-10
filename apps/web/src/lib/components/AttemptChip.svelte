@@ -56,7 +56,7 @@
       >
     {:else if kind === "stopped"}
       <IconStop width="8" height="8" />
-    {:else if kind === "paused"}
+    {:else if kind === "paused" || kind === "parked"}
       <IconPause width="8" height="8" />
     {:else if kind === "failed"}
       <IconClose width="9" height="9" />
@@ -135,6 +135,16 @@
     color: var(--text-base);
   }
   .winding .mark {
+    color: var(--text-muted);
+  }
+  /* Parked on its report (findings loop F6c): waiting, not done — the weight of a live
+     state without running's green, since nothing of it runs. */
+  .parked {
+    border-color: var(--border-strong);
+    background: none;
+    color: var(--text-base);
+  }
+  .parked .mark {
     color: var(--text-muted);
   }
   .queued {

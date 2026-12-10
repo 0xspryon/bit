@@ -968,6 +968,137 @@ describe("one session, several attempts (bug-forge C4)", () => {
   });
 });
 
+describe("a parked worker's transcript (findings loop F6c §9)", () => {
+  const PARKED = {
+    attemptId: ATTEMPT,
+    reportId: "rpt_1",
+    with: "reviewer" as const,
+    wakeDue: false,
+    since: AT,
+  };
+  const closing = () =>
+    (page()?.querySelector("[data-parked-close]")?.textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const top = () =>
+    (page()?.querySelector("p.continues")?.textContent ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  test("while it is parked: the chip, a closing line that says what it waits for, Stop worker… offered, Resume off with why, and a composer that says it is parked", async () => {
+    await arrived({
+      attempt: { result: "positive", parked: PARKED, parkedAt: AT },
+    });
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Worker 1 Parked · report with the reviewer");
+    // Its turn ended; the attempt has not.
+    expect(head).toMatch(/· turn ended \d\d:\d\d ·/u);
+    expect(closing()).toBe(
+      "Parked: Its turn ended while its report rpt_1 is checked. It takes no place under Run at most, and bit wakes its session with the verdict.",
+    );
+    expect(page()?.querySelector(".end-card")).toBeNull();
+    const box = page()?.querySelector<HTMLTextAreaElement>("textarea");
+    expect(box?.getAttribute("placeholder")).toBe(
+      "This worker is parked: bit wakes it with its report's verdict",
+    );
+    expect(box?.disabled).toBe(true);
+    page()
+      ?.querySelector<HTMLButtonElement>("header.head button[aria-haspopup]")
+      ?.click();
+    await settle();
+    const items = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ];
+    const stop = items.find(
+      (item) => item.textContent?.includes("Stop worker…") === true,
+    );
+    const resume = items.find(
+      (item) =>
+        item.textContent?.includes("Resume in another worker…") === true,
+    );
+    expect(stop?.disabled).toBe(false);
+    expect(resume?.disabled).toBe(true);
+    expect(resume?.getAttribute("title")).toBe(
+      "Its worker is parked on a report and still holds the intent. Stop the parked worker to hand the intent to another.",
+    );
+  });
+
+  test("once woken: the parked attempt's closing line names the attempt that continues it; that attempt opens with the link back and the verdict bit woke it with", async () => {
+    await arrived({
+      attempt: {
+        result: "positive",
+        parkedAt: AT,
+        resumedAs: { attemptId: "att_9", number: 2 },
+      },
+    });
+    const head = (
+      page()?.querySelector("header.head")?.textContent ?? ""
+    ).replace(/\s+/g, " ");
+    expect(head).toContain("Worker 1 Waited for a verdict");
+    expect(closing()).toBe(
+      "This turn ended to wait for its report's verdict, and bit parked the attempt. bit woke the session with the verdict as attempt 2.",
+    );
+    for (const each of mounted) each.destroy();
+    mounted = [];
+
+    await arrived({
+      attempt: {
+        number: 2,
+        status: "running",
+        endedAt: null,
+        result: null,
+        resumedFrom: "att_1",
+        continuesAttempt: { attemptId: "att_1", number: 1 },
+        verdictsTold: [{ reportId: "rpt_1", verdict: "returned", by: "wake" }],
+      },
+    });
+    expect(top()).toBe(
+      "Continues attempt 1 in the same session: its worker remembers that attempt's work. bit woke this session with the verdict on report rpt_1 (returned).",
+    );
+    expect(page()?.querySelector("[data-parked-close]")).toBeNull();
+  });
+
+  test("the fallback: a fresh worker's page says the parked session could not be reopened, why, and what it was told in its place", async () => {
+    await arrived({
+      attempt: {
+        number: 2,
+        status: "running",
+        endedAt: null,
+        result: null,
+        resumedFrom: "att_1",
+        reopenRefused: "the harness no longer holds the session",
+        verdictsTold: [{ reportId: "rpt_1", verdict: "returned", by: "fresh" }],
+      },
+      more: [
+        attemptOf({
+          attemptId: "att_1",
+          number: 1,
+          result: "positive",
+          parkedAt: AT - 200_000,
+        }),
+      ],
+    });
+    expect(top()).toBe(
+      "Started fresh: the parked session could not be reopened — the harness no longer holds the session. bit told it the verdict on report rpt_1 (returned) with its first message, in place of the worker that submitted it.",
+    );
+  });
+
+  test("stopped while parked: the closing line says so", async () => {
+    await arrived({
+      attempt: {
+        result: "positive",
+        parkedAt: AT,
+        stop: { reason: "Handing it on.", at: AT + 5_000, by: "operator" },
+      },
+    });
+    expect(closing()).toBe(
+      "This turn ended to wait for its report's verdict, and bit parked the attempt. You stopped it while it was parked.",
+    );
+  });
+});
+
 describe("the end card after a server stop in the wind-down (fix 2, N1)", () => {
   const swept = (uncertainCall: string | null): Partial<IntentAttemptView> => ({
     status: uncertainCall === null ? "interrupted" : "uncertain",

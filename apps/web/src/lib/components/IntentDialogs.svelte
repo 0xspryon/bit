@@ -17,6 +17,7 @@
     pillWords,
     ranAsPlanned,
     sideQuestMark,
+    stopParkedWords,
     workerFromText,
   } from "../goalFormat";
   import { defaultInstance } from "../modelPill";
@@ -233,10 +234,21 @@
             bind:value={app.intentDialogText}
             disabled={app.intentDialogBusy}></textarea>
         {:else if dialog.kind === "stop"}
-          <p>
-            The attempt ends where it is; its transcript stays. The intent goes
-            back to Open, and you can resume it in another worker.
-          </p>
+          {#if attempt?.parked !== undefined}
+            <!-- Stop on a parked worker (findings loop F6c §8): nothing of it runs, so
+                 stopping only gives up its hold on the intent. The report goes on. -->
+            <p data-stop-parked>
+              This worker is parked: its session is already ended, and stopping
+              it releases the intent, which goes back to Open. {stopParkedWords(
+                attempt.parked,
+              )}
+            </p>
+          {:else}
+            <p>
+              The attempt ends where it is; its transcript stays. The intent
+              goes back to Open, and you can resume it in another worker.
+            </p>
+          {/if}
           <label for="intent-dialog-text"
             >Reason <span class="quiet">Optional</span></label
           >

@@ -8,13 +8,14 @@
   import type { IntentStatus } from "@bit/contracts";
 
   import { intentStatusLabel } from "../goalFormat";
-  import { IconBan, IconCheck, IconClose } from "../icons";
+  import { IconBan, IconCheck, IconClose, IconPause } from "../icons";
 
   let {
     status,
     label = true,
     words,
     notConfirmed = false,
+    parked = false,
   }: {
     status: IntentStatus;
     /** Draw the words too (the table); the filter's menu draws its own. */
@@ -26,6 +27,11 @@
     words?: string | undefined;
     /** A finding intent, fact check or verification that did not confirm: ∅, never −. */
     notConfirmed?: boolean;
+    /**
+     * Its worker is parked on a report (findings loop F6c): claimed, and nothing of it
+     * runs — a pause mark, never the pulsing dot of a running worker.
+     */
+    parked?: boolean;
   } = $props();
 </script>
 
@@ -35,6 +41,10 @@
       <span class="ring dashed"></span>
     {:else if status === "open"}
       <span class="ring"></span>
+    {:else if status === "claimed" && parked}
+      <span class="paused" data-parked-mark
+        ><IconPause width="9" height="9" /></span
+      >
     {:else if status === "claimed"}
       <span class="dot"></span>
     {:else if status === "completed_positive"}
@@ -85,6 +95,10 @@
   }
   .rejected .mark {
     color: var(--icon-faint);
+  }
+  /* Parked on a report (findings loop F6c): a pause where a running worker has its dot. */
+  .paused {
+    display: inline-flex;
   }
   .ring {
     box-sizing: border-box;
