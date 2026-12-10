@@ -20,7 +20,15 @@
    *   request its dismissed result check was over (F6a review 1, L3): the finding may rest
    *   on it, but not unflagged.
    *
-   * Left out until they exist: proofs, Verify and verification (v2), the report pipeline (F6b).
+   * - **Report** and **Proofs** side by side (findings loop F6b-2, A14 P1/P2/P7): who
+   *   accepted the report — the reviewer, the reviewer after three returns flagged for you,
+   *   or you without a review; each proof file the report cited, copied with the finding,
+   *   with its size and the request it shows, opening as captured. A cited request id in
+   *   the report highlights its proof row on hover and opens it on a click. A folder that
+   *   was moved reads *proofs missing*, naming the path; its rows stay and do not open.
+   * - At 768 px every pair stacks in reading order (P10).
+   *
+   * Left out until they exist: Verify and verification (v2).
    */
   import {
     WITHDRAW_REASON_MAX_CHARS,
@@ -41,12 +49,16 @@
   } from "../icons";
   import {
     MARKER_LABELS,
+    citedPieces,
     contestedLine,
     markerResultLine,
+    proofSize,
+    proofsStateNote,
     reportCell,
     revisionAuthor,
     revisionChanges,
   } from "../findingsText";
+  import { acceptedByWords } from "../reportsText";
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
   import type { App } from "../app.svelte";
@@ -78,6 +90,16 @@
       ? new Map()
       : findingContestedRequests(shown.evidenceIds, page.observations),
   );
+  /** The proof rows by the request they show: what a citation in the report points at. */
+  const proofByRequest = $derived(
+    new Map(
+      (page?.proofs?.files ?? []).flatMap((file) =>
+        file.requestId === null ? [] : [[file.requestId, file] as const],
+      ),
+    ),
+  );
+  /** The request a hovered citation names: its proof row is highlighted. */
+  let highlighted = $state("");
   const confirming = $derived(
     finding?.sourceAttemptId == null
       ? undefined
@@ -317,30 +339,143 @@
         </section>
       </div>
 
-      <section class="block wide" aria-label="Report" data-part="report">
-        <h2 class="caps">Report</h2>
-        {#if page.report === null}
-          <p class="none">No report yet.</p>
-        {:else}
-          <p class="note">
-            Written from revision {page.report.sourceRevision} ·
-            <When
-              at={page.report.createdAt}
-            />{#if page.report.sourceRevision < finding.revision}{` · behind the finding, which is at revision ${String(finding.revision)}`}{/if}
-          </p>
-          {#if page.report.needsOperator && !withdrawn}
-            <div class="banner-wrap">
-              <Banner tone="warning"
-                >The reviewer flagged this report: it needs your attention.</Banner
+      <div class="grid">
+        <section class="block" aria-label="Report" data-part="report">
+          <h2 class="caps">Report</h2>
+          {#if page.report === null}
+            <p class="none">No report yet.</p>
+          {:else}
+            <p class="note">
+              Written from revision {page.report.sourceRevision} ·
+              <When
+                at={page.report.createdAt}
+              />{#if page.report.sourceRevision < finding.revision}{` · behind the finding, which is at revision ${String(finding.revision)}`}{/if}
+            </p>
+            {#if page.report.acceptedBy !== undefined}
+              <!-- Who accepted it (F6b-2, A14 P2). -->
+              <p
+                class={[
+                  "accepted-by",
+                  page.report.acceptedBy === "operator" && "by-you",
+                ]}
+                data-part="accepted-by"
               >
-            </div>
+                {acceptedByWords({
+                  decidedBy: page.report.acceptedBy,
+                  needsOperator: page.report.needsOperator,
+                })}{#if page.report.reportId !== undefined}<span class="k"
+                    >{` · report ${page.report.reportId}`}</span
+                  >{/if}
+              </p>
+            {/if}
+            {#if page.report.needsOperator && !withdrawn}
+              <div class="banner-wrap">
+                <Banner tone="warning"
+                  >The reviewer flagged this report: it needs your attention.</Banner
+                >
+              </div>
+            {/if}
+            <pre
+              class="report-text"
+              data-part="report-text">{#each citedPieces( page.report.content, [...proofByRequest.keys()] ) as piece, index (index)}{#if piece.requestId === undefined}{piece.text}{:else}<button
+                    type="button"
+                    class={["cite", highlighted === piece.requestId && "lit"]}
+                    data-cite={piece.requestId}
+                    title="Open its proof"
+                    onmouseenter={() => (highlighted = piece.requestId ?? "")}
+                    onmouseleave={() => (highlighted = "")}
+                    onfocus={() => (highlighted = piece.requestId ?? "")}
+                    onblur={() => (highlighted = "")}
+                    onclick={() => {
+                      const file = proofByRequest.get(piece.requestId ?? "");
+                      if (file !== undefined && file.present)
+                        void findings.openProof(file.name);
+                    }}>{piece.text}</button
+                  >{/if}{/each}</pre>
+            {#if page.report.reviewNotes !== null}
+              <p class="note">Reviewer's notes: {page.report.reviewNotes}</p>
+            {/if}
           {/if}
-          <pre class="report-text">{page.report.content}</pre>
-          {#if page.report.reviewNotes !== null}
-            <p class="note">Reviewer's notes: {page.report.reviewNotes}</p>
+        </section>
+
+        <section class="block" aria-label="Proofs" data-part="proofs">
+          <h2 class="caps">
+            Proofs <span class="k">{page.proofs?.files.length ?? 0}</span>
+          </h2>
+          {#if page.proofs === undefined}
+            <p class="none">
+              No proofs: this finding was not confirmed by a report.
+            </p>
+          {:else}
+            <p class="folder mono" data-part="proofs-folder">
+              {page.proofs.folder}
+            </p>
+            {#if proofsStateNote(page.proofs) !== undefined}
+              <p
+                class={["proofs-note", page.proofs.state]}
+                data-part="proofs-state"
+                data-state={page.proofs.state}
+              >
+                {proofsStateNote(page.proofs)}
+              </p>
+            {/if}
+            <ul class="proofs">
+              {#each page.proofs.files as file (file.name)}
+                {@const open = findings.proofOpen === file.name}
+                <li
+                  class={[
+                    "proof",
+                    !file.present && "absent",
+                    file.requestId !== null &&
+                      highlighted === file.requestId &&
+                      "lit",
+                  ]}
+                  data-proof={file.name}
+                  data-request={file.requestId ?? ""}
+                >
+                  <button
+                    type="button"
+                    class="proof-row"
+                    disabled={!file.present}
+                    aria-expanded={file.present ? open : undefined}
+                    onclick={() => void findings.openProof(file.name)}
+                  >
+                    <span class="req mono">{file.requestId ?? "—"}</span>
+                    <span class="pname mono">{file.name}</span>
+                    {#if file.present && file.size !== null}
+                      <span class="size">{proofSize(file.size)}</span>
+                    {:else}
+                      <span class="missing">Missing on disk</span>
+                    {/if}
+                  </button>
+                  {#if open}
+                    {#if findings.proof !== undefined && findings.proof.name === file.name}
+                      <pre class="proof-text" data-part="proof-text">{findings
+                          .proof.content}</pre>
+                      {#if findings.proof.truncated}
+                        <p class="note">
+                          Cut at {proofSize(findings.proof.content.length)} of {proofSize(
+                            findings.proof.size,
+                          )}: the whole file is at {page.proofs
+                            .folder}/{file.name}.
+                        </p>
+                      {/if}
+                    {:else if findings.proofDetail !== ""}
+                      <p class="note" role="alert">{findings.proofDetail}</p>
+                    {:else}
+                      <p class="note" role="status">Reading…</p>
+                    {/if}
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+            <p class="note">
+              Shown as captured: cookies and tokens included, as the
+              engagement's test accounts sent them.
+            </p>
           {/if}
-        {/if}
-      </section>
+        </section>
+      </div>
 
       <section class="block wide" aria-label="Where it came from">
         <h2 class="caps">Where it came from</h2>
@@ -801,6 +936,111 @@
     color: var(--text-base);
     font: 400 12px/19px var(--font-mono);
     white-space: pre-wrap;
+  }
+  /* A cited request with a proof row (F6b-2, A14 P1): hover lights its row, click opens it. */
+  .cite {
+    display: inline;
+    margin: 0;
+    padding: 0 2px;
+    border: 0;
+    border-bottom: 1px dotted var(--text-muted);
+    border-radius: 2px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .cite.lit,
+  .cite:hover {
+    background: var(--bg-base);
+    border-bottom-color: var(--text-base);
+  }
+  .accepted-by {
+    margin: 0 0 10px;
+    color: var(--text-base);
+    font: 500 12.5px/18px var(--font-sans);
+  }
+  .accepted-by.by-you {
+    color: var(--state-fg-warning);
+  }
+  .folder {
+    margin: 0 0 8px;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+  }
+  .proofs-note {
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border: 1px dashed var(--border-base);
+    border-radius: 6px;
+    color: var(--text-muted);
+    font: 400 12px/18px var(--font-sans);
+    overflow-wrap: anywhere;
+  }
+  .proofs {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 0 10px;
+    padding: 0;
+    list-style: none;
+  }
+  .proof {
+    border: 1px solid var(--border-base);
+    border-radius: 6px;
+    background: var(--bg-deep);
+  }
+  .proof.absent {
+    border-style: dashed;
+    background: none;
+  }
+  .proof.lit {
+    border-color: var(--text-muted);
+    box-shadow: 0 0 0 1px var(--text-muted);
+  }
+  .proof-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    background: none;
+    color: var(--text-base);
+    font: 400 12.5px/18px var(--font-sans);
+    text-align: left;
+    cursor: pointer;
+  }
+  .proof-row:disabled {
+    cursor: default;
+  }
+  .proof-row .req {
+    font-weight: 500;
+  }
+  .proof-row .pname {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+  }
+  .proof-row .size,
+  .proof-row .missing {
+    color: var(--text-muted);
+    font-size: 11.5px;
+  }
+  .proof-text {
+    max-height: 360px;
+    margin: 0;
+    padding: 10px 12px;
+    overflow: auto;
+    border-top: 1px solid var(--border-base);
+    color: var(--text-base);
+    font: 400 11.5px/18px var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .trace {
     display: grid;

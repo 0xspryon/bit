@@ -960,6 +960,21 @@ export const server = {
         }),
       ),
     ),
+  /** One proof file of a finding, as captured (F6b-2, A14 P1). */
+  findingProof: (
+    baseUrl: string,
+    targetId: string,
+    findingId: string,
+    file: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.findingProof({
+          params: { targetId, findingId },
+          query: { file },
+        }),
+      ),
+    ),
   /** The operator withdraws a finding with a reason (F6a): not a revision, no undo. */
   withdrawFinding: (
     baseUrl: string,

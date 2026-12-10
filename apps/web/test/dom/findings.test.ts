@@ -155,10 +155,12 @@ const detail = (over: Partial<FindingDetailView> = {}): FindingDetailView => {
 };
 
 let mounted: Mounted | undefined;
-afterEach(() => {
+/** Takes the mounted page down, for a test that mounts a second one. */
+const unmount = (): void => {
   mounted?.destroy();
   mounted = undefined;
-});
+};
+afterEach(unmount);
 
 const open = async (arrange: (fake: FakeServer) => void = () => {}) => {
   const fake = new FakeServer();
@@ -386,7 +388,8 @@ describe("a Finding page (A14)", () => {
     );
     expect(text(".meta")).toContain("from Attempt 2");
     expect(hasButton("Withdraw…")).toBe(true);
-    expect(text("body")).not.toMatch(/verif|invalid|proof/i);
+    // Verification is v2; proofs arrived with F6b-2, in their own block.
+    expect(text("body")).not.toMatch(/verif|invalid/i);
   });
 
   test("claim, impact and limitations at the revision shown; markers with the confirming attempt's results", async () => {
@@ -572,5 +575,215 @@ describe("a Finding page (A14)", () => {
     expect(text("[data-part='missing']")).toBe(
       "No such finding F-77 is not a finding of this target. Back to Findings",
     );
+  });
+});
+
+describe("a Finding page's proofs and who accepted its report (findings loop F6b-2, A14 P1/P2/P7)", () => {
+  const FOLDER = "/home/op/bit/targets/acme/findings/F-6/proofs";
+  const withProofs = (
+    over: Partial<FindingDetailView> = {},
+    state: "copied" | "missing" | "not_copied" = "copied",
+  ): FindingDetailView => {
+    const base = detail();
+    return {
+      ...base,
+      report: {
+        sourceRevision: 1,
+        content:
+          "## Steps\n1. Read alice's own invoice (req-5010).\n2. Read account B's (req-5012), not req-50120.",
+        reviewNotes: null,
+        needsOperator: false,
+        createdAt: AT,
+        reportId: "rpt_13",
+        acceptedBy: "reviewer",
+      },
+      proofs: {
+        folder: FOLDER,
+        state,
+        files: [
+          {
+            name: "req-5010.http",
+            size: state === "missing" ? null : 482,
+            present: state !== "missing",
+            requestId: "req-5010",
+          },
+          {
+            name: "req-5012.http",
+            size: state === "missing" ? null : 12_700,
+            present: state !== "missing",
+            requestId: "req-5012",
+          },
+          {
+            name: "notes/summary.md",
+            size: state === "missing" ? null : 90,
+            present: state !== "missing",
+            requestId: null,
+          },
+        ],
+      },
+      ...over,
+    };
+  };
+  const page = (
+    over: Partial<FindingDetailView> = {},
+    state?: "copied" | "missing" | "not_copied",
+  ) =>
+    showPage("F-6", undefined, (fake) => {
+      fake.findingPages.set("F-6", withProofs(over, state));
+      fake.proofFiles.set(
+        "F-6/req-5012.http",
+        "GET /api/v2/invoices/inv_8790 HTTP/1.1\nAuthorization: Bearer test-alice",
+      );
+    });
+
+  test("the proofs: the folder, each file with the request it shows and its size; report and proofs side by side", async () => {
+    await page();
+    expect(text("[data-part='proofs'] h2")).toBe("Proofs 3");
+    expect(text("[data-part='proofs-folder']")).toBe(FOLDER);
+    expect(all("[data-part='proofs'] .proof-row")).toEqual([
+      "req-5010 req-5010.http 482 B",
+      "req-5012 req-5012.http 12.4 KB",
+      "— notes/summary.md 90 B",
+    ]);
+    expect(document.querySelector("[data-part='proofs-state']")).toBeNull();
+    // The two blocks share one pair of columns, as Claim and Markers do.
+    expect(
+      document.querySelector("[data-part='report']")?.parentElement?.className,
+    ).toContain("grid");
+    expect(
+      document.querySelector("[data-part='proofs']")?.parentElement?.className,
+    ).toContain("grid");
+  });
+
+  test("a proof opens as captured on a click, and closes on another", async () => {
+    const { fake } = await page();
+    const row = document.querySelector<HTMLButtonElement>(
+      "[data-proof='req-5012.http'] .proof-row",
+    );
+    click(row as HTMLButtonElement);
+    await settle();
+    expect(text("[data-proof='req-5012.http'] [data-part='proof-text']")).toBe(
+      "GET /api/v2/invoices/inv_8790 HTTP/1.1 Authorization: Bearer test-alice",
+    );
+    expect(row?.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      JSON.stringify(
+        fake.calls
+          .filter((each) => each.method === "findingProof")[0]
+          ?.args.slice(1),
+      ),
+    ).toBe(JSON.stringify(["acme-corp", "F-6", "req-5012.http"]));
+    click(row as HTMLButtonElement);
+    await settle();
+    expect(document.querySelector("[data-part='proof-text']")).toBeNull();
+    // One the server will not read says why, in its words.
+    click(
+      document.querySelector<HTMLButtonElement>(
+        "[data-proof='req-5010.http'] .proof-row",
+      ) as HTMLButtonElement,
+    );
+    await settle();
+    expect(text("[data-proof='req-5010.http'] .note")).toBe(
+      "req-5010.http is not in F-6's proofs folder any more.",
+    );
+  });
+
+  test("a cited request in the report lights its proof row on hover and opens it on a click; a longer id is not it", async () => {
+    await page();
+    expect(all("[data-part='report-text'] [data-cite]")).toEqual([
+      "req-5010",
+      "req-5012",
+    ]);
+    // The report's text is unchanged by it.
+    expect(text("[data-part='report-text']")).toBe(
+      "## Steps 1. Read alice's own invoice (req-5010). 2. Read account B's (req-5012), not req-50120.",
+    );
+    const cite = document.querySelector<HTMLButtonElement>(
+      "[data-cite='req-5012']",
+    ) as HTMLButtonElement;
+    cite.dispatchEvent(new Event("mouseenter"));
+    await settle();
+    expect(
+      document
+        .querySelector("[data-proof='req-5012.http']")
+        ?.classList.contains("lit"),
+    ).toBe(true);
+    expect(
+      document
+        .querySelector("[data-proof='req-5010.http']")
+        ?.classList.contains("lit"),
+    ).toBe(false);
+    cite.dispatchEvent(new Event("mouseleave"));
+    await settle();
+    expect(document.querySelectorAll(".proof.lit").length).toBe(0);
+    click(cite);
+    await settle();
+    expect(
+      text("[data-proof='req-5012.http'] [data-part='proof-text']"),
+    ).toContain("GET /api/v2/invoices/inv_8790");
+  });
+
+  test("who accepted the report: the reviewer; after three returns, flagged for you; you, without review", async () => {
+    await page();
+    expect(text("[data-part='accepted-by']")).toBe(
+      "Accepted by the reviewer · report rpt_13",
+    );
+    unmount();
+    await page({
+      report: {
+        ...(withProofs().report as NonNullable<FindingDetailView["report"]>),
+        needsOperator: true,
+      },
+    });
+    expect(text("[data-part='accepted-by']")).toBe(
+      "Accepted by the reviewer after 3 returns · needs your attention · report rpt_13",
+    );
+    unmount();
+    await page({
+      report: {
+        ...(withProofs().report as NonNullable<FindingDetailView["report"]>),
+        acceptedBy: "operator",
+      },
+    });
+    expect(text("[data-part='accepted-by']")).toBe(
+      "Accepted by you without review · report rpt_13",
+    );
+  });
+
+  test("proofs missing: the note names the path; the rows stay, marked missing, and do not open", async () => {
+    await page({}, "missing");
+    expect(text("[data-part='proofs-state']")).toBe(
+      `The proofs folder is not on disk. ${FOLDER} was moved or deleted. The rows stay; the raw requests and responses show again once the folder is back at that path.`,
+    );
+    expect(all("[data-part='proofs'] .proof-row")).toEqual([
+      "req-5010 req-5010.http Missing on disk",
+      "req-5012 req-5012.http Missing on disk",
+      "— notes/summary.md Missing on disk",
+    ]);
+    expect(
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          "[data-part='proofs'] .proof-row",
+        ),
+      ].map((each) => String(each.disabled)),
+    ).toEqual(["true", "true", "true"]);
+    // The report still marks its citations.
+    expect(all("[data-part='report-text'] [data-cite]")).toEqual([
+      "req-5010",
+      "req-5012",
+    ]);
+  });
+
+  test("not copied yet says bit finishes the copy when it next starts; a finding with no proofs says so", async () => {
+    await page({}, "not_copied");
+    expect(text("[data-part='proofs-state']")).toBe(
+      `Not copied yet: the report was accepted, and bit copies its proofs into ${FOLDER} when it next starts.`,
+    );
+    unmount();
+    await showPage("F-6");
+    expect(text("[data-part='proofs']")).toBe(
+      "Proofs 0 No proofs: this finding was not confirmed by a report.",
+    );
+    expect(document.querySelector("[data-part='accepted-by']")).toBeNull();
   });
 });

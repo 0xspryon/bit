@@ -41,6 +41,7 @@ import {
   type FindingDetailView,
   type FindingsView,
   FindingNotFound,
+  FindingProofRefused,
   type GoalReadsView,
   type ConstraintsView,
 } from "@bit/contracts";
@@ -1866,6 +1867,22 @@ export class FakeServer implements ServerClient {
         )
       : ok({ ...page, shown });
   };
+  /** A finding's proof files by `<findingId>/<name>`; one not here is refused, missing. */
+  proofFiles = new Map<string, string>();
+  onFindingProof: (
+    ...args: Parameters<ServerClient["findingProof"]>
+  ) => Answer<"findingProof"> = (_baseUrl, _targetId, findingId, file) => {
+    const content = this.proofFiles.get(`${findingId}/${file}`);
+    return content === undefined
+      ? refused(
+          new FindingProofRefused({
+            findingId,
+            reason: "missing",
+            detail: `${file} is not in ${findingId}'s proofs folder any more.`,
+          }),
+        )
+      : ok({ name: file, size: content.length, content, truncated: false });
+  };
   onWithdrawFinding: (
     ...args: Parameters<ServerClient["withdrawFinding"]>
   ) => Answer<"withdrawFinding"> = (_baseUrl, _targetId, findingId, reason) => {
@@ -2586,6 +2603,8 @@ export class FakeServer implements ServerClient {
     this.record("findings", args, () => this.onFindings(...args));
   finding = (...args: Parameters<ServerClient["finding"]>) =>
     this.record("finding", args, () => this.onFinding(...args));
+  findingProof = (...args: Parameters<ServerClient["findingProof"]>) =>
+    this.record("findingProof", args, () => this.onFindingProof(...args));
   withdrawFinding = (...args: Parameters<ServerClient["withdrawFinding"]>) =>
     this.record("withdrawFinding", args, () => this.onWithdrawFinding(...args));
   facts = (...args: Parameters<ServerClient["facts"]>) =>

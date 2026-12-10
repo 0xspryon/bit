@@ -384,6 +384,66 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
            ORDER BY created_at DESC, rowid DESC LIMIT 1`,
   });
 
+  /**
+   * A finding's proofs as bit recorded them, and the submitted report it was accepted from
+   * (findings loop F6b-2, A14 P1/P2/P7). The folder is read off disk by the caller, never
+   * here.
+   */
+  const ProofsRow = Schema.Struct({
+    proofs_folder: Schema.NullOr(Schema.String),
+    proofs_copied_at: Schema.NullOr(Schema.Finite),
+    source_report_id: Schema.NullOr(Schema.String),
+    proof_files: Schema.NullOr(Schema.String),
+    cited_requests: Schema.NullOr(Schema.String),
+    decided_by: Schema.NullOr(Schema.String),
+  });
+  const proofsRowOf = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      targetId: Schema.String,
+      findingId: Schema.String,
+    }),
+    Result: ProofsRow,
+    execute: ({ targetId, findingId }) =>
+      sql`SELECT f.proofs_folder AS proofs_folder, f.proofs_copied_at AS proofs_copied_at,
+                 f.source_report_id AS source_report_id, s.proof_files AS proof_files,
+                 s.cited_requests AS cited_requests, s.decided_by AS decided_by
+            FROM findings AS f
+            LEFT JOIN report_submissions AS s ON s.id = f.source_report_id
+           WHERE f.target_id = ${targetId} AND f.id = ${findingId}`,
+  });
+  const stringList = (json: string | null): string[] => {
+    if (json === null) return [];
+    try {
+      const parsed: unknown = JSON.parse(json);
+      return Array.isArray(parsed)
+        ? parsed.filter((each): each is string => typeof each === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  /**
+   * A finding's proofs as recorded (findings loop F6b-2): the folder, when bit marked the
+   * copy done, the file names its accepted report listed and the requests it cited.
+   * `undefined` for an unknown finding; `null` folder for one with none recorded.
+   */
+  const findingProofs = Effect.fn("ObservationStore.findingProofs")(function* (
+    targetId: string,
+    findingId: string,
+  ) {
+    const row = yield* query(proofsRowOf({ targetId, findingId }));
+    if (Option.isNone(row)) return undefined;
+    return {
+      folder: row.value.proofs_folder,
+      copiedAt: row.value.proofs_copied_at,
+      reportId: row.value.source_report_id,
+      files: stringList(row.value.proof_files),
+      cited: stringList(row.value.cited_requests),
+      decidedBy: row.value.decided_by,
+    };
+  });
+
   const MarkerRow = Schema.Struct({
     kind: Schema.Literals(["present", "absent", "negative_control"]),
     text: Schema.String,
@@ -479,6 +539,15 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
       observationsOfTarget(targetId, shown.observationIds),
     );
     const byId = new Map(observations.map((each) => [each.id, each] as const));
+    // Who accepted it (F6b-2, A14 P2): the submission it came from, when it came through
+    // the pipeline — the reviewer, or the operator without a review.
+    const source = yield* findingProofs(targetId, findingId);
+    const acceptedBy =
+      source?.decidedBy === "operator"
+        ? ("operator" as const)
+        : source?.decidedBy === "reviewer"
+          ? ("reviewer" as const)
+          : undefined;
     const reportView: FindingReportView | null = Option.isNone(report)
       ? null
       : {
@@ -487,6 +556,8 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           reviewNotes: report.value.review_notes,
           needsOperator: report.value.needs_operator === 1,
           createdAt: report.value.created_at,
+          ...(source?.reportId == null ? {} : { reportId: source.reportId }),
+          ...(acceptedBy === undefined ? {} : { acceptedBy }),
         };
     const view: FindingDetailView = {
       finding: summaryOf(row),
@@ -921,6 +992,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     findingSummaries,
     findingsForTarget,
     findingDetail,
+    findingProofs,
     updateFinding,
     withdrawFinding,
     recordReport,

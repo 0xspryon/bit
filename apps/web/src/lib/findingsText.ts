@@ -152,3 +152,62 @@ export const contestedLine = (contested: FindingContestedView): string => {
   const words = findingContestedWords(contested);
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 };
+
+/* ── Proofs (findings loop F6b-2, A14 P1/P7) ─────────────────────────────── */
+
+/** A file's size, as a proof row says it: `482 B`, `12.4 KB`, `1.2 MB`. */
+export const proofSize = (bytes: number): string =>
+  bytes < 1024
+    ? `${String(bytes)} B`
+    : bytes < 1024 * 1024
+      ? `${(bytes / 1024).toFixed(1)} KB`
+      : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+/** What the Proofs block says above its rows, for a folder that is not as it should be. */
+export const proofsStateNote = (proofs: {
+  readonly folder: string;
+  readonly state: "copied" | "missing" | "not_copied";
+}): string | undefined =>
+  proofs.state === "missing"
+    ? `The proofs folder is not on disk. ${proofs.folder} was moved or deleted. The rows stay; the raw requests and responses show again once the folder is back at that path.`
+    : proofs.state === "not_copied"
+      ? `Not copied yet: the report was accepted, and bit copies its proofs into ${proofs.folder} when it next starts.`
+      : undefined;
+
+/** One piece of a report's text: plain, or a request id that has a proof row. */
+export interface CitedPiece {
+  readonly text: string;
+  /** The request id, when this piece is one with a proof. */
+  readonly requestId?: string;
+}
+
+/**
+ * A report's text cut at each cited request that has a proof row (A14 P1: "hovering a cited
+ * request id in it highlights its proof row, and clicking opens it"). Whole tokens only:
+ * `req-5012` inside `req-50120` is not it. Longest ids first, so `req-501` never takes the
+ * front of `req-5012`.
+ */
+export const citedPieces = (
+  text: string,
+  requestIds: readonly string[],
+): readonly CitedPiece[] => {
+  const ids = [...new Set(requestIds.filter((id) => id !== ""))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (ids.length === 0) return [{ text }];
+  const escaped = ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+  const pattern = new RegExp(
+    `(?<![A-Za-z0-9_-])(${escaped.join("|")})(?![A-Za-z0-9_-])`,
+    "gu",
+  );
+  const pieces: CitedPiece[] = [];
+  let from = 0;
+  for (const match of text.matchAll(pattern)) {
+    const at = match.index;
+    if (at > from) pieces.push({ text: text.slice(from, at) });
+    pieces.push({ text: match[0], requestId: match[0] });
+    from = at + match[0].length;
+  }
+  if (from < text.length) pieces.push({ text: text.slice(from) });
+  return pieces;
+};

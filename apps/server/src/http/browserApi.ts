@@ -106,6 +106,8 @@ import {
   FactMoveRefused,
   FactNotFound,
   FindingNotFound,
+  FindingProofRefused,
+  type FindingDetailView,
   FindingWithdrawRefused,
   WITHDRAW_REASON_MAX_CHARS,
   ConstraintMoveRefused,
@@ -181,6 +183,7 @@ import {
   type StoredSteer,
 } from "../persistence/store";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { proofsOnDisk, readProofFile } from "./findingProofs";
 import type { SurfaceRefused } from "../persistence/surfaceStore";
 import type { FactChange, FactWriteRefused } from "../persistence/factStore";
 import type { GoalLinkWriteRefused } from "../persistence/goalReadsStore";
@@ -855,6 +858,26 @@ const constraintWhy = (
   const trimmed = (why ?? "").trim();
   return trimmed === "" ? null : trimmed;
 };
+
+/**
+ * A finding's page with its proofs as they stand on disk (findings loop F6b-2, A14 P1/P7):
+ * the store's record of them, then the folder read — outside any transaction.
+ */
+const withProofs = Effect.fnUntraced(function* (
+  stores: TargetStores["Service"],
+  targetId: string,
+  detail: FindingDetailView,
+) {
+  const stored = yield* withTargetStore(stores, targetId, (store) =>
+    store.findingProofs(targetId, detail.finding.findingId),
+  ).pipe(Effect.orDie);
+  if (stored === undefined || stored.folder === null) return detail;
+  const folder = stored.folder;
+  return {
+    ...detail,
+    proofs: yield* Effect.sync(() => proofsOnDisk({ ...stored, folder })),
+  };
+});
 
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
@@ -3964,7 +3987,41 @@ const fleetHandlers = HttpApiBuilder.group(
                 ? `${params.findingId} is not a finding of this target.`
                 : `${params.findingId} has no revision ${String(revision)}.`,
           });
-        return detail;
+        return yield* withProofs(stores, row.targetId, detail);
+      }),
+
+      /**
+       * One proof file of a finding (findings loop F6b-2, A14 P1): only a file its accepted
+       * report listed, only inside its own proofs folder by real path (`findingProofs.ts`).
+       */
+      findingProof: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const stored = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.findingProofs(row.targetId, params.findingId),
+        ).pipe(Effect.orDie);
+        if (stored === undefined)
+          return yield* new FindingNotFound({
+            findingId: params.findingId,
+            detail: `${params.findingId} is not a finding of this target.`,
+          });
+        if (stored.folder === null)
+          return yield* new FindingProofRefused({
+            findingId: params.findingId,
+            reason: "not_a_proof",
+            detail: `${params.findingId} has no proofs.`,
+          });
+        const read = readProofFile(
+          params.findingId,
+          { ...stored, folder: stored.folder },
+          query.file,
+        );
+        if (read._tag === "refused")
+          return yield* new FindingProofRefused({
+            findingId: params.findingId,
+            reason: read.reason,
+            detail: read.detail,
+          });
+        return read.view;
       }),
 
       /** The operator withdraws a finding with a reason (F6a): not a revision, no undo. */
@@ -3999,7 +4056,7 @@ const fleetHandlers = HttpApiBuilder.group(
         ).pipe(Effect.orDie);
         if (detail === undefined)
           return yield* Effect.die("withdrawn finding vanished");
-        return detail;
+        return yield* withProofs(stores, row.targetId, detail);
       }),
 
       /** A target's constraints: what waits for the operator, and the approved by node. */

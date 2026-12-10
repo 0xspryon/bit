@@ -14887,6 +14887,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...factOperations,
     findingSummaries: findingOperations.findingSummaries,
     findingsForTarget: findingOperations.findingsForTarget,
+    findingProofs: findingOperations.findingProofs,
     findingDetail,
     updateFinding: findingOperations.updateFinding,
     withdrawFinding: findingOperations.withdrawFinding,

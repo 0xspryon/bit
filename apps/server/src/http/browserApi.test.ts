@@ -28,6 +28,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -11119,6 +11120,166 @@ describe("a target's constraints (surface tree ST3b-2)", () => {
       404,
       "TargetNotFound",
     ]);
+  });
+});
+
+describe("a finding's proofs and who accepted its report (findings loop F6b-2, A14 P1/P2/P7)", () => {
+  const T = "proofs-target";
+  const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
+  const folder = () => join(workspaceRoot, T, "findings", "F-1", "proofs");
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, T), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, T), name: T, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    expect((await signedIn(`/targets/${T}/findings`).then(read)).status).toBe(
+      200,
+    );
+    mkdirSync(folder(), { recursive: true });
+    writeFileSync(join(folder(), "req-5012.http"), "GET /invoices/inv_8790");
+    writeFileSync(join(workspaceRoot, T, "secret.txt"), "not a proof");
+    // F-1 accepted by the operator without a review, its proof copied; F-2 accepted, its
+    // copy never marked done.
+    const database = new Database(hunt());
+    try {
+      database.run(
+        `INSERT INTO goals (id, target_id, title, created_at)
+         VALUES ('g-1', ?, 'Invoices stay with their account', 1)`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, kind, status)
+         VALUES ('i-1', 'g-1', ?1, 'GET /invoices/{id} returns any invoice.', 1,
+                 'finding', 'completed_positive')`,
+        [T],
+      );
+      for (const [id, decided, finding] of [
+        ["rpt_1", "operator", "F-1"],
+        ["rpt_2", "reviewer", "F-2"],
+      ] as const)
+        database.run(
+          `INSERT INTO report_submissions
+             (id, target_id, goal_id, intent_id, attempt_id, session_attempt_id,
+              harness_session_id, operation_key, operation_id, caller_scope, request_hash,
+              claim, impact, limitations, marker_results, cited_requests, body, proof_files,
+              snapshot_folder, state, stage, stage_failures, failure, decided_by,
+              finding_id, settled_at, created_at, updated_at)
+           VALUES (?, ?, 'g-1', 'i-1', 'att_1', 'att_1', 'ses_1', ?, 'op', ?, 'hash',
+                   'Claim.', 'Impact.', 'None.', '[]', '["req-5012"]', '## Steps',
+                   '["req-5012.http"]', '/nowhere', 'accepted', 'review', 0, NULL, ?,
+                   ?, 2, 1, 2)`,
+          [id, T, `key_${id}`, `${T}/att_1`, decided, finding],
+        );
+      database.run(
+        `INSERT INTO findings (id, number, target_id, source_goal_id, source_intent_id,
+           source_settled_at, revision, created_at, source_report_id, proofs_folder,
+           proofs_copied_at)
+         VALUES ('F-1', 1, ?1, 'g-1', 'i-1', 10, 1, 10, 'rpt_1', ?2, 30),
+                ('F-2', 2, ?1, 'g-1', 'i-1', 20, 1, 20, 'rpt_2', ?3, NULL)`,
+        [T, folder(), join(workspaceRoot, T, "findings", "F-2", "proofs")],
+      );
+      database.run(
+        `INSERT INTO finding_revisions (finding_id, revision, claim, observation_ids,
+           evidence_ids, author, round_id, what_changed, created_at)
+         VALUES ('F-1', 1, 'Claim.', '[]', '[]', 'bit', NULL, 'Confirmed.', 10),
+                ('F-2', 1, 'Claim.', '[]', '[]', 'bit', NULL, 'Confirmed.', 20)`,
+      );
+      database.run(
+        `INSERT INTO reports (id, finding_id, source_revision, content, needs_operator,
+           created_at)
+         VALUES ('rep-1', 'F-1', 1, '## F-1 (req-5012)', 0, 16),
+                ('rep-2', 'F-2', 1, '## F-2', 0, 26)`,
+      );
+    } finally {
+      database.close();
+    }
+  });
+
+  const findings = (path: string) =>
+    signedIn(`/targets/${T}/findings${path}`).then(read);
+
+  test("the page lists its proofs as they stand on disk, and says who accepted the report", async () => {
+    const one = await findings("/F-1");
+    expect(one.status).toBe(200);
+    expect(one.body).toMatchObject({
+      report: { reportId: "rpt_1", acceptedBy: "operator" },
+      proofs: {
+        folder: folder(),
+        state: "copied",
+        files: [
+          {
+            name: "req-5012.http",
+            size: 22,
+            present: true,
+            requestId: "req-5012",
+          },
+        ],
+      },
+    });
+    const two = await findings("/F-2");
+    expect(two.body).toMatchObject({
+      report: { reportId: "rpt_2", acceptedBy: "reviewer" },
+      proofs: { state: "not_copied" },
+    });
+  });
+
+  test("a proof opens through its route; anything else the route is asked for is refused, 404", async () => {
+    const proof = (file: string) =>
+      findings(`/F-1/proof?file=${encodeURIComponent(file)}`);
+    const opened = await proof("req-5012.http");
+    expect([opened.status, opened.body]).toEqual([
+      200,
+      {
+        name: "req-5012.http",
+        size: 22,
+        content: "GET /invoices/inv_8790",
+        truncated: false,
+      },
+    ]);
+    for (const [file, reason] of [
+      ["../../../secret.txt", "not_a_proof"],
+      [join(workspaceRoot, T, "secret.txt"), "not_a_proof"],
+      ["other.http", "not_a_proof"],
+    ] as const) {
+      const refused = await proof(file);
+      expect([
+        refused.status,
+        refused.body["_tag"],
+        refused.body["reason"],
+      ]).toEqual([404, "FindingProofRefused", reason]);
+    }
+    // F-2's folder is not there: its listed proof is missing, not read from elsewhere.
+    const gone = await findings("/F-2/proof?file=req-5012.http");
+    expect([gone.status, gone.body["reason"]]).toEqual([404, "missing"]);
+    const unknown = await findings("/F-9/proof?file=req-5012.http");
+    expect([unknown.status, unknown.body["_tag"]]).toEqual([
+      404,
+      "FindingNotFound",
+    ]);
+    expect(
+      (await call(`/targets/${T}/findings/F-1/proof?file=req-5012.http`))
+        .status,
+    ).toBe(401);
+  });
+
+  test("moved away, the folder reads as missing and its rows stay", async () => {
+    renameSync(folder(), `${folder()}-moved`);
+    try {
+      const moved = await findings("/F-1");
+      expect(moved.body).toMatchObject({
+        proofs: {
+          state: "missing",
+          files: [{ name: "req-5012.http", present: false, size: null }],
+        },
+      });
+    } finally {
+      renameSync(`${folder()}-moved`, folder());
+    }
   });
 });
 

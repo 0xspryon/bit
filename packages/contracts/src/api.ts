@@ -67,6 +67,8 @@ import {
 } from "./facts";
 import {
   FindingDetailView,
+  FindingProofContentView,
+  FindingProofRefused,
   FindingNotFound,
   FindingWithdrawal,
   FindingWithdrawRefused,
@@ -2636,6 +2638,27 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       success: FindingDetailView,
       error: [FindingNotFound, TargetNotFound, TargetUnavailable],
     }),
+    /**
+     * One proof file of a finding (findings loop F6b-2, A14 P1), as captured. Reads only a
+     * file its accepted report listed, and only inside that finding's own proofs folder by
+     * real path: a name with `..`, an absolute one, a link out of the folder, or a folder
+     * that is itself a link is refused, `404`.
+     */
+    HttpApiEndpoint.get(
+      "findingProof",
+      "/targets/:targetId/findings/:findingId/proof",
+      {
+        params: { targetId: Schema.String, findingId: Schema.String },
+        query: { file: Schema.String },
+        success: FindingProofContentView,
+        error: [
+          FindingNotFound,
+          FindingProofRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
     /**
      * The operator withdraws a finding, with a reason (findings loop F6a). Not a revision,
      * and there is no un-withdraw. A blank reason, or a finding already withdrawn, is `409`;

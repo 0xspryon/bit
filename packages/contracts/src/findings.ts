@@ -62,6 +62,13 @@ export const FindingReportView = Schema.Struct({
   /** The reviewer flagged it: it needs the operator's attention. */
   needsOperator: Schema.Boolean,
   createdAt: Schema.Finite,
+  /**
+   * The submitted report it was accepted from (findings loop F6b-2, A14 P2), and who
+   * accepted it: the reviewer, or the operator without a review. Absent for a report not
+   * written through the pipeline.
+   */
+  reportId: Schema.optionalKey(Schema.String),
+  acceptedBy: Schema.optionalKey(Schema.Literals(["reviewer", "operator"])),
 });
 export type FindingReportView = typeof FindingReportView.Type;
 
@@ -210,6 +217,100 @@ export const FindingObservationView = Schema.Struct({
 });
 export type FindingObservationView = typeof FindingObservationView.Type;
 
+/**
+ * Where a finding's proofs stand (findings loop F6b-2, A14 P1/P7): **copied** into the
+ * finding's own folder; **missing**, recorded as copied but the folder is not there (moved
+ * or deleted); **not_copied**, accepted but the copy has not finished — bit finishes it
+ * when it next starts.
+ */
+export const FindingProofsState = Schema.Literals([
+  "copied",
+  "missing",
+  "not_copied",
+]);
+export type FindingProofsState = typeof FindingProofsState.Type;
+
+/** One proof file of a finding, as its Proofs block lists it. */
+export const FindingProofFileView = Schema.Struct({
+  /** Its path inside the proofs folder, as the worker named it: `req-5012.http`. */
+  name: Schema.String,
+  /** Its size on disk; null when it is not there. */
+  size: Schema.NullOr(Schema.Int),
+  /** Whether it is on disk now: a missing one stays listed, and does not open. */
+  present: Schema.Boolean,
+  /** The cited request it shows, where its name says: `req-5012`. Null otherwise. */
+  requestId: Schema.NullOr(Schema.String),
+});
+export type FindingProofFileView = typeof FindingProofFileView.Type;
+
+/** A finding's proofs: the folder they live in, how it stands, and each file. */
+export const FindingProofsView = Schema.Struct({
+  /** The folder's absolute path, as bit recorded it. */
+  folder: Schema.String,
+  state: FindingProofsState,
+  files: Schema.Array(FindingProofFileView),
+});
+export type FindingProofsView = typeof FindingProofsView.Type;
+
+/** One proof file's content, as the page opens it. */
+export const FindingProofContentView = Schema.Struct({
+  name: Schema.String,
+  size: Schema.Int,
+  /** As captured, up to {@link FINDING_PROOF_READ_MAX_BYTES}. */
+  content: Schema.String,
+  /** Cut at {@link FINDING_PROOF_READ_MAX_BYTES}. */
+  truncated: Schema.Boolean,
+});
+export type FindingProofContentView = typeof FindingProofContentView.Type;
+
+/** How much of one proof file the page reads. */
+export const FINDING_PROOF_READ_MAX_BYTES = 512 * 1024;
+
+/** A proof file that cannot be read: not one of the finding's, outside its folder, or gone. */
+export class FindingProofRefused extends Schema.TaggedError<FindingProofRefused>()(
+  "FindingProofRefused",
+  {
+    findingId: Schema.String,
+    reason: Schema.Literals(["not_a_proof", "outside", "missing"]),
+    detail: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/**
+ * The cited request a proof file shows, read from its name (A14 P1: "the request it shows
+ * where known"): the cited id the file is named after — `req-5012.http`, `185.txt` — or
+ * the one cited id among its name's parts (`proofs/req-5012-response.txt`). Null when no
+ * cited id is in its name, or more than one is: never a guess between two.
+ */
+export const proofRequestOf = (
+  name: string,
+  cited: readonly string[],
+): string | null => {
+  const base = (name.split("/").at(-1) ?? name).replace(/\.[^.]*$/u, "");
+  if (cited.includes(base)) return base;
+  const parts = new Set(
+    base.split(/[^A-Za-z0-9]+/u).filter((part) => part !== ""),
+  );
+  const joined = new Set(
+    base.split(/[^A-Za-z0-9-]+/u).flatMap((part) => {
+      const pieces = part.split("-");
+      // Every run of the dashed pieces: `req-5012-response` holds `req-5012`.
+      const runs: string[] = [];
+      for (let from = 0; from < pieces.length; from += 1)
+        for (let to = from + 1; to <= pieces.length; to += 1)
+          runs.push(pieces.slice(from, to).join("-"));
+      return runs;
+    }),
+  );
+  const found = cited.filter((id) => parts.has(id) || joined.has(id));
+  return found.length === 1 ? (found[0] ?? null) : null;
+};
+
 /** One finding's page (A14), at one revision. */
 export const FindingDetailView = Schema.Struct({
   finding: FindingSummary,
@@ -230,6 +331,11 @@ export const FindingDetailView = Schema.Struct({
   attempts: Schema.Array(FindingAttemptView),
   /** The observations the shown revision names, in its order; an unknown id is left out. */
   observations: Schema.Array(FindingObservationView),
+  /**
+   * Its proofs (findings loop F6b-2, A14 P1/P7), as they stand on disk when read; absent
+   * for a finding with no proofs folder recorded.
+   */
+  proofs: Schema.optionalKey(FindingProofsView),
 });
 export type FindingDetailView = typeof FindingDetailView.Type;
 
