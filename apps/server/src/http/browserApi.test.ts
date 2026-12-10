@@ -11283,6 +11283,174 @@ describe("a finding's proofs and who accepted its report (findings loop F6b-2, A
   });
 });
 
+describe("check sessions on reports (findings loop F6b-2, A7 E9/E10)", () => {
+  const T = "report-checks-target";
+  const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);
+
+  beforeAll(async () => {
+    mkdirSync(join(workspaceRoot, T), { recursive: true });
+    const created = await read(
+      await signedIn("/targets", {
+        method: "POST",
+        body: { workspacePath: join(workspaceRoot, T), name: T, scopeNote: "" },
+      }),
+    );
+    expect(created.status).toBe(200);
+    expect((await signedIn(`/targets/${T}/findings`).then(read)).status).toBe(
+      200,
+    );
+    // One worker session's two reports: R-1 returned by its reviewer, R-2 accepted on a
+    // second review run after the first gave no verdict.
+    const database = new Database(hunt());
+    try {
+      database.run(
+        `INSERT INTO goals (id, target_id, title, created_at)
+         VALUES ('g-1', ?, 'Invoices stay with their account', 1)`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO intents (id, goal_id, target_id, question, created_at, kind, status)
+         VALUES ('i-1', 'g-1', ?1, 'GET /invoices/{id} returns any invoice.', 1,
+                 'finding', 'completed_positive')`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO attempts (id, intent_id, target_id, worker_id, provider_id, model_id,
+           status, started_at)
+         VALUES ('att_1', 'i-1', ?, 'w-1', 'anthropic', 'claude-haiku-4-5', 'succeeded', 1)`,
+        [T],
+      );
+      for (const [id, state, finding, settled] of [
+        ["R-1", "returned", null, 5],
+        ["R-2", "accepted", "F-1", 9],
+      ] as const)
+        database.run(
+          `INSERT INTO report_submissions
+             (id, target_id, goal_id, intent_id, attempt_id, session_attempt_id,
+              harness_session_id, operation_key, operation_id, caller_scope, request_hash,
+              claim, impact, limitations, marker_results, cited_requests, body, proof_files,
+              snapshot_folder, state, stage, stage_failures, failure, decided_by,
+              finding_id, settled_at, created_at, updated_at)
+           VALUES (?, ?, 'g-1', 'i-1', 'att_1', 'att_1', 'ses_1', ?, 'op', ?, 'hash',
+                   ?, 'Impact.', 'None.',
+                   '[{"marker":"M1","result":"observed","requestIds":["5012"]}]',
+                   '["5012"]', '## Steps', '["req-5012.http"]', '/nowhere', ?, 'review',
+                   0, NULL, 'reviewer', ?, ?, ?, ?)`,
+          [
+            id,
+            T,
+            `key_${id}`,
+            `${T}/att_1`,
+            `Claim of ${id}.`,
+            state,
+            finding,
+            settled,
+            settled - 4,
+            settled,
+          ],
+        );
+      database.run(
+        `INSERT INTO findings (id, number, target_id, source_goal_id, source_intent_id,
+           source_settled_at, revision, created_at, source_report_id)
+         VALUES ('F-1', 1, ?, 'g-1', 'i-1', 9, 1, 9, 'R-2')`,
+        [T],
+      );
+      database.run(
+        `INSERT INTO report_runs (id, report_id, target_id, stage, number, trigger,
+           harness_instance_id, driver, model, started_at, ended_at, verdict, cause, reason)
+         VALUES ('rr_t1', 'R-1', ?1, 'triage', 1, 'submit', 'cc', 'claude-code', 'm', 2, 3,
+                 'valid', NULL, 'Cites real requests.'),
+                ('rr_v1', 'R-1', ?1, 'review', 1, 'submit', 'cc', 'claude-code', 'm', 3, 4,
+                 'returned', NULL, 'M1 is not shown by any proof.'),
+                ('rr_v2', 'R-2', ?1, 'review', 1, 'submit', 'cc', 'claude-code', 'm', 6, 7,
+                 NULL, 'no_verdict', 'The check ended without a verdict.'),
+                ('rr_v3', 'R-2', ?1, 'review', 2, 'retry', 'cc', 'claude-code', 'm', 7, 8,
+                 'accepted', NULL, 'Every claim has its proof.')`,
+        [T],
+      );
+    } finally {
+      database.close();
+    }
+  });
+
+  const sessions = (query: string) =>
+    signedIn(`/targets/${T}/agent-sessions?tab=all${query}`).then(read);
+
+  test("hidden by default and counted; choosing Report reviewer lists the review runs with their verdicts; the triage run is the triager's", async () => {
+    const hidden = await sessions("");
+    expect(hidden.status).toBe(200);
+    expect(hidden.body["sessions"]).toEqual([]);
+    expect((hidden.body["hidden"] as Record<string, unknown>)["checks"]).toBe(
+      4,
+    );
+    const chosen = await sessions("&agent=report_reviewer");
+    const rows = chosen.body["sessions"] as Record<string, unknown>[];
+    expect(
+      rows.map((row) => [
+        row["subject"],
+        (row["reportCheck"] as Record<string, unknown>)["verdict"],
+        (row["reportCheck"] as Record<string, unknown>)["count"],
+        (row["reportCheck"] as Record<string, unknown>)["run"],
+        (row["reportCheck"] as Record<string, unknown>)["runs"],
+        (row["reportCheck"] as Record<string, unknown>)["findingId"],
+      ]),
+    ).toEqual([
+      ["Report review · R-2", "accepted", null, 2, 2, "F-1"],
+      ["Report review · R-2", null, null, 1, 2, "F-1"],
+      ["Report review · R-1", "returned", 1, 1, 1, null],
+    ]);
+    expect(rows[0]).toMatchObject({
+      kind: "report_reviewer",
+      goalId: "g-1",
+      intentId: "i-1",
+      surface: { place: "Invoices stay with their account" },
+    });
+    const triager = await sessions("&agent=triager");
+    expect(
+      (triager.body["sessions"] as Record<string, unknown>[]).map((row) => [
+        row["subject"],
+        row["key"],
+      ]),
+    ).toEqual([["Triage · R-1", "report-run:rr_t1"]]);
+  });
+
+  test("a report check session reads read-only: its run, the report it was given; another id is ReportRunNotFound, 404", async () => {
+    const opened = await signedIn(`/targets/${T}/report-runs/rr_v1`).then(read);
+    expect(opened.status).toBe(200);
+    expect(opened.body).toMatchObject({
+      run: {
+        runId: "rr_v1",
+        stage: "review",
+        number: 1,
+        verdict: "returned",
+        reason: "M1 is not shown by any proof.",
+      },
+      report: {
+        reportId: "R-1",
+        goalId: "g-1",
+        intentId: "i-1",
+        attemptId: "att_1",
+        state: "returned",
+        claim: "Claim of R-1.",
+        citedRequests: ["5012"],
+        proofFiles: ["req-5012.http"],
+        count: 1,
+      },
+      attemptNumber: 1,
+      question: "GET /invoices/{id} returns any invoice.",
+      runs: 1,
+    });
+    const missing = await signedIn(`/targets/${T}/report-runs/rr_nope`).then(
+      read,
+    );
+    expect([missing.status, missing.body["_tag"]]).toEqual([
+      404,
+      "ReportRunNotFound",
+    ]);
+    expect((await call(`/targets/${T}/report-runs/rr_v1`)).status).toBe(401);
+  });
+});
+
 describe("a target's findings (findings loop F6a)", () => {
   const T = "findings-target";
   const hunt = () => join(fleetRoot, "targets", T, HUNT_FILE);

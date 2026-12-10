@@ -890,7 +890,12 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     await openSessions(answer);
     const group = document.querySelector(".agent-filter optgroup");
     expect(group?.getAttribute("label")).toBe("Checks");
-    expect(text(group)).toBe("Triager");
+    // The report reviewer joined the triager under it (findings loop F6b-2).
+    expect(
+      [...(group?.querySelectorAll("option") ?? [])]
+        .map((option) => text(option))
+        .join(" | "),
+    ).toBe("Triager | Report reviewer");
   });
 
   test("a check that ran on Pi says it was not confined to reading: on its row's mark and under its session's header", async () => {

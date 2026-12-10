@@ -538,6 +538,62 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     return rows.map(runOf);
   });
 
+  /**
+   * Every run on a target's reports, newest first and bounded: each a check session of its
+   * own on Agent sessions (findings loop F6b-2, A7 E9), with what its row says beside it —
+   * where the report stands now, how many runs its stage has had, and which return or
+   * dismissal of its worker session the report was (counted as `await_report_verdict`
+   * counts it: the session's reports in the same state, oldest first).
+   */
+  const reportRunsOfTarget = Effect.fn("ObservationStore.reportRunsOfTarget")(
+    function* (targetId: string, limit: number) {
+      const rows = yield* query(
+        sql<
+          RunRow & {
+            readonly report_attempt_id: string;
+            readonly report_intent_id: string;
+            readonly report_goal_id: string;
+            readonly report_state: ReportState;
+            readonly report_finding_id: string | null;
+            readonly stage_runs: number;
+            readonly place: number;
+          }
+        >`SELECT report_runs.*,
+              r.attempt_id AS report_attempt_id,
+              r.intent_id AS report_intent_id,
+              r.goal_id AS report_goal_id,
+              r.state AS report_state,
+              r.finding_id AS report_finding_id,
+              (SELECT COUNT(*) FROM report_runs AS o
+                WHERE o.report_id = report_runs.report_id
+                  AND o.stage = report_runs.stage) AS stage_runs,
+              (SELECT COUNT(*) FROM report_submissions AS p
+                WHERE p.session_attempt_id = r.session_attempt_id
+                  AND p.state = r.state
+                  AND (p.created_at < r.created_at
+                    OR (p.created_at = r.created_at AND p.id <= r.id))) AS place
+            FROM report_runs
+            INNER JOIN report_submissions AS r ON r.id = report_runs.report_id
+            WHERE report_runs.target_id = ${targetId}
+            ORDER BY report_runs.started_at DESC, report_runs.id DESC
+            LIMIT ${limit}`,
+      );
+      return rows.map((row) => ({
+        run: runOf(row),
+        attemptId: row.report_attempt_id,
+        intentId: row.report_intent_id,
+        goalId: row.report_goal_id,
+        reportState: row.report_state,
+        findingId: row.report_finding_id,
+        runs: Number(row.stage_runs),
+        count:
+          row.report_state === "returned" || row.report_state === "dismissed"
+            ? Number(row.place)
+            : null,
+      }));
+    },
+  );
+
   /** One run, or `undefined`. */
   const reportRun = Effect.fn("ObservationStore.reportRun")(function* (
     runId: string,
@@ -1665,6 +1721,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
   return {
     report,
     reportRuns,
+    reportRunsOfTarget,
     reportRun,
     reportReceipt,
     reportsInFlight,

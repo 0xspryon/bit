@@ -1181,6 +1181,14 @@ export const server = {
       ),
     ),
 
+  /** One check session on a report, read-only: its run, the report and its conversation. */
+  reportSession: (baseUrl: string, targetId: string, runId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.reportSession({ params: { targetId, runId } }),
+      ),
+    ),
+
   /** One goal's settings, where they came from and what changed since. */
   goalSettings: (baseUrl: string, targetId: string, goalId: string) =>
     run(

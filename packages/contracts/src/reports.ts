@@ -237,3 +237,64 @@ export const sentBackReportLine = (report: {
   const why = (report.notes ?? "").replace(/\s+/gu, " ").trim();
   return `Report ${report.reportId} was ${report.state} by ${who}${why === "" ? "" : `: ${why}`}`;
 };
+
+/** One run of the triager or the reviewer on a report, as its read-only page shows it. */
+export const ReportRunView = Schema.Struct({
+  runId: Schema.String,
+  stage: ReportStage,
+  /** Which run of its stage this is, from 1. */
+  number: Schema.Int,
+  sessionId: Schema.NullOr(Schema.String),
+  instanceId: Schema.NullOr(Schema.String),
+  /** The driver of the harness it ran on, as recorded when it started. */
+  driver: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  startedAt: Schema.Finite,
+  endedAt: Schema.NullOr(Schema.Finite),
+  /** What it answered; null while it runs and when it ended without a verdict. */
+  verdict: Schema.NullOr(
+    Schema.Literals([
+      "valid",
+      "dismissed",
+      "couldnt_check",
+      "accepted",
+      "returned",
+    ]),
+  ),
+  /** Why it ended without a verdict, when it did. */
+  cause: Schema.NullOr(Schema.String),
+  /** Its reason or notes, in its own words: untrusted agent text. */
+  reason: Schema.NullOr(Schema.String),
+});
+export type ReportRunView = typeof ReportRunView.Type;
+
+/** What a report check session was given: the report as the worker submitted it. */
+export const ReportCheckedView = Schema.Struct({
+  reportId: Schema.String,
+  goalId: Schema.String,
+  intentId: Schema.String,
+  attemptId: Schema.String,
+  state: ReportState,
+  claim: Schema.String,
+  impact: Schema.String,
+  limitations: Schema.String,
+  markerResults: Schema.Array(ReportMarkerResult),
+  citedRequests: Schema.Array(Schema.String),
+  proofFiles: Schema.Array(Schema.String),
+  /** The finding its acceptance stored, for an accepted report. */
+  findingId: Schema.NullOr(Schema.String),
+  /** Which return or dismissal of its worker session it was: "1 of 3". */
+  count: Schema.NullOr(Schema.Int),
+});
+export type ReportCheckedView = typeof ReportCheckedView.Type;
+
+/** No run of this id on this target's reports. */
+export class ReportRunNotFound extends Schema.TaggedError<ReportRunNotFound>()(
+  "ReportRunNotFound",
+  { runId: Schema.String, detail: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}

@@ -1148,3 +1148,163 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
     ]);
   });
 });
+
+describe("check sessions on reports (findings loop F6b-2, A7 E9)", () => {
+  const reportRun = (over: {
+    readonly runId: string;
+    readonly stage: "triage" | "review";
+    readonly verdict:
+      "valid" | "dismissed" | "couldnt_check" | "accepted" | "returned" | null;
+    readonly endedAt?: number | null;
+    readonly driver?: string | null;
+    readonly reportState?:
+      "accepted" | "returned" | "dismissed" | "reviewing" | "review_failed";
+    readonly count?: number | null;
+  }) => ({
+    run: {
+      runId: over.runId,
+      reportId: "R-12",
+      targetId: "target-1",
+      stage: over.stage,
+      number: 1,
+      trigger: "submit" as const,
+      definitionId: null,
+      harnessSessionId: `ses_${over.runId}`,
+      instanceId: "cc",
+      driver: over.driver ?? "claude-code",
+      providerId: null,
+      modelId: null,
+      model: "claude-haiku-4-5",
+      thinking: null,
+      startedAt: 10,
+      endedAt: over.endedAt === undefined ? 20 : over.endedAt,
+      verdict: over.verdict,
+      cause: null,
+      reason: "why",
+    },
+    attemptId: "att_2",
+    intentId: "int_1",
+    goalId: "goal_1",
+    goalName: "Billing auth",
+    reportState: over.reportState ?? "returned",
+    findingId: over.reportState === "accepted" ? "F-6" : null,
+    runs: 1,
+    count: over.count ?? 1,
+  });
+
+  const union = (checking = false) =>
+    unionAgentSessions(
+      sources({
+        driverOf: () => "claude-code",
+        reportChecks: [
+          reportRun({ runId: "rv1", stage: "review", verdict: "returned" }),
+          reportRun({
+            runId: "rv2",
+            stage: "review",
+            verdict: "accepted",
+            reportState: "accepted",
+            count: null,
+          }),
+          reportRun({ runId: "tr1", stage: "triage", verdict: "valid" }),
+          reportRun({
+            runId: "live",
+            stage: "review",
+            verdict: null,
+            endedAt: null,
+            reportState: "reviewing",
+          }),
+          reportRun({
+            runId: "pi",
+            stage: "review",
+            verdict: "accepted",
+            driver: "pi",
+            reportState: "accepted",
+          }),
+        ],
+        reportChecking: () => checking,
+      }),
+    ).rows;
+
+  test("a review run is a report reviewer's row named for its report; a triage run is the triager's", () => {
+    const rows = union();
+    const review = rows.find((row) => row.subjectId === "rv1");
+    expect(review?.kind).toBe("report_reviewer");
+    expect(review?.subject).toBe("Report review · R-12");
+    expect(review?.key).toBe("report-run:rv1");
+    expect(review?.goalId).toBe("goal_1");
+    expect(review?.intentId).toBe("int_1");
+    expect(review?.surface).toEqual({
+      section: "goals",
+      place: "Billing auth",
+      gone: false,
+    });
+    expect(review?.reportCheck).toMatchObject({
+      runId: "rv1",
+      reportId: "R-12",
+      stage: "review",
+      attemptId: "att_2",
+      verdict: "returned",
+      count: 1,
+    });
+    expect(review?.outcome).toBe("completed");
+    const triage = rows.find((row) => row.subjectId === "tr1");
+    expect(triage?.kind).toBe("triager");
+    expect(triage?.subject).toBe("Triage · R-12");
+    // Only the run that sent the report back says which return or dismissal it was.
+    expect(triage?.reportCheck?.count).toBeNull();
+    expect(
+      rows.find((row) => row.subjectId === "rv2")?.reportCheck?.findingId,
+    ).toBe("F-6");
+  });
+
+  test("an open run is live only while this process checks its report; else it reads stopped", () => {
+    expect(union(true).find((row) => row.subjectId === "live")).toMatchObject({
+      state: "live",
+      outcome: null,
+    });
+    expect(union(false).find((row) => row.subjectId === "live")).toMatchObject({
+      state: "ended",
+      outcome: "stopped",
+    });
+  });
+
+  test("a reviewer on Pi carries the full-access mark; one on Claude Code does not", () => {
+    const rows = union();
+    expect(rows.find((row) => row.subjectId === "pi")?.fullAccess).toBe(true);
+    expect(rows.find((row) => row.subjectId === "rv1")?.fullAccess).toBe(false);
+  });
+
+  test("Hide checks hides them and counts them; choosing Report reviewer shows them whatever the toggle says", () => {
+    const rows = union();
+    const base = {
+      tab: "all" as const,
+      needsYou: false,
+      q: "",
+      page: 1,
+      pageSize: 25,
+      timeZone: "UTC",
+    };
+    const hidden = pageAgentSessions(
+      { rows, workersOmitted: 0 },
+      { ...base, agent: undefined },
+    );
+    expect(hidden.sessions).toHaveLength(0);
+    expect(hidden.hidden.checks).toBe(5);
+    const chosen = pageAgentSessions(
+      { rows, workersOmitted: 0 },
+      { ...base, agent: "report_reviewer" },
+    );
+    expect(chosen.sessions.map((row) => row.subjectId).sort()).toEqual([
+      "live",
+      "pi",
+      "rv1",
+      "rv2",
+    ]);
+    expect(chosen.hidden.checks).toBeUndefined();
+    const shown = pageAgentSessions(
+      { rows, workersOmitted: 0 },
+      { ...base, agent: undefined, showChecks: true },
+    );
+    expect(shown.sessions).toHaveLength(5);
+  });
+});

@@ -56,6 +56,11 @@ import type {
   StoredStageSession,
 } from "../persistence/store";
 import type { StoredTriageRun } from "../persistence/triageStore";
+import type { StoredReportRun } from "../persistence/reportStore";
+import {
+  REPORT_REVIEWER_DEFINITION_ID,
+  type ReportState,
+} from "@bit/contracts";
 
 /**
  * How many planner stage sessions are read (goal port D1): every round adds one per stage,
@@ -219,6 +224,27 @@ export interface AgentSessionSources {
     | undefined;
   /** Whether a check of this claim runs in this process right now. Absent: none does. */
   readonly checking?: ((triageId: string) => boolean) | undefined;
+  /**
+   * Every run of the triager or the reviewer on the target's reports (findings loop F6b-2,
+   * A7 E9), newest first and bounded ({@link CHECK_SESSIONS_LISTED}): each a check session.
+   */
+  readonly reportChecks?:
+    | readonly {
+        readonly run: StoredReportRun;
+        readonly attemptId: string;
+        readonly intentId: string;
+        readonly goalId: string;
+        readonly goalName?: string | null | undefined;
+        readonly reportState: ReportState;
+        readonly findingId: string | null;
+        /** How many runs the report's stage has had. */
+        readonly runs: number;
+        /** Which return or dismissal of its worker session the report was. */
+        readonly count: number | null;
+      }[]
+    | undefined;
+  /** Whether a check of this report runs in this process right now. Absent: none does. */
+  readonly reportChecking?: ((reportId: string) => boolean) | undefined;
   /**
    * What a subject has been doing, from the narration bus's summaries
    * (`run/sessionActivity.ts`); never a harness call. Absent: no summaries.
@@ -681,6 +707,83 @@ export const unionAgentSessions = (
     };
   });
 
+  /*
+   * Each run on a report (findings loop F6b-2, A7 E9): a triage run is the triager's row, a
+   * review run the report reviewer's. Live only while this process checks the report; its
+   * outcome is its verdict — a run that gave none failed, or the server stopped it.
+   */
+  const reportChecks = (sources.reportChecks ?? []).map(
+    (check): AgentSessionRow => {
+      const { run } = check;
+      const live =
+        run.endedAt === null &&
+        (sources.reportChecking?.(run.reportId) ?? false);
+      const role: PromptRole =
+        run.stage === "review" ? "report_reviewer" : "triager";
+      return {
+        definition: definitionLabel(
+          run.definitionId ??
+            (run.stage === "review"
+              ? REPORT_REVIEWER_DEFINITION_ID
+              : TRIAGER_DEFINITION_ID),
+        ),
+        kind: run.stage === "review" ? "report_reviewer" : "triager",
+        fullAccess:
+          run.driver === null
+            ? fullAccess(role, run.instanceId)
+            : runsWithFullAccess(role, run.driver),
+        key: `report-run:${run.runId}`,
+        sessionId: run.harnessSessionId ?? "",
+        subject: `${run.stage === "review" ? "Report review" : "Triage"} · ${run.reportId}`,
+        subjectId: run.runId,
+        goalId: check.goalId,
+        intentId: check.intentId,
+        harnessInstanceId: run.instanceId,
+        model: run.model,
+        startedAt: run.startedAt,
+        state: live ? "live" : "ended",
+        detail: live
+          ? null
+          : (run.verdict?.replace("_", " ") ??
+            (run.endedAt === null ? "stopped" : "no verdict")),
+        tally: null,
+        surface: {
+          section: "goals",
+          place: check.goalName ?? "a goal that is gone",
+          gone: check.goalName === null || check.goalName === undefined,
+        },
+        lastActivityAt: run.endedAt ?? run.startedAt,
+        activity: null,
+        waiting: null,
+        outcome: live
+          ? null
+          : run.verdict !== null
+            ? "completed"
+            : run.endedAt === null
+              ? "stopped"
+              : "failed",
+        resumable: false,
+        reportCheck: {
+          runId: run.runId,
+          reportId: run.reportId,
+          stage: run.stage,
+          attemptId: check.attemptId,
+          verdict: run.verdict,
+          reason: run.reason,
+          reportState: check.reportState,
+          findingId: check.findingId,
+          // Only the run that sent it back carries which return or dismissal it was.
+          count:
+            run.verdict === "returned" || run.verdict === "dismissed"
+              ? check.count
+              : null,
+          run: run.number,
+          runs: check.runs,
+        },
+      };
+    },
+  );
+
   return {
     rows: [
       ...goals,
@@ -689,6 +792,7 @@ export const unionAgentSessions = (
       ...planners,
       ...stages,
       ...checks,
+      ...reportChecks,
     ],
     workersOmitted: Math.max(
       0,

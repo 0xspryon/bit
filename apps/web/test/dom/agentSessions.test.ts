@@ -602,6 +602,8 @@ describe("tabs and filters (A7 E1, E2)", () => {
       // Under its own heading (findings loop F4, A7 E9): "Checks", which promises nothing
       // about what a check can do — a Pi check is not read-only (F4 review 1, M1).
       "Triager",
+      // The report reviewer beside it (findings loop F6b-2).
+      "Report reviewer",
     ]);
     expect(
       [...agent.querySelectorAll("optgroup")].map((group) => group.label),
