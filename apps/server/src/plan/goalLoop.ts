@@ -457,7 +457,7 @@ export class GoalLoop extends Context.Service<
              * place under both caps like any start, and is tried ahead of every fresh
              * intent — a worker that already found something is not left waiting behind new
              * work. Whatever Plan automatically says: it finishes work the goal already
-             * did. A paused goal is not in `caps`, so its wakes wait until it runs again.
+             * did. A paused goal has no places, so its wakes wait until it runs again.
              * A wake with no place free ends the check: nothing fresh overtakes it.
              */
             const due = yield* Effect.scoped(
@@ -467,9 +467,11 @@ export class GoalLoop extends Context.Service<
             );
             const woken = new Set<string>();
             for (const wake of due) {
-              if (woken.has(wake.intentId) || !caps.has(wake.goalId)) continue;
+              if (woken.has(wake.intentId)) continue;
               woken.add(wake.intentId);
               if (targetSlots <= 0) return;
+              // No place under its goal's cap — or no goal that runs: a paused goal has
+              // no places at all.
               if ((goalSlots.get(wake.goalId) ?? 0) <= 0) continue;
               const outcome = yield* runs.wake({
                 ...placed,

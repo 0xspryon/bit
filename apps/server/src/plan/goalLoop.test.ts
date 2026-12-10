@@ -1466,6 +1466,27 @@ describe("a parked worker's wake", () => {
       }),
     );
 
+    // One place under the target's cap, room under the goal's: the wake takes it.
+    const one = makeWorld(
+      {
+        g1: goal({
+          maxConcurrent: 3,
+          intents: [
+            parked("int-parked"),
+            { intentId: "int-new", status: "open" },
+          ],
+        }),
+      },
+      { targetMax: 1 },
+    );
+    await withLoop(one, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(one.order).toEqual(["wake:int-parked"]);
+      }),
+    );
+
     // The loop saw a place; the supervisor, taking it, did not (another start won it).
     const raced = makeWorld({
       g1: goal({

@@ -32,6 +32,9 @@ import {
   Redacted,
 } from "effect";
 
+import { REPORT_VERDICT_HOLD_MS } from "@bit/contracts";
+import { CATALOGUE } from "@bit/env";
+
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import type { OperatorMcpServers } from "../harness/operatorMcp";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
@@ -872,6 +875,17 @@ describe("a report's review, in the background of its receipt", () => {
       const early = await each.awaited(receipt.reportId);
       expect(early.answer).toBe("still_reviewing");
       expect(early.next).toContain("being triaged");
+      // What it does now (F6c): end the turn, never the attempt.
+      expect(early.next).toContain(STILL_REVIEWING_NEXT);
+      expect(STILL_REVIEWING_NEXT).toContain(
+        "End your turn now: stop, call no more tools, and do not call end_attempt",
+      );
+      expect(STILL_REVIEWING_NEXT).toContain(
+        "wakes this same session with the verdict",
+      );
+      // Unshortened, the hold is five minutes — the contract's and the setting's default.
+      expect(REPORT_VERDICT_HOLD_MS).toBe(300_000);
+      expect(CATALOGUE.reportVerdictHoldMs.default).toBe(300_000);
       expect(
         await eventually(
           async () => (await each.stateOf(receipt.reportId)) === "accepted",
