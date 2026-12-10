@@ -1219,7 +1219,15 @@ describe("a goal's Settings tab (H6)", () => {
       // The report reviewer's default is the triager's, so it is on Pi too, and its own
       // row says so, naming the reviewer (F6b-1).
       "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the report reviewer running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
+      // And it is on the default worker's model, so it is warned too (F6b-2, A15 S3).
+      "Same model as the default worker — a review by the model that wrote the report adds little.",
     ]);
+    // The section says what both checks are and what they default to (A15 S1).
+    expect(
+      text(section?.querySelector("[data-part='triage-note']") ?? document),
+    ).toBe(
+      "Every positive is checked before it counts. Both run inside the worker's submission, each in a fresh session. By default both use the highest Haiku model available, else the highest GLM Flash, else the first model of your first instance.",
+    );
     // The pill's own full-access mark says the check's sentence, not the harness's.
     expect(
       section
@@ -1251,7 +1259,7 @@ describe("a goal's Settings tab (H6)", () => {
     });
     const row = document.querySelector('[data-field="report-reviewer"]');
     expect(row?.closest("section")?.querySelector("h2")?.textContent).toBe(
-      "Triage",
+      "Triage and review",
     );
     expect(text(row?.querySelector(".about") ?? document)).toBe(
       "Report reviewer Reviews each report a worker submits on a finding intent, after the triager has checked its citations. A change applies to the next review run: one under way keeps the reviewer it started with.",

@@ -29,6 +29,7 @@ import {
   normalizedGoalSettings,
   normalizedPill,
   quoted,
+  sectionLabel,
   type GoalSettings as GoalSettingsType,
   type SettingsCatalogue,
 } from "@bit/contracts";
@@ -199,6 +200,45 @@ describe("the version guard", () => {
     });
     expect(outcome.current?.version).toBe(1);
     expect(outcome.current?.settings.plannerChain[0]?.brief).toBe("first tab");
+  });
+
+  test("the strip names the report reviewer apart from the triager (findings loop F6b-2, A15 S2)", async () => {
+    const outcome = await withStore(newDatabasePath(), (store) =>
+      Effect.gen(function* () {
+        yield* open(store, "g1");
+        const base = builtInGoalSettings();
+        const reviewer = yield* store.saveGoalSettings(
+          "g1",
+          {
+            ...base,
+            reportReviewer: {
+              ...base.reportReviewer,
+              definitionId: "strict-reviewer",
+            },
+          },
+          1,
+        );
+        const both = yield* store.saveGoalSettings(
+          "g1",
+          {
+            ...base,
+            triager: { ...base.triager, definitionId: "strict-triager" },
+            reportReviewer: {
+              ...base.reportReviewer,
+              definitionId: "strict-reviewer",
+            },
+          },
+          2,
+        );
+        return { reviewer, both };
+      }),
+    );
+    expect(outcome.reviewer.changedSince).toEqual(["report_review"]);
+    expect(outcome.both.changedSince).toEqual(["triage", "report_review"]);
+    expect(outcome.both.changedSince.map(sectionLabel)).toEqual([
+      "triager",
+      "report reviewer",
+    ]);
   });
 
   test("a goal's save bumps its version, reports what changed, and a stale one is refused", async () => {
