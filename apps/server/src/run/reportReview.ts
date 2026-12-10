@@ -46,9 +46,12 @@
  * neither "Run at most".
  */
 import {
+  closeSync,
   copyFileSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  readSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -236,10 +239,59 @@ const copyInto = (
 /** The prefix of the folder a proofs copy is written into before its one rename. */
 export const PARTIAL_PREFIX = `${PROOFS_FOLDER}.partial-`;
 
+/** The regular files under a folder, as paths relative to it; `undefined` when anything else is in it. */
+const filesUnder = (folder: string, prefix = ""): string[] | undefined => {
+  const found: string[] = [];
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    const name = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      const inside = filesUnder(join(folder, entry.name), name);
+      // An empty folder is nothing a copy leaves either.
+      if (inside === undefined || inside.length === 0) return undefined;
+      found.push(...inside);
+    } else if (entry.isFile()) found.push(name);
+    // A link, a FIFO, a device: nothing a copy of proofs leaves.
+    else return undefined;
+  }
+  return found;
+};
+
+/** Whether two regular files hold the same bytes. */
+const sameBytes = (left: string, right: string): boolean => {
+  const size = statSync(left).size;
+  if (size !== statSync(right).size) return false;
+  const a = openSync(left, "r");
+  try {
+    const b = openSync(right, "r");
+    try {
+      const chunk = 64 * 1024;
+      const one = Buffer.alloc(chunk);
+      const other = Buffer.alloc(chunk);
+      for (let at = 0; at < size;) {
+        const want = Math.min(chunk, size - at);
+        const got = readSync(a, one, 0, want, at);
+        if (got === 0 || readSync(b, other, 0, got, at) !== got) return false;
+        if (!one.subarray(0, got).equals(other.subarray(0, got))) return false;
+        at += got;
+      }
+      return true;
+    } finally {
+      closeSync(b);
+    }
+  } finally {
+    closeSync(a);
+  }
+};
+
 /**
- * Whether a finding's proofs folder is a whole copy of the snapshot (F6b-1 review 1, L2):
- * every proof file there, a regular file, at its snapshot's size. A folder made by hand, an
- * empty one, or one that lost a file is not. Reads only.
+ * Whether a finding's proofs folder is a whole copy of the snapshot (F6b-1 review 1, L2;
+ * F6b-2 review 1, L5): exactly the report's proof files, each a regular file holding the
+ * **same bytes** as the snapshot's. A folder made by hand, an empty one, one that lost a
+ * file, one with a file of the same size and other content, or one with a file the report
+ * never listed is not. Reads only.
+ *
+ * Compared with the snapshot itself rather than a stored hash: the snapshot is what was
+ * reviewed, it is still there, and a hash would be one more thing to keep in step with it.
  */
 export const proofsCopyComplete = (input: {
   readonly snapshotFolder: string;
@@ -248,11 +300,20 @@ export const proofsCopyComplete = (input: {
 }): boolean => {
   try {
     if (!lstatSync(input.proofsFolder).isDirectory()) return false;
-    return input.proofFiles.every((name) => {
-      const copied = lstatSync(join(input.proofsFolder, name));
-      const source = statSync(join(input.snapshotFolder, PROOFS_FOLDER, name));
-      return copied.isFile() && copied.size === source.size;
-    });
+    const there = filesUnder(input.proofsFolder);
+    if (there === undefined) return false;
+    const listed = new Set(input.proofFiles);
+    if (
+      there.length !== listed.size ||
+      !there.every((name) => listed.has(name))
+    )
+      return false;
+    return input.proofFiles.every((name) =>
+      sameBytes(
+        join(input.proofsFolder, name),
+        join(input.snapshotFolder, PROOFS_FOLDER, name),
+      ),
+    );
   } catch {
     return false;
   }
@@ -1179,18 +1240,20 @@ export const reportReviewLayer = (options?: {
             const stopped = yield* withStore(targetId, (store) =>
               store.closeOpenReportRuns(targetId),
             );
-            const inFlight = yield* withStore(targetId, (store) =>
-              store.reportsInFlight(targetId),
-            );
-            for (const report of inFlight)
-              yield* drive(targetId, report.reportId, "restart");
             // Partial copies a crash left (F6b-1 review 1, L2): bit's own, never read.
+            // Swept before anything of this process can copy (F6b-2 review 1, n7): a
+            // restarted review that accepts at once writes a partial folder of its own.
             const findingsRoot = dirname(
               dirname((yield* proofsBase(targetId))("_")),
             );
             const swept = yield* Effect.try(() =>
               removeLeftoverPartials(findingsRoot),
             ).pipe(Effect.orElseSucceed(() => 0));
+            const inFlight = yield* withStore(targetId, (store) =>
+              store.reportsInFlight(targetId),
+            );
+            for (const report of inFlight)
+              yield* drive(targetId, report.reportId, "restart");
             // Proofs a stop caught between acceptance and their copy.
             const due = yield* withStore(targetId, (store) =>
               store.findingsMissingProofs(targetId),

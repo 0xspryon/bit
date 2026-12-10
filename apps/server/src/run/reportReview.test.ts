@@ -15,6 +15,8 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -189,16 +191,14 @@ describe("an accepted report's proofs are copied into its finding's folder, cras
     expect(readFileSync(join(proofsFolder, "http", "185.txt"), "utf8")).toBe(
       "GET /x",
     );
-    // A second copy changes nothing: the whole copy that is there stands.
-    writeFileSync(join(proofsFolder, "http", "185.txt"), "GET /y");
+    // A second copy changes nothing: the whole copy that is there stands, the very file.
+    const whole = statSync(join(proofsFolder, "http", "185.txt")).ino;
     copyFindingProofs({
       snapshotFolder: snapshot,
       proofFiles: ["http/185.txt"],
       proofsFolder,
     });
-    expect(readFileSync(join(proofsFolder, "http", "185.txt"), "utf8")).toBe(
-      "GET /y",
-    );
+    expect(statSync(join(proofsFolder, "http", "185.txt")).ino).toBe(whole);
     // Only the crash's own partial is left; startup removes it, and nothing else.
     expect(leftovers(root)).toEqual(["proofs.partial-1-1"]);
     expect(removeLeftoverPartials(join(root, "findings"))).toBe(1);
@@ -232,6 +232,52 @@ describe("an accepted report's proofs are copied into its finding's folder, cras
     copyFindingProofs(input);
     expect(readFileSync(join(proofsFolder, "b.txt"), "utf8")).toBe("second");
     expect(existsSync(join(proofsFolder, "c.txt"))).toBe(false);
+  });
+
+  test("a complete copy means the same bytes and nothing more: a same-size file with other content, or an extra file, is replaced (F6b-2 review 1, L5)", () => {
+    const { snapshot, proofsFolder } = snapshotWith({
+      "a.txt": "first",
+      "http/b.txt": "second",
+    });
+    const input = {
+      snapshotFolder: snapshot,
+      proofFiles: ["a.txt", "http/b.txt"],
+      proofsFolder,
+    };
+    copyFindingProofs(input);
+    expect(proofsCopyComplete(input)).toBe(true);
+    // Same size, other content: not what was reviewed.
+    writeFileSync(join(proofsFolder, "a.txt"), "FIRST");
+    expect(proofsCopyComplete(input)).toBe(false);
+    copyFindingProofs(input);
+    expect(readFileSync(join(proofsFolder, "a.txt"), "utf8")).toBe("first");
+    // The same in a sub-folder, past the first chunk of a long file.
+    const long = "x".repeat(200_000);
+    writeFileSync(join(snapshot, "proofs", "http", "b.txt"), `${long}a`);
+    copyFindingProofs(input);
+    expect(proofsCopyComplete(input)).toBe(true);
+    writeFileSync(join(proofsFolder, "http", "b.txt"), `${long}b`);
+    expect(proofsCopyComplete(input)).toBe(false);
+    copyFindingProofs(input);
+    expect(proofsCopyComplete(input)).toBe(true);
+    // A file the report never listed: a planted "proof" beside the real ones.
+    writeFileSync(join(proofsFolder, "planted.txt"), "not a proof");
+    expect(proofsCopyComplete(input)).toBe(false);
+    copyFindingProofs(input);
+    expect(existsSync(join(proofsFolder, "planted.txt"))).toBe(false);
+    expect(proofsCopyComplete(input)).toBe(true);
+    // An extra folder, even an empty one, and an extra file inside a listed folder.
+    mkdirSync(join(proofsFolder, "more"));
+    expect(proofsCopyComplete(input)).toBe(false);
+    copyFindingProofs(input);
+    writeFileSync(join(proofsFolder, "http", "c.txt"), "extra");
+    expect(proofsCopyComplete(input)).toBe(false);
+    copyFindingProofs(input);
+    expect(readdirSync(join(proofsFolder, "http"))).toEqual(["b.txt"]);
+    // A listed file swapped for a link to the same bytes is not a copy either.
+    rmSync(join(proofsFolder, "a.txt"));
+    symlinkSync(join(snapshot, "proofs", "a.txt"), join(proofsFolder, "a.txt"));
+    expect(proofsCopyComplete(input)).toBe(false);
   });
 
   test("the crash-safe order: a copy that fails part-way leaves no proofs/ and no partial folder (L3)", () => {
