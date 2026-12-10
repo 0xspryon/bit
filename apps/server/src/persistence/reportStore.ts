@@ -590,6 +590,17 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     return rows.map(reportOf);
   });
 
+  /** A goal's reports, oldest first: what its intents' views carry (F6b-2). */
+  const reportsOfGoal = Effect.fn("ObservationStore.reportsOfGoal")(function* (
+    goalId: string,
+  ) {
+    const rows = yield* query(
+      sql<ReportRow>`SELECT * FROM report_submissions
+          WHERE goal_id = ${goalId} ORDER BY created_at, id`,
+    );
+    return rows.map(reportOf);
+  });
+
   /** An intent's reports, oldest first. */
   const reportsOfIntent = Effect.fn("ObservationStore.reportsOfIntent")(
     function* (intentId: string) {
@@ -613,17 +624,57 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
               AND (${goalId ?? null} IS NULL OR goal_id = ${goalId ?? null})
             ORDER BY updated_at, id`,
       );
-      return rows.map((row): ReportReviewFailedView => ({
-        reportId: row.id,
-        goalId: row.goal_id,
-        intentId: row.intent_id,
-        attemptId: row.attempt_id,
-        claim: row.claim,
-        stage: row.stage,
-        failure: row.failure ?? "",
-        failedAt: row.updated_at,
-        submittedAt: row.created_at,
-      }));
+      const runs =
+        rows.length === 0
+          ? []
+          : yield* query(
+              sql<{
+                report_id: string;
+                stage: ReportStage;
+                verdict: ReportRunVerdict | null;
+                ended_at: number | null;
+                cause: string | null;
+                reason: string | null;
+              }>`SELECT report_id, stage, verdict, ended_at, cause, reason FROM report_runs
+                  WHERE report_id IN ${sql.in(rows.map((row) => row.id))}
+                  ORDER BY started_at, number`,
+            );
+      return rows.map((row): ReportReviewFailedView => {
+        const own = runs.filter(
+          (run) => run.report_id === row.id && run.stage === row.stage,
+        );
+        const last = own.at(-1);
+        return {
+          reportId: row.id,
+          goalId: row.goal_id,
+          intentId: row.intent_id,
+          attemptId: row.attempt_id,
+          claim: row.claim,
+          stage: row.stage,
+          failure: row.failure ?? "",
+          failureKind:
+            last?.verdict === "couldnt_check"
+              ? "couldnt_check"
+              : Number(row.stage_failures) >= MAX_REPORT_STAGE_FAILURES
+                ? "no_verdict"
+                : "could_not_run",
+          failedRuns: own
+            // A run a server stop closed is not a failure (F6b-1 D5).
+            .filter(
+              (run) =>
+                run.verdict === null &&
+                run.ended_at !== null &&
+                run.cause !== "stopped",
+            )
+            .slice(-MAX_REPORT_STAGE_FAILURES)
+            .map((run) => ({
+              endedAt: run.ended_at ?? row.updated_at,
+              reason: run.reason ?? "",
+            })),
+          failedAt: row.updated_at,
+          submittedAt: row.created_at,
+        };
+      });
     },
   );
 
@@ -657,6 +708,24 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
       return undefined;
     },
   );
+
+  /**
+   * The returned and dismissed reports of an attempt's worker session, oldest first
+   * (findings loop F6b-2, F6b-1's hand-off gap): what the next worker's hand-off names, one
+   * line each, so it does not resubmit a report that was already sent back.
+   */
+  const sentBackReportsOfSession = Effect.fn(
+    "ObservationStore.sentBackReportsOfSession",
+  )(function* (attemptId: string) {
+    const chain = yield* query(deps.sessionAttempts(attemptId));
+    const rows = yield* query(
+      sql<ReportRow>`SELECT * FROM report_submissions
+          WHERE attempt_id IN ${sql.in(chain)}
+            AND state IN ('returned', 'dismissed')
+          ORDER BY created_at, id`,
+    );
+    return rows.map(reportOf);
+  });
 
   /** Whether one of the session's attempts has an accepted report: what lets it end Positive. */
   const acceptedReportOfSession = Effect.fn(
@@ -1602,7 +1671,9 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     unsettledReportsOfIntent,
     reportsOfIntent,
     reviewFailedReports,
+    reportsOfGoal,
     pendingReportOf,
+    sentBackReportsOfSession,
     acceptedReportOfSession,
     reportReviewContext,
     findingsMissingProofs,

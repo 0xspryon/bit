@@ -10067,6 +10067,90 @@ describe("a fact check or a verification is Positive by its end's result alone (
     }
   });
 
+  test("a gone worker's sent-back reports go into the next worker's hand-off, one line each; a report with the operator holds the intent until the operator returns it (F6b-2)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding", 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      const ids = await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const returned = yield* reportThrough(
+            store,
+            caller,
+            ["185"],
+            [
+              ["triage", "valid"],
+              ["review", "returned"],
+            ],
+          );
+          const dismissed = yield* reportThrough(
+            store,
+            caller,
+            ["185"],
+            [["triage", "dismissed"]],
+          );
+          // The third: its review failed, and it waits for the operator.
+          const waiting = yield* reportThrough(store, caller, ["185"], []);
+          yield* store.failReportStage(
+            waiting.reportId,
+            "triage",
+            "no proxy tool",
+          );
+          return {
+            returned: returned.reportId,
+            dismissed: dismissed.reportId,
+            waiting: waiting.reportId,
+          };
+        }),
+      );
+      // The worker is gone; its report is with the operator, so the intent is held.
+      await release(world, started.harnessSessionId);
+      await until(
+        () => chainKinds(world, intentId),
+        (kinds) => kinds.includes("intent.chain.triage_pending"),
+      );
+      expect((await attemptsOf(world, intentId)).length).toBe(1);
+      // The operator returns it: the hold lifts and the next worker starts.
+      await onStore(world, (store) =>
+        store.decideReport(
+          TARGET,
+          ids.waiting,
+          { action: "return", notes: "Cite the request that shows B's id." },
+          (id) => `/fixture/findings/${id}/proofs`,
+        ),
+      );
+      await afterTriage(world, intentId);
+      const attempts = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const second = attempts.find((row) => row.id !== started.attemptId);
+      const next = await until(
+        async () => second?.harness_session_id ?? "",
+        (sessionId) => world.fake.created.includes(sessionId),
+      );
+      const briefed = await until(
+        () => world.briefing(second?.id ?? "", next),
+        (text) => text.includes(ids.waiting),
+      );
+      expect(briefed).toContain(
+        `Report ${ids.returned} was returned by the reviewer: Shown.`,
+      );
+      expect(briefed).toContain(
+        `Report ${ids.dismissed} was dismissed by the triager: Shown.`,
+      );
+      expect(briefed).toContain(
+        `Report ${ids.waiting} was returned by the operator: Cite the request that shows B's id.`,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
   /**
    * The reviewer's live route: the result's triage is running when the operator stops the
    * attempt. The attempt settles first; the cut-short check is then recorded pending.

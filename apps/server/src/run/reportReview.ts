@@ -48,7 +48,9 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -153,13 +155,23 @@ export const checkProofPaths = (
   if (paths.length === 0) return { files: [] };
   const root = join(folder, PROOFS_FOLDER);
   let realRoot: string;
+  let realFolder: string;
   try {
+    realFolder = realpathSync(folder);
     realRoot = realpathSync(root);
   } catch {
     return {
       problem: `there is no ${PROOFS_FOLDER}/ folder in your attempt folder (${folder}). Export your proofs as files into ${PROOFS_FOLDER}/ there first`,
     };
   }
+  // F6b-1 review 1, L1: `proofs/` must be a real folder inside the real attempt folder. A
+  // `proofs/` that is itself a link — or that a link on the way leads elsewhere — would let
+  // files from outside the attempt in, every one of them "inside" the resolved root.
+  const ownRoot = join(realFolder, PROOFS_FOLDER);
+  if (realRoot !== ownRoot || !lstatSync(ownRoot).isDirectory())
+    return {
+      problem: `${PROOFS_FOLDER}/ in your attempt folder is a link to somewhere else, not a folder of its own: make ${PROOFS_FOLDER}/ a real folder in your attempt folder and copy the proof files into it`,
+    };
   const files: CheckedProof[] = [];
   const seen = new Set<string>();
   let total = 0;
@@ -222,27 +234,95 @@ const copyInto = (
   }
 };
 
+/** The prefix of the folder a proofs copy is written into before its one rename. */
+export const PARTIAL_PREFIX = `${PROOFS_FOLDER}.partial-`;
+
 /**
- * Copies an accepted report's proofs into its finding's folder, crash-safe: a `.partial-*`
- * folder first, then one rename. A folder already there is a copy that finished before a
- * crash kept it from being marked: it stands.
+ * Whether a finding's proofs folder is a whole copy of the snapshot (F6b-1 review 1, L2):
+ * every proof file there, a regular file, at its snapshot's size. A folder made by hand, an
+ * empty one, or one that lost a file is not. Reads only.
+ */
+export const proofsCopyComplete = (input: {
+  readonly snapshotFolder: string;
+  readonly proofFiles: readonly string[];
+  readonly proofsFolder: string;
+}): boolean => {
+  try {
+    if (!lstatSync(input.proofsFolder).isDirectory()) return false;
+    return input.proofFiles.every((name) => {
+      const copied = lstatSync(join(input.proofsFolder, name));
+      const source = statSync(join(input.snapshotFolder, PROOFS_FOLDER, name));
+      return copied.isFile() && copied.size === source.size;
+    });
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Copies an accepted report's proofs into its finding's folder, crash-safe (F6b-1 D6, review
+ * 1 L2/L3): into a `proofs.partial-*` folder first, then one rename onto `proofs/`; the
+ * caller marks the finding copied only after this returns. A crash leaves either no
+ * `proofs/` or a whole one — never a half-filled `proofs/`.
+ *
+ * A `proofs/` already there stands only when it is a whole copy of the snapshot
+ * ({@link proofsCopyComplete}): a copy that finished before a crash kept it from being
+ * marked. Anything else there is bit's own folder in a state no copy leaves, and is
+ * replaced. A copy that fails removes its own partial folder before it throws.
  */
 export const copyFindingProofs = (input: {
   readonly snapshotFolder: string;
   readonly proofFiles: readonly string[];
   readonly proofsFolder: string;
 }): void => {
-  if (existsSync(input.proofsFolder)) return;
+  if (proofsCopyComplete(input)) return;
   const partial = `${input.proofsFolder}.partial-${String(process.pid)}-${String(Date.now())}`;
-  copyInto(
-    partial,
-    input.proofFiles.map((name) => ({
-      source: join(input.snapshotFolder, PROOFS_FOLDER, name),
-      name,
-    })),
-  );
-  mkdirSync(dirname(input.proofsFolder), { recursive: true });
-  renameSync(partial, input.proofsFolder);
+  try {
+    copyInto(
+      partial,
+      input.proofFiles.map((name) => ({
+        source: join(input.snapshotFolder, PROOFS_FOLDER, name),
+        name,
+      })),
+    );
+    rmSync(input.proofsFolder, { recursive: true, force: true });
+    renameSync(partial, input.proofsFolder);
+  } catch (cause) {
+    rmSync(partial, { recursive: true, force: true });
+    throw cause;
+  }
+};
+
+/**
+ * Removes the `proofs.partial-*` folders a crash left under a findings folder (F6b-1 review
+ * 1, L2): bit's own, never read as proofs, and otherwise kept for good. Run at startup,
+ * before any copy of this process can have one open. Answers how many it removed.
+ */
+export const removeLeftoverPartials = (findingsRoot: string): number => {
+  let removed = 0;
+  let findings: string[];
+  try {
+    findings = readdirSync(findingsRoot);
+  } catch {
+    return 0;
+  }
+  for (const finding of findings) {
+    let entries: string[];
+    try {
+      entries = readdirSync(join(findingsRoot, finding));
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.startsWith(PARTIAL_PREFIX)) continue;
+      rmSync(join(findingsRoot, finding, entry), {
+        recursive: true,
+        force: true,
+      });
+      removed += 1;
+    }
+  }
+  return removed;
 };
 
 /** The report file a reviewer reads, from the stored report. */
@@ -303,12 +383,13 @@ export const verdictAnswerOf = (
             ? `The triager found the cited requests do not show the marker results you gave, and this is dismissal ${String(dismissals)} of ${String(MAX_REPORT_DISMISSALS)}: end your attempt with end_attempt, verdict "inconclusive" and inconclusive_reason "triage_dismissed".`
             : `The triager found the cited requests do not show the marker results you gave (dismissal ${String(dismissals)} of ${String(MAX_REPORT_DISMISSALS)}); its reason is below. Fix the evidence or the marker results and call submit_report again under a new operation_id.`,
       };
+    // F6b-1 review 1, L4: answered at once, never held — nothing the worker does moves it.
     case "review_failed":
       return {
         ...base,
-        answer: "still_reviewing",
+        answer: "with_operator",
         notes: null,
-        next: "Its check could not be completed and it waits for the operator's decision. Call await_report_verdict again; do not submit it again meanwhile.",
+        next: `Its ${report.stage === "triage" ? "triage" : "review"} could not be completed, so the report is now with the operator, who decides it: re-run the check, accept it, or return it. Your part is done. End your attempt now with end_attempt, verdict "inconclusive" and inconclusive_reason "report_with_operator", saying in your reason that report ${report.reportId} waits for the operator. Do not submit it again.`,
       };
     case "received":
     case "triaging":
@@ -411,6 +492,15 @@ export const reportReviewLayer = (options?: {
           intentId: report.intentId,
         });
 
+      /** Wakes the report's waiting `await_report_verdict` calls; whether any was. */
+      const wake = (reportId: string) =>
+        Effect.gen(function* () {
+          const waiting = waiters.get(reportId);
+          if (waiting === undefined || waiting.size === 0) return false;
+          for (const each of waiting) yield* Deferred.succeed(each, undefined);
+          return true;
+        });
+
       /**
        * After a move: an accepted report's proofs are copied; a settled report wakes the
        * worker's waiting call, or — none waiting — is announced to it in one line; and the
@@ -421,12 +511,17 @@ export const reportReviewLayer = (options?: {
           if (!move.moved) return;
           if (move.state === "accepted" && move.findingId !== null)
             yield* copyProofs(report.targetId, move.findingId);
+          // With the operator (F6b-1 review 1, L4): a waiting worker is answered at once;
+          // one that is not waiting is answered so at its next wait. No notice: nothing
+          // was decided.
+          if (move.state === "review_failed") {
+            yield* wake(report.reportId);
+            return;
+          }
           if (!SETTLED.includes(move.state)) return;
-          const waiting = waiters.get(report.reportId);
-          if (waiting !== undefined && waiting.size > 0) {
-            for (const each of waiting)
-              yield* Deferred.succeed(each, undefined);
-          } else if (Option.isSome(supervisor)) {
+          // A waiting call answers it; none waiting, the worker is told in one line.
+          const woken = yield* wake(report.reportId);
+          if (!woken && Option.isSome(supervisor)) {
             const told = yield* supervisor.value.tellReportVerdict({
               targetId: report.targetId,
               intentId: report.intentId,
@@ -794,11 +889,13 @@ export const reportReviewLayer = (options?: {
               const failed = yield* withStore(targetId, (store) =>
                 store.failReportStage(reportId, stage, run.reason),
               );
-              if (failed)
+              if (failed) {
                 yield* Effect.logInfo(
                   "a report's check could not be run; it waits for the operator",
                   { reportId, stage, reason: run.reason },
                 );
+                yield* wake(reportId);
+              }
               return;
             }
             const proofsFolderOf = yield* proofsBase(targetId);
@@ -937,6 +1034,14 @@ export const reportReviewLayer = (options?: {
             );
           if (!receipt.replayed)
             yield* drive(caller.targetId, receipt.reportId, "submit");
+          // Two calls under one operation id raced past the replay read (F6b-1 review 1,
+          // n3): the one answered from the other's row leaves no snapshot of its own.
+          else if (receipt.reportId !== reportId)
+            yield* Effect.ignore(
+              Effect.try(() => {
+                rmSync(snapshotFolder, { recursive: true, force: true });
+              }),
+            );
           return receipt;
         }).pipe(Effect.scoped);
 
@@ -978,11 +1083,8 @@ export const reportReviewLayer = (options?: {
               reason: "not_found",
               detail: `no report '${reportId}' of your intent is recorded. Give the report_id submit_report answered`,
             });
-          if (
-            !RUNNING.includes(report.state) &&
-            report.state !== "review_failed"
-          )
-            return yield* answerFor(report);
+          // Settled, or with the operator (L4): answered at once.
+          if (!RUNNING.includes(report.state)) return yield* answerFor(report);
           const wake = yield* Deferred.make<void>();
           const set = waiters.get(reportId) ?? new Set();
           set.add(wake);
@@ -993,7 +1095,7 @@ export const reportReviewLayer = (options?: {
             if (RUNNING.includes(report.state))
               yield* drive(caller.targetId, reportId, "restart");
             const now = yield* read;
-            if (now !== undefined && SETTLED.includes(now.state))
+            if (now !== undefined && !RUNNING.includes(now.state))
               return yield* answerFor(now);
             yield* Deferred.await(wake).pipe(
               Effect.timeoutOption(Duration.millis(holdMs)),
@@ -1071,13 +1173,25 @@ export const reportReviewLayer = (options?: {
             );
             for (const report of inFlight)
               yield* drive(targetId, report.reportId, "restart");
+            // Partial copies a crash left (F6b-1 review 1, L2): bit's own, never read.
+            const findingsRoot = dirname(
+              dirname((yield* proofsBase(targetId))("_")),
+            );
+            const swept = yield* Effect.try(() =>
+              removeLeftoverPartials(findingsRoot),
+            ).pipe(Effect.orElseSucceed(() => 0));
             // Proofs a stop caught between acceptance and their copy.
             const due = yield* withStore(targetId, (store) =>
               store.findingsMissingProofs(targetId),
             );
             for (const finding of due)
               yield* copyProofs(targetId, finding.findingId);
-            if (stopped.length > 0 || inFlight.length > 0 || due.length > 0)
+            if (
+              stopped.length > 0 ||
+              inFlight.length > 0 ||
+              due.length > 0 ||
+              swept > 0
+            )
               yield* Effect.logInfo(
                 "reports left by a stopped server were picked up",
                 {
@@ -1085,6 +1199,7 @@ export const reportReviewLayer = (options?: {
                   stoppedRuns: stopped.length,
                   restarted: inFlight.length,
                   proofsCopied: due.length,
+                  partialCopiesRemoved: swept,
                 },
               );
           }).pipe(

@@ -19,7 +19,8 @@
  *    supported by its proofs? Accepted, or returned with what is missing.
  *
  * The worker waits for the verdict with `await_report_verdict`, a held call that answers
- * `accepted`, `returned`, `dismissed` or `still_reviewing`. On acceptance bit stores revision
+ * `accepted`, `returned`, `dismissed`, `still_reviewing` or — its review failed and the
+ * operator decides it — `with_operator`. On acceptance bit stores revision
  * 1 of a finding and its report in one transaction, and only then may the worker end its
  * attempt Positive.
  *
@@ -76,6 +77,9 @@ export const ReportAwaitAnswer = Schema.Literals([
   "returned",
   "dismissed",
   "still_reviewing",
+  // Its review failed and it waits for the operator (F6b-1 review 1, L4): the worker's
+  // part is done, and it ends its attempt inconclusive with `report_with_operator`.
+  "with_operator",
 ]);
 export type ReportAwaitAnswer = typeof ReportAwaitAnswer.Type;
 
@@ -127,10 +131,59 @@ export const ReportReviewFailedView = Schema.Struct({
   stage: ReportStage,
   /** Why, in a sentence: the last run's failure. */
   failure: Schema.String,
+  /**
+   * How it failed (F6b-1 review 1, n2), so the card's head says the right thing:
+   * `no_verdict` — its runs ended without a verdict, {@link MAX_REPORT_STAGE_FAILURES} times;
+   * `could_not_run` — the stage could not be started at all (no proxy tool, no checker);
+   * `couldnt_check` — the triager ran and could not reach what the report rests on.
+   */
+  failureKind: Schema.Literals([
+    "no_verdict",
+    "could_not_run",
+    "couldnt_check",
+  ]),
+  /** The stage's runs that ended without a verdict, oldest first: when, and why. */
+  failedRuns: Schema.Array(
+    Schema.Struct({ endedAt: Schema.Finite, reason: Schema.String }),
+  ),
   failedAt: Schema.Finite,
   submittedAt: Schema.Finite,
 });
 export type ReportReviewFailedView = typeof ReportReviewFailedView.Type;
+
+/**
+ * One report of an intent, as the goal page carries it through the pipeline (findings loop
+ * F6b-2, A9b K3–K3c): the intent's row says where its newest report stands — received,
+ * being triaged, under review, returned (n of 3), accepted → F-n, dismissed (n of 3) — and
+ * each attempt lists its own reports under it.
+ */
+export const IntentReportView = Schema.Struct({
+  reportId: Schema.String,
+  /** The attempt it was submitted under. */
+  attemptId: Schema.String,
+  state: ReportState,
+  /** The stage it is at, or the one it was settled or failed in. */
+  stage: ReportStage,
+  /**
+   * Which return (or dismissal) of its worker session this was, for a returned or a
+   * dismissed report: "1 of 3". For an accepted one flagged needs-the-operator, the return
+   * that accepted it ({@link MAX_REPORT_RETURNS}). Null otherwise.
+   */
+  count: Schema.NullOr(Schema.Int),
+  /** The reviewer's or the operator's notes, or the triager's reason. */
+  notes: Schema.NullOr(Schema.String),
+  decidedBy: Schema.NullOr(
+    Schema.Literals(["triager", "reviewer", "operator"]),
+  ),
+  /** Accepted after the third return: the reviewer left it to the operator. */
+  needsOperator: Schema.Boolean,
+  /** The finding its acceptance stored. */
+  findingId: Schema.NullOr(Schema.String),
+  submittedAt: Schema.Finite,
+  /** When it left the pipeline, or when it last moved while in it. */
+  updatedAt: Schema.Finite,
+});
+export type IntentReportView = typeof IntentReportView.Type;
 
 /** The operator's decision on a report whose review failed. */
 export const ReportOperatorDecision = Schema.Struct({
@@ -162,3 +215,25 @@ export type ReportDecisionView = typeof ReportDecisionView.Type;
 /** The worker's one-line notice when a verdict lands while it is not waiting. */
 export const reportVerdictNotice = (reportId: string): string =>
   `The verdict for report ${reportId} is ready; call await_report_verdict.`;
+
+/**
+ * One line of the next worker's hand-off for a report its predecessor had sent back
+ * (findings loop F6b-2, F6b-1's hand-off gap): which report, who returned or dismissed it,
+ * and the notes or the reason, on one line — so the next worker does not submit the same
+ * report again.
+ */
+export const sentBackReportLine = (report: {
+  readonly reportId: string;
+  readonly state: "returned" | "dismissed";
+  readonly decidedBy: "triager" | "reviewer" | "operator" | null;
+  readonly notes: string | null;
+}): string => {
+  const who =
+    report.decidedBy === "operator"
+      ? "the operator"
+      : report.state === "dismissed"
+        ? "the triager"
+        : "the reviewer";
+  const why = (report.notes ?? "").replace(/\s+/gu, " ").trim();
+  return `Report ${report.reportId} was ${report.state} by ${who}${why === "" ? "" : `: ${why}`}`;
+};

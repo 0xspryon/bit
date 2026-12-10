@@ -39,6 +39,8 @@ const REPORT: ReportReviewFailedView = {
   claim: "Alice reads Bob's invoice by its id.",
   stage: "review",
   failure: "The reviewer's session ended without a verdict.",
+  failureKind: "no_verdict",
+  failedRuns: [],
   failedAt: AT + 90_000,
   submittedAt: AT + 30_000,
 };

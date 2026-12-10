@@ -12,12 +12,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   Deferred,
@@ -46,6 +48,8 @@ import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import {
   checkProofPaths,
   copyFindingProofs,
+  proofsCopyComplete,
+  removeLeftoverPartials,
   ReportReview,
   reportReviewLayer,
 } from "./reportReview";
@@ -119,15 +123,62 @@ describe("a report's proof paths are checked against the attempt's real folder",
     // A folder with no proofs/ at all: the worker is told to export first.
     expect(problemOf(root, ["proofs/x"])).toContain("there is no proofs/");
   });
+
+  test("a proofs/ that is itself a link, or reached through one, is refused (F6b-1 review 1, L1)", () => {
+    const root = scratch("bit-proofs-link-");
+    const outside = join(root, "outside");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "secret.txt"), "not the attempt's");
+    // proofs/ is a link to a folder outside the attempt.
+    const folder = join(root, "attempt");
+    mkdirSync(folder, { recursive: true });
+    symlinkSync(outside, join(folder, "proofs"));
+    expect(problemOf(folder, ["proofs/secret.txt"])).toContain(
+      "is a link to somewhere else",
+    );
+    // proofs/ is a link to a folder inside the attempt: still not a folder of its own.
+    const second = join(root, "attempt-2");
+    mkdirSync(join(second, "real"), { recursive: true });
+    writeFileSync(join(second, "real", "a.txt"), "a");
+    symlinkSync(join(second, "real"), join(second, "proofs"));
+    expect(problemOf(second, ["proofs/a.txt"])).toContain(
+      "is a link to somewhere else",
+    );
+    // An attempt folder reached through a link, with a real proofs/ in it, is fine.
+    const third = join(root, "attempt-3");
+    mkdirSync(join(third, "proofs"), { recursive: true });
+    writeFileSync(join(third, "proofs", "a.txt"), "a");
+    symlinkSync(third, join(root, "via-link"));
+    const checked = checkProofPaths(join(root, "via-link"), ["proofs/a.txt"]);
+    expect(
+      "files" in checked ? checked.files.map((file) => file.name) : checked,
+    ).toEqual(["a.txt"]);
+  });
 });
 
 describe("an accepted report's proofs are copied into its finding's folder, crash-safe", () => {
-  test("a partial copy a crash left is not the folder; a finished one stands", () => {
+  const snapshotWith = (files: Record<string, string>) => {
     const root = scratch("bit-copy-");
     const snapshot = join(root, "reports", "rpt_1");
-    mkdirSync(join(snapshot, "proofs", "http"), { recursive: true });
-    writeFileSync(join(snapshot, "proofs", "http", "185.txt"), "GET /x");
-    const proofsFolder = join(root, "findings", "F-1", "proofs");
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(snapshot, "proofs", name)), { recursive: true });
+      writeFileSync(join(snapshot, "proofs", name), text);
+    }
+    return {
+      root,
+      snapshot,
+      proofsFolder: join(root, "findings", "F-1", "proofs"),
+    };
+  };
+  const leftovers = (root: string) =>
+    readdirSync(join(root, "findings", "F-1")).filter((name) =>
+      name.startsWith("proofs.partial-"),
+    );
+
+  test("a partial copy a crash left is not the folder; a whole one stands; startup removes the partials", () => {
+    const { root, snapshot, proofsFolder } = snapshotWith({
+      "http/185.txt": "GET /x",
+    });
     // A crash mid-copy left a partial folder beside where the proofs go.
     mkdirSync(`${proofsFolder}.partial-1-1`, { recursive: true });
     copyFindingProofs({
@@ -138,16 +189,67 @@ describe("an accepted report's proofs are copied into its finding's folder, cras
     expect(readFileSync(join(proofsFolder, "http", "185.txt"), "utf8")).toBe(
       "GET /x",
     );
-    // A second copy changes nothing: the folder that is there stands.
-    writeFileSync(join(proofsFolder, "http", "185.txt"), "kept");
+    // A second copy changes nothing: the whole copy that is there stands.
+    writeFileSync(join(proofsFolder, "http", "185.txt"), "GET /y");
     copyFindingProofs({
       snapshotFolder: snapshot,
       proofFiles: ["http/185.txt"],
       proofsFolder,
     });
     expect(readFileSync(join(proofsFolder, "http", "185.txt"), "utf8")).toBe(
-      "kept",
+      "GET /y",
     );
+    // Only the crash's own partial is left; startup removes it, and nothing else.
+    expect(leftovers(root)).toEqual(["proofs.partial-1-1"]);
+    expect(removeLeftoverPartials(join(root, "findings"))).toBe(1);
+    expect(leftovers(root)).toEqual([]);
+    expect(existsSync(join(proofsFolder, "http", "185.txt"))).toBe(true);
+    expect(removeLeftoverPartials(join(root, "nowhere"))).toBe(0);
+  });
+
+  test("an empty or partial proofs/ is not a finished copy: it is replaced (L2)", () => {
+    const { snapshot, proofsFolder } = snapshotWith({
+      "a.txt": "first",
+      "b.txt": "second",
+    });
+    const input = {
+      snapshotFolder: snapshot,
+      proofFiles: ["a.txt", "b.txt"],
+      proofsFolder,
+    };
+    // Empty.
+    mkdirSync(proofsFolder, { recursive: true });
+    expect(proofsCopyComplete(input)).toBe(false);
+    copyFindingProofs(input);
+    expect(proofsCopyComplete(input)).toBe(true);
+    expect(readFileSync(join(proofsFolder, "b.txt"), "utf8")).toBe("second");
+    // One file short, and one cut short.
+    writeFileSync(join(proofsFolder, "a.txt"), "fir");
+    expect(proofsCopyComplete(input)).toBe(false);
+    copyFindingProofs(input);
+    expect(readFileSync(join(proofsFolder, "a.txt"), "utf8")).toBe("first");
+    renameSync(join(proofsFolder, "b.txt"), join(proofsFolder, "c.txt"));
+    copyFindingProofs(input);
+    expect(readFileSync(join(proofsFolder, "b.txt"), "utf8")).toBe("second");
+    expect(existsSync(join(proofsFolder, "c.txt"))).toBe(false);
+  });
+
+  test("the crash-safe order: a copy that fails part-way leaves no proofs/ and no partial folder (L3)", () => {
+    const { root, snapshot, proofsFolder } = snapshotWith({
+      "a.txt": "first",
+    });
+    // The second file is gone from the snapshot: the copy fails after the first.
+    expect(() =>
+      copyFindingProofs({
+        snapshotFolder: snapshot,
+        proofFiles: ["a.txt", "gone.txt"],
+        proofsFolder,
+      }),
+    ).toThrow();
+    // Never a half-filled proofs/: the first file was written into the partial folder,
+    // which the failure removed.
+    expect(existsSync(proofsFolder)).toBe(false);
+    expect(leftovers(root)).toEqual([]);
   });
 });
 
@@ -700,11 +802,23 @@ describe("a report's review, in the background of its receipt", () => {
       expect(failed[0]?.failure).toContain(
         "3 review runs ended without a verdict",
       );
-      // A worker waiting on it is told it waits for the operator.
+      // A worker waiting on it is told at once that it is with the operator, and to end
+      // inconclusive (F6b-1 review 1, L4): no hold.
+      const askedAt = Date.now();
       const waiting = await each
         .awaited(receipt.reportId)
         .catch(() => undefined);
-      expect(waiting?.answer).toBe("still_reviewing");
+      expect(Date.now() - askedAt).toBeLessThan(1_000);
+      expect(waiting?.answer).toBe("with_operator");
+      expect(waiting?.next).toContain(
+        'inconclusive_reason "report_with_operator"',
+      );
+      const views = await each.inStore((store) =>
+        store.reviewFailedReports(TARGET),
+      );
+      // Three runs without a verdict: the card says they gave none (n2).
+      expect(views[0]?.failureKind).toBe("no_verdict");
+      expect(views[0]?.failedRuns.length).toBe(3);
 
       // Re-run: one fresh run, the operator's.
       await each.service((review) =>
@@ -749,11 +863,18 @@ describe("a report's review, in the background of its receipt", () => {
 
   test("no proxy tool to read the cited requests with: no triager is started and the report waits for the operator at once", async () => {
     const each = world({
+      holdMs: 20_000,
       registered: { _tag: "listed", names: [], file: "/test/.claude.json" },
     });
     try {
       await each.ready;
       const receipt = await each.submitted(each.report("op-1"));
+      // A wait started at once is answered as soon as the review fails, never held for
+      // the whole hold (F6b-1 review 1, L4): the worker's part is done.
+      const askedAt = Date.now();
+      const answer = await each.awaited(receipt.reportId);
+      expect(Date.now() - askedAt).toBeLessThan(5_000);
+      expect(answer.answer).toBe("with_operator");
       expect(
         await eventually(
           async () =>
@@ -764,8 +885,41 @@ describe("a report's review, in the background of its receipt", () => {
       const failed = await each.inStore((store) =>
         store.reviewFailedReports(TARGET),
       );
-      expect(failed[0]).toMatchObject({ stage: "triage" });
+      expect(failed[0]).toMatchObject({
+        stage: "triage",
+        // It never ran: the card says it could not run, not that it gave no verdict (n2).
+        failureKind: "could_not_run",
+        failedRuns: [],
+      });
       expect(failed[0]?.failure).toContain("then Re-run");
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("two submissions under one operation id from two fibers: one report, one snapshot folder (F6b-1 review 1, n3; the read-then-write race itself is not forced here)", async () => {
+    const each = world({ scripts: [{ _tag: "hang" }] });
+    try {
+      await each.ready;
+      // Both in one runtime, as two fibers. The store's reads do not yield between the
+      // receipt read and the write, so the race n3 fixed is not forced here: this pins only
+      // that one report and one snapshot come of it.
+      const [first, second] = await each.service((review) =>
+        Effect.all(
+          [
+            review.submit(each.caller, each.report("op-1")),
+            Effect.yieldNow.pipe(
+              Effect.andThen(review.submit(each.caller, each.report("op-1"))),
+            ),
+          ],
+          { concurrency: 2 },
+        ),
+      );
+      expect(second.reportId).toBe(first.reportId);
+      expect([first.replayed, second.replayed].sort()).toEqual([false, true]);
+      expect(
+        readdirSync(join(each.fleetRoot, "targets", TARGET, "reports")),
+      ).toEqual([first.reportId]);
     } finally {
       await each.runtime.dispose();
     }

@@ -76,11 +76,13 @@ const REASONS = [
   "triage_dismissed",
   // What a constraint forbids (surface tree ST3b-2).
   "constraint_prohibited",
+  // A report whose review failed waits for the operator (findings loop F6b-2).
+  "report_with_operator",
   "other",
 ] as const;
 
 describe("the inconclusive reasons (contract)", () => {
-  test("the list is the eight reasons, in order, and nothing else decodes", () => {
+  test("the list is the nine reasons, in order, and nothing else decodes", () => {
     expect(INCONCLUSIVE_REASONS).toEqual([...REASONS]);
     const decode = Schema.decodeUnknownResult(InconclusiveReason);
     for (const reason of REASONS) expect(decode(reason)._tag).toBe("Success");
@@ -98,6 +100,7 @@ describe("the inconclusive reasons (contract)", () => {
       out_of_time: "Out of time",
       triage_dismissed: "Triage dismissed",
       constraint_prohibited: "Constraint prohibited",
+      report_with_operator: "Report with the operator",
       other: "Other",
     });
     expect(inconclusiveReasonLines()).toEqual([
@@ -108,6 +111,7 @@ describe("the inconclusive reasons (contract)", () => {
       "  out_of_time — the attempt ended before the test could finish",
       "  triage_dismissed — the triager dismissed this claim as a positive three times: the stored requests do not show it",
       "  constraint_prohibited — an approved constraint forbids what the test needs",
+      "  report_with_operator — your report on a finding intent could not be reviewed and waits for the operator's decision; await_report_verdict answered with_operator",
       "  other — none of the above; the free text must say what",
     ]);
   });

@@ -10304,10 +10304,28 @@ describe("a report whose review failed, for the operator (findings loop F6b-1)",
       claim: "Alice's token reads Bob's invoice.",
       stage: "review",
       failure: "The reviewer's session ended without a verdict.",
+      failureKind: "no_verdict",
+      failedRuns: [],
       failedAt: 2_000,
       submittedAt: 1_000,
     };
     expect(intents[0]?.["reportsWaiting"]).toEqual([WAITING]);
+    // The intent's report list carries it too, in its state, for the row and the detail.
+    expect(intents[0]?.["reports"]).toEqual([
+      {
+        reportId: "rpt_http",
+        attemptId: "att_rpt",
+        state: "review_failed",
+        stage: "review",
+        count: null,
+        notes: null,
+        decidedBy: null,
+        needsOperator: false,
+        findingId: null,
+        submittedAt: 1_000,
+        updatedAt: 2_000,
+      },
+    ]);
     const goal = await read(
       await signedIn(`/targets/${targetId}/goals/${goalId}`),
     );

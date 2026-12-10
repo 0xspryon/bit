@@ -101,6 +101,7 @@ import {
   factChangeLines,
   factLines,
   type GivenFact,
+  sentBackReportLine,
   shownToolName,
 } from "@bit/contracts";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -3356,7 +3357,26 @@ const make = Effect.fnUntraced(function* (options?: {
       scope: "session",
       self: `attempt ${String(number === 0 ? attempts.length : number)}`,
     });
-    const notes = dismissed.map((each) => lateDismissalLine(each));
+    /*
+     * Its worker's reports that were sent back (findings loop F6b-2, F6b-1's hand-off gap):
+     * returned or dismissed, one thin line each, so the next worker does not submit the
+     * same report again. Said where the dismissed positives are, after the summary.
+     */
+    const sentBack = yield* Effect.orElseSucceed(
+      store.sentBackReportsOfSession(attempt.id),
+      () => [],
+    );
+    const notes = [
+      ...dismissed.map((each) => lateDismissalLine(each)),
+      ...sentBack.map((report) =>
+        sentBackReportLine({
+          reportId: report.reportId,
+          state: report.state === "dismissed" ? "dismissed" : "returned",
+          decidedBy: report.decidedBy,
+          notes: report.verdictReason,
+        }),
+      ),
+    ];
     const dismissedNote = notes.length === 0 ? undefined : notes.join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null

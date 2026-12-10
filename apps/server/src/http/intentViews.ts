@@ -20,8 +20,11 @@ import {
   type IntentMarkerView,
   type LinkedIntentView,
   type IntentWorker,
+  type IntentReportView,
+  MAX_REPORT_RETURNS,
   type Observation,
   type ObservationOutcome,
+  type ReportReviewFailedView,
 } from "@bit/contracts";
 import {
   inconclusiveReasonWords,
@@ -46,6 +49,7 @@ import {
   type ObservationStore,
   type StoredIntent,
 } from "../persistence/store";
+import type { StoredReport } from "../persistence/reportStore";
 import {
   attemptEndOf,
   attemptPill,
@@ -58,6 +62,43 @@ import {
 } from "../run/workerChain";
 
 type Store = ObservationStore["Service"];
+
+/**
+ * An intent's reports as the goal page carries them (findings loop F6b-2, A9b K3–K3c), in
+ * the order given: each returned or dismissed one numbered within its worker session ("1
+ * of 3"), and an acceptance after the last return numbered as that return.
+ */
+export const intentReportViews = (
+  reports: readonly StoredReport[],
+): IntentReportView[] => {
+  const returned = new Map<string, number>();
+  const dismissed = new Map<string, number>();
+  return reports.map((report) => {
+    const session = report.sessionAttemptId;
+    let count: number | null = null;
+    if (report.state === "returned") {
+      count = (returned.get(session) ?? 0) + 1;
+      returned.set(session, count);
+    } else if (report.state === "dismissed") {
+      count = (dismissed.get(session) ?? 0) + 1;
+      dismissed.set(session, count);
+    } else if (report.state === "accepted" && report.needsOperator)
+      count = MAX_REPORT_RETURNS;
+    return {
+      reportId: report.reportId,
+      attemptId: report.attemptId,
+      state: report.state,
+      stage: report.stage,
+      count,
+      notes: report.verdictReason,
+      decidedBy: report.decidedBy,
+      needsOperator: report.needsOperator,
+      findingId: report.findingId,
+      submittedAt: report.createdAt,
+      updatedAt: report.settledAt ?? report.updatedAt,
+    };
+  });
+};
 
 const OUTCOME_WORDS: Readonly<Record<string, string>> = {
   completed_positive: "Positive",
@@ -632,6 +673,24 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
     const defaults = new Map<string, Parameters<typeof effectiveChain>[1]>();
     const roundNumbers = new Map<string, number>();
     const ended = new Set<string>();
+    /*
+     * Each goal's reports, and those whose review failed (findings loop F6b-2; F6b-1
+     * review 1, n1): read once per goal, not once per intent.
+     */
+    const reports = new Map<string, readonly StoredReport[]>();
+    const reviewFailed = new Map<string, readonly ReportReviewFailedView[]>();
+    for (const goalId of goalIds) {
+      const targetId =
+        intents.find((intent) => intent.goalId === goalId)?.targetId ?? "";
+      reports.set(
+        goalId,
+        yield* Effect.orElseSucceed(store.reportsOfGoal(goalId), () => []),
+      );
+      reviewFailed.set(
+        goalId,
+        yield* store.reviewFailedReports(targetId, goalId),
+      );
+    }
     for (const goalId of goalIds) {
       const loaded = yield* Effect.option(store.loadGoal(goalId));
       if (
@@ -670,6 +729,12 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
           roundNumber: (roundId) => roundNumbers.get(roundId) ?? null,
           ended: ended.has(intent.goalId),
           usedBy: usedBy.get(intent.goalId)?.get(intent.intentId) ?? [],
+          reports: (reports.get(intent.goalId) ?? []).filter(
+            (report) => report.intentId === intent.intentId,
+          ),
+          reviewFailed: (reviewFailed.get(intent.goalId) ?? []).filter(
+            (report) => report.intentId === intent.intentId,
+          ),
         }),
       );
     }
@@ -687,6 +752,10 @@ const intentViewOf = (
     readonly ended?: boolean | undefined;
     /** The finding intents that build on this intent (findings loop F5). */
     readonly usedBy?: readonly string[] | undefined;
+    /** Its reports, oldest first (findings loop F6b-2). */
+    readonly reports?: readonly StoredReport[] | undefined;
+    /** Its reports whose review failed: read with the goal's (F6b-1 review 1, n1). */
+    readonly reviewFailed?: readonly ReportReviewFailedView[] | undefined;
   },
 ) =>
   Effect.gen(function* () {
@@ -731,10 +800,8 @@ const intentViewOf = (
     const constraintRules = yield* store.constraintRules(intent.targetId);
     const unchecked = triages.filter(holdsIntent);
     // Its reports whose review failed (findings loop F6b-1): the operator's to decide.
-    const reportsWaiting = (yield* store.reviewFailedReports(
-      intent.targetId,
-      intent.goalId,
-    )).filter((report) => report.intentId === intent.intentId);
+    const reportsWaiting = goal.reviewFailed ?? [];
+    const reports = intentReportViews(goal.reports ?? []);
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
     const held =
       intent.status === "open"
@@ -1137,6 +1204,7 @@ const intentViewOf = (
         ? {}
         : { triagePending: unchecked.map(triageView) }),
       ...(reportsWaiting.length === 0 ? {} : { reportsWaiting }),
+      ...(reports.length === 0 ? {} : { reports }),
       ...(intent.status === "open" &&
       events.filter((event) => LEAVE_KINDS.includes(event.kind as never)).at(-1)
         ?.kind === TRIAGE_HOLD_KIND

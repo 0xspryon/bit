@@ -217,6 +217,9 @@ export const AWAIT_REPORT_VERDICT_DESCRIPTION = [
   "  gave, and says why. Fix the evidence and submit again; after the third dismissal end",
   "  inconclusive with inconclusive_reason 'triage_dismissed'.",
   "- still_reviewing: no verdict yet. Call it again.",
+  "- with_operator: its review could not be completed and the operator decides it. Your",
+  "  part is done: end your attempt with verdict 'inconclusive' and inconclusive_reason",
+  "  'report_with_operator'. Do not submit it again.",
   "Calling it again after a verdict answers the same verdict.",
 ].join("\n");
 

@@ -41,7 +41,7 @@ import {
 import { ModelPill } from "./goalSettings";
 import { ModelOptionSelection } from "./modelOption";
 import { ObservationAssetLink, ObservationOutcome } from "./observation";
-import { ReportReviewFailedView } from "./reports";
+import { IntentReportView, ReportReviewFailedView } from "./reports";
 import { ObservationTriage, StoredCitedRequest, TriageView } from "./triage";
 
 /** Epoch milliseconds. `Schema.Finite` so NaN and Infinity are refused, not shipped. */
@@ -885,6 +885,11 @@ export const IntentView = Schema.Struct({
    * Accept or Return. Absent when none.
    */
   reportsWaiting: Schema.optionalKey(Schema.Array(ReportReviewFailedView)),
+  /**
+   * Every report of this intent, oldest first (findings loop F6b-2, A9b K3–K3c): the row
+   * says where the newest stands, and each attempt lists its own. Absent when none.
+   */
+  reports: Schema.optionalKey(Schema.Array(IntentReportView)),
   /**
    * An Open intent whose chain reached its end while a positive of it was unchecked: held
    * open by triage, which neither the loop nor Resume moves — only that positive's triage

@@ -38,6 +38,9 @@ export const InconclusiveReason = Schema.Literals([
   // An approved constraint forbids what the test needs (surface tree ST3b-2). On
   // `end_attempt` it travels with the constraint's id (`constraint_id`).
   "constraint_prohibited",
+  // The worker's report on a finding intent could not be reviewed and waits for the
+  // operator's decision (findings loop F6b-2, F6b-1 review 1 L4): the worker's part is done.
+  "report_with_operator",
   "other",
 ]);
 export type InconclusiveReason = typeof InconclusiveReason.Type;
@@ -62,6 +65,8 @@ export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
   triage_dismissed:
     "the triager dismissed this claim as a positive three times: the stored requests do not show it",
   constraint_prohibited: "an approved constraint forbids what the test needs",
+  report_with_operator:
+    "your report on a finding intent could not be reviewed and waits for the operator's decision; await_report_verdict answered with_operator",
   other: "none of the above; the free text must say what",
 };
 
@@ -76,6 +81,7 @@ export const INCONCLUSIVE_REASON_LABELS: Readonly<
   out_of_time: "Out of time",
   triage_dismissed: "Triage dismissed",
   constraint_prohibited: "Constraint prohibited",
+  report_with_operator: "Report with the operator",
   other: "Other",
 };
 
