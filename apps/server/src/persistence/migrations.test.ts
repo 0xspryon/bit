@@ -393,6 +393,7 @@ describe("a fresh database", () => {
       "planner_rounds",
       "report_runs",
       "report_submissions",
+      "report_wakes",
       "reports",
       "retired_prompt_edits",
       "round_drafts",
@@ -1485,6 +1486,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [52, "findings"],
       [53, "report_reviewer_role"],
       [54, "report_pipeline"],
+      [55, "report_wakes"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -3613,6 +3615,8 @@ describe("0033: a target's facts (findings loop F2)", () => {
         end_constraint_id: null,
         // 0048's: nor ended on an older version of a fact (0049 drops its other column).
         end_outdated_fact_id: null,
+        // 0055's: nor was it ever parked on a report.
+        parked_at: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -4015,6 +4019,8 @@ describe("0037: a session's compactions (findings loop PC)", () => {
         end_constraint_id: null,
         // 0048's, the same (0049 drops its other column).
         end_outdated_fact_id: null,
+        // 0055's: nor was it ever parked on a report.
+        parked_at: null,
       })),
     );
     expect(after.attempts.map((row) => row["wind_down_why"])).toEqual([
@@ -5237,6 +5243,8 @@ describe("0042: constraints (surface tree ST3b-2)", () => {
         end_constraint_id: null,
         // 0048's, which the whole chain adds after this migration (0049 drops its other).
         end_outdated_fact_id: null,
+        // 0055's: nor was it ever parked on a report.
+        parked_at: null,
       })),
     );
     expect(after.counts).toEqual([
@@ -6048,6 +6056,117 @@ describe("0054: the report pipeline (findings loop F6b-1)", () => {
     expect(after.otherStage).toBe("Success");
     expect(after.linked).toBe("Success");
     expect(after.linkedTwice).toBe("Failure");
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0055: a parked attempt and the verdict it is owed (findings loop F6c)", () => {
+  test("upgrading a 0054 database leaves every attempt unparked and every settled report without a wake, and the wake table's checks hold", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 55,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at,
+            kind, status)
+          VALUES ('i-1', 'g-1', 't', 'Question?', 1, 'finding', 'open')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at)
+          VALUES ('a-1', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 1)`;
+        // A report settled before the migration: returned, and never told.
+        yield* sql`INSERT INTO report_submissions (id, target_id, goal_id, intent_id,
+            attempt_id, session_attempt_id, operation_key, operation_id, caller_scope,
+            request_hash, claim, impact, limitations, marker_results, cited_requests,
+            body, proof_files, snapshot_folder, state, settled_at, created_at, updated_at)
+          VALUES ('rpt_old', 't', 'g-1', 'i-1', 'a-1', 'a-1', 'k-old', 'op', 's', 'h',
+            'Claim.', 'Impact.', 'None.', '[]', '[]', 'Body.', '[]', '/snap', 'returned',
+            8, 7, 8),
+           ('rpt_new', 't', 'g-1', 'i-1', 'a-1', 'a-1', 'k-new', 'op2', 's', 'h',
+            'Claim.', 'Impact.', 'None.', '[]', '[]', 'Body.', '[]', '/snap', 'returned',
+            9, 8, 9)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const refused = (statement: Effect.Effect<unknown, unknown>) =>
+          Effect.map(Effect.result(statement), (result) => result._tag);
+        const parked = yield* sql<{
+          parked_at: number | null;
+        }>`SELECT parked_at FROM attempts`;
+        const wakes = yield* sql<{ n: number }>`SELECT COUNT(*) AS n
+          FROM report_wakes`;
+        const wake = (
+          reportId: string,
+          verdict: string,
+          delivered: {
+            at?: number;
+            to?: string;
+            by?: string;
+          } = {},
+        ) =>
+          sql`INSERT INTO report_wakes (report_id, target_id, intent_id, attempt_id,
+              verdict, created_at, delivered_at, delivered_to_attempt_id, delivered_by)
+            VALUES (${reportId}, 't', 'i-1', 'a-1', ${verdict}, 9,
+              ${delivered.at ?? null}, ${delivered.to ?? null}, ${delivered.by ?? null})`;
+        const owed = yield* refused(wake("rpt_old", "returned"));
+        const twice = yield* refused(wake("rpt_old", "returned"));
+        const noSuchReport = yield* refused(wake("rpt_none", "returned"));
+        const notAVerdict = yield* refused(wake("rpt_new", "review_failed"));
+        const deliveredWithoutHow = yield* refused(
+          wake("rpt_new", "returned", { at: 10, to: "a-1" }),
+        );
+        const deliveredToNobody = yield* refused(
+          wake("rpt_new", "returned", { at: 10, by: "wake" }),
+        );
+        const unknownHow = yield* refused(
+          wake("rpt_new", "returned", { at: 10, to: "a-1", by: "notice" }),
+        );
+        const delivered = yield* refused(
+          wake("rpt_new", "returned", { at: 10, to: "a-1", by: "fresh" }),
+        );
+        const parkedNow = yield* refused(
+          sql`UPDATE attempts SET parked_at = 11 WHERE id = 'a-1'`,
+        );
+        return {
+          parked,
+          wakes: wakes[0]?.n,
+          owed,
+          twice,
+          noSuchReport,
+          notAVerdict,
+          deliveredWithoutHow,
+          deliveredToNobody,
+          unknownHow,
+          delivered,
+          parkedNow,
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.parked).toEqual([{ parked_at: null }]);
+    expect(after.wakes).toBe(0);
+    expect(after.owed).toBe("Success");
+    expect(after.twice).toBe("Failure");
+    expect(after.noSuchReport).toBe("Failure");
+    expect(after.notAVerdict).toBe("Failure");
+    expect(after.deliveredWithoutHow).toBe("Failure");
+    expect(after.deliveredToNobody).toBe("Failure");
+    expect(after.unknownHow).toBe("Failure");
+    expect(after.delivered).toBe("Success");
+    expect(after.parkedNow).toBe("Success");
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });
