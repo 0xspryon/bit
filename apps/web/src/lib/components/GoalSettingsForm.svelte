@@ -635,14 +635,20 @@
       submission, each in a fresh session. By default both use the highest Haiku
       model available, else the highest GLM Flash, else the first model of your
       first instance.
+      {#if !showGoalAgent}
+        <!-- A15 S2: when a change applies, said once under the heading. Goal defaults
+             (S1) are copied into new goals, so there is nothing running to say it of. -->
+        Applies to the next submission; one being checked keeps the agents it started
+        with.
+      {/if}
     </p>
     <div class="field">
       <div class="about">
         <h3>Triager</h3>
         <p>
-          Checks each positive a worker records against the proxy requests it
-          cites, while the worker waits. A change applies to the next positive:
-          one being checked keeps the triager it started with.
+          Checks a worker's positive against the requests it cites, while the
+          worker waits. It can dismiss a claim with its reason, up to three
+          times.
         </p>
       </div>
       <div class="control pills">
@@ -696,9 +702,8 @@
       <div class="about">
         <h3>Report reviewer</h3>
         <p>
-          Reviews each report a worker submits on a finding intent, after the
-          triager has checked its citations. A change applies to the next review
-          run: one under way keeps the reviewer it started with.
+          Checks every claim in a finding report against the proofs. It never
+          edits the report: it returns it to the worker with what is missing.
         </p>
       </div>
       <div class="control pills">
