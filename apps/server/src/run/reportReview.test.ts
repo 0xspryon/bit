@@ -624,6 +624,7 @@ describe("a report's review, in the background of its receipt", () => {
       expect(first).toMatchObject({
         answer: "returned",
         notes: "Impact: no proof that every invoice is readable.",
+        count: 1,
       });
       expect(first.next).toContain("The reviewer returned it");
       expect(each.recorder.registrations).toEqual([
@@ -646,7 +647,11 @@ describe("a report's review, in the background of its receipt", () => {
       const second = await each.submitted(each.report("op-2"));
       expect(second.reportId).not.toBe(receipt.reportId);
       const accepted = await each.awaited(second.reportId);
-      expect(accepted).toMatchObject({ answer: "accepted", findingId: "F-1" });
+      expect(accepted).toMatchObject({
+        answer: "accepted",
+        findingId: "F-1",
+        count: null,
+      });
       // The second review is told what the first returned.
       expect(each.recorder.prompts[3]).toContain(
         "Impact: no proof that every invoice is readable.",
@@ -686,6 +691,7 @@ describe("a report's review, in the background of its receipt", () => {
       expect(answer).toMatchObject({
         answer: "dismissed",
         notes: "185 answers 404 for Alice.",
+        count: 1,
       });
       expect(answer.next).toContain("dismissal 1 of 3");
       expect(each.recorder.registrations).toEqual([

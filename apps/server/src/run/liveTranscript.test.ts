@@ -2099,6 +2099,38 @@ describe("projecting live activity", () => {
     expect(opening.messageIds).toBeUndefined();
   });
 
+  test("a report's verdict notice sent to a worker is one line of bit's own, not a bubble; the other senders stay bubbles (F6b-2, A12 W7)", () => {
+    const notice = projectNarration(
+      narration(
+        {
+          _tag: "sent",
+          sender: "reports",
+          text: "The verdict for report rpt_12 is ready; call await_report_verdict.",
+          messageId: "m-rep",
+        },
+        { subject: { _tag: "attempt", attemptId: "att_1" } },
+      ),
+    ) as LiveItem;
+    expect([
+      notice.kind,
+      notice.headline,
+      notice.body,
+      notice.messageIds,
+    ]).toEqual([
+      "turn.other",
+      "bit",
+      "The verdict for report rpt_12 is ready; call await_report_verdict.",
+      ["m-rep"],
+    ]);
+    const bubble = projectNarration(
+      narration(
+        { _tag: "sent", sender: "facts", text: "Facts: x", messageId: "m-f" },
+        { subject: { _tag: "attempt", attemptId: "att_1" } },
+      ),
+    ) as LiveItem;
+    expect([bubble.kind, bubble.headline]).toEqual(["turn.operator", "Facts"]);
+  });
+
   test("a usage entry is a frame of its own, not a row in the transcript", () => {
     /*
      * A measurement about the session rather than a turn in it. If this were an item it

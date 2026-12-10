@@ -58,6 +58,7 @@
     type WriteState,
   } from "../chat";
   import { IconAngleRight, IconClock } from "../icons";
+  import { reportToolRow } from "../reportRows";
   import AttachmentChips from "./AttachmentChips.svelte";
   import Markdown from "./Markdown.svelte";
   import MarkedText from "./MarkedText.svelte";
@@ -403,13 +404,15 @@
       of them are a block: they are the "what it did" half of the thread.
     -->
     {@const call = proposedBy ?? (item.kind === "tool.call" ? item : null)}
-    {@const answer = resultLine(
-      result ?? (item.kind === "tool.result" ? item : null),
-    )}
+    {@const report = reportToolRow(call, result)}
+    {@const answer =
+      report?.answer ??
+      resultLine(result ?? (item.kind === "tool.result" ? item : null))}
     <li
       class="block"
       data-origin={item.origin}
       data-write={write ?? ""}
+      data-report-row={report === undefined ? undefined : report.tone}
       title={call?.callId == null ? undefined : `call ${call.callId}`}
     >
       <span class="visually-hidden">{item.origin}</span>
@@ -419,7 +422,15 @@
           call === null && item.kind !== "tool.result" && "one-line",
         ]}
       >
-        {#if call !== null}
+        {#if call !== null && report !== undefined}
+          <!-- A report call, by what it did (findings loop F6b-2, A12 W7). -->
+          <span class={["report-title", report.tone]}
+            ><MarkedText text={report.title} /></span
+          >
+          <span class="report-tool"
+            >{shownToolName(call.toolName ?? call.tool ?? call.headline)}</span
+          >
+        {:else if call !== null}
           <MarkedText text={callSignature(call)} code />
         {:else if item.kind === "tool.result"}
           <MarkedText
@@ -462,6 +473,12 @@
             ><MarkedText text={item.headline} code /></span
           >
         </div>
+      {/if}
+      {#if report?.quote != null}
+        <!-- The reviewer's notes or the triager's reason, quoted in full: what the worker was told. -->
+        <blockquote class="report-quote" data-part="report-notes">
+          <MarkedText text={report.quote} />
+        </blockquote>
       {/if}
       {#if critical !== undefined}
         <div class="critical-line">
@@ -1249,5 +1266,32 @@
   }
   .critical-line .decision.waiting {
     color: var(--state-fg-warning);
+  }
+  /* A report call's row (F6b-2, A12 W7): what it did, then the tool's name, quiet. */
+  .report-title {
+    color: var(--text-base);
+    font: 500 12.5px/18px var(--font-sans);
+  }
+  .report-title.warning {
+    color: var(--state-fg-warning);
+  }
+  .report-title.success {
+    color: var(--state-fg-success);
+  }
+  .report-tool {
+    margin-left: 6px;
+    color: var(--text-faint);
+    font: 400 11px/16px var(--font-mono);
+  }
+  .report-quote {
+    margin: 4px 0 2px;
+    padding: 6px 10px;
+    border-left: 2px solid var(--state-border-warning);
+    border-radius: 0 4px 4px 0;
+    background: var(--bg-deep);
+    color: var(--text-base);
+    font: 400 12.5px/18px var(--font-sans);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -185,7 +185,7 @@ import {
   attemptStopMessage,
   constraintNoticeBubble,
   constraintsChangedMessage,
-  reportNoticeBubble,
+  reportNoticeLine,
   reportVerdictNoticeMessage,
   factNoticeBubble,
   workerFactsChangedMessage,
@@ -6809,7 +6809,7 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* publishSent(
             held,
             "reports",
-            reportNoticeBubble(input.reportId),
+            reportNoticeLine(input.reportId),
             messageId,
           );
           return true;

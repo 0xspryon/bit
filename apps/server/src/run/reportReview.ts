@@ -352,12 +352,18 @@ type StageRun =
 export const verdictAnswerOf = (
   report: StoredReport,
   dismissals: number,
+  /** Which return or dismissal of its session it is; null when it is neither. */
+  count: number | null = null,
 ): ReportVerdictAnswer => {
   const base = {
     reportId: report.reportId,
     state: report.state,
     notes: report.verdictReason,
     findingId: report.findingId,
+    count:
+      report.state === "returned" || report.state === "dismissed"
+        ? count
+        : null,
   };
   switch (report.state) {
     case "accepted":
@@ -1048,21 +1054,27 @@ export const reportReviewLayer = (options?: {
       /** The answer for a report as it stands, and its worker marked told when settled. */
       const answerFor = (report: StoredReport) =>
         Effect.gen(function* () {
-          const dismissals =
-            report.state === "dismissed"
+          // Its session's reports sent back the same way, oldest first: how many
+          // dismissals it has had, and which one — or which return — this is.
+          const peers =
+            report.state === "dismissed" || report.state === "returned"
               ? (yield* withStore(report.targetId, (store) =>
                   store.reportsOfIntent(report.intentId),
                 )).filter(
                   (each) =>
                     each.sessionAttemptId === report.sessionAttemptId &&
-                    each.state === "dismissed",
-                ).length
-              : 0;
+                    each.state === report.state,
+                )
+              : [];
+          const dismissals = report.state === "dismissed" ? peers.length : 0;
+          const at = peers.findIndex(
+            (each) => each.reportId === report.reportId,
+          );
           if (SETTLED.includes(report.state))
             yield* withStore(report.targetId, (store) =>
               store.markReportTold(report.reportId),
             );
-          return verdictAnswerOf(report, dismissals);
+          return verdictAnswerOf(report, dismissals, at < 0 ? null : at + 1);
         });
 
       const awaitVerdict: ReportReview["Service"]["awaitVerdict"] = (

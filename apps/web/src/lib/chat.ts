@@ -47,6 +47,7 @@ import type {
 import { shownToolName } from "@bit/contracts";
 import { NARRATION_FIELD_MAX, QUESTION_TOOL_NAMES } from "@bit/contracts";
 import { dispositionLabel } from "./goalFormat";
+import { REPORT_TOOLS } from "./reportRows";
 
 /**
  * Readable text for the kinds this build knows, from `LIVE_ITEM_KINDS`.
@@ -1049,6 +1050,9 @@ export type ThreadEntry =
  */
 const isToolRow = (row: ChatRow): boolean =>
   criticalRequestOf(row) === undefined &&
+  // A worker's report calls are rows of their own (findings loop F6b-2, A12 W7): the
+  // receipt and each verdict are what the operator reads the stream for.
+  !(row.item.kind === "tool.call" && REPORT_TOOLS.has(toolRowName(row))) &&
   (row.proposedBy !== null ||
     row.item.kind === "tool.call" ||
     row.item.kind === "tool.result");

@@ -15,6 +15,8 @@ import {
   endAttemptReminderMessage,
   goalAgentWorkerMessage,
   operatorWorkerMessage,
+  reportNoticeLine,
+  reportVerdictNoticeMessage,
   taskReadyMessage,
   wrapBitMessage,
 } from "@bit/prompts";
@@ -190,6 +192,33 @@ describe("an attempt the harness still holds", () => {
     ]);
     expect(constraintNoticeBubble(lines)).toBe(
       "Constraints: Now applies to you:\nOn the whole target:\n- [con_new · policy] No DELETE.",
+    );
+  });
+
+  test("a report's verdict notice is one line of bit's own, the line the live stream drew, never a bubble (F6b-2, A12 W7)", async () => {
+    const answer = await read({}, () =>
+      Effect.succeed([
+        {
+          type: "assistant",
+          text: "Checking the pdf route.",
+          error: undefined,
+        },
+        {
+          type: "user",
+          text: reportVerdictNoticeMessage("rpt_12"),
+          error: undefined,
+          messageIds: ["m-rep"],
+        },
+      ]),
+    );
+    expect(
+      answer.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([
+      "turn.reply|Reply|Checking the pdf route.",
+      `turn.other|bit|${reportNoticeLine("rpt_12")}`,
+    ]);
+    expect(reportNoticeLine("rpt_12")).toBe(
+      "The verdict for report rpt_12 is ready; call await_report_verdict.",
     );
   });
 

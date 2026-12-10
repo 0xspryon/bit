@@ -79,6 +79,7 @@ const standIn = Layer.succeed(
           state: "returned",
           notes: "Export the response as a proof.",
           findingId: null,
+          count: 1,
           next: "Fix it and submit again.",
         };
       }),
@@ -381,6 +382,7 @@ describe("the worker's report tools", () => {
       verdict: "returned",
       notes: "Export the response as a proof.",
       finding_id: null,
+      count: 1,
     });
     expect(awaited).toEqual(["rpt_standin"]);
   });

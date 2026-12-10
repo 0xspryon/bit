@@ -1,0 +1,493 @@
+/**
+ * A finding intent's worker transcript (findings loop F6b-2, A12 W7, W8).
+ *
+ * What only a rendered page can show: `submit_report` as what it submitted with its
+ * receipt; each `await_report_verdict` as its own row, never folded into "Ran N commands",
+ * named by what it answered — still reviewing, returned with the reviewer's notes quoted,
+ * accepted as F-n, with the operator — the verdict notice as one quiet line of bit's own;
+ * and the end_attempt card on a finding intent: Result in place of Verdict, Confirmed
+ * linking the finding, ∅ Not confirmed with its markers, Inconclusive with its reason.
+ *
+ * Strings only: never a node or an array of nodes in an assertion (AGENTS.md).
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+
+import type {
+  AttemptNarration,
+  IntentAttemptView,
+  IntentReportView,
+  IntentView,
+  LiveItem,
+} from "@bit/contracts";
+
+import { App } from "../../src/lib/app.svelte";
+import Target from "../../src/lib/screens/Target.svelte";
+import TitleBar from "../../src/lib/components/TitleBar.svelte";
+import { applyPlace, parsePath } from "../../src/lib/place";
+import { FakeCountdown } from "../fakeCountdown";
+import {
+  FakeServer,
+  attemptNarration,
+  AT,
+  goalView,
+  intentView,
+  ok,
+  replayItem,
+} from "../fakeServer";
+import { mountInto, settle, type Mounted } from "./dom";
+
+let mounted: Mounted[] = [];
+afterEach(() => {
+  for (const each of mounted) each.destroy();
+  mounted = [];
+});
+
+const ATTEMPT = "att_7";
+const LINK = "/t/acme-corp/goals/goal_1/intents/intent-1/attempts/att_7";
+const CLAIM =
+  "Any signed-in customer can read another account's invoice by its id";
+
+const words = (node: Element | null | undefined): string =>
+  (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+const page = () => document.querySelector(".attempt-page");
+const thread = (): string => words(page()?.querySelector("ol.groups"));
+
+const attemptOf = (
+  over: Partial<IntentAttemptView> = {},
+): IntentAttemptView => ({
+  attemptId: ATTEMPT,
+  number: 2,
+  status: "running",
+  chainIndex: 1,
+  pill: { harness: null, model: "claude-haiku-4-5", thinking: null },
+  definitionId: "worker",
+  harnessSessionId: "ses_1",
+  startedAt: AT - 120_000,
+  endedAt: null,
+  result: null,
+  observationCount: 0,
+  conditions: "",
+  handoff: null,
+  stop: null,
+  failure: null,
+  resumedFrom: null,
+  startRefusal: null,
+  steers: [],
+  goalMessages: [],
+  criticalRequests: [],
+  ...over,
+});
+
+const MARKERS: NonNullable<IntentView["markers"]> = [
+  {
+    id: "P1",
+    kind: "present",
+    text: "Response contains another account's invoice id",
+  },
+  { id: "A1", kind: "absent", text: "No 403, 404 or error body" },
+  {
+    id: "N1",
+    kind: "negative_control",
+    text: "Own account returns 200, logged out returns 401",
+  },
+];
+
+const arrived = async (input: {
+  readonly items?: readonly LiveItem[];
+  readonly attempt?: Partial<IntentAttemptView>;
+  readonly reports?: readonly IntentReportView[];
+}): Promise<void> => {
+  const fake = new FakeServer();
+  fake.onAttemptNarration = () =>
+    ok(
+      attemptNarration({
+        attemptId: ATTEMPT,
+        goalId: "goal_1",
+        intentId: "intent-1",
+        source: "harness",
+        ephemeral: true,
+        note: "From Claude Code.",
+        items: [
+          ...(input.items ?? [
+            replayItem(
+              1,
+              "turn.reply",
+              "Accepted as F-6. Ending the attempt.",
+              {
+                attemptId: ATTEMPT,
+                at: AT - 1_000,
+              },
+            ),
+          ]),
+        ],
+      } satisfies Partial<AttemptNarration>),
+    );
+  fake.onGoals = () =>
+    ok({ goals: [goalView({ goalId: "goal_1", status: "running" })] });
+  fake.onIntents = () =>
+    ok({
+      intents: [
+        intentView({
+          intentId: "intent-1",
+          question: CLAIM,
+          kind: "finding",
+          markers: MARKERS,
+          status: "claimed",
+          attempts: 2,
+          attemptList: [attemptOf(input.attempt)],
+          reports: [...(input.reports ?? [])],
+        }),
+      ],
+    });
+  const app = new App(fake, new FakeCountdown());
+  app.password = "correct-horse";
+  await app.connect();
+  mounted.push(mountInto(TitleBar, { app }));
+  mounted.push(mountInto(Target, { app }));
+  await settle();
+  await applyPlace(app, parsePath(LINK));
+  await settle();
+  await settle();
+};
+
+const call = (
+  n: number,
+  tool: string,
+  input: unknown,
+  callId: string,
+): LiveItem =>
+  replayItem(n, "tool.call", "", {
+    attemptId: ATTEMPT,
+    at: AT + n * 1_000,
+    tool: `mcp__bit-worker__${tool}`,
+    toolName: tool,
+    callId,
+    input: JSON.stringify(input),
+  });
+const answer = (n: number, callId: string, output: unknown): LiveItem =>
+  replayItem(n, "tool.result", "", {
+    attemptId: ATTEMPT,
+    at: AT + n * 1_000,
+    callId,
+    outcome: "ok",
+    output: JSON.stringify(output),
+  });
+
+const SUBMIT = {
+  operation_id: "op-1",
+  claim: CLAIM,
+  impact: "Every invoice.",
+  limitations: "None.",
+  marker_results: [
+    { marker: "P1", result: "observed", request_ids: ["req-5010"] },
+    { marker: "A1", result: "observed", request_ids: ["req-5011"] },
+    { marker: "N1", result: "observed", request_ids: ["req-5012"] },
+  ],
+  cited_requests: ["req-5010", "req-5011", "req-5012"],
+  report_body: "## Steps",
+  proof_paths: [
+    "proofs/req-5010.http",
+    "proofs/req-5011.http",
+    "proofs/req-5012.http",
+  ],
+};
+const verdict = (over: Record<string, unknown>) => ({
+  report_id: "rpt_12",
+  verdict: "still_reviewing",
+  state: "reviewing",
+  notes: null,
+  finding_id: null,
+  count: null,
+  next: "No verdict yet.",
+  ...over,
+});
+
+/** The rows of the stream that are report calls, as their words. */
+const reportRows = (): string[] =>
+  [...(page()?.querySelectorAll("[data-report-row]") ?? [])].map((row) =>
+    words(row.querySelector(".sig")),
+  );
+
+describe("a finding intent's report in the worker transcript (A12 W7)", () => {
+  test("submit_report is what it submitted with its receipt; each await is its own row, by what it answered", async () => {
+    await arrived({
+      items: [
+        call(1, "submit_report", SUBMIT, "c-sub"),
+        answer(2, "c-sub", {
+          report_id: "rpt_12",
+          state: "received",
+          replayed: false,
+          next: "Call await_report_verdict.",
+        }),
+        call(3, "await_report_verdict", { report_id: "rpt_12" }, "c-w1"),
+        answer(4, "c-w1", verdict({})),
+        call(5, "await_report_verdict", { report_id: "rpt_12" }, "c-w2"),
+        answer(
+          6,
+          "c-w2",
+          verdict({
+            verdict: "returned",
+            state: "returned",
+            count: 1,
+            notes:
+              "The report says every invoice route is affected, but the proofs only show GET /api/v2/invoices/{id}.",
+            next: "The reviewer returned it with the notes below.",
+          }),
+        ),
+        replayItem(7, "turn.reply", "Fair. Narrowing the claim.", {
+          attemptId: ATTEMPT,
+          at: AT + 7_000,
+        }),
+        call(8, "submit_report", { ...SUBMIT, operation_id: "op-2" }, "c-sub2"),
+        answer(9, "c-sub2", {
+          report_id: "rpt_13",
+          state: "received",
+          replayed: false,
+          next: "Call await_report_verdict.",
+        }),
+        call(10, "await_report_verdict", { report_id: "rpt_13" }, "c-w3"),
+        answer(
+          11,
+          "c-w3",
+          verdict({
+            report_id: "rpt_13",
+            verdict: "accepted",
+            state: "accepted",
+            finding_id: "F-6",
+            next: "bit stored it as finding F-6.",
+          }),
+        ),
+      ],
+    });
+    expect(reportRows()).toEqual([
+      "Submitted the report · 3 markers · cites req-5010, req-5011, req-5012 · 3 proof files submit_report",
+      "Waited for the verdict on rpt_12 await_report_verdict",
+      "rpt_12 returned by the reviewer · 1 of 3 await_report_verdict",
+      "Submitted the report · 3 markers · cites req-5010, req-5011, req-5012 · 3 proof files submit_report",
+      "rpt_13 accepted · stored as F-6, revision 1 await_report_verdict",
+    ]);
+    const said = thread();
+    expect(said).toContain(
+      "→ Received · report rpt_12 · triage and review started.",
+    );
+    expect(said).toContain("→ Still reviewing.");
+    expect(said).toContain(
+      "→ Accepted. The finding and its report are stored; end the attempt.",
+    );
+    // The reviewer's notes, quoted in full, under the return.
+    expect(words(page()?.querySelector('[data-part="report-notes"]'))).toBe(
+      "The report says every invoice route is affected, but the proofs only show GET /api/v2/invoices/{id}.",
+    );
+    // Never folded into "Ran N commands".
+    expect(said).not.toContain("Ran 1 command");
+    expect(said).not.toContain("Ran 2 commands");
+  });
+
+  test("a dismissal is the triager's, n of 3; a review that failed leaves it with the operator", async () => {
+    await arrived({
+      items: [
+        call(1, "await_report_verdict", { report_id: "rpt_12" }, "c-w1"),
+        answer(
+          2,
+          "c-w1",
+          verdict({
+            verdict: "dismissed",
+            state: "dismissed",
+            count: 2,
+            notes: "req-5011 shows a 403.",
+          }),
+        ),
+        replayItem(3, "turn.reply", "Fixing it.", {
+          attemptId: ATTEMPT,
+          at: AT + 3_000,
+        }),
+        call(4, "await_report_verdict", { report_id: "rpt_14" }, "c-w2"),
+        answer(
+          5,
+          "c-w2",
+          verdict({
+            report_id: "rpt_14",
+            verdict: "with_operator",
+            state: "review_failed",
+          }),
+        ),
+      ],
+    });
+    expect(reportRows()).toEqual([
+      "rpt_12 dismissed by the triager · 2 of 3 await_report_verdict",
+      "rpt_14 is with the operator · its check could not be completed await_report_verdict",
+    ]);
+    expect(
+      page()
+        ?.querySelector(
+          '[data-report-row="warning"] [data-part="report-notes"]',
+        )
+        ?.textContent?.trim(),
+    ).toBe("req-5011 shows a 403.");
+    expect(thread()).toContain(
+      "→ Your part is done: end the attempt Inconclusive, report with the operator.",
+    );
+  });
+
+  test("a call still waiting says so; a refused one keeps the server's failure line", async () => {
+    await arrived({
+      items: [
+        call(1, "submit_report", SUBMIT, "c-sub"),
+        replayItem(2, "tool.result", "", {
+          attemptId: ATTEMPT,
+          at: AT + 2_000,
+          callId: "c-sub",
+          outcome: "failed",
+          output:
+            '{"_tag":"ReportToolRefused","reason":"invalid","detail":"proofs/ is a link"}',
+        }),
+        call(3, "await_report_verdict", { report_id: "rpt_12" }, "c-w1"),
+      ],
+    });
+    expect(reportRows()).toEqual([
+      "Submitted the report · 3 markers · cites req-5010, req-5011, req-5012 · 3 proof files submit_report",
+      "Waiting for the verdict on rpt_12 await_report_verdict",
+    ]);
+    expect(thread()).toContain("→ failed: ");
+    expect(thread()).toContain("proofs/ is a link");
+  });
+
+  test("the verdict notice is one quiet line of bit's own, not a bubble", async () => {
+    await arrived({
+      items: [
+        replayItem(
+          1,
+          "turn.other",
+          "The verdict for report rpt_12 is ready; call await_report_verdict.",
+          {
+            attemptId: ATTEMPT,
+            headline: "bit",
+            at: AT + 1_000,
+          },
+        ),
+      ],
+    });
+    expect(thread()).toContain(
+      "bit The verdict for report rpt_12 is ready; call await_report_verdict.",
+    );
+    expect(page()?.querySelector(".bubble")).toBeNull();
+  });
+});
+
+describe("end_attempt on a finding intent (A12 W8)", () => {
+  const ended = (over: Partial<NonNullable<IntentAttemptView["end"]>>) => ({
+    status: "succeeded" as const,
+    endedAt: AT,
+    end: {
+      verdict: "positive" as const,
+      reason: "Accepted as F-6.",
+      summary: null,
+      at: AT,
+      ...over,
+    },
+  });
+  const card = (): string => words(page()?.querySelector(".end-card"));
+
+  test("confirmed: Result Confirmed, the finding it made linked, each marker with what was seen", async () => {
+    await arrived({
+      attempt: {
+        ...ended({
+          markerResults: [
+            {
+              marker: "P1",
+              result: "observed",
+              note: "invoice 4471 as account B returns 200 with account A's invoice id",
+            },
+            {
+              marker: "N1",
+              result: "observed",
+              note: "own 200, logged out 401",
+            },
+          ],
+        }),
+        result: "positive",
+      },
+      reports: [
+        {
+          reportId: "rpt_13",
+          attemptId: ATTEMPT,
+          state: "accepted",
+          stage: "review",
+          count: null,
+          notes: null,
+          decidedBy: "reviewer",
+          needsOperator: false,
+          findingId: "F-6",
+          submittedAt: AT - 60_000,
+          updatedAt: AT - 30_000,
+        },
+      ],
+    });
+    expect(card()).toContain("Result + Confirmed");
+    expect(card()).not.toContain("Verdict");
+    expect(words(page()?.querySelector('[data-part="end-finding"]'))).toBe(
+      `F-6 · ${CLAIM} · revision 1 · report rpt_13 · Accepted by the reviewer`,
+    );
+    expect(
+      page()
+        ?.querySelector('[data-part="end-finding"] a')
+        ?.getAttribute("href"),
+    ).toBe("/t/acme-corp/findings/F-6");
+    expect(
+      [...(page()?.querySelectorAll("[data-part='end-markers'] li") ?? [])].map(
+        (each) => words(each),
+      ),
+    ).toEqual([
+      "Present Response contains another account's invoice id + Seen: invoice 4471 as account B returns 200 with account A's invoice id",
+      "Negative control Own account returns 200, logged out returns 401 + Held: own 200, logged out 401",
+    ]);
+  });
+
+  test("not confirmed is ∅, never −, with its markers and the worker's reason", async () => {
+    await arrived({
+      attempt: {
+        ...ended({
+          verdict: "negative",
+          result: "markers_absent",
+          reason: "Twelve requests all came back 404.",
+          summary: "Nothing to carry on.",
+          markerResults: [
+            {
+              marker: "P1",
+              result: "not_observed",
+              note: "every request returned 404",
+            },
+          ],
+        }),
+        result: "negative",
+      },
+    });
+    expect(card()).toContain("Result ∅ Not confirmed");
+    expect(card()).toContain(
+      "Present Response contains another account's invoice id ∅ Not seen: every request returned 404",
+    );
+    expect(card()).toContain("Reason Twelve requests all came back 404.");
+    expect(page()?.querySelector('[data-part="end-finding"]')).toBeNull();
+  });
+
+  test("inconclusive shows its typed reason as a chip, then the worker's words and the handoff summary", async () => {
+    await arrived({
+      attempt: {
+        ...ended({
+          verdict: "inconclusive",
+          result: "inconclusive",
+          inconclusiveReason: "report_with_operator",
+          reason: "Report rpt_14 waits for the operator.",
+          summary: "The report is with the operator.",
+        }),
+        result: "inconclusive",
+      },
+    });
+    expect(card()).toContain(
+      "Result ? Inconclusive Reason ? Report with the operator Report rpt_14 waits for the operator.",
+    );
+    expect(card()).toContain(
+      "Handoff summary · for the next worker The report is with the operator.",
+    );
+  });
+});

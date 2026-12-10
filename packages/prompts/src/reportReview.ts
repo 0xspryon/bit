@@ -234,9 +234,10 @@ export const reportVerdictNoticeMessage = (reportId: string): string =>
     framing: reportVerdictNotice(neutraliseTag(reportId)),
   });
 
-/** Who a report's verdict notice is from, as the worker's transcript draws its bubble. */
-export const REPORT_NOTICE_SENDER = "Reports";
-
-/** The bubble a report's verdict notice is drawn as, live and on replay. */
-export const reportNoticeBubble = (reportId: string): string =>
-  `${REPORT_NOTICE_SENDER}: ${reportVerdictNotice(neutraliseTag(reportId))}`;
+/**
+ * A report's verdict notice as the worker's transcript draws it, live and on replay: one
+ * quiet line of bit's own (findings loop F6b-2, A12 W7), never a message bubble — the
+ * verdict itself only ever arrives as await_report_verdict's result.
+ */
+export const reportNoticeLine = (reportId: string): string =>
+  reportVerdictNotice(neutraliseTag(reportId));

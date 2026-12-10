@@ -104,6 +104,8 @@ export const AwaitReportVerdictResult = Schema.Struct({
   /** The reviewer's or operator's notes, or the triager's reason for a dismissal. */
   notes: Schema.NullOr(Schema.String),
   finding_id: Schema.NullOr(Schema.String),
+  /** Which return or dismissal of your session this is, 1 to 3; null otherwise. */
+  count: Schema.NullOr(Schema.Int),
   next: Schema.String,
 });
 
@@ -222,6 +224,7 @@ export const reportHandlers = Effect.gen(function* () {
         state: answer.state,
         notes: answer.notes,
         finding_id: answer.findingId,
+        count: answer.count,
         next: answer.next,
       };
     }),
