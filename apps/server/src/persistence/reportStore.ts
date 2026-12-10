@@ -323,6 +323,27 @@ export interface PendingReport {
   readonly decided: boolean;
 }
 
+/** A verdict's wake as the goal page reads it (findings loop F6c): delivered or still owed. */
+export interface ReportWake {
+  readonly reportId: string;
+  readonly verdict: "accepted" | "returned" | "dismissed";
+  /** The attempt whose worker got it, or null while it is owed. */
+  readonly deliveredTo: string | null;
+  readonly deliveredBy: "await" | "wake" | "fresh" | null;
+}
+
+/** A verdict bit owes a worker (findings loop F6c, `report_wakes`). */
+export interface OwedWake {
+  readonly reportId: string;
+  readonly targetId: string;
+  readonly intentId: string;
+  readonly goalId: string;
+  /** The attempt owed it when the verdict landed: the parked one, else the submitter. */
+  readonly attemptId: string;
+  readonly verdict: "accepted" | "returned" | "dismissed";
+  readonly createdAt: number;
+}
+
 /** The text a run reads when the server stopped while it ran. */
 export const REPORT_RUN_STOPPED_BY_SERVER =
   "The server stopped while the check ran.";
@@ -854,24 +875,6 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
   );
 
   /**
-   * The returned and dismissed reports of an attempt's worker session, oldest first
-   * (findings loop F6b-2, F6b-1's hand-off gap): what the next worker's hand-off names, one
-   * line each, so it does not resubmit a report that was already sent back.
-   */
-  const sentBackReportsOfSession = Effect.fn(
-    "ObservationStore.sentBackReportsOfSession",
-  )(function* (attemptId: string) {
-    const chain = yield* query(deps.sessionAttempts(attemptId));
-    const rows = yield* query(
-      sql<ReportRow>`SELECT * FROM report_submissions
-          WHERE attempt_id IN ${sql.in(chain)}
-            AND state IN ('returned', 'dismissed')
-          ORDER BY created_at, id`,
-    );
-    return rows.map(reportOf);
-  });
-
-  /**
    * The accepted report an intent has not completed on yet, or `undefined`: what confirms
    * a finding intent when its chain's step runs (F6b-2 review 1, M2).
    *
@@ -1096,21 +1099,37 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
               ? `report ${inFlight[0].id} of this intent is waiting for the operator, whose review failed. ${NOT_RECORDED}: call await_report_verdict with report_id '${inFlight[0].id}' and wait for the decision`
               : `report ${inFlight[0].id} of this intent is still under review. ${NOT_RECORDED}: call await_report_verdict with report_id '${inFlight[0].id}' for its verdict before you submit again`,
           );
+        /*
+         * One accepted report per run of the intent, **whoever submitted it** (F6c; F6b-2
+         * review 2, L1): the guard reads the intent, not this worker's session, so a second
+         * worker on the intent cannot store a second finding for the one claim. "Per run"
+         * as the chain's step reads it (`acceptedReportOfIntent`): an acceptance the intent
+         * already completed on belongs to its earlier life, and a Reopen starts over.
+         */
         const counts = yield* sql<{
           accepted: string | null;
+          accepted_session: string | null;
           dismissed: number;
-        }>`SELECT
-              (SELECT id FROM report_submissions
-                WHERE session_attempt_id = ${sessionAttemptId} AND state = 'accepted'
-                LIMIT 1) AS accepted,
+        }>`SELECT accepted.id AS accepted,
+              accepted.session_attempt_id AS accepted_session,
               (SELECT COUNT(*) FROM report_submissions
                 WHERE session_attempt_id = ${sessionAttemptId}
-                  AND state = 'dismissed') AS dismissed`;
+                  AND state = 'dismissed') AS dismissed
+            FROM (SELECT 1) LEFT JOIN report_submissions AS accepted
+              ON accepted.id = (SELECT id FROM report_submissions
+                WHERE intent_id = ${caller.intentId} AND state = 'accepted'
+                  AND settled_at > COALESCE(
+                    (SELECT MAX(recorded_at) FROM events
+                      WHERE subject_id = ${caller.intentId}
+                        AND kind = 'intent.completed'), 0)
+                ORDER BY settled_at DESC, id DESC LIMIT 1)`;
         const accepted = counts[0]?.accepted ?? null;
         if (accepted !== null)
           return yield* refuse(
             "already_accepted",
-            `your report ${accepted} was accepted and its finding stored. ${NOT_RECORDED}: end your attempt with end_attempt, verdict 'positive'`,
+            counts[0]?.accepted_session === sessionAttemptId
+              ? `your report ${accepted} was accepted and its finding stored. ${NOT_RECORDED}: end your attempt with end_attempt, verdict 'positive'`
+              : `report ${accepted} of this intent, submitted by an earlier worker, was already accepted and its finding stored: the claim is confirmed. ${NOT_RECORDED}: end your attempt with end_attempt, verdict 'positive'`,
           );
         if (Number(counts[0]?.dismissed ?? 0) >= MAX_REPORT_DISMISSALS)
           return yield* refuse(
@@ -1501,8 +1520,33 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
       },
       how.at,
     );
+    yield* oweWake(row, "accepted", how.at);
     return findingId;
   });
+
+  /**
+   * Records the verdict bit now owes a worker (findings loop F6c, `report_wakes`), **in the
+   * transaction that settles the report** — so a server that stops between the verdict and
+   * its delivery finds the debt at its next start. The attempt owed it is the one parked on
+   * the intent when the verdict lands, else the one that submitted the report.
+   */
+  const oweWake = (
+    row: ReportRow,
+    verdict: "accepted" | "returned" | "dismissed",
+    at: number,
+  ) =>
+    sql`INSERT OR IGNORE INTO report_wakes (
+        report_id, target_id, intent_id, attempt_id, verdict, created_at
+      ) VALUES (
+        ${row.id}, ${row.target_id}, ${row.intent_id},
+        COALESCE(
+          (SELECT attempts.id FROM intents
+            JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
+            WHERE intents.id = ${row.intent_id} AND intents.status = 'claimed'
+              AND attempts.parked_at IS NOT NULL AND attempts.status <> 'running'),
+          ${row.attempt_id}),
+        ${verdict}, ${at}
+      )`;
 
   /** Settles a report on a verdict that is not acceptance: dismissed or returned. */
   const settleInTx = Effect.fnUntraced(function* (
@@ -1525,6 +1569,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
       { decidedBy: how.decidedBy, reason: how.reason },
       how.at,
     );
+    yield* oweWake(row, how.state, how.at);
   });
 
   /** Fails a report's review: it waits for the operator. */
@@ -1796,30 +1841,176 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
 
   /* ── Telling the worker ────────────────────────────────────────────────── */
 
-  /** The worker was answered the verdict by `await_report_verdict`. First time only. */
-  const markReportTold = Effect.fn("ObservationStore.markReportTold")(
-    function* (reportId: string) {
+  /**
+   * Which rows of `report_wakes` are still owed, as SQL over the alias `wakes`: undelivered
+   * — and, for an acceptance, not older than the intent's last completion. An accepted
+   * report that completed its intent is finished business: nobody is woken for it, and a
+   * Reopen starts the intent over without it (as {@link acceptedReportOfIntent} reads it).
+   * A return or a dismissal stays owed until a worker of the intent has it.
+   */
+  const OWED = sql.literal(`wakes.delivered_at IS NULL
+    AND (wakes.verdict <> 'accepted' OR wakes.created_at > COALESCE(
+      (SELECT MAX(events.recorded_at) FROM events
+        WHERE events.subject_id = wakes.intent_id
+          AND events.kind = 'intent.completed'), 0))`);
+
+  const owedWakeOf = (row: {
+    report_id: string;
+    target_id: string;
+    intent_id: string;
+    goal_id: string;
+    attempt_id: string;
+    verdict: string;
+    created_at: number;
+  }): OwedWake => ({
+    reportId: row.report_id,
+    targetId: row.target_id,
+    intentId: row.intent_id,
+    goalId: row.goal_id,
+    attemptId: row.attempt_id,
+    verdict: row.verdict as OwedWake["verdict"],
+    createdAt: Number(row.created_at),
+  });
+
+  /**
+   * The verdicts an intent's next worker is owed, oldest first (F6c): what the first
+   * message of a woken session, or of a fresh worker on the intent, carries.
+   */
+  const owedWakesOfIntent = Effect.fn("ObservationStore.owedWakesOfIntent")(
+    function* (intentId: string) {
+      const rows = yield* query(
+        sql<
+          Parameters<typeof owedWakeOf>[0]
+        >`SELECT wakes.report_id, wakes.target_id,
+            wakes.intent_id, intents.goal_id, wakes.attempt_id, wakes.verdict,
+            wakes.created_at
+          FROM report_wakes AS wakes
+          JOIN intents ON intents.id = wakes.intent_id
+          WHERE wakes.intent_id = ${intentId} AND ${OWED}
+          ORDER BY wakes.created_at, wakes.report_id`,
+      );
+      return rows.map(owedWakeOf);
+    },
+  );
+
+  /**
+   * Every wake of the target that is due (F6c): a verdict still owed whose intent is held
+   * by a **parked** attempt — `parkedAttemptId` — oldest first. What the goal loop
+   * delivers ahead of fresh starts, and what a restart finds.
+   */
+  const wakesDue = Effect.fn("ObservationStore.wakesDue")(function* () {
+    const rows = yield* query(
+      sql<
+        Parameters<typeof owedWakeOf>[0] & { parked_attempt_id: string }
+      >`SELECT wakes.report_id, wakes.target_id, wakes.intent_id, intents.goal_id,
+          wakes.attempt_id, wakes.verdict, wakes.created_at,
+          attempts.id AS parked_attempt_id
+        FROM report_wakes AS wakes
+        JOIN intents ON intents.id = wakes.intent_id
+        JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
+        WHERE intents.status = 'claimed' AND attempts.parked_at IS NOT NULL
+          AND attempts.status <> 'running' AND ${OWED}
+        ORDER BY wakes.created_at, wakes.report_id`,
+    );
+    return rows.map((row) => ({
+      ...owedWakeOf(row),
+      parkedAttemptId: row.parked_attempt_id,
+    }));
+  });
+
+  /**
+   * Every verdict bit owed or owes on a goal's reports (F6c), by report: whether it was
+   * delivered, to which attempt and how. What the goal page says of who was told.
+   */
+  const reportWakesOfGoal = Effect.fn("ObservationStore.reportWakesOfGoal")(
+    function* (goalId: string) {
+      const rows = yield* query(
+        sql<{
+          report_id: string;
+          verdict: OwedWake["verdict"];
+          delivered_to_attempt_id: string | null;
+          delivered_by: "await" | "wake" | "fresh" | null;
+        }>`SELECT wakes.report_id, wakes.verdict, wakes.delivered_to_attempt_id,
+            wakes.delivered_by
+          FROM report_wakes AS wakes
+          JOIN intents ON intents.id = wakes.intent_id
+          WHERE intents.goal_id = ${goalId}
+          ORDER BY wakes.created_at, wakes.report_id`,
+      );
+      return rows.map((row): ReportWake => ({
+        reportId: row.report_id,
+        verdict: row.verdict,
+        deliveredTo: row.delivered_to_attempt_id,
+        deliveredBy: row.delivered_by,
+      }));
+    },
+  );
+
+  /**
+   * The verdicts reached a worker (F6c): as the answer to its `await_report_verdict`
+   * (`await`), as the first message of the session bit reopened for it (`wake`), or as the
+   * first message of a fresh worker (`fresh`). First time only; the report's own `told_at`
+   * is set with it. Answers how many it marked.
+   */
+  const markWakesDelivered = Effect.fn("ObservationStore.markWakesDelivered")(
+    function* (
+      reportIds: readonly string[],
+      to: {
+        readonly attemptId: string;
+        readonly by: "await" | "wake" | "fresh";
+      },
+    ) {
+      if (reportIds.length === 0) return 0;
       const at = yield* Clock.currentTimeMillis;
-      yield* query(
-        sql`UPDATE report_submissions SET told_at = ${at}
-            WHERE id = ${reportId} AND told_at IS NULL
-              AND state IN ('accepted', 'returned', 'dismissed')`,
+      return yield* transaction(
+        Effect.gen(function* () {
+          const marked = yield* sql<{ report_id: string }>`UPDATE report_wakes
+              SET delivered_at = ${at}, delivered_to_attempt_id = ${to.attemptId},
+                  delivered_by = ${to.by}
+              WHERE report_id IN ${sql.in(reportIds)} AND delivered_at IS NULL
+              RETURNING report_id`;
+          yield* sql`UPDATE report_submissions SET told_at = ${at}
+              WHERE id IN ${sql.in(reportIds)} AND told_at IS NULL
+                AND state IN ('accepted', 'returned', 'dismissed')`;
+          return marked.length;
+        }),
       );
     },
   );
 
-  /** bit sent the worker the one-line notice. Answers whether this call marked it. */
-  const markReportNoticeSent = Effect.fn(
-    "ObservationStore.markReportNoticeSent",
-  )(function* (reportId: string) {
-    const at = yield* Clock.currentTimeMillis;
-    const marked = yield* query(
-      sql<{ id: string }>`UPDATE report_submissions SET notice_sent_at = ${at}
-          WHERE id = ${reportId} AND notice_sent_at IS NULL
-          RETURNING id`,
-    );
-    return marked.length > 0;
-  });
+  /**
+   * The report that holds an intent's worker (F6c), or `undefined`: its newest report still
+   * in flight — with the triager, the reviewer, or the operator after a failed review — or
+   * settled with its verdict still owed. While there is one, the worker whose turn ends is
+   * parked rather than moved on, and `end_attempt` is refused to the session that
+   * submitted it.
+   */
+  const reportHoldingIntent = Effect.fn("ObservationStore.reportHoldingIntent")(
+    function* (intentId: string) {
+      const rows = yield* query(
+        sql<{
+          id: string;
+          state: ReportState;
+        }>`SELECT reports.id, reports.state FROM report_submissions AS reports
+            LEFT JOIN report_wakes AS wakes ON wakes.report_id = reports.id
+            WHERE reports.intent_id = ${intentId}
+              AND (reports.state IN ('received', 'triaging', 'reviewing', 'review_failed')
+                   OR (wakes.report_id IS NOT NULL AND ${OWED}))
+            ORDER BY reports.created_at DESC, reports.id DESC LIMIT 1`,
+      );
+      const row = rows[0];
+      return row === undefined
+        ? undefined
+        : {
+            reportId: row.id,
+            state: row.state,
+            /** Whether a verdict is in and only its delivery is owed. */
+            decided: !IN_FLIGHT.includes(row.state),
+            /** Its review failed: the operator decides it. */
+            withOperator: row.state === "review_failed",
+          };
+    },
+  );
 
   /** The finding's proofs are in its folder. */
   const markProofsCopied = Effect.fn("ObservationStore.markProofsCopied")(
@@ -1844,7 +2035,6 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     reviewFailedReports,
     reportsOfGoal,
     pendingReportOf,
-    sentBackReportsOfSession,
     acceptedReportOfIntent,
     reportReviewContext,
     findingsMissingProofs,
@@ -1857,8 +2047,11 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     settleReportRun,
     failReportStage,
     decideReport,
-    markReportTold,
-    markReportNoticeSent,
+    owedWakesOfIntent,
+    reportWakesOfGoal,
+    wakesDue,
+    markWakesDelivered,
+    reportHoldingIntent,
     markProofsCopied,
   };
 });

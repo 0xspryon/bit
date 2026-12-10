@@ -1363,9 +1363,12 @@ export const resumedSessionMessage = (
   wrapBitMessage({
     kind: "worker-session-resume",
     framing: `${resumedSessionHeader(input.attemptId, input.previousAttemptId)}${
-      input.pendingReport === undefined
-        ? ""
-        : `\n\n${pendingReportLine(input.pendingReport)}`
+      // The verdict it was woken for (findings loop F6c), else the report it still waits on.
+      input.verdicts !== undefined && input.verdicts !== ""
+        ? `\n\n${input.verdicts}`
+        : input.pendingReport === undefined
+          ? ""
+          : `\n\n${pendingReportLine(input.pendingReport)}`
     }\n\n${render(
       template,
       briefSpec("resumed-session"),

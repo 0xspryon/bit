@@ -533,6 +533,29 @@ export const AttemptCriticalRequestView = Schema.Struct({
 export type AttemptCriticalRequestView = typeof AttemptCriticalRequestView.Type;
 
 /** One attempt against an intent, as its details show it. */
+/**
+ * A **parked** worker (findings loop F6c): its turn ended while its report was in flight,
+ * so bit ended its session and kept its intent for it. It is waiting, not done: it takes
+ * no place under "Run at most", and bit wakes its session with the verdict.
+ */
+export const IntentParkedView = Schema.Struct({
+  attemptId: Schema.String,
+  /** The report it waits on. */
+  reportId: Schema.String,
+  /**
+   * Who has the report: the triager or the reviewer (`reviewer`), or — its review failed —
+   * the operator, whose Accept or Return is what wakes the worker (`operator`).
+   */
+  with: Schema.Literals(["reviewer", "operator"]),
+  /**
+   * The verdict is in and the wake is due: it waits only for its goal to run again, or
+   * for a place under "Run at most".
+   */
+  wakeDue: Schema.Boolean,
+  since: EpochMillis,
+});
+export type IntentParkedView = typeof IntentParkedView.Type;
+
 export const IntentAttemptView = Schema.Struct({
   attemptId: Schema.String,
   /** Its place among the intent's attempts, from 1, oldest first. */
@@ -719,6 +742,26 @@ export const IntentAttemptView = Schema.Struct({
   triage: Schema.optionalKey(Schema.Array(TriageView)),
   /** A triager is checking a positive of this attempt right now: its worker waits on it. */
   triageRunning: Schema.optionalKey(Schema.Literal(true)),
+  /** It is parked now (findings loop F6c): see {@link IntentParkedView}. */
+  parked: Schema.optionalKey(IntentParkedView),
+  /**
+   * When its turn ended to wait for a verdict and bit parked it (F6c); kept once it was
+   * woken or stopped, so its transcript can say how it ended. Null for one never parked.
+   */
+  parkedAt: Schema.optional(Schema.NullOr(EpochMillis)),
+  /**
+   * The verdicts its first message carried (F6c): it is the parked session bit reopened
+   * (`wake`), or a fresh worker told in its place (`fresh`).
+   */
+  verdictsTold: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        reportId: Schema.String,
+        verdict: Schema.Literals(["accepted", "returned", "dismissed"]),
+        by: Schema.Literals(["wake", "fresh"]),
+      }),
+    ),
+  ),
 });
 export type IntentAttemptView = typeof IntentAttemptView.Type;
 
@@ -890,6 +933,12 @@ export const IntentView = Schema.Struct({
    * says where the newest stands, and each attempt lists its own. Absent when none.
    */
   reports: Schema.optionalKey(Schema.Array(IntentReportView)),
+  /**
+   * Its worker is parked on a report (findings loop F6c): the intent stays `claimed` by
+   * that attempt, nothing of it runs, and no other worker may start on it until the
+   * verdict's wake, or the operator's Stop.
+   */
+  parked: Schema.optionalKey(IntentParkedView),
   /**
    * An Open intent whose chain reached its end while a positive of it was unchecked: held
    * open by triage, which neither the loop nor Resume moves — only that positive's triage

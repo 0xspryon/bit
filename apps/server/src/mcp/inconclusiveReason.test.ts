@@ -22,11 +22,13 @@ import { join } from "node:path";
 import {
   EndAttemptInput,
   EndAttemptInputWire,
+  GivenInconclusiveReason,
   INCONCLUSIVE_REASONS,
   INCONCLUSIVE_REASON_LABELS,
   INCONCLUSIVE_REASON_MEANINGS,
   InconclusiveReason,
   Observation,
+  RETIRED_INCONCLUSIVE_REASONS,
   RecordObservationInput,
   RecordObservationInputWire,
   inconclusiveReasonLines,
@@ -76,22 +78,34 @@ const REASONS = [
   "triage_dismissed",
   // What a constraint forbids (surface tree ST3b-2).
   "constraint_prohibited",
-  // A report whose review failed waits for the operator (findings loop F6b-2).
-  "report_with_operator",
   "other",
 ] as const;
+/**
+ * Given before F6c by a worker whose report could not be reviewed; nothing gives it now —
+ * that worker is parked and woken with the operator's decision. A stored row still has it.
+ */
+const RETIRED = "report_with_operator";
 
 describe("the inconclusive reasons (contract)", () => {
-  test("the list is the nine reasons, in order, and nothing else decodes", () => {
+  test("the list is the eight reasons a worker may give, in order; the retired one decodes for a stored row and no tool takes it (F6c); nothing else decodes", () => {
     expect(INCONCLUSIVE_REASONS).toEqual([...REASONS]);
+    expect(RETIRED_INCONCLUSIVE_REASONS).toEqual([RETIRED]);
     const decode = Schema.decodeUnknownResult(InconclusiveReason);
-    for (const reason of REASONS) expect(decode(reason)._tag).toBe("Success");
+    const given = Schema.decodeUnknownResult(GivenInconclusiveReason);
+    for (const reason of REASONS) {
+      expect(decode(reason)._tag).toBe("Success");
+      expect(given(reason)._tag).toBe("Success");
+    }
+    expect(decode(RETIRED)._tag).toBe("Success");
+    expect(given(RETIRED)._tag).toBe("Failure");
     for (const other of ["triage-dismissed", "rate-limited", "", "null", 7])
       expect(decode(other)._tag).toBe("Failure");
   });
 
   test("each reason has a meaning and a label, and prints as one line", () => {
-    expect(Object.keys(INCONCLUSIVE_REASON_MEANINGS)).toEqual([...REASONS]);
+    expect(Object.keys(INCONCLUSIVE_REASON_MEANINGS).sort()).toEqual(
+      [...REASONS, RETIRED].sort(),
+    );
     expect(INCONCLUSIVE_REASON_LABELS).toEqual({
       rate_limited: "Rate-limited",
       missing_account: "Missing account",
@@ -111,7 +125,6 @@ describe("the inconclusive reasons (contract)", () => {
       "  out_of_time — the attempt ended before the test could finish",
       "  triage_dismissed — the triager dismissed this claim as a positive three times: the stored requests do not show it",
       "  constraint_prohibited — an approved constraint forbids what the test needs",
-      "  report_with_operator — your report on a finding intent could not be reviewed and waits for the operator's decision; await_report_verdict answered with_operator",
       "  other — none of the above; the free text must say what",
     ]);
   });

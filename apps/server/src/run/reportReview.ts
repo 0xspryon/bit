@@ -27,12 +27,14 @@
  *
  * ## Telling the worker
  *
- * The verdict always reaches the worker as the answer to `await_report_verdict`, which
- * holds for {@link REPORT_VERDICT_HOLD_MS}. A verdict that lands while the worker is not
- * waiting is announced by one line (`report-verdict-notice`) — never the verdict itself —
- * through the supervisor, once per report. Whatever the worker does, the intent's chain is
- * told ({@link LoopSignals}' `triageSettled`): a report accepted after its worker ended or
- * died still completes the intent.
+ * The verdict reaches the worker as the answer to `await_report_verdict`, which holds for
+ * {@link REPORT_VERDICT_HOLD_MS}, or — when its turn has ended, and its attempt is parked
+ * on the report — as the first message of its reopened session (findings loop F6c; the
+ * supervisor's `wake`). Nothing is pushed into a running turn. What is owed is a
+ * `report_wakes` row, written in the verdict's own transaction and marked delivered by
+ * whichever of the two delivers it. The intent's chain and the goal loop are told of every
+ * settlement ({@link LoopSignals}' `triageSettled`): a report accepted after its worker
+ * ended or died still completes the intent.
  *
  * ## Recovery
  *
@@ -62,8 +64,6 @@ import {
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 
 import {
-  MAX_REPORT_DISMISSALS,
-  MAX_REPORT_RETURNS,
   REPORT_VERDICT_HOLD_MS,
   ReportDecisionRefused,
   bitMcpServerName,
@@ -104,17 +104,18 @@ import {
   reportFieldProblem,
   sentBackCounts,
 } from "../persistence/reportStore";
-import type { ObservationStore } from "../persistence/store";
+import type { AttemptCaller, ObservationStore } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import {
+  PROOFS_FOLDER,
   REPORT_REVIEW_BUDGET_MS,
   REPORT_TRIAGE_BUDGET_MS,
   ReportReview,
   ReportUnavailable,
-  type ReportVerdictAnswer,
+  verdictAnswerOf,
 } from "./reportReviewApi";
 import { LoopSignals, announce } from "./steering";
-import { RunSupervisor, WorkerEndpoints } from "./supervisor";
+import { WorkerEndpoints } from "./supervisor";
 import { noProxyToolReason, triagerCatalogue } from "./triage";
 
 export * from "./reportReviewApi";
@@ -128,9 +129,6 @@ const VERDICT_LAST_WORDS_MS = 5_000;
 
 /** The most bytes one report's proofs may hold together. */
 export const REPORT_PROOFS_MAX_BYTES = 100 * 1024 * 1024;
-
-/** The folder name a worker exports its proofs into, inside its attempt folder. */
-export const PROOFS_FOLDER = "proofs";
 
 /** The states a stage runs in. */
 const RUNNING: readonly ReportState[] = ["received", "triaging", "reviewing"];
@@ -431,67 +429,6 @@ type StageRun =
   | { readonly _tag: "cannot"; readonly reason: string }
   | { readonly _tag: "busy" };
 
-/** The words `await_report_verdict` answers a report with. */
-export const verdictAnswerOf = (
-  report: StoredReport,
-  dismissals: number,
-  /** Which return or dismissal of its session it is; null when it is neither. */
-  count: number | null = null,
-): ReportVerdictAnswer => {
-  const base = {
-    reportId: report.reportId,
-    state: report.state,
-    notes: report.verdictReason,
-    findingId: report.findingId,
-    count:
-      report.state === "returned" || report.state === "dismissed"
-        ? count
-        : null,
-  };
-  switch (report.state) {
-    case "accepted":
-      return {
-        ...base,
-        answer: "accepted",
-        next: report.needsOperator
-          ? `bit stored it as finding ${report.findingId ?? "?"}: returned ${String(MAX_REPORT_RETURNS)} times, it is kept for the operator to check, with the reviewer's last notes. End your attempt now with end_attempt, verdict "positive".`
-          : `bit stored it as finding ${report.findingId ?? "?"}. End your attempt now with end_attempt, verdict "positive" (finding_result "confirmed", or left out), and marker_results as your report gave them.`,
-      };
-    case "returned":
-      return {
-        ...base,
-        answer: "returned",
-        next: `${report.decidedBy === "operator" ? "The operator" : "The reviewer"} returned it with the notes below. Fix each point — export any missing proof into ${PROOFS_FOLDER}/ — and call submit_report again under a new operation_id.`,
-      };
-    case "dismissed":
-      return {
-        ...base,
-        answer: "dismissed",
-        next:
-          dismissals >= MAX_REPORT_DISMISSALS
-            ? `The triager found the cited requests do not show the marker results you gave, and this is dismissal ${String(dismissals)} of ${String(MAX_REPORT_DISMISSALS)}: end your attempt with end_attempt, verdict "inconclusive" and inconclusive_reason "triage_dismissed".`
-            : `The triager found the cited requests do not show the marker results you gave (dismissal ${String(dismissals)} of ${String(MAX_REPORT_DISMISSALS)}); its reason is below. Fix the evidence or the marker results and call submit_report again under a new operation_id.`,
-      };
-    // F6b-1 review 1, L4: answered at once, never held — nothing the worker does moves it.
-    case "review_failed":
-      return {
-        ...base,
-        answer: "with_operator",
-        notes: null,
-        next: `Its ${report.stage === "triage" ? "triage" : "review"} could not be completed, so the report is now with the operator, who decides it: re-run the check, accept it, or return it. Your part is done. End your attempt now with end_attempt, verdict "inconclusive" and inconclusive_reason "report_with_operator", saying in your reason that report ${report.reportId} waits for the operator. Do not submit it again.`,
-      };
-    case "received":
-    case "triaging":
-    case "reviewing":
-      return {
-        ...base,
-        answer: "still_reviewing",
-        notes: null,
-        next: `No verdict yet: it is being ${report.state === "reviewing" ? "reviewed" : "triaged"}. Call await_report_verdict again.`,
-      };
-  }
-};
-
 /** The report review service, built: see this module's header. */
 export const reportReviewLayer = (options?: {
   readonly triageBudgetMs?: number | undefined;
@@ -512,7 +449,6 @@ export const reportReviewLayer = (options?: {
       const credentials = yield* McpCredentials;
       const endpoints = yield* WorkerEndpoints;
       const signals = yield* Effect.serviceOption(LoopSignals);
-      const supervisor = yield* Effect.serviceOption(RunSupervisor);
       const layerScope = yield* Effect.scope;
       const triageBudgetMs = options?.triageBudgetMs ?? REPORT_TRIAGE_BUDGET_MS;
       const reviewBudgetMs = options?.reviewBudgetMs ?? REPORT_REVIEW_BUDGET_MS;
@@ -591,38 +527,30 @@ export const reportReviewLayer = (options?: {
         });
 
       /**
-       * After a move: an accepted report's proofs are copied; a settled report wakes the
-       * worker's waiting call, or — none waiting — is announced to it in one line; and the
-       * intent's chain is told.
+       * After a move: an accepted report's proofs are copied; a settled report answers the
+       * worker's waiting call, if one waits; and the intent's chain and the goal loop are
+       * told, which delivers the verdict to a parked worker.
        */
       const afterMove = (report: StoredReport, move: ReportMove) =>
         Effect.gen(function* () {
           if (!move.moved) return;
           if (move.state === "accepted" && move.findingId !== null)
             yield* copyProofs(report.targetId, move.findingId);
-          // With the operator (F6b-1 review 1, L4): a waiting worker is answered at once;
-          // one that is not waiting is answered so at its next wait. No notice: nothing
-          // was decided.
+          // With the operator: a waiting worker is answered at once — still no verdict, end
+          // your turn — so it parks now rather than at the end of its hold (F6c).
           if (move.state === "review_failed") {
             yield* wake(report.reportId);
             return;
           }
           if (!SETTLED.includes(move.state)) return;
-          // A waiting call answers it; none waiting, the worker is told in one line.
-          const woken = yield* wake(report.reportId);
-          if (!woken && Option.isSome(supervisor)) {
-            const told = yield* supervisor.value.tellReportVerdict({
-              targetId: report.targetId,
-              intentId: report.intentId,
-              attemptId: report.attemptId,
-              harnessSessionId: report.harnessSessionId,
-              reportId: report.reportId,
-            });
-            if (told)
-              yield* withStore(report.targetId, (store) =>
-                store.markReportNoticeSent(report.reportId),
-              );
-          }
+          /*
+           * A waiting call answers it. None waiting, nothing is pushed into the worker's
+           * turn (findings loop F6c): the verdict is owed (`report_wakes`, written with
+           * the settlement) and reaches it as the answer to its next wait — or, once its
+           * turn has ended and it is parked, as the first message of its reopened
+           * session. The loop hears the settlement below and delivers a due wake at once.
+           */
+          yield* wake(report.reportId);
           yield* settled(report);
         }).pipe(
           Effect.catchCause((cause) =>
@@ -1135,7 +1063,7 @@ export const reportReviewLayer = (options?: {
         }).pipe(Effect.scoped);
 
       /** The answer for a report as it stands, and its worker marked told when settled. */
-      const answerFor = (report: StoredReport) =>
+      const answerFor = (caller: AttemptCaller, report: StoredReport) =>
         Effect.gen(function* () {
           // Which return or dismissal of its session this is, and how many dismissals the
           // session has had: the one count (review 1, L3), over the intent's reports — a
@@ -1150,9 +1078,13 @@ export const reportReviewLayer = (options?: {
               : undefined;
           const dismissals =
             report.state === "dismissed" ? (sentBack?.ofSession ?? 0) : 0;
+          // The verdict has reached its worker: the wake it was owed is delivered.
           if (SETTLED.includes(report.state))
             yield* withStore(report.targetId, (store) =>
-              store.markReportTold(report.reportId),
+              store.markWakesDelivered([report.reportId], {
+                attemptId: caller.attemptId,
+                by: "await",
+              }),
             );
           return verdictAnswerOf(report, dismissals, sentBack?.count ?? null);
         });
@@ -1176,7 +1108,8 @@ export const reportReviewLayer = (options?: {
               detail: `no report '${reportId}' of your intent is recorded. Give the report_id submit_report answered`,
             });
           // Settled, or with the operator (L4): answered at once.
-          if (!RUNNING.includes(report.state)) return yield* answerFor(report);
+          if (!RUNNING.includes(report.state))
+            return yield* answerFor(caller, report);
           const wake = yield* Deferred.make<void>();
           const set = waiters.get(reportId) ?? new Set();
           set.add(wake);
@@ -1188,12 +1121,12 @@ export const reportReviewLayer = (options?: {
               yield* drive(caller.targetId, reportId, "restart");
             const now = yield* read;
             if (now !== undefined && !RUNNING.includes(now.state))
-              return yield* answerFor(now);
+              return yield* answerFor(caller, now);
             yield* Deferred.await(wake).pipe(
               Effect.timeoutOption(Duration.millis(holdMs)),
             );
             const after = yield* read;
-            return yield* answerFor(after ?? report);
+            return yield* answerFor(caller, after ?? report);
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {

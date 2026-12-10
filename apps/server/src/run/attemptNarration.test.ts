@@ -15,8 +15,7 @@ import {
   endAttemptReminderMessage,
   goalAgentWorkerMessage,
   operatorWorkerMessage,
-  reportNoticeLine,
-  reportVerdictNoticeMessage,
+  reportVerdictBlock,
   taskReadyMessage,
   wrapBitMessage,
 } from "@bit/prompts";
@@ -195,7 +194,9 @@ describe("an attempt the harness still holds", () => {
     );
   });
 
-  test("a report's verdict notice is one line of bit's own, the line the live stream drew, never a bubble (F6b-2, A12 W7)", async () => {
+  test("a verdict notice in a transcript from before F6c still replays as one line of bit's own, never a bubble (F6b-2, A12 W7; nothing sends one any more)", async () => {
+    const line =
+      "The verdict for report rpt_12 is ready; call await_report_verdict.";
     const answer = await read({}, () =>
       Effect.succeed([
         {
@@ -205,7 +206,10 @@ describe("an attempt the harness still holds", () => {
         },
         {
           type: "user",
-          text: reportVerdictNoticeMessage("rpt_12"),
+          text: wrapBitMessage({
+            kind: "report-verdict-notice",
+            framing: line,
+          }),
           error: undefined,
           messageIds: ["m-rep"],
         },
@@ -215,11 +219,58 @@ describe("an attempt the harness still holds", () => {
       answer.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
     ).toEqual([
       "turn.reply|Reply|Checking the pdf route.",
-      `turn.other|bit|${reportNoticeLine("rpt_12")}`,
+      `turn.other|bit|${line}`,
     ]);
-    expect(reportNoticeLine("rpt_12")).toBe(
-      "The verdict for report rpt_12 is ready; call await_report_verdict.",
+  });
+
+  test("a verdict a fresh worker's opening told it is drawn as bit's line, the block in full; an opening that tells none is still not drawn (findings loop F6c)", async () => {
+    const told = reportVerdictBlock(
+      [
+        {
+          reportId: "rpt_12",
+          verdict: "returned",
+          decidedBy: "reviewer",
+          notes: "Show B's session cookie.\n\nSay which role B has.",
+          findingId: null,
+          count: 1,
+          next: "Fix what the notes below list and submit_report again.",
+        },
+      ],
+      {
+        own: false,
+        because:
+          "Its session could not be reopened (the harness no longer holds it), so you are told in its place.",
+      },
     );
+    const answer = await read({}, () =>
+      Effect.succeed([
+        {
+          type: "user",
+          text: taskReadyMessage("worker-handoff", undefined, told),
+          error: undefined,
+        },
+        { type: "assistant", text: "Reading my task.", error: undefined },
+      ]),
+    );
+    expect(
+      answer.items.map((item) => `${item.kind}|${item.headline}|${item.body}`),
+    ).toEqual([`turn.other|bit|${told}`, "turn.reply|Reply|Reading my task."]);
+    expect(told).toContain(
+      "VERDICT ON REPORT rpt_12: returned by the reviewer",
+    );
+    expect(told).toContain("Say which role B has.");
+
+    const plain = await read({}, () =>
+      Effect.succeed([
+        {
+          type: "user",
+          text: taskReadyMessage("worker-handoff"),
+          error: undefined,
+        },
+        { type: "assistant", text: "Reading my task.", error: undefined },
+      ]),
+    );
+    expect(plain.items.map((item) => item.kind)).toEqual(["turn.reply"]);
   });
 
   test("an operator message its worker has not taken yet is drawn after the transcript as the bubble it was sent as; the ids the transcript holds are handed over (bug-forge C3 fix 2, L1)", async () => {

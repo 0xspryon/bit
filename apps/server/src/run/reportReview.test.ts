@@ -55,9 +55,10 @@ import {
   removeLeftoverPartials,
   ReportReview,
   reportReviewLayer,
+  STILL_REVIEWING_NEXT,
 } from "./reportReview";
 import { LoopSignals } from "./steering";
-import { RunSupervisor, WorkerEndpoints } from "./supervisor";
+import { WorkerEndpoints } from "./supervisor";
 
 const TARGET = "acme";
 const GOAL = "goal_1";
@@ -388,7 +389,6 @@ const world = (options?: {
     registrations: [] as string[],
     prompts: [] as string[],
     ended: [] as string[],
-    told: [] as string[],
   };
   const idle = new Map<string, Deferred.Deferred<void>>();
   const bearers = new Map<string, string>();
@@ -465,16 +465,6 @@ const world = (options?: {
         recorder.ended.push(session.id);
       }),
   });
-  const supervisor = Layer.succeed(
-    RunSupervisor,
-    RunSupervisor.of({
-      tellReportVerdict: (input: { readonly reportId: string }) =>
-        Effect.sync(() => {
-          recorder.told.push(input.reportId);
-          return true;
-        }),
-    } as unknown as RunSupervisor["Service"]),
-  );
   const fleet = FleetStore.layer(fleetRoot);
   const stores = TargetStores.layer.pipe(Layer.provide(fleet));
   const layer = reportReviewLayer({
@@ -485,7 +475,6 @@ const world = (options?: {
   }).pipe(
     Layer.provideMerge(LoopSignals.layer),
     Layer.provideMerge(McpCredentials.layer),
-    Layer.provideMerge(supervisor),
     Layer.provideMerge(stores),
     Layer.provideMerge(fleet),
     Layer.provideMerge(HarnessResolver.fromHarnesses([harness])),
@@ -736,8 +725,17 @@ describe("a report's review, in the background of its receipt", () => {
         "- P1 (Alice's token reads Bob's invoice.): observed, shown by request 185",
       );
       expect(each.recorder.prompts[1]).toContain('kind="report-review"');
-      // A waiting worker is answered; no notice is sent.
-      expect(each.recorder.told).toEqual([]);
+      // The waiting worker was answered: the verdict it was owed is delivered by its wait.
+      expect(
+        await each.inStore((store) => store.reportWakesOfGoal(GOAL)),
+      ).toEqual([
+        {
+          reportId: receipt.reportId,
+          verdict: "returned",
+          deliveredTo: each.caller.attemptId,
+          deliveredBy: "await",
+        },
+      ]);
 
       const second = await each.submitted(each.report("op-2"));
       expect(second.reportId).not.toBe(receipt.reportId);
@@ -797,7 +795,7 @@ describe("a report's review, in the background of its receipt", () => {
     }
   });
 
-  test("a verdict that lands while the worker is not waiting is announced in one line, once; the wait then answers it and marks it told", async () => {
+  test("a verdict that lands while the worker is not waiting is owed, not pushed into its turn: the wake row is there with the settlement, and the wait that reads the verdict delivers it, once (F6c)", async () => {
     const each = world({
       scripts: [
         { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
@@ -812,19 +810,44 @@ describe("a report's review, in the background of its receipt", () => {
           async () => (await each.stateOf(receipt.reportId)) === "accepted",
         ),
       ).toBe(true);
-      expect(await eventually(() => each.recorder.told.length === 1)).toBe(
-        true,
+      // Owed from the moment the verdict is: to the attempt that submitted the report.
+      const owed = await each.inStore((store) =>
+        store.owedWakesOfIntent(INTENT),
       );
-      expect(each.recorder.told).toEqual([receipt.reportId]);
+      expect(
+        owed.map((wake) => [wake.reportId, wake.verdict, wake.attemptId]),
+      ).toEqual([[receipt.reportId, "accepted", each.caller.attemptId]]);
+      // The report holds the intent's worker until it has the verdict: decided, undelivered.
+      expect(
+        await each.inStore((store) => store.reportHoldingIntent(INTENT)),
+      ).toEqual({
+        reportId: receipt.reportId,
+        state: "accepted",
+        decided: true,
+        withOperator: false,
+      });
       const row = await each.inStore((store) => store.report(receipt.reportId));
-      expect(row?.noticeSentAt).toBeNumber();
+      // Nothing was sent to the worker: no notice is recorded, and it is not told yet.
+      expect(row?.noticeSentAt).toBeNull();
       expect(row?.toldAt).toBeNull();
       const answer = await each.awaited(receipt.reportId);
       expect(answer.answer).toBe("accepted");
       expect(
         (await each.inStore((store) => store.report(receipt.reportId)))?.toldAt,
       ).toBeNumber();
-      expect(each.recorder.told).toHaveLength(1);
+      expect(
+        await each.inStore((store) => store.owedWakesOfIntent(INTENT)),
+      ).toEqual([]);
+      expect(
+        await each.inStore((store) => store.reportHoldingIntent(INTENT)),
+      ).toBeUndefined();
+      // A second read of the verdict delivers nothing again.
+      await each.awaited(receipt.reportId);
+      expect(
+        (await each.inStore((store) => store.reportWakesOfGoal(GOAL))).map(
+          (wake) => [wake.deliveredTo, wake.deliveredBy],
+        ),
+      ).toEqual([[each.caller.attemptId, "await"]]);
     } finally {
       await each.runtime.dispose();
     }
@@ -903,17 +926,22 @@ describe("a report's review, in the background of its receipt", () => {
       expect(failed[0]?.failure).toContain(
         "3 review runs ended without a verdict",
       );
-      // A worker waiting on it is told at once that it is with the operator, and to end
-      // inconclusive (F6b-1 review 1, L4): no hold.
+      // A worker waiting on it is answered at once, never held (F6b-1 review 1, L4) —
+      // and with F6c the answer is "no verdict yet, end your turn": the operator decides
+      // it, the worker is parked, and the decision wakes it. It does not end its attempt.
       const askedAt = Date.now();
       const waiting = await each
         .awaited(receipt.reportId)
         .catch(() => undefined);
       expect(Date.now() - askedAt).toBeLessThan(1_000);
-      expect(waiting?.answer).toBe("with_operator");
-      expect(waiting?.next).toContain(
-        'inconclusive_reason "report_with_operator"',
-      );
+      expect(waiting?.answer).toBe("still_reviewing");
+      expect(waiting?.next).toContain("so the operator decides it");
+      expect(waiting?.next).toContain(STILL_REVIEWING_NEXT);
+      expect(waiting?.next).not.toContain("report_with_operator");
+      // A review that failed is no verdict: nothing is owed yet.
+      expect(
+        await each.inStore((store) => store.owedWakesOfIntent(INTENT)),
+      ).toEqual([]);
       const views = await each.inStore((store) =>
         store.reviewFailedReports(TARGET),
       );
@@ -975,7 +1003,8 @@ describe("a report's review, in the background of its receipt", () => {
       const askedAt = Date.now();
       const answer = await each.awaited(receipt.reportId);
       expect(Date.now() - askedAt).toBeLessThan(5_000);
-      expect(answer.answer).toBe("with_operator");
+      expect(answer.answer).toBe("still_reviewing");
+      expect(answer.next).toContain(STILL_REVIEWING_NEXT);
       expect(
         await eventually(
           async () =>

@@ -354,7 +354,8 @@ const supervisorHolding: Layer.Layer<RunSupervisor> = Layer.succeed(
     // No worker runs in this suite: nobody to tell of a constraint change. What it was
     // handed is kept, so a test can say which writes reach it.
     // No worker to tell of a report's verdict (findings loop F6b-1).
-    tellReportVerdict: () => Effect.succeed(false),
+    wake: () => Effect.succeed("waiting" as const),
+    stopParked: () => Effect.succeed(undefined),
     // The same for a fact change (surface tree ST4).
     tellFactChange: (targetId, change) =>
       Effect.sync(() => {

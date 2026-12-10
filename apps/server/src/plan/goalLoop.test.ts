@@ -49,6 +49,13 @@ interface FakeIntent {
   pauseHeld?: { readonly resumeFrom: string; readonly workerIndex: number };
   /** When it was added, across the target's goals; its place in its goal's list if unset. */
   createdAt?: number;
+  /**
+   * Its worker is parked on a report (findings loop F6c): claimed, nothing of it runs, and
+   * it holds no place under "Run at most".
+   */
+  parked?: boolean;
+  /** The verdict bit owes its parked worker: the wake is due. */
+  verdictOwed?: "accepted" | "returned" | "dismissed";
 }
 
 interface FakeGoal {
@@ -93,6 +100,14 @@ const makeWorld = (
   const running: { roundId: string; goalId: string }[] = [];
   const active: { intentId: string; goalId: string; attemptId: string }[] = [];
   const startScript = new Map<string, StartScript>();
+  /** Every wake the loop asked for (F6c), and what each came to when it is not "woken". */
+  const woken: string[] = [];
+  const wakeScript = new Map<
+    string,
+    "released" | "no_place" | "waiting" | "not_due"
+  >();
+  /** Wakes and fresh starts in the order the loop made them. */
+  const order: string[] = [];
   let roundRefusal:
     { reason: PlanRefused["reason"]; detail: string } | undefined;
   let rounds = 0;
@@ -156,8 +171,34 @@ const makeWorld = (
       Effect.sync(() =>
         Object.entries(goals).flatMap(([goalId, goal]) =>
           goal.intents
-            .filter((intent) => intent.status === "claimed")
+            // A parked worker's intent is claimed and counts for no place (F6c).
+            .filter(
+              (intent) => intent.status === "claimed" && intent.parked !== true,
+            )
             .map((intent) => ({ intentId: intent.intentId, goalId })),
+        ),
+      ),
+    wakesDue: () =>
+      Effect.sync(() =>
+        Object.entries(goals).flatMap(([goalId, goal]) =>
+          goal.intents.flatMap((intent) =>
+            intent.status === "claimed" &&
+            intent.parked === true &&
+            intent.verdictOwed !== undefined
+              ? [
+                  {
+                    reportId: `rpt-${intent.intentId}`,
+                    targetId: TARGET,
+                    intentId: intent.intentId,
+                    goalId,
+                    attemptId: `att-parked-${intent.intentId}`,
+                    parkedAttemptId: `att-parked-${intent.intentId}`,
+                    verdict: intent.verdictOwed,
+                    createdAt: intent.createdAt ?? 0,
+                  },
+                ]
+              : [],
+          ),
         ),
       ),
     recordLoopRefusal: (input: {
@@ -254,6 +295,7 @@ const makeWorld = (
         start: (input: RunInput) =>
           Effect.gen(function* () {
             started.push(input);
+            order.push(`start:${input.intentId}`);
             const script = startScript.get(input.intentId) ?? {
               _tag: "run" as const,
             };
@@ -319,6 +361,34 @@ const makeWorld = (
               goalId,
             } as unknown as RunStarted;
           }),
+        wake: (input: { readonly intentId: string }) =>
+          Effect.sync(() => {
+            woken.push(input.intentId);
+            order.push(`wake:${input.intentId}`);
+            const scripted = wakeScript.get(input.intentId);
+            if (scripted !== undefined) return scripted;
+            const goalId =
+              Object.entries(goals).find(([, goal]) =>
+                goal.intents.some(
+                  (intent) => intent.intentId === input.intentId,
+                ),
+              )?.[0] ?? "";
+            const intent = goals[goalId]?.intents.find(
+              (each) => each.intentId === input.intentId,
+            );
+            if (intent !== undefined) {
+              // The continuing attempt runs: it holds a place, and nothing is owed.
+              intent.parked = false;
+              delete intent.verdictOwed;
+            }
+            attempts += 1;
+            active.push({
+              intentId: input.intentId,
+              goalId,
+              attemptId: `att-${String(attempts)}`,
+            });
+            return "woken" as const;
+          }),
         active: Effect.sync(() =>
           active.map((run) => ({ ...run, targetId: TARGET })),
         ),
@@ -332,6 +402,9 @@ const makeWorld = (
     opened,
     started,
     resumed,
+    woken,
+    wakeScript,
+    order,
     refusals,
     running,
     active,
@@ -1268,5 +1341,209 @@ describe("Resume on a goal planned by hand (bug-forge B fix 1, review 1 M2)", ()
         expect(world.resumed).toEqual([]);
       }),
     );
+  });
+});
+
+/* ── Verdicts owed to parked workers (findings loop F6c) ──────────────────── */
+
+describe("a parked worker's wake", () => {
+  const parked = (
+    intentId: string,
+    over: Partial<FakeIntent> = {},
+  ): FakeIntent => ({
+    intentId,
+    status: "claimed",
+    parked: true,
+    verdictOwed: "returned",
+    ...over,
+  });
+  /** A run of the target ended: the signal that makes the loop check it again. */
+  const check: LoopSignal = {
+    _tag: "runEnded",
+    targetId: TARGET,
+    goalId: "g1",
+    intentId: "int-running",
+  };
+
+  test("a parked worker holds no place: a fresh intent starts beside it while nothing is owed", async () => {
+    const world = makeWorld({
+      g1: goal({
+        maxConcurrent: 1,
+        intents: [
+          { intentId: "int-parked", status: "claimed", parked: true },
+          { intentId: "int-new", status: "open" },
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.woken).toEqual([]);
+        expect(world.started.map((each) => each.intentId)).toEqual(["int-new"]);
+      }),
+    );
+  });
+
+  test("a due wake goes ahead of every fresh start, older ones too, and takes the place it needs", async () => {
+    const world = makeWorld({
+      g1: goal({
+        maxConcurrent: 2,
+        intents: [
+          { intentId: "int-old", status: "open", createdAt: 1 },
+          parked("int-parked", { createdAt: 5 }),
+          { intentId: "int-new", status: "open", createdAt: 9 },
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        // The wake first; then one fresh start, the oldest, in the place that is left.
+        expect(world.order).toEqual(["wake:int-parked", "start:int-old"]);
+      }),
+    );
+  });
+
+  test("with one place under the goal's Run at most the wake takes it, and no fresh intent starts", async () => {
+    const world = makeWorld({
+      g1: goal({
+        maxConcurrent: 1,
+        intents: [
+          { intentId: "int-old", status: "open", createdAt: 1 },
+          parked("int-parked", { createdAt: 5 }),
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.order).toEqual(["wake:int-parked"]);
+      }),
+    );
+  });
+
+  test("no place under the goal's Run at most: the wake waits and is delivered when a run ends, ahead of the intent that waited longer", async () => {
+    const world = makeWorld({
+      g1: goal({
+        maxConcurrent: 1,
+        intents: [
+          { intentId: "int-running", status: "claimed" },
+          { intentId: "int-old", status: "open", createdAt: 1 },
+          parked("int-parked", { createdAt: 5 }),
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.order).toEqual([]);
+        const running = world.goals["g1"]?.intents[0];
+        if (running === undefined) throw new Error("no intent");
+        running.status = "closed_by_planner";
+        yield* signal(check);
+        expect(world.order).toEqual(["wake:int-parked"]);
+      }),
+    );
+  });
+
+  test("the target's Run at most (whole target) holds a wake too: none while it is full, and a wake the supervisor finds no place for ends the check", async () => {
+    const full = makeWorld(
+      {
+        g1: goal({ intents: [{ intentId: "int-running", status: "claimed" }] }),
+        g2: goal({ intents: [parked("int-parked")] }),
+      },
+      { targetMax: 1 },
+    );
+    await withLoop(full, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(full.order).toEqual([]);
+      }),
+    );
+
+    // The loop saw a place; the supervisor, taking it, did not (another start won it).
+    const raced = makeWorld({
+      g1: goal({
+        maxConcurrent: 3,
+        intents: [
+          parked("int-parked"),
+          { intentId: "int-new", status: "open" },
+        ],
+      }),
+    });
+    raced.wakeScript.set("int-parked", "no_place");
+    await withLoop(raced, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(raced.order).toEqual(["wake:int-parked"]);
+      }),
+    );
+  });
+
+  test("a paused goal's wake waits until the goal runs again; an ended goal's is never delivered", async () => {
+    const world = makeWorld({
+      g1: goal({ status: "paused", intents: [parked("int-parked")] }),
+      g2: goal({ status: "completed_met", intents: [parked("int-ended")] }),
+    });
+    await withLoop(world, ({ loop, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* signal(check);
+        expect(world.woken).toEqual([]);
+        const g1 = world.goals["g1"];
+        if (g1 === undefined) throw new Error("no goal");
+        g1.status = "running";
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        expect(world.woken).toEqual(["int-parked"]);
+      }),
+    );
+  });
+
+  test("a goal planned by hand still has its wake delivered, though no fresh intent of it starts", async () => {
+    const world = makeWorld({
+      g1: goal({
+        planAutomatically: false,
+        maxConcurrent: 2,
+        intents: [
+          parked("int-parked"),
+          { intentId: "int-new", status: "open" },
+        ],
+      }),
+    });
+    await withLoop(world, ({ loop }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.order).toEqual(["wake:int-parked"]);
+      }),
+    );
+  });
+
+  test("a wake that came to nothing takes no place: one that released its claim, and one that must wait, leave the place to a fresh intent", async () => {
+    for (const outcome of ["released", "waiting"] as const) {
+      const world = makeWorld({
+        g1: goal({
+          maxConcurrent: 1,
+          intents: [
+            parked("int-parked"),
+            { intentId: "int-new", status: "open" },
+          ],
+        }),
+      });
+      world.wakeScript.set("int-parked", outcome);
+      await withLoop(world, ({ loop }) =>
+        Effect.gen(function* () {
+          yield* loop.begin;
+          yield* settle;
+          expect(world.order).toEqual(["wake:int-parked", "start:int-new"]);
+        }),
+      );
+    }
   });
 });

@@ -1345,8 +1345,14 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
         },
       ),
     );
-    expect(refused(await end())).toContain(
-      `your report ${receipt.reportId} is still under review`,
+    // In flight (F6c): the attempt cannot end; the worker waits, or ends its turn and is
+    // parked.
+    const inFlight = refused(await end());
+    expect(inFlight).toContain(
+      `your report ${receipt.reportId} is still with the triager, and an attempt cannot end while its report is in flight`,
+    );
+    expect(inFlight).toContain(
+      "end your turn now without calling end_attempt: bit wakes this same session with the verdict",
     );
     expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
     // Accepted: the end is taken, with the kind's positive result.
@@ -1383,9 +1389,33 @@ describe("the result goes in end_attempt, in the field its intent's kind names",
         }
       }),
     );
+    // Accepted, and its worker has not read the verdict (F6c). Giving the claim up now is
+    // refused: it reads the verdict first.
+    const givenUp = refused(
+      await by.call("end_attempt", {
+        operation_id: op("end"),
+        verdict: "inconclusive",
+        inconclusive_reason: "out_of_time",
+        finding_result: "inconclusive",
+        marker_results: results("not_checked", "not_checked", "not_observed"),
+        ...END,
+      }),
+    );
+    expect(givenUp).toContain(
+      `your report ${receipt.reportId} has a verdict you have not read yet`,
+    );
+    expect((await attemptRow(by.attemptId))?.end_at).toBeNull();
+    const owed = await withStore((store) =>
+      store.owedWakesOfIntent(by.caller.intentId),
+    );
+    expect(owed.map((wake) => wake.verdict)).toEqual(["accepted"]);
+    // A Positive end is what the acceptance asks for: taken unread, and it delivers it.
     const before = checks;
     const ended = await end();
     expect(ended.isError).toBe(false);
+    expect(
+      await withStore((store) => store.owedWakesOfIntent(by.caller.intentId)),
+    ).toEqual([]);
     // A finding intent's positive is not a triaged result: its report was checked (F6b-1).
     expect(checks).toBe(before);
     expect((await attemptRow(by.attemptId))?.end_result).toBe("confirmed");
@@ -2751,7 +2781,14 @@ describe("what the triage of a result is held to", () => {
 describe("every refusal a worker was given here leaves the attempt running, in words", () => {
   test("none tells the worker to end or stop now", () => {
     expect(refusals.length).toBeGreaterThan(15);
-    for (const detail of refusals) {
+    for (const given of refusals) {
+      // Ending the *turn* is how a worker waits for its report's verdict (findings loop
+      // F6c): the attempt stays, parked, and that sentence says so in as many words. It
+      // is the one "end … now" a refusal may hold; anything else still fails here.
+      const detail = given.replace(
+        /\bend your turn now without calling end_attempt\b/gi,
+        "wait",
+      );
       const endNow =
         /\b(end|stop|finish|wrap up)\b[^.]{0,40}\bnow\b/i.test(detail) ||
         /\byou must end\b|\bend the attempt\b/i.test(detail) ||

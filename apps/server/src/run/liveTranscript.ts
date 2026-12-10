@@ -1889,21 +1889,6 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
        * and the body is what the bubble shows. Live only: the harness's transcript holds the
        * message, and a replay draws the same bubble from it.
        */
-      // A report's verdict notice is one line of bit's own (F6b-2, A12 W7), not a bubble.
-      if (detail.sender === "reports")
-        return {
-          ...base,
-          kind: "turn.other",
-          headline: "bit",
-          body: truncateNarration(detail.text),
-          tool: null,
-          toolName: null,
-          input: null,
-          output: null,
-          callId: null,
-          outcome: null,
-          messageIds: [detail.messageId],
-        };
       return {
         ...base,
         kind: "turn.operator",

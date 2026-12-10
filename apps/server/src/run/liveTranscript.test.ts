@@ -2152,29 +2152,7 @@ describe("projecting live activity", () => {
     expect(opening.messageIds).toBeUndefined();
   });
 
-  test("a report's verdict notice sent to a worker is one line of bit's own, not a bubble; the other senders stay bubbles (F6b-2, A12 W7)", () => {
-    const notice = projectNarration(
-      narration(
-        {
-          _tag: "sent",
-          sender: "reports",
-          text: "The verdict for report rpt_12 is ready; call await_report_verdict.",
-          messageId: "m-rep",
-        },
-        { subject: { _tag: "attempt", attemptId: "att_1" } },
-      ),
-    ) as LiveItem;
-    expect([
-      notice.kind,
-      notice.headline,
-      notice.body,
-      notice.messageIds,
-    ]).toEqual([
-      "turn.other",
-      "bit",
-      "The verdict for report rpt_12 is ready; call await_report_verdict.",
-      ["m-rep"],
-    ]);
+  test("a message bit sends into a worker's turn is a bubble under its sender's name (the verdict notice that was one line of bit's own is gone with F6c: nothing is pushed into a turn)", () => {
     const bubble = projectNarration(
       narration(
         { _tag: "sent", sender: "facts", text: "Facts: x", messageId: "m-f" },

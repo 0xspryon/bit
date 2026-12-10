@@ -20,6 +20,7 @@ import {
   type IntentMarkerView,
   type LinkedIntentView,
   type IntentWorker,
+  type IntentParkedView,
   type IntentReportView,
   type Observation,
   type ObservationOutcome,
@@ -49,7 +50,11 @@ import {
   type ObservationStore,
   type StoredIntent,
 } from "../persistence/store";
-import { sentBackCounts, type StoredReport } from "../persistence/reportStore";
+import {
+  sentBackCounts,
+  type ReportWake,
+  type StoredReport,
+} from "../persistence/reportStore";
 import {
   attemptEndOf,
   attemptPill,
@@ -122,6 +127,8 @@ export const intentReportViews = (
   reports: readonly StoredReport[],
   /** The intent's attempts, oldest first: who was handed a sent-back report. */
   attempts: readonly HandedAttempt[] = [],
+  /** The verdicts bit owed or owes on them (findings loop F6c). */
+  wakes: readonly ReportWake[] = [],
 ): IntentReportView[] => {
   const counts = sentBackCounts(reports);
   return reports.map((report) => {
@@ -130,8 +137,33 @@ export const intentReportViews = (
     const count = sentBack
       ? (counts.get(report.reportId)?.count ?? null)
       : null;
+    /*
+     * Who was told (F6c): the attempt the verdict's wake was delivered to — its own
+     * worker's wait, the parked session bit reopened, or a fresh worker — or nobody yet,
+     * and then it is owed to the intent's next worker. A report settled before F6c has no
+     * wake, and reads as it did: by the hand-off that named it.
+     */
+    const wake = wakes.find((each) => each.reportId === report.reportId);
+    const toldAt =
+      wake?.deliveredTo == null
+        ? -1
+        : attempts.findIndex((row) => row.id === wake.deliveredTo);
+    const told =
+      wake === undefined
+        ? handedTo(report, attempts)
+        : wake.deliveredTo === null || wake.deliveredBy === null
+          ? null
+          : {
+              attemptId: wake.deliveredTo,
+              number: toldAt + 1,
+              chainIndex: attempts[toldAt]?.chain_index ?? null,
+              by: wake.deliveredBy,
+            };
     return {
-      ...(sentBack ? { toldAttempt: handedTo(report, attempts) } : {}),
+      ...(sentBack ? { toldAttempt: told } : {}),
+      ...(sentBack && wake !== undefined && wake.deliveredTo === null
+        ? { verdictOwed: true as const }
+        : {}),
       reportId: report.reportId,
       attemptId: report.attemptId,
       state: report.state,
@@ -456,8 +488,28 @@ export const historyLine = (
               // ran, and Plan automatically leaves it until the operator runs it again.
               field(payload, "startStopped") === true
               ? `You stopped its worker while it started${stopReasonWords(text(field(payload, "stopReason")))}; nothing ran. It is open again, and Plan automatically leaves it to you: Run this intent starts it.`
-              : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.`,
+              : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.${
+                  // A parked worker that could not be woken (F6c): its verdict is owed.
+                  field(payload, "unwakeable") === true
+                    ? " The worker you start is told the verdict with its first message."
+                    : ""
+                }`,
       };
+    // Its worker's turn ended while its report was in flight (findings loop F6c).
+    case "intent.chain.parked": {
+      const report = text(field(payload, "reportId")) ?? "its report";
+      const where =
+        field(payload, "decided") === true
+          ? `the verdict on its report ${report} had not reached it`
+          : field(payload, "withOperator") === true
+            ? `its report ${report} waits for you (its review failed)`
+            : `its report ${report} is being checked`;
+      return {
+        at,
+        who: "loop",
+        text: `${workerName(field(payload, "index"))}'s turn ended while ${where}, so bit parked the attempt: it keeps the intent, takes no place under Run at most, and bit wakes its session with the verdict.`,
+      };
+    }
     case "intent.chain.wound_down": {
       // Its goal's pause held it (slice 6d): a wound-down attempt, or a worker that finished
       // before the pause whose next worker did not start. It keeps its place in the chain.
@@ -815,7 +867,13 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
      */
     const reports = new Map<string, readonly StoredReport[]>();
     const reviewFailed = new Map<string, readonly ReportReviewFailedView[]>();
+    // What bit owed or owes on them (findings loop F6c): who was told each verdict.
+    const wakes = new Map<string, readonly ReportWake[]>();
     for (const goalId of goalIds) {
+      wakes.set(
+        goalId,
+        yield* Effect.orElseSucceed(store.reportWakesOfGoal(goalId), () => []),
+      );
       const targetId =
         intents.find((intent) => intent.goalId === goalId)?.targetId ?? "";
       reports.set(
@@ -871,6 +929,7 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
           reviewFailed: (reviewFailed.get(intent.goalId) ?? []).filter(
             (report) => report.intentId === intent.intentId,
           ),
+          wakes: wakes.get(intent.goalId) ?? [],
         }),
       );
     }
@@ -892,6 +951,8 @@ const intentViewOf = (
     readonly reports?: readonly StoredReport[] | undefined;
     /** Its reports whose review failed: read with the goal's (F6b-1 review 1, n1). */
     readonly reviewFailed?: readonly ReportReviewFailedView[] | undefined;
+    /** The verdicts bit owed or owes on its goal's reports (findings loop F6c). */
+    readonly wakes?: readonly ReportWake[] | undefined;
   },
 ) =>
   Effect.gen(function* () {
@@ -937,7 +998,41 @@ const intentViewOf = (
     const unchecked = triages.filter(holdsIntent);
     // Its reports whose review failed (findings loop F6b-1): the operator's to decide.
     const reportsWaiting = goal.reviewFailed ?? [];
-    const reports = intentReportViews(goal.reports ?? [], attempts);
+    const ownReports = new Set(
+      (goal.reports ?? []).map((report) => report.reportId),
+    );
+    const wakes = (goal.wakes ?? []).filter((wake) =>
+      ownReports.has(wake.reportId),
+    );
+    const reports = intentReportViews(goal.reports ?? [], attempts, wakes);
+    /*
+     * Its worker is parked (findings loop F6c): the attempt that holds the claim has
+     * settled with `parked_at` set. Which report it waits on, and with whom, is read as
+     * the chain's own step reads it (`reportHoldingIntent`).
+     */
+    const holder =
+      intent.status === "claimed"
+        ? attempts.find((row) => row.id === intent.claimedByAttemptId)
+        : undefined;
+    const holding =
+      holder !== undefined &&
+      holder.parked_at !== null &&
+      holder.status !== "running"
+        ? yield* Effect.orElseSucceed(
+            store.reportHoldingIntent(intent.intentId),
+            () => undefined,
+          )
+        : undefined;
+    const parked: IntentParkedView | undefined =
+      holder === undefined || holder.parked_at === null || holding === undefined
+        ? undefined
+        : {
+            attemptId: holder.id,
+            reportId: holding.reportId,
+            with: holding.withOperator ? "operator" : "reviewer",
+            wakeDue: holding.decided,
+            since: holder.parked_at,
+          };
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
     const held =
       intent.status === "open"
@@ -1104,6 +1199,29 @@ const intentViewOf = (
           )?.id ?? null,
         ),
         reopenRefused: row.reopen_refused,
+        // Parked now, was parked once, and what its first message told it (F6c).
+        ...(parked?.attemptId === row.id ? { parked } : {}),
+        parkedAt: row.parked_at,
+        ...(wakes.some(
+          (wake) =>
+            wake.deliveredTo === row.id &&
+            (wake.deliveredBy === "wake" || wake.deliveredBy === "fresh"),
+        )
+          ? {
+              verdictsTold: wakes.flatMap((wake) =>
+                wake.deliveredTo === row.id &&
+                (wake.deliveredBy === "wake" || wake.deliveredBy === "fresh")
+                  ? [
+                      {
+                        reportId: wake.reportId,
+                        verdict: wake.verdict,
+                        by: wake.deliveredBy,
+                      },
+                    ]
+                  : [],
+              ),
+            }
+          : {}),
         startedAutomatically: row.started_automatically === 1,
         folder: row.folder,
         startRefusal: row.start_refusal,
@@ -1227,8 +1345,21 @@ const intentViewOf = (
                   row.continues_attempt_id !== null
                     ? `, in the same session as ${resumedFromWords(row.continues_attempt_id)}`
                     : row.reopen_refused !== null
-                      ? `, in a fresh session: the paused session could not be reopened (${row.reopen_refused})`
+                      ? `, in a fresh session: the ${attempts.find((other) => other.id === row.resumed_from)?.parked_at != null ? "parked" : "paused"} session could not be reopened (${row.reopen_refused})`
                       : ""
+                }${
+                  // F6c: the verdict bit woke it with, or told it in a parked worker's place.
+                  (() => {
+                    const told = wakes.filter(
+                      (wake) =>
+                        wake.deliveredTo === row.id &&
+                        (wake.deliveredBy === "wake" ||
+                          wake.deliveredBy === "fresh"),
+                    );
+                    return told.length === 0
+                      ? ""
+                      : `; bit ${told[0]?.deliveredBy === "wake" ? "woke it with" : "told it"} the verdict on ${told.map((wake) => `${wake.reportId} (${wake.verdict})`).join(", ")}`;
+                  })()
                 }.`
               : `${worker} could not start: ${row.start_refusal}`,
         };
@@ -1342,6 +1473,7 @@ const intentViewOf = (
         : { triagePending: unchecked.map(triageView) }),
       ...(reportsWaiting.length === 0 ? {} : { reportsWaiting }),
       ...(reports.length === 0 ? {} : { reports }),
+      ...(parked === undefined ? {} : { parked }),
       ...(intent.status === "open" &&
       events.filter((event) => LEAVE_KINDS.includes(event.kind as never)).at(-1)
         ?.kind === TRIAGE_HOLD_KIND

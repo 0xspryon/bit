@@ -18,7 +18,7 @@
  *
  * Browser-safe.
  */
-import { reportVerdictNotice, type ReportMarkerResult } from "@bit/contracts";
+import { reportVerdictWords, type ReportMarkerResult } from "@bit/contracts";
 
 import { wrapBitMessage } from "./tag";
 import { neutraliseTag } from "./template";
@@ -202,13 +202,15 @@ export const SUBMIT_REPORT_DESCRIPTION = [
   "",
   "It answers at once with { report_id, state: 'received' }: a triager checks your marker",
   "results against the cited requests, then a reviewer checks the report against its",
-  "proofs. Wait for that with await_report_verdict(report_id). The same operation_id answers",
-  "the same receipt; to submit again after a verdict, use a new operation_id.",
+  "proofs. Wait for that with await_report_verdict(report_id), once. If it answers",
+  "still_reviewing, end your turn without calling end_attempt: bit wakes this session with",
+  "the verdict. The same operation_id answers the same receipt; to submit again after a",
+  "verdict, use a new operation_id.",
 ].join("\n");
 
 /** `await_report_verdict`'s description, as a worker's endpoint advertises it. */
 export const AWAIT_REPORT_VERDICT_DESCRIPTION = [
-  "Wait for the verdict on a report you submitted. It holds for up to two minutes and",
+  "Wait for the verdict on a report you submitted. It holds for up to five minutes and",
   "answers as soon as there is one:",
   "- accepted: bit stored the finding. End your attempt with verdict 'positive'.",
   "- returned: the reviewer lists what is missing or unsupported. Fix it and submit_report",
@@ -216,28 +218,77 @@ export const AWAIT_REPORT_VERDICT_DESCRIPTION = [
   "- dismissed: the triager found the cited requests do not show the marker results you",
   "  gave, and says why. Fix the evidence and submit again; after the third dismissal end",
   "  inconclusive with inconclusive_reason 'triage_dismissed'.",
-  "- still_reviewing: no verdict yet. Call it again.",
-  "- with_operator: its review could not be completed and the operator decides it. Your",
-  "  part is done: end your attempt with verdict 'inconclusive' and inconclusive_reason",
-  "  'report_with_operator'. Do not submit it again.",
+  "- still_reviewing: no verdict yet — the report is still being checked, or its check",
+  "  failed and the operator decides it. END YOUR TURN NOW: stop, call no more tools, and",
+  "  do NOT call end_attempt (it is refused while your report is in flight). bit parks your",
+  "  attempt, keeps your intent for you, and wakes this same session with the verdict as",
+  "  its next message.",
   "Calling it again after a verdict answers the same verdict.",
 ].join("\n");
 
-/**
- * The one line bit sends a worker whose report's verdict landed while it was not waiting
- * for it (F6b-1): never the verdict itself, which reaches it only as the answer to
- * `await_report_verdict`.
- */
-export const reportVerdictNoticeMessage = (reportId: string): string =>
-  wrapBitMessage({
-    kind: "report-verdict-notice",
-    framing: reportVerdictNotice(neutraliseTag(reportId)),
-  });
+/** One verdict as the block below words it. */
+export interface ReportVerdictTold {
+  readonly reportId: string;
+  readonly verdict: "accepted" | "returned" | "dismissed";
+  readonly decidedBy: "triager" | "reviewer" | "operator" | null;
+  /** The reviewer's or the operator's notes, or the triager's reason: in full. */
+  readonly notes: string | null;
+  readonly findingId: string | null;
+  /** Which return or dismissal of its worker session it is; null when it has no number. */
+  readonly count: number | null;
+  /** What to do now, in bit's words: the same sentence `await_report_verdict` answers. */
+  readonly next: string;
+}
+
+/** The first words of a verdict block, so a transcript and a test can find it. */
+export const REPORT_VERDICT_HEADING = "VERDICT ON";
 
 /**
- * A report's verdict notice as the worker's transcript draws it, live and on replay: one
- * quiet line of bit's own (findings loop F6b-2, A12 W7), never a message bubble — the
- * verdict itself only ever arrives as await_report_verdict's result.
+ * The verdict block a fresh worker's opening message ends with (`taskReadyMessage`'s
+ * `told`), or `undefined` when it carries none: what a transcript draws of an opening it
+ * otherwise leaves out, so the page shows what the worker was told.
  */
-export const reportNoticeLine = (reportId: string): string =>
-  reportVerdictNotice(neutraliseTag(reportId));
+export const toldVerdictOf = (framing: string): string | undefined => {
+  const at = framing.indexOf(`\n\n${REPORT_VERDICT_HEADING} `);
+  return at < 0 ? undefined : framing.slice(at).trim();
+};
+
+/**
+ * The verdicts bit owes a worker, as its first message carries them (findings loop F6c):
+ * for each report the verdict, who gave it and which return or dismissal it is, the notes
+ * **in full**, the finding an acceptance stored, and what to do now.
+ *
+ * `own`: the session that submitted the reports is the one reading — it was parked and bit
+ * reopened it. Otherwise a fresh worker reads them: the reports are its predecessor's, and
+ * `because` says why it is the one being told (the parked session could not be reopened,
+ * or no worker was waiting). Every value is neutralised, so none can close bit's tag.
+ */
+export const reportVerdictBlock = (
+  verdicts: readonly ReportVerdictTold[],
+  to:
+    { readonly own: true } | { readonly own: false; readonly because: string },
+): string =>
+  verdicts
+    .map((each) => {
+      const notes = (each.notes ?? "").trim();
+      const whose = to.own
+        ? `YOUR REPORT ${neutraliseTag(each.reportId)}`
+        : `REPORT ${neutraliseTag(each.reportId)}`;
+      return [
+        `${REPORT_VERDICT_HEADING} ${whose}: ${reportVerdictWords(each)}.`,
+        ...(to.own
+          ? []
+          : [
+              `An earlier worker on this intent submitted it. ${neutraliseTag(to.because)} You carry the report on: its proofs are in that worker's attempt folder, named in your task.`,
+            ]),
+        // The next step first: its sentence points at "the notes below".
+        `What to do now: ${neutraliseTag(each.next)}`,
+        ...(notes === ""
+          ? []
+          : [
+              `${each.verdict === "dismissed" ? "The reason" : "The notes"}, in full:`,
+              neutraliseTag(notes),
+            ]),
+      ].join("\n");
+    })
+    .join("\n\n");

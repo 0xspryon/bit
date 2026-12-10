@@ -355,6 +355,49 @@ export const writeSummaryFormatDatabase = (filename: string): Promise<void> =>
   ).then(() => undefined);
 
 let fixtureReports = 0;
+let fixtureReportRuns = 0;
+
+/**
+ * One run of a report's stage, with its verdict settled: the triager's or the reviewer's
+ * word on a report that is already submitted. Answers the finding an acceptance stored.
+ */
+export const runReportStage = (
+  store: ObservationStore["Service"],
+  reportId: string,
+  stage: "triage" | "review",
+  verdict: "valid" | "dismissed" | "couldnt_check" | "accepted" | "returned",
+  reason = "Shown.",
+) =>
+  Effect.gen(function* () {
+    fixtureReportRuns += 1;
+    const runId = `${reportId}-${stage}-${String(fixtureReportRuns)}`;
+    yield* store.startReportRun({
+      runId,
+      reportId,
+      stage,
+      trigger: "submit",
+      definitionId: null,
+      harnessSessionId: null,
+      instanceId: null,
+      driver: null,
+      providerId: null,
+      modelId: null,
+      model: null,
+      thinking: null,
+    });
+    yield* store.recordReportRunVerdict({
+      runId,
+      reportId,
+      verdict,
+      reason,
+      cause: null,
+    });
+    yield* store.finishReportRun(runId);
+    return (yield* store.settleReportRun(
+      runId,
+      (id) => `/fixture/findings/${id}/proofs`,
+    )).findingId;
+  });
 
 /**
  * The attempt's report on its finding intent, submitted and taken through the given runs
@@ -400,48 +443,30 @@ export const reportThrough = (
       },
     );
     let findingId: string | null = null;
-    for (const [stage, verdict] of runs) {
-      const runId = `${reportId}-${stage}`;
-      yield* store.startReportRun({
-        runId,
-        reportId,
-        stage,
-        trigger: "submit",
-        definitionId: null,
-        harnessSessionId: null,
-        instanceId: null,
-        driver: null,
-        providerId: null,
-        modelId: null,
-        model: null,
-        thinking: null,
-      });
-      yield* store.recordReportRunVerdict({
-        runId,
-        reportId,
-        verdict,
-        reason: "Shown.",
-        cause: null,
-      });
-      yield* store.finishReportRun(runId);
-      findingId = (yield* store.settleReportRun(
-        runId,
-        (id) => `/fixture/findings/${id}/proofs`,
-      )).findingId;
-    }
+    for (const [stage, verdict] of runs)
+      findingId = yield* runReportStage(store, reportId, stage, verdict);
     return { reportId, findingId };
   });
 
-/** {@link reportThrough} to acceptance: what a finding intent's Positive end needs. */
+/**
+ * {@link reportThrough} to acceptance, **and its verdict read by the worker** — as the
+ * answer to its `await_report_verdict` — which is what a finding intent's Positive end
+ * needs: `end_attempt` is refused while a verdict is still owed (findings loop F6c). A
+ * test of an acceptance nobody has read uses {@link reportThrough}.
+ */
 export const acceptedReportFor = (
   store: ObservationStore["Service"],
   caller: AttemptCaller,
   caidoIds: readonly string[],
 ) =>
-  Effect.map(
-    reportThrough(store, caller, caidoIds, [
+  Effect.gen(function* () {
+    const report = yield* reportThrough(store, caller, caidoIds, [
       ["triage", "valid"],
       ["review", "accepted"],
-    ]),
-    (report) => report.findingId,
-  );
+    ]);
+    yield* store.markWakesDelivered([report.reportId], {
+      attemptId: caller.attemptId,
+      by: "await",
+    });
+    return report.findingId;
+  });

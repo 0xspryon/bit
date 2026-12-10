@@ -444,15 +444,62 @@ export class GoalLoop extends Context.Service<
             let targetSlots = read.limit.maxConcurrent - busy.all.size;
             if (targetSlots <= 0) return;
             const goalSlots = new Map<string, number>();
+            for (const [goalId, cap] of caps)
+              goalSlots.set(goalId, cap - (busy.byGoal.get(goalId)?.size ?? 0));
+            const placed = {
+              targetId,
+              workspace: row.workspacePath ?? options?.workspaceRoot ?? "",
+              targetFolder: row.workspacePath !== undefined,
+              title: `bit: ${row.name}`,
+            };
+            /*
+             * Verdicts owed to parked workers go first (findings loop F6c): a wake takes a
+             * place under both caps like any start, and is tried ahead of every fresh
+             * intent — a worker that already found something is not left waiting behind new
+             * work. Whatever Plan automatically says: it finishes work the goal already
+             * did. A paused goal is not in `caps`, so its wakes wait until it runs again.
+             * A wake with no place free ends the check: nothing fresh overtakes it.
+             */
+            const due = yield* Effect.scoped(
+              Effect.flatMap(stores.open(targetId), (store) =>
+                store.wakesDue(),
+              ),
+            );
+            const woken = new Set<string>();
+            for (const wake of due) {
+              if (woken.has(wake.intentId) || !caps.has(wake.goalId)) continue;
+              woken.add(wake.intentId);
+              if (targetSlots <= 0) return;
+              if ((goalSlots.get(wake.goalId) ?? 0) <= 0) continue;
+              const outcome = yield* runs.wake({
+                ...placed,
+                intentId: wake.intentId,
+              });
+              yield* Effect.logInfo(
+                "the goal loop delivered a parked worker's verdict",
+                {
+                  targetId,
+                  goalId: wake.goalId,
+                  intentId: wake.intentId,
+                  reportId: wake.reportId,
+                  outcome,
+                },
+              );
+              if (outcome === "no_place") return;
+              if (outcome !== "woken") continue;
+              targetSlots -= 1;
+              goalSlots.set(wake.goalId, (goalSlots.get(wake.goalId) ?? 0) - 1);
+              busy.all.add(wake.intentId);
+            }
+            if (targetSlots <= 0) return;
             const waiting: {
               readonly goalId: string;
               readonly intentId: string;
               readonly createdAt: number;
               readonly resume?: PauseHeld | undefined;
             }[] = [];
-            for (const [goalId, cap] of caps) {
-              const slots = cap - (busy.byGoal.get(goalId)?.size ?? 0);
-              goalSlots.set(goalId, slots);
+            for (const [goalId] of caps) {
+              const slots = goalSlots.get(goalId) ?? 0;
               if (slots <= 0) continue;
               const intents = yield* Effect.scoped(
                 Effect.flatMap(stores.open(targetId), (store) =>
@@ -474,11 +521,8 @@ export class GoalLoop extends Context.Service<
               if ((goalSlots.get(goalId) ?? 0) <= 0) continue;
               if (busy.all.has(intentId)) continue;
               const placement = {
-                targetId,
+                ...placed,
                 intentId,
-                workspace: row.workspacePath ?? options?.workspaceRoot ?? "",
-                targetFolder: row.workspacePath !== undefined,
-                title: `bit: ${row.name}`,
                 startedAutomatically: true,
               };
               // An intent its goal's pause held (slice 6d) resumes where its chain was, with

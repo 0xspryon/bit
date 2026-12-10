@@ -27,7 +27,7 @@ import { Schema } from "effect";
  * provide an account, set the state up another way, fix the tooling, give it more time,
  * get better evidence for a claim the triager would not accept).
  */
-export const InconclusiveReason = Schema.Literals([
+export const GivenInconclusiveReason = Schema.Literals([
   "rate_limited",
   "missing_account",
   "precondition_unreachable",
@@ -38,16 +38,34 @@ export const InconclusiveReason = Schema.Literals([
   // An approved constraint forbids what the test needs (surface tree ST3b-2). On
   // `end_attempt` it travels with the constraint's id (`constraint_id`).
   "constraint_prohibited",
-  // The worker's report on a finding intent could not be reviewed and waits for the
-  // operator's decision (findings loop F6b-2, F6b-1 review 1 L4): the worker's part is done.
-  "report_with_operator",
   "other",
+]);
+export type GivenInconclusiveReason = typeof GivenInconclusiveReason.Type;
+
+/**
+ * The reasons a stored row may carry that no tool accepts any more.
+ *
+ * `report_with_operator` (findings loop F6b-2; **retired in F6c**): a worker whose report
+ * could not be reviewed used to end its attempt with it. It no longer ends at all — it is
+ * parked and woken with the operator's decision — so nothing produces this reason now. It
+ * is still read, so a row stored before F6c decodes and shows as it did.
+ */
+export const RETIRED_INCONCLUSIVE_REASONS = ["report_with_operator"] as const;
+
+/**
+ * Every reason a stored result may carry: the ones a worker may give
+ * ({@link GivenInconclusiveReason}, what `record_observation` and `end_attempt` accept and
+ * advertise), then the retired ones.
+ */
+export const InconclusiveReason = Schema.Literals([
+  ...GivenInconclusiveReason.literals,
+  ...RETIRED_INCONCLUSIVE_REASONS,
 ]);
 export type InconclusiveReason = typeof InconclusiveReason.Type;
 
-/** Every reason, in order. */
+/** Every reason a worker may give, in order: what the tools and the briefs list. */
 export const INCONCLUSIVE_REASONS: readonly InconclusiveReason[] =
-  InconclusiveReason.literals;
+  GivenInconclusiveReason.literals;
 
 /** What each reason means, as the tools' descriptions and refusals say it. */
 export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
@@ -66,7 +84,7 @@ export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
     "the triager dismissed this claim as a positive three times: the stored requests do not show it",
   constraint_prohibited: "an approved constraint forbids what the test needs",
   report_with_operator:
-    "your report on a finding intent could not be reviewed and waits for the operator's decision; await_report_verdict answered with_operator",
+    "the worker's report on a finding intent could not be reviewed and waited for the operator's decision (given before F6c only)",
   other: "none of the above; the free text must say what",
 };
 

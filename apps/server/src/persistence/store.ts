@@ -2039,6 +2039,36 @@ export const positiveFindingEndRefusal = (
   }
 };
 
+/**
+ * Why an intent whose worker is parked on a report is not started (findings loop F6c):
+ * said by every route that starts one — Run, Resume in another worker…, the loop.
+ */
+export const parkedClaimWords = (attemptId: string): string =>
+  `its worker (attempt ${attemptId}) is parked: it submitted a report and waits for the verdict, and bit wakes it with it. A second worker on the intent would work the same claim twice. To hand the intent to another worker, stop the parked worker first (Stop worker… on its row)`;
+
+/**
+ * Why `end_attempt` is refused while the worker's own report is in flight (findings loop
+ * F6c): with the triager or the reviewer, with the operator after a failed review, or
+ * settled with a verdict the worker has not been given. The worker is not done until it
+ * has the verdict; ending its turn instead parks it, and bit wakes the same session.
+ */
+export const reportHeldEndRefusal = (held: {
+  readonly id: string;
+  readonly state: string;
+}): string => {
+  const still = "Your attempt was NOT ended and nothing was recorded";
+  switch (held.state) {
+    case "received":
+    case "triaging":
+    case "reviewing":
+      return `your report ${held.id} is still with the ${held.state === "reviewing" ? "reviewer" : "triager"}, and an attempt cannot end while its report is in flight. ${still}. Call await_report_verdict with report_id '${held.id}' to wait for the verdict, or end your turn now without calling end_attempt: bit wakes this same session with the verdict`;
+    case "review_failed":
+      return `your report ${held.id} could not be checked and is with the operator, who decides it, and an attempt cannot end while its report is in flight. ${still}. End your turn now without calling end_attempt: bit wakes this same session with the operator's decision`;
+    default:
+      return `your report ${held.id} has a verdict you have not read yet. ${still}. Call await_report_verdict with report_id '${held.id}' and act on what it answers before you end`;
+  }
+};
+
 const hashRequest = (
   caller: CallerContext | HostContext,
   input: unknown,
@@ -2708,6 +2738,12 @@ const AttemptRow = Schema.Struct({
    * version. Null otherwise.
    */
   end_outdated_fact_id: Schema.NullOr(Schema.String),
+  /**
+   * When its chain parked it (findings loop F6c, migration 0055): its turn ended while a
+   * report of its intent was in flight, or settled with its verdict undelivered. It **is
+   * parked** while this is set and it still holds its intent's claim (`isParked`).
+   */
+  parked_at: Schema.NullOr(Schema.Finite),
 });
 export type AttemptRow = typeof AttemptRow.Type;
 
@@ -5232,6 +5268,38 @@ const makeStore = Effect.fnUntraced(function* () {
       });
     }
     const attempt = yield* checkAttemptAuthority(worker);
+    /*
+     * Refused while its own report is in flight (findings loop F6c): one this worker's
+     * session submitted that is still with the triager, the reviewer or the operator, or
+     * that is settled with its verdict not yet delivered. Any end — a wind-down's without a
+     * verdict too. The worker waits with await_report_verdict or ends its turn, which
+     * parks it; bit wakes the same session with the verdict.
+     *
+     * One verdict needs no reading first: an **acceptance**, when the end is Positive. The
+     * end is what the acceptance asks for, so it is taken, and the verdict counts as
+     * delivered with it (below). Any other end on an unread acceptance is refused like the
+     * rest — the worker would be giving up a claim bit has already confirmed.
+     */
+    const session = yield* sessionAttempts(worker.attemptId);
+    const held = yield* sql<{
+      id: string;
+      state: string;
+    }>`SELECT reports.id, reports.state FROM report_submissions AS reports
+        LEFT JOIN report_wakes AS wakes ON wakes.report_id = reports.id
+        WHERE reports.attempt_id IN ${sql.in(session)}
+          AND (reports.state IN ('received', 'triaging', 'reviewing', 'review_failed')
+               OR (wakes.report_id IS NOT NULL AND wakes.delivered_at IS NULL
+                   AND NOT (reports.state = 'accepted'
+                            AND ${input.verdict === "positive" ? 1 : 0} = 1)))
+        ORDER BY reports.created_at DESC, reports.id DESC LIMIT 1`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    if (held[0] !== undefined) {
+      return yield* new MutationError({
+        reason: "invalid",
+        detail: reportHeldEndRefusal(held[0]),
+      });
+    }
     const reason = input.reason.trim();
     if (reason === "") {
       return yield* new MutationError({
@@ -5320,12 +5388,49 @@ const makeStore = Effect.fnUntraced(function* () {
       }
     }
     if (verdict === "positive") {
-      const positives = yield* sql<{
-        n: number;
-      }>`SELECT COUNT(*) AS n FROM counted_observations AS observations
-          WHERE attempt_id = ${worker.attemptId} AND outcome = 'positive'`.pipe(
-        Effect.mapError(asDatabaseError("transaction")),
-      );
+      /*
+       * A finding intent is confirmed only by a report bit's reviewer accepted (findings
+       * loop F6b-1): a Positive end needs one. The intent's accepted report counts
+       * whoever submitted it (F6c): a worker woken with an acceptance ends Positive on it
+       * — the same session under a new attempt, or another worker of the intent. One the
+       * intent already completed on belongs to its earlier life (`acceptedReportOfIntent`).
+       * Otherwise the refusal names the report still under review, or says to submit one.
+       * A wind-down's end without a verdict, a Negative and an Inconclusive end are not
+       * held to it.
+       */
+      const reports =
+        facts.kind === "finding"
+          ? yield* sql<{
+              id: string;
+              state: string;
+            }>`SELECT id, state FROM report_submissions
+            WHERE attempt_id IN ${sql.in(session)}
+               OR (intent_id = ${worker.intentId} AND state = 'accepted'
+                   AND settled_at > COALESCE(
+                     (SELECT MAX(recorded_at) FROM events
+                       WHERE subject_id = ${worker.intentId}
+                         AND kind = 'intent.completed'), 0))
+            ORDER BY (state = 'accepted') DESC, created_at DESC, id DESC`.pipe(
+              Effect.mapError(asDatabaseError("transaction")),
+            )
+          : [];
+      const accepted = reports[0]?.state === "accepted";
+      /*
+       * A positive observation of this attempt — or, on a finding intent, of an attempt
+       * whose session it carries on (F6c): a worker parked on its report and woken as a
+       * new attempt recorded its positive before it was parked. An accepted report stands
+       * for it altogether: the reviewer accepted the claim on its cited evidence.
+       */
+      const positives = accepted
+        ? [{ n: 1 }]
+        : yield* sql<{
+            n: number;
+          }>`SELECT COUNT(*) AS n FROM counted_observations AS observations
+          WHERE attempt_id IN ${sql.in(
+            facts.kind === "finding" ? session : [worker.attemptId],
+          )} AND outcome = 'positive'`.pipe(
+            Effect.mapError(asDatabaseError("transaction")),
+          );
       if ((positives[0]?.n ?? 0) === 0) {
         return yield* new MutationError({
           reason: "invalid",
@@ -5333,28 +5438,31 @@ const makeStore = Effect.fnUntraced(function* () {
             "a positive verdict needs at least one positive observation recorded in this attempt, and it has none. Record the observation that confirms the claim with record_observation first, or end with negative or inconclusive. Nothing was recorded",
         });
       }
+      if (facts.kind === "finding" && !accepted) {
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: positiveFindingEndRefusal(reports[0]),
+        });
+      }
       /*
-       * A finding intent is confirmed only by a report bit's reviewer accepted (findings
-       * loop F6b-1): a Positive end needs one, of this worker's session. The refusal names
-       * the report still under review, or says to submit one. A wind-down's end without a
-       * verdict, a Negative and an Inconclusive end are not held to it.
+       * An acceptance its worker never read is delivered by this end (F6c): the worker
+       * ended Positive on it, which is all the verdict asked, so nobody is woken for it.
+       * Recorded as its own call's answer (`await`), in the end's transaction.
        */
       if (facts.kind === "finding") {
-        const reports = yield* sql<{
-          id: string;
-          state: string;
-        }>`SELECT id, state FROM report_submissions
-            WHERE attempt_id IN ${sql.in(yield* sessionAttempts(worker.attemptId))}
-            ORDER BY (state = 'accepted') DESC, created_at DESC, id DESC`.pipe(
+        const at = yield* Clock.currentTimeMillis;
+        yield* sql`UPDATE report_wakes
+            SET delivered_at = ${at}, delivered_to_attempt_id = ${worker.attemptId},
+                delivered_by = 'await'
+            WHERE intent_id = ${worker.intentId} AND verdict = 'accepted'
+              AND delivered_at IS NULL`.pipe(
           Effect.mapError(asDatabaseError("transaction")),
         );
-        const newest = reports[0];
-        if (newest?.state !== "accepted") {
-          return yield* new MutationError({
-            reason: "invalid",
-            detail: positiveFindingEndRefusal(newest),
-          });
-        }
+        yield* sql`UPDATE report_submissions SET told_at = ${at}
+            WHERE intent_id = ${worker.intentId} AND state = 'accepted'
+              AND told_at IS NULL`.pipe(
+          Effect.mapError(asDatabaseError("transaction")),
+        );
       }
     }
     const result = endResultOf(resultInput);
@@ -9152,12 +9260,19 @@ const makeStore = Effect.fnUntraced(function* () {
       status: Schema.String,
       claimed_by_attempt_id: Schema.NullOr(Schema.String),
       goal_status: Schema.String,
+      // Its holder is parked on a report (findings loop F6c): settled, and waiting.
+      holder_parked: Schema.Finite,
     }),
     execute: (intentId) =>
       sql`SELECT intents.target_id AS target_id, intents.goal_id AS goal_id,
             intents.status AS status,
             intents.claimed_by_attempt_id AS claimed_by_attempt_id,
-            goals.status AS goal_status
+            goals.status AS goal_status,
+            EXISTS (SELECT 1 FROM attempts
+              WHERE attempts.id = intents.claimed_by_attempt_id
+                AND intents.status = 'claimed'
+                AND attempts.parked_at IS NOT NULL
+                AND attempts.status <> 'running') AS holder_parked
           FROM intents INNER JOIN goals ON goals.id = intents.goal_id
           WHERE intents.id = ${intentId}`,
   });
@@ -9272,7 +9387,11 @@ const makeStore = Effect.fnUntraced(function* () {
           mode._tag === "handover" && found.status === "claimed"
             ? `its chain is held by attempt ${found.claimed_by_attempt_id ?? "(unrecorded)"}, not ${mode.from}`
             : found.status === "claimed"
-              ? `it is claimed by attempt ${found.claimed_by_attempt_id ?? "(unrecorded)"}; wait for its chain to end, or stop that attempt, and then run this intent`
+              ? found.holder_parked === 1
+                ? parkedClaimWords(
+                    found.claimed_by_attempt_id ?? "(unrecorded)",
+                  )
+                : `it is claimed by attempt ${found.claimed_by_attempt_id ?? "(unrecorded)"}; wait for its chain to end, or stop that attempt, and then run this intent`
               : found.status.startsWith("completed_")
                 ? "it is completed; Reopen it to run it again, its earlier attempts and outcome kept"
                 : found.status === "rejected"

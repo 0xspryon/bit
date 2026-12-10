@@ -27,11 +27,18 @@ new revision is out, call bit_read_task again before you write anything more.`;
 export const taskReadyMessage = (
   kind: BitMessageKind,
   operatorMessage?: string,
+  /**
+   * What bit has to tell this session beside its task (findings loop F6c): the verdict on
+   * a report of its intent that an earlier worker submitted (`reportVerdictBlock`), after
+   * the trigger. bit's own words, already neutralised.
+   */
+  told?: string,
 ): string =>
   wrapBitMessage({
     kind,
-    framing:
-      "Your task is ready. Read it with bit_read_task before you act: what it returns is your task.",
+    framing: `Your task is ready. Read it with bit_read_task before you act: what it returns is your task.${
+      told === undefined || told === "" ? "" : `\n\n${told}`
+    }`,
     operatorMessage,
   });
 
