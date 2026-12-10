@@ -118,6 +118,15 @@ const KIND_LABELS: Record<string, string | undefined> = {
   "triage.voided": "Result check voided",
   "triage.pending": "Triage pending",
   "triage.retriage": "Re-triage",
+  /** A report's moves through its review (F6b-1): the body says where it went. */
+  "report.submitted": "Report submitted",
+  "report.triaging": "Report being triaged",
+  "report.reviewing": "Report under review",
+  "report.accepted": "Report accepted",
+  "report.returned": "Report returned",
+  "report.dismissed": "Report dismissed",
+  "report.review_failed": "Report review failed",
+  "report.rerun": "Report check re-run",
   "record.other": "Event",
   "turn.reply": "Reply",
   /**

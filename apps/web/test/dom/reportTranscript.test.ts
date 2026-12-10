@@ -33,6 +33,8 @@ import {
   goalView,
   intentView,
   ok,
+  liveCursor,
+  liveItem,
   replayItem,
 } from "../fakeServer";
 import { mountInto, settle, type Mounted } from "./dom";
@@ -97,7 +99,9 @@ const arrived = async (input: {
   readonly items?: readonly LiveItem[];
   readonly attempt?: Partial<IntentAttemptView>;
   readonly reports?: readonly IntentReportView[];
-}): Promise<void> => {
+  /** The attempt's own records, as the narration route sends them. */
+  readonly records?: readonly LiveItem[];
+}): Promise<{ readonly fake: FakeServer }> => {
   const fake = new FakeServer();
   fake.onAttemptNarration = () =>
     ok(
@@ -121,6 +125,7 @@ const arrived = async (input: {
             ),
           ]),
         ],
+        records: [...(input.records ?? [])],
       } satisfies Partial<AttemptNarration>),
     );
   fake.onGoals = () =>
@@ -149,6 +154,7 @@ const arrived = async (input: {
   await applyPlace(app, parsePath(LINK));
   await settle();
   await settle();
+  return { fake };
 };
 
 const call = (
@@ -351,6 +357,70 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
     ]);
     expect(thread()).toContain("→ failed: ");
     expect(thread()).toContain("proofs/ is a link");
+  });
+
+  test("a report's own records draw nothing, replayed or live: the rows say where it stands (F6b-2 review 1, M1)", async () => {
+    const record = (n: number, kind: string, headline: string): LiveItem =>
+      liveItem({
+        id: `record:evt-${String(n)}`,
+        sequence: n,
+        kind,
+        headline,
+        body: `${headline} body`,
+        at: AT + n * 1_000 + 500,
+        attemptId: ATTEMPT,
+        outcome: null,
+      });
+    const { fake } = await arrived({
+      items: [
+        call(1, "submit_report", SUBMIT, "c-sub"),
+        answer(2, "c-sub", {
+          report_id: "rpt_12",
+          state: "received",
+          replayed: false,
+          next: "Call await_report_verdict.",
+        }),
+        call(5, "await_report_verdict", { report_id: "rpt_12" }, "c-w1"),
+        answer(6, "c-w1", verdict({})),
+      ],
+      records: [
+        record(1, "observation.recorded", "Observation recorded"),
+        record(2, "report.submitted", "Report submitted"),
+        record(3, "report.triaging", "Report being triaged"),
+        record(4, "report.reviewing", "Report under review"),
+      ],
+    });
+    const rows = [
+      "Submitted the report · 3 markers · cites req-5010, req-5011, req-5012 · 3 proof files submit_report",
+      "Waited for the verdict on rpt_12 await_report_verdict",
+    ];
+    expect(reportRows()).toEqual(rows);
+    // Another record of the attempt is still drawn; the report's are not.
+    expect(thread()).toContain("Observation recorded");
+    expect(thread()).not.toContain("Report submitted");
+    expect(thread()).not.toContain("Report being triaged");
+    expect(thread()).not.toContain("Report under review");
+    expect(thread()).not.toContain("does not render");
+
+    // Live: the same records arriving on the stream draw nothing either, and each makes
+    // the goal's page re-read its intents (the report's state is read from them).
+    fake.watch.send(liveCursor({ sequence: 4, caughtUp: true }));
+    await settle();
+    const before = fake.countOf("intents");
+    for (const [n, kind, headline] of [
+      [5, "report.returned", "Report returned"],
+      [6, "report.review_failed", "Report review failed"],
+      [7, "report.accepted", "Report accepted"],
+    ] as const) {
+      fake.watch.send(record(n, kind, headline));
+      await settle();
+    }
+    await settle();
+    expect(fake.countOf("intents")).toBe(before + 3);
+    expect(reportRows()).toEqual(rows);
+    expect(thread()).not.toContain("Report returned");
+    expect(thread()).not.toContain("Report review failed");
+    expect(thread()).not.toContain("Report accepted");
   });
 
   test("the verdict notice is one quiet line of bit's own, not a bubble", async () => {

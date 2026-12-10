@@ -344,6 +344,22 @@ export const LIVE_ITEM_KINDS = [
   "triage.voided",
   "triage.pending",
   "triage.retriage",
+  /**
+   * A report's moves through its review (findings loop F6b-1; F6b-2 review 1, M1):
+   * submitted, being triaged, under review, accepted, returned, dismissed, its review
+   * failed, and the operator's Re-run. One item per Event-log entry, under the attempt that
+   * submitted the report. A goal's page re-reads its intents when one arrives. The worker's
+   * transcript draws none of them: its `submit_report` and `await_report_verdict` rows say
+   * where the report stands.
+   */
+  "report.submitted",
+  "report.triaging",
+  "report.reviewing",
+  "report.accepted",
+  "report.returned",
+  "report.dismissed",
+  "report.review_failed",
+  "report.rerun",
   "record.other",
   /* Live activity. */
   "turn.reply",

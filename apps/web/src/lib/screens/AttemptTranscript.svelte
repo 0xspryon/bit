@@ -356,8 +356,10 @@
   };
 
   /**
-   * What the stream leaves out: the run's own start and end records (no markers, A12) and
-   * the `end_attempt` call, which is drawn once as its card, last.
+   * What the stream leaves out: the run's own start and end records (no markers, A12), the
+   * `end_attempt` call, which is drawn once as its card, last, and a report's own records
+   * (F6b-2 review 1, M1): the `submit_report` and `await_report_verdict` rows already say
+   * where the report stands, and A12 W7 has no separate stage line.
    */
   const isEndCall = (item: LiveItem): boolean =>
     /(^|_)end_attempt$/u.test(item.toolName ?? item.tool ?? "");
@@ -365,6 +367,7 @@
     !isEndCall(item) &&
     item.kind !== "run.started" &&
     item.kind !== "run.settled" &&
+    !item.kind.startsWith("report.") &&
     // The harness's "taken" mark is for a chat's own queued rows; this page keeps none.
     item.kind !== "turn.taken";
   /**
