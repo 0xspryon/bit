@@ -15,7 +15,9 @@ import {
   testWorker,
 } from "../agent/testAgents";
 import {
+  attemptEndNext,
   builtInGoalSettings,
+  intentHeldWords,
   RunRefused,
   type InconclusiveReason,
 } from "@bit/contracts";
@@ -2061,6 +2063,89 @@ describe("history wording (slice 5b fix 1)", () => {
     expect(line?.who).toBe("loop");
     expect(line?.text).toBe(
       "Plan automatically could not start it: Pi (lab) is configured but its binary would not start. It tries again on its next check.",
+    );
+  });
+
+  /** A chain's hold on its intent, as the history says it. */
+  const holdLine = (payload: Record<string, unknown>) =>
+    historyLine(
+      {
+        kind: "intent.chain.triage_pending",
+        payload: { chainRun: 1, index: 0, triages: [], ...payload },
+        recordedAt: 1,
+        callerScope: null,
+      },
+      () => null,
+    )?.text;
+
+  test("an intent held by a report is said as that, to the worker and in the history; Re-triage is offered only for an unchecked positive (F6b-2 review 1, L4)", () => {
+    const none = { underReview: 0, withOperator: 0 };
+    // To the worker, as its attempt ends.
+    expect(
+      attemptEndNext("inconclusive", 0, null, false, {
+        underReview: 0,
+        withOperator: 1,
+      }),
+    ).toStartWith(
+      "Your attempt has ended Inconclusive. A report of this intent could not be checked and waits for the operator's decision, so the intent stays open until the operator decides it; after that the next worker on it, if there is one, continues from your summary.",
+    );
+    expect(
+      attemptEndNext("positive", 0, null, false, {
+        underReview: 1,
+        withOperator: 0,
+      }),
+    ).toStartWith(
+      "Your attempt has ended Positive. A report of this intent is still under review, so the intent stays open until its verdict is in: it completes then, if the report is accepted.",
+    );
+    // The untriaged positive keeps its words, with or without the new argument.
+    const positive =
+      "Your attempt has ended Positive. A positive of this intent is still awaiting triage, so the intent stays open until it is checked: it completes then, if a positive of yours stands.";
+    expect(attemptEndNext("positive", 1)).toStartWith(positive);
+    expect(attemptEndNext("positive", 1, null, false, none)).toStartWith(
+      positive,
+    );
+    expect(attemptEndNext("positive", 0, null, false, none)).toStartWith(
+      "Your attempt has ended Positive, which completes the intent.",
+    );
+    // Several at once: each named, none as another.
+    expect(intentHeldWords(2, { underReview: 1, withOperator: 2 })).toBe(
+      "2 positives of this intent are still awaiting triage, and a report of this intent is still under review, and 2 reports of this intent could not be checked and wait for the operator's decision, so the intent stays open until each is settled",
+    );
+    expect(intentHeldWords(0, none)).toBeUndefined();
+    // To the operator, afterwards.
+    expect(
+      intentHeldWords(0, { underReview: 0, withOperator: 1 }, "operator"),
+    ).toBe(
+      "a report of the intent could not be checked and waited for your decision, so the intent stays open until you decide it",
+    );
+
+    // The hold itself, in the history.
+    expect(holdLine({ triages: ["tri_1"], observations: ["obs_1"] })).toBe(
+      "Its worker finished, and a positive it recorded has not been checked by the triager, so the intent stays open: no outcome is recorded until that check is made. Re-triage it, or decide yourself.",
+    );
+    expect(holdLine({ triages: ["tri_1"], result: true })).toBe(
+      "Its worker finished, and the result it ended with has not been checked by the triager, so the intent stays open: no outcome is recorded until that check is made. Re-triage it, or decide yourself.",
+    );
+    const withOperator = holdLine({
+      reports: ["rpt_1"],
+      reportsWithOperator: ["rpt_1"],
+    });
+    expect(withOperator).toBe(
+      "Its worker finished, and report rpt_1 could not be checked and waits for your decision, so the intent stays open: no outcome is recorded until you decide it. Re-run its check, or decide it yourself, on its card.",
+    );
+    expect(withOperator).not.toContain("Re-triage");
+    // A hold recorded before this fix names its reports only: under review.
+    expect(holdLine({ reports: ["rpt_1", "rpt_2"] })).toBe(
+      "Its worker finished, and reports rpt_1, rpt_2 are still under review, so the intent stays open: no outcome is recorded until their verdicts are in. Nothing is asked of you.",
+    );
+    expect(
+      holdLine({
+        triages: ["tri_1"],
+        reports: ["rpt_1", "rpt_2"],
+        reportsWithOperator: ["rpt_2"],
+      }),
+    ).toBe(
+      "Its worker finished, and a positive it recorded has not been checked by the triager, and report rpt_2 could not be checked and waits for your decision, and report rpt_1 is still under review, so the intent stays open: no outcome is recorded until that check is made and you decide it and its verdict is in. Re-triage it, or decide yourself. Re-run its check, or decide it yourself, on its card.",
     );
   });
 });
@@ -10062,6 +10147,206 @@ describe("a fact check or a verification is Positive by its end's result alone (
       expect((await attemptsOf(world, intentId)).map((row) => row.id)).toEqual([
         started.attemptId,
       ]);
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a gone worker's sent-back reports go into the next worker's hand-off, one line each; a report with the operator holds the intent until the operator returns it (F6b-2)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding", 1);
+      const started = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, started.attemptId);
+      const caller = await callerOf(world, started.attemptId);
+      const ids = await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const returned = yield* reportThrough(
+            store,
+            caller,
+            ["185"],
+            [
+              ["triage", "valid"],
+              ["review", "returned"],
+            ],
+          );
+          const dismissed = yield* reportThrough(
+            store,
+            caller,
+            ["185"],
+            [["triage", "dismissed"]],
+          );
+          // The third: its review failed, and it waits for the operator.
+          const waiting = yield* reportThrough(store, caller, ["185"], []);
+          yield* store.failReportStage(
+            waiting.reportId,
+            "triage",
+            "no proxy tool",
+          );
+          return {
+            returned: returned.reportId,
+            dismissed: dismissed.reportId,
+            waiting: waiting.reportId,
+          };
+        }),
+      );
+      // The worker is gone; its report is with the operator, so the intent is held.
+      await release(world, started.harnessSessionId);
+      await until(
+        () => chainKinds(world, intentId),
+        (kinds) => kinds.includes("intent.chain.triage_pending"),
+      );
+      expect((await attemptsOf(world, intentId)).length).toBe(1);
+      // The operator returns it: the hold lifts and the next worker starts.
+      await onStore(world, (store) =>
+        store.decideReport(
+          TARGET,
+          ids.waiting,
+          { action: "return", notes: "Cite the request that shows B's id." },
+          (id) => `/fixture/findings/${id}/proofs`,
+        ),
+      );
+      await afterTriage(world, intentId);
+      const attempts = await until(
+        () => attemptsOf(world, intentId),
+        (rows) => rows.length === 2,
+      );
+      const second = attempts.find((row) => row.id !== started.attemptId);
+      const next = await until(
+        async () => second?.harness_session_id ?? "",
+        (sessionId) => world.fake.created.includes(sessionId),
+      );
+      const briefed = await until(
+        () => world.briefing(second?.id ?? "", next),
+        (text) => text.includes(ids.waiting),
+      );
+      expect(briefed).toContain(
+        `Report ${ids.returned} was returned by the reviewer: Shown.`,
+      );
+      expect(briefed).toContain(
+        `Report ${ids.dismissed} was dismissed by the triager: Shown.`,
+      );
+      expect(briefed).toContain(
+        `Report ${ids.waiting} was returned by the operator: Cite the request that shows B's id.`,
+      );
+    } finally {
+      await world.runtime.dispose();
+    }
+  });
+
+  test("a report accepted after another attempt ran on the held intent still completes it Positive, once, with one finding; a Reopen starts over without it (F6b-2 review 1, M2)", async () => {
+    const world = newWorld();
+    try {
+      const { intentId } = await kindIntent(world, "finding");
+      const first = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await citedPositive(world, first.attemptId);
+      const caller = await callerOf(world, first.attemptId);
+      // Its review failed: the report waits for the operator, and its worker ends.
+      const waiting = await onStore(world, (store) =>
+        Effect.gen(function* () {
+          const report = yield* reportThrough(store, caller, ["185"], []);
+          yield* store.failReportStage(
+            report.reportId,
+            "review",
+            "3 review runs ended without a verdict",
+          );
+          return report.reportId;
+        }),
+      );
+      // Its worker ends as the tool tells it to, and is told what holds the intent: its
+      // report with the operator, not a positive awaiting triage (review 1, L4).
+      const ended = await onStore(world, (store) =>
+        store.recordAttemptEnd(caller, {
+          operationId: `end-${first.attemptId}`,
+          verdict: "inconclusive",
+          inconclusiveReason: "report_with_operator",
+          findingResult: "inconclusive",
+          reason: `Report ${waiting} waits for the operator.`,
+          handoffSummary: SUMMARY,
+        }),
+      );
+      const next = ended.next;
+      expect(next).toStartWith(
+        "Your attempt has ended Inconclusive. A report of this intent could not be checked and waits for the operator's decision, so the intent stays open until the operator decides it; after that the next worker on it, if there is one, continues from your summary.",
+      );
+      await release(world, first.harnessSessionId);
+      await until(
+        () => chainKinds(world, intentId),
+        (kinds) => kinds.includes("intent.chain.triage_pending"),
+      );
+      // And so is the operator, in the intent's history: which report, and what moves it.
+      const history = await historyOf(world, intentId);
+      expect(
+        history.find((line) => line.startsWith("Worker 1 ended its attempt")),
+      ).toEndWith(
+        "; a report of the intent could not be checked and waited for your decision, so the intent stays open until you decide it.",
+      );
+      expect(history).toContain(
+        `Its worker finished, and report ${waiting} could not be checked and waits for your decision, so the intent stays open: no outcome is recorded until you decide it. Re-run its check, or decide it yourself, on its card.`,
+      );
+      expect(history.join("\n")).not.toContain("Re-triage");
+      expect(history.join("\n")).not.toContain("awaiting triage");
+      // The operator starts another run on the held intent. It records nothing and ends.
+      const second = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      expect(second.attemptId).not.toBe(first.attemptId);
+      await release(world, second.harnessSessionId);
+      await until(
+        () => chainKinds(world, intentId),
+        (kinds) =>
+          kinds.filter((kind) => kind === "intent.chain.triage_pending")
+            .length === 2,
+      );
+      expect((await intentOf(world, intentId))?.status).toBe("open");
+      // Then the operator accepts the first attempt's report.
+      const move = await onStore(world, (store) =>
+        store.decideReport(
+          TARGET,
+          waiting,
+          { action: "accept" },
+          (id) => `/fixture/findings/${id}/proofs`,
+        ),
+      );
+      expect(move.findingId).toBe("F-1");
+      await afterTriage(world, intentId);
+      const done = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "open" && intent?.status !== "claimed",
+      );
+      expect(done?.status).toBe("completed_positive");
+      const kinds = await chainKinds(world, intentId);
+      expect(kinds.filter((kind) => kind === "intent.completed")).toEqual([
+        "intent.completed",
+      ]);
+      expect(
+        (await onStore(world, (store) => store.findingSummaries(TARGET))).map(
+          (each) => each.findingId,
+        ),
+      ).toEqual(["F-1"]);
+      expect((await attemptsOf(world, intentId)).length).toBe(2);
+
+      // Reopened, a third run that records nothing is not confirmed by the old report: the
+      // completion above counted it.
+      await onStore(world, (store) => store.reopenIntent(HOST, intentId));
+      const third = await world.run(
+        Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+      );
+      await release(world, third.harnessSessionId);
+      const again = await until(
+        () => intentOf(world, intentId),
+        (intent) => intent?.status !== "claimed",
+      );
+      expect(again?.status).not.toBe("completed_positive");
+      expect(
+        (await chainKinds(world, intentId)).filter(
+          (kind) => kind === "intent.completed",
+        ).length,
+      ).toBe(1);
     } finally {
       await world.runtime.dispose();
     }

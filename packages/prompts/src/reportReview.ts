@@ -217,6 +217,9 @@ export const AWAIT_REPORT_VERDICT_DESCRIPTION = [
   "  gave, and says why. Fix the evidence and submit again; after the third dismissal end",
   "  inconclusive with inconclusive_reason 'triage_dismissed'.",
   "- still_reviewing: no verdict yet. Call it again.",
+  "- with_operator: its review could not be completed and the operator decides it. Your",
+  "  part is done: end your attempt with verdict 'inconclusive' and inconclusive_reason",
+  "  'report_with_operator'. Do not submit it again.",
   "Calling it again after a verdict answers the same verdict.",
 ].join("\n");
 
@@ -231,9 +234,10 @@ export const reportVerdictNoticeMessage = (reportId: string): string =>
     framing: reportVerdictNotice(neutraliseTag(reportId)),
   });
 
-/** Who a report's verdict notice is from, as the worker's transcript draws its bubble. */
-export const REPORT_NOTICE_SENDER = "Reports";
-
-/** The bubble a report's verdict notice is drawn as, live and on replay. */
-export const reportNoticeBubble = (reportId: string): string =>
-  `${REPORT_NOTICE_SENDER}: ${reportVerdictNotice(neutraliseTag(reportId))}`;
+/**
+ * A report's verdict notice as the worker's transcript draws it, live and on replay: one
+ * quiet line of bit's own (findings loop F6b-2, A12 W7), never a message bubble — the
+ * verdict itself only ever arrives as await_report_verdict's result.
+ */
+export const reportNoticeLine = (reportId: string): string =>
+  reportVerdictNotice(neutraliseTag(reportId));

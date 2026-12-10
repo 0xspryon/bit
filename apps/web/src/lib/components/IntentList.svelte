@@ -70,6 +70,7 @@
     IconUndo,
   } from "../icons";
   import { applyPlace } from "../place";
+  import { reportRowWords, reviewFailedRowWords } from "../reportsText";
   import { ATTEMPT_FOCUS_MS, type App } from "../app.svelte";
 
   let { app }: { app: App } = $props();
@@ -694,10 +695,26 @@
                   <span class="aside">waiting for the triager</span>
                 {/if}
                 {#if (intent.reportsWaiting ?? []).length > 0}
-                  <!-- A report of it whose review failed (findings loop F6b-1): it waits
-                       for your Re-run, Accept or Return. -->
+                  <!-- A report of it whose review failed (findings loop F6b-1, A9b K3c): it
+                       waits for your Re-run, Accept or Return. -->
+                  {@const failed = (intent.reportsWaiting ?? [])[0]}
                   <span class="aside warn" data-report-waiting
-                    >report review failed · waiting for you</span
+                    >{failed?.stage === "triage"
+                      ? "triage failed"
+                      : "review failed"}{failed === undefined
+                      ? ""
+                      : ` · ${reviewFailedRowWords(failed)}`} · waiting for you</span
+                  >
+                {:else if reportRowWords( intent.reports, intent.attemptList.some((attempt) => attempt.status === "running") ) !== undefined}
+                  <!-- Where its newest report stands (findings loop F6b-2, A9b K3, K3b): a
+                       quiet state, nothing asked of anyone. -->
+                  <span class="aside" data-report-state
+                    >{reportRowWords(
+                      intent.reports,
+                      intent.attemptList.some(
+                        (attempt) => attempt.status === "running",
+                      ),
+                    )}</span
                   >
                 {/if}
                 {#if intent.status === "claimed" && startedAutomatically(intent)}

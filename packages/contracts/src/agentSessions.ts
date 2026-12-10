@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 
+import { ReportStage, ReportState } from "./reports";
 import { ImporterSessionTally } from "./scopeImport";
 import { TriageCause, TriageVerdict } from "./triage";
 
@@ -18,6 +19,10 @@ export const AgentSessionKind = Schema.Literals([
   // A triager's run on one positive (findings loop F4): a check session. The operator can
   // read it and not message it; whether the triager could only read is its harness's.
   "triager",
+  // A reviewer's run on one report a worker submitted on a finding intent (findings loop
+  // F6b-2, A7 E9): a check session like the triager's. A report's triage runs are the
+  // triager's rows; only its review runs are this kind's.
+  "report_reviewer",
 ]);
 export type AgentSessionKind = typeof AgentSessionKind.Type;
 
@@ -29,6 +34,7 @@ export type AgentSessionKind = typeof AgentSessionKind.Type;
  */
 export const AGENT_SESSION_CHECK_KINDS: readonly AgentSessionKind[] = [
   "triager",
+  "report_reviewer",
 ];
 
 /** Whether a kind is a check session. */
@@ -86,6 +92,7 @@ export const AGENT_SESSION_AGENT_LABEL: Record<AgentSessionKind, string> = {
   worker: "Worker",
   planner: "Planner",
   triager: "Triager",
+  report_reviewer: "Report reviewer",
 };
 
 export const AgentSessionSurface = Schema.Struct({
@@ -310,6 +317,43 @@ export const AgentSessionView = Schema.Struct({
        * older run's row must not go on asking.
        */
       claimPending: Schema.Boolean,
+    }),
+  ),
+  /**
+   * For a check session on a **report** (findings loop F6b-2, A7 E9): one run of the
+   * triager or the reviewer on a report a worker submitted. Its row is named for the report
+   * ("Report review · R-12", "Triage · R-12"), its second line is the run's verdict —
+   * Accepted · stored as F-6, Returned · return 1 of 3, Dismissed · 2 of 3, Couldn't check —
+   * and it opens read-only like a positive's check. Absent on every other row.
+   */
+  reportCheck: Schema.optionalKey(
+    Schema.Struct({
+      runId: Schema.String,
+      reportId: Schema.String,
+      stage: ReportStage,
+      /** The worker attempt the report was submitted under: where the row's crumb ends. */
+      attemptId: Schema.String,
+      /** What this run answered; null while it runs and for a run that gave none. */
+      verdict: Schema.NullOr(
+        Schema.Literals([
+          "valid",
+          "dismissed",
+          "couldnt_check",
+          "accepted",
+          "returned",
+        ]),
+      ),
+      /** The run's reason in its own words, or why it ended without a verdict. */
+      reason: Schema.NullOr(Schema.String),
+      /** Where the report stands now, whatever this run came to. */
+      reportState: ReportState,
+      /** The finding its acceptance stored ("F-6"), for an accepted report. */
+      findingId: Schema.NullOr(Schema.String),
+      /** Which return (or dismissal) of its worker session the report was: "1 of 3". */
+      count: Schema.NullOr(Schema.Int),
+      /** Which run of the report's stage this is, and how many it has had: "run 2 of 3". */
+      run: Schema.Int,
+      runs: Schema.Int,
     }),
   ),
 });

@@ -5444,17 +5444,30 @@ const makeStore = Effect.fnUntraced(function* () {
     // result the triager could not check (F5): while there is one the intent is held
     // open, and the answer says so rather than "which completes the intent".
     // A report under review holds it the same way (findings loop F6b-1).
+    // Said as what it is (F6b-2 review 1, L4): a report still under review, or one whose
+    // review failed and which the operator decides, is not a positive awaiting triage.
     const unchecked = yield* sql<{
-      n: number;
+      positives: number;
+      reviewing: number;
+      with_operator: number;
     }>`SELECT (SELECT COUNT(*) FROM observation_triage
         WHERE intent_id = ${worker.intentId}
-          AND status IN ('running', 'pending'))
-        + (SELECT COUNT(*) FROM report_submissions
-            WHERE intent_id = ${worker.intentId}
-              AND state IN ('received', 'triaging', 'reviewing', 'review_failed')) AS n`.pipe(
+          AND status IN ('running', 'pending')) AS positives,
+        (SELECT COUNT(*) FROM report_submissions
+          WHERE intent_id = ${worker.intentId}
+            AND state IN ('received', 'triaging', 'reviewing')) AS reviewing,
+        (SELECT COUNT(*) FROM report_submissions
+          WHERE intent_id = ${worker.intentId}
+            AND state = 'review_failed') AS with_operator`.pipe(
       Effect.mapError(asDatabaseError("transaction")),
     );
-    const awaitingTriage = unchecked[0]?.n ?? 0;
+    const awaitingTriage = Number(unchecked[0]?.positives ?? 0);
+    const heldByReports = {
+      underReview: Number(unchecked[0]?.reviewing ?? 0),
+      withOperator: Number(unchecked[0]?.with_operator ?? 0),
+    };
+    const reportsHold =
+      heldByReports.underReview + heldByReports.withOperator > 0;
     const result: EndAttemptResult = {
       attemptId: worker.attemptId,
       verdict,
@@ -5465,6 +5478,7 @@ const makeStore = Effect.fnUntraced(function* () {
         awaitingTriage,
         checked.windDownWhy,
         input.inconclusiveReason === "constraint_prohibited",
+        heldByReports,
       ),
     };
     yield* sql`INSERT INTO command_receipts (
@@ -5545,6 +5559,8 @@ const makeStore = Effect.fnUntraced(function* () {
         // Only when the intent is held (F4 review 1, N1): its history line then
         // does not say a Positive end completes it.
         ...(awaitingTriage > 0 ? { awaitingTriage } : {}),
+        // The reports of the intent that hold it too (F6b-2 review 1, L4).
+        ...(reportsHold ? { heldByReports } : {}),
       },
       recordedAt: write.endedAt,
     });
@@ -14887,6 +14903,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...factOperations,
     findingSummaries: findingOperations.findingSummaries,
     findingsForTarget: findingOperations.findingsForTarget,
+    findingProofs: findingOperations.findingProofs,
     findingDetail,
     updateFinding: findingOperations.updateFinding,
     withdrawFinding: findingOperations.withdrawFinding,

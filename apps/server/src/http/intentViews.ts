@@ -20,11 +20,14 @@ import {
   type IntentMarkerView,
   type LinkedIntentView,
   type IntentWorker,
+  type IntentReportView,
   type Observation,
   type ObservationOutcome,
+  type ReportReviewFailedView,
 } from "@bit/contracts";
 import {
   inconclusiveReasonWords,
+  intentHeldWords,
   isSideQuest,
   intentInconclusiveReason,
   settledByResultOnly,
@@ -46,6 +49,7 @@ import {
   type ObservationStore,
   type StoredIntent,
 } from "../persistence/store";
+import { sentBackCounts, type StoredReport } from "../persistence/reportStore";
 import {
   attemptEndOf,
   attemptPill,
@@ -58,6 +62,90 @@ import {
 } from "../run/workerChain";
 
 type Store = ObservationStore["Service"];
+
+/** What {@link handedTo} reads of an attempt. */
+type HandedAttempt = Pick<
+  AttemptRow,
+  | "id"
+  | "chain_run"
+  | "chain_index"
+  | "resumed_from"
+  | "start_refusal"
+  | "started_at"
+>;
+
+/**
+ * The attempt whose worker was handed a sent-back report, or null when no worker has been
+ * (F6b-2 review 1, M3): what the goal page may say of "the next worker".
+ *
+ * A hand-off names the returned and dismissed reports of the session it comes from
+ * (`handoffFrom` in the supervisor), and only a hand-off does: the chain moving on to its
+ * next worker, or Resume in another worker… . A fresh run — Run this intent, or the first
+ * one after Reopen — gets no hand-off, so its worker is told nothing, and the page must not
+ * promise that it is.
+ */
+const handedTo = (
+  report: Pick<StoredReport, "attemptId" | "settledAt" | "updatedAt">,
+  attempts: readonly HandedAttempt[],
+): NonNullable<IntentReportView["toldAttempt"]> | null => {
+  const at = attempts.findIndex((row) => row.id === report.attemptId);
+  const from = attempts[at];
+  if (from === undefined) return null;
+  const sentBackAt = report.settledAt ?? report.updatedAt;
+  for (let index = at + 1; index < attempts.length; index += 1) {
+    const later = attempts[index];
+    if (later === undefined || later.start_refusal !== null) continue;
+    const handed =
+      later.resumed_from === from.id ||
+      (later.resumed_from === null &&
+        from.chain_run !== null &&
+        later.chain_run === from.chain_run &&
+        (later.chain_index ?? 0) > (from.chain_index ?? 0));
+    // Handed before the report was sent back, it was not told of it.
+    if (handed && later.started_at >= sentBackAt)
+      return {
+        attemptId: later.id,
+        number: index + 1,
+        chainIndex: later.chain_index,
+      };
+  }
+  return null;
+};
+
+/**
+ * An intent's reports as the goal page carries them (findings loop F6b-2, A9b K3–K3c), in
+ * the order given: each returned or dismissed one numbered within its worker session ("1
+ * of 3") by {@link sentBackCounts}, the one count. An operator's Return has no number, and
+ * neither has an accepted report: the page never shows one for it (F6b-2 review 1, n8).
+ */
+export const intentReportViews = (
+  reports: readonly StoredReport[],
+  /** The intent's attempts, oldest first: who was handed a sent-back report. */
+  attempts: readonly HandedAttempt[] = [],
+): IntentReportView[] => {
+  const counts = sentBackCounts(reports);
+  return reports.map((report) => {
+    const sentBack =
+      report.state === "returned" || report.state === "dismissed";
+    const count = sentBack
+      ? (counts.get(report.reportId)?.count ?? null)
+      : null;
+    return {
+      ...(sentBack ? { toldAttempt: handedTo(report, attempts) } : {}),
+      reportId: report.reportId,
+      attemptId: report.attemptId,
+      state: report.state,
+      stage: report.stage,
+      count,
+      notes: report.verdictReason,
+      decidedBy: report.decidedBy,
+      needsOperator: report.needsOperator,
+      findingId: report.findingId,
+      submittedAt: report.createdAt,
+      updatedAt: report.settledAt ?? report.updatedAt,
+    };
+  });
+};
 
 const OUTCOME_WORDS: Readonly<Record<string, string>> = {
   completed_positive: "Positive",
@@ -75,6 +163,65 @@ const field = (payload: unknown, key: string): unknown =>
 
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
+
+/**
+ * Why a chain left its intent open under {@link TRIAGE_HOLD_KIND}, as its history says it
+ * (F5 review 1, L1; F6b-2 review 1, L4). What holds it is said as what it is:
+ *
+ * - a positive the triager has not checked, or the result the attempt ended with: the
+ *   operator may Re-triage it or decide — the only case that wording is true of;
+ * - a report that could not be checked — its triage or its review failed — and waits for
+ *   the operator, who decides it on its card: no re-triage moves it;
+ * - a report still under review: nothing is asked of anyone.
+ */
+const triageHoldWords = (payload: unknown): string => {
+  const ids = (key: string): string[] => {
+    const list = field(payload, key);
+    return Array.isArray(list)
+      ? list.filter((each): each is string => typeof each === "string")
+      : [];
+  };
+  const withOperator = ids("reportsWithOperator");
+  const reviewing = ids("reports").filter((id) => !withOperator.includes(id));
+  const positives = ids("triages").length > 0 || ids("reports").length === 0;
+  const named = (list: readonly string[]): string =>
+    `${list.length === 1 ? "report" : "reports"} ${list.join(", ")}`;
+  const one = withOperator.length === 1;
+  const parts: string[] = [];
+  if (positives)
+    parts.push(
+      `${field(payload, "result") === true ? "the result it ended with" : "a positive it recorded"} has not been checked by the triager`,
+    );
+  if (withOperator.length > 0)
+    parts.push(
+      `${named(withOperator)} could not be checked and ${one ? "waits" : "wait"} for your decision`,
+    );
+  if (reviewing.length > 0)
+    parts.push(
+      `${named(reviewing)} ${reviewing.length === 1 ? "is" : "are"} still under review`,
+    );
+  const until = [
+    ...(positives ? ["that check is made"] : []),
+    ...(withOperator.length > 0 ? [`you decide ${one ? "it" : "them"}`] : []),
+    ...(reviewing.length > 0
+      ? [
+          `${reviewing.length === 1 ? "its verdict is" : "their verdicts are"} in`,
+        ]
+      : []),
+  ];
+  const act = [
+    ...(positives ? ["Re-triage it, or decide yourself."] : []),
+    ...(withOperator.length > 0
+      ? [
+          `Re-run ${one ? "its check" : "their checks"}, or decide ${one ? "it" : "them"} yourself, on ${one ? "its card" : "their cards"}.`,
+        ]
+      : []),
+    ...(positives || withOperator.length > 0
+      ? []
+      : ["Nothing is asked of you."]),
+  ];
+  return `Its worker finished, and ${parts.join(", and ")}, so the intent stays open: no outcome is recorded until ${until.join(" and ")}. ${act.join(" ")}`;
+};
 
 /**
  * A chain event's skipped workers, each as "worker N was skipped: why" — and, from the
@@ -236,7 +383,22 @@ export const historyLine = (
       // Positives of the intent that were unchecked when it ended (findings loop F4): the
       // intent was held open, so a Positive end did not complete it (F4 review 1, N1).
       const awaiting = field(payload, "awaitingTriage");
-      const held = typeof awaiting === "number" && awaiting > 0;
+      // Reports of the intent that held it too (F6b-2 review 1, L4): one under review, or
+      // one waiting for the operator — said as that, never as a positive awaiting triage.
+      const byReports = field(payload, "heldByReports");
+      const count = (key: string): number => {
+        const value = field(byReports, key);
+        return typeof value === "number" ? value : 0;
+      };
+      const heldWords = intentHeldWords(
+        typeof awaiting === "number" ? awaiting : 0,
+        {
+          underReview: count("underReview"),
+          withOperator: count("withOperator"),
+        },
+        "operator",
+      );
+      const held = heldWords !== undefined;
       return {
         at,
         who: "loop",
@@ -249,7 +411,7 @@ export const historyLine = (
               : `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
             : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` (${why})`}${
                 held
-                  ? "; a positive of the intent was still awaiting triage, so the intent stays open until it is checked."
+                  ? `; ${heldWords}.`
                   : verdict === "positive"
                     ? ", which completes the intent."
                     : "."
@@ -329,7 +491,7 @@ export const historyLine = (
         who: "loop",
         // What is unchecked is said as what it is (F5 review 1, L1): the result the
         // attempt ended with, when that is what holds the intent.
-        text: `Its worker finished, and ${field(payload, "result") === true ? "the result it ended with" : "a positive it recorded"} has not been checked by the triager, so the intent stays open: no outcome is recorded until that check is made. Re-triage it, or decide yourself.`,
+        text: triageHoldWords(payload),
       };
     case "intent.dispatch.refused":
       // Plan automatically could not start it (goal port B1): bit's sentence names the
@@ -632,6 +794,24 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
     const defaults = new Map<string, Parameters<typeof effectiveChain>[1]>();
     const roundNumbers = new Map<string, number>();
     const ended = new Set<string>();
+    /*
+     * Each goal's reports, and those whose review failed (findings loop F6b-2; F6b-1
+     * review 1, n1): read once per goal, not once per intent.
+     */
+    const reports = new Map<string, readonly StoredReport[]>();
+    const reviewFailed = new Map<string, readonly ReportReviewFailedView[]>();
+    for (const goalId of goalIds) {
+      const targetId =
+        intents.find((intent) => intent.goalId === goalId)?.targetId ?? "";
+      reports.set(
+        goalId,
+        yield* Effect.orElseSucceed(store.reportsOfGoal(goalId), () => []),
+      );
+      reviewFailed.set(
+        goalId,
+        yield* store.reviewFailedReports(targetId, goalId),
+      );
+    }
     for (const goalId of goalIds) {
       const loaded = yield* Effect.option(store.loadGoal(goalId));
       if (
@@ -670,6 +850,12 @@ export const intentViewsOf = (store: Store, intents: readonly StoredIntent[]) =>
           roundNumber: (roundId) => roundNumbers.get(roundId) ?? null,
           ended: ended.has(intent.goalId),
           usedBy: usedBy.get(intent.goalId)?.get(intent.intentId) ?? [],
+          reports: (reports.get(intent.goalId) ?? []).filter(
+            (report) => report.intentId === intent.intentId,
+          ),
+          reviewFailed: (reviewFailed.get(intent.goalId) ?? []).filter(
+            (report) => report.intentId === intent.intentId,
+          ),
         }),
       );
     }
@@ -687,6 +873,10 @@ const intentViewOf = (
     readonly ended?: boolean | undefined;
     /** The finding intents that build on this intent (findings loop F5). */
     readonly usedBy?: readonly string[] | undefined;
+    /** Its reports, oldest first (findings loop F6b-2). */
+    readonly reports?: readonly StoredReport[] | undefined;
+    /** Its reports whose review failed: read with the goal's (F6b-1 review 1, n1). */
+    readonly reviewFailed?: readonly ReportReviewFailedView[] | undefined;
   },
 ) =>
   Effect.gen(function* () {
@@ -731,10 +921,8 @@ const intentViewOf = (
     const constraintRules = yield* store.constraintRules(intent.targetId);
     const unchecked = triages.filter(holdsIntent);
     // Its reports whose review failed (findings loop F6b-1): the operator's to decide.
-    const reportsWaiting = (yield* store.reviewFailedReports(
-      intent.targetId,
-      intent.goalId,
-    )).filter((report) => report.intentId === intent.intentId);
+    const reportsWaiting = goal.reviewFailed ?? [];
+    const reports = intentReportViews(goal.reports ?? [], attempts);
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
     const held =
       intent.status === "open"
@@ -1137,6 +1325,7 @@ const intentViewOf = (
         ? {}
         : { triagePending: unchecked.map(triageView) }),
       ...(reportsWaiting.length === 0 ? {} : { reportsWaiting }),
+      ...(reports.length === 0 ? {} : { reports }),
       ...(intent.status === "open" &&
       events.filter((event) => LEAVE_KINDS.includes(event.kind as never)).at(-1)
         ?.kind === TRIAGE_HOLD_KIND

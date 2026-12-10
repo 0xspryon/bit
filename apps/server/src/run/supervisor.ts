@@ -101,6 +101,7 @@ import {
   factChangeLines,
   factLines,
   type GivenFact,
+  sentBackReportLine,
   shownToolName,
 } from "@bit/contracts";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -184,7 +185,7 @@ import {
   attemptStopMessage,
   constraintNoticeBubble,
   constraintsChangedMessage,
-  reportNoticeBubble,
+  reportNoticeLine,
   reportVerdictNoticeMessage,
   factNoticeBubble,
   workerFactsChangedMessage,
@@ -3356,7 +3357,26 @@ const make = Effect.fnUntraced(function* (options?: {
       scope: "session",
       self: `attempt ${String(number === 0 ? attempts.length : number)}`,
     });
-    const notes = dismissed.map((each) => lateDismissalLine(each));
+    /*
+     * Its worker's reports that were sent back (findings loop F6b-2, F6b-1's hand-off gap):
+     * returned or dismissed, one thin line each, so the next worker does not submit the
+     * same report again. Said where the dismissed positives are, after the summary.
+     */
+    const sentBack = yield* Effect.orElseSucceed(
+      store.sentBackReportsOfSession(attempt.id),
+      () => [],
+    );
+    const notes = [
+      ...dismissed.map((each) => lateDismissalLine(each)),
+      ...sentBack.map((report) =>
+        sentBackReportLine({
+          reportId: report.reportId,
+          state: report.state === "dismissed" ? "dismissed" : "returned",
+          decidedBy: report.decidedBy,
+          notes: report.verdictReason,
+        }),
+      ),
+    ];
     const dismissedNote = notes.length === 0 ? undefined : notes.join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null
@@ -5157,6 +5177,15 @@ const make = Effect.fnUntraced(function* (options?: {
                         .map((each) => each.triageId),
                     }
                   : {}),
+                // Those of them that could not be checked and wait for the operator
+                // (F6b-2 review 1, L4): the history says that, not "Re-triage it".
+                ...(unchecked.some((each) => each.withOperator)
+                  ? {
+                      reportsWithOperator: unchecked
+                        .filter((each) => each.withOperator)
+                        .map((each) => each.triageId),
+                    }
+                  : {}),
                 observations: unchecked.flatMap((each) =>
                   each.observationId === null ? [] : [each.observationId],
                 ),
@@ -5218,11 +5247,13 @@ const make = Effect.fnUntraced(function* (options?: {
          * claim goes back to this attempt and this step runs again.
          */
         if (unchecked.some((each) => each.report)) return yield* holdForTriage;
-        // A finding intent is confirmed by its worker's accepted report (F6b-1), whether or
-        // not the worker ended Positive after it.
+        // A finding intent is confirmed by its accepted report (F6b-1), whether or not its
+        // worker ended Positive after it — and whichever attempt of the intent holds the
+        // claim now (F6b-2 review 1, M2): the operator may have started another run while
+        // the report waited, and the Accept that came later is still the intent's.
         const acceptedReport =
           intent.kind === "finding"
-            ? yield* store.acceptedReportOfSession(attempt.id)
+            ? yield* store.acceptedReportOfIntent(intentId)
             : undefined;
         // A summary taken when the hold began stands; the dismissal and its reason are
         // told to the next worker beside it (`handoffFrom`).
@@ -5260,7 +5291,9 @@ const make = Effect.fnUntraced(function* (options?: {
               summary: null,
               reason:
                 acceptedReport !== undefined && ended?.verdict !== "positive"
-                  ? `its report ${acceptedReport.reportId} was accepted, which completed the intent`
+                  ? acceptedReport.attemptId === attempt.id
+                    ? `its report ${acceptedReport.reportId} was accepted, which completed the intent`
+                    : `report ${acceptedReport.reportId} of an earlier attempt was accepted, which completed the intent`
                   : ended === undefined
                     ? "it recorded a positive result, which completed the intent"
                     : "it ended the attempt Positive, which completed the intent",
@@ -6789,7 +6822,7 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* publishSent(
             held,
             "reports",
-            reportNoticeBubble(input.reportId),
+            reportNoticeLine(input.reportId),
             messageId,
           );
           return true;

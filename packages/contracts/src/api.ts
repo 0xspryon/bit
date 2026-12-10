@@ -67,6 +67,8 @@ import {
 } from "./facts";
 import {
   FindingDetailView,
+  FindingProofContentView,
+  FindingProofRefused,
   FindingNotFound,
   FindingWithdrawal,
   FindingWithdrawRefused,
@@ -105,6 +107,9 @@ import {
 import {
   ReportDecisionRefused,
   ReportDecisionView,
+  ReportCheckedView,
+  ReportRunNotFound,
+  ReportRunView,
   ReportOperatorDecision,
 } from "./reports";
 import { CONVERSATION_MESSAGE_MAX_CHARS } from "./conversation";
@@ -1479,6 +1484,23 @@ export const TriageSessionView = Schema.Struct({
 export type TriageSessionView = typeof TriageSessionView.Type;
 
 /**
+ * One check session on a report, read-only (findings loop F6b-2, A7 E10): a triage or a
+ * review run, the report it was given and its conversation, in the shape a triager
+ * session's page reads.
+ */
+export const ReportSessionView = Schema.Struct({
+  run: ReportRunView,
+  report: ReportCheckedView,
+  /** The attempt's number within its intent, and the intent's question; null if gone. */
+  attemptNumber: Schema.NullOr(Schema.Int),
+  question: Schema.NullOr(Schema.String),
+  /** How many runs the report's stage has had: "run 2 of 3". */
+  runs: Schema.Int,
+  narration: AttemptNarration,
+});
+export type ReportSessionView = typeof ReportSessionView.Type;
+
+/**
  * The operator's message to a running worker, from its attempt page (bug-forge C3, A12 W2).
  *
  * **bit stores nothing of it**: the route delivers it into the attempt's harness session —
@@ -2637,6 +2659,27 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
       error: [FindingNotFound, TargetNotFound, TargetUnavailable],
     }),
     /**
+     * One proof file of a finding (findings loop F6b-2, A14 P1), as captured. Reads only a
+     * file its accepted report listed, and only inside that finding's own proofs folder by
+     * real path: a name with `..`, an absolute one, a link out of the folder, or a folder
+     * that is itself a link is refused, `404`.
+     */
+    HttpApiEndpoint.get(
+      "findingProof",
+      "/targets/:targetId/findings/:findingId/proof",
+      {
+        params: { targetId: Schema.String, findingId: Schema.String },
+        query: { file: Schema.String },
+        success: FindingProofContentView,
+        error: [
+          FindingNotFound,
+          FindingProofRefused,
+          TargetNotFound,
+          TargetUnavailable,
+        ],
+      },
+    ),
+    /**
      * The operator withdraws a finding, with a reason (findings loop F6a). Not a revision,
      * and there is no un-withdraw. A blank reason, or a finding already withdrawn, is `409`;
      * nothing changed. Answers the finding as it stands afterwards.
@@ -2851,6 +2894,16 @@ export class FleetApiGroup extends HttpApiGroup.make("fleet")
         params: { targetId: Schema.String, runId: Schema.String },
         success: TriageSessionView,
         error: [TriageRunNotFound, TargetNotFound, TargetUnavailable],
+      },
+    ),
+    /** One check session on a report, read-only: what it was given, what it did, its verdict. */
+    HttpApiEndpoint.get(
+      "reportSession",
+      "/targets/:targetId/report-runs/:runId",
+      {
+        params: { targetId: Schema.String, runId: Schema.String },
+        success: ReportSessionView,
+        error: [ReportRunNotFound, TargetNotFound, TargetUnavailable],
       },
     ),
     /** Refresh from Briefs: the same scan as Agents' Refresh, answered as Briefs shows it. */

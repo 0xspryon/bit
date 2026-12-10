@@ -1194,7 +1194,8 @@ describe("a goal's Settings tab (H6)", () => {
       .querySelector("#settings-triage")
       ?.closest("section");
     expect(text(section?.querySelector(".about") ?? document)).toBe(
-      "Triager Checks each positive a worker records against the proxy requests it cites, while the worker waits. A change applies to the next positive: one being checked keeps the triager it started with.",
+      // The rows say what board A15 says (F6b-2 review 1, n12).
+      "Triager Checks a worker's positive against the requests it cites, while the worker waits. It can dismiss a claim with its reason, up to three times.",
     );
     // The built-in definition is offered and loaded: no problem is marked on the row.
     const picker = section?.querySelector(".worker-definition");
@@ -1219,7 +1220,16 @@ describe("a goal's Settings tab (H6)", () => {
       // The report reviewer's default is the triager's, so it is on Pi too, and its own
       // row says so, naming the reviewer (F6b-1).
       "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the report reviewer running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
+      // And it is on the default worker's model, so it is warned too (F6b-2, A15 S3).
+      "Same model as the default worker — a review by the model that wrote the report adds little.",
     ]);
+    // The section says what both checks are and what they default to (A15 S1).
+    expect(
+      text(section?.querySelector("[data-part='triage-note']") ?? document),
+    ).toBe(
+      // On a goal's own settings it also says when a change applies, once (A15 S2).
+      "Every positive is checked before it counts. Both run inside the worker's submission, each in a fresh session. By default both use the highest Haiku model available, else the highest GLM Flash, else the first model of your first instance. Applies to the next submission; one being checked keeps the agents it started with.",
+    );
     // The pill's own full-access mark says the check's sentence, not the harness's.
     expect(
       section
@@ -1251,10 +1261,10 @@ describe("a goal's Settings tab (H6)", () => {
     });
     const row = document.querySelector('[data-field="report-reviewer"]');
     expect(row?.closest("section")?.querySelector("h2")?.textContent).toBe(
-      "Triage",
+      "Triage and review",
     );
     expect(text(row?.querySelector(".about") ?? document)).toBe(
-      "Report reviewer Reviews each report a worker submits on a finding intent, after the triager has checked its citations. A change applies to the next review run: one under way keeps the reviewer it started with.",
+      "Report reviewer Checks every claim in a finding report against the proofs. It never edits the report: it returns it to the worker with what is missing.",
     );
     const picker = row?.querySelector(".worker-definition");
     expect(picker?.getAttribute("aria-label")).toBe(
@@ -2036,6 +2046,13 @@ describe("Target settings › Goal defaults (A10 T1)", () => {
     expect(text()).toContain("Reset to built-in defaults");
     expect(text(document.querySelector(".titlebar") ?? document)).toContain(
       "Goal defaults",
+    );
+    // Defaults are copied into new goals, so no change "applies to the next submission"
+    // here (A15 S1 against S2; F6b-2 review 1, n12).
+    expect(
+      text(document.querySelector("[data-part='triage-note']") ?? document),
+    ).toBe(
+      "Every positive is checked before it counts. Both run inside the worker's submission, each in a fresh session. By default both use the highest Haiku model available, else the highest GLM Flash, else the first model of your first instance.",
     );
 
     click(button("Add challenger"));

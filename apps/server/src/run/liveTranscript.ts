@@ -89,11 +89,7 @@ import {
 } from "@bit/contracts";
 import type { RecordedEvent } from "@bit/contracts";
 import { inconclusiveReasonWords } from "@bit/contracts";
-import {
-  CONSTRAINT_NOTICE_SENDER,
-  FACT_NOTICE_SENDER,
-  REPORT_NOTICE_SENDER,
-} from "@bit/prompts";
+import { CONSTRAINT_NOTICE_SENDER, FACT_NOTICE_SENDER } from "@bit/prompts";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 
 import {
@@ -1176,6 +1172,69 @@ export const projectEvent = (event: RecordedEvent): LiveItem => {
         body: `You asked for ${text(event.payload, "observationId")} to be checked again; a fresh triager session checks the stored claim.`,
         outcome: null,
       };
+    /*
+     * A report's moves through its review (findings loop F6b-1; F6b-2 review 1, M1): one
+     * item per Event-log entry, in words, under the attempt that submitted it. They are
+     * what a goal's page re-reads its intents on. The worker's transcript draws none of
+     * them: its `submit_report` and `await_report_verdict` rows already say where the
+     * report stands (A12 W7, "there is no separate stage line").
+     */
+    case "report.submitted":
+    case "report.triaging":
+    case "report.reviewing":
+    case "report.accepted":
+    case "report.returned":
+    case "report.dismissed":
+    case "report.review_failed":
+    case "report.rerun": {
+      const report = text(event.payload, "reportId") || event.subjectId;
+      const reason = text(event.payload, "reason");
+      const by =
+        text(event.payload, "decidedBy") === "operator"
+          ? "you"
+          : event.kind === "report.dismissed"
+            ? "the triager"
+            : "the reviewer";
+      const stage =
+        text(event.payload, "stage") === "triage" ? "triage" : "review";
+      const finding = text(event.payload, "findingId");
+      const words: Record<typeof event.kind, readonly [string, string]> = {
+        "report.submitted": [
+          "Report submitted",
+          `The worker submitted report ${report}. bit triages it, then its reviewer reads it.`,
+        ],
+        "report.triaging": [
+          "Report being triaged",
+          `The triager is checking the requests report ${report} cites.`,
+        ],
+        "report.reviewing": [
+          "Report under review",
+          `The triager found report ${report} valid; the report reviewer is reading it.`,
+        ],
+        "report.accepted": [
+          "Report accepted",
+          `Report ${report} was accepted by ${by}${finding === "" ? "" : ` and stored as ${finding}`}${field(event.payload, "needsOperator") === true ? ", after its last return: it needs your attention" : ""}.`,
+        ],
+        "report.returned": [
+          "Report returned",
+          `Report ${report} was returned by ${by}${reason === "" ? "." : `: ${reason}`}`,
+        ],
+        "report.dismissed": [
+          "Report dismissed",
+          `Report ${report} was dismissed by ${by}${reason === "" ? "." : `: ${reason}`}`,
+        ],
+        "report.review_failed": [
+          "Report review failed",
+          `The ${stage} of report ${report} could not be completed, so it waits for you: ${text(event.payload, "failure")}`,
+        ],
+        "report.rerun": [
+          "Report check re-run by you",
+          `You asked for the ${stage} of report ${report} to be run again.`,
+        ],
+      };
+      const [headline, body] = words[event.kind];
+      return { ...base, kind: event.kind, headline, body, outcome: null };
+    }
     // The operator's corrections to the surface tree (surface tree ST1; review 1, L4):
     // plain lines in words, like the goal defaults below. The paths are the payload's, as
     // the nodes stood — the record of the change; the node id beside them is not, since a
@@ -1871,6 +1930,21 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
        * and the body is what the bubble shows. Live only: the harness's transcript holds the
        * message, and a replay draws the same bubble from it.
        */
+      // A report's verdict notice is one line of bit's own (F6b-2, A12 W7), not a bubble.
+      if (detail.sender === "reports")
+        return {
+          ...base,
+          kind: "turn.other",
+          headline: "bit",
+          body: truncateNarration(detail.text),
+          tool: null,
+          toolName: null,
+          input: null,
+          output: null,
+          callId: null,
+          outcome: null,
+          messageIds: [detail.messageId],
+        };
       return {
         ...base,
         kind: "turn.operator",
@@ -1883,9 +1957,7 @@ export const projectNarration = (item: RunNarration): LiveFrame | undefined => {
                 ? CONSTRAINT_NOTICE_SENDER
                 : detail.sender === "facts"
                   ? FACT_NOTICE_SENDER
-                  : detail.sender === "reports"
-                    ? REPORT_NOTICE_SENDER
-                    : "Planner",
+                  : "Planner",
         body: truncateNarration(detail.text),
         tool: null,
         toolName: null,

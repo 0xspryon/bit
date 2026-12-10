@@ -8,6 +8,7 @@
  */
 import { dayText } from "./dates";
 import {
+  MAX_REPORT_DISMISSALS,
   MAX_TRIAGE_DISMISSALS,
   TRIAGE_CAUSE_LABELS,
   type AgentSessionKind,
@@ -16,6 +17,7 @@ import {
 } from "@bit/contracts";
 
 import type { Place } from "./place";
+import { returnedCheckWords } from "./reportsText";
 
 export const KIND_LABEL: Record<AgentSessionKind, string> = {
   goal: "Goal",
@@ -23,6 +25,7 @@ export const KIND_LABEL: Record<AgentSessionKind, string> = {
   worker: "Worker",
   planner: "Planner",
   triager: "Triager",
+  report_reviewer: "Report reviewer",
 };
 
 /**
@@ -120,6 +123,7 @@ export const placeOfSession = (
     | "goalId"
     | "intentId"
     | "check"
+    | "reportCheck"
   >,
   targetId: string,
 ): Place => {
@@ -159,8 +163,12 @@ export const placeOfSession = (
     // A check session lives on the attempt it checked (findings loop F4, A7 E9): its row's
     // address is that attempt's place. A click opens the session itself, with no box, on this
     // page, with that place as its way back; a middle-click opens the attempt.
-    case "triager": {
-      const attemptId = session.check?.attemptId ?? session.subjectId;
+    case "triager":
+    case "report_reviewer": {
+      const attemptId =
+        session.check?.attemptId ??
+        session.reportCheck?.attemptId ??
+        session.subjectId;
       return session.goalId !== undefined && session.intentId !== undefined
         ? {
             kind: "goal",
@@ -229,6 +237,79 @@ export const checkLine = (
         tone: "muted",
         mark: "unchecked",
       };
+};
+
+/**
+ * A report check session's second line (findings loop F6b-2, A7 E9): the run's verdict in
+ * the agent's own word — Accepted · stored as F-6, Returned · return 1 of 3 with the start
+ * of the reviewer's notes, Dismissed · 2 of 3, Valid · sent to review, Couldn't check — or
+ * what it is doing while it runs. A run that gave no verdict says so, and whether the
+ * report waits on the operator now.
+ */
+export const reportCheckLine = (
+  session: Pick<AgentSessionView, "state" | "reportCheck">,
+): {
+  readonly text: string;
+  readonly tone: "muted" | "warning" | "danger";
+  readonly mark: "running" | "valid" | "dismissed" | "unchecked";
+} => {
+  const check = session.reportCheck;
+  if (check === undefined)
+    return { text: "", tone: "muted", mark: "unchecked" };
+  const run =
+    check.runs > 1
+      ? ` · run ${String(check.run)} of ${String(check.runs)}`
+      : "";
+  if (session.state === "live")
+    return {
+      text:
+        check.stage === "review"
+          ? `Reviewing ${check.reportId} against its proofs${run}`
+          : `Checking ${check.reportId} against the requests it cites${run}`,
+      tone: "muted",
+      mark: "running",
+    };
+  const reason = check.reason === null ? "" : firstLine(check.reason);
+  switch (check.verdict) {
+    case "accepted":
+      return {
+        text: `Accepted${check.findingId === null ? "" : ` · stored as ${check.findingId}, revision 1`}${run}`,
+        tone: "muted",
+        mark: "valid",
+      };
+    case "returned":
+      return {
+        text: `Returned${reason === "" ? "" : ` · ${reason}`}${returnedCheckWords(check)}${run}`,
+        tone: "muted",
+        mark: "dismissed",
+      };
+    case "dismissed":
+      return {
+        text: `Dismissed${check.count === null ? "" : ` · ${String(check.count)} of ${String(MAX_REPORT_DISMISSALS)}`}${run}`,
+        tone: "muted",
+        mark: "dismissed",
+      };
+    case "valid":
+      return {
+        text: `Valid · sent to review${run}`,
+        tone: "muted",
+        mark: "valid",
+      };
+    default: {
+      const waits = check.reportState === "review_failed";
+      return {
+        text: `${check.verdict === "couldnt_check" ? "Couldn't check" : "No verdict"}${reason === "" ? "" : ` · ${reason}`}${waits ? " · the report waits on you" : ""}${run}`,
+        tone: waits ? "warning" : "muted",
+        mark: "unchecked",
+      };
+    }
+  }
+};
+
+/** The first line of an agent's reason, cut short for a list row. */
+const firstLine = (text: string): string => {
+  const line = text.trim().split("\n")[0]?.trim() ?? "";
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 };
 
 /** "12 check sessions are hidden." — or null when the toggle hides none (A7 E9). */

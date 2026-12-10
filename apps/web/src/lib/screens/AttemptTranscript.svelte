@@ -29,6 +29,8 @@
    * has ended") or a Pause or End wind-down reached it.
    */
   import {
+    MARKER_KIND_LABELS,
+    markerResultLabel,
     outdatedFactLine,
     type IntentView,
     type LiveItem,
@@ -53,9 +55,11 @@
   import { readOnlyChat, readOnlyGroups } from "../readOnlyConversation";
   import { modelNameIn } from "../modelNames";
   import type { ConversationReplayView } from "../conversationChat";
+  import { acceptedByWords } from "../reportsText";
   import {
     attemptChip,
     attemptCompactionLine,
+    attemptResultLabel,
     durationText,
     pillParts,
     resumableAttempt,
@@ -109,6 +113,39 @@
   );
   /** Its worker's own end (end_attempt), when it called it. */
   let ended = $derived(attempt?.end ?? undefined);
+  /**
+   * A finding intent's end, as its card reads it (findings loop F6b-2, A12 W8): the result
+   * — a Positive end with none given is `confirmed` (`endResultOf`) — the report this
+   * attempt had accepted, and each declared marker with what the worker reported of it.
+   */
+  let finding = $derived.by(() => {
+    if (ended === undefined || intent?.kind !== "finding") return undefined;
+    const result =
+      ended.result ?? (ended.verdict === "positive" ? "confirmed" : undefined);
+    const report = (intent.reports ?? [])
+      .filter(
+        (each) =>
+          each.attemptId === attemptId &&
+          each.state === "accepted" &&
+          each.findingId !== null,
+      )
+      .at(-1);
+    const markers = (intent.markers ?? []).flatMap((marker) => {
+      const seen = ended?.markerResults?.find(
+        (each) => each.marker === marker.id,
+      );
+      return seen === undefined
+        ? []
+        : [{ ...marker, result: seen.result, note: seen.note ?? null }];
+    });
+    return { result, report, markers };
+  });
+  /** Where a finding opens. */
+  const findingPlace = (findingId: string): Place => ({
+    kind: "finding",
+    targetId: app.viewTargetId,
+    findingId,
+  });
   /** The target's Constraints page: where the rule an end was blocked by is kept. */
   let constraintsPlace = $derived<Place>({
     kind: "section",
@@ -319,8 +356,10 @@
   };
 
   /**
-   * What the stream leaves out: the run's own start and end records (no markers, A12) and
-   * the `end_attempt` call, which is drawn once as its card, last.
+   * What the stream leaves out: the run's own start and end records (no markers, A12), the
+   * `end_attempt` call, which is drawn once as its card, last, and a report's own records
+   * (F6b-2 review 1, M1): the `submit_report` and `await_report_verdict` rows already say
+   * where the report stands, and A12 W7 has no separate stage line.
    */
   const isEndCall = (item: LiveItem): boolean =>
     /(^|_)end_attempt$/u.test(item.toolName ?? item.tool ?? "");
@@ -328,6 +367,7 @@
     !isEndCall(item) &&
     item.kind !== "run.started" &&
     item.kind !== "run.settled" &&
+    !item.kind.startsWith("report.") &&
     // The harness's "taken" mark is for a chat's own queued rows; this page keeps none.
     item.kind !== "turn.taken";
   /**
@@ -624,24 +664,104 @@
         >
       </header>
       <dl class="end-body">
-        <dt>Verdict</dt>
-        <dd>
-          {#if ended.verdict === null}
-            <AttemptChip label="No verdict" kind="paused" />
-          {:else}
-            <AttemptChip
-              label={verdictLabel(ended.verdict)}
-              kind={ended.verdict}
-            />
-            <!-- Why an Inconclusive verdict is inconclusive (findings loop F1). -->
-            {#if reasonLabel(ended.inconclusiveReason) !== undefined}
+        {#if finding !== undefined}
+          <!--
+            A finding intent's end (A12 W8): a result, not a verdict about a question —
+            Confirmed links the finding its accepted report made; Not confirmed is ∅.
+          -->
+          <dt>Result</dt>
+          <dd data-part="end-result">
+            {#if finding.result === undefined}
+              <AttemptChip label="No result" kind="paused" />
+            {:else}
               <AttemptChip
-                label={reasonLabel(ended.inconclusiveReason) ?? ""}
-                kind="none"
+                label={attemptResultLabel(finding.result) ?? ""}
+                kind={finding.result === "confirmed"
+                  ? "positive"
+                  : finding.result === "markers_absent"
+                    ? "negative"
+                    : "inconclusive"}
+                notConfirmed={finding.result === "markers_absent"}
               />
             {/if}
+          </dd>
+          {#if finding.report !== undefined && finding.report.findingId !== null}
+            <dt>Finding</dt>
+            <dd data-part="end-finding">
+              <a
+                class="end-finding"
+                href={pathOf(findingPlace(finding.report.findingId))}
+                data-finding={finding.report.findingId}
+                onclick={(event) => {
+                  if (finding?.report?.findingId == null) return;
+                  if (!routedInApp(event)) return;
+                  event.preventDefault();
+                  void applyPlace(app, findingPlace(finding.report.findingId));
+                }}>{finding.report.findingId}</a
+              >
+              · {intent?.question ?? ""} · revision 1
+              <span class="faint"
+                >· report <span class="mono">{finding.report.reportId}</span>
+                · {acceptedByWords(finding.report)}</span
+              >
+            </dd>
           {/if}
-        </dd>
+          {#if finding.markers.length > 0}
+            <dd class="wide">
+              <ol class="end-markers" data-part="end-markers">
+                {#each finding.markers as marker (marker.id)}
+                  <li data-marker={marker.id}>
+                    <span class="marker-kind"
+                      >{MARKER_KIND_LABELS[marker.kind]}</span
+                    >
+                    <span class="declared">{marker.text}</span>
+                    <span
+                      class={["marker-result", marker.result]}
+                      data-marker-result={marker.result}
+                      >{marker.result === "not_observed"
+                        ? "∅"
+                        : marker.result === "observed"
+                          ? "+"
+                          : "?"}
+                      {markerResultLabel(
+                        marker.kind,
+                        marker.result,
+                      )}{#if marker.note != null && marker.note !== ""}: {marker.note}{/if}</span
+                    >
+                  </li>
+                {/each}
+              </ol>
+            </dd>
+          {/if}
+          {#if ended.verdict === "inconclusive" && reasonLabel(ended.inconclusiveReason) !== undefined}
+            <dt>Reason</dt>
+            <dd>
+              <AttemptChip
+                label={reasonLabel(ended.inconclusiveReason) ?? ""}
+                kind="inconclusive"
+              />
+            </dd>
+          {/if}
+        {:else}
+          <dt>Verdict</dt>
+          <dd>
+            {#if ended.verdict === null}
+              <AttemptChip label="No verdict" kind="paused" />
+            {:else}
+              <AttemptChip
+                label={verdictLabel(ended.verdict)}
+                kind={ended.verdict}
+              />
+              <!-- Why an Inconclusive verdict is inconclusive (findings loop F1). -->
+              {#if reasonLabel(ended.inconclusiveReason) !== undefined}
+                <AttemptChip
+                  label={reasonLabel(ended.inconclusiveReason) ?? ""}
+                  kind="none"
+                />
+              {/if}
+            {/if}
+          </dd>
+        {/if}
         <!--
           The constraint an end "constraint prohibited" named (surface tree ST3b-2), as it
           reads now; one the operator deleted since has no rule left to show.
@@ -680,7 +800,9 @@
             >
           </dd>
         {/if}
-        <dt>Reason</dt>
+        {#if finding === undefined || ended.verdict !== "inconclusive" || reasonLabel(ended.inconclusiveReason) === undefined}
+          <dt>Reason</dt>
+        {/if}
         <!-- The worker's prose, rendered as the chat renders its replies (fix 2, N2). -->
         <dd class="reason prose"><Markdown text={ended.reason} /></dd>
         {#if ended.verdict !== "positive" && ended.summary !== null}
@@ -1086,6 +1208,39 @@
     margin-left: 6px;
     color: var(--text-muted);
     font-size: 12px;
+  }
+  .end-finding {
+    color: var(--text-link, var(--text-base));
+    font-family: var(--font-mono);
+  }
+  /* A finding intent's markers on its end card (A12 W8): kind, declared, what was seen. */
+  .end-markers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .end-markers li {
+    display: grid;
+    grid-template-columns: 116px 1fr;
+    gap: 2px 10px;
+    font: 400 12.5px/18px var(--font-sans);
+  }
+  .end-markers .marker-kind {
+    grid-row: span 2;
+    color: var(--text-muted);
+  }
+  .end-markers .declared {
+    color: var(--text-muted);
+  }
+  .end-markers .marker-result {
+    color: var(--text-base);
+    overflow-wrap: anywhere;
+  }
+  .end-markers .marker-result.not_observed {
+    color: var(--text-muted);
   }
   .summary {
     border: 1px solid var(--border-base);

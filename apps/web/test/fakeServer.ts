@@ -41,12 +41,14 @@ import {
   type FindingDetailView,
   type FindingsView,
   FindingNotFound,
+  FindingProofRefused,
   type GoalReadsView,
   type ConstraintsView,
 } from "@bit/contracts";
 import { BRIEF_MOMENTS, BUILT_IN_AGENTS, briefBodyText } from "@bit/prompts";
 import type {
   TriageSessionView,
+  ReportSessionView,
   TriageView,
   AgentDeletePlan,
   AgentDetailView,
@@ -1070,6 +1072,55 @@ export const triageSessionView = (input: {
   };
 };
 
+/** One report check session: a reviewer's run that returned R-11, first of three. */
+export const reportSessionView = (input: {
+  readonly targetId: string;
+  readonly runId: string;
+  readonly over?: Partial<ReportSessionView>;
+}): ReportSessionView => ({
+  run: {
+    runId: input.runId,
+    stage: "review",
+    number: 1,
+    sessionId: "ses_review_1",
+    instanceId: "claude-code",
+    driver: "claude-code",
+    model: "claude-haiku-4-5",
+    startedAt: 1_800_000_000_000,
+    endedAt: 1_800_000_052_000,
+    verdict: "returned",
+    cause: null,
+    reason:
+      "Two claims are not matched to a proof: the export and the audit log.",
+  },
+  report: {
+    reportId: "R-11",
+    goalId: "goal-1",
+    intentId: "intent-1",
+    attemptId: "attempt-2",
+    state: "returned",
+    claim: "Account A reads account B's invoices through the export.",
+    impact: "Any customer can read every other customer's invoices.",
+    limitations: "Only checked on the staging tenant.",
+    markerResults: [
+      { marker: "M1", result: "observed", requestIds: ["6204"] },
+      { marker: "M2", result: "not_checked", requestIds: [] },
+    ],
+    citedRequests: ["6204", "6210"],
+    proofFiles: ["export.txt", "shots/b-invoice.png"],
+    findingId: null,
+    count: 1,
+  },
+  attemptNumber: 2,
+  question: "Can account A read account B's invoice?",
+  runs: 1,
+  narration: attemptNarration({
+    targetId: input.targetId,
+    attemptId: input.runId,
+  }),
+  ...input.over,
+});
+
 export const attemptNarration = (
   over: Partial<AttemptNarration> = {},
 ): AttemptNarration => ({
@@ -1866,6 +1917,28 @@ export class FakeServer implements ServerClient {
         )
       : ok({ ...page, shown });
   };
+  /** A finding's proof files by `<findingId>/<name>`; one not here is refused, missing. */
+  proofFiles = new Map<string, string>();
+  onFindingProof: (
+    ...args: Parameters<ServerClient["findingProof"]>
+  ) => Answer<"findingProof"> = (_baseUrl, _targetId, findingId, file) => {
+    const content = this.proofFiles.get(`${findingId}/${file}`);
+    return content === undefined
+      ? refused(
+          new FindingProofRefused({
+            findingId,
+            reason: "missing",
+            detail: `${file} is not in ${findingId}'s proofs folder any more.`,
+          }),
+        )
+      : ok({
+          name: file,
+          size: content.length,
+          content,
+          shownBytes: content.length,
+          truncated: false,
+        });
+  };
   onWithdrawFinding: (
     ...args: Parameters<ServerClient["withdrawFinding"]>
   ) => Answer<"withdrawFinding"> = (_baseUrl, _targetId, findingId, reason) => {
@@ -2011,6 +2084,10 @@ export class FakeServer implements ServerClient {
     ...args: Parameters<ServerClient["triageSession"]>
   ) => Answer<"triageSession"> = (_baseUrl, targetId, runId) =>
     ok(triageSessionView({ targetId, runId }));
+  onReportSession: (
+    ...args: Parameters<ServerClient["reportSession"]>
+  ) => Answer<"reportSession"> = (_baseUrl, targetId, runId) =>
+    ok(reportSessionView({ targetId, runId }));
 
   onBriefFolder: (
     ...args: Parameters<ServerClient["briefFolder"]>
@@ -2586,6 +2663,8 @@ export class FakeServer implements ServerClient {
     this.record("findings", args, () => this.onFindings(...args));
   finding = (...args: Parameters<ServerClient["finding"]>) =>
     this.record("finding", args, () => this.onFinding(...args));
+  findingProof = (...args: Parameters<ServerClient["findingProof"]>) =>
+    this.record("findingProof", args, () => this.onFindingProof(...args));
   withdrawFinding = (...args: Parameters<ServerClient["withdrawFinding"]>) =>
     this.record("withdrawFinding", args, () => this.onWithdrawFinding(...args));
   facts = (...args: Parameters<ServerClient["facts"]>) =>
@@ -2642,6 +2721,8 @@ export class FakeServer implements ServerClient {
     this.record("decideReport", args, () => this.onDecideReport(...args));
   triageSession = (...args: Parameters<ServerClient["triageSession"]>) =>
     this.record("triageSession", args, () => this.onTriageSession(...args));
+  reportSession = (...args: Parameters<ServerClient["reportSession"]>) =>
+    this.record("reportSession", args, () => this.onReportSession(...args));
   briefFolder = (...args: Parameters<ServerClient["briefFolder"]>) =>
     this.record("briefFolder", args, () => this.onBriefFolder(...args));
   refreshBriefs = (...args: Parameters<ServerClient["refreshBriefs"]>) =>

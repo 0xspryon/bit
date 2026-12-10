@@ -255,6 +255,11 @@ export const REFUSAL_TAGS = new Set([
   // A decision on a report whose review failed that cannot be taken (findings loop F6b):
   // it is no longer waiting, a Return without notes, or a re-run already started.
   "ReportDecisionRefused",
+  // A proof file a finding's page asked for that is not one of its proofs, leads out of its
+  // folder, or is gone (F6b-2, A14 P1); and a report check session no run of this target
+  // has (A7 E10). Both are shown in their sentence.
+  "FindingProofRefused",
+  "ReportRunNotFound",
   // A decline sent without a reason (F2 review 1, N5): the page never sends one, and the
   // server says so in a sentence rather than with an empty 400.
   // The same three for a constraint (surface tree ST3b-2): one that is no longer on the
@@ -960,6 +965,21 @@ export const server = {
         }),
       ),
     ),
+  /** One proof file of a finding, as captured (F6b-2, A14 P1). */
+  findingProof: (
+    baseUrl: string,
+    targetId: string,
+    findingId: string,
+    file: string,
+  ) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.findingProof({
+          params: { targetId, findingId },
+          query: { file },
+        }),
+      ),
+    ),
   /** The operator withdraws a finding with a reason (F6a): not a revision, no undo. */
   withdrawFinding: (
     baseUrl: string,
@@ -1163,6 +1183,14 @@ export const server = {
     run(
       Effect.flatMap(client(baseUrl), (api) =>
         api.fleet.triageSession({ params: { targetId, runId } }),
+      ),
+    ),
+
+  /** One check session on a report, read-only: its run, the report and its conversation. */
+  reportSession: (baseUrl: string, targetId: string, runId: string) =>
+    run(
+      Effect.flatMap(client(baseUrl), (api) =>
+        api.fleet.reportSession({ params: { targetId, runId } }),
       ),
     ),
 

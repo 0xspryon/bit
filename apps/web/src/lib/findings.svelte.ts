@@ -6,7 +6,11 @@
  * Server-fed, one target at a time; a late answer for a target the operator has left, or for
  * a finding they have left, is dropped.
  */
-import type { FindingDetailView, FindingsView } from "@bit/contracts";
+import type {
+  FindingDetailView,
+  FindingProofContentView,
+  FindingsView,
+} from "@bit/contracts";
 
 import type { AgentFolderHost } from "./agentFolder.svelte";
 
@@ -49,6 +53,12 @@ export class FindingsState {
   busy = $state(false);
   /** Why the last withdrawal was refused; "" when it was not. */
   withdrawDetail = $state("");
+  /** The proof file open on the page (F6b-2, A14 P1), by name; "" for none. */
+  proofOpen = $state("");
+  /** Its content once read. */
+  proof = $state<FindingProofContentView | undefined>(undefined);
+  /** Why it could not be read; "" when it was, or while it is read. */
+  proofDetail = $state("");
 
   clear(): void {
     this.view = undefined;
@@ -69,6 +79,48 @@ export class FindingsState {
     this.pageDetail = "";
     this.busy = false;
     this.withdrawDetail = "";
+    this.closeProof();
+  }
+
+  closeProof(): void {
+    this.proofOpen = "";
+    this.proof = undefined;
+    this.proofDetail = "";
+  }
+
+  /** Opens one proof file of the open finding, or closes it when it is the one open. */
+  async openProof(name: string): Promise<void> {
+    const targetId = this.#host.viewTargetId;
+    const findingId = this.openId;
+    if (targetId === "" || findingId === "") return;
+    if (this.proofOpen === name) {
+      this.closeProof();
+      return;
+    }
+    this.proofOpen = name;
+    this.proof = undefined;
+    this.proofDetail = "";
+    const call = await this.#host.client.findingProof(
+      this.#host.serverUrl,
+      targetId,
+      findingId,
+      name,
+    );
+    if (
+      this.#host.viewTargetId !== targetId ||
+      this.openId !== findingId ||
+      this.proofOpen !== name
+    )
+      return;
+    if (call._tag === "Ok") {
+      this.proof = call.value;
+      return;
+    }
+    if (call._tag === "Refused" && this.#expired(call.error)) return;
+    this.proofDetail =
+      call._tag === "Unreachable"
+        ? UNREACHABLE
+        : detailOf(call.error, "This proof could not be read.");
   }
 
   #expired(error: object & { readonly _tag: string }): boolean {

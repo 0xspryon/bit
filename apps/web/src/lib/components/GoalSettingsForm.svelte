@@ -135,16 +135,27 @@
    * model that made the claim adds little. A warning, never a block; compared against the
    * default worker only, since a goal's actual workers vary by intent.
    */
-  let triagerSameModel = $derived.by(() => {
-    const triager = resolvePill(draft.triager.pill, instances, "triager");
+  const sameAsWorker = (
+    pill: typeof draft.triager.pill,
+    role: "triager" | "report_reviewer",
+  ): boolean => {
+    const check = resolvePill(pill, instances, role);
     const worker = resolvePill(draft.defaultWorker.pill, instances, "worker");
     return (
-      triager.model !== "" &&
-      triager.model === worker.model &&
-      (triager.instance?.instanceId ?? draft.triager.pill.harness) ===
+      check.model !== "" &&
+      check.model === worker.model &&
+      (check.instance?.instanceId ?? pill.harness) ===
         (worker.instance?.instanceId ?? draft.defaultWorker.pill.harness)
     );
-  });
+  };
+  let triagerSameModel = $derived(sameAsWorker(draft.triager.pill, "triager"));
+  /**
+   * The same warning for the report reviewer (findings loop F6b-2, A15 S3, as the brief
+   * decides it): a review by the model that wrote the report adds little.
+   */
+  let reviewerSameModel = $derived(
+    sameAsWorker(draft.reportReviewer.pill, "report_reviewer"),
+  );
   /**
    * The triager would run on a harness that does not confine it (F4 review 1, M1): a check
    * is meant only to read, and on Pi nothing holds it to that. Said beside the pill, in
@@ -616,16 +627,28 @@
     </div>
   </section>
 
-  <!-- The agent that checks a worker's positive (findings loop F4, A15 S1–S3). -->
+  <!-- The agents that check a worker's submission (findings loop F4, F6b; A15 S1–S3). -->
   <section aria-labelledby="settings-triage">
-    <h2 id="settings-triage">Triage</h2>
+    <h2 id="settings-triage">Triage and review</h2>
+    <p class="section-note" data-part="triage-note">
+      Every positive is checked before it counts. Both run inside the worker's
+      submission, each in a fresh session. By default both use the highest Haiku
+      model available, else the highest GLM Flash, else the first model of your
+      first instance.
+      {#if !showGoalAgent}
+        <!-- A15 S2: when a change applies, said once under the heading. Goal defaults
+             (S1) are copied into new goals, so there is nothing running to say it of. -->
+        Applies to the next submission; one being checked keeps the agents it started
+        with.
+      {/if}
+    </p>
     <div class="field">
       <div class="about">
         <h3>Triager</h3>
         <p>
-          Checks each positive a worker records against the proxy requests it
-          cites, while the worker waits. A change applies to the next positive:
-          one being checked keeps the triager it started with.
+          Checks a worker's positive against the requests it cites, while the
+          worker waits. It can dismiss a claim with its reason, up to three
+          times.
         </p>
       </div>
       <div class="control pills">
@@ -679,9 +702,8 @@
       <div class="about">
         <h3>Report reviewer</h3>
         <p>
-          Reviews each report a worker submits on a finding intent, after the
-          triager has checked its citations. A change applies to the next review
-          run: one under way keeps the reviewer it started with.
+          Checks every claim in a finding report against the proofs. It never
+          edits the report: it returns it to the worker with what is missing.
         </p>
       </div>
       <div class="control pills">
@@ -705,7 +727,7 @@
           label="Report reviewer harness, model and thinking"
           subject="The report reviewer"
           note="Saved with these settings; it applies to the next review run."
-          warning={reviewerUnconfined !== undefined}
+          warning={reviewerSameModel || reviewerUnconfined !== undefined}
           onchange={(next) =>
             edit({ reportReviewer: { ...draft.reportReviewer, pill: next } })}
         />
@@ -718,6 +740,16 @@
           data-warning="reviewer-unconfined"
         >
           {reviewerUnconfined}
+        </p>
+      {/if}
+      {#if reviewerSameModel}
+        <p
+          class="field-warning row-warning"
+          role="status"
+          data-warning="reviewer-same-model"
+        >
+          Same model as the default worker — a review by the model that wrote
+          the report adds little.
         </p>
       {/if}
     </div>
@@ -895,8 +927,15 @@
     border-top: 1px solid var(--border-muted);
   }
   .chain-field + .field,
-  h2 + .field {
+  h2 + .field,
+  .section-note + .field {
     border-top: 0;
+  }
+  .section-note {
+    max-width: 720px;
+    margin: -8px 0 4px;
+    color: var(--text-muted);
+    font: 400 12px/17px var(--font-sans);
   }
   /* Too narrow for the 248 px label column: the label above its controls. */
   @container settings-form (max-width: 560px) {

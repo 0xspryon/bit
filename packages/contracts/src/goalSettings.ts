@@ -1044,6 +1044,9 @@ export const GoalSettingsSection = Schema.Literals([
   "planner",
   "workers",
   "triage",
+  // Apart from triage (findings loop F6b-2, A15 S2): the strip says "changed since: report
+  // reviewer" when only the reviewer moved.
+  "report_review",
   "briefing",
   "running",
 ]);
@@ -1068,8 +1071,9 @@ const sectionValue = (
     case "workers":
       return [settings.defaultWorker, settings.compaction];
     case "triage":
-      // The report reviewer sits beside the triager (findings loop F6b): both check.
-      return [settings.triager, settings.reportReviewer];
+      return settings.triager;
+    case "report_review":
+      return settings.reportReviewer;
     case "briefing":
       return settings.briefing;
     case "running":
@@ -1100,7 +1104,9 @@ export const sectionLabel = (section: GoalSettingsSection): string => {
     case "workers":
       return "workers";
     case "triage":
-      return "triage";
+      return "triager";
+    case "report_review":
+      return "report reviewer";
     case "briefing":
       return "briefing";
     case "running":

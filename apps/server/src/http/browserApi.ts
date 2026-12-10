@@ -106,6 +106,8 @@ import {
   FactMoveRefused,
   FactNotFound,
   FindingNotFound,
+  FindingProofRefused,
+  type FindingDetailView,
   FindingWithdrawRefused,
   WITHDRAW_REASON_MAX_CHARS,
   ConstraintMoveRefused,
@@ -115,7 +117,9 @@ import {
   TriageActionRefused,
   TriageNotFound,
   TriageRunNotFound,
+  ReportRunNotFound,
   type TriageSessionView,
+  type ReportSessionView,
   type FactsView,
   GoalLinkRefused,
   type GoalReadsView,
@@ -180,7 +184,9 @@ import {
   type StoredRound,
   type StoredSteer,
 } from "../persistence/store";
+import { sentBackCounts } from "../persistence/reportStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { proofsOnDisk, readProofFile } from "./findingProofs";
 import type { SurfaceRefused } from "../persistence/surfaceStore";
 import type { FactChange, FactWriteRefused } from "../persistence/factStore";
 import type { GoalLinkWriteRefused } from "../persistence/goalReadsStore";
@@ -855,6 +861,26 @@ const constraintWhy = (
   const trimmed = (why ?? "").trim();
   return trimmed === "" ? null : trimmed;
 };
+
+/**
+ * A finding's page with its proofs as they stand on disk (findings loop F6b-2, A14 P1/P7):
+ * the store's record of them, then the folder read — outside any transaction.
+ */
+const withProofs = Effect.fnUntraced(function* (
+  stores: TargetStores["Service"],
+  targetId: string,
+  detail: FindingDetailView,
+) {
+  const stored = yield* withTargetStore(stores, targetId, (store) =>
+    store.findingProofs(targetId, detail.finding.findingId),
+  ).pipe(Effect.orDie);
+  if (stored === undefined || stored.folder === null) return detail;
+  const folder = stored.folder;
+  return {
+    ...detail,
+    proofs: yield* Effect.sync(() => proofsOnDisk({ ...stored, folder })),
+  };
+});
 
 const openableTarget = Effect.fnUntraced(function* (
   fleet: FleetStore["Service"],
@@ -3172,6 +3198,98 @@ const fleetHandlers = HttpApiBuilder.group(
       }),
 
       /**
+       * One check session on a report, read-only (findings loop F6b-2, A7 E10): its run,
+       * the report it was given and its conversation as the harness still holds it.
+       * Nothing here can message it.
+       */
+      reportSession: Effect.fn(function* ({ params }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const found = yield* withTargetStore(stores, row.targetId, (store) =>
+          Effect.gen(function* () {
+            const run = yield* store.reportRun(params.runId);
+            if (run === undefined || run.targetId !== row.targetId)
+              return undefined;
+            const report = yield* store.report(run.reportId);
+            if (report === undefined) return undefined;
+            const runs = yield* store.reportRuns(run.reportId);
+            const ofIntent = yield* store.reportsOfIntent(report.intentId);
+            const intent = yield* store.intent(report.intentId);
+            const attempts = yield* store.attemptsForIntent(report.intentId);
+            return { run, report, runs, ofIntent, intent, attempts };
+          }),
+        ).pipe(Effect.orDie);
+        if (found === undefined)
+          return yield* new ReportRunNotFound({
+            runId: params.runId,
+            detail: `No check session ${params.runId} is recorded on this target's reports.`,
+          });
+        const { run, report } = found;
+        const read = yield* attemptNarration({
+          resolver: harnesses,
+          attemptId: run.runId,
+          harnessSessionId: run.harnessSessionId,
+          harnessInstanceId: run.instanceId,
+          running: run.endedAt === null,
+          startedAt: run.startedAt,
+          endedAt: run.endedAt,
+          siblings: [],
+          untaken: () => Effect.succeed([]),
+        });
+        // Which return or dismissal of its worker session it was: the one count, so the
+        // page says what its row in the list says — a third return, stored accepted,
+        // included (F6b-2 review 1, L3).
+        const count =
+          sentBackCounts(found.ofIntent).get(report.reportId)?.count ?? null;
+        const at = found.attempts.findIndex(
+          (attempt) => attempt.id === report.attemptId,
+        );
+        return {
+          run: {
+            runId: run.runId,
+            stage: run.stage,
+            number: run.number,
+            sessionId: run.harnessSessionId,
+            instanceId: run.instanceId,
+            driver: run.driver,
+            model: run.model,
+            startedAt: run.startedAt,
+            endedAt: run.endedAt,
+            verdict: run.verdict,
+            cause: run.cause,
+            reason: run.reason,
+          },
+          report: {
+            reportId: report.reportId,
+            goalId: report.goalId,
+            intentId: report.intentId,
+            attemptId: report.attemptId,
+            state: report.state,
+            claim: report.claim,
+            impact: report.impact,
+            limitations: report.limitations,
+            markerResults: report.markerResults,
+            citedRequests: report.citedRequests,
+            proofFiles: report.proofFiles,
+            findingId: report.findingId,
+            count,
+          },
+          attemptNumber: at < 0 ? null : at + 1,
+          question: found.intent?.question ?? null,
+          runs: found.runs.filter((each) => each.stage === run.stage).length,
+          narration: {
+            attemptId: run.runId,
+            targetId: row.targetId,
+            goalId: report.goalId,
+            intentId: report.intentId,
+            harnessSessionId: run.harnessSessionId,
+            ...read,
+            records: [],
+            recordsOmitted: 0,
+          },
+        } satisfies ReportSessionView;
+      }),
+
+      /**
        * The operator's message to a running worker (bug-forge C3, A12 W2): handed to the
        * supervisor, which delivers it into the attempt's session and stores nothing of it.
        * An attempt this target does not hold is `AttemptNotFound`; one that runs nowhere
@@ -3234,6 +3352,11 @@ const fleetHandlers = HttpApiBuilder.group(
             ),
             // The triager's runs (findings loop F4): each a check session of its own.
             checks: store.triageRuns(row.targetId, CHECK_SESSIONS_LISTED),
+            // The runs on reports (findings loop F6b-2): triage and review check sessions.
+            reportChecks: store.reportRunsOfTarget(
+              row.targetId,
+              CHECK_SESSIONS_LISTED,
+            ),
             claims: store.triageRunCountsByClaim(row.targetId),
             goalNames: store.goals(),
           }),
@@ -3335,6 +3458,13 @@ const fleetHandlers = HttpApiBuilder.group(
               pending: check.triageStatus === "pending",
             })),
             checking: triageService.checking,
+            reportChecks: read.reportChecks.map((check) => ({
+              ...check,
+              goalName:
+                read.goalNames.find((goal) => goal.goalId === check.goalId)
+                  ?.title ?? null,
+            })),
+            reportChecking: reportService.checking,
             activity: (subject) => summaries.get(activityKey(subject)),
             waiting: (subject) => waiting.get(activityKey(subject)),
           }),
@@ -3964,7 +4094,41 @@ const fleetHandlers = HttpApiBuilder.group(
                 ? `${params.findingId} is not a finding of this target.`
                 : `${params.findingId} has no revision ${String(revision)}.`,
           });
-        return detail;
+        return yield* withProofs(stores, row.targetId, detail);
+      }),
+
+      /**
+       * One proof file of a finding (findings loop F6b-2, A14 P1): only a file its accepted
+       * report listed, only inside its own proofs folder by real path (`findingProofs.ts`).
+       */
+      findingProof: Effect.fn(function* ({ params, query }) {
+        const row = yield* openableTarget(fleet, params.targetId);
+        const stored = yield* withTargetStore(stores, row.targetId, (store) =>
+          store.findingProofs(row.targetId, params.findingId),
+        ).pipe(Effect.orDie);
+        if (stored === undefined)
+          return yield* new FindingNotFound({
+            findingId: params.findingId,
+            detail: `${params.findingId} is not a finding of this target.`,
+          });
+        if (stored.folder === null)
+          return yield* new FindingProofRefused({
+            findingId: params.findingId,
+            reason: "not_a_proof",
+            detail: `${params.findingId} has no proofs.`,
+          });
+        const read = readProofFile(
+          params.findingId,
+          { ...stored, folder: stored.folder },
+          query.file,
+        );
+        if (read._tag === "refused")
+          return yield* new FindingProofRefused({
+            findingId: params.findingId,
+            reason: read.reason,
+            detail: read.detail,
+          });
+        return read.view;
       }),
 
       /** The operator withdraws a finding with a reason (F6a): not a revision, no undo. */
@@ -3999,7 +4163,7 @@ const fleetHandlers = HttpApiBuilder.group(
         ).pipe(Effect.orDie);
         if (detail === undefined)
           return yield* Effect.die("withdrawn finding vanished");
-        return detail;
+        return yield* withProofs(stores, row.targetId, detail);
       }),
 
       /** A target's constraints: what waits for the operator, and the approved by node. */

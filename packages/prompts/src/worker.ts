@@ -100,8 +100,8 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   (submit_report, then await_report_verdict; your task says how).
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
-  tooling_failure, out_of_time, triage_dismissed, constraint_prohibited or other
-  (end_attempt describes each). Leave it out with any other verdict, and with none.
+  tooling_failure, out_of_time, triage_dismissed, report_with_operator,
+  constraint_prohibited or other (end_attempt describes each). Leave it out with any other verdict, and with none.
   An inconclusive observation names its reason the same way, in
   record_observation's inconclusive_reason.
 - constraint_id: with inconclusive_reason constraint_prohibited only, and then required —

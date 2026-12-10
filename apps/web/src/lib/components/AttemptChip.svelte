@@ -15,9 +15,12 @@
   let {
     label,
     kind,
+    notConfirmed = false,
   }: {
     label: string;
     kind: AttemptChipKind | "queued";
+    /** A result that did not confirm a claim (A12 W8): ∅, never −. */
+    notConfirmed?: boolean;
   } = $props();
 
   /**
@@ -48,7 +51,9 @@
     {:else if kind === "inconclusive" || kind === "unknown"}
       <span class="glyph">?</span>
     {:else if kind === "negative"}
-      <span class="glyph">−</span>
+      <span class="glyph" data-not-confirmed={notConfirmed || undefined}
+        >{notConfirmed ? "∅" : "−"}</span
+      >
     {:else if kind === "stopped"}
       <IconStop width="8" height="8" />
     {:else if kind === "paused"}

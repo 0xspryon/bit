@@ -65,6 +65,7 @@
   import FullAccessMark from "../components/FullAccessMark.svelte";
   import {
     checkLine,
+    reportCheckLine,
     doingLine,
     groupLabel,
     harnessOf,
@@ -83,6 +84,7 @@
   import MenuButton from "../components/MenuButton.svelte";
   import PageFrame from "../components/PageFrame.svelte";
   import TriageSessionPanel from "../components/TriageSessionPanel.svelte";
+  import ReportSessionPanel from "../components/ReportSessionPanel.svelte";
   import {
     IconAngleDown,
     IconAngleRight,
@@ -130,6 +132,8 @@
     planner: IconList,
     // A check session (findings loop F4, A7 E9).
     triager: IconShield,
+    // A report's review (findings loop F6b-2).
+    report_reviewer: IconSearch,
   } as const;
   const SECTION_ICON = {
     goals: IconGoal,
@@ -146,6 +150,8 @@
   const CHECK_KINDS = KINDS.filter(isCheckSession);
   /** The check session open on this page, to read and not to message; "" for the list. */
   let openCheck = $derived(app.triage.sessionRunId);
+  /** The report check session open on this page (F6b-2, A7 E10); "" for the list. */
+  let openReportCheck = $derived(app.reports.sessionRunId);
 
   /**
    * This page's rows by group, in order, each group with its full count. A group is a
@@ -271,7 +277,9 @@
         <FullAccessMark
           explain
           driver={driverOf(session)}
-          role={session.kind === "triager" ? "triager" : undefined}
+          role={session.kind === "triager" || session.kind === "report_reviewer"
+            ? session.kind
+            : undefined}
         />
       </span>
     </span>
@@ -282,7 +290,11 @@
 {#snippet content(session: AgentSessionView)}
   {@const harness = harnessOf(session, app.harnesses, app.harnessesLoaded)}
   {@const checked =
-    session.check === undefined ? undefined : checkLine(session)}
+    session.check !== undefined
+      ? checkLine(session)
+      : session.reportCheck !== undefined
+        ? reportCheckLine(session)
+        : undefined}
   {@const line = doingLine(session)}
   {@const SectionGlyph = SECTION_ICON[session.surface.section]}
   {@const AgentGlyph = AGENT_ICON[session.kind]}
@@ -459,7 +471,7 @@
       <button
         class={["needs", "checks", query.hideChecks && "on"]}
         aria-pressed={query.hideChecks}
-        title="Check sessions are the triager's: one per positive a worker records. Choosing Triager in the agent filter shows them whatever this says."
+        title="Check sessions are the triager's and the report reviewer's: one per positive a worker records or report it submits. Choosing Triager or Report reviewer in the agent filter shows them whatever this says."
         onclick={() =>
           app.setAgentSessionsQuery({ hideChecks: !query.hideChecks })}
       >
@@ -529,6 +541,9 @@
       {#if openCheck !== ""}
         <!-- One check session, to read and not to message, with its way back (A7 E9). -->
         <TriageSessionPanel {app} />
+      {:else if openReportCheck !== ""}
+        <!-- One check session on a report, the same way (F6b-2, A7 E10). -->
+        <ReportSessionPanel {app} />
       {:else if app.agentSessionsState === "failed" && rows.length === 0}
         <div class="notice">
           <Banner tone="danger">{app.agentSessionsDetail}</Banner>
@@ -604,6 +619,17 @@
                           ) {
                             event.preventDefault();
                             void app.triage.openSession(session.check.runId);
+                            return;
+                          }
+                          if (
+                            session.reportCheck !== undefined &&
+                            routedInApp(event)
+                          ) {
+                            event.preventDefault();
+                            void app.reports.openSession(
+                              session.reportCheck.runId,
+                              session.reportCheck.stage,
+                            );
                             return;
                           }
                           follow(place, event);

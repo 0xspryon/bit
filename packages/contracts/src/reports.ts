@@ -19,7 +19,8 @@
  *    supported by its proofs? Accepted, or returned with what is missing.
  *
  * The worker waits for the verdict with `await_report_verdict`, a held call that answers
- * `accepted`, `returned`, `dismissed` or `still_reviewing`. On acceptance bit stores revision
+ * `accepted`, `returned`, `dismissed`, `still_reviewing` or — its review failed and the
+ * operator decides it — `with_operator`. On acceptance bit stores revision
  * 1 of a finding and its report in one transaction, and only then may the worker end its
  * attempt Positive.
  *
@@ -76,6 +77,9 @@ export const ReportAwaitAnswer = Schema.Literals([
   "returned",
   "dismissed",
   "still_reviewing",
+  // Its review failed and it waits for the operator (F6b-1 review 1, L4): the worker's
+  // part is done, and it ends its attempt inconclusive with `report_with_operator`.
+  "with_operator",
 ]);
 export type ReportAwaitAnswer = typeof ReportAwaitAnswer.Type;
 
@@ -127,10 +131,80 @@ export const ReportReviewFailedView = Schema.Struct({
   stage: ReportStage,
   /** Why, in a sentence: the last run's failure. */
   failure: Schema.String,
+  /**
+   * How it failed (F6b-1 review 1, n2), so the card's head says the right thing:
+   * `no_verdict` — its runs ended without a verdict, {@link MAX_REPORT_STAGE_FAILURES} times
+   * since it was last sent to the stage;
+   * `could_not_run` — the stage could not be started at all (no proxy tool, no checker);
+   * `couldnt_check` — the triager ran and could not reach what the report rests on.
+   */
+  failureKind: Schema.Literals([
+    "no_verdict",
+    "could_not_run",
+    "couldnt_check",
+  ]),
+  /**
+   * The stage's runs that ended without a verdict, oldest first: when, and why. All of
+   * them — a Re-run that fails again adds its runs to the earlier ones (F6b-2 review 1,
+   * n11), so the page counts what actually failed.
+   */
+  failedRuns: Schema.Array(
+    Schema.Struct({ endedAt: Schema.Finite, reason: Schema.String }),
+  ),
   failedAt: Schema.Finite,
   submittedAt: Schema.Finite,
 });
 export type ReportReviewFailedView = typeof ReportReviewFailedView.Type;
+
+/**
+ * One report of an intent, as the goal page carries it through the pipeline (findings loop
+ * F6b-2, A9b K3–K3c): the intent's row says where its newest report stands — received,
+ * being triaged, under review, returned (n of 3), accepted → F-n, dismissed (n of 3) — and
+ * each attempt lists its own reports under it.
+ */
+export const IntentReportView = Schema.Struct({
+  reportId: Schema.String,
+  /** The attempt it was submitted under. */
+  attemptId: Schema.String,
+  state: ReportState,
+  /** The stage it is at, or the one it was settled or failed in. */
+  stage: ReportStage,
+  /**
+   * Which return (or dismissal) of its worker session this was, for a report the reviewer
+   * returned or the triager dismissed: "1 of 3". Null otherwise — for a report the
+   * operator returned too, which is none of the reviewer's {@link MAX_REPORT_RETURNS}.
+   */
+  count: Schema.NullOr(Schema.Int),
+  /**
+   * For a returned or a dismissed report: the later attempt whose worker was handed it —
+   * the chain's next worker, or the one Resume in another worker… started from its attempt
+   * — or null when no worker has been (F6b-2 review 1, M3). Only a hand-off names a
+   * sent-back report; a fresh run of the intent, after Reopen too, is told nothing. Absent
+   * for any other report.
+   */
+  toldAttempt: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        attemptId: Schema.String,
+        number: Schema.Int,
+        chainIndex: Schema.NullOr(Schema.Int),
+      }),
+    ),
+  ),
+  /** The reviewer's or the operator's notes, or the triager's reason. */
+  notes: Schema.NullOr(Schema.String),
+  decidedBy: Schema.NullOr(
+    Schema.Literals(["triager", "reviewer", "operator"]),
+  ),
+  /** Accepted after the third return: the reviewer left it to the operator. */
+  needsOperator: Schema.Boolean,
+  /** The finding its acceptance stored. */
+  findingId: Schema.NullOr(Schema.String),
+  submittedAt: Schema.Finite,
+  /** When it left the pipeline, or when it last moved while in it. */
+  updatedAt: Schema.Finite,
+});
+export type IntentReportView = typeof IntentReportView.Type;
 
 /** The operator's decision on a report whose review failed. */
 export const ReportOperatorDecision = Schema.Struct({
@@ -162,3 +236,89 @@ export type ReportDecisionView = typeof ReportDecisionView.Type;
 /** The worker's one-line notice when a verdict lands while it is not waiting. */
 export const reportVerdictNotice = (reportId: string): string =>
   `The verdict for report ${reportId} is ready; call await_report_verdict.`;
+
+/**
+ * One line of the next worker's hand-off for a report its predecessor had sent back
+ * (findings loop F6b-2, F6b-1's hand-off gap): which report, who returned or dismissed it,
+ * and the notes or the reason, on one line — so the next worker does not submit the same
+ * report again.
+ */
+export const sentBackReportLine = (report: {
+  readonly reportId: string;
+  readonly state: "returned" | "dismissed";
+  readonly decidedBy: "triager" | "reviewer" | "operator" | null;
+  readonly notes: string | null;
+}): string => {
+  const who =
+    report.decidedBy === "operator"
+      ? "the operator"
+      : report.state === "dismissed"
+        ? "the triager"
+        : "the reviewer";
+  const why = (report.notes ?? "").replace(/\s+/gu, " ").trim();
+  return `Report ${report.reportId} was ${report.state} by ${who}${why === "" ? "" : `: ${why}`}`;
+};
+
+/** One run of the triager or the reviewer on a report, as its read-only page shows it. */
+export const ReportRunView = Schema.Struct({
+  runId: Schema.String,
+  stage: ReportStage,
+  /** Which run of its stage this is, from 1. */
+  number: Schema.Int,
+  sessionId: Schema.NullOr(Schema.String),
+  instanceId: Schema.NullOr(Schema.String),
+  /** The driver of the harness it ran on, as recorded when it started. */
+  driver: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  startedAt: Schema.Finite,
+  endedAt: Schema.NullOr(Schema.Finite),
+  /** What it answered; null while it runs and when it ended without a verdict. */
+  verdict: Schema.NullOr(
+    Schema.Literals([
+      "valid",
+      "dismissed",
+      "couldnt_check",
+      "accepted",
+      "returned",
+    ]),
+  ),
+  /** Why it ended without a verdict, when it did. */
+  cause: Schema.NullOr(Schema.String),
+  /** Its reason or notes, in its own words: untrusted agent text. */
+  reason: Schema.NullOr(Schema.String),
+});
+export type ReportRunView = typeof ReportRunView.Type;
+
+/** What a report check session was given: the report as the worker submitted it. */
+export const ReportCheckedView = Schema.Struct({
+  reportId: Schema.String,
+  goalId: Schema.String,
+  intentId: Schema.String,
+  attemptId: Schema.String,
+  state: ReportState,
+  claim: Schema.String,
+  impact: Schema.String,
+  limitations: Schema.String,
+  markerResults: Schema.Array(ReportMarkerResult),
+  citedRequests: Schema.Array(Schema.String),
+  proofFiles: Schema.Array(Schema.String),
+  /** The finding its acceptance stored, for an accepted report. */
+  findingId: Schema.NullOr(Schema.String),
+  /**
+   * Which return or dismissal of its worker session it was: "1 of 3". The last return,
+   * stored accepted, keeps its number. Null for a report that was neither.
+   */
+  count: Schema.NullOr(Schema.Int),
+});
+export type ReportCheckedView = typeof ReportCheckedView.Type;
+
+/** No run of this id on this target's reports. */
+export class ReportRunNotFound extends Schema.TaggedError<ReportRunNotFound>()(
+  "ReportRunNotFound",
+  { runId: Schema.String, detail: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}

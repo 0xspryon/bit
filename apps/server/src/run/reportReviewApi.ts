@@ -48,6 +48,11 @@ export interface ReportVerdictAnswer {
   readonly notes: string | null;
   /** The finding acceptance stored. */
   readonly findingId: string | null;
+  /**
+   * Which return or dismissal of its worker session this one is, 1 to 3 (F6b-2, A12 W7's
+   * "returned by the reviewer · 1 of 3"); null for any other answer.
+   */
+  readonly count: number | null;
   /** What to do now, in a sentence or two. */
   readonly next: string;
 }
