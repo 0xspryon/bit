@@ -66,6 +66,7 @@ import {
   storedMarkerResults,
   withIntentSuggestion,
 } from "../run/workerChain";
+import { inBrackets } from "../run/sentences";
 
 type Store = ObservationStore["Service"];
 
@@ -207,6 +208,14 @@ const text = (value: unknown): string | null =>
  *   the operator, who decides it on its card: no re-triage moves it;
  * - a report still under review: nothing is asked of anyone.
  */
+/**
+ * A stopped chain's `why` as a line ends it: a bracket that closes on a full stop, as rows
+ * recorded before R2-n4 hold ("… (The agent 'worker-plain' is a challenger agent, not a
+ * worker.)"), loses that stop, so the line never reads ".).".
+ */
+const stoppedWhy = (why: string | null): string | null =>
+  why === null ? null : why.replace(/\.\)$/u, ")");
+
 const triageHoldWords = (
   payload: unknown,
   /**
@@ -395,7 +404,7 @@ export const historyLine = (
           text:
             state === "stored"
               ? `${workerName(field(payload, "index"))} wrote a handoff summary while its positive waits for triage; a next worker gets it only if that positive is dismissed.`
-              : `${workerName(field(payload, "index"))} wrote no handoff summary while its positive waits for triage (${text(field(payload, "reason")) ?? "none was written"}).`,
+              : `${workerName(field(payload, "index"))} wrote no handoff summary while its positive waits for triage ${inBrackets(text(field(payload, "reason")) ?? "none was written")}.`,
         };
       // Wound down for its own compactions (findings loop PC): bit ended it, so the next
       // worker starts in a fresh conversation.
@@ -410,7 +419,7 @@ export const historyLine = (
           text:
             state === "stored"
               ? `${workerName(field(payload, "index"))} ${how}: its session had compacted again after bit asked it to hand off. Its answer is its handoff summary${chainStoppedAfter ? "." : "; the next worker continues from it in a fresh session."}`
-              : `${workerName(field(payload, "index"))} ${how}: its session had compacted again after bit asked it to hand off. No handoff summary (${text(field(payload, "reason")) ?? "none was written"})${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
+              : `${workerName(field(payload, "index"))} ${how}: its session had compacted again after bit asked it to hand off. No handoff summary ${inBrackets(text(field(payload, "reason")) ?? "none was written")}${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
         };
       }
       return {
@@ -419,7 +428,7 @@ export const historyLine = (
         text:
           state === "stored"
             ? `${workerName(field(payload, "index"))} ended without a positive result and wrote a handoff summary${chainStoppedAfter ? "." : "; the next worker continues from it."}`
-            : `${workerName(field(payload, "index"))} ended without a positive result; no handoff summary (${text(field(payload, "reason")) ?? "none was written"})${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
+            : `${workerName(field(payload, "index"))} ended without a positive result; no handoff summary ${inBrackets(text(field(payload, "reason")) ?? "none was written")}${chainStoppedAfter ? "." : ", so the next worker reads its attempt instead."}`,
       };
     }
     case "intent.attempt_ended": {
@@ -457,7 +466,7 @@ export const historyLine = (
               field(payload, "windDownWhy") === "compactions"
               ? `${worker} ended its attempt without a verdict, with a handoff summary: bit ended the attempt for its compactions, not the goal. The next worker, if the chain has one, starts now.`
               : `${worker} ended its attempt without a verdict while the goal wound down, with a handoff summary.`
-            : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` (${why})`}${
+            : `${worker} ended its attempt: ${verdict.charAt(0).toUpperCase()}${verdict.slice(1)}${why === undefined ? "" : ` ${inBrackets(why)}`}${
                 held
                   ? `; ${heldWords}.`
                   : verdict === "positive"
@@ -470,13 +479,13 @@ export const historyLine = (
       return {
         at,
         who: "loop",
-        text: `${workerName(field(payload, "index"))} failed (${text(field(payload, "reason")) ?? "a harness error"}); not a result, so the chain went on to the next worker.`,
+        text: `${workerName(field(payload, "index"))} failed ${inBrackets(text(field(payload, "reason")) ?? "a harness error")}; not a result, so the chain went on to the next worker.`,
       };
     case "intent.worker_skipped":
       return {
         at,
         who: "loop",
-        text: `${workerName(field(payload, "index"))} could not start (${text(field(payload, "reason")) ?? "no reason given"}) and was skipped.`,
+        text: `${workerName(field(payload, "index"))} could not start ${inBrackets(text(field(payload, "reason")) ?? "no reason given")} and was skipped.`,
       };
     case "intent.chain.paused":
       return {
@@ -484,12 +493,12 @@ export const historyLine = (
         who: "loop",
         text:
           field(payload, "goalEnded") === true
-            ? `The chain stopped: ${text(field(payload, "why")) ?? "the goal ended"}. It keeps no outcome: the workers that ran did not finish its chain.`
+            ? `The chain stopped: ${stoppedWhy(text(field(payload, "why"))) ?? "the goal ended"}. It keeps no outcome: the workers that ran did not finish its chain.`
             : // Stopped by the operator while its first worker started (goal port D1): nothing
               // ran, and Plan automatically leaves it until the operator runs it again.
               field(payload, "startStopped") === true
               ? `You stopped its worker while it started${stopReasonWords(text(field(payload, "stopReason")))}; nothing ran. It is open again, and Plan automatically leaves it to you: Run this intent starts it.`
-              : `The chain stopped: ${text(field(payload, "why")) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.${
+              : `The chain stopped: ${stoppedWhy(text(field(payload, "why"))) ?? "its attempt did not finish"}${stopReasonWords(text(field(payload, "stopReason")))}. It is open again; Resume in another worker… carries it on.${
                   // A parked worker that could not be woken (F6c): its verdict is owed.
                   field(payload, "unwakeable") === true
                     ? " The worker you start is told the verdict with its first message."
@@ -599,7 +608,7 @@ export const historyLine = (
       return {
         at,
         who: "loop",
-        text: `A worker could not start (${text(field(payload, "reason")) ?? "refused"}); it is open again.`,
+        text: `A worker could not start ${inBrackets(text(field(payload, "reason")) ?? "refused")}; it is open again.`,
       };
     case "intent.completed": {
       const outcome = text(field(payload, "outcome"));
@@ -631,7 +640,7 @@ export const historyLine = (
         text: `Completed · ${words}: its outcome derived from its observations; every worker session was ended.${
           notWoken === undefined || notWoken === null
             ? ""
-            : ` Its parked worker was not woken with the verdict on ${text(field(notWoken, "reportId")) ?? "its report"} (accepted): it could not be started (${text(field(notWoken, "why")) ?? "its session could not be reopened"}). The acceptance completed the intent all the same; the worker had only its own end left to give.`
+            : ` Its parked worker was not woken with the verdict on ${text(field(notWoken, "reportId")) ?? "its report"} (accepted): it could not be started ${inBrackets(text(field(notWoken, "why")) ?? "its session could not be reopened")}. The acceptance completed the intent all the same; the worker had only its own end left to give.`
         }`,
       };
     }

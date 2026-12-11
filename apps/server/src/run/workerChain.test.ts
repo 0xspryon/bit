@@ -140,6 +140,7 @@ import {
   sessionAttemptIds,
   unendedOutcomes,
 } from "./workerChain";
+import { inBrackets } from "./sentences";
 import {
   WORKER_BRIEF,
   WORKER_ASSET_LINKS_PROTOCOL,
@@ -2095,6 +2096,41 @@ describe("history wording (slice 5b fix 1)", () => {
       "worker 1 failed: the model is rate limited; switch models. Its outcome",
     );
     expect(line?.text).not.toContain("..");
+  });
+
+  test("R2-n4 (F6c review 2): a sentence put in brackets loses its full stop — the n7 line, a stopped chain's why, a failed or unstartable worker's reason — and a why recorded before that loses it in the view", () => {
+    const line = (kind: string, payload: Record<string, unknown>) =>
+      historyLine(
+        { kind, payload, recordedAt: 1, callerScope: null },
+        () => null,
+      )?.text ?? "";
+    const ROLE =
+      "The agent 'worker-plain' is a challenger agent, not a worker.";
+    const lines = [
+      line("intent.completed", {
+        outcome: "completed_positive",
+        notWoken: { reportId: "rpt_1", why: ROLE },
+      }),
+      line("intent.chain.paused", {
+        why: `its worker was parked on its report and could not be woken with the verdict (${ROLE})`,
+        unwakeable: true,
+      }),
+      line("intent.worker_failed", { index: 0, reason: "Rate limited." }),
+      line("intent.worker_skipped", { index: 0, reason: "No harness." }),
+      line("intent.chain.start_refused", { reason: "Refused." }),
+    ];
+    expect(lines[0]).toContain(
+      "it could not be started (The agent 'worker-plain' is a challenger agent, not a worker). The acceptance",
+    );
+    expect(lines[1]).toContain("not a worker). It is open again");
+    expect(lines.slice(2)).toEqual([
+      "Worker 1 failed (Rate limited); not a result, so the chain went on to the next worker.",
+      "Worker 1 could not start (No harness) and was skipped.",
+      "A worker could not start (Refused); it is open again.",
+    ]);
+    for (const each of lines) expect(each).not.toContain(".)");
+    expect(inBrackets("Rate limited. ")).toBe("(Rate limited)");
+    expect(inBrackets("no reason given")).toBe("(no reason given)");
   });
 
   test("an automatic start refused for a down instance names it in the history (goal port B1)", () => {
@@ -10790,6 +10826,8 @@ describe("a fact check or a verification is Positive by its end's result alone (
         expect(line).toEndWith(
           "It is open again; Resume in another worker… carries it on. The worker you start is told the verdict with its first message.",
         );
+        // A bracket never closes on a full stop (F6c review 2, R2-n4).
+        expect(line).not.toContain(".)");
         // Still owed: nobody was told. The page says so.
         const view = await viewOf(world, intentId);
         expect(view.parked).toBeUndefined();
@@ -11688,6 +11726,7 @@ describe("a fact check or a verification is Positive by its end's result alone (
               `Completed · Positive: its outcome derived from its observations; every worker session was ended. Its parked worker was not woken with the verdict on ${reportId} (accepted): it could not be started (`,
             );
             expect(done).toContain("no-such-worker");
+            expect(done).not.toContain(".)");
             expect(done).toEndWith(
               "). The acceptance completed the intent all the same; the worker had only its own end left to give.",
             );
@@ -11726,6 +11765,7 @@ describe("a fact check or a verification is Positive by its end's result alone (
           done.lastIndexOf("). The acceptance completed"),
         );
         expect(why.length).toBeGreaterThan(10);
+        expect(done).not.toContain(".)");
         expect(why).toContain(started.harnessSessionId);
         expect(countOf(history.join("\n"), "was not woken")).toBe(1);
       } finally {
