@@ -1073,40 +1073,43 @@ describe("the chain's pure parts", () => {
     // is told that, never "negative" — what it recorded may be a positive.
     const submitted =
       "with a report submitted, before it gave its own verdict on the intent";
+    const parked = { id: "att-1", status: "succeeded", stopped_at: null };
     for (const outcomes of [["positive"], ["negative"], []])
-      expect(
-        handoffOutcomeOf(
-          { status: "succeeded", stopped_at: null },
-          outcomes,
-          true,
-        ),
-      ).toBe(submitted);
-    // Without a report the same attempts are told as before.
+      expect(handoffOutcomeOf(parked, outcomes, ["att-1"])).toBe(submitted);
+    // Its own report only: a later attempt of the intent that submitted none, and an
+    // attempt on an intent with no report, are told as before.
     expect(
-      handoffOutcomeOf({ status: "succeeded", stopped_at: null }, ["negative"]),
+      handoffOutcomeOf({ ...parked, id: "att-2" }, ["negative"], ["att-1"]),
     ).toBe("negative");
+    expect(handoffOutcomeOf({ ...parked, id: "att-2" }, [], ["att-1"])).toBe(
+      "with no result recorded",
+    );
+    expect(handoffOutcomeOf(parked, ["negative"])).toBe("negative");
     // How it ended still comes first: its own verdict, a stop, an end bit did not see.
     expect(
       handoffOutcomeOf(
         {
-          status: "succeeded",
-          stopped_at: null,
+          ...parked,
           end_at: 5,
           end_verdict: "negative",
           end_reason: "nothing there",
         },
         ["negative"],
-        true,
+        ["att-1"],
       ),
     ).toBe("negative");
     expect(
-      handoffOutcomeOf({ status: "interrupted", stopped_at: 1 }, [], true),
+      handoffOutcomeOf(
+        { ...parked, status: "interrupted", stopped_at: 1 },
+        [],
+        ["att-1"],
+      ),
     ).toBe("when the operator stopped it");
     expect(
       handoffOutcomeOf(
-        { status: "uncertain", stopped_at: null },
+        { ...parked, status: "uncertain" },
         ["positive"],
-        true,
+        ["att-1"],
       ),
     ).toBe("with its outcome uncertain");
   });

@@ -3445,13 +3445,13 @@ const make = Effect.fnUntraced(function* (options?: {
       store.attemptOutcomes(attempt.id),
       () => [] as readonly string[],
     );
-    // Whether it submitted a report of its own (F6c fix 1, L4): an attempt that did, and
+    // Who submitted the intent's reports (F6c fix 1, L4): an attempt that submitted one, and
     // gave no verdict, is not told to the next worker as one that "ended negative".
-    const submittedReport = yield* Effect.orElseSucceed(
+    const reportsBy = yield* Effect.orElseSucceed(
       Effect.map(store.reportsOfIntent(intent.intentId), (reports) =>
-        reports.some((report) => report.attemptId === attempt.id),
+        reports.map((report) => report.attemptId),
       ),
-      () => false,
+      () => [] as readonly string[],
     );
     const lastRequests = yield* lastRequestsFor(attempt);
     // What was dismissed of this attempt after it had been recorded (findings loop F4): one
@@ -3492,7 +3492,7 @@ const make = Effect.fnUntraced(function* (options?: {
       attemptNumber: number === 0 ? attempts.length : number,
       folder: attempt.folder,
       worker: attempt.chain_index === null ? null : attempt.chain_index + 1,
-      outcome: handoffOutcomeOf(attempt, outcomes, submittedReport),
+      outcome: handoffOutcomeOf(attempt, outcomes, reportsBy),
       // A planner's stop (slice 6c): its message to the stopped worker is the next one's
       // handoff note, in place of a summary nobody asked for.
       summary: ownSummary,
