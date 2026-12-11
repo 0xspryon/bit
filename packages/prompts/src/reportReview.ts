@@ -20,6 +20,7 @@
  */
 import { reportVerdictWords, type ReportMarkerResult } from "@bit/contracts";
 
+import { PROXY_TOOLS_LOOKUP } from "./proxyTools";
 import { wrapBitMessage } from "./tag";
 import { neutraliseTag } from "./template";
 
@@ -102,6 +103,8 @@ proxy's read tools for a cited request. Whatever else this session could run —
 file edits, the proxy's send or replay tools — is not for this job: never change a file,
 run a command against the target, or send, replay or edit a request. You never edit the
 report; you say what is wrong with it and the worker fixes it.
+
+${PROXY_TOOLS_LOOKUP}
 
 Check every claim of the report — the claim, its impact, its limitations and the body —
 against the proofs and the cited requests:
@@ -245,10 +248,13 @@ export const REPORT_VERDICT_HEADING = "VERDICT ON";
 
 /**
  * Said under a verdict bit repeats to the session that submitted the report (F6c fix 1,
- * L1): bit told it before, and cannot know whether the session acted on it.
+ * L1): bit sent it before, and cannot know whether the session acted on it — or even read
+ * it. A woken session killed between bit's delivered mark and its first reply never got the
+ * message (F6c review 2, R2-n2, seen live on Claude Code), so the line says bit *sent* it and
+ * that it may not have arrived: true either way.
  */
 export const VERDICT_TOLD_AGAIN_OWN =
-  "bit gave you this verdict before. It is repeated because it is still the last word on this intent's report and your session was closed since. If you already acted on it, carry on from where you were.";
+  "bit sent this verdict to your session before; your session was closed since, so the message may not have reached you. It is repeated because it is still the last word on this intent's report. If you already acted on it, carry on from where you were.";
 
 /**
  * Why a worker is told a verdict bit already delivered to another worker (F6c fix 1, L1):

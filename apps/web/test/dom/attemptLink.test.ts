@@ -1025,6 +1025,33 @@ describe("a parked worker's transcript (findings loop F6c §9)", () => {
     );
   });
 
+  test("a parked worker whose session went while it waited: the closing line says so, parked and once woken, never that its turn ended (Follow-ups F, R2-n1)", async () => {
+    await arrived({
+      attempt: {
+        status: "uncertain",
+        result: "positive",
+        parked: PARKED,
+        parkedAt: AT,
+      },
+    });
+    expect(closing()).toBe(
+      "Parked: Its session ended without bit learning how its last turn went, while its report rpt_1 is checked. It takes no place under Run at most, and bit wakes its session with the verdict.",
+    );
+    for (const each of mounted) each.destroy();
+    mounted = [];
+    await arrived({
+      attempt: {
+        status: "uncertain",
+        result: "positive",
+        parkedAt: AT,
+        resumedAs: { attemptId: "att_9", number: 2 },
+      },
+    });
+    expect(closing()).toBe(
+      "This session ended without bit learning how its last turn went, while its report was checked, and bit parked the attempt. bit woke the session with the verdict as attempt 2.",
+    );
+  });
+
   test("once woken: the parked attempt's closing line names the attempt that continues it; that attempt opens with the link back and the verdict bit woke it with", async () => {
     await arrived({
       attempt: {

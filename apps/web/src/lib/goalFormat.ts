@@ -7,6 +7,7 @@
  */
 import { dayText, fullDateText } from "./dates";
 import type {
+  AttemptRunStatus,
   GoalStatus,
   GoalView,
   HarnessInstanceView,
@@ -189,6 +190,38 @@ export const parkedLabel = (parked: ParkedView): string =>
       : "Parked · report with the reviewer";
 
 /**
+ * How a parked worker's run ended, as the start of a sentence that goes on "while its
+ * report …" (F6c fix 1, n1; Follow-ups F, R2-n1). A worker killed or lost while it waited in
+ * the report's hold did not end its turn to wait: its session ended without bit learning how
+ * its last turn went (`uncertain`), it was cut off (`interrupted`), or its turn failed. Only
+ * a run that ended by itself "ended its turn". The history's parked line draws the same
+ * distinction (`intentViews.ts`, `intent.chain.parked`).
+ */
+const parkedEnd = (status: AttemptRunStatus | undefined): string =>
+  status === "uncertain"
+    ? "Its session ended without bit learning how its last turn went, while"
+    : status === "interrupted"
+      ? "It was cut off while"
+      : status === "failed"
+        ? "Its turn failed while"
+        : "Its turn ended while";
+
+/**
+ * The transcript's closing line for a parked turn, before what came of it: the same
+ * distinction as {@link parkedEnd}.
+ */
+export const parkedTurnWords = (
+  status: AttemptRunStatus | undefined,
+): string =>
+  status === "uncertain"
+    ? "This session ended without bit learning how its last turn went, while its report was checked, and bit parked the attempt."
+    : status === "interrupted"
+      ? "This turn was cut off while its report was checked, and bit parked the attempt."
+      : status === "failed"
+        ? "This turn failed while its report was checked, and bit parked the attempt."
+        : "This turn ended to wait for its report's verdict, and bit parked the attempt.";
+
+/**
  * What a parked worker waits for, as one sentence under its row: who has the report, and
  * what bit does next. A wake that is due says what **actually** holds it back (F6c fix 1,
  * L2): only a running goal wakes a worker; a wake takes a place under Run at most like any
@@ -198,6 +231,8 @@ export const parkedLabel = (parked: ParkedView): string =>
 export const parkedWords = (
   parked: ParkedView,
   goalStatus: GoalStatus | undefined,
+  /** The parked attempt's own status: how its run ended ({@link parkedEnd}). */
+  status: AttemptRunStatus | undefined,
 ): string => {
   const report = `report ${parked.reportId}`;
   if (parked.wakeDue) {
@@ -211,8 +246,8 @@ export const parkedWords = (
     return `${verdictIn} bit wakes its session with it at its next check.`;
   }
   return parked.with === "operator"
-    ? `Its turn ended while its ${report} was checked, and the check failed: the report waits for you. bit wakes its session when you Accept or Return it.`
-    : `Its turn ended while its ${report} is checked. It takes no place under Run at most, and bit wakes its session with the verdict.`;
+    ? `${parkedEnd(status)} its ${report} was checked, and the check failed: the report waits for you. bit wakes its session when you Accept or Return it.`
+    : `${parkedEnd(status)} its ${report} is checked. It takes no place under Run at most, and bit wakes its session with the verdict.`;
 };
 
 /**

@@ -10,9 +10,13 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  BUILT_IN_AGENTS,
+  PROXY_TOOLS_LOOKUP,
+  REPORT_REVIEWER_PROTOCOL,
   RESULT_TRIAGE_RULES,
   SUBMIT_VERDICT_DESCRIPTION,
   TRIAGER_PROTOCOL,
+  WORKER_CITATIONS_PROTOCOL,
   triageClaimMessage,
   type TriageClaim,
 } from "./index";
@@ -166,5 +170,40 @@ describe("the triager never proposes another claim", () => {
       "Never propose\nanother claim — a narrower or reworded one — in a reason.",
     );
     expect(SUBMIT_VERDICT_DESCRIPTION).not.toContain("fix its evidence");
+  });
+});
+
+describe("the proxy's tools are looked up before they are called gone (Follow-ups F, A)", () => {
+  test("the one line, word for word", () => {
+    expect(PROXY_TOOLS_LOOKUP).toBe(
+      [
+        "If the proxy's tools are not in your tool list, look them up with your tool search, if",
+        "you have one, before you decide they are missing: some harnesses list tools by name only",
+        "until they are searched for.",
+      ].join("\n"),
+    );
+  });
+
+  test("every role told to use the proxy's tools carries it: the triager, the report reviewer, the worker", () => {
+    for (const rules of [
+      TRIAGER_PROTOCOL,
+      REPORT_REVIEWER_PROTOCOL,
+      WORKER_CITATIONS_PROTOCOL,
+    ])
+      expect(rules).toContain(PROXY_TOOLS_LOOKUP);
+  });
+
+  test("proxy_unreachable means the tools fail or are still missing after the lookup, in the protocol, the tool and the default persona", () => {
+    expect(TRIAGER_PROTOCOL).toContain(
+      "proxy_unreachable when the proxy's tools fail,\n  or are still missing after you looked them up with your tool search (where you have\n  one)",
+    );
+    expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
+      "'proxy_unreachable' when the\nproxy's tools fail, are still missing after you looked them up with your tool search\n(where you have one)",
+    );
+    const persona =
+      BUILT_IN_AGENTS.find((agent) => agent.role === "triager")?.persona ?? "";
+    expect(persona).toContain(
+      "The proxy's tools fail, or are not there\n  even after you looked them up with your tool search (cause proxy_unreachable)",
+    );
   });
 });

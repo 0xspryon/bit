@@ -15,6 +15,8 @@ import {
   hasUnknownOutcome,
   notRunnableBecause,
   outcomeSentence,
+  parkedTurnWords,
+  parkedWords,
   reasonLabel,
   resumeWorkerIndex,
   windDownLine,
@@ -521,6 +523,53 @@ describe("why a result is inconclusive, beside the word (findings loop F1)", () 
     );
     expect(outcomeSentence(intent({}))).toBe(
       "Completed · Inconclusive — its workers ran out without a positive or a clear negative, under the conditions its attempts recorded.",
+    );
+  });
+});
+
+describe("a parked worker whose run did not end by itself (Follow-ups F, R2-n1)", () => {
+  const parked = {
+    attemptId: "att_1",
+    reportId: "rpt_1",
+    with: "reviewer",
+    wakeDue: false,
+    since: 1,
+  } as const;
+  const rest =
+    "its report rpt_1 is checked. It takes no place under Run at most, and bit wakes its session with the verdict.";
+
+  test("only a run that ended by itself 'ended its turn'; a lost, cut-off or failed one says so, as the history does", () => {
+    expect(parkedWords(parked, "running", "succeeded")).toBe(
+      `Its turn ended while ${rest}`,
+    );
+    expect(parkedWords(parked, "running", "uncertain")).toBe(
+      `Its session ended without bit learning how its last turn went, while ${rest}`,
+    );
+    expect(parkedWords(parked, "running", "interrupted")).toBe(
+      `It was cut off while ${rest}`,
+    );
+    expect(parkedWords(parked, "running", "failed")).toBe(
+      `Its turn failed while ${rest}`,
+    );
+    expect(
+      parkedWords({ ...parked, with: "operator" }, "running", "uncertain"),
+    ).toBe(
+      "Its session ended without bit learning how its last turn went, while its report rpt_1 was checked, and the check failed: the report waits for you. bit wakes its session when you Accept or Return it.",
+    );
+  });
+
+  test("the transcript's closing line draws the same distinction", () => {
+    expect(parkedTurnWords("succeeded")).toBe(
+      "This turn ended to wait for its report's verdict, and bit parked the attempt.",
+    );
+    expect(parkedTurnWords("uncertain")).toBe(
+      "This session ended without bit learning how its last turn went, while its report was checked, and bit parked the attempt.",
+    );
+    expect(parkedTurnWords("interrupted")).toBe(
+      "This turn was cut off while its report was checked, and bit parked the attempt.",
+    );
+    expect(parkedTurnWords("failed")).toBe(
+      "This turn failed while its report was checked, and bit parked the attempt.",
     );
   });
 });

@@ -36,6 +36,7 @@ import { REPORT_VERDICT_HOLD_MS } from "@bit/contracts";
 import { CATALOGUE } from "@bit/env";
 
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
+import type { MessageEntry } from "../harness/agentHarness";
 import type { OperatorMcpServers } from "../harness/operatorMcp";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
@@ -373,6 +374,8 @@ const world = (options?: {
   readonly registered?: OperatorMcpServers;
   readonly holdMs?: number;
   readonly budgetMs?: number;
+  /** What every checker session's messages hold (Follow-ups F, A): none by default. */
+  readonly messages?: readonly MessageEntry[];
 }) => {
   const root = scratch("bit-reports-");
   const fleetRoot = join(root, "fleet");
@@ -402,6 +405,7 @@ const world = (options?: {
     ) => Effect.Effect<void>;
   } = {};
   const harness = stubHarness({
+    messages: () => Effect.succeed(options?.messages ?? []),
     operatorMcpServers: Effect.sync(
       () =>
         options?.registered ?? {
@@ -642,6 +646,7 @@ const world = (options?: {
     runtime,
     ready,
     recorder,
+    bearers,
     inStore,
     raw,
     caller,
@@ -1254,6 +1259,86 @@ describe("what a stopped server left (F6b-1 recovery)", () => {
       expect(
         await each.inStore((store) => store.findingsMissingProofs(TARGET)),
       ).toEqual([]);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+});
+
+describe("a report triager's proxy_unreachable when it never looked for the proxy's tools (Follow-ups F, A)", () => {
+  const twice = async (each: ReturnType<typeof world>) => {
+    const bearer = [...each.bearers.values()][0] ?? "";
+    return each.runtime.runPromise(
+      Effect.gen(function* () {
+        const grant = yield* (yield* McpCredentials).resolve(bearer);
+        if (grant === undefined || grant._tag !== "triager")
+          throw new Error("no triager grant");
+        const review = yield* ReportReview;
+        return [
+          yield* review.proxyNotLookedUp(grant.runId),
+          yield* review.proxyNotLookedUp(grant.runId),
+        ];
+      }),
+    );
+  };
+
+  test("the service reads the check's own session: one that called nothing but submit_verdict is refused once", async () => {
+    const each = world({
+      scripts: [{ _tag: "hang" }],
+      messages: [
+        {
+          type: "assistant",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolCall",
+              callId: "c1",
+              tool: "mcp__bit-run__submit_verdict",
+              input: "{}",
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      await each.ready;
+      await each.submitted(each.report("op-1"));
+      await eventually(() => each.bearers.size === 1);
+      expect(await twice(each)).toEqual([true, false]);
+    } finally {
+      await each.runtime.dispose();
+    }
+  });
+
+  test("one that read a request through the proxy is not refused", async () => {
+    const each = world({
+      scripts: [{ _tag: "hang" }],
+      messages: [
+        {
+          type: "assistant",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolCall",
+              callId: "c1",
+              tool: "mcp__caido__caido_get_request",
+              input: '{"id":"185"}',
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      await each.ready;
+      await each.submitted(each.report("op-1"));
+      await eventually(() => each.bearers.size === 1);
+      expect(await twice(each)).toEqual([false, false]);
     } finally {
       await each.runtime.dispose();
     }

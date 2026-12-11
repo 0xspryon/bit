@@ -32,6 +32,7 @@ export * from "./channels";
 export * from "./sessionState";
 export * from "./worker";
 export * from "./triager";
+export * from "./proxyTools";
 export * from "./reportReview";
 export * from "./catalogue";
 export * from "./mock";

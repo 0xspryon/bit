@@ -100,9 +100,12 @@ describe("the verdict block", () => {
       "",
       "2. Say which role B has.",
     ]);
+    // True whether or not the earlier message reached the session (F6c review 2, R2-n2):
+    // bit says it sent it, never that the session got it.
     expect(VERDICT_TOLD_AGAIN_OWN).toContain(
-      "bit gave you this verdict before",
+      "bit sent this verdict to your session before; your session was closed since, so the message may not have reached you.",
     );
+    expect(VERDICT_TOLD_AGAIN_OWN).not.toContain("gave you");
     expect(VERDICT_TOLD_AGAIN_OWN).toContain(
       "If you already acted on it, carry on from where you were.",
     );

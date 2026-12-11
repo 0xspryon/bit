@@ -263,6 +263,7 @@ import {
   positiveVerdictVoided,
   unendedOutcomes,
 } from "./workerChain";
+import { inBrackets } from "./sentences";
 import {
   SETTLEMENT_ASK_TIMEOUT,
   renderEnd,
@@ -4876,7 +4877,7 @@ const make = Effect.fnUntraced(function* (options?: {
               own: false,
               because:
                 start.wake !== undefined && reopen === undefined
-                  ? `Its session could not be reopened (${reopenRefused ?? "no reason was given"}), so you are told in its place.`
+                  ? `Its session could not be reopened ${inBrackets(reopenRefused ?? "no reason was given")}, so you are told in its place.`
                   : "No worker was waiting for the verdict, so you are told in its place.",
             },
           ),
@@ -5634,7 +5635,7 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
             summary: null,
-            reason: `it was parked on its report and could not be woken (${unwakeable}); the next worker reads the attempt itself`,
+            reason: `it was parked on its report and could not be woken ${inBrackets(unwakeable)}; the next worker reads the attempt itself`,
           });
           yield* endAttemptSession(attempt);
           yield* store.endChain({
@@ -5643,7 +5644,7 @@ const make = Effect.fnUntraced(function* (options?: {
             status: "open",
             kind: "intent.chain.paused",
             payload: {
-              why: `its worker was parked on its report and could not be woken with the verdict (${unwakeable})`,
+              why: `its worker was parked on its report and could not be woken with the verdict ${inBrackets(unwakeable)}`,
               status: attempt.status,
               unwakeable: true,
             },
@@ -5776,7 +5777,7 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* store.recordHandoff(attempt.id, {
             state: "not_asked",
             summary: null,
-            reason: `stopped by the planner (${attempt.stop_reason ?? "no reason"}); the next worker is given its stop message`,
+            reason: `stopped by the planner ${inBrackets(attempt.stop_reason ?? "no reason")}; the next worker is given its stop message`,
           });
         }
 
@@ -6099,7 +6100,7 @@ const make = Effect.fnUntraced(function* (options?: {
         : refusal.reason === "stopped"
           ? `stopped by the operator while worker ${String((worker?.index ?? 0) + 1)} started`
           : refusal.reason === "harness_unreachable"
-            ? `the harness ${worker?.harness ?? "this server's default"} could not be reached, so worker ${String((worker?.index ?? 0) + 1)} could not start (${refusal.detail})`
+            ? `the harness ${worker?.harness ?? "this server's default"} could not be reached, so worker ${String((worker?.index ?? 0) + 1)} could not start ${inBrackets(refusal.detail)}`
             : `the next worker could not start: ${refusal.detail}`;
     yield* Effect.logInfo("a worker chain paused", {
       intentId: intent.intentId,
@@ -8227,7 +8228,7 @@ export const plannerStopNote = (
   reason: string | null,
   message: string,
 ): string =>
-  `The planner stopped this attempt${reason === null || reason.trim() === "" ? "" : ` (${reason})`} and left you this note:\n\n${message}`;
+  `The planner stopped this attempt${reason === null || reason.trim() === "" ? "" : ` ${inBrackets(reason)}`} and left you this note:\n\n${message}`;
 
 /** Why Run or Resume is refused while an intent's chain moves to its next worker. */
 const handoverDetail = (intentId: string): string =>

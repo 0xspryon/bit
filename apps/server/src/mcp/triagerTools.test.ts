@@ -50,6 +50,7 @@ import { multiCaseInput, multiCaseWireArgs } from "../persistence/fixtures";
 import { ObservationStore, type TriageSettled } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { Triage, TriageUnavailable } from "../run/triageApi";
+import { PROXY_NOT_LOOKED_UP } from "../run/proxyLookup";
 import { McpCredentials, type IssuedCredential } from "./credentials";
 import { McpCallCounter } from "./server";
 
@@ -94,6 +95,10 @@ let checks = 0;
 /** Held closed by a test that wants a triage to still be running; open otherwise. */
 let gate: Deferred.Deferred<void> | undefined;
 let verdictsGiven: string[] = [];
+/** Runs the stand-in says never looked for the proxy's tools (Follow-ups F, A), once each. */
+const notLookedUp = new Set<string>();
+/** Each run the endpoint asked that of, in order. */
+let lookupAsks: string[] = [];
 
 const standIn = Layer.effect(
   Triage,
@@ -125,6 +130,11 @@ const standIn = Layer.effect(
       verdictGiven: (runId) =>
         Effect.sync(() => {
           verdictsGiven.push(runId);
+        }),
+      proxyNotLookedUp: (runId) =>
+        Effect.sync(() => {
+          lookupAsks.push(runId);
+          return notLookedUp.delete(runId);
         }),
       retriage: () => Effect.void,
       decided: () => Effect.void,
@@ -786,5 +796,60 @@ describe("the triager's endpoint", () => {
       ),
     );
     expect((await toolNames(triagerUrl, run.token)).status).toBe(401);
+  });
+
+  test("a proxy_unreachable from a session that never looked for the proxy's tools is refused with the one line, and nothing is taken; the next is (Follow-ups F, A)", async () => {
+    const run = await openRun(
+      "SAVE10 redeems after its expiry.",
+      "op-endpoint-lookup",
+      "trun_lookup",
+    );
+    verdictsGiven = [];
+    lookupAsks = [];
+    notLookedUp.add("trun_lookup");
+    const refused = await call(triagerUrl, run.token, "submit_verdict", {
+      observation_id: run.triageId,
+      verdict: "couldnt_check",
+      reason: "the caido read tools are not loaded in this session",
+      cause: "proxy_unreachable",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("invalid");
+    expect(refused.data["detail"]).toBe(PROXY_NOT_LOOKED_UP);
+    expect(verdictsGiven).toEqual([]);
+    expect(
+      (await onStore((observations) => observations.triageRun("trun_lookup")))
+        ?.verdict ?? null,
+    ).toBeNull();
+    const taken = await call(triagerUrl, run.token, "submit_verdict", {
+      observation_id: run.triageId,
+      verdict: "couldnt_check",
+      reason: "the proxy's tools are not there after a tool search",
+      cause: "proxy_unreachable",
+    });
+    expect(taken.isError).toBe(false);
+    expect(taken.data["verdict"]).toBe("couldnt_check");
+    expect(verdictsGiven).toEqual(["trun_lookup"]);
+    expect(lookupAsks).toEqual(["trun_lookup", "trun_lookup"]);
+  });
+
+  test("only proxy_unreachable asks: request_not_found and every other verdict are taken without asking (Follow-ups F, A)", async () => {
+    const run = await openRun(
+      "SAVE10 redeems on a closed account.",
+      "op-endpoint-lookup-other",
+      "trun_lookup_other",
+    );
+    lookupAsks = [];
+    notLookedUp.add("trun_lookup_other");
+    const taken = await call(triagerUrl, run.token, "submit_verdict", {
+      observation_id: run.triageId,
+      verdict: "couldnt_check",
+      reason: "5010 is not in this project's history",
+      cause: "request_not_found",
+    });
+    expect(taken.isError).toBe(false);
+    expect(taken.data["verdict"]).toBe("couldnt_check");
+    expect(lookupAsks).toEqual([]);
+    notLookedUp.delete("trun_lookup_other");
   });
 });

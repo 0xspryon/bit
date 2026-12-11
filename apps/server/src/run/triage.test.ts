@@ -24,6 +24,7 @@ import {
 } from "effect";
 
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
+import type { MessageEntry } from "../harness/agentHarness";
 import type { OperatorMcpServers } from "../harness/operatorMcp";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
@@ -99,6 +100,8 @@ const world = (options?: {
   readonly lastWordsMs?: number;
   /** What the instance's configuration lists of the operator's MCP servers (Follow-ups E, 3b). */
   readonly registered?: OperatorMcpServers;
+  /** What every triager session's messages hold (Follow-ups F, A): none by default. */
+  readonly messages?: readonly MessageEntry[];
 }) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-triage-"));
   scratches.push(scratch);
@@ -136,6 +139,7 @@ const world = (options?: {
   };
   const harness = stubHarness({
     operatorMcpServers: Effect.sync(() => registration.current),
+    messages: () => Effect.succeed(options?.messages ?? []),
     createSession: (input) =>
       Effect.sync(() => {
         const id = input.sessionId ?? "ses_none";
@@ -1515,5 +1519,67 @@ describe("what a stopped server left", () => {
     expect(row?.status).toBe("pending");
     expect(row?.runs.every((run) => run.endedAt !== null)).toBe(true);
     await each.runtime.dispose();
+  });
+});
+
+describe("a proxy_unreachable from a triager that never looked for the proxy's tools (Follow-ups F, A)", () => {
+  const notLookedUp = async (each: ReturnType<typeof world>) => {
+    const bearer = each.recorder.registrations[0]?.bearer ?? "";
+    return each.runtime.runPromise(
+      Effect.gen(function* () {
+        const grant = yield* (yield* McpCredentials).resolve(bearer);
+        if (grant === undefined || grant._tag !== "triager")
+          throw new Error("no triager grant");
+        const triage = yield* Triage;
+        return [
+          yield* triage.proxyNotLookedUp(grant.runId),
+          yield* triage.proxyNotLookedUp(grant.runId),
+        ];
+      }),
+    );
+  };
+
+  test("the service reads the run's own session: one that called nothing is refused once, then its verdict is taken", async () => {
+    const each = world({ script: [{ _tag: "hang" }], budgetMs: 10_000 });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    // Ended by the runtime's disposal below, which interrupts it.
+    const running = each.check(triageId).catch(() => undefined);
+    await eventually(() => each.recorder.registrations.length === 1);
+    expect(await notLookedUp(each)).toEqual([true, false]);
+    await each.runtime.dispose();
+    await running;
+  });
+
+  test("a session that searched for its tools is not refused", async () => {
+    const each = world({
+      script: [{ _tag: "hang" }],
+      budgetMs: 10_000,
+      messages: [
+        {
+          type: "assistant",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolCall",
+              callId: "c1",
+              tool: "ToolSearch",
+              input: '{"query":"caido"}',
+            },
+          ],
+        },
+      ],
+    });
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    // Ended by the runtime's disposal below, which interrupts it.
+    const running = each.check(triageId).catch(() => undefined);
+    await eventually(() => each.recorder.registrations.length === 1);
+    expect(await notLookedUp(each)).toEqual([false, false]);
+    await each.runtime.dispose();
+    await running;
   });
 });

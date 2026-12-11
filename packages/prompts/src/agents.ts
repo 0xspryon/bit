@@ -120,9 +120,10 @@ Answer once, with submit_verdict:
 - dismissed: the proxy clearly answers that a cited request does not exist, or the requests
   clearly do not show what is claimed. Say what is missing in a sentence the worker can act
   on: which request, and what it shows instead.
-- couldnt_check: you could not read the evidence. The proxy's tools fail or are not there
-  (cause proxy_unreachable), or the history you can read does not hold the cited ids and may
-  be another project's (cause request_not_found).
+- couldnt_check: you could not read the evidence. The proxy's tools fail, or are not there
+  even after you looked them up with your tool search (cause proxy_unreachable), or the
+  history you can read does not hold the cited ids and may be another project's (cause
+  request_not_found).
 Never dismiss because you could not look. Between dismissed and couldn't check, choose
 couldn't check.`,
   },

@@ -67,6 +67,7 @@
     reasonLabel,
     verdictLabel,
     whenText,
+    parkedTurnWords,
     parkedWords,
     PARKED_NO_START,
     verdictsToldWords,
@@ -617,12 +618,13 @@
     if (attempt === undefined || (attempt.parkedAt ?? null) === null)
       return undefined;
     if (attempt.parked !== undefined)
-      return `Parked: ${parkedWords(attempt.parked, app.openGoalView?.status)}`;
+      return `Parked: ${parkedWords(attempt.parked, app.openGoalView?.status, attempt.status)}`;
+    const parkedTurn = parkedTurnWords(attempt.status);
     if ((attempt.resumedAs ?? null) !== null)
-      return `This turn ended to wait for its report's verdict, and bit parked the attempt. bit woke the session with the verdict as attempt ${String(attempt.resumedAs?.number)}.`;
+      return `${parkedTurn} bit woke the session with the verdict as attempt ${String(attempt.resumedAs?.number)}.`;
     if (attempt.stop !== null)
-      return "This turn ended to wait for its report's verdict, and bit parked the attempt. You stopped it while it was parked.";
-    return "This turn ended to wait for its report's verdict, and bit parked the attempt. Its session was not reopened.";
+      return `${parkedTurn} You stopped it while it was parked.`;
+    return `${parkedTurn} Its session was not reopened.`;
   });
 
   /** The intent's row on the Intents tab, this attempt in view: the way back. */
