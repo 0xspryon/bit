@@ -11520,6 +11520,166 @@ describe("a fact check or a verification is Positive by its end's result alone (
       }
     });
 
+    test("a later park of the same worker: its wake's waiting sentence is its own — an earlier park's is not shown for it — and the same sentence is written again when the new wake waits (F6c review 2, R2-n5: R7, R11)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        world.fake.knobs.failCreate = true;
+        expect(await wakeOf(world, intentId)).toBe("waiting");
+        const first = await wakeWaitsOf(world, intentId);
+        expect(first).toHaveLength(1);
+        const sentence = (first[0]?.payload as { detail: string }).detail;
+        world.fake.knobs.failCreate = false;
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId)).at(-1);
+        if (woken === undefined) throw new Error("no woken attempt");
+        expect(woken.harness_session_id).toBe(started.harnessSessionId);
+
+        // It submits again and its turn ends: parked a second time, on the newer report.
+        const caller = await callerOf(world, woken.id);
+        const newer = await onStore(world, (store) =>
+          reportThrough(store, caller, ["185"], [["triage", "valid"]]),
+        );
+        await release(world, started.harnessSessionId);
+        expect((await parkedOf(world, intentId)).id).toBe(woken.id);
+        await onStore(world, (store) =>
+          runReportStage(store, newer.reportId, "review", "returned", "More."),
+        );
+        // R11: the first park's waiting line is not this park's reason.
+        const due = (await viewOf(world, intentId)).parked;
+        expect([due?.attemptId, due?.wakeDue, due?.wakeHeldBy]).toEqual([
+          woken.id,
+          true,
+          undefined,
+        ]);
+        // R7: the same sentence, for this park, is said again — in the history and on the page.
+        world.fake.knobs.failCreate = true;
+        expect(await wakeOf(world, intentId)).toBe("waiting");
+        const waits = await wakeWaitsOf(world, intentId);
+        expect(waits).toHaveLength(2);
+        expect((waits[1]?.payload as { detail: string }).detail).toBe(sentence);
+        expect((await viewOf(world, intentId)).parked?.wakeHeldBy).toEqual({
+          reason: "could_not_start",
+          detail: sentence,
+        });
+        world.fake.knobs.failCreate = false;
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a woken attempt that submitted a report of its own and was parked on it is handed on as having submitted it, though its session was opened by an earlier attempt (F6c review 2, R2-n5: R12)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(
+          world,
+          1,
+        );
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId))[1];
+        if (woken === undefined) throw new Error("no woken attempt");
+        // Its report: submitted by the woken attempt, in the session attempt 1 opened.
+        const caller = await callerOf(world, woken.id);
+        const newer = await onStore(world, (store) =>
+          reportThrough(store, caller, ["185"], [["triage", "valid"]]),
+        );
+        const stored = await onStore(world, (store) =>
+          store.reportsOfIntent(intentId),
+        );
+        expect(
+          stored
+            .filter((each) => each.reportId === newer.reportId)
+            .map((each) => [each.attemptId, each.sessionAttemptId]),
+        ).toEqual([[woken.id, started.attemptId]]);
+        await release(world, started.harnessSessionId);
+        expect((await parkedOf(world, intentId)).id).toBe(woken.id);
+        // Its session is gone when the verdict comes: a fresh worker is told in its place.
+        world.fake.knobs.reopenable = false;
+        await onStore(world, (store) =>
+          runReportStage(store, newer.reportId, "review", "returned", "More."),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const fresh = (await attemptsOf(world, intentId)).at(-1);
+        if (fresh === undefined || fresh.id === woken.id)
+          throw new Error("no fresh attempt");
+        expect(fresh.harness_session_id).not.toBe(started.harnessSessionId);
+        const task = await taskOf(world, fresh.id);
+        expect(task).toContain(
+          `Attempt 2 (${woken.id}) on this intent ended with a report submitted, before it gave its own verdict on the intent.`,
+        );
+        expect(task).not.toContain("with no result recorded");
+        await release(world, fresh.harness_session_id ?? "");
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a dismissal stands as a returned verdict does: a woken worker whose session is then lost is told the triager's dismissal again when it is resumed (F6c review 2, R2-n5: R15b)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId } = await kindIntent(world, "finding");
+        const started = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        await citedPositive(world, started.attemptId);
+        const caller = await callerOf(world, started.attemptId);
+        // Submitted, and its turn ends while the triager still has it.
+        const { reportId } = await onStore(world, (store) =>
+          reportThrough(store, caller, ["185"], []),
+        );
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(
+            store,
+            reportId,
+            "triage",
+            "dismissed",
+            "185 shows A's own invoice.",
+          ),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId))[1];
+        if (woken === undefined) throw new Error("no woken attempt");
+        expect(lastPrompt(world, started.harnessSessionId)).toContain(
+          `VERDICT ON YOUR REPORT ${reportId}: dismissed by the triager`,
+        );
+        // Its process is gone mid-turn, before it did anything about it.
+        world.fake.session(started.harnessSessionId).outcome =
+          undefined as never;
+        await release(world, started.harnessSessionId);
+        await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        await resumedOk(world, intentId, woken.id);
+        const opening = lastPrompt(world, started.harnessSessionId);
+        expect(opening).toContain(
+          `VERDICT ON YOUR REPORT ${reportId}: dismissed by the triager`,
+        );
+        expect(opening).toContain(VERDICT_TOLD_AGAIN_OWN);
+        expect(countOf(opening, "VERDICT ON ")).toBe(1);
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
     test("a wake that cannot start for a cause that may pass — its harness does not answer — leaves the worker parked, says why once in the intent's history and on the page, and goes through when it is tried again (F6c fix 1, L2)", async () => {
       const world = newWorld();
       try {
