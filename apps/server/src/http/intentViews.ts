@@ -9,6 +9,7 @@
  * back into sentences, and an attempt's result is derived from its own observations.
  */
 import { LEAVE_KINDS } from "../persistence/goalLoopStore";
+import { WAKE_WAITING_KIND, isParkedNow } from "../persistence/parked";
 import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
 import { holdsIntent, triageView } from "./triageViews";
 import {
@@ -504,10 +505,22 @@ export const historyLine = (
           : field(payload, "withOperator") === true
             ? `its report ${report} waits for you (its review failed)`
             : `its report ${report} is being checked`;
+      // How its run had settled (F6c fix 1, n1): a session that died or was cut off did
+      // not end its turn to wait. Absent on a row from before the status was recorded.
+      const status = text(field(payload, "status"));
+      const worker = workerName(field(payload, "index"));
+      const how =
+        status === "uncertain"
+          ? `${worker}'s session ended without bit learning how its last turn went, while ${where}. bit parked the attempt`
+          : status === "interrupted"
+            ? `${worker} was cut off while ${where}. bit parked the attempt`
+            : status === "failed"
+              ? `${worker}'s turn failed while ${where}. bit parked the attempt`
+              : `${worker}'s turn ended while ${where}, so bit parked the attempt`;
       return {
         at,
         who: "loop",
-        text: `${workerName(field(payload, "index"))}'s turn ended while ${where}, so bit parked the attempt: it keeps the intent, takes no place under Run at most, and bit wakes its session with the verdict.`,
+        text: `${how}: it keeps the intent, takes no place under Run at most, and bit wakes its session with the verdict.`,
       };
     }
     case "intent.chain.wound_down": {
@@ -544,12 +557,18 @@ export const historyLine = (
             : `${event.charAt(0).toUpperCase()}${event.slice(1)} as the chain moved on, so ${worker} did not start. It is open again and keeps its place: ${worker} starts when the goal resumes.`,
       };
     }
-    case "intent.chain.no_result":
+    case "intent.chain.no_result": {
+      // A report was recorded, and its verdict (F6c fix 1, n4): only no outcome was.
+      const report = text(field(payload, "reportId"));
       return {
         at,
         who: "loop",
-        text: "Its last worker ended and nothing was recorded, so there is no outcome to derive; it is open again.",
+        text:
+          report === null
+            ? "Its last worker ended and nothing was recorded, so there is no outcome to derive; it is open again."
+            : `Its last worker ended with no outcome to derive: its report ${report} was ${field(payload, "verdict") === "dismissed" ? "dismissed" : "returned"}, and no worker took the verdict up. It is open again.${goalEnded ? "" : " The next worker you start on it is told the verdict with its first message."}`,
       };
+    }
     // A positive of it has not been checked (findings loop F4): the chain reached its end
     // and no outcome is recorded until that positive's triage is settled.
     case TRIAGE_HOLD_KIND:
@@ -568,6 +587,13 @@ export const historyLine = (
         at,
         who: "loop",
         text: `Plan automatically could not start it: ${(text(field(payload, "detail")) ?? "its worker could not start").replace(/[.\s]+$/u, "")}.${goalEnded ? "" : " It tries again on its next check."}`,
+      };
+    // A parked worker's wake could not start and is tried again (F6c fix 1, L2).
+    case WAKE_WAITING_KIND:
+      return {
+        at,
+        who: "loop",
+        text: `bit could not wake its parked worker with the verdict yet: ${(text(field(payload, "detail")) ?? "its session could not be started").replace(/[.\s]+$/u, "")}.${goalEnded ? "" : " It tries again by itself."}`,
       };
     case "intent.chain.start_refused":
       return {
@@ -808,6 +834,54 @@ export const capacityWaits = (store: Store, targetId: string, goalId: string) =>
   });
 
 /**
+ * What holds a parked worker's due wake back while its goal runs (F6c fix 1, L2), or
+ * `undefined` when nothing does:
+ *
+ * - **no place**, counted as the goal loop counts it: the goal's "Run at most" or the
+ *   target's is reached by the intents claimed now (a parked one takes none);
+ * - else **it could not start**: the last `intent.wake.waiting` event since this worker
+ *   was parked, with bit's sentence. A place that fills afterwards is the reason again,
+ *   which is why the place is read first.
+ *
+ * A goal that does not run answers `undefined`: the page says that from the goal.
+ */
+const wakeHeldOf = (
+  store: Store,
+  intent: StoredIntent,
+  parkedAt: number,
+  events: readonly {
+    readonly kind: string;
+    readonly payload: unknown;
+    readonly recordedAt: number;
+  }[],
+) =>
+  Effect.gen(function* () {
+    const goal = yield* store.loadGoal(intent.goalId);
+    if (goal === undefined || goal.status !== "running") return undefined;
+    const { settings } = yield* store.goalSettings(intent.goalId);
+    const claimed = yield* store.claimedIntents();
+    const limit = yield* store.targetRunLimit(intent.targetId);
+    if (
+      claimed.filter((each) => each.goalId === intent.goalId).length >=
+        settings.maxConcurrent ||
+      claimed.length >= limit.maxConcurrent
+    )
+      return { reason: "no_place" as const };
+    const waited = events
+      .filter(
+        (event) =>
+          event.kind === WAKE_WAITING_KIND && event.recordedAt >= parkedAt,
+      )
+      .at(-1);
+    if (waited === undefined) return undefined;
+    const detail = text(field(waited.payload, "detail"));
+    return {
+      reason: "could_not_start" as const,
+      ...(detail === null ? {} : { detail }),
+    };
+  });
+
+/**
  * Which of a goal's Open intents Plan automatically leaves to the operator (goal port G1, D1
  * review L3): open, but not ones the loop would start (`dispatchableIntents`) — their chain
  * paused them, or ran nothing, or ended with no result. Only while the goal runs with Plan
@@ -1015,15 +1089,24 @@ const intentViewOf = (
         ? attempts.find((row) => row.id === intent.claimedByAttemptId)
         : undefined;
     const holding =
-      holder !== undefined &&
-      holder.parked_at !== null &&
-      holder.status !== "running"
+      holder !== undefined && isParkedNow(holder, intent)
         ? yield* Effect.orElseSucceed(
             store.reportHoldingIntent(intent.intentId),
             () => undefined,
           )
         : undefined;
+    // What holds its wake back, once the verdict is in (F6c fix 1, L2).
+    const wakeHeldBy =
+      holder !== undefined &&
+      holder.parked_at !== null &&
+      holding?.decided === true
+        ? yield* Effect.orElseSucceed(
+            wakeHeldOf(store, intent, holder.parked_at, events),
+            () => undefined,
+          )
+        : undefined;
     const parked: IntentParkedView | undefined =
+      // `holding` is read only for a holder that is parked now; the null check narrows.
       holder === undefined || holder.parked_at === null || holding === undefined
         ? undefined
         : {
@@ -1031,6 +1114,7 @@ const intentViewOf = (
             reportId: holding.reportId,
             with: holding.withOperator ? "operator" : "reviewer",
             wakeDue: holding.decided,
+            ...(wakeHeldBy === undefined ? {} : { wakeHeldBy }),
             since: holder.parked_at,
           };
     // The pause-held pick (bug-forge E, C4 review 2 N3): what Resume's dialog must know.
