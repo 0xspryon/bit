@@ -11286,7 +11286,7 @@ describe("a fact check or a verification is Positive by its end's result alone (
       }
     });
 
-    test("a woken worker whose session is lost after the verdict reached it is told the verdict again when its session is reopened (Resume), as a repeat: 'bit gave you this verdict before'; and it is told its session went, not that bit's server stopped (F6c fix 1, L1 and n1)", async () => {
+    test("a woken worker whose session is lost after the verdict reached it is told the verdict again when its session is reopened (Resume), as a repeat that bit sent it before and it may not have arrived (F6c review 2, R2-n2); and it is told its session went, not that bit's server stopped (F6c fix 1, L1 and n1)", async () => {
       const world = newWorld();
       try {
         world.fake.knobs.reopenable = true;
