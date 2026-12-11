@@ -221,9 +221,12 @@ describe("a parked worker on the Intents tab (findings loop F6c)", () => {
     expect(
       text(attemptRow("att_1")?.querySelector(".recovery-line") ?? null),
     ).toBe("bit could not learn how this attempt ended.");
+    // Its session went: it did not end its turn to wait (Follow-ups F, R2-n1).
     expect(
       text(attemptRow("att_1")?.querySelector(".parked-line") ?? null),
-    ).toContain("bit wakes its session with the verdict.");
+    ).toContain(
+      "Its session ended without bit learning how its last turn went, while its report rpt_1 is checked. It takes no place under Run at most, and bit wakes its session with the verdict.",
+    );
   });
 
   test("an attempt with an unknown end that is not parked is still offered Resume and Reopen", async () => {

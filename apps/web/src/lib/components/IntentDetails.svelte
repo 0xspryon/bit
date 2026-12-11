@@ -960,7 +960,11 @@
                 <!-- Parked on its report (findings loop F6c): what it waits for, and why
                      nothing else can be started on the intent meanwhile. -->
                 <p class="quiet parked-line" data-parked={attempt.parked.with}>
-                  {parkedWords(attempt.parked, app.openGoalView?.status)}
+                  {parkedWords(
+                    attempt.parked,
+                    app.openGoalView?.status,
+                    attempt.status,
+                  )}
                   {goalRunning ? PARKED_NO_START : ""}
                 </p>
               {/if}
