@@ -88,7 +88,8 @@ recorded as awaiting a check, and you carry on. Other outcomes may cite requests
  * a reason and — unless the verdict is Positive — a handoff summary for the next worker. In
  * the worker's system prompt beside the task protocol, like the asset links: bit's rules, in
  * code, so a custom worker cannot drop them. bit enforces what it says: a Positive verdict
- * with no positive observation of this attempt is refused, and so is a summary left out.
+ * with no positive observation of this attempt is refused — unless, on a finding intent,
+ * the intent's report was accepted (F6c; fix 1, n2) — and so is a summary left out.
  */
 export const WORKER_END_PROTOCOL = `ENDING YOUR ATTEMPT
 
@@ -96,8 +97,11 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
 - verdict: "positive" when your observations confirm the intent's claim, "negative" when
   they rule it out, "inconclusive" when you cannot get further either way. A positive
   verdict needs at least one positive observation you recorded in this attempt, or bit
-  refuses it — and on a finding intent, a report of yours that bit's reviewer accepted
-  (submit_report, then await_report_verdict; your task says how).
+  refuses it. A finding intent is the exception: there a positive verdict needs a report
+  of the intent that bit's reviewer accepted (submit_report, then await_report_verdict;
+  your task says how), and the accepted report is enough — also when bit told you of the
+  acceptance in a later attempt, or the report was an earlier worker's, and this attempt
+  recorded no positive observation of its own.
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
   tooling_failure, out_of_time, triage_dismissed, constraint_prohibited or other (end_attempt describes each). Leave it out with any other verdict, and with none.
@@ -798,10 +802,19 @@ export const resumeAfterPauseValues = (input: ResumeAfterPauseInput) => {
  * How the attempt a resumed session continues was cut off (bug-forge C4): its goal's Pause
  * wound it down (`paused`), or stopped it before it had (`paused_cut_off`); or the server
  * stopped under it (`server_stopped`), or died without anyone learning how its last turn
- * ended (`outcome_unknown`).
+ * ended (`outcome_unknown`). Or bit's server ran on and only the worker's own session went
+ * — its process died, or its harness stopped answering (`session_lost`; F6c fix 1, n1).
+ * A parked worker has its own two: its turn ended to wait for a verdict (`parked`), or its
+ * session went while its report was checked (`parked_session_lost`).
  */
 export type ResumedSessionStory =
-  "paused" | "paused_cut_off" | "server_stopped" | "outcome_unknown" | "parked";
+  | "paused"
+  | "paused_cut_off"
+  | "server_stopped"
+  | "outcome_unknown"
+  | "session_lost"
+  | "parked"
+  | "parked_session_lost";
 
 /** What the "Resume after pause" brief says in a reopened session (bug-forge C4). */
 export interface ResumedSessionInput {
@@ -836,6 +849,11 @@ const RESUMED_SESSION_STORIES: Record<ResumedSessionStory, string> = {
     "bit's server stopped while you worked, and has started again",
   outcome_unknown:
     "bit's server stopped while you worked, without learning how your last turn ended, and has started again",
+  // Only its own session went; bit's server did not stop (F6c fix 1, n1).
+  session_lost:
+    "your session stopped answering while you worked — its process ended, or its harness could not be reached — and bit did not learn how your last turn ended; bit's server did not stop, and has now reopened the session",
+  parked_session_lost:
+    "your session stopped answering while your report was being checked — its process ended, or its harness could not be reached — and bit did not learn how your last turn ended, so bit parked the attempt; the verdict is in now, and bit has reopened the session to give it to you",
   // Its turn ended while its report was in flight (findings loop F6c): bit woke it.
   parked:
     "your turn ended while your report was being checked, so bit parked the attempt and closed this session; the verdict is in now, and bit has reopened the session to give it to you",

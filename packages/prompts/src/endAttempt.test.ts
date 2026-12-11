@@ -35,6 +35,18 @@ describe("end_attempt in the worker's protocol", () => {
     expect(protocol).toContain("a verdict is optional");
   });
 
+  test("a finding intent's positive end rests on the intent's accepted report, and the protocol says the report is enough: no positive observation of this attempt is asked for (F6c fix 1, n2)", () => {
+    const said = WORKER_END_PROTOCOL.replace(/\s+/gu, " ");
+    expect(said).toContain(
+      "A finding intent is the exception: there a positive verdict needs a report of the intent that bit's reviewer accepted",
+    );
+    expect(said).toContain(
+      "the accepted report is enough — also when bit told you of the acceptance in a later attempt, or the report was an earlier worker's, and this attempt recorded no positive observation of its own",
+    );
+    // The old sentence made the observation a condition beside the report.
+    expect(said).not.toContain("and on a finding intent, a report of yours");
+  });
+
   test("it names inconclusive_reason and every reason, for a verdict and for an observation (findings loop F1)", () => {
     expect(WORKER_END_PROTOCOL).toContain("- inconclusive_reason:");
     // Every reason the contract has, by its wire value: a reason added there and not here
