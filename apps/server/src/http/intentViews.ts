@@ -623,10 +623,16 @@ export const historyLine = (
           text: `Completed · ${words} — ${String(ran)} of ${String(of)} workers ran${skipped.length === 0 ? "" : `; ${skipped.join("; ")}`}. Its outcome derived from the observations of the workers that ran; every worker session was ended.`,
         };
       }
+      // Completed by an acceptance its parked worker could not be told (F6c fix 1, n7).
+      const notWoken = field(payload, "notWoken");
       return {
         at,
         who: "loop",
-        text: `Completed · ${words}: its outcome derived from its observations; every worker session was ended.`,
+        text: `Completed · ${words}: its outcome derived from its observations; every worker session was ended.${
+          notWoken === undefined || notWoken === null
+            ? ""
+            : ` Its parked worker was not woken with the verdict on ${text(field(notWoken, "reportId")) ?? "its report"} (accepted): it could not be started (${text(field(notWoken, "why")) ?? "its session could not be reopened"}). The acceptance completed the intent all the same; the worker had only its own end left to give.`
+        }`,
       };
     }
     case "intent.chain.none_ran": {

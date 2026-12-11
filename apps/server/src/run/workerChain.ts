@@ -193,6 +193,8 @@ export const handoffOutcomeOf = (
       >
     >,
   outcomes: readonly string[],
+  /** It submitted a report of its own (findings loop F6c). */
+  submittedReport = false,
 ): HandoffAttemptOutcome => {
   if (attempt.stopped_at !== null)
     return attempt.stopped_by === "planner"
@@ -207,6 +209,11 @@ export const handoffOutcomeOf = (
   if (attempt.status === "failed") return "in an error";
   if (attempt.status === "uncertain" || attempt.status === "interrupted")
     return "with its outcome uncertain";
+  // It submitted a report and gave no verdict of its own (F6c fix 1, L4): its turn ended
+  // while the report was checked. What it recorded is no verdict — it may be a positive —
+  // so the next worker is told what it did, never "negative".
+  if (submittedReport)
+    return "with a report submitted, before it gave its own verdict on the intent";
   if (outcomes.length === 0) return "with no result recorded";
   if (outcomes.includes("inconclusive")) return "inconclusive";
   return "negative";

@@ -415,7 +415,11 @@ export type HandoffAttemptOutcome =
   // Asked to hand off after its goal's number of compactions and still running at the
   // next one (findings loop PC): bit wound it down.
   | "when bit ended it after its session had compacted too often"
-  | "with its outcome uncertain";
+  | "with its outcome uncertain"
+  // It submitted a report and never called end_attempt (findings loop F6c fix 1, L4): its
+  // turn ended while the report was checked, and bit parked it. Not "negative": it gave no
+  // verdict, and what it recorded may be a positive.
+  | "with a report submitted, before it gave its own verdict on the intent";
 
 /** What the "Next-worker handoff" brief is built from. */
 export interface HandoffBriefInput {

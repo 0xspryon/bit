@@ -3445,6 +3445,14 @@ const make = Effect.fnUntraced(function* (options?: {
       store.attemptOutcomes(attempt.id),
       () => [] as readonly string[],
     );
+    // Whether it submitted a report of its own (F6c fix 1, L4): an attempt that did, and
+    // gave no verdict, is not told to the next worker as one that "ended negative".
+    const submittedReport = yield* Effect.orElseSucceed(
+      Effect.map(store.reportsOfIntent(intent.intentId), (reports) =>
+        reports.some((report) => report.attemptId === attempt.id),
+      ),
+      () => false,
+    );
     const lastRequests = yield* lastRequestsFor(attempt);
     // What was dismissed of this attempt after it had been recorded (findings loop F4): one
     // line each for the next worker, after the summary it is handed.
@@ -3484,7 +3492,7 @@ const make = Effect.fnUntraced(function* (options?: {
       attemptNumber: number === 0 ? attempts.length : number,
       folder: attempt.folder,
       worker: attempt.chain_index === null ? null : attempt.chain_index + 1,
-      outcome: handoffOutcomeOf(attempt, outcomes),
+      outcome: handoffOutcomeOf(attempt, outcomes, submittedReport),
       // A planner's stop (slice 6c): its message to the stopped worker is the next one's
       // handoff note, in place of a summary nobody asked for.
       summary: ownSummary,
@@ -4615,13 +4623,23 @@ const make = Effect.fnUntraced(function* (options?: {
           if (asked._tag === "resume")
             reopen = { fromAttemptId: from.id, sessionId };
           else reopenRefused = asked.detail;
+          // A wake on an accepted report reopens or does nothing (F6c): refused, no fresh
+          // worker starts and this start's attempt id is never stored (F6c fix 1, n7).
+          const noFresh =
+            asked._tag !== "resume" && start.wake?.reopenOnly === true;
           yield* Effect.logInfo(
             asked._tag === "resume"
-              ? "Resume reopens the paused attempt's harness session"
-              : "Resume could not reopen the paused attempt's session; it starts fresh",
+              ? start.wake === undefined
+                ? "Resume reopens the paused attempt's harness session"
+                : "a wake reopens the parked attempt's harness session"
+              : noFresh
+                ? "a wake could not reopen the parked attempt's session; its report was accepted, so no fresh worker starts and the acceptance completes the intent"
+                : start.wake === undefined
+                  ? "Resume could not reopen the paused attempt's session; it starts fresh"
+                  : "a wake could not reopen the parked attempt's session; a fresh worker starts in its place",
             {
               intentId: claim.intentId,
-              attemptId,
+              ...(noFresh ? {} : { attemptId }),
               fromAttemptId: from.id,
               harnessSessionId: sessionId,
               detail: asked.detail,
@@ -5597,6 +5615,10 @@ const make = Effect.fnUntraced(function* (options?: {
                   skipped: coverage.skipped,
                   failed: coverage.failed,
                 },
+            // Its parked worker could not be woken with the acceptance (F6c fix 1, n7).
+            unwakeable === undefined || acceptedReport === undefined
+              ? undefined
+              : { reportId: acceptedReport.reportId, why: unwakeable },
           );
           return;
         }
@@ -6308,6 +6330,12 @@ const make = Effect.fnUntraced(function* (options?: {
       /** The constraint that ended the chain before its last worker (ST3c, item 13). */
       readonly constraintProhibited?: string;
     },
+    /**
+     * Its parked worker was owed the verdict on this accepted report and could not be woken
+     * (F6c fix 1, n7): the acceptance completes the intent all the same, and the history
+     * says that nobody was told, and why.
+     */
+    notWoken?: { readonly reportId: string; readonly why: string },
   ) {
     const done = yield* Effect.result(
       store.endChain({
@@ -6319,6 +6347,7 @@ const make = Effect.fnUntraced(function* (options?: {
           outcome: status,
           chainRun: intent.chainRun,
           ...(coverage === undefined ? {} : coverage),
+          ...(notWoken === undefined ? {} : { notWoken }),
         },
       }),
     );
