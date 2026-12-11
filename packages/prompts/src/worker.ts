@@ -911,6 +911,9 @@ Before you carry on:
 - Re-read your task with bit_read_task before anything else. bit refuses your bit tools that
   write until you have, and your bit tools now act for this attempt: use the ones you are
   offered now, not the names earlier in this conversation.
+- Only your bit tools changed. Your other tools, the proxy's among them, are still yours. If
+  one is not in your tool list, look it up with your tool search, if you have one, before you
+  decide it is gone: some harnesses list tools by name only until they are searched for.
 - Re-check any state you depend on — a login, a token, an object you created — before you
   use it again.
 - A tool call cut off by the stop may or may not have landed: check whether it took effect

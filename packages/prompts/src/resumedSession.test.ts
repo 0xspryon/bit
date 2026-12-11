@@ -34,6 +34,8 @@ describe("the resumed session's first message", () => {
       "The target may have changed while you were paused",
       "Re-read your task with bit_read_task",
       "Re-check any state you depend on",
+      "Only your bit tools changed. Your other tools, the proxy's among them, are still yours.",
+      "look it up with your tool search, if you have one, before you\n  decide it is gone",
       "may or may not have landed",
       "  - Bash: curl -X POST http://lab/redeem",
       "end with end_attempt when",
