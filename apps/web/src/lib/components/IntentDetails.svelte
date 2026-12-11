@@ -830,8 +830,9 @@
                   >Triage pending</span
                 >
               {/if}
-              {#if reportChip(attempt) !== undefined}
-                <!-- Where its newest report stands while it runs (F6b-2, A9b K3b/K3c). -->
+              {#if reportChip(attempt) !== undefined && attempt.parked === undefined}
+                <!-- Where its newest report stands while it runs (F6b-2, A9b K3b/K3c). A
+                     parked attempt's own chip already says who has the report (F6c). -->
                 <span
                   class={["triage-chip", reportChip(attempt)?.tone]}
                   data-report-chip>{reportChip(attempt)?.label}</span
@@ -1527,9 +1528,9 @@
   }
   /* A parked worker's chip says who has its report (findings loop F6c): its words are
      longer than the column every other chip fits, so this one cell takes its own width
-     and gives way only after the worker and pill beside it have. */
+     and is never cut — the worker and pill beside it give way. */
   .chip-cell.wide {
-    flex: 0 1 auto;
+    flex: none;
     width: auto;
   }
   /*
@@ -1748,6 +1749,9 @@
   }
   .what {
     flex: 1;
+    /* A line that names a report or an attempt holds an id with no place to break. */
+    min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--text-muted);
     text-wrap: pretty;
   }

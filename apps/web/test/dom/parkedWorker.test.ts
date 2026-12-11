@@ -221,6 +221,10 @@ describe("a parked worker on the Intents tab (findings loop F6c)", () => {
       "its worker is woken when you Accept or Return the report",
     );
     expect(chipOf("att_1")).toBe("Parked · report with you");
+    // One chip says it: the report's own "Review failed" chip is not drawn beside it.
+    expect(
+      attemptRow("att_1")?.querySelector("[data-report-chip]") ?? null,
+    ).toBeNull();
     expect(
       text(attemptRow("att_1")?.querySelector(".parked-line") ?? null),
     ).toContain(

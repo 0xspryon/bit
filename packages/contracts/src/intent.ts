@@ -993,6 +993,11 @@ export const GlanceChange = Schema.Struct({
   intentId: Schema.String,
   question: Schema.String,
   status: IntentStatus,
+  /**
+   * Its worker is parked on a report (findings loop F6c): `claimed`, with nothing of it
+   * running. The list says parked, in the Intents tab's words, never a running mark.
+   */
+  parked: Schema.optionalKey(IntentParkedView),
   changedAt: EpochMillis,
 });
 export type GlanceChange = typeof GlanceChange.Type;
@@ -1063,6 +1068,7 @@ export const goalGlance = (
       intentId: intent.intentId,
       question: intent.question,
       status: intent.status,
+      ...(intent.parked === undefined ? {} : { parked: intent.parked }),
       changedAt: intent.statusChangedAt,
     }));
   return { goalId, counts, attempts, observations, recent };

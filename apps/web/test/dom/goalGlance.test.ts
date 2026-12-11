@@ -123,6 +123,54 @@ describe("Overview's At a glance (H1)", () => {
     expect(app.intentExpanded).toBe("i-1");
   });
 
+  test("an intent whose worker is parked reads Parked with who has the report, a pause for a mark and no running pulse; a running one still reads Claimed (findings loop F6c)", async () => {
+    const parked = (withWhom: "reviewer" | "operator", wakeDue = false) => ({
+      attemptId: "att-1",
+      reportId: "rpt-1",
+      with: withWhom,
+      wakeDue,
+      since: NOW,
+    });
+    await openOverview(() => [
+      intentView({
+        intentId: "i-1",
+        status: "claimed",
+        statusChangedAt: NOW,
+        parked: parked("reviewer"),
+      }),
+      intentView({
+        intentId: "i-2",
+        status: "claimed",
+        statusChangedAt: NOW - 1,
+        parked: parked("operator"),
+      }),
+      intentView({
+        intentId: "i-3",
+        status: "claimed",
+        statusChangedAt: NOW - 2,
+        parked: parked("reviewer", true),
+      }),
+      intentView({
+        intentId: "i-4",
+        status: "claimed",
+        statusChangedAt: NOW - 3,
+      }),
+    ]);
+    const rows = [...document.querySelectorAll(".recent .change .status")];
+    expect(rows.map((row) => text(row))).toEqual([
+      "‖ Parked · report with the reviewer",
+      "‖ Parked · report with you",
+      "‖ Parked · verdict in",
+      "● Claimed",
+    ]);
+    expect(
+      rows.map((row) => row.querySelector(".pulse") !== null).join(","),
+    ).toBe("false,false,false,true");
+    expect(rows.map((row) => row.getAttribute("data-parked")).join(",")).toBe(
+      "reviewer,operator,reviewer,",
+    );
+  });
+
   test("All intents puts focus on the Intents tab's first row, never the page (fix 1, L6)", async () => {
     const { app } = await openOverview(() => [
       intentView({ intentId: "i-1", status: "open", statusChangedAt: NOW }),
