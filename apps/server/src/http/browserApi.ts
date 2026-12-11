@@ -184,6 +184,7 @@ import {
   type StoredRound,
   type StoredSteer,
 } from "../persistence/store";
+import { parkedStopRefusal } from "../persistence/parked";
 import { sentBackCounts } from "../persistence/reportStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import { proofsOnDisk, readProofFile } from "./findingProofs";
@@ -2493,6 +2494,28 @@ const fleetHandlers = HttpApiBuilder.group(
           );
           return found?.settledAt ?? found?.claimedAt ?? undefined;
         }).pipe(Effect.orElseSucceed(() => undefined));
+        /*
+         * Why a parked attempt's stop did nothing (F6c fix 1, n3), in words that fit: it
+         * was stopped already, its stop could not be recorded, or it is parked no more.
+         * `undefined` for an attempt that was never parked — the running-attempt refusal
+         * stands — and when the row cannot be read.
+         */
+        const notStoppedAsParked = withTargetStore(
+          stores,
+          params.targetId,
+          (store) =>
+            Effect.gen(function* () {
+              const attempt = yield* store.loadAttempt(
+                params.attemptId,
+                params.targetId,
+              );
+              if (attempt === undefined) return undefined;
+              const intent = yield* store.intent(attempt.intent_id);
+              return intent === undefined
+                ? undefined
+                : parkedStopRefusal(attempt, intent);
+            }),
+        ).pipe(Effect.orElseSucceed(() => undefined));
         const parkedStop = Effect.flatMap(
           fleet
             .target(params.targetId)
@@ -2520,18 +2543,30 @@ const fleetHandlers = HttpApiBuilder.group(
                   Effect.flatMap(parkedStop, (parked) =>
                     parked !== undefined
                       ? Effect.succeed(parked)
-                      : Effect.flatMap(approvedAgentStop, (approvedAt) =>
-                          Effect.fail(
-                            approvedAt === undefined
-                              ? refused
-                              : new RunRefused({
-                                  reason: "unknown_attempt",
-                                  // The time is the browser's to say, in its own zone.
-                                  detail:
-                                    "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
-                                  alreadyStoppedAtGoalAgentRequest: approvedAt,
-                                }),
-                          ),
+                      : Effect.flatMap(
+                          Effect.all({
+                            approvedAt: approvedAgentStop,
+                            parkedWords: notStoppedAsParked,
+                          }),
+                          ({ approvedAt, parkedWords }) =>
+                            Effect.fail(
+                              approvedAt === undefined
+                                ? parkedWords === undefined
+                                  ? refused
+                                  : // It was parked, so nothing "runs under it" (n3).
+                                    new RunRefused({
+                                      reason: "unknown_attempt",
+                                      detail: parkedWords,
+                                    })
+                                : new RunRefused({
+                                    reason: "unknown_attempt",
+                                    // The time is the browser's to say, in its own zone.
+                                    detail:
+                                      "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
+                                    alreadyStoppedAtGoalAgentRequest:
+                                      approvedAt,
+                                  }),
+                            ),
                         ),
                   ),
             ),

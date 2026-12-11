@@ -2778,6 +2778,88 @@ describe("reading an attempt's transcript", () => {
     expect(items).not.toContain("Request interrupted by user");
   });
 
+  test("Stop on an attempt that was parked and cannot be stopped as one answers in words that fit — stopped already, parked and the stop failed, or parked no more — and never 'nothing is running under' it; an attempt that was never parked keeps that answer (F6c fix 1, n3)", async () => {
+    const database = new Database(
+      join(fleetRoot, "targets", targetId, HUNT_FILE),
+    );
+    try {
+      database.run(
+        "INSERT INTO goals (id, target_id, title, created_at) VALUES (?, ?, ?, ?)",
+        ["goal_n3", targetId, "stops on parked workers", 1],
+      );
+      for (const [intent, status, holder] of [
+        ["in_n3_stopped", "open", null],
+        ["in_n3_woken", "claimed", "at_n3_next"],
+        ["in_n3_parked", "claimed", "at_n3_parked"],
+        ["in_n3_plain", "open", null],
+      ] as const)
+        database.run(
+          `INSERT INTO intents
+             (id, goal_id, target_id, question, created_at, status, claimed_by_attempt_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [intent, "goal_n3", targetId, "does it hold?", 2, status, holder],
+        );
+      for (const [id, intent, parkedAt, stoppedAt] of [
+        ["at_n3_stopped", "in_n3_stopped", 40, 45],
+        ["at_n3_woken", "in_n3_woken", 40, null],
+        ["at_n3_parked", "in_n3_parked", 40, null],
+        ["at_n3_plain", "in_n3_plain", null, null],
+      ] as const)
+        database.run(
+          `INSERT INTO attempts
+             (id, intent_id, target_id, worker_id, harness_session_id,
+              harness_instance_id, provider_id, model_id, status, started_at, ended_at,
+              write_fence, parked_at, stopped_at, stopped_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            intent,
+            targetId,
+            "wk_n3",
+            `ses_${id}`,
+            STUB_INSTANCE.instanceId,
+            "stub",
+            "scripted/model",
+            "succeeded",
+            30,
+            35,
+            0,
+            parkedAt,
+            stoppedAt,
+            stoppedAt === null ? null : "operator",
+          ],
+        );
+    } finally {
+      database.close();
+    }
+    // This suite's supervisor stops nothing: no run is supervised, and its stopParked
+    // answers that it stopped no parked attempt — the route then says why.
+    const stop = async (attemptId: string) =>
+      read(
+        await signedIn(`/targets/${targetId}/runs/${attemptId}/stop`, {
+          method: "POST",
+          body: { reason: "Enough." },
+        }),
+      );
+    const stopped = await stop("at_n3_stopped");
+    expect(stopped.status).toBeGreaterThanOrEqual(400);
+    expect(stopped.body["detail"]).toBe(
+      "This parked worker was already stopped by you: its stop is recorded, and its intent was handed back. Nothing more was stopped, and your reason was not recorded.",
+    );
+    expect((await stop("at_n3_woken")).body["detail"]).toBe(
+      "This worker is no longer parked: bit woke its session meanwhile, or its intent was handed on. Nothing was stopped under at_n3_woken. If a worker of the intent runs now, stop that one.",
+    );
+    expect((await stop("at_n3_parked")).body["detail"]).toBe(
+      "This worker is parked, and bit could not record its stop just now. Nothing was stopped: try again, and look at the server's log if it fails again.",
+    );
+    // Never parked: the answer for an attempt nothing runs under, as before.
+    const plain = await stop("at_n3_plain");
+    expect(plain.status).toBe(stopped.status);
+    expect(plain.body["detail"]).toBe(
+      "nothing is running under at_n3_plain in this suite",
+    );
+  });
+
   test("a wind-down's force-stop: its last interrupt line reads as bit stopping the turn, never as the operator (bug-forge E, C4 review 2 L4)", async () => {
     const database = new Database(
       join(fleetRoot, "targets", targetId, HUNT_FILE),
