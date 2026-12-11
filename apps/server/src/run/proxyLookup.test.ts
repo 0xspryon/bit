@@ -6,7 +6,12 @@ import { describe, expect, test } from "bun:test";
 
 import { Deferred, Effect } from "effect";
 
-import type { MessageEntry, MessagePart } from "../harness/agentHarness";
+import type {
+  HarnessFailure,
+  MessageEntry,
+  MessagePart,
+} from "../harness/agentHarness";
+import { HarnessTransportError } from "../harness/errors";
 import { madeOtherToolCall, makeProxyLookups } from "./proxyLookup";
 
 const call = (tool: string | undefined): MessagePart => ({
@@ -51,7 +56,7 @@ describe("what counts as having looked", () => {
 
 describe("the guard of one service", () => {
   const run = (
-    read: Effect.Effect<readonly MessageEntry[], unknown>,
+    read: Effect.Effect<readonly MessageEntry[], HarnessFailure>,
     body: (
       lookups: ReturnType<typeof makeProxyLookups>,
       given: Deferred.Deferred<void>,
@@ -95,8 +100,17 @@ describe("the guard of one service", () => {
 
   test("messages that cannot be read never block a verdict", async () => {
     expect(
-      await run(Effect.fail("transcript gone"), (lookups) =>
-        Effect.all([lookups.refuse("run-1")]),
+      await run(
+        Effect.fail(
+          new HarnessTransportError({
+            operation: "session.messages",
+            status: undefined,
+            tag: undefined,
+            detail: "transcript gone",
+            cause: undefined,
+          }),
+        ),
+        (lookups) => Effect.all([lookups.refuse("run-1")]),
       ),
     ).toEqual([false]);
   });

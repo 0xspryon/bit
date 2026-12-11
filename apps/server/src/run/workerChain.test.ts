@@ -11534,7 +11534,9 @@ describe("a fact check or a verification is Positive by its end's result alone (
         expect(await wakeOf(world, intentId)).toBe("waiting");
         const first = await wakeWaitsOf(world, intentId);
         expect(first).toHaveLength(1);
-        const sentence = (first[0]?.payload as { detail: string }).detail;
+        const [firstWait] = first;
+        if (firstWait === undefined) throw new Error("no waiting row");
+        const sentence = (firstWait.payload as { detail: string }).detail;
         world.fake.knobs.failCreate = false;
         expect(await wakeOf(world, intentId)).toBe("woken");
         const woken = (await attemptsOf(world, intentId)).at(-1);
@@ -11563,7 +11565,9 @@ describe("a fact check or a verification is Positive by its end's result alone (
         expect(await wakeOf(world, intentId)).toBe("waiting");
         const waits = await wakeWaitsOf(world, intentId);
         expect(waits).toHaveLength(2);
-        expect((waits[1]?.payload as { detail: string }).detail).toBe(sentence);
+        expect(
+          (waits[1]?.payload as { detail: string } | undefined)?.detail,
+        ).toBe(sentence);
         expect((await viewOf(world, intentId)).parked?.wakeHeldBy).toEqual({
           reason: "could_not_start",
           detail: sentence,

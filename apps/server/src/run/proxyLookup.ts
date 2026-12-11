@@ -23,7 +23,7 @@
  */
 import { Deferred, Duration, Effect, Option } from "effect";
 
-import type { MessageEntry } from "../harness/agentHarness";
+import type { HarnessFailure, MessageEntry } from "../harness/agentHarness";
 
 /** How long a verdict call waits for the session's messages before it is taken unread. */
 const MESSAGES_READ_TIMEOUT = Duration.seconds(3);
@@ -49,7 +49,7 @@ export const madeOtherToolCall = (messages: readonly MessageEntry[]): boolean =>
   );
 
 interface Watched {
-  readonly read: Effect.Effect<readonly MessageEntry[], unknown>;
+  readonly read: Effect.Effect<readonly MessageEntry[], HarnessFailure>;
   /** Done once the run's verdict is taken: a later call is answered with it, not refused. */
   readonly given: Deferred.Deferred<void>;
   refused: boolean;
@@ -60,7 +60,7 @@ export interface ProxyLookups {
   /** A run's session is open: its messages can be read until {@link forget}. */
   readonly watch: (
     runId: string,
-    read: Effect.Effect<readonly MessageEntry[], unknown>,
+    read: Effect.Effect<readonly MessageEntry[], HarnessFailure>,
     given: Deferred.Deferred<void>,
   ) => Effect.Effect<void>;
   readonly forget: (runId: string) => Effect.Effect<void>;
