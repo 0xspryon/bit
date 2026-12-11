@@ -29,6 +29,7 @@ import { Tool } from "effect/ai";
 import { McpInvocation } from "./invocation";
 import { roleHandlers, roleToolkit } from "./roleToolkit";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { PROXY_NOT_LOOKED_UP } from "../run/proxyLookup";
 import { REPORT_ID_PREFIX, ReportReview } from "../run/reportReviewApi";
 import { Triage } from "../run/triageApi";
 
@@ -48,7 +49,7 @@ export const SubmitVerdictArgs = Schema.Struct({
   }),
   cause: optionalNoneWord(TriagerCause, {
     description:
-      "With couldnt_check only, and then required: proxy_unreachable or request_not_found.",
+      "With couldnt_check only, and then required: proxy_unreachable (the proxy's tools fail, or are still missing after you looked them up with your tool search) or request_not_found.",
   }),
 });
 
@@ -131,6 +132,24 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
           // A report's triage (findings loop F6b-1): the same session, tool and verdicts,
           // written onto the report's run. Its claim id is the report's.
           const forReport = caller.triageId.startsWith(REPORT_ID_PREFIX);
+          // "The proxy's tools are gone" from a session that never looked for them is
+          // refused once (Follow-ups F, A; `run/proxyLookup.ts`).
+          if (
+            input.verdict === "couldnt_check" &&
+            input.cause === "proxy_unreachable"
+          ) {
+            const notLookedUp = forReport
+              ? Option.map(review, (each) => each.proxyNotLookedUp)
+              : Option.map(triage, (each) => each.proxyNotLookedUp);
+            if (
+              Option.isSome(notLookedUp) &&
+              (yield* notLookedUp.value(caller.runId))
+            )
+              return yield* new SubmitVerdictRefused({
+                reason: "invalid",
+                detail: PROXY_NOT_LOOKED_UP,
+              });
+          }
           const taken: {
             readonly verdict: typeof input.verdict;
             readonly replayed: boolean;

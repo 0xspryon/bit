@@ -114,6 +114,7 @@ import {
   ReportUnavailable,
   verdictAnswerOf,
 } from "./reportReviewApi";
+import { makeProxyLookups } from "./proxyLookup";
 import { LoopSignals, announce } from "./steering";
 import { WorkerEndpoints } from "./supervisor";
 import { noProxyToolReason, triagerCatalogue } from "./triage";
@@ -459,6 +460,8 @@ export const reportReviewLayer = (options?: {
       const driving = new Set<string>();
       /** Each open run's verdict signal, by run id. */
       const verdicts = new Map<string, Deferred.Deferred<void>>();
+      /** Each open run's session, for the proxy-lookup guard (Follow-ups F, A). */
+      const lookups = makeProxyLookups();
       /** Each report's waiting `await_report_verdict` calls. */
       const waiters = new Map<string, Set<Deferred.Deferred<void>>>();
 
@@ -799,6 +802,10 @@ export const reportReviewLayer = (options?: {
               verdicts.delete(runId);
             }),
           );
+          // Its messages, for a `proxy_unreachable` from a session that never looked
+          // (Follow-ups F, A; `proxyLookup.ts`).
+          yield* lookups.watch(runId, harness.messages(session.id), given);
+          yield* Effect.addFinalizer(() => lookups.forget(runId));
 
           // 4. The one message.
           const context = yield* store.reportReviewContext(reportId);
@@ -1244,6 +1251,7 @@ export const reportReviewLayer = (options?: {
               ? Effect.void
               : Effect.asVoid(Deferred.succeed(given, undefined));
           }),
+        proxyNotLookedUp: lookups.refuse,
         decide,
         checking: (reportId) => driving.has(reportId),
         begin,

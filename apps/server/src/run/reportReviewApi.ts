@@ -159,6 +159,12 @@ export class ReportReview extends Context.Service<
     ) => Effect.Effect<ReportVerdictAnswer, ReportRefused | ReportUnavailable>;
     /** A checker called `submit_verdict`: its run reads the verdict now, not at turn end. */
     readonly verdictGiven: (runId: string) => Effect.Effect<void>;
+    /**
+     * Whether a triager's `couldnt_check` / `proxy_unreachable` is to be refused: its
+     * first, from a session that made no tool call but bit's own (Follow-ups F, A;
+     * `proxyLookup.ts`). Never fails: a session it cannot read is not refused.
+     */
+    readonly proxyNotLookedUp: (runId: string) => Effect.Effect<boolean>;
     /** The operator's Re-run, Accept or Return on a report whose review failed. */
     readonly decide: (
       targetId: string,
@@ -193,6 +199,7 @@ export const noReportReview: ReportReview["Service"] = {
   awaitVerdict: () =>
     Effect.fail(new ReportUnavailable({ detail: NO_HARNESS })),
   verdictGiven: () => Effect.void,
+  proxyNotLookedUp: () => Effect.succeed(false),
   decide: () =>
     Effect.fail(
       new ReportDecisionRefused({ reason: "busy", detail: NO_HARNESS }),

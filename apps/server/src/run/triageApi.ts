@@ -49,6 +49,12 @@ export class Triage extends Context.Service<
     /** A triager called `submit_verdict`: its run reads the verdict now, not at turn end. */
     readonly verdictGiven: (runId: string) => Effect.Effect<void>;
     /**
+     * Whether a triager's `couldnt_check` / `proxy_unreachable` is to be refused: its
+     * first, from a session that made no tool call but bit's own (Follow-ups F, A;
+     * `proxyLookup.ts`). Never fails: a session it cannot read is not refused.
+     */
+    readonly proxyNotLookedUp: (runId: string) => Effect.Effect<boolean>;
+    /**
      * Checks a pending claim again from its stored evidence, in the background: the
      * operator's Re-triage, or the one automatic re-triage at startup. Answers once the
      * run's row is written — or why it was not started.
@@ -105,6 +111,7 @@ export const noTriage: Triage["Service"] = {
       }),
     ),
   verdictGiven: () => Effect.void,
+  proxyNotLookedUp: () => Effect.succeed(false),
   retriage: () =>
     Effect.fail(
       new TriageUnavailable({

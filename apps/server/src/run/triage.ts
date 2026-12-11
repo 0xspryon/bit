@@ -112,6 +112,7 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { RUN_STOPPED_BY_SERVER } from "../persistence/triageStore";
+import { makeProxyLookups } from "./proxyLookup";
 import {
   AttemptSettlements,
   LoopSignals,
@@ -226,6 +227,8 @@ export const triageLayer = (options?: {
       const requested = new Set<string>();
       /** Each open run's verdict signal, by run id. */
       const verdicts = new Map<string, Deferred.Deferred<void>>();
+      /** Each open run's session, for the proxy-lookup guard (Follow-ups F, A). */
+      const lookups = makeProxyLookups();
 
       const withStore = <A, E>(
         targetId: string,
@@ -477,6 +480,10 @@ export const triageLayer = (options?: {
               verdicts.delete(runId);
             }),
           );
+          // Its messages, for a `proxy_unreachable` from a session that never looked
+          // (Follow-ups F, A; `proxyLookup.ts`).
+          yield* lookups.watch(runId, harness.messages(session.id), given);
+          yield* Effect.addFinalizer(() => lookups.forget(runId));
 
           // 4. The one message: the claim, its conditions and the cited request ids.
           // A fact check's result is a result of a fixed statement (F5 review 1, F2): the
@@ -966,6 +973,7 @@ export const triageLayer = (options?: {
               ? Effect.void
               : Effect.asVoid(Deferred.succeed(given, undefined));
           }),
+        proxyNotLookedUp: lookups.refuse,
         retriage,
         decided,
         checking: (triageId) =>

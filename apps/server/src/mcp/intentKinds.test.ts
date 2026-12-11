@@ -115,6 +115,7 @@ const standIn = Layer.effect(
           return settled;
         }),
       verdictGiven: () => Effect.void,
+      proxyNotLookedUp: () => Effect.succeed(false),
       retriage: () => Effect.void,
       decided: () => Effect.void,
       checking: () => false,
