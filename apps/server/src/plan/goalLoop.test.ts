@@ -32,7 +32,7 @@ import { FleetStore } from "../persistence/fleet";
 import { TargetStores } from "../persistence/targetStores";
 import { RunSupervisor, type RunInput } from "../run/supervisor";
 import { LoopSignals, type LoopSignal } from "../run/steering";
-import { GoalLoop } from "./goalLoop";
+import { GoalLoop, WAKE_RETRY_MAX_MS, WAKE_RETRY_MS } from "./goalLoop";
 import { PlanSupervisor } from "./planSupervisor";
 import { RoundOpener, type RoundRequest } from "./roundOpener";
 
@@ -1563,6 +1563,108 @@ describe("a parked worker's wake", () => {
           yield* loop.begin;
           yield* settle;
           expect(world.order).toEqual(["wake:int-parked", "start:int-new"]);
+        }),
+      );
+    }
+  });
+
+  test("a wake that must wait is tried again on the loop's own timer — under a goal planned by hand too, which has no heartbeat: after 5 s, then twice as long each time up to five minutes, until it is delivered; then the timer is gone (F6c fix 1, L2)", async () => {
+    const world = makeWorld({
+      g1: goal({
+        planAutomatically: false,
+        maxConcurrent: 1,
+        intents: [parked("int-parked")],
+      }),
+    });
+    world.wakeScript.set("int-parked", "waiting");
+    await withLoop(world, ({ loop, advance }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        expect(world.woken).toHaveLength(1);
+        // No signal, no heartbeat: only the retry's own timer asks again.
+        yield* advance(WAKE_RETRY_MS - 1);
+        expect(world.woken).toHaveLength(1);
+        yield* advance(1);
+        expect(world.woken).toHaveLength(2);
+        // Twice as long each time — 10 s, 20 s, 40 s, … — then never longer than the cap.
+        const waits: number[] = [];
+        for (let wait = 2 * WAKE_RETRY_MS; wait < WAKE_RETRY_MAX_MS; wait *= 2)
+          waits.push(wait);
+        waits.push(WAKE_RETRY_MAX_MS, WAKE_RETRY_MAX_MS);
+        expect(waits.slice(0, 3)).toEqual([10_000, 20_000, 40_000]);
+        expect(WAKE_RETRY_MAX_MS).toBe(300_000);
+        let count = 2;
+        for (const wait of waits) {
+          yield* advance(wait - 1);
+          expect(world.woken).toHaveLength(count);
+          yield* advance(1);
+          count += 1;
+          expect(world.woken).toHaveLength(count);
+        }
+        // What stood in the way passes: the next retry wakes it, and none follows.
+        world.wakeScript.delete("int-parked");
+        yield* advance(WAKE_RETRY_MAX_MS);
+        expect(world.woken).toHaveLength(count + 1);
+        expect(world.goals["g1"]?.intents[0]?.parked).toBe(false);
+        yield* advance(10 * WAKE_RETRY_MAX_MS);
+        expect(world.woken).toHaveLength(count + 1);
+      }),
+    );
+  });
+
+  test("the retry starts from 5 s again for the next wake that waits; a wake with no place, and one that released its claim, arm no timer: the run that frees a place asks for the check (F6c fix 1, L2)", async () => {
+    const world = makeWorld({
+      g1: goal({
+        planAutomatically: false,
+        maxConcurrent: 1,
+        intents: [parked("int-parked")],
+      }),
+    });
+    world.wakeScript.set("int-parked", "waiting");
+    await withLoop(world, ({ loop, advance, signal }) =>
+      Effect.gen(function* () {
+        yield* loop.begin;
+        yield* settle;
+        yield* advance(WAKE_RETRY_MS);
+        yield* advance(2 * WAKE_RETRY_MS);
+        expect(world.woken).toHaveLength(3);
+        // Delivered by a check something else asked for: the timer and its delay go.
+        world.wakeScript.delete("int-parked");
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        expect(world.woken).toHaveLength(4);
+        yield* advance(10 * WAKE_RETRY_MAX_MS);
+        expect(world.woken).toHaveLength(4);
+        // Parked again, and waiting again: the first retry comes after 5 s, not 20.
+        const intent = world.goals["g1"]?.intents[0];
+        if (intent === undefined) throw new Error("no intent");
+        intent.parked = true;
+        intent.verdictOwed = "returned";
+        world.active.length = 0;
+        world.wakeScript.set("int-parked", "waiting");
+        yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
+        expect(world.woken).toHaveLength(5);
+        yield* advance(WAKE_RETRY_MS);
+        expect(world.woken).toHaveLength(6);
+      }),
+    );
+
+    for (const outcome of ["no_place", "released"] as const) {
+      const other = makeWorld({
+        g1: goal({
+          planAutomatically: false,
+          maxConcurrent: 1,
+          intents: [parked("int-parked")],
+        }),
+      });
+      other.wakeScript.set("int-parked", outcome);
+      await withLoop(other, ({ loop, advance }) =>
+        Effect.gen(function* () {
+          yield* loop.begin;
+          yield* settle;
+          expect(other.woken).toHaveLength(1);
+          yield* advance(10 * WAKE_RETRY_MAX_MS);
+          expect(other.woken).toHaveLength(1);
         }),
       );
     }
