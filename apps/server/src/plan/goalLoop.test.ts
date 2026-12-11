@@ -1676,4 +1676,60 @@ describe("a parked worker's wake", () => {
       );
     }
   });
+
+  test("a check that tries no wake — its goal paused, or the target full — drops the doubled delay: the next wake that waits is retried after 5 s again (F6c review 2, R2-n3)", async () => {
+    for (const blocked of ["paused", "full"] as const) {
+      const world = makeWorld(
+        {
+          g1: goal({
+            planAutomatically: false,
+            maxConcurrent: 2,
+            intents: [parked("int-parked")],
+          }),
+        },
+        { targetMax: 1 },
+      );
+      world.wakeScript.set("int-parked", "waiting");
+      await withLoop(world, ({ loop, advance, signal }) =>
+        Effect.gen(function* () {
+          yield* loop.begin;
+          yield* settle;
+          // Three tries: the delay is at 40 s by now.
+          yield* advance(WAKE_RETRY_MS);
+          yield* advance(2 * WAKE_RETRY_MS);
+          expect(world.woken).toHaveLength(3);
+          const g1 = world.goals["g1"];
+          if (g1 === undefined) throw new Error("no goal");
+          if (blocked === "paused") g1.status = "paused";
+          else
+            world.active.push({
+              intentId: "int-other",
+              goalId: "g1",
+              attemptId: "att-other",
+            });
+          yield* signal({
+            _tag: "goalChanged",
+            targetId: TARGET,
+            goalId: "g1",
+          });
+          yield* advance(10 * WAKE_RETRY_MAX_MS);
+          expect(world.woken).toHaveLength(3);
+          // Running again with a place free: the wake still waits, and its first retry
+          // comes after 5 s, not 40.
+          g1.status = "running";
+          world.active.length = 0;
+          yield* signal({
+            _tag: "goalChanged",
+            targetId: TARGET,
+            goalId: "g1",
+          });
+          expect(world.woken).toHaveLength(4);
+          yield* advance(WAKE_RETRY_MS - 1);
+          expect(world.woken).toHaveLength(4);
+          yield* advance(1);
+          expect(world.woken).toHaveLength(5);
+        }),
+      );
+    }
+  });
 });

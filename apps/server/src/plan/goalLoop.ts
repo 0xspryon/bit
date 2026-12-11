@@ -465,10 +465,15 @@ export class GoalLoop extends Context.Service<
               caps.set(goalId, state.maxConcurrent);
               if (!state.eligible) heldOnly.add(goalId);
             }
-            if (caps.size === 0) return;
+            // A check that tries no wake — no goal runs, or no place under the target's
+            // "Run at most" is free — drops the wake retry's timer and its doubled delay
+            // (F6c review 2, R2-n3): resuming the goal, or the run that frees a place, asks
+            // for the check, and the next wake that must wait starts again from the first
+            // delay, not from where an earlier wait left it.
+            if (caps.size === 0) return yield* retryWakes(targetId, false);
             const busy = yield* inFlight(targetId);
             let targetSlots = read.limit.maxConcurrent - busy.all.size;
-            if (targetSlots <= 0) return;
+            if (targetSlots <= 0) return yield* retryWakes(targetId, false);
             const goalSlots = new Map<string, number>();
             for (const [goalId, cap] of caps)
               goalSlots.set(goalId, cap - (busy.byGoal.get(goalId)?.size ?? 0));
