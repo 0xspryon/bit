@@ -125,6 +125,19 @@ const EventRow = Schema.Struct({
 });
 
 /** The chain operations, on the target's one connection. */
+/** Who an `attempt.settled` payload says settled the attempt; none when it does not say. */
+const settledByOf = (
+  payload: string,
+): "supervisor" | "recovery" | undefined => {
+  try {
+    const by: unknown = (JSON.parse(payload) as { settledBy?: unknown })
+      .settledBy;
+    return by === "supervisor" || by === "recovery" ? by : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
 }) {
@@ -373,15 +386,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
           WHERE subject_id = ${attemptId} AND kind = 'attempt.settled'
           ORDER BY sequence DESC LIMIT 1`,
       );
-      if (rows[0] === undefined) return undefined;
-      try {
-        const by: unknown = (
-          JSON.parse(rows[0].payload) as { settledBy?: unknown }
-        ).settledBy;
-        return by === "supervisor" || by === "recovery" ? by : undefined;
-      } catch {
-        return undefined;
-      }
+      return rows[0] === undefined ? undefined : settledByOf(rows[0].payload);
     },
   );
 
