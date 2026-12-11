@@ -1402,6 +1402,163 @@ describe("the verdict a worker is owed (findings loop F6c)", () => {
     expect(read.findings[0]?.n).toBe(1);
     expect(read.reports[0]?.n).toBe(1);
   });
+
+  test("one finding per run of the intent, not for ever: an acceptance the intent completed on belongs to its earlier life, and after a Reopen its worker submits a report again (F6c review 1, L3)", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const { reportId } = yield* submit(store, "att-1", "op-1");
+        yield* run(store, reportId, "triage", VALID);
+        yield* run(store, reportId, "review", ACCEPTED);
+        // Still this run of the intent: refused.
+        const sameLife = yield* refusalOf(submit(store, "att-1", "op-2"));
+        yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-1",
+          status: "completed_positive",
+          kind: "intent.completed",
+          payload: { outcome: "completed_positive" },
+        });
+        // A completion and the acceptance before it never share a millisecond with the
+        // reopened run's clock reads below.
+        yield* Effect.sleep("5 millis");
+        yield* store.reopenIntent(HOST, INTENT);
+        yield* store.seedAttempt({
+          targetId: T,
+          goalId: GOAL,
+          goal: "Account isolation",
+          intentId: INTENT,
+          question: CLAIM,
+          attemptId: "att-2",
+          workerId: "worker-1",
+          harnessInstanceId: "pi-main",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: "ses_att-2",
+          chain: { run: 2, index: 0, worker: "{}", resumedFrom: null },
+        });
+        yield* store.claimIntent(HOST, INTENT, "att-2");
+        yield* store.recordObservation(
+          callerFor("att-2"),
+          multiCaseInput({
+            operationId: "op-att-2",
+            outcome: "positive",
+            requests: [
+              { caidoId: "5010", kind: "sent" as const },
+              { caidoId: "5012", kind: "sent" as const },
+            ],
+          }),
+        );
+        const again = yield* Effect.result(submit(store, "att-2", "op-3"));
+        return { reportId, sameLife, again };
+      }),
+    );
+    expect(read.sameLife.reason).toBe("already_accepted");
+    expect(read.again._tag).toBe("Success");
+    if (read.again._tag === "Success")
+      expect(read.again.success.reportId).not.toBe(read.reportId);
+  });
+});
+
+describe("the intent's standing verdict: what every worker's opening names (F6c fix 1, L1)", () => {
+  const DISMISSED = {
+    verdict: "dismissed",
+    reason: "5012 is A's own invoice.",
+  } as const;
+
+  test("the newest report of the intent, returned or dismissed, stands whatever was delivered; a newer report, an acceptance or none ends it", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const none = yield* store.standingVerdictOfIntent(INTENT);
+        const first = yield* submit(store, "att-1", "op-1");
+        const inFlight = yield* store.standingVerdictOfIntent(INTENT);
+        yield* run(store, first.reportId, "triage", VALID);
+        yield* run(
+          store,
+          first.reportId,
+          "review",
+          returned("Show B's cookie."),
+        );
+        const owed = yield* store.standingVerdictOfIntent(INTENT);
+        // Delivered: it stands all the same. A harness took the message; nothing says a
+        // worker acted on it.
+        yield* store.markWakesDelivered([first.reportId], {
+          attemptId: "att-1",
+          by: "wake",
+        });
+        const delivered = yield* store.standingVerdictOfIntent(INTENT);
+        // A newer report is submitted: the old verdict is not the last word any more.
+        const second = yield* submit(store, "att-1", "op-2");
+        const superseded = yield* store.standingVerdictOfIntent(INTENT);
+        yield* run(store, second.reportId, "triage", DISMISSED);
+        const dismissed = yield* store.standingVerdictOfIntent(INTENT);
+        const third = yield* submit(store, "att-1", "op-3");
+        yield* run(store, third.reportId, "triage", VALID);
+        yield* run(store, third.reportId, "review", ACCEPTED);
+        const accepted = yield* store.standingVerdictOfIntent(INTENT);
+        return {
+          first: first.reportId,
+          second: second.reportId,
+          none,
+          inFlight,
+          owed,
+          delivered,
+          superseded,
+          dismissed,
+          accepted,
+        };
+      }),
+    );
+    expect(read.none).toBeUndefined();
+    expect(read.inFlight).toBeUndefined();
+    expect(read.owed).toEqual({ reportId: read.first, verdict: "returned" });
+    expect(read.delivered).toEqual({
+      reportId: read.first,
+      verdict: "returned",
+    });
+    expect(read.superseded).toBeUndefined();
+    expect(read.dismissed).toEqual({
+      reportId: read.second,
+      verdict: "dismissed",
+    });
+    // An accepted report asks nothing of the next worker.
+    expect(read.accepted).toBeUndefined();
+  });
+
+  test("a verdict the intent completed after belongs to its earlier life: a Reopen's worker is not told it", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const { reportId } = yield* submit(store, "att-1", "op-1");
+        yield* run(store, reportId, "triage", VALID);
+        yield* run(store, reportId, "review", returned("Show B's cookie."));
+        const before = yield* store.standingVerdictOfIntent(INTENT);
+        yield* Effect.sleep("5 millis");
+        yield* store.endChain({
+          intentId: INTENT,
+          heldBy: "att-1",
+          status: "completed_negative",
+          kind: "intent.completed",
+          payload: { outcome: "completed_negative" },
+        });
+        const completed = yield* store.standingVerdictOfIntent(INTENT);
+        yield* store.reopenIntent(HOST, INTENT);
+        const reopened = yield* store.standingVerdictOfIntent(INTENT);
+        return { reportId, before, completed, reopened };
+      }),
+    );
+    expect(read.before).toEqual({
+      reportId: read.reportId,
+      verdict: "returned",
+    });
+    expect(read.completed).toBeUndefined();
+    expect(read.reopened).toBeUndefined();
+  });
 });
 
 describe("what the worker reads", () => {

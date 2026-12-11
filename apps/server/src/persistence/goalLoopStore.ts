@@ -37,6 +37,7 @@ import {
   intentInconclusiveReason,
 } from "@bit/contracts";
 
+import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { DatabaseError, asDatabaseError } from "./sql";
 import { TRIAGE_HOLD_KIND } from "./triageStore";
 
@@ -294,9 +295,7 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
    * attempt that holds its claim was not parked, or runs. A parked intent takes no place
    * under either "Run at most", and is not work in flight: nothing of it runs.
    */
-  const NOT_PARKED = sql.literal(`NOT EXISTS (SELECT 1 FROM attempts AS holder
-    WHERE holder.id = intents.claimed_by_attempt_id
-      AND holder.parked_at IS NOT NULL AND holder.status <> 'running')`);
+  const NOT_PARKED = sql.literal(`NOT ${INTENT_WORKER_PARKED_SQL}`);
 
   /**
    * The open intents of a goal the loop may start, oldest first: open, and not left open

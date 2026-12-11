@@ -184,6 +184,7 @@ import {
   makeConstraintOperations,
   type ConstraintOperations,
 } from "./constraintStore";
+import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { makeReportOperations, type ReportOperations } from "./reportStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
@@ -9268,11 +9269,7 @@ const makeStore = Effect.fnUntraced(function* () {
             intents.status AS status,
             intents.claimed_by_attempt_id AS claimed_by_attempt_id,
             goals.status AS goal_status,
-            EXISTS (SELECT 1 FROM attempts
-              WHERE attempts.id = intents.claimed_by_attempt_id
-                AND intents.status = 'claimed'
-                AND attempts.parked_at IS NOT NULL
-                AND attempts.status <> 'running') AS holder_parked
+            ${sql.literal(INTENT_WORKER_PARKED_SQL)} AS holder_parked
           FROM intents INNER JOIN goals ON goals.id = intents.goal_id
           WHERE intents.id = ${intentId}`,
   });

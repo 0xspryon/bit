@@ -26,6 +26,7 @@ import type { IntentOutcomeStatus, IntentWorker } from "@bit/contracts";
 import { Clock, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
+import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 type AppendEvent = (input: {
@@ -128,6 +129,8 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
   readonly appendEvent: AppendEvent;
 }) {
   const sql = yield* SqlClient.SqlClient;
+  /** "This intent's worker is parked now" (`parked.ts`), over a row of `intents`. */
+  const PARKED = sql.literal(INTENT_WORKER_PARKED_SQL);
 
   const query = <A>(
     effect: Effect.Effect<A, unknown>,
@@ -287,13 +290,14 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
           if (row === undefined) return false;
           const parked = yield* inTx(sql<{
             chain_index: number | null;
+            status: string;
           }>`UPDATE attempts SET parked_at = ${at}
             WHERE id = ${input.attemptId} AND parked_at IS NULL
               AND status <> 'running'
               AND EXISTS (SELECT 1 FROM intents
                 WHERE intents.id = ${input.intentId} AND intents.status = 'claimed'
                   AND intents.claimed_by_attempt_id = ${input.attemptId})
-            RETURNING chain_index`);
+            RETURNING chain_index, status`);
           if (parked[0] === undefined) return false;
           yield* event({
             kind: "intent.chain.parked",
@@ -303,6 +307,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
             payload: {
               attemptId: input.attemptId,
               index: parked[0].chain_index,
+              // How its run settled (F6c fix 1, n1): a turn that ended to wait, or a
+              // session that died — the history says which.
+              status: parked[0].status,
               reportId: input.reportId,
               withOperator: input.withOperator,
               decided: input.decided,
@@ -327,11 +334,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
       const at = yield* Clock.currentTimeMillis;
       const stopped = yield* query(sql<{ id: string }>`UPDATE attempts
         SET stopped_at = ${at}, stop_reason = ${reason}, stopped_by = 'operator'
-        WHERE id = ${attemptId} AND status <> 'running' AND stopped_at IS NULL
-          AND parked_at IS NOT NULL
+        WHERE id = ${attemptId} AND stopped_at IS NULL
           AND EXISTS (SELECT 1 FROM intents
-            WHERE intents.status = 'claimed'
-              AND intents.claimed_by_attempt_id = ${attemptId})
+            WHERE intents.claimed_by_attempt_id = ${attemptId} AND ${PARKED})
         RETURNING id`);
       return stopped.length > 0;
     },
@@ -348,14 +353,37 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
       sql<{
         intent_id: string;
         attempt_id: string;
-      }>`SELECT intents.id AS intent_id, attempts.id AS attempt_id
+      }>`SELECT intents.id AS intent_id, intents.claimed_by_attempt_id AS attempt_id
         FROM intents
-        JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
-        WHERE intents.goal_id = ${goalId} AND intents.status = 'claimed'
-          AND attempts.status <> 'running' AND attempts.parked_at IS NOT NULL
+        WHERE intents.goal_id = ${goalId} AND ${PARKED}
         ORDER BY intents.id`,
     );
   });
+
+  /**
+   * Who settled an attempt (F6c fix 1, n1), from its `attempt.settled` event: the
+   * `supervisor` that watched its run end, or the `recovery` sweep that found its row
+   * after the server had died under it. `undefined` when it has not settled, or was
+   * settled before the event said.
+   */
+  const attemptSettledBy = Effect.fn("ObservationStore.attemptSettledBy")(
+    function* (attemptId: string) {
+      const rows = yield* query(
+        sql<{ payload: string }>`SELECT payload FROM events
+          WHERE subject_id = ${attemptId} AND kind = 'attempt.settled'
+          ORDER BY sequence DESC LIMIT 1`,
+      );
+      if (rows[0] === undefined) return undefined;
+      try {
+        const by: unknown = (
+          JSON.parse(rows[0].payload) as { settledBy?: unknown }
+        ).settledBy;
+        return by === "supervisor" || by === "recovery" ? by : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  );
 
   /** Records why an attempt failed for a technical reason. */
   const recordAttemptFailure = Effect.fn(
@@ -844,6 +872,7 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     parkAttempt,
     recordParkedStop,
     parkedOfGoal,
+    attemptSettledBy,
     recordAttemptFailure,
     recordStartRefusal,
     handBackClaim,
