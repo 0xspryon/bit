@@ -20,6 +20,7 @@
  */
 import { reportVerdictWords, type ReportMarkerResult } from "@bit/contracts";
 
+import { PROXY_TOOLS_LOOKUP } from "./proxyTools";
 import { wrapBitMessage } from "./tag";
 import { neutraliseTag } from "./template";
 
@@ -102,6 +103,8 @@ proxy's read tools for a cited request. Whatever else this session could run —
 file edits, the proxy's send or replay tools — is not for this job: never change a file,
 run a command against the target, or send, replay or edit a request. You never edit the
 report; you say what is wrong with it and the worker fixes it.
+
+${PROXY_TOOLS_LOOKUP}
 
 Check every claim of the report — the claim, its impact, its limitations and the body —
 against the proofs and the cited requests:

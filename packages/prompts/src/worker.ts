@@ -19,6 +19,7 @@ import {
   intentSkillsLine,
   withContested,
 } from "./sessionState";
+import { PROXY_TOOLS_LOOKUP } from "./proxyTools";
 import { block, text, type TemplateSpec } from "./template";
 
 /**
@@ -81,7 +82,9 @@ requests, which can take a few minutes: wait for it. Valid: it is recorded. Dism
 call fails with the triager's reason and nothing is recorded — fix the evidence and record
 again under a new operation_id; after the third dismissal of one claim, record it as
 inconclusive with inconclusive_reason triage_dismissed. Not checkable right now: it is
-recorded as awaiting a check, and you carry on. Other outcomes may cite requests too.`;
+recorded as awaiting a check, and you carry on. Other outcomes may cite requests too.
+
+${PROXY_TOOLS_LOOKUP}`;
 
 /**
  * How a worker ends its attempt (bug-forge C3, A12 W4): with `end_attempt`, its own verdict,

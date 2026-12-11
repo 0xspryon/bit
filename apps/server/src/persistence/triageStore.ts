@@ -758,7 +758,7 @@ export const makeTriageOperations = Effect.fnUntraced(function* (deps: {
             return yield* new TriageRefused({
               reason: "invalid",
               detail:
-                "a couldnt_check verdict names its cause. No verdict was taken: call submit_verdict again with cause 'proxy_unreachable' (the proxy's tools fail or are missing) or 'request_not_found' (the history you can read does not hold the cited ids)",
+                "a couldnt_check verdict names its cause. No verdict was taken: call submit_verdict again with cause 'proxy_unreachable' (the proxy's tools fail, or are still missing after you looked them up with your tool search) or 'request_not_found' (the history you can read does not hold the cited ids)",
             });
           if (input.verdict !== "couldnt_check" && input.cause !== null)
             return yield* new TriageRefused({

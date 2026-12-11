@@ -17,6 +17,7 @@
  */
 import type { StoredCitedRequest } from "@bit/contracts";
 
+import { PROXY_TOOLS_LOOKUP } from "./proxyTools";
 import { wrapBitMessage } from "./tag";
 import { neutraliseTag } from "./template";
 
@@ -58,6 +59,8 @@ could run — a shell, file tools, the proxy's send or replay tools — is not f
 never run a command against the target, send it a request, or replay or edit a stored one.
 You judge stored evidence; you make none.
 
+${PROXY_TOOLS_LOOKUP}
+
 For every cited request, establish which session sent it — its Cookie, Authorization or
 other session header, matched to the login or token that belongs to the actor the claim
 names — and say in your reason which session that was. If you cannot see who sent a request
@@ -76,7 +79,10 @@ Call submit_verdict exactly once, with the observation_id from the message, your
 and your reason, and then stop: bit ends your session.
 - A dismissed verdict's reason is sent to the worker word for word, so write it as one or
   two sentences that name the request and say what it shows instead.
-- A couldnt_check verdict names its cause: proxy_unreachable or request_not_found.
+- A couldnt_check verdict names its cause: proxy_unreachable when the proxy's tools fail,
+  or are still missing after you looked them up with your tool search (where you have
+  one), or hide the session headers; request_not_found when the history you can read does
+  not hold the cited ids.
 A session that ends without a verdict leaves the claim unchecked, for the operator to
 settle.`;
 
@@ -263,7 +269,8 @@ export const SUBMIT_VERDICT_DESCRIPTION = [
   "another claim — a narrower or reworded one — in a reason.",
   "",
   "cause goes with 'couldnt_check' only, and is then required: 'proxy_unreachable' when the",
-  "proxy's tools fail, are not available to you, or hide the session headers you need;",
+  "proxy's tools fail, are still missing after you looked them up with your tool search",
+  "(where you have one), or hide the session headers you need;",
   "'request_not_found' when the history you can read does not hold the cited ids (it may be",
   "another project's). Leave it out with any other verdict.",
   "",
