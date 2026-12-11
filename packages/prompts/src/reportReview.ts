@@ -244,6 +244,20 @@ export interface ReportVerdictTold {
 export const REPORT_VERDICT_HEADING = "VERDICT ON";
 
 /**
+ * Said under a verdict bit repeats to the session that submitted the report (F6c fix 1,
+ * L1): bit told it before, and cannot know whether the session acted on it.
+ */
+export const VERDICT_TOLD_AGAIN_OWN =
+  "bit gave you this verdict before. It is repeated because it is still the last word on this intent's report and your session was closed since. If you already acted on it, carry on from where you were.";
+
+/**
+ * Why a worker is told a verdict bit already delivered to another worker (F6c fix 1, L1):
+ * the `because` of {@link reportVerdictBlock}.
+ */
+export const VERDICT_TOLD_AGAIN_BECAUSE =
+  "bit gave this verdict to the worker before you, and no newer report followed, so you are told it too.";
+
+/**
  * The verdict block a fresh worker's opening message ends with (`taskReadyMessage`'s
  * `told`), or `undefined` when it carries none: what a transcript draws of an opening it
  * otherwise leaves out, so the page shows what the worker was told.
@@ -262,11 +276,19 @@ export const toldVerdictOf = (framing: string): string | undefined => {
  * reopened it. Otherwise a fresh worker reads them: the reports are its predecessor's, and
  * `because` says why it is the one being told (the parked session could not be reopened,
  * or no worker was waiting). Every value is neutralised, so none can close bit's tag.
+ *
+ * `again` (F6c fix 1, L1): bit gave this session the verdict before, and repeats it with
+ * this opening because it is still the intent's last word. The line says so, so a worker
+ * that already acted on it does not start over. For another worker's report the same
+ * case is a `because`: {@link VERDICT_TOLD_AGAIN_BECAUSE}.
+ *
+ * No verdicts, no block: the empty string.
  */
 export const reportVerdictBlock = (
   verdicts: readonly ReportVerdictTold[],
   to:
-    { readonly own: true } | { readonly own: false; readonly because: string },
+    | { readonly own: true; readonly again?: boolean | undefined }
+    | { readonly own: false; readonly because: string },
 ): string =>
   verdicts
     .map((each) => {
@@ -277,7 +299,9 @@ export const reportVerdictBlock = (
       return [
         `${REPORT_VERDICT_HEADING} ${whose}: ${reportVerdictWords(each)}.`,
         ...(to.own
-          ? []
+          ? to.again === true
+            ? [VERDICT_TOLD_AGAIN_OWN]
+            : []
           : [
               `An earlier worker on this intent submitted it. ${neutraliseTag(to.because)} You carry the report on: its proofs are in that worker's attempt folder, named in your task.`,
             ]),

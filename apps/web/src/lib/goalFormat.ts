@@ -172,6 +172,10 @@ export const intentStatusLabel = (status: IntentStatus): string => {
 /** A parked worker as the intent's view says it. */
 export type ParkedView = NonNullable<IntentView["parked"]>;
 
+/** bit's sentence for a wake that could not start, without its closing full stop. */
+const wakeHeldDetail = (detail: string | undefined): string =>
+  (detail ?? "its session could not be started").replace(/[.\s]+$/u, "");
+
 /**
  * A parked worker in a chip's words, the same on its intent's row and its attempt: whose
  * turn it is with the report. Once the verdict is in, the report is with nobody — the wake
@@ -186,18 +190,26 @@ export const parkedLabel = (parked: ParkedView): string =>
 
 /**
  * What a parked worker waits for, as one sentence under its row: who has the report, and
- * what bit does next. A wake that is due says what holds it back — only a running goal
- * wakes a worker, and a wake takes a place under Run at most like any start.
+ * what bit does next. A wake that is due says what **actually** holds it back (F6c fix 1,
+ * L2): only a running goal wakes a worker; a wake takes a place under Run at most like any
+ * start, and that is said only when no place is free; a wake that could not start says
+ * bit's own reason; and one nothing holds is simply about to happen.
  */
 export const parkedWords = (
   parked: ParkedView,
   goalStatus: GoalStatus | undefined,
 ): string => {
   const report = `report ${parked.reportId}`;
-  if (parked.wakeDue)
-    return goalStatus === "paused"
-      ? `The verdict on its ${report} is in. bit wakes its session with it when you resume the goal.`
-      : `The verdict on its ${report} is in. bit wakes its session with it as soon as a place under Run at most is free.`;
+  if (parked.wakeDue) {
+    const verdictIn = `The verdict on its ${report} is in.`;
+    if (goalStatus === "paused")
+      return `${verdictIn} bit wakes its session with it when you resume the goal.`;
+    if (parked.wakeHeldBy?.reason === "no_place")
+      return `${verdictIn} bit wakes its session with it as soon as a place under Run at most is free.`;
+    if (parked.wakeHeldBy?.reason === "could_not_start")
+      return `${verdictIn} bit could not wake its session with it yet: ${wakeHeldDetail(parked.wakeHeldBy.detail)}. bit tries again by itself.`;
+    return `${verdictIn} bit wakes its session with it at its next check.`;
+  }
   return parked.with === "operator"
     ? `Its turn ended while its ${report} was checked, and the check failed: the report waits for you. bit wakes its session when you Accept or Return it.`
     : `Its turn ended while its ${report} is checked. It takes no place under Run at most, and bit wakes its session with the verdict.`;
@@ -223,7 +235,11 @@ export const parkedRowWords = (
   parked.wakeDue
     ? goalStatus === "paused"
       ? "its worker is woken when you resume the goal"
-      : "its worker is woken when a place is free"
+      : parked.wakeHeldBy?.reason === "no_place"
+        ? "its worker is woken when a place is free"
+        : parked.wakeHeldBy?.reason === "could_not_start"
+          ? "its worker could not be woken yet; bit tries again"
+          : "its worker is woken at the next check"
     : parked.with === "operator"
       ? "its worker is woken when you Accept or Return the report"
       : "its worker is woken with the verdict";

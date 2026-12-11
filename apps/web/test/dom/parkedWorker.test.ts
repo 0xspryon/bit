@@ -209,6 +209,36 @@ describe("a parked worker on the Intents tab (findings loop F6c)", () => {
     );
   });
 
+  test("a parked worker whose process died is not offered Resume or Reopen: both are refused while it is parked, and the parked line says what happens (F6c fix 1, n6)", async () => {
+    const parked = parkedOn();
+    await openIntent({
+      reports: [report()],
+      attempts: [
+        attempt({ status: "uncertain", parked, parkedAt: parked.since }),
+      ],
+      parked,
+    });
+    expect(
+      text(attemptRow("att_1")?.querySelector(".recovery-line") ?? null),
+    ).toBe("bit could not learn how this attempt ended.");
+    expect(
+      text(attemptRow("att_1")?.querySelector(".parked-line") ?? null),
+    ).toContain("bit wakes its session with the verdict.");
+  });
+
+  test("an attempt with an unknown end that is not parked is still offered Resume and Reopen", async () => {
+    await openIntent({
+      reports: [],
+      attempts: [attempt({ status: "uncertain" })],
+      status: "open",
+    });
+    expect(
+      text(attemptRow("att_1")?.querySelector(".recovery-line") ?? null),
+    ).toBe(
+      "bit could not learn how this attempt ended. Resume it with a worker, or Reopen the intent.",
+    );
+  });
+
   test("its review failed: the report is with you, and Accept or Return is what wakes the worker", async () => {
     const parked = parkedOn({ with: "operator" });
     await openIntent({
@@ -232,8 +262,7 @@ describe("a parked worker on the Intents tab (findings loop F6c)", () => {
     );
   });
 
-  test("the verdict is in and the wake waits: for a place on a running goal, for Resume on a paused one", async () => {
-    const parked = parkedOn({ wakeDue: true });
+  test("the verdict is in and the wake waits: the row and the line say what actually holds it — nothing (the next check), a place under Run at most, bit's own reason for a wake that could not start, or Resume on a paused goal (F6c; fix 1, L2)", async () => {
     const returned = report({
       state: "returned",
       count: 1,
@@ -242,18 +271,75 @@ describe("a parked worker on the Intents tab (findings loop F6c)", () => {
       toldAttempt: null,
       verdictOwed: true,
     });
-    await openIntent({
-      reports: [returned],
-      attempts: [attempt({ parked, parkedAt: parked.since })],
-      parked,
+    const shown = async (
+      parked: Parked,
+      goalStatus: "running" | "paused" = "running",
+    ) => {
+      for (const each of mounted) each.destroy();
+      mounted = [];
+      await openIntent({
+        reports: [returned],
+        attempts: [attempt({ parked, parkedAt: parked.since })],
+        parked,
+        goalStatus,
+      });
+      return {
+        row: text(row()?.querySelector("span[data-parked]") ?? null),
+        line: text(attemptRow("att_1")?.querySelector(".parked-line") ?? null),
+      };
+    };
+    const VERDICT_IN = "The verdict on its report rpt_1 is in.";
+
+    // Nothing is known to hold it: it is about to happen. Not "a place" — one may be free.
+    const parked = parkedOn({ wakeDue: true });
+    expect(await shown(parked)).toEqual({
+      row: "its worker is woken at the next check",
+      line: `${VERDICT_IN} bit wakes its session with it at its next check. ${NO_START}`,
     });
     expect(statusCell()).toContain("Parked · verdict in");
-    expect(text(row()?.querySelector("span[data-parked]") ?? null)).toBe(
-      "its worker is woken when a place is free",
-    );
     expect(note("rpt_1")).toBe(
       "The intent's parked worker has not been told yet: bit wakes its session with the verdict.",
     );
+
+    // No place under Run at most: only then is a place what it waits for.
+    expect(
+      await shown(
+        parkedOn({ wakeDue: true, wakeHeldBy: { reason: "no_place" } }),
+      ),
+    ).toEqual({
+      row: "its worker is woken when a place is free",
+      line: `${VERDICT_IN} bit wakes its session with it as soon as a place under Run at most is free. ${NO_START}`,
+    });
+
+    // It had a place and could not start: bit's own sentence, and that it tries again.
+    const stuck = await shown(
+      parkedOn({
+        wakeDue: true,
+        wakeHeldBy: {
+          reason: "could_not_start",
+          detail: "session.create: no response — connection refused.",
+        },
+      }),
+    );
+    expect(stuck).toEqual({
+      row: "its worker could not be woken yet; bit tries again",
+      line: `${VERDICT_IN} bit could not wake its session with it yet: session.create: no response — connection refused. bit tries again by itself. ${NO_START}`,
+    });
+    expect(stuck.line).not.toContain("place under Run at most");
+    // A reason bit recorded no sentence for still says it could not start.
+    expect(
+      (
+        await shown(
+          parkedOn({
+            wakeDue: true,
+            wakeHeldBy: { reason: "could_not_start" },
+          }),
+        )
+      ).line,
+    ).toBe(
+      `${VERDICT_IN} bit could not wake its session with it yet: its session could not be started. bit tries again by itself. ${NO_START}`,
+    );
+
     for (const each of mounted) each.destroy();
     mounted = [];
 
@@ -271,6 +357,16 @@ describe("a parked worker on the Intents tab (findings loop F6c)", () => {
     ).toBe(
       "The verdict on its report rpt_1 is in. bit wakes its session with it when you resume the goal.",
     );
+    // A paused goal is the reason whatever else was recorded: nothing is tried under it.
+    expect(
+      await shown(
+        parkedOn({ wakeDue: true, wakeHeldBy: { reason: "no_place" } }),
+        "paused",
+      ),
+    ).toEqual({
+      row: "its worker is woken when you resume the goal",
+      line: `${VERDICT_IN} bit wakes its session with it when you resume the goal.`,
+    });
   });
 
   test("nothing else is started on it: Run is shown off with the reason in words, and Stop worker… is offered on the row and on the attempt", async () => {

@@ -79,6 +79,7 @@ import {
 } from "../persistence/fixtures";
 import { roundChainOf } from "../persistence/chainStore";
 import { LEAVE_KINDS } from "../persistence/goalLoopStore";
+import { WAKE_WAITING_KIND, parkedStopRefusal } from "../persistence/parked";
 import {
   type AttemptRow,
   callerScopeOf,
@@ -121,10 +122,12 @@ import {
   RunSupervisor,
   WorkerEndpoints,
   isWorkersOwnFailure,
+  resumedStoryOf,
   sessionHeldByAnother,
   sessionLineage,
   sessionResumable,
   summaryAfterRequest,
+  wakeCannotHeal,
   type RunInput,
 } from "./supervisor";
 import {
@@ -151,6 +154,8 @@ import {
   CONTESTED_NOW_HEADING,
   HAND_OFF_HEADING,
   TASK_UNCHANGED_LINE,
+  VERDICT_TOLD_AGAIN_BECAUSE,
+  VERDICT_TOLD_AGAIN_OWN,
 } from "@bit/prompts";
 import { bodiesBlock, idsOut } from "../fixture/factBodies";
 
@@ -1064,6 +1069,49 @@ describe("the chain's pure parts", () => {
     expect(handoffOutcomeOf({ status: "failed", stopped_at: null }, [])).toBe(
       "in an error",
     );
+    // It submitted a report and gave no verdict of its own (F6c fix 1, L4): the next worker
+    // is told that, never "negative" — what it recorded may be a positive.
+    const submitted =
+      "with a report submitted, before it gave its own verdict on the intent";
+    const parked = { id: "att-1", status: "succeeded", stopped_at: null };
+    for (const outcomes of [["positive"], ["negative"], []])
+      expect(handoffOutcomeOf(parked, outcomes, ["att-1"])).toBe(submitted);
+    // Its own report only: a later attempt of the intent that submitted none, and an
+    // attempt on an intent with no report, are told as before.
+    expect(
+      handoffOutcomeOf({ ...parked, id: "att-2" }, ["negative"], ["att-1"]),
+    ).toBe("negative");
+    expect(handoffOutcomeOf({ ...parked, id: "att-2" }, [], ["att-1"])).toBe(
+      "with no result recorded",
+    );
+    expect(handoffOutcomeOf(parked, ["negative"])).toBe("negative");
+    // How it ended still comes first: its own verdict, a stop, an end bit did not see.
+    expect(
+      handoffOutcomeOf(
+        {
+          ...parked,
+          end_at: 5,
+          end_verdict: "negative",
+          end_reason: "nothing there",
+        },
+        ["negative"],
+        ["att-1"],
+      ),
+    ).toBe("negative");
+    expect(
+      handoffOutcomeOf(
+        { ...parked, status: "interrupted", stopped_at: 1 },
+        [],
+        ["att-1"],
+      ),
+    ).toBe("when the operator stopped it");
+    expect(
+      handoffOutcomeOf(
+        { ...parked, status: "uncertain" },
+        ["positive"],
+        ["att-1"],
+      ),
+    ).toBe("with its outcome uncertain");
   });
 
   test("the summary is the words after the request, never an earlier turn's", () => {
@@ -4885,6 +4933,22 @@ describe("every refusal a start can answer skips the worker or pauses the chain 
       expect(decided[reason]).toBe(
         reason === "harness_not_ready" ? "skip" : "pause",
       );
+  });
+
+  test("a parked worker's wake waits out every refusal but two: its own harness not ready, and a definition that is gone — neither passes by itself (F6c fix 1, L2)", () => {
+    const reasons = (
+      RunRefused.fields.reason as unknown as {
+        readonly literals: readonly string[];
+      }
+    ).literals;
+    const letsGo = reasons.filter((reason) => {
+      const refusal = new RunRefused({ reason: reason as never, detail: "x" });
+      return isWorkersOwnFailure(refusal) || wakeCannotHeal(refusal);
+    });
+    expect([...letsGo].sort()).toEqual([
+      "definition_unavailable",
+      "harness_not_ready",
+    ]);
   });
 });
 
@@ -9241,6 +9305,32 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
     }
   });
 
+  test("what a reopened session is told of how it was cut off: an uncertain attempt the supervisor watched end lost only its own session, one a restart found is bit's server stopping; a parked attempt has its own two stories (bug-forge C4; F6c fix 1, n1)", () => {
+    const row = {
+      status: "uncertain",
+      wind_down_at: null,
+      force_stopped_at: null,
+      parked_at: null,
+    } as unknown as AttemptRow;
+    // Who settled it says why nobody learned its end.
+    expect(resumedStoryOf(row, "supervisor")).toBe("session_lost");
+    expect(resumedStoryOf(row, "recovery")).toBe("outcome_unknown");
+    expect(resumedStoryOf(row)).toBe("outcome_unknown");
+    const parked = { ...row, parked_at: 5 };
+    expect(resumedStoryOf(parked, "supervisor")).toBe("parked_session_lost");
+    expect(resumedStoryOf(parked, "recovery")).toBe("outcome_unknown");
+    // A turn that ended to wait, and one the server's stop cut off.
+    expect(
+      resumedStoryOf({ ...parked, status: "succeeded" }, "supervisor"),
+    ).toBe("parked");
+    expect(
+      resumedStoryOf({ ...parked, status: "interrupted" }, "supervisor"),
+    ).toBe("server_stopped");
+    expect(resumedStoryOf({ ...row, status: "interrupted" })).toBe(
+      "server_stopped",
+    );
+  });
+
   test("only a run that started and was cut off without a verdict or a stop is resumable", () => {
     const row = {
       status: "interrupted",
@@ -10615,9 +10705,17 @@ describe("a fact check or a verification is Positive by its end's result alone (
         );
         expect(opening).toContain(`The notes, in full:\n${RETURN_NOTES}`);
         // Its task hands the parked attempt on, and says why it has no summary.
-        expect(await taskOf(world, fresh.id)).toContain(
+        const task = await taskOf(world, fresh.id);
+        expect(task).toContain(
           "its worker was parked while its report was checked, so none was asked",
         );
+        // And what that attempt did (F6c fix 1, L4): it recorded a positive, submitted the
+        // report and gave no verdict — never "ended negative", which the verdict block
+        // beside it would contradict.
+        expect(task).toContain(
+          `Attempt 1 (${started.attemptId}) on this intent ended with a report submitted, before it gave its own verdict on the intent.`,
+        );
+        expect(task).not.toContain("ended negative");
         expect(await wakesOf(world)).toEqual([
           {
             reportId,
@@ -10853,8 +10951,15 @@ describe("a fact check or a verification is Positive by its end's result alone (
         const view = await viewOf(world, intentId);
         expect(view.parked).toBeUndefined();
         expect(view.attemptList[0]?.parked).toBeUndefined();
-        // A second Stop finds nothing parked.
+        // A second Stop finds nothing parked, and is answered as a stop made twice (n3).
         expect(await stopParkedOf(world, started.attemptId)).toBeUndefined();
+        expect(
+          row === undefined || open === undefined
+            ? undefined
+            : parkedStopRefusal(row, open),
+        ).toBe(
+          "This parked worker was already stopped by you: its stop is recorded, and its intent was handed back. Nothing more was stopped, and your reason was not recorded.",
+        );
         // The review goes on, and accepts: the intent completes Positive with its finding.
         await onStore(world, (store) =>
           runReportStage(store, reportId, "review", "accepted"),
@@ -11045,6 +11150,781 @@ describe("a fact check or a verification is Positive by its end's result alone (
         await release(second, started.harnessSessionId);
       } finally {
         await second.runtime.dispose();
+      }
+    });
+
+    /* ── F6c fix 1 ──────────────────────────────────────────────────────────── */
+
+    const countOf = (text: string, part: string) => text.split(part).length - 1;
+
+    /** Puts one worker on the intent's chain, as its `workers` column holds it. */
+    const setWorker = (
+      world: World,
+      intentId: string,
+      worker: { definitionId?: string; harness?: string | null },
+    ) => {
+      const database = new Database(huntPath(world));
+      try {
+        database.query("UPDATE intents SET workers = ? WHERE id = ?").run(
+          JSON.stringify([
+            {
+              definitionId: worker.definitionId ?? "worker",
+              pill: {
+                harness: worker.harness ?? null,
+                model: null,
+                thinking: null,
+              },
+              from: "operator",
+              stage: null,
+            },
+          ]),
+          intentId,
+        );
+      } finally {
+        database.close();
+      }
+    };
+
+    const wakeWaitsOf = (world: World, intentId: string) =>
+      onStore(world, (store) =>
+        Effect.map(store.intentEvents(intentId), (events) =>
+          events.filter((event) => event.kind === WAKE_WAITING_KIND),
+        ),
+      );
+
+    test("a verdict delivered to a worker that then died is not lost with it: the next worker's opening names the intent's last report and its verdict, notes in full, though nothing is owed; a wake that is itself the opening says its verdict once; once a newer report is submitted the old verdict is not said again (F6c fix 1, L1)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(
+          world,
+          1,
+        );
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId))[1];
+        if (woken === undefined) throw new Error("no woken attempt");
+        // The wake is this session's opening: the verdict it is owed, once, and not as a
+        // repeat.
+        const wakeOpening = lastPrompt(world, started.harnessSessionId);
+        expect(countOf(wakeOpening, "VERDICT ON ")).toBe(1);
+        expect(wakeOpening).not.toContain(VERDICT_TOLD_AGAIN_OWN);
+        const delivered = {
+          reportId,
+          verdict: "returned",
+          deliveredTo: woken.id,
+          deliveredBy: "wake",
+        } as const;
+        expect(await wakesOf(world)).toEqual([delivered]);
+
+        // The woken turn dies right after the message was taken: nothing was fixed.
+        world.fake.session(started.harnessSessionId).outcome = "failed";
+        await release(world, started.harnessSessionId);
+        const rows = await until(
+          () => attemptsOf(world, intentId),
+          (found) => found.length === 3,
+        );
+        const next = rows[2];
+        if (next === undefined) throw new Error("no next worker");
+        expect(next.chain_index).toBe(1);
+        const session = next.harness_session_id ?? "";
+        expect(session).not.toBe(started.harnessSessionId);
+        const opening = await until(
+          async () => lastPrompt(world, session),
+          (text) => text !== "",
+        );
+        expect(splitKind(opening)).toBe("worker-handoff");
+        expect(opening).toContain(
+          `VERDICT ON REPORT ${reportId}: returned by the reviewer · return 1 of 3.\nAn earlier worker on this intent submitted it. ${VERDICT_TOLD_AGAIN_BECAUSE} You carry the report on: its proofs are in that worker's attempt folder, named in your task.\nWhat to do now: The reviewer returned it with the notes below.`,
+        );
+        expect(opening).toContain(`The notes, in full:\n${RETURN_NOTES}`);
+        expect(countOf(opening, "VERDICT ON ")).toBe(1);
+        // Nothing was owed, so nothing is marked: the wake's record stays the dead
+        // worker's, and the page does not say this attempt was given a verdict it was owed.
+        expect(await wakesOf(world)).toEqual([delivered]);
+        const view = await viewOf(world, intentId);
+        expect(view.attemptList[2]?.verdictsTold).toBeUndefined();
+        expect(view.reports?.[0]?.toldAttempt).toMatchObject({
+          attemptId: woken.id,
+          by: "wake",
+        });
+
+        // It carries the report on and submits a newer one; parked on that, it is woken
+        // with the newer verdict alone.
+        await citedPositive(world, next.id);
+        const caller = await callerOf(world, next.id);
+        const newer = await onStore(world, (store) =>
+          reportThrough(store, caller, ["185"], [["triage", "valid"]]),
+        );
+        await release(world, session);
+        expect((await parkedOf(world, intentId)).id).toBe(next.id);
+        await onStore(world, (store) =>
+          runReportStage(
+            store,
+            newer.reportId,
+            "review",
+            "returned",
+            "One more: the 403.",
+          ),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const last = lastPrompt(world, session);
+        expect(splitKind(last)).toBe("worker-session-resume");
+        expect(countOf(last, "VERDICT ON ")).toBe(1);
+        expect(last).toContain(
+          `VERDICT ON YOUR REPORT ${newer.reportId}: returned by the reviewer`,
+        );
+        expect(last).not.toContain(`REPORT ${reportId}:`);
+        expect(last).not.toContain(VERDICT_TOLD_AGAIN_OWN);
+        await release(world, session);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a woken worker whose session is lost after the verdict reached it is told the verdict again when its session is reopened (Resume), as a repeat: 'bit gave you this verdict before'; and it is told its session went, not that bit's server stopped (F6c fix 1, L1 and n1)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId))[1];
+        if (woken === undefined) throw new Error("no woken attempt");
+        // Its process is gone mid-turn: the harness has no outcome to give.
+        world.fake.session(started.harnessSessionId).outcome =
+          undefined as never;
+        await release(world, started.harnessSessionId);
+        const open = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        expect(open?.status).toBe("open");
+        const lost = (await attemptsOf(world, intentId))[1];
+        expect([lost?.status, lost?.parked_at]).toEqual(["uncertain", null]);
+        expect(
+          await onStore(world, (store) => store.attemptSettledBy(woken.id)),
+        ).toBe("supervisor");
+
+        const resumed = await resumedOk(world, intentId, woken.id);
+        expect(resumed.harnessSessionId).toBe(started.harnessSessionId);
+        const opening = lastPrompt(world, started.harnessSessionId);
+        expect(splitKind(opening)).toBe("worker-session-resume");
+        expect(opening).toContain(
+          `VERDICT ON YOUR REPORT ${reportId}: returned by the reviewer · return 1 of 3.\n${VERDICT_TOLD_AGAIN_OWN}\nWhat to do now: The reviewer returned it with the notes below.`,
+        );
+        expect(opening).toContain(`The notes, in full:\n${RETURN_NOTES}`);
+        expect(countOf(opening, "VERDICT ON ")).toBe(1);
+        // n1: only its session went.
+        expect(opening).toContain(
+          "your session stopped answering while you worked — its process ended, or its harness could not be reached — and bit did not learn how your last turn ended; bit's server did not stop, and has now reopened the session",
+        );
+        expect(opening).not.toContain("bit's server stopped");
+        // The wake's record is unchanged: it was delivered once, to the woken attempt.
+        expect(await wakesOf(world)).toEqual([
+          {
+            reportId,
+            verdict: "returned",
+            deliveredTo: woken.id,
+            deliveredBy: "wake",
+          },
+        ]);
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a woken worker that ends its turn without acting leaves the chain with nothing to derive, and the intent's history says which report and verdict nobody took up — not that nothing was recorded; the worker the operator then runs is told the verdict (F6c fix 1, L1 and n4)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        // It reads the verdict and ends its turn: no new report, no end_attempt.
+        await release(world, started.harnessSessionId);
+        const open = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        expect(open?.status).toBe("open");
+        expect((await chainKinds(world, intentId)).at(-1)).toBe(
+          "intent.chain.no_result",
+        );
+        const history = await historyOf(world, intentId);
+        expect(history).toContain(
+          `Its last worker ended with no outcome to derive: its report ${reportId} was returned, and no worker took the verdict up. It is open again. The next worker you start on it is told the verdict with its first message.`,
+        );
+        expect(history.join("\n")).not.toContain("nothing was recorded");
+        // The operator runs it again: a fresh worker, told the verdict that still stands.
+        const run = await startsIn(world, intentId);
+        if (run._tag === "Failure") throw new Error(run.failure.detail);
+        const opening = lastPrompt(world, run.success.harnessSessionId);
+        expect(splitKind(opening)).toBe("worker-attempt");
+        expect(opening).toContain(
+          `VERDICT ON REPORT ${reportId}: returned by the reviewer · return 1 of 3.\nAn earlier worker on this intent submitted it. ${VERDICT_TOLD_AGAIN_BECAUSE}`,
+        );
+        expect(opening).toContain(`The notes, in full:\n${RETURN_NOTES}`);
+        expect(countOf(opening, "VERDICT ON ")).toBe(1);
+        await release(world, run.success.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("after its goal ended, an intent whose parked worker's report is then returned does not say nothing was recorded: its history names the report and the verdict nobody took up, and promises no next worker (F6c fix 1, n4)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          Effect.asVoid(
+            store.endGoal(HOST, {
+              operationId: "op-end",
+              goalId: "goal-1",
+              status: "ended",
+              endedBy: "operator",
+              reason: "",
+            }),
+          ),
+        );
+        await world.run(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.endGoalSessions({ targetId: TARGET, goalId: "goal-1" }),
+          ),
+        );
+        await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        // The review still records its verdict; nobody is left to wake.
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("not_due");
+        await afterTriage(world, intentId);
+        const kinds = await until(
+          () => chainKinds(world, intentId),
+          (found) => found.at(-1) !== "intent.chain.triage_pending",
+        );
+        expect(kinds.at(-1)).toBe("intent.chain.no_result");
+        const history = await historyOf(world, intentId);
+        expect(history).toContain(
+          `Its last worker ended with no outcome to derive: its report ${reportId} was returned, and no worker took the verdict up. It is open again.`,
+        );
+        expect(history.join("\n")).not.toContain("nothing was recorded");
+        expect(history.join("\n")).not.toContain("The next worker you start");
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("an intent that completed takes its report's verdict with it: after a Reopen the fresh worker's opening names no verdict of the earlier life (F6c fix 1, L1)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId))[1];
+        if (woken === undefined) throw new Error("no woken attempt");
+        // The woken worker gives the claim up: it ends Negative, and the intent completes.
+        const caller = await callerOf(world, woken.id);
+        const ended = await onStore(world, (store) =>
+          Effect.result(
+            store.recordAttemptEnd(caller, {
+              operationId: `end-${woken.id}`,
+              verdict: "negative",
+              findingResult: "markers_absent",
+              reason: "The reviewer is right: 185 shows B's own data.",
+              handoffSummary: SUMMARY,
+            }),
+          ),
+        );
+        expect(
+          ended._tag === "Failure" ? ended.failure : undefined,
+        ).toBeUndefined();
+        await announceEnd(world, woken.id);
+        const done = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        expect(done?.status).toBe("completed_negative");
+        await Bun.sleep(5);
+        await onStore(world, (store) => store.reopenIntent(HOST, intentId));
+        const run = await startsIn(world, intentId);
+        if (run._tag === "Failure") throw new Error(run.failure.detail);
+        const opening = lastPrompt(world, run.success.harnessSessionId);
+        expect(opening).not.toContain("VERDICT ON ");
+        expect(opening).not.toContain(reportId);
+        await release(world, run.success.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a wake that cannot start for a cause that may pass — its harness does not answer — leaves the worker parked, says why once in the intent's history and on the page, and goes through when it is tried again (F6c fix 1, L2)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        const parked = await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        // Due, and nothing known to stand in the way: the page gives no reason yet.
+        const due = (await viewOf(world, intentId)).parked;
+        expect([due?.wakeDue, due?.wakeHeldBy]).toEqual([true, undefined]);
+        world.fake.knobs.failCreate = true;
+        expect(await wakeOf(world, intentId)).toBe("waiting");
+        // Still parked, the claim still its own, the verdict still owed.
+        const held = await intentOf(world, intentId);
+        expect([held?.status, held?.claimedByAttemptId]).toEqual([
+          "claimed",
+          started.attemptId,
+        ]);
+        expect((await wakesOf(world))[0]?.deliveredTo).toBeNull();
+        expect(await onStore(world, (store) => store.wakesDue())).toHaveLength(
+          1,
+        );
+        const waits = await wakeWaitsOf(world, intentId);
+        expect(waits).toHaveLength(1);
+        const payload = waits[0]?.payload as {
+          attemptId: string;
+          reason: string;
+          detail: string;
+          reports: string[];
+        };
+        expect([payload.attemptId, payload.reports]).toEqual([
+          started.attemptId,
+          [reportId],
+        ]);
+        expect(payload.reason).not.toBe("target_at_capacity");
+        expect(payload.detail).not.toBe("");
+        // The page says the actual reason, and not "a place".
+        const view = (await viewOf(world, intentId)).parked;
+        expect(view).toEqual({
+          attemptId: started.attemptId,
+          reportId,
+          with: "reviewer",
+          wakeDue: true,
+          wakeHeldBy: { reason: "could_not_start", detail: payload.detail },
+          since: parked.parked_at ?? 0,
+        });
+        const line = (await historyOf(world, intentId)).find((each) =>
+          each.startsWith("bit could not wake its parked worker"),
+        );
+        expect(line).toStartWith(
+          "bit could not wake its parked worker with the verdict yet: ",
+        );
+        expect(line).toEndWith(" It tries again by itself.");
+        // Tried again while the harness is still down: the same sentence is not written
+        // a second time.
+        expect(await wakeOf(world, intentId)).toBe("waiting");
+        expect(await wakeWaitsOf(world, intentId)).toHaveLength(1);
+        // Each try that reached the harness left its own failed row, as any start that
+        // fails after its row is written does (fix 2, M-1); the claim went back each time.
+        expect(
+          (await attemptsOf(world, intentId)).map((row) => row.status),
+        ).toEqual(["succeeded", "failed", "failed"]);
+        expect((await intentOf(world, intentId))?.claimedByAttemptId).toBe(
+          started.attemptId,
+        );
+        // The harness answers again: the retry wakes it, in its own session.
+        world.fake.knobs.failCreate = false;
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId)).at(-1);
+        expect(woken?.continues_attempt_id).toBe(started.attemptId);
+        expect(woken?.harness_session_id).toBe(started.harnessSessionId);
+        expect((await wakesOf(world))[0]).toMatchObject({
+          deliveredTo: woken?.id ?? "none",
+          deliveredBy: "wake",
+        });
+        expect((await viewOf(world, intentId)).parked).toBeUndefined();
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a wake with no place under Run at most says so on the page, and writes no 'could not wake' line: the place is the reason (F6c fix 1, L2)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          Effect.gen(function* () {
+            yield* store.saveTargetRunLimit(TARGET, 1);
+            yield* store.addIntent(HOST, {
+              operationId: "op-int-other",
+              goalId: "goal-1",
+              intentId: "int-other",
+              question: "Is the export route rate limited?",
+              anchorObservationIds: [],
+              addressesDimension: null,
+            });
+          }),
+        );
+        const other = await startsIn(world, "int-other");
+        if (other._tag === "Failure") throw new Error(other.failure.detail);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect((await viewOf(world, intentId)).parked?.wakeHeldBy).toEqual({
+          reason: "no_place",
+        });
+        expect(await wakeOf(world, intentId)).toBe("no_place");
+        expect(await wakeWaitsOf(world, intentId)).toEqual([]);
+        expect((await viewOf(world, intentId)).parked?.wakeHeldBy).toEqual({
+          reason: "no_place",
+        });
+        await observe(world, other.success.attemptId, "negative");
+        await release(world, other.success.harnessSessionId);
+        await until(
+          () => intentOf(world, "int-other"),
+          (intent) => intent?.status !== "claimed",
+        );
+        await until(runningOf.bind(null, world), (runs) => runs.length === 0);
+        expect((await viewOf(world, intentId)).parked?.wakeHeldBy).toBe(
+          undefined,
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test.each([
+      ["returned", "open"],
+      ["accepted", "completed_positive"],
+    ] as const)(
+      "a wake that can never start — its worker definition is gone from the target's set — does not wait for ever: on a %s report the claim is let go and the intent is %s (F6c fix 1, L2)",
+      async (verdict, status) => {
+        const world = newWorld();
+        try {
+          world.fake.knobs.reopenable = true;
+          const { intentId, started, reportId } =
+            await reportUnderReview(world);
+          await release(world, started.harnessSessionId);
+          await parkedOf(world, intentId);
+          await onStore(world, (store) =>
+            verdict === "returned"
+              ? runReportStage(
+                  store,
+                  reportId,
+                  "review",
+                  "returned",
+                  RETURN_NOTES,
+                )
+              : runReportStage(store, reportId, "review", "accepted"),
+          );
+          // Its definition was removed while it was parked: no retry brings it back.
+          setWorker(world, intentId, { definitionId: "no-such-worker" });
+          expect(await wakeOf(world, intentId)).toBe("released");
+          expect((await intentOf(world, intentId))?.status).toBe(status);
+          expect((await attemptsOf(world, intentId)).length).toBe(1);
+          expect(await wakeWaitsOf(world, intentId)).toEqual([]);
+          expect(await wakeOf(world, intentId)).toBe("not_due");
+          const view = await viewOf(world, intentId);
+          expect(view.parked).toBeUndefined();
+          if (verdict === "returned") {
+            // Open for the operator, the verdict still owed to the worker they start.
+            expect((await chainKinds(world, intentId)).at(-1)).toBe(
+              "intent.chain.paused",
+            );
+            const line = (await historyOf(world, intentId)).find((each) =>
+              each.startsWith("The chain stopped: its worker was parked"),
+            );
+            expect(line).toContain("no-such-worker");
+            expect(line).toEndWith(
+              "The worker you start is told the verdict with its first message.",
+            );
+            expect(view.reports?.[0]).toMatchObject({
+              reportId,
+              toldAttempt: null,
+              verdictOwed: true,
+            });
+            setWorker(world, intentId, {});
+            const run = await startsIn(world, intentId);
+            if (run._tag === "Failure") throw new Error(run.failure.detail);
+            const opening = lastPrompt(world, run.success.harnessSessionId);
+            expect(opening).toContain(
+              `VERDICT ON REPORT ${reportId}: returned by the reviewer · return 1 of 3.\nAn earlier worker on this intent submitted it. No worker was waiting for the verdict, so you are told in its place.`,
+            );
+            expect(countOf(opening, "VERDICT ON ")).toBe(1);
+            await release(world, run.success.harnessSessionId);
+          } else {
+            expect(
+              (
+                await onStore(world, (store) => store.findingSummaries(TARGET))
+              ).map((each) => each.findingId),
+            ).toEqual(["F-1"]);
+            // The history says its worker was not told, and why (F6c fix 1, n7).
+            const done = (await historyOf(world, intentId)).at(-1) ?? "";
+            expect(done).toStartWith(
+              `Completed · Positive: its outcome derived from its observations; every worker session was ended. Its parked worker was not woken with the verdict on ${reportId} (accepted): it could not be started (`,
+            );
+            expect(done).toContain("no-such-worker");
+            expect(done).toEndWith(
+              "). The acceptance completed the intent all the same; the worker had only its own end left to give.",
+            );
+          }
+        } finally {
+          await world.runtime.dispose();
+        }
+      },
+    );
+
+    test("an accepted report whose parked session will not reopen starts no fresh worker — the acceptance completes the intent — and the history says the worker was not woken, and why; a woken worker's completion says no such thing (F6c fix 1, n7)", async () => {
+      const world = newWorld();
+      try {
+        // The fake harness does not hold the session any more (`reopenable` stays false).
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "accepted"),
+        );
+        expect(await wakeOf(world, intentId)).toBe("released");
+        expect((await intentOf(world, intentId))?.status).toBe(
+          "completed_positive",
+        );
+        // No fresh worker, and no attempt row for the start that was refused.
+        expect((await attemptsOf(world, intentId)).length).toBe(1);
+        const history = await historyOf(world, intentId);
+        const done = history.at(-1) ?? "";
+        expect(done).toStartWith(
+          `Completed · Positive: its outcome derived from its observations; every worker session was ended. Its parked worker was not woken with the verdict on ${reportId} (accepted): it could not be started (`,
+        );
+        // Why: the harness's own words for a session it no longer holds.
+        const why = done.slice(
+          done.indexOf("it could not be started (") +
+            "it could not be started (".length,
+          done.lastIndexOf("). The acceptance completed"),
+        );
+        expect(why.length).toBeGreaterThan(10);
+        expect(why).toContain(started.harnessSessionId);
+        expect(countOf(history.join("\n"), "was not woken")).toBe(1);
+      } finally {
+        await world.runtime.dispose();
+      }
+
+      // Woken in its own session, the completion has nothing to add.
+      const woken = newWorld();
+      try {
+        woken.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(woken);
+        await release(woken, started.harnessSessionId);
+        await parkedOf(woken, intentId);
+        await onStore(woken, (store) =>
+          runReportStage(store, reportId, "review", "accepted"),
+        );
+        expect(await wakeOf(woken, intentId)).toBe("woken");
+        await release(woken, started.harnessSessionId);
+        await until(
+          () => intentOf(woken, intentId),
+          (intent) => intent?.status === "completed_positive",
+        );
+        expect((await historyOf(woken, intentId)).at(-1)).toBe(
+          "Completed · Positive: its outcome derived from its observations; every worker session was ended.",
+        );
+      } finally {
+        await woken.runtime.dispose();
+      }
+    });
+
+    test("a second worker that ends its own attempt while the first worker's report is still checked is not parked: an ended attempt is done, so its end stands, the report holds the intent open, and nobody is woken into a session whose attempt has ended (F6c review 1, L3)", async () => {
+      const world = newWorld();
+      try {
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        // The operator stops the parked worker and puts another on the intent.
+        await stopParkedOf(world, started.attemptId, "Try another worker.");
+        await until(
+          () => chainKinds(world, intentId),
+          (kinds) => kinds.includes("intent.chain.triage_pending"),
+        );
+        const second = await world.run(
+          Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
+        );
+        // The report in flight is not its session's, so its own end is taken.
+        const caller = await callerOf(world, second.attemptId);
+        const ended = await onStore(world, (store) =>
+          Effect.result(
+            store.recordAttemptEnd(caller, {
+              operationId: `end-${second.attemptId}`,
+              verdict: "inconclusive",
+              inconclusiveReason: "out_of_time",
+              findingResult: "inconclusive",
+              reason: `Report ${reportId} is still with the reviewer.`,
+              handoffSummary: SUMMARY,
+            }),
+          ),
+        );
+        expect(
+          ended._tag === "Failure" ? ended.failure : undefined,
+        ).toBeUndefined();
+        await announceEnd(world, second.attemptId);
+        const open = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        expect(open?.status).toBe("open");
+        const row = (await attemptsOf(world, intentId))[1];
+        expect([row?.id, row?.parked_at, row?.end_verdict]).toEqual([
+          second.attemptId,
+          null,
+          "inconclusive",
+        ]);
+        expect(
+          (await chainKinds(world, intentId)).filter(
+            (kind) => kind === "intent.chain.parked",
+          ),
+        ).toHaveLength(1);
+        expect((await viewOf(world, intentId)).parked).toBeUndefined();
+        // The verdict comes in: no attempt is parked, so there is nobody to wake.
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "accepted"),
+        );
+        expect(await onStore(world, (store) => store.wakesDue())).toEqual([]);
+        expect(await wakeOf(world, intentId)).toBe("not_due");
+        await afterTriage(world, intentId);
+        const done = await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "open",
+        );
+        expect(done?.status).toBe("completed_positive");
+        expect((await attemptsOf(world, intentId)).length).toBe(2);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a fact approved while a worker is parked does not reach the woken attempt: it carries the parked attempt on, in a session that still holds the old system prompt, so it keeps that attempt's facts revision (F6c review 1, L3)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        const parked = await parkedOf(world, intentId);
+        expect(parked.facts_revision).toBe(0);
+        // Approved while it waits for its verdict.
+        await onStore(world, (store) => store.writeFact(TARGET, "FACT ONE."));
+        expect(
+          await onStore(world, (store) => store.factsRevision(TARGET)),
+        ).toBe(1);
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const woken = (await attemptsOf(world, intentId))[1];
+        expect(woken?.continues_attempt_id).toBe(started.attemptId);
+        expect(woken?.facts_revision).toBe(0);
+        const prompt = idsOut(
+          world.fake.session(started.harnessSessionId).systemPrompt ?? "",
+        );
+        expect(prompt).toContain(bodiesBlock([], 0));
+        expect(prompt).not.toContain("FACT ONE.");
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("a worker whose session is lost while its report is checked is parked all the same, and neither the history nor its wake says its turn ended: the session went, and bit's server did not stop (F6c fix 1, n1)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        // Its process dies while the report is with the reviewer.
+        world.fake.session(started.harnessSessionId).outcome =
+          undefined as never;
+        await release(world, started.harnessSessionId);
+        const parked = await parkedOf(world, intentId);
+        expect(parked.status).toBe("uncertain");
+        const history = await historyOf(world, intentId);
+        expect(history).toContain(
+          `Worker 1's session ended without bit learning how its last turn went, while its report ${reportId} is being checked. bit parked the attempt: it keeps the intent, takes no place under Run at most, and bit wakes its session with the verdict.`,
+        );
+        expect(history.join("\n")).not.toContain("turn ended while");
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        const opening = lastPrompt(world, started.harnessSessionId);
+        expect(opening).toContain(
+          "your session stopped answering while your report was being checked — its process ended, or its harness could not be reached — and bit did not learn how your last turn ended, so bit parked the attempt; the verdict is in now, and bit has reopened the session to give it to you",
+        );
+        expect(opening).not.toContain("bit's server stopped");
+        expect(opening).not.toContain("your turn ended while your report");
+        expect(opening).toContain(
+          `VERDICT ON YOUR REPORT ${reportId}: returned by the reviewer · return 1 of 3.`,
+        );
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
+    test("Stop on a parked worker that was already stopped, and on one bit woke meanwhile, has words that fit: neither is 'nothing running that the server stopped' (F6c fix 1, n3)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        const wordsFor = async (attemptId: string) => {
+          const row = (await attemptsOf(world, intentId)).find(
+            (each) => each.id === attemptId,
+          );
+          const intent = await intentOf(world, intentId);
+          if (row === undefined || intent === undefined)
+            throw new Error("no row");
+          return parkedStopRefusal(row, intent);
+        };
+        // Parked, and not stopped: were a stop to fail now, it says so.
+        expect(await wordsFor(started.attemptId)).toStartWith(
+          "This worker is parked, and bit could not record its stop just now.",
+        );
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("woken");
+        // Woken: a Stop aimed at the parked attempt finds it parked no more.
+        expect(await stopParkedOf(world, started.attemptId)).toBeUndefined();
+        expect(await wordsFor(started.attemptId)).toBe(
+          `This worker is no longer parked: bit woke its session meanwhile, or its intent was handed on. Nothing was stopped under ${started.attemptId}. If a worker of the intent runs now, stop that one.`,
+        );
+        // The woken attempt was never parked: the running-attempt answer stands.
+        const woken = (await attemptsOf(world, intentId))[1];
+        expect(await wordsFor(woken?.id ?? "")).toBeUndefined();
+        await release(world, started.harnessSessionId);
+      } finally {
+        await world.runtime.dispose();
       }
     });
   });

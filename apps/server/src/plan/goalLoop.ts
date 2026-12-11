@@ -42,7 +42,8 @@
  * since they share its cap. It runs when an intent becomes open, when a run of the target
  * ends, when an intent completes, when a goal's settings or status or the target's cap
  * change, when a start that never ran gives its place back (goal port D1), on a heartbeat,
- * when a round ends, and once after the startup sweep. Each runs in a
+ * when a round ends, once after the startup sweep — and on the wake retry timer, while a
+ * parked worker's wake could not start (F6c fix 1, L2; `WAKE_RETRY_MS`). Each runs in a
  * fiber of its own in the loop's scope — never inline in a heartbeat or a signal's fiber
  * (B1 review L3) — and one target's checks never overlap: a check asked for while one runs
  * makes that one run once more, so two racing checks never start two attempts past a cap.
@@ -76,6 +77,20 @@ export const HEARTBEAT_MS = 600_000;
 
 /** How long a trigger waits for others to join it: triggers close together give one round. */
 export const DEBOUNCE_MS = 2_000;
+
+/**
+ * How soon a wake that could not start is tried again (F6c fix 1, L2), and the longest it
+ * waits between two tries: the delay doubles from the first to the second while the wake
+ * keeps waiting. A timer of its own, per target — not the heartbeat, which only a goal
+ * that plans by itself has.
+ *
+ * Five minutes at the longest, not one: a try that reaches the harness and fails there
+ * leaves a failed attempt row on the intent, as any start does, so an outage of an hour
+ * writes about a dozen rows after the first few, not sixty. Any other check of the target
+ * — a run ending, a goal resumed — still tries the wake at once.
+ */
+export const WAKE_RETRY_MS = 5_000;
+export const WAKE_RETRY_MAX_MS = 300_000;
 
 /** One goal, as the loop keys it. */
 const goalKey = (targetId: string, goalId: string): string =>
@@ -123,6 +138,9 @@ export class GoalLoop extends Context.Service<
   static readonly layer = (options?: {
     readonly heartbeatMs?: number | undefined;
     readonly debounceMs?: number | undefined;
+    /** The wake retry's first and longest delay ({@link WAKE_RETRY_MS}), for tests. */
+    readonly wakeRetryMs?: number | undefined;
+    readonly wakeRetryMaxMs?: number | undefined;
     /** Where a target with no folder of its own runs, as Run this intent uses. */
     readonly workspaceRoot?: string | undefined;
   }): Layer.Layer<
@@ -140,6 +158,11 @@ export class GoalLoop extends Context.Service<
       Effect.gen(function* () {
         const heartbeatMs = options?.heartbeatMs ?? HEARTBEAT_MS;
         const debounceMs = options?.debounceMs ?? DEBOUNCE_MS;
+        const wakeRetryMs = options?.wakeRetryMs ?? WAKE_RETRY_MS;
+        const wakeRetryMaxMs = Math.max(
+          wakeRetryMs,
+          options?.wakeRetryMaxMs ?? WAKE_RETRY_MAX_MS,
+        );
         const signals = yield* LoopSignals;
         const opener = yield* RoundOpener;
         const planner = yield* PlanSupervisor;
@@ -153,6 +176,9 @@ export class GoalLoop extends Context.Service<
         const layerScope = yield* Effect.scope;
         const heartbeats = yield* FiberMap.make<string, void, never>();
         const debounces = yield* FiberMap.make<string, void, never>();
+        /** A target's wake retry timer, and the delay its next arming takes (L2). */
+        const wakeRetries = yield* FiberMap.make<string, void, never>();
+        const wakeRetryDelay = new Map<string, number>();
         const pending = new Map<string, Pending>();
         /**
          * The target whose dispatch check is running, and whether another was asked for
@@ -466,34 +492,44 @@ export class GoalLoop extends Context.Service<
               ),
             );
             const woken = new Set<string>();
-            for (const wake of due) {
-              if (woken.has(wake.intentId)) continue;
-              woken.add(wake.intentId);
-              if (targetSlots <= 0) return;
-              // No place under its goal's cap — or no goal that runs: a paused goal has
-              // no places at all.
-              if ((goalSlots.get(wake.goalId) ?? 0) <= 0) continue;
-              const outcome = yield* runs.wake({
-                ...placed,
-                intentId: wake.intentId,
-              });
-              yield* Effect.logInfo(
-                "the goal loop delivered a parked worker's verdict",
-                {
-                  targetId,
-                  goalId: wake.goalId,
+            /** A wake that could not start, though it had a place: tried again (L2). */
+            let wakeWaits = false;
+            const room = yield* Effect.gen(function* () {
+              for (const wake of due) {
+                if (woken.has(wake.intentId)) continue;
+                woken.add(wake.intentId);
+                if (targetSlots <= 0) return false;
+                // No place under its goal's cap — or no goal that runs: a paused goal has
+                // no places at all.
+                if ((goalSlots.get(wake.goalId) ?? 0) <= 0) continue;
+                const outcome = yield* runs.wake({
+                  ...placed,
                   intentId: wake.intentId,
-                  reportId: wake.reportId,
-                  outcome,
-                },
-              );
-              if (outcome === "no_place") return;
-              if (outcome !== "woken") continue;
-              targetSlots -= 1;
-              goalSlots.set(wake.goalId, (goalSlots.get(wake.goalId) ?? 0) - 1);
-              busy.all.add(wake.intentId);
-            }
-            if (targetSlots <= 0) return;
+                });
+                yield* Effect.logInfo(
+                  "the goal loop delivered a parked worker's verdict",
+                  {
+                    targetId,
+                    goalId: wake.goalId,
+                    intentId: wake.intentId,
+                    reportId: wake.reportId,
+                    outcome,
+                  },
+                );
+                if (outcome === "no_place") return false;
+                if (outcome === "waiting") wakeWaits = true;
+                if (outcome !== "woken") continue;
+                targetSlots -= 1;
+                goalSlots.set(
+                  wake.goalId,
+                  (goalSlots.get(wake.goalId) ?? 0) - 1,
+                );
+                busy.all.add(wake.intentId);
+              }
+              return true;
+            });
+            yield* retryWakes(targetId, wakeWaits);
+            if (!room || targetSlots <= 0) return;
             const waiting: {
               readonly goalId: string;
               readonly intentId: string;
@@ -598,6 +634,32 @@ export class GoalLoop extends Context.Service<
               }),
             ),
           );
+
+        /**
+         * Arms a target's wake retry, or clears it (F6c fix 1, L2). A wake answered
+         * `waiting` had a place and still could not start — its harness did not answer,
+         * the store could not be read, its chain was busy — and nothing else may ever ask
+         * for this target's check again: a goal planned by hand has no heartbeat. So the
+         * check is asked for again after a delay that doubles up to the longest one, for
+         * as long as a wake waits. A place that is missing is not retried here: the run
+         * that frees it asks for the check.
+         */
+        const retryWakes = (targetId: string, waiting: boolean) =>
+          Effect.suspend(() => {
+            if (!waiting) {
+              wakeRetryDelay.delete(targetId);
+              return FiberMap.remove(wakeRetries, targetId);
+            }
+            const delay = wakeRetryDelay.get(targetId) ?? wakeRetryMs;
+            wakeRetryDelay.set(targetId, Math.min(delay * 2, wakeRetryMaxMs));
+            return Effect.asVoid(
+              FiberMap.run(
+                wakeRetries,
+                targetId,
+                Effect.andThen(Effect.sleep(delay), requestCheck(targetId)),
+              ),
+            );
+          });
 
         /**
          * Asks for a dispatch check of a target, in a fiber of its own in the loop's scope

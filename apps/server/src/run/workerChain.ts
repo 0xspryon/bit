@@ -184,6 +184,7 @@ export const handoffOutcomeOf = (
     Partial<
       Pick<
         AttemptRow,
+        | "id"
         | "stopped_by"
         | "end_at"
         | "end_verdict"
@@ -193,6 +194,8 @@ export const handoffOutcomeOf = (
       >
     >,
   outcomes: readonly string[],
+  /** The attempts that submitted the intent's reports (findings loop F6c), by id. */
+  reportsBy: readonly string[] = [],
 ): HandoffAttemptOutcome => {
   if (attempt.stopped_at !== null)
     return attempt.stopped_by === "planner"
@@ -207,6 +210,12 @@ export const handoffOutcomeOf = (
   if (attempt.status === "failed") return "in an error";
   if (attempt.status === "uncertain" || attempt.status === "interrupted")
     return "with its outcome uncertain";
+  // It submitted a report and gave no verdict of its own (F6c fix 1, L4): its turn ended
+  // while the report was checked. What it recorded is no verdict — it may be a positive —
+  // so the next worker is told what it did, never "negative". Its own report only: a later
+  // attempt of the intent that submitted none is told as before.
+  if (attempt.id !== undefined && reportsBy.includes(attempt.id))
+    return "with a report submitted, before it gave its own verdict on the intent";
   if (outcomes.length === 0) return "with no result recorded";
   if (outcomes.includes("inconclusive")) return "inconclusive";
   return "negative";

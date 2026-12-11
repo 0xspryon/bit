@@ -22,6 +22,8 @@ import {
   type MarkerResult,
 } from "@bit/contracts";
 
+import { END_ATTEMPT_DESCRIPTION } from "./tools";
+
 const MARKERS = withMarkerIds([
   { kind: "present", text: "alice's token returns account B's invoice" },
   { kind: "absent", text: "the response is 403 or 404" },
@@ -621,6 +623,18 @@ describe("no refusal about a result reads as 'end now'", () => {
     }
     expect(END_ATTEMPT_RESULT_LINES.join(" ")).toContain(
       "your reason cannot narrow it",
+    );
+  });
+
+  test("end_attempt's own description allows what bit allows: a Positive end on the intent's accepted report, whoever submitted it and with no positive observation of this attempt (F6c fix 1, n2)", () => {
+    const result = END_ATTEMPT_RESULT_LINES.join(" ").replace(/\s+/gu, " ");
+    expect(result).toContain(
+      "taken only once a report of your intent was accepted (submit_report, then await_report_verdict) — yours, or the one bit told you was accepted",
+    );
+    expect(result).not.toContain("a report of this attempt was accepted");
+    const description = END_ATTEMPT_DESCRIPTION.replace(/\s+/gu, " ");
+    expect(description).toContain(
+      "On a finding intent it needs an accepted report of the intent instead, and that report is enough: you may end positive on it with no positive observation of this attempt.",
     );
   });
 

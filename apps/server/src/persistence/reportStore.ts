@@ -50,6 +50,7 @@ import {
 import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
+import { INTENT_WORKER_PARKED_SQL } from "./parked";
 import { DatabaseError, asDatabaseError } from "./sql";
 import type { AttemptCaller, MutationError, StoredRowError } from "./store";
 
@@ -576,6 +577,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
   ) => Effect.Effect<readonly string[], DatabaseError>;
 }) {
   const sql = yield* SqlClient.SqlClient;
+  /** "This intent's worker is parked now" (`parked.ts`), over a row of `intents`. */
+  const PARKED = sql.literal(INTENT_WORKER_PARKED_SQL);
 
   const query = <A>(
     effect: Effect.Effect<A, unknown>,
@@ -1540,10 +1543,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
       ) VALUES (
         ${row.id}, ${row.target_id}, ${row.intent_id},
         COALESCE(
-          (SELECT attempts.id FROM intents
-            JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
-            WHERE intents.id = ${row.intent_id} AND intents.status = 'claimed'
-              AND attempts.parked_at IS NOT NULL AND attempts.status <> 'running'),
+          (SELECT intents.claimed_by_attempt_id FROM intents
+            WHERE intents.id = ${row.intent_id} AND ${PARKED}),
           ${row.attempt_id}),
         ${verdict}, ${at}
       )`;
@@ -1894,6 +1895,43 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
   );
 
   /**
+   * The verdict an intent's next worker has to know of whatever bit delivered before
+   * (F6c fix 1, L1), or `undefined`: the intent's **newest** report, when it was returned
+   * or dismissed and the intent has not completed since. A verdict counts as delivered
+   * once a harness took the message, and the worker that took it may have died before it
+   * acted — so every worker's opening on the intent names this report again, delivered or
+   * not.
+   *
+   * - Nothing newer was submitted: a later report means some worker already acted on it.
+   * - Not an acceptance: its intent completes on it, with or without a worker.
+   * - Not one from before the intent's last completion: a Reopen starts over.
+   */
+  const standingVerdictOfIntent = Effect.fn(
+    "ObservationStore.standingVerdictOfIntent",
+  )(function* (intentId: string) {
+    const rows = yield* query(
+      sql<{
+        id: string;
+        state: "returned" | "dismissed";
+      }>`SELECT reports.id, reports.state FROM report_submissions AS reports
+          WHERE reports.intent_id = ${intentId}
+            AND reports.state IN ('returned', 'dismissed')
+            AND reports.settled_at > COALESCE(
+              (SELECT MAX(recorded_at) FROM events
+                WHERE subject_id = ${intentId} AND kind = 'intent.completed'), 0)
+            AND NOT EXISTS (SELECT 1 FROM report_submissions AS newer
+              WHERE newer.intent_id = reports.intent_id
+                AND (newer.created_at > reports.created_at
+                  OR (newer.created_at = reports.created_at
+                    AND newer.id > reports.id)))
+          LIMIT 1`,
+    );
+    return rows[0] === undefined
+      ? undefined
+      : { reportId: rows[0].id, verdict: rows[0].state };
+  });
+
+  /**
    * Every wake of the target that is due (F6c): a verdict still owed whose intent is held
    * by a **parked** attempt — `parkedAttemptId` — oldest first. What the goal loop
    * delivers ahead of fresh starts, and what a restart finds.
@@ -1904,12 +1942,10 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
         Parameters<typeof owedWakeOf>[0] & { parked_attempt_id: string }
       >`SELECT wakes.report_id, wakes.target_id, wakes.intent_id, intents.goal_id,
           wakes.attempt_id, wakes.verdict, wakes.created_at,
-          attempts.id AS parked_attempt_id
+          intents.claimed_by_attempt_id AS parked_attempt_id
         FROM report_wakes AS wakes
         JOIN intents ON intents.id = wakes.intent_id
-        JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
-        WHERE intents.status = 'claimed' AND attempts.parked_at IS NOT NULL
-          AND attempts.status <> 'running' AND ${OWED}
+        WHERE ${PARKED} AND ${OWED}
         ORDER BY wakes.created_at, wakes.report_id`,
     );
     return rows.map((row) => ({
@@ -2048,6 +2084,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
     failReportStage,
     decideReport,
     owedWakesOfIntent,
+    standingVerdictOfIntent,
     reportWakesOfGoal,
     wakesDue,
     markWakesDelivered,

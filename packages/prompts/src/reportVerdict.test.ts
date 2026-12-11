@@ -10,6 +10,8 @@ import {
   REPORT_VERDICT_HEADING,
   RESUMED_SESSION_BRIEF,
   SUBMIT_REPORT_DESCRIPTION,
+  VERDICT_TOLD_AGAIN_BECAUSE,
+  VERDICT_TOLD_AGAIN_OWN,
   reportVerdictBlock,
   resumedSessionAttemptOf,
   resumedSessionMessage,
@@ -87,6 +89,54 @@ describe("the verdict block", () => {
     expect(block).not.toContain("YOUR REPORT");
   });
 
+  test("a verdict bit gave before and says again (F6c fix 1, L1): to its own session it says so, and to carry on if it already acted; to another worker it says who was told and why it is told too — the verdict, the next step and the notes are the same", () => {
+    const own = reportVerdictBlock([RETURNED], { own: true, again: true });
+    expect(own.split("\n")).toEqual([
+      "VERDICT ON YOUR REPORT rpt_1: returned by the reviewer · return 2 of 3.",
+      VERDICT_TOLD_AGAIN_OWN,
+      "What to do now: Fix what the notes below list and submit_report again under a new operation_id.",
+      "The notes, in full:",
+      "1. The report says B's session was used, and no proof shows B's cookie.",
+      "",
+      "2. Say which role B has.",
+    ]);
+    expect(VERDICT_TOLD_AGAIN_OWN).toContain(
+      "bit gave you this verdict before",
+    );
+    expect(VERDICT_TOLD_AGAIN_OWN).toContain(
+      "If you already acted on it, carry on from where you were.",
+    );
+    // Not a repeat: no such line.
+    expect(reportVerdictBlock([RETURNED], { own: true })).not.toContain(
+      VERDICT_TOLD_AGAIN_OWN,
+    );
+    expect(
+      reportVerdictBlock([RETURNED], { own: true, again: false }),
+    ).not.toContain(VERDICT_TOLD_AGAIN_OWN);
+
+    const other = reportVerdictBlock([RETURNED], {
+      own: false,
+      because: VERDICT_TOLD_AGAIN_BECAUSE,
+    });
+    expect(other.split("\n").slice(0, 3)).toEqual([
+      "VERDICT ON REPORT rpt_1: returned by the reviewer · return 2 of 3.",
+      "An earlier worker on this intent submitted it. bit gave this verdict to the worker before you, and no newer report followed, so you are told it too. You carry the report on: its proofs are in that worker's attempt folder, named in your task.",
+      "What to do now: Fix what the notes below list and submit_report again under a new operation_id.",
+    ]);
+    expect(other).toContain("2. Say which role B has.");
+  });
+
+  test("no verdicts, no block: an opening that carries none is not given an empty heading", () => {
+    expect(reportVerdictBlock([], { own: true })).toBe("");
+    expect(reportVerdictBlock([], { own: true, again: true })).toBe("");
+    expect(
+      reportVerdictBlock([], {
+        own: false,
+        because: VERDICT_TOLD_AGAIN_BECAUSE,
+      }),
+    ).toBe("");
+  });
+
   test("several verdicts are told one after another, each whole", () => {
     const block = reportVerdictBlock([RETURNED, DISMISSED], { own: true });
     expect(block.split("\n\n")).toHaveLength(3);
@@ -149,6 +199,32 @@ describe("where the verdict is told", () => {
     ).toBeGreaterThan(framing.indexOf("2. Say which role B has."));
     expect(framing).toContain("parked");
     expect(framing).not.toContain("the operator paused this goal");
+  });
+
+  test("a session that was lost, not ended: the woken worker is told its session went and that bit's server did not stop — never that the server stopped (F6c fix 1, n1)", () => {
+    const framingOf = (story: "session_lost" | "parked_session_lost") =>
+      splitBitMessage(
+        resumedSessionMessage(RESUMED_SESSION_BRIEF, {
+          attemptId: "att_new",
+          previousAttemptId: "att_old",
+          previousNumber: 1,
+          story,
+          uncertainCalls: [],
+          verdicts: reportVerdictBlock([RETURNED], { own: true }),
+        }),
+      )?.framing ?? "";
+    const parked = framingOf("parked_session_lost");
+    expect(parked).toContain(
+      "Until now you worked as attempt 1 (att_old); your session stopped answering while your report was being checked — its process ended, or its harness could not be reached — and bit did not learn how your last turn ended, so bit parked the attempt; the verdict is in now, and bit has reopened the session to give it to you",
+    );
+    const lost = framingOf("session_lost");
+    expect(lost).toContain(
+      "your session stopped answering while you worked — its process ended, or its harness could not be reached — and bit did not learn how your last turn ended; bit's server did not stop, and has now reopened the session",
+    );
+    for (const framing of [parked, lost]) {
+      expect(framing).not.toContain("bit's server stopped");
+      expect(framing).not.toContain("your turn ended while");
+    }
   });
 
   test("a verdict replaces the line about a report still under review: never both", () => {

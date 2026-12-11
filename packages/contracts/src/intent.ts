@@ -552,6 +552,23 @@ export const IntentParkedView = Schema.Struct({
    * for a place under "Run at most".
    */
   wakeDue: Schema.Boolean,
+  /**
+   * What holds a due wake back under a **running** goal (F6c fix 1, L2), so the page says
+   * the actual reason:
+   *
+   * - `no_place`: every place under the goal's or the target's "Run at most" is taken;
+   * - `could_not_start`: bit tried, and the wake could not start. `detail` is bit's
+   *   sentence for it, and bit tries again by itself on a timer.
+   *
+   * Absent when nothing holds it — bit wakes the worker at its next check — and while the
+   * wake is not due or the goal does not run (the goal's status says that).
+   */
+  wakeHeldBy: Schema.optionalKey(
+    Schema.Struct({
+      reason: Schema.Literals(["no_place", "could_not_start"]),
+      detail: Schema.optionalKey(Schema.String),
+    }),
+  ),
   since: EpochMillis,
 });
 export type IntentParkedView = typeof IntentParkedView.Type;
