@@ -1,6 +1,11 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
-import { isParkedNow, parkedStopRefusal } from "./parked";
+import {
+  INTENT_WORKER_PARKED_SQL,
+  isParkedNow,
+  parkedStopRefusal,
+} from "./parked";
 
 const attempt = (
   over: Partial<{
@@ -42,6 +47,61 @@ describe("parked now, said once (F6c fix 1, n5)", () => {
     // A Stop or the goal's end released the claim.
     expect(isParkedNow(attempt(), claimedBy(null, "open"))).toBe(false);
     expect(isParkedNow(attempt(), claimedBy("att-1", "open"))).toBe(false);
+  });
+
+  test("the SQL fragment and the helper are one rule: over every combination of the four columns they read, they give the same answer", () => {
+    // Only the columns the rule reads, under the names the stores' statements use; the
+    // stores' own tests run the fragment against the migrated schema.
+    const db = new Database(":memory:");
+    db.run(
+      "CREATE TABLE attempts (id TEXT PRIMARY KEY, parked_at INTEGER, status TEXT NOT NULL)",
+    );
+    db.run(
+      "CREATE TABLE intents (id TEXT PRIMARY KEY, status TEXT NOT NULL, claimed_by_attempt_id TEXT)",
+    );
+    const parkedInSql = db.query<{ parked: number }, []>(
+      `SELECT ${INTENT_WORKER_PARKED_SQL} AS parked FROM intents WHERE id = 'int-1'`,
+    );
+    const said: string[] = [];
+    for (const intentStatus of ["claimed", "open", "completed_positive"])
+      for (const holder of ["att-1", "att-2", null])
+        for (const parkedAt of [null, 5])
+          for (const status of [
+            "running",
+            "succeeded",
+            "failed",
+            "interrupted",
+            "uncertain",
+          ]) {
+            db.run("DELETE FROM intents");
+            db.run("DELETE FROM attempts");
+            db.run("INSERT INTO attempts VALUES ('att-1', ?, ?)", [
+              parkedAt,
+              status,
+            ]);
+            // Another attempt of the intent, never parked: the worker a wake started.
+            db.run("INSERT INTO attempts VALUES ('att-2', NULL, 'running')");
+            db.run("INSERT INTO intents VALUES ('int-1', ?, ?)", [
+              intentStatus,
+              holder,
+            ]);
+            const row = attempt({ parked_at: parkedAt, status });
+            const helper = isParkedNow(row, claimedBy(holder, intentStatus));
+            const sql = parkedInSql.get()?.parked === 1;
+            const combination = `${intentStatus}/${String(holder)}/${String(parkedAt)}/${status}`;
+            expect(`${combination}: ${String(sql)}`).toBe(
+              `${combination}: ${String(helper)}`,
+            );
+            if (sql) said.push(combination);
+          }
+    db.close();
+    // Parked in exactly these: claimed by the attempt itself, parked, and settled.
+    expect(said).toEqual([
+      "claimed/att-1/5/succeeded",
+      "claimed/att-1/5/failed",
+      "claimed/att-1/5/interrupted",
+      "claimed/att-1/5/uncertain",
+    ]);
   });
 });
 

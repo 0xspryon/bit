@@ -108,6 +108,8 @@ const makeWorld = (
   >();
   /** Wakes and fresh starts in the order the loop made them. */
   const order: string[] = [];
+  /** How many times the loop read the wakes that are due: once per check of the target. */
+  const checks = { count: 0 };
   let roundRefusal:
     { reason: PlanRefused["reason"]; detail: string } | undefined;
   let rounds = 0;
@@ -179,8 +181,9 @@ const makeWorld = (
         ),
       ),
     wakesDue: () =>
-      Effect.sync(() =>
-        Object.entries(goals).flatMap(([goalId, goal]) =>
+      Effect.sync(() => {
+        checks.count += 1;
+        return Object.entries(goals).flatMap(([goalId, goal]) =>
           goal.intents.flatMap((intent) =>
             intent.status === "claimed" &&
             intent.parked === true &&
@@ -199,8 +202,8 @@ const makeWorld = (
                 ]
               : [],
           ),
-        ),
-      ),
+        );
+      }),
     recordLoopRefusal: (input: {
       readonly goalId: string;
       readonly intentId?: string | undefined;
@@ -404,6 +407,7 @@ const makeWorld = (
     resumed,
     woken,
     wakeScript,
+    checks,
     order,
     refusals,
     running,
@@ -1633,8 +1637,11 @@ describe("a parked worker's wake", () => {
         world.wakeScript.delete("int-parked");
         yield* signal({ _tag: "goalChanged", targetId: TARGET, goalId: "g1" });
         expect(world.woken).toHaveLength(4);
+        // The 20 s retry that was armed is gone with it: no check comes that nobody asked for.
+        const checked = world.checks.count;
         yield* advance(10 * WAKE_RETRY_MAX_MS);
         expect(world.woken).toHaveLength(4);
+        expect(world.checks.count).toBe(checked);
         // Parked again, and waiting again: the first retry comes after 5 s, not 20.
         const intent = world.goals["g1"]?.intents[0];
         if (intent === undefined) throw new Error("no intent");
