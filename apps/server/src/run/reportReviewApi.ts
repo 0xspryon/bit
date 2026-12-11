@@ -5,6 +5,8 @@
  * supervisor, which imports the control plane, which builds those toolkits.
  */
 import {
+  MAX_REPORT_DISMISSALS,
+  MAX_REPORT_RETURNS,
   REPORT_VERDICT_HOLD_MS,
   ReportDecisionRefused,
   type ReportAwaitAnswer,
@@ -18,8 +20,12 @@ import type {
   ReportReceipt,
   ReportRefused,
   ReportSubmitInput,
+  StoredReport,
 } from "../persistence/reportStore";
 import type { AttemptCaller } from "../persistence/store";
+
+/** The folder name a worker exports its proofs into, inside its attempt folder. */
+export const PROOFS_FOLDER = "proofs";
 
 /** Every report id starts with it (`newReportId`): how the triager's tool tells one apart. */
 export const REPORT_ID_PREFIX = "rpt_";
@@ -56,6 +62,79 @@ export interface ReportVerdictAnswer {
   /** What to do now, in a sentence or two. */
   readonly next: string;
 }
+
+/**
+ * What a worker does when its wait ends without a verdict (findings loop F6c): end its
+ * turn, and not its attempt. One sentence for every such answer.
+ */
+export const STILL_REVIEWING_NEXT =
+  "End your turn now: stop, call no more tools, and do not call end_attempt — it is refused while your report is in flight. bit parks your attempt, keeps your intent for you, and wakes this same session with the verdict as its next message.";
+
+/** The words `await_report_verdict` answers a report with. */
+export const verdictAnswerOf = (
+  report: StoredReport,
+  dismissals: number,
+  /** Which return or dismissal of its session it is; null when it is neither. */
+  count: number | null = null,
+): ReportVerdictAnswer => {
+  const base = {
+    reportId: report.reportId,
+    state: report.state,
+    notes: report.verdictReason,
+    findingId: report.findingId,
+    count:
+      report.state === "returned" || report.state === "dismissed"
+        ? count
+        : null,
+  };
+  switch (report.state) {
+    case "accepted":
+      return {
+        ...base,
+        answer: "accepted",
+        next: report.needsOperator
+          ? `bit stored it as finding ${report.findingId ?? "?"}: returned ${String(MAX_REPORT_RETURNS)} times, it is kept for the operator to check, with the reviewer's last notes. End your attempt now with end_attempt, verdict "positive".`
+          : `bit stored it as finding ${report.findingId ?? "?"}. End your attempt now with end_attempt, verdict "positive" (finding_result "confirmed", or left out), and marker_results as your report gave them.`,
+      };
+    case "returned":
+      return {
+        ...base,
+        answer: "returned",
+        next: `${report.decidedBy === "operator" ? "The operator" : "The reviewer"} returned it with the notes below. Fix each point — export any missing proof into ${PROOFS_FOLDER}/ — and call submit_report again under a new operation_id.`,
+      };
+    case "dismissed":
+      return {
+        ...base,
+        answer: "dismissed",
+        next:
+          dismissals >= MAX_REPORT_DISMISSALS
+            ? `The triager found the cited requests do not show the marker results you gave, and this is dismissal ${String(dismissals)} of ${String(MAX_REPORT_DISMISSALS)}: end your attempt with end_attempt, verdict "inconclusive" and inconclusive_reason "triage_dismissed".`
+            : `The triager found the cited requests do not show the marker results you gave (dismissal ${String(dismissals)} of ${String(MAX_REPORT_DISMISSALS)}); its reason is below. Fix the evidence or the marker results and call submit_report again under a new operation_id.`,
+      };
+    /*
+     * No verdict yet (findings loop F6c): the worker ends its **turn**, not its attempt.
+     * Its attempt is parked — the intent stays its own — and bit wakes this same session
+     * with the verdict. A review that failed is the same to the worker, answered at once:
+     * the operator decides it, and the decision is what wakes it.
+     */
+    case "review_failed":
+      return {
+        ...base,
+        answer: "still_reviewing",
+        notes: null,
+        next: `No verdict yet: its ${report.stage === "triage" ? "triage" : "review"} could not be completed, so the operator decides it. ${STILL_REVIEWING_NEXT}`,
+      };
+    case "received":
+    case "triaging":
+    case "reviewing":
+      return {
+        ...base,
+        answer: "still_reviewing",
+        notes: null,
+        next: `No verdict yet: your report is still being ${report.state === "reviewing" ? "reviewed" : "triaged"}. ${STILL_REVIEWING_NEXT}`,
+      };
+  }
+};
 
 export class ReportReview extends Context.Service<
   ReportReview,

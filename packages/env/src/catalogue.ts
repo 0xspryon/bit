@@ -450,16 +450,16 @@ const TRIAGE_BUDGET_MS = entry<number, true>({
 
 /**
  * How long a worker's `await_report_verdict` holds before it answers "still reviewing"
- * (findings loop F6b-1). Below the limit either harness holds a silent tool call to when
- * bit's own raise is lost (300 s, measured for F4); a variable so a live check can measure
- * a longer hold without a build.
+ * (findings loop F6b-1; five minutes since F6c). After it the worker ends its turn and is
+ * parked until the verdict wakes it. A variable so a live check can shorten the hold
+ * without a build.
  */
 const REPORT_VERDICT_HOLD_MS = entry<number, true>({
   name: "REPORT_VERDICT_HOLD_MS",
   type: positiveInteger,
-  default: 120_000,
+  default: 300_000,
   description:
-    "How long a worker's wait for its report's verdict holds before it answers that the report is still under review, in milliseconds (two minutes).",
+    "How long a worker's wait for its report's verdict holds before it answers that the report is still under review, in milliseconds (five minutes). After it the worker ends its turn and its attempt is parked until the verdict wakes it.",
   secret: false,
   bitOnly: true,
 });

@@ -3818,6 +3818,50 @@ const reportPipeline = statements(
 );
 
 /**
+ * `0055`: **a worker parked on its report, and the verdict it is owed** (findings loop F6c).
+ *
+ * - **`attempts.parked_at`**: when the attempt's turn ended while a report of its intent was
+ *   still with the triager, the reviewer or the operator — or was settled with its verdict
+ *   not yet delivered — and its chain parked it: its session closed, the intent's claim
+ *   kept. An attempt **is parked** while this is set and it still holds its intent's claim;
+ *   the wake that hands the claim to its continuing attempt, a Stop or the goal's end is
+ *   what ends that, and none of them clears the column — it stays as the record that the
+ *   attempt was parked.
+ * - **`report_wakes`**: the verdict bit owes a worker, one row per settled report, written
+ *   in the transaction that settles it (the reviewer's or the triager's verdict, the
+ *   operator's Accept or Return; a Re-run is not a verdict). `attempt_id` is the attempt
+ *   owed it: the one parked on the intent when the verdict landed, else the one that
+ *   submitted the report. `delivered_at` is null until the verdict has reached a worker of
+ *   the intent — as the answer to its `await_report_verdict` (`await`), as the first
+ *   message of the session bit reopened for it (`wake`), or as the first message of a
+ *   fresh worker when that session could not be reopened or no worker was parked
+ *   (`fresh`) — and `delivered_to_attempt_id` says which attempt got it. A restart
+ *   delivers every row still undelivered whose intent is still held by a parked attempt.
+ *
+ * Reports settled before this migration get no row: they were told by the notice and the
+ * hand-off lines this slice removes, and nothing waits on them.
+ */
+const reportWakes = statements(
+  `ALTER TABLE attempts ADD COLUMN parked_at INTEGER`,
+  `CREATE TABLE report_wakes (
+    report_id TEXT PRIMARY KEY REFERENCES report_submissions(id),
+    target_id TEXT NOT NULL,
+    intent_id TEXT NOT NULL REFERENCES intents(id),
+    attempt_id TEXT NOT NULL REFERENCES attempts(id),
+    verdict TEXT NOT NULL CHECK (verdict IN ('accepted', 'returned', 'dismissed')),
+    created_at INTEGER NOT NULL,
+    delivered_at INTEGER,
+    delivered_to_attempt_id TEXT REFERENCES attempts(id),
+    delivered_by TEXT CHECK (delivered_by IS NULL OR delivered_by IN
+      ('await', 'wake', 'fresh')),
+    CHECK ((delivered_at IS NULL) = (delivered_by IS NULL)),
+    CHECK ((delivered_at IS NULL) = (delivered_to_attempt_id IS NULL))
+  )`,
+  `CREATE INDEX report_wakes_undelivered ON report_wakes (intent_id)
+     WHERE delivered_at IS NULL`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3890,6 +3934,7 @@ export const MIGRATIONS: Record<
   "0052_findings": findingsStore,
   "0053_report_reviewer_role": reportReviewerRole,
   "0054_report_pipeline": reportPipeline,
+  "0055_report_wakes": reportWakes,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

@@ -25,6 +25,7 @@ import {
   GOAL_CHAT_SENDER,
   PLANNER_SENDER,
   senderMessageOf,
+  toldVerdictOf,
   type BitMessageKind,
 } from "@bit/prompts";
 import type { LiveItem, RoundNarrationSource } from "@bit/contracts";
@@ -119,7 +120,14 @@ export const attemptUserEntries = (
         continue;
       }
       operatorNext = piece.messageKind === "operator-message";
-      if (operatorNext || OPENINGS.has(piece.messageKind)) continue;
+      if (operatorNext) continue;
+      if (OPENINGS.has(piece.messageKind)) {
+        // The verdict a fresh worker's opening told it in a parked worker's place
+        // (findings loop F6c): bit's own line, as a woken session's first message is.
+        const told = toldVerdictOf(piece.framing);
+        if (told !== undefined) push(entry, told, { as: "bit" }, keep);
+        continue;
+      }
       // A constraint notice (ST3c, item 14): the bubble the live stream drew, its change lines.
       const notice =
         piece.messageKind === "constraints-changed"

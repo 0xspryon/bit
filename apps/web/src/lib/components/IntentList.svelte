@@ -50,6 +50,8 @@
     intentKindChip,
     sideQuestMark,
     intentKindStatusLabel,
+    parkedRowWords,
+    PARKED_NO_START,
     intentNotConfirmed,
     type IntentAction,
   } from "../goalFormat";
@@ -666,7 +668,15 @@
                   status={intent.status}
                   words={intentKindStatusLabel(intent)}
                   notConfirmed={intentNotConfirmed(intent)}
+                  parked={intent.parked !== undefined}
                 />
+                {#if intent.parked !== undefined}
+                  <!-- Its worker is parked on a report (findings loop F6c): what it
+                       waits for. It wraps, as the kind's result does. -->
+                  <span class="aside wraps" data-parked={intent.parked.with}
+                    >{parkedRowWords(intent.parked, goal?.status)}</span
+                  >
+                {/if}
                 {#if intentKindAside(intent) !== undefined}
                   <!-- How strong the result is: "markers absent · 2 workers". It wraps
                        rather than being cut (F5 review 1, N1): at 1280 px "precondition
@@ -741,14 +751,30 @@
                     triggerClass="row-menu"
                     align="end"
                     width={240}
-                    items={actions.map((action) => ({
-                      id: action,
-                      label: intentActionLabel(
-                        action,
-                        resumeWorkerIndex(intent, resumable),
-                        intent.status,
-                      ),
-                    }))}
+                    items={[
+                      ...actions.map((action) => ({
+                        id: action,
+                        label: intentActionLabel(
+                          action,
+                          resumeWorkerIndex(intent, resumable),
+                          intent.status,
+                        ),
+                      })),
+                      // Parked (findings loop F6c §8): Run is shown, off, with why — a
+                      // second worker would work the same claim twice.
+                      ...(intent.parked !== undefined &&
+                      goal?.status === "running"
+                        ? [
+                            {
+                              id: "run",
+                              label: intentActionLabel("run"),
+                              disabled: true,
+                              hint: PARKED_NO_START,
+                              title: PARKED_NO_START,
+                            },
+                          ]
+                        : []),
+                    ]}
                     onpick={(id) => void act(intent, id as IntentAction)}
                   >
                     {#snippet trigger()}

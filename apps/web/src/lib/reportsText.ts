@@ -183,19 +183,39 @@ export const acceptedByWords = (report: {
       : "Accepted by the reviewer";
 
 /**
- * A report sent back after its worker had ended: who was told (F6b-2 review 1, M3). Only a
- * hand-off names a sent-back report, so the line names the attempt whose worker got one —
- * and otherwise says that no worker has been told, and that a fresh run is not told either.
- * It used to promise "the next worker is told" whether or not there was one.
+ * A report sent back while its worker was not running: who has been told (findings loop
+ * F6c). The verdict reaches a worker three ways — it read it itself (`await`), bit woke its
+ * parked session with it (`wake`), or a fresh worker was told in its place (`fresh`) — and
+ * until one has happened it is **owed**: the parked worker is woken with it, or the next
+ * worker started on the intent gets it with its first message. A report settled before F6c
+ * names the attempt whose hand-off said it, or nobody.
  */
 const toldWords = (
   report: IntentReportView,
   worker: string,
   how: "returned" | "dismissed",
-): string =>
-  report.toldAttempt == null
-    ? `${worker} had ended, and no worker has been told it was ${how}. Reopen, or a new run, starts a fresh worker, which is not told either.`
-    : `${worker} had ended; the worker of attempt ${String(report.toldAttempt.number)} was told it was ${how}, in its hand-off.`;
+  parked: boolean,
+): string => {
+  const told = report.toldAttempt ?? null;
+  if (report.verdictOwed === true)
+    return parked
+      ? "The intent's parked worker has not been told yet: bit wakes its session with the verdict."
+      : `No worker has been told it was ${how} yet. The next worker you start on the intent — Run, Resume or Reopen — is told with its first message.`;
+  // Settled before F6c, when no verdict was owed to anyone: as it read then.
+  if (told === null)
+    return `${worker} had ended, and no worker has been told it was ${how}. Reopen, or a new run, starts a fresh worker, which is not told either.`;
+  const attempt = `attempt ${String(told.number)}`;
+  switch (told.by) {
+    case "await":
+      return `${worker} read the verdict itself (${attempt}).`;
+    case "wake":
+      return `bit woke ${worker}'s session with the verdict, as ${attempt}.`;
+    case "fresh":
+      return `${worker}'s session was not there to be told; the worker of ${attempt} was told it was ${how} with its first message.`;
+    default:
+      return `${worker} had ended; the worker of ${attempt} was told it was ${how}, in its hand-off.`;
+  }
+};
 
 /** The quiet line under a record: what is happening, and who is waiting on what. */
 export const reportRecordNote = (
@@ -204,7 +224,16 @@ export const reportRecordNote = (
   workerRunning: boolean,
   /** The report its worker submitted after this one, if any: this one is history. */
   next?: string,
+  /**
+   * The intent's worker is parked on this report (findings loop F6c): its turn ended, and
+   * bit wakes its session with the verdict. Usually the worker that submitted it; after a
+   * Stop, the one started since.
+   */
+  parked = false,
 ): string | undefined => {
+  const waiting = parked
+    ? "The intent's worker is parked until the verdict"
+    : `${worker} is waiting`;
   if (
     next !== undefined &&
     (report.state === "returned" || report.state === "dismissed")
@@ -213,17 +242,17 @@ export const reportRecordNote = (
   switch (report.state) {
     case "received":
     case "triaging":
-      return `The triager is checking the requests it cites against its marker results. ${worker} is waiting; nothing is asked of anyone.`;
+      return `The triager is checking the requests it cites against its marker results. ${waiting}; nothing is asked of anyone.`;
     case "reviewing":
-      return `Triage was valid. The reviewer is checking each claim in the report against the proofs. ${worker} is waiting; nothing is asked of anyone.`;
+      return `Triage was valid. The reviewer is checking each claim in the report against the proofs. ${waiting}; nothing is asked of anyone.`;
     case "returned":
       return workerRunning
         ? `${worker} is fixing the report. Nothing waits on you: after ${String(MAX_REPORT_RETURNS)} returns without agreement the reviewer leaves it to you on the finding page.`
-        : toldWords(report, worker, "returned");
+        : toldWords(report, worker, "returned", parked);
     case "dismissed":
       return workerRunning
         ? `${worker} is fixing its evidence.`
-        : toldWords(report, worker, "dismissed");
+        : toldWords(report, worker, "dismissed", parked);
     case "accepted":
       return acceptedByWords(report);
     case "review_failed":

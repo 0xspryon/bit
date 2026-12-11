@@ -794,6 +794,15 @@ describe("the pipeline: each move", () => {
         report("r-a", "att-a", 1, "returned"),
       ]).get("r-b")?.count,
     ).toBe(2);
+    // Submission time comes first (F6b-2 review 2, L2 c): a report submitted earlier is the
+    // earlier return, whatever its id sorts as.
+    const byTime = sentBackCounts([
+      report("r-a", "att-a", 2, "returned"),
+      report("r-b", "att-a", 1, "returned"),
+    ]);
+    expect([byTime.get("r-b")?.count, byTime.get("r-a")?.count]).toEqual([
+      1, 2,
+    ]);
   });
 
   test("a triager that could not check fails the review at once, for the operator", async () => {
@@ -1108,6 +1117,293 @@ describe("the operator's decision on a failed review", () => {
   });
 });
 
+describe("the verdict a worker is owed (findings loop F6c)", () => {
+  /** The wake rows of the store's one intent: report, verdict, whom, delivered or not. */
+  const wakeRows = (path: string) =>
+    rows<{
+      report_id: string;
+      verdict: string;
+      attempt_id: string;
+      delivered_by: string | null;
+    }>(
+      path,
+      `SELECT report_id, verdict, attempt_id, delivered_by FROM report_wakes
+       ORDER BY created_at, report_id`,
+    );
+
+  test("every verdict owes a wake, and no other move does: valid triage, a failed review and Re-run write none", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const first = yield* submit(store, "att-1", "op-1");
+        const received = yield* wakeRows(path);
+        yield* run(store, first.reportId, "triage", VALID);
+        const afterTriage = yield* wakeRows(path);
+        yield* run(
+          store,
+          first.reportId,
+          "review",
+          returned("Show B's cookie."),
+        );
+        const afterReturn = yield* store.owedWakesOfIntent(INTENT);
+        // Its worker read it; the next report is dismissed by the triager.
+        yield* store.markWakesDelivered([first.reportId], {
+          attemptId: "att-1",
+          by: "await",
+        });
+        const second = yield* submit(store, "att-1", "op-2");
+        yield* run(store, second.reportId, "triage", {
+          verdict: "dismissed",
+          reason: "5012 is A's own session.",
+        });
+        const afterDismissal = yield* store.owedWakesOfIntent(INTENT);
+        yield* store.markWakesDelivered([second.reportId], {
+          attemptId: "att-1",
+          by: "await",
+        });
+        // A review that fails, and its Re-run, are no verdict; the operator's Accept is.
+        const third = yield* submit(store, "att-1", "op-3");
+        yield* store.failReportStage(third.reportId, "triage", "No proxy.");
+        const afterFailure = yield* store.owedWakesOfIntent(INTENT);
+        yield* store.decideReport(
+          T,
+          third.reportId,
+          { action: "rerun" },
+          PROOFS,
+        );
+        const afterRerun = yield* store.owedWakesOfIntent(INTENT);
+        yield* store.failReportStage(third.reportId, "triage", "No proxy.");
+        yield* store.decideReport(
+          T,
+          third.reportId,
+          { action: "accept", notes: "Checked by hand." },
+          PROOFS,
+        );
+        const afterAccept = yield* store.owedWakesOfIntent(INTENT);
+        return {
+          ids: [first.reportId, second.reportId, third.reportId],
+          received,
+          afterTriage,
+          afterReturn,
+          afterDismissal,
+          afterFailure,
+          afterRerun,
+          afterAccept,
+          all: yield* wakeRows(path),
+        };
+      }),
+    );
+    expect(read.received).toEqual([]);
+    expect(read.afterTriage).toEqual([]);
+    expect(read.afterReturn).toMatchObject([
+      {
+        reportId: read.ids[0],
+        verdict: "returned",
+        attemptId: "att-1",
+        intentId: INTENT,
+        goalId: GOAL,
+      },
+    ]);
+    expect(read.afterDismissal).toMatchObject([
+      { reportId: read.ids[1], verdict: "dismissed" },
+    ]);
+    expect(read.afterFailure).toEqual([]);
+    expect(read.afterRerun).toEqual([]);
+    expect(read.afterAccept).toMatchObject([
+      { reportId: read.ids[2], verdict: "accepted" },
+    ]);
+    expect(read.all).toEqual([
+      {
+        report_id: read.ids[0] ?? "",
+        verdict: "returned",
+        attempt_id: "att-1",
+        delivered_by: "await",
+      },
+      {
+        report_id: read.ids[1] ?? "",
+        verdict: "dismissed",
+        attempt_id: "att-1",
+        delivered_by: "await",
+      },
+      {
+        report_id: read.ids[2] ?? "",
+        verdict: "accepted",
+        attempt_id: "att-1",
+        delivered_by: null,
+      },
+    ]);
+  });
+
+  test("the wake is written in the verdict's own transaction: a wake that cannot be written leaves the report unsettled, for a reviewer's verdict and for the operator's", async () => {
+    // Every insert into report_wakes fails: were the wake written after the verdict's
+    // transaction, the verdict would stand without it, and a restart would find no debt.
+    const NO_WAKE = `CREATE TRIGGER no_wake BEFORE INSERT ON report_wakes
+      BEGIN SELECT RAISE(ABORT, 'no wake can be written'); END`;
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const { reportId } = yield* submit(store, "att-1", "op-1");
+        yield* run(store, reportId, "triage", VALID);
+        yield* raw(path, NO_WAKE);
+        const settle = yield* Effect.exit(
+          run(store, reportId, "review", returned("Show B's cookie.")),
+        );
+        const afterReviewer = yield* store.report(reportId);
+        const events = yield* rows<{ kind: string }>(
+          path,
+          `SELECT kind FROM events WHERE kind LIKE 'report.%'`,
+        );
+        return { settle, afterReviewer, events, wakes: yield* wakeRows(path) };
+      }),
+    );
+    expect(read.settle._tag).toBe("Failure");
+    expect(read.afterReviewer).toMatchObject({
+      state: "reviewing",
+      verdictReason: null,
+    });
+    expect(read.events.map((event) => event.kind)).not.toContain(
+      "report.returned",
+    );
+    expect(read.wakes).toEqual([]);
+
+    const path2 = newDatabasePath();
+    const operator = await onStore(path2, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path2, "att-1");
+        const { reportId } = yield* submit(store, "att-1", "op-1");
+        yield* store.failReportStage(reportId, "triage", "No proxy.");
+        yield* raw(path2, NO_WAKE);
+        const accept = yield* Effect.exit(
+          store.decideReport(T, reportId, { action: "accept" }, PROOFS),
+        );
+        const back = yield* Effect.exit(
+          store.decideReport(
+            T,
+            reportId,
+            { action: "return", notes: "Show B's cookie." },
+            PROOFS,
+          ),
+        );
+        return {
+          accept,
+          back,
+          stored: yield* store.report(reportId),
+          finding: yield* store.findingDetail(T, "F-1"),
+        };
+      }),
+    );
+    expect(operator.accept._tag).toBe("Failure");
+    expect(operator.back._tag).toBe("Failure");
+    expect(operator.stored).toMatchObject({
+      state: "review_failed",
+      findingId: null,
+    });
+    expect(operator.finding).toBeUndefined();
+  });
+
+  test("a wake belongs to the worker parked on the intent when the verdict lands, else to the one that submitted the report", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const { reportId } = yield* submit(store, "att-1", "op-1");
+        yield* run(store, reportId, "triage", VALID);
+        // A second worker now holds the intent, parked: the first was stopped.
+        yield* store.seedAttempt({
+          targetId: T,
+          goalId: GOAL,
+          goal: "Account isolation",
+          intentId: INTENT,
+          question: CLAIM,
+          attemptId: "att-2",
+          workerId: "worker-1",
+          harnessInstanceId: "pi-main",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: "ses_att-2",
+          chain: { run: 1, index: 0, worker: "{}", resumedFrom: "att-1" },
+        });
+        yield* store.handBackClaim(INTENT, "att-1", "att-2");
+        yield* raw(
+          path,
+          `UPDATE attempts SET status = 'succeeded', ended_at = 5, parked_at = 5 WHERE id = 'att-2'`,
+        );
+        yield* run(store, reportId, "review", returned("Show B's cookie."));
+        return {
+          owed: yield* store.owedWakesOfIntent(INTENT),
+          due: yield* store.wakesDue(),
+        };
+      }),
+    );
+    expect(read.owed).toMatchObject([{ attemptId: "att-2" }]);
+    expect(read.due).toMatchObject([
+      { parkedAttemptId: "att-2", verdict: "returned" },
+    ]);
+  });
+
+  test("one finding per claim: once a report of the intent is accepted, no worker of it stores a second — not the one that submitted it, not another", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1");
+        const { reportId } = yield* submit(store, "att-1", "op-1");
+        yield* run(store, reportId, "triage", VALID);
+        yield* run(store, reportId, "review", ACCEPTED);
+        const own = yield* refusalOf(submit(store, "att-1", "op-2"));
+        // Another worker takes the intent over (its first was stopped) and tries too.
+        yield* store.seedAttempt({
+          targetId: T,
+          goalId: GOAL,
+          goal: "Account isolation",
+          intentId: INTENT,
+          question: CLAIM,
+          attemptId: "att-2",
+          workerId: "worker-1",
+          harnessInstanceId: "pi-main",
+          providerId: "openai",
+          modelId: "gpt-5.6-luna",
+          modelOptions: null,
+          harnessSessionId: "ses_att-2",
+          chain: { run: 1, index: 0, worker: "{}", resumedFrom: "att-1" },
+        });
+        yield* store.handBackClaim(INTENT, "att-1", "att-2");
+        yield* store.recordObservation(
+          callerFor("att-2"),
+          multiCaseInput({
+            operationId: "op-att-2",
+            outcome: "positive",
+            requests: [
+              { caidoId: "5010", kind: "sent" as const },
+              { caidoId: "5012", kind: "sent" as const },
+            ],
+          }),
+        );
+        const other = yield* refusalOf(submit(store, "att-2", "op-3"));
+        const findings = yield* rows<{ n: number }>(
+          path,
+          `SELECT COUNT(*) AS n FROM findings`,
+        );
+        const reports = yield* rows<{ n: number }>(
+          path,
+          `SELECT COUNT(*) AS n FROM report_submissions`,
+        );
+        return { reportId, own, other, findings, reports };
+      }),
+    );
+    expect(read.own.reason).toBe("already_accepted");
+    expect(read.own.detail).toContain(`your report ${read.reportId}`);
+    expect(read.other.reason).toBe("already_accepted");
+    expect(read.other.detail).toContain(
+      `report ${read.reportId} of this intent, submitted by an earlier worker`,
+    );
+    expect(read.findings[0]?.n).toBe(1);
+    expect(read.reports[0]?.n).toBe(1);
+  });
+});
+
 describe("what the worker reads", () => {
   test("the pending report: under review (undecided), settled and not collected (decided), collected (none)", async () => {
     const path = newDatabasePath();
@@ -1120,10 +1416,15 @@ describe("what the worker reads", () => {
         yield* run(store, reportId, "triage", VALID);
         yield* run(store, reportId, "review", ACCEPTED);
         const decided = yield* store.pendingReportOf("att-1");
-        const noticed = yield* store.markReportNoticeSent(reportId);
-        const noticedTwice = yield* store.markReportNoticeSent(reportId);
-        const stillDecided = yield* store.pendingReportOf("att-1");
-        yield* store.markReportTold(reportId);
+        // Its verdict reached it as the answer to its wait: the wake is delivered, once.
+        const delivered = yield* store.markWakesDelivered([reportId], {
+          attemptId: "att-1",
+          by: "await",
+        });
+        const deliveredTwice = yield* store.markWakesDelivered([reportId], {
+          attemptId: "att-1",
+          by: "wake",
+        });
         const told = yield* store.pendingReportOf("att-1");
         const accepted = yield* store.acceptedReportOfIntent(INTENT);
         // Once the intent has completed on it, it confirms nothing again (M2): a Reopen
@@ -1141,9 +1442,8 @@ describe("what the worker reads", () => {
           none,
           reviewing,
           decided,
-          noticed,
-          noticedTwice,
-          stillDecided,
+          delivered,
+          deliveredTwice,
           told,
           accepted,
           counted,
@@ -1153,12 +1453,8 @@ describe("what the worker reads", () => {
     expect(read.none).toBeUndefined();
     expect(read.reviewing).toEqual({ reportId: read.reportId, decided: false });
     expect(read.decided).toEqual({ reportId: read.reportId, decided: true });
-    expect(read.noticed).toBe(true);
-    expect(read.noticedTwice).toBe(false);
-    expect(read.stillDecided).toEqual({
-      reportId: read.reportId,
-      decided: true,
-    });
+    expect(read.delivered).toBe(1);
+    expect(read.deliveredTwice).toBe(0);
     expect(read.told).toBeUndefined();
     expect(read.accepted).toEqual({
       reportId: read.reportId,

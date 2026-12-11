@@ -108,6 +108,8 @@ CREATE INDEX report_submissions_by_intent ON report_submissions (intent_id, crea
 CREATE INDEX report_submissions_by_session ON report_submissions (session_attempt_id, created_at)
 ## index report_submissions_by_state (on report_submissions)
 CREATE INDEX report_submissions_by_state ON report_submissions (target_id, state)
+## index report_wakes_undelivered (on report_wakes)
+CREATE INDEX report_wakes_undelivered ON report_wakes (intent_id) WHERE delivered_at IS NULL
 ## index reports_by_finding (on reports)
 CREATE INDEX reports_by_finding ON reports (finding_id, created_at)
 ## index round_drafts_round_idx (on round_drafts)
@@ -155,7 +157,7 @@ CREATE TABLE attempt_recoveries ( attempt_id TEXT NOT NULL REFERENCES attempts(i
 ## table attempt_steers (on attempt_steers)
 CREATE TABLE attempt_steers ( message_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id), round_id TEXT NOT NULL REFERENCES planner_rounds(id), goal_id TEXT NOT NULL REFERENCES goals(id), target_id TEXT NOT NULL, caller_scope TEXT NOT NULL CHECK (length(caller_scope) > 0), operation_id TEXT NOT NULL CHECK (length(operation_id) > 0), message TEXT NOT NULL CHECK (length(message) > 0), delivered_at INTEGER NOT NULL, UNIQUE (attempt_id, round_id) )
 ## table attempts (on attempts)
-CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES intents(id), target_id TEXT NOT NULL, worker_id TEXT NOT NULL, harness_session_id TEXT, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, write_fence INTEGER NOT NULL DEFAULT 0, recovery_disposition TEXT, recovered_at INTEGER, replaces_attempt_id TEXT REFERENCES attempts(id), harness_instance_id TEXT, model_options TEXT , chain_run INTEGER, chain_index INTEGER, worker TEXT, handoff_state TEXT CHECK (handoff_state IS NULL OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked')), handoff_summary TEXT, handoff_reason TEXT, stopped_at INTEGER, stop_reason TEXT, failure TEXT, resumed_from TEXT REFERENCES attempts(id), start_refusal TEXT, definition_id TEXT, started_automatically INTEGER NOT NULL DEFAULT 0 CHECK (started_automatically IN (0, 1)), stopped_by TEXT CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner')), stop_message TEXT, stop_round_id TEXT, stop_message_id TEXT, folder TEXT, wind_down_at INTEGER, wind_down_message TEXT, force_stopped_at INTEGER, uncertain_call TEXT, wind_down_end TEXT CHECK (wind_down_end IS NULL OR wind_down_end IN ('answered', 'force_stopped', 'stopped', 'server_stopped', 'lost')), wind_down_open_calls TEXT, wind_down_refused TEXT, end_at INTEGER, end_verdict TEXT CHECK (end_verdict IS NULL OR end_verdict IN ('positive', 'negative', 'inconclusive')), end_reason TEXT, end_summary TEXT, end_operation_id TEXT, continues_attempt_id TEXT REFERENCES attempts(id), reopen_refused TEXT, end_inconclusive_reason TEXT CHECK ( end_inconclusive_reason IS NULL OR (end_verdict IS 'inconclusive' AND length(end_inconclusive_reason) > 0) ), facts_revision INTEGER, end_result TEXT, end_marker_results TEXT, compaction_resend INTEGER CHECK (compaction_resend IS NULL OR compaction_resend IN (0, 1)), compaction_handoff_after INTEGER CHECK (compaction_handoff_after IS NULL OR compaction_handoff_after >= 1), wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed', 'compactions')), constraints_revision INTEGER, end_constraint_id TEXT, end_outdated_fact_id TEXT REFERENCES facts(id))
+CREATE TABLE attempts ( id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES intents(id), target_id TEXT NOT NULL, worker_id TEXT NOT NULL, harness_session_id TEXT, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, write_fence INTEGER NOT NULL DEFAULT 0, recovery_disposition TEXT, recovered_at INTEGER, replaces_attempt_id TEXT REFERENCES attempts(id), harness_instance_id TEXT, model_options TEXT , chain_run INTEGER, chain_index INTEGER, worker TEXT, handoff_state TEXT CHECK (handoff_state IS NULL OR handoff_state IN ('pending', 'stored', 'missing', 'not_asked')), handoff_summary TEXT, handoff_reason TEXT, stopped_at INTEGER, stop_reason TEXT, failure TEXT, resumed_from TEXT REFERENCES attempts(id), start_refusal TEXT, definition_id TEXT, started_automatically INTEGER NOT NULL DEFAULT 0 CHECK (started_automatically IN (0, 1)), stopped_by TEXT CHECK (stopped_by IS NULL OR stopped_by IN ('operator', 'planner')), stop_message TEXT, stop_round_id TEXT, stop_message_id TEXT, folder TEXT, wind_down_at INTEGER, wind_down_message TEXT, force_stopped_at INTEGER, uncertain_call TEXT, wind_down_end TEXT CHECK (wind_down_end IS NULL OR wind_down_end IN ('answered', 'force_stopped', 'stopped', 'server_stopped', 'lost')), wind_down_open_calls TEXT, wind_down_refused TEXT, end_at INTEGER, end_verdict TEXT CHECK (end_verdict IS NULL OR end_verdict IN ('positive', 'negative', 'inconclusive')), end_reason TEXT, end_summary TEXT, end_operation_id TEXT, continues_attempt_id TEXT REFERENCES attempts(id), reopen_refused TEXT, end_inconclusive_reason TEXT CHECK ( end_inconclusive_reason IS NULL OR (end_verdict IS 'inconclusive' AND length(end_inconclusive_reason) > 0) ), facts_revision INTEGER, end_result TEXT, end_marker_results TEXT, compaction_resend INTEGER CHECK (compaction_resend IS NULL OR compaction_resend IN (0, 1)), compaction_handoff_after INTEGER CHECK (compaction_handoff_after IS NULL OR compaction_handoff_after >= 1), wind_down_why TEXT CHECK (wind_down_why IS NULL OR wind_down_why IN ('paused', 'ended', 'completed', 'compactions')), constraints_revision INTEGER, end_constraint_id TEXT, end_outdated_fact_id TEXT REFERENCES facts(id), parked_at INTEGER)
 ## table brief_records (on brief_records)
 CREATE TABLE brief_records ( target_id TEXT NOT NULL, moment TEXT NOT NULL CHECK (length(moment) > 0), body TEXT NOT NULL, file TEXT NOT NULL, file_text TEXT NOT NULL, text_hash TEXT NOT NULL, loaded_at INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, mark TEXT CHECK (mark IS NULL OR mark IN ('new', 'changed')), state TEXT NOT NULL DEFAULT 'loaded' CHECK (state IN ('loaded', 'file_missing', 'claimed_twice', 'file_not_offered')), claimed_by TEXT NOT NULL DEFAULT '[]', seeded_revision TEXT, unknown_variables TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (target_id, moment) )
 ## table command_receipts (on command_receipts)
@@ -240,6 +242,8 @@ CREATE TABLE planner_rounds ( id TEXT PRIMARY KEY, goal_id TEXT NOT NULL REFEREN
 CREATE TABLE report_runs ( id TEXT PRIMARY KEY, report_id TEXT NOT NULL REFERENCES report_submissions(id), target_id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('triage', 'review')), number INTEGER NOT NULL CHECK (number > 0), trigger TEXT NOT NULL CHECK (trigger IN ('submit', 'retry', 'restart', 'operator')), definition_id TEXT, harness_session_id TEXT, harness_instance_id TEXT, driver TEXT, provider_id TEXT, model_id TEXT, model TEXT, thinking TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, verdict TEXT CHECK (verdict IS NULL OR verdict IN ('valid', 'dismissed', 'couldnt_check', 'accepted', 'returned')), cause TEXT, reason TEXT, UNIQUE (report_id, stage, number) )
 ## table report_submissions (on report_submissions)
 CREATE TABLE report_submissions ( id TEXT PRIMARY KEY, target_id TEXT NOT NULL, goal_id TEXT NOT NULL REFERENCES goals(id), intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), session_attempt_id TEXT NOT NULL REFERENCES attempts(id), harness_session_id TEXT, operation_key TEXT NOT NULL UNIQUE, operation_id TEXT NOT NULL, caller_scope TEXT NOT NULL, request_hash TEXT NOT NULL, claim TEXT NOT NULL CHECK (length(trim(claim)) > 0), impact TEXT NOT NULL, limitations TEXT NOT NULL, marker_results TEXT NOT NULL, cited_requests TEXT NOT NULL, body TEXT NOT NULL, proof_files TEXT NOT NULL, snapshot_folder TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('received', 'triaging', 'reviewing', 'accepted', 'returned', 'dismissed', 'review_failed')), stage TEXT NOT NULL DEFAULT 'triage' CHECK (stage IN ('triage', 'review')), stage_failures INTEGER NOT NULL DEFAULT 0 CHECK (stage_failures >= 0), failure TEXT, verdict_reason TEXT, decided_by TEXT CHECK (decided_by IS NULL OR decided_by IN ('triager', 'reviewer', 'operator')), needs_operator INTEGER NOT NULL DEFAULT 0 CHECK (needs_operator IN (0, 1)), finding_id TEXT REFERENCES findings(id), settled_at INTEGER, told_at INTEGER, notice_sent_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, CHECK ((state = 'accepted') = (finding_id IS NOT NULL)), CHECK ((state IN ('accepted', 'returned', 'dismissed')) = (settled_at IS NOT NULL)), CHECK ((state = 'review_failed') = (failure IS NOT NULL)) )
+## table report_wakes (on report_wakes)
+CREATE TABLE report_wakes ( report_id TEXT PRIMARY KEY REFERENCES report_submissions(id), target_id TEXT NOT NULL, intent_id TEXT NOT NULL REFERENCES intents(id), attempt_id TEXT NOT NULL REFERENCES attempts(id), verdict TEXT NOT NULL CHECK (verdict IN ('accepted', 'returned', 'dismissed')), created_at INTEGER NOT NULL, delivered_at INTEGER, delivered_to_attempt_id TEXT REFERENCES attempts(id), delivered_by TEXT CHECK (delivered_by IS NULL OR delivered_by IN ('await', 'wake', 'fresh')), CHECK ((delivered_at IS NULL) = (delivered_by IS NULL)), CHECK ((delivered_at IS NULL) = (delivered_to_attempt_id IS NULL)) )
 ## table reports (on reports)
 CREATE TABLE reports ( id TEXT PRIMARY KEY, finding_id TEXT NOT NULL REFERENCES findings(id), source_revision INTEGER NOT NULL CHECK (source_revision > 0), content TEXT NOT NULL, review_notes TEXT, needs_operator INTEGER NOT NULL DEFAULT 0 CHECK (needs_operator IN (0, 1)), created_at INTEGER NOT NULL, FOREIGN KEY (finding_id, source_revision) REFERENCES finding_revisions(finding_id, revision) )
 ## table retired_prompt_edits (on retired_prompt_edits)
@@ -424,6 +428,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   intent_id TEXT notnull=1 default=- pk=0
   model_id TEXT notnull=1 default=- pk=0
   model_options TEXT notnull=0 default=- pk=0
+  parked_at INTEGER notnull=0 default=- pk=0
   provider_id TEXT notnull=1 default=- pk=0
   recovered_at INTEGER notnull=0 default=- pk=0
   recovery_disposition TEXT notnull=0 default=- pk=0
@@ -953,6 +958,16 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   told_at INTEGER notnull=0 default=- pk=0
   updated_at INTEGER notnull=1 default=- pk=0
   verdict_reason TEXT notnull=0 default=- pk=0
+## columns report_wakes
+  attempt_id TEXT notnull=1 default=- pk=0
+  created_at INTEGER notnull=1 default=- pk=0
+  delivered_at INTEGER notnull=0 default=- pk=0
+  delivered_by TEXT notnull=0 default=- pk=0
+  delivered_to_attempt_id TEXT notnull=0 default=- pk=0
+  intent_id TEXT notnull=1 default=- pk=0
+  report_id TEXT notnull=0 default=- pk=1
+  target_id TEXT notnull=1 default=- pk=0
+  verdict TEXT notnull=1 default=- pk=0
 ## columns reports
   content TEXT notnull=1 default=- pk=0
   created_at INTEGER notnull=1 default=- pk=0
@@ -1357,6 +1372,13 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   fk finding_id -> findings.id update=NO ACTION delete=NO ACTION match=NONE
   fk goal_id -> goals.id update=NO ACTION delete=NO ACTION match=NONE
   fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+## structure report_wakes
+  index report_wakes_undelivered unique=0 origin=c partial=1 cols=intent_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  index sqlite_autoindex_report_wakes_1 unique=1 origin=pk partial=0 cols=report_id/asc/BINARY/key|rowid/asc/BINARY/incl
+  fk attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk delivered_to_attempt_id -> attempts.id update=NO ACTION delete=NO ACTION match=NONE
+  fk intent_id -> intents.id update=NO ACTION delete=NO ACTION match=NONE
+  fk report_id -> report_submissions.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure reports
   index reports_by_finding unique=0 origin=c partial=0 cols=finding_id/asc/BINARY/key|created_at/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_reports_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl

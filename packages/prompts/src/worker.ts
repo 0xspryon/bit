@@ -100,8 +100,7 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   (submit_report, then await_report_verdict; your task says how).
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
-  tooling_failure, out_of_time, triage_dismissed, report_with_operator,
-  constraint_prohibited or other (end_attempt describes each). Leave it out with any other verdict, and with none.
+  tooling_failure, out_of_time, triage_dismissed, constraint_prohibited or other (end_attempt describes each). Leave it out with any other verdict, and with none.
   An inconclusive observation names its reason the same way, in
   record_observation's inconclusive_reason.
 - constraint_id: with inconclusive_reason constraint_prohibited only, and then required —
@@ -802,7 +801,7 @@ export const resumeAfterPauseValues = (input: ResumeAfterPauseInput) => {
  * ended (`outcome_unknown`).
  */
 export type ResumedSessionStory =
-  "paused" | "paused_cut_off" | "server_stopped" | "outcome_unknown";
+  "paused" | "paused_cut_off" | "server_stopped" | "outcome_unknown" | "parked";
 
 /** What the "Resume after pause" brief says in a reopened session (bug-forge C4). */
 export interface ResumedSessionInput {
@@ -820,6 +819,12 @@ export interface ResumedSessionInput {
    */
   readonly pendingReport?:
     { readonly reportId: string; readonly decided: boolean } | undefined;
+  /**
+   * The verdicts bit owes this session (findings loop F6c, `reportVerdictBlock`): the
+   * whole block, written right after the first line — before the brief's text, whatever a
+   * file says, so the verdict a parked worker was woken for is the first thing it reads.
+   */
+  readonly verdicts?: string | undefined;
 }
 
 const RESUMED_SESSION_STORIES: Record<ResumedSessionStory, string> = {
@@ -831,6 +836,9 @@ const RESUMED_SESSION_STORIES: Record<ResumedSessionStory, string> = {
     "bit's server stopped while you worked, and has started again",
   outcome_unknown:
     "bit's server stopped while you worked, without learning how your last turn ended, and has started again",
+  // Its turn ended while its report was in flight (findings loop F6c): bit woke it.
+  parked:
+    "your turn ended while your report was being checked, so bit parked the attempt and closed this session; the verdict is in now, and bit has reopened the session to give it to you",
 };
 
 /**

@@ -167,6 +167,92 @@ export const intentStatusLabel = (status: IntentStatus): string => {
   }
 };
 
+/* ── Parked workers (findings loop F6c) ─────────────────────────────────────── */
+
+/** A parked worker as the intent's view says it. */
+export type ParkedView = NonNullable<IntentView["parked"]>;
+
+/**
+ * A parked worker in a chip's words, the same on its intent's row and its attempt: whose
+ * turn it is with the report. Once the verdict is in, the report is with nobody — the wake
+ * is what is waited for.
+ */
+export const parkedLabel = (parked: ParkedView): string =>
+  parked.wakeDue
+    ? "Parked · verdict in"
+    : parked.with === "operator"
+      ? "Parked · report with you"
+      : "Parked · report with the reviewer";
+
+/**
+ * What a parked worker waits for, as one sentence under its row: who has the report, and
+ * what bit does next. A wake that is due says what holds it back — only a running goal
+ * wakes a worker, and a wake takes a place under Run at most like any start.
+ */
+export const parkedWords = (
+  parked: ParkedView,
+  goalStatus: GoalStatus | undefined,
+): string => {
+  const report = `report ${parked.reportId}`;
+  if (parked.wakeDue)
+    return goalStatus === "paused"
+      ? `The verdict on its ${report} is in. bit wakes its session with it when you resume the goal.`
+      : `The verdict on its ${report} is in. bit wakes its session with it as soon as a place under Run at most is free.`;
+  return parked.with === "operator"
+    ? `Its turn ended while its ${report} was checked, and the check failed: the report waits for you. bit wakes its session when you Accept or Return it.`
+    : `Its turn ended while its ${report} is checked. It takes no place under Run at most, and bit wakes its session with the verdict.`;
+};
+
+/**
+ * What becomes of a parked worker's report when the operator stops the worker (F6c §8):
+ * the review goes on, an acceptance still completes the intent, and any other verdict
+ * waits for the next worker the operator starts.
+ */
+export const stopParkedWords = (parked: ParkedView): string =>
+  parked.wakeDue
+    ? `Its report ${parked.reportId} has its verdict, which the next worker you start on the intent is told with its first message.`
+    : parked.with === "operator"
+      ? `Its report ${parked.reportId} still waits for you: if you Accept it, the intent completes Positive; if you Return it, the next worker you start on the intent is told with its first message.`
+      : `Its report ${parked.reportId} stays with the reviewer. If it is accepted, the intent still completes Positive. If it is returned or dismissed, the verdict waits on this page, and the next worker you start on the intent is told it with its first message.`;
+
+/** The same, short, for the intent's row: what happens next. */
+export const parkedRowWords = (
+  parked: ParkedView,
+  goalStatus: GoalStatus | undefined,
+): string =>
+  parked.wakeDue
+    ? goalStatus === "paused"
+      ? "its worker is woken when you resume the goal"
+      : "its worker is woken when a place is free"
+    : parked.with === "operator"
+      ? "its worker is woken when you Accept or Return the report"
+      : "its worker is woken with the verdict";
+
+/**
+ * The verdicts an attempt's first message carried (F6c §9), as one line: bit woke the
+ * parked session with them, or — the session could not be reopened, or nobody was parked
+ * — told a fresh worker in its place.
+ */
+export const verdictsToldWords = (
+  told: NonNullable<IntentView["attemptList"][number]["verdictsTold"]>,
+): string => {
+  const list = told
+    .map((each) => `${each.reportId} (${each.verdict})`)
+    .join(", ");
+  const noun =
+    told.length === 1 ? "the verdict on report" : "the verdicts on reports";
+  return told.some((each) => each.by === "wake")
+    ? `bit woke this session with ${noun} ${list}.`
+    : `bit told it ${noun} ${list} with its first message, in place of the worker that submitted ${told.length === 1 ? "it" : "them"}.`;
+};
+
+/**
+ * Why Run and Resume are off on an intent whose worker is parked (F6c §8), as the server's
+ * refusal says it: a second worker would work the same claim twice.
+ */
+export const PARKED_NO_START =
+  "Its worker is parked on a report and still holds the intent. Stop the parked worker to hand the intent to another.";
+
 /* ── Intent kinds (findings loop F5, A9b) ───────────────────────────────────── */
 
 /** An intent's kind; exploration when its view says none. */
@@ -193,8 +279,12 @@ export const intentKindChip = (
 export const intentKindStatusLabel = (
   intent: Pick<IntentView, "status" | "kind" | "result"> & {
     readonly rejection?: IntentView["rejection"];
+    readonly parked?: IntentView["parked"];
   },
 ): string => {
+  // Its worker is parked on a report (findings loop F6c): claimed, and nothing of it runs.
+  if (intent.status === "claimed" && intent.parked !== undefined)
+    return parkedLabel(intent.parked);
   // A proposal the operator rejected is Declined (findings loop F8b; plan 2026-11-30 round 3).
   if (
     intent.rejection !== undefined &&
@@ -684,6 +774,10 @@ const showsPositiveDismissed = (
   attempt.end?.verdict !== "inconclusive" &&
   attempt.end?.verdict !== "negative";
 
+/** Parked once, and no longer (findings loop F6c): woken, or its claim was released. */
+const wasParked = (attempt: IntentView["attemptList"][number]): boolean =>
+  attempt.parked === undefined && (attempt.parkedAt ?? null) !== null;
+
 /** An attempt's own state as its chip says it (H4g). */
 export const attemptStateLabel = (
   attempt: IntentView["attemptList"][number],
@@ -693,6 +787,8 @@ export const attemptStateLabel = (
     return attempt.windDown == null ? "Running" : "Winding down";
   // A start whose row was written but that never ran (fix 2, M-1).
   if (attempt.startRefusal !== null) return "Could not start";
+  // Parked on its report (findings loop F6c): waiting, not done.
+  if (attempt.parked !== undefined) return parkedLabel(attempt.parked);
   // A planner round's stop (slice 6c, H4g): "Stopped by planner · <its two words>".
   if (attempt.stop !== null && attempt.stop.by === "planner")
     return attempt.stop.reason === null || attempt.stop.reason === ""
@@ -712,6 +808,7 @@ export const attemptStateLabel = (
   }
   if (attempt.status === "failed") return "Failed";
   if (attempt.status === "interrupted") return "Interrupted";
+  if (wasParked(attempt)) return "Waited for a verdict";
   // It claimed a positive that triage took away (F4 review 1, L4): never "Positive".
   if (showsPositiveDismissed(attempt)) return POSITIVE_DISMISSED;
   // The result it gave beside its verdict, in its intent's kind's words (F5).
@@ -862,9 +959,12 @@ export const notRunnableBecause = (
   intent: Pick<IntentView, "status" | "claimedByAttemptId"> & {
     /** Says a declined proposal from a rejected open intent (F8b); absent reads as rejected. */
     readonly rejection?: IntentView["rejection"];
+    readonly parked?: IntentView["parked"];
   },
   goalStatus: GoalStatus | undefined,
 ): string | null => {
+  if (intent.status === "claimed" && intent.parked !== undefined)
+    return PARKED_NO_START;
   if (intent.status === "claimed") {
     return `Its workers are running it${
       intent.claimedByAttemptId === null
@@ -1134,6 +1234,7 @@ export type AttemptChipKind =
   | "negative"
   | "stopped"
   | "paused"
+  | "parked"
   | "failed"
   | "unknown"
   | "none";
@@ -1201,6 +1302,9 @@ const attemptChipOf = (
         };
   if (attempt.startRefusal !== null)
     return { label: "Could not start", kind: "failed", lead: "" };
+  // Parked on its report (findings loop F6c): the chip says who has the report.
+  if (attempt.parked !== undefined)
+    return { label: parkedLabel(attempt.parked), kind: "parked", lead: "" };
   if (attempt.stop !== null && attempt.stop.by === "planner")
     return {
       label:
@@ -1250,6 +1354,11 @@ const attemptChipOf = (
     return { label: "Failed", kind: "failed", lead: "" };
   if (attempt.status === "interrupted")
     return { label: "Interrupted", kind: "stopped", lead: "" };
+  // It was parked and has since been woken or released (F6c): it ended its turn to wait,
+  // with no verdict of its own. A positive it recorded is not its result — its report's
+  // verdict is, and the attempt that continues it (or the goal page) says that.
+  if (wasParked(attempt))
+    return { label: "Waited for a verdict", kind: "paused", lead: "" };
   if (showsPositiveDismissed(attempt))
     return { label: POSITIVE_DISMISSED, kind: "none", lead: "" };
   // The result it gave beside its verdict, in its intent's kind's words (findings loop

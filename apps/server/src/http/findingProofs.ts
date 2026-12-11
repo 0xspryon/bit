@@ -201,7 +201,22 @@ export const readProofFile = (
   | ({ readonly _tag: "refused" } & ProofReadRefusal) => {
   const found = locate(findingId, stored, name);
   if (found._tag === "refused") return found;
-  const { real, size } = found;
+  return readLocatedProof(findingId, name, found.real, found.size);
+};
+
+/**
+ * Reads a proof file {@link locate} found: the half of {@link readProofFile} that opens it.
+ * Its own function so the rule it holds can be tested without a race (F6b-2 review 2, L2 a):
+ * a file that was there at the check and cannot be opened now is answered *missing*.
+ */
+export const readLocatedProof = (
+  findingId: string,
+  name: string,
+  real: string,
+  size: number,
+):
+  | { readonly _tag: "read"; readonly view: FindingProofContentView }
+  | ({ readonly _tag: "refused" } & ProofReadRefusal) => {
   const length = Math.min(size, FINDING_PROOF_READ_MAX_BYTES);
   const buffer = Buffer.alloc(length);
   let read = 0;

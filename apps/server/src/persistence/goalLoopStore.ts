@@ -290,6 +290,15 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
     effect.pipe(Effect.mapError(dbFailure("query")));
 
   /**
+   * "This claimed intent is not parked", as SQL over `intents` (findings loop F6c): the
+   * attempt that holds its claim was not parked, or runs. A parked intent takes no place
+   * under either "Run at most", and is not work in flight: nothing of it runs.
+   */
+  const NOT_PARKED = sql.literal(`NOT EXISTS (SELECT 1 FROM attempts AS holder
+    WHERE holder.id = intents.claimed_by_attempt_id
+      AND holder.parked_at IS NOT NULL AND holder.status <> 'running')`);
+
+  /**
    * The open intents of a goal the loop may start, oldest first: open, and not left open
    * by their own chain since they were last added, approved or reopened.
    */
@@ -373,7 +382,8 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
     const counts = yield* query(
       sql<{ claimed: number; running: number }>`SELECT
           (SELECT COUNT(*) FROM intents
-            WHERE goal_id = ${goalId} AND status = 'claimed') AS claimed,
+            WHERE goal_id = ${goalId} AND status = 'claimed'
+              AND ${NOT_PARKED}) AS claimed,
           (SELECT COUNT(*) FROM attempts
             JOIN intents ON intents.id = attempts.intent_id
             WHERE intents.goal_id = ${goalId}
@@ -438,12 +448,16 @@ export const makeGoalLoopOperations = Effect.fnUntraced(function* (deps: {
    * Every intent of the target its chain holds (`claimed`), with its goal (goal port W1):
    * what the loop counts against "Run at most (whole target)" besides the attempts this
    * process holds. One read.
+   *
+   * **A parked intent is not among them** (findings loop F6c): its worker's session is
+   * closed while its report is with the reviewer, so it takes no running-worker place —
+   * its wake takes one, like any start.
    */
   const claimedIntents = Effect.fn("ObservationStore.claimedIntents")(
     function* () {
       const rows = yield* query(
         sql<{ id: string; goal_id: string }>`SELECT id, goal_id FROM intents
-          WHERE status = 'claimed' ORDER BY created_at, id`,
+          WHERE status = 'claimed' AND ${NOT_PARKED} ORDER BY created_at, id`,
       );
       return rows.map((row) => ({ intentId: row.id, goalId: row.goal_id }));
     },

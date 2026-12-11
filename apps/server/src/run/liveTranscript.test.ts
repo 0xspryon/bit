@@ -1177,7 +1177,7 @@ describe("projecting the record", () => {
       expect(record.body).not.toContain("does not render");
   });
 
-  test("a report's moves are records of their own kind, in words, under the attempt that submitted it (F6b-2 review 1, M1)", () => {
+  test("a report's moves are records of their own kind under the attempt that submitted it, and carry no words (F6b-2 review 1, M1; review 2, n4)", () => {
     const report = (kind: string, payload: Record<string, unknown>) =>
       projectEvent(
         event({
@@ -1223,34 +1223,11 @@ describe("projecting the record", () => {
       "report.review_failed",
       "report.rerun",
     ]);
+    // No screen draws them: the kind is all they carry, never the fallback card's words.
     for (const item of all) {
       expect(item.attemptId).toBe("attempt-1");
-      expect(item.body).not.toContain("does not render");
-      expect(item.headline.startsWith("Report")).toBe(true);
+      expect([item.headline, item.body, item.outcome]).toEqual(["", "", null]);
     }
-    expect(all[3]?.body).toBe(
-      "Report rpt_12 was accepted by the reviewer and stored as F-6.",
-    );
-    expect(all[4]?.body).toBe(
-      "Report rpt_12 was returned by the reviewer: Only one route is shown.",
-    );
-    expect(all[5]?.body).toBe(
-      "Report rpt_12 was dismissed by the triager: req-5011 shows a 403.",
-    );
-    expect(all[6]?.body).toBe(
-      "The review of report rpt_12 could not be completed, so it waits for you: 3 review runs ended without a verdict",
-    );
-    expect(
-      report("report.accepted", {
-        findingId: "F-7",
-        decidedBy: "operator",
-        needsOperator: false,
-      }).body,
-    ).toBe("Report rpt_12 was accepted by you and stored as F-7.");
-    expect(
-      report("report.returned", { decidedBy: "operator", reason: "Redo it." })
-        .body,
-    ).toBe("Report rpt_12 was returned by you: Redo it.");
   });
 
   test("a goal being ended says how, by whom and why, in the status's words", () => {
@@ -2175,29 +2152,7 @@ describe("projecting live activity", () => {
     expect(opening.messageIds).toBeUndefined();
   });
 
-  test("a report's verdict notice sent to a worker is one line of bit's own, not a bubble; the other senders stay bubbles (F6b-2, A12 W7)", () => {
-    const notice = projectNarration(
-      narration(
-        {
-          _tag: "sent",
-          sender: "reports",
-          text: "The verdict for report rpt_12 is ready; call await_report_verdict.",
-          messageId: "m-rep",
-        },
-        { subject: { _tag: "attempt", attemptId: "att_1" } },
-      ),
-    ) as LiveItem;
-    expect([
-      notice.kind,
-      notice.headline,
-      notice.body,
-      notice.messageIds,
-    ]).toEqual([
-      "turn.other",
-      "bit",
-      "The verdict for report rpt_12 is ready; call await_report_verdict.",
-      ["m-rep"],
-    ]);
+  test("a message bit sends into a worker's turn is a bubble under its sender's name (the verdict notice that was one line of bit's own is gone with F6c: nothing is pushed into a turn)", () => {
     const bubble = projectNarration(
       narration(
         { _tag: "sent", sender: "facts", text: "Facts: x", messageId: "m-f" },

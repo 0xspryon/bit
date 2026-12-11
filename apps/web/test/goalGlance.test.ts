@@ -90,4 +90,24 @@ describe("goalGlance", () => {
       goalGlance("goal_1", many).recent.map((each) => each.intentId),
     ).toEqual(["i-7", "i-6", "i-5", "i-4", "i-3"]);
   });
+
+  test("a change carries that its worker is parked, and says nothing of it otherwise (findings loop F6c)", () => {
+    const parked = {
+      attemptId: "att-1",
+      reportId: "rpt-1",
+      with: "reviewer" as const,
+      wakeDue: false,
+      since: AT,
+    };
+    const recent = goalGlance("goal_1", [
+      intentView({ intentId: "i-parked", status: "claimed", parked }),
+      intentView({ intentId: "i-running", status: "claimed" }),
+    ]).recent;
+    expect(recent.find((each) => each.intentId === "i-parked")?.parked).toEqual(
+      parked,
+    );
+    expect(
+      "parked" in (recent.find((each) => each.intentId === "i-running") ?? {}),
+    ).toBe(false);
+  });
 });

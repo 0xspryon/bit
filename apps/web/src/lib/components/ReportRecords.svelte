@@ -28,6 +28,7 @@
     now,
     worker,
     workerRunning,
+    parkedOn = undefined,
     findingPlace,
     openFinding,
   }: {
@@ -39,6 +40,8 @@
     worker: string;
     /** Whether that worker is still running: it is the one fixing a returned report. */
     workerRunning: boolean;
+    /** The report the intent's parked worker waits on (findings loop F6c), if any. */
+    parkedOn?: string | undefined;
     /** Where a finding opens. */
     findingPlace: (findingId: string) => Place;
     /** Opens a finding in the app, for a plain click. */
@@ -57,6 +60,7 @@
         worker,
         workerRunning && report === newest,
         reports[index + 1]?.reportId,
+        parkedOn === report.reportId,
       )}
       {@const failure = failed.find(
         (each) => each.reportId === report.reportId,

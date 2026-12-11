@@ -19,9 +19,11 @@
  *    supported by its proofs? Accepted, or returned with what is missing.
  *
  * The worker waits for the verdict with `await_report_verdict`, a held call that answers
- * `accepted`, `returned`, `dismissed`, `still_reviewing` or — its review failed and the
- * operator decides it — `with_operator`. On acceptance bit stores revision
- * 1 of a finding and its report in one transaction, and only then may the worker end its
+ * `accepted`, `returned`, `dismissed` or `still_reviewing` — the last also while its review
+ * has failed and the operator decides it. A worker answered `still_reviewing` ends its turn:
+ * its attempt is **parked**, keeping its intent, and bit wakes the same session with the
+ * verdict as its first message (findings loop F6c). On acceptance bit stores revision 1 of
+ * a finding and its report in one transaction, and only then may the worker end its
  * attempt Positive.
  *
  * ## Counts
@@ -77,8 +79,9 @@ export const ReportAwaitAnswer = Schema.Literals([
   "returned",
   "dismissed",
   "still_reviewing",
-  // Its review failed and it waits for the operator (F6b-1 review 1, L4): the worker's
-  // part is done, and it ends its attempt inconclusive with `report_with_operator`.
+  // No longer answered (findings loop F6c): a report whose review failed answers
+  // `still_reviewing` like any other without a verdict, its worker parks and is woken with
+  // the operator's decision. Kept so a transcript recorded before F6c still decodes.
   "with_operator",
 ]);
 export type ReportAwaitAnswer = typeof ReportAwaitAnswer.Type;
@@ -91,12 +94,14 @@ export const MAX_REPORT_RETURNS = 3;
 export const MAX_REPORT_STAGE_FAILURES = 3;
 
 /**
- * How long `await_report_verdict` holds before it answers `still_reviewing` (measured in
- * F6b-1, the report's table): below Claude Code's 300 s no-progress limit, which bit's own
- * per-server `timeout` lifts but which a registration that lost it would hold to, and below
- * anything Pi's `node:http` transport imposes (none measured).
+ * How long `await_report_verdict` holds before it answers `still_reviewing`: five minutes
+ * (findings loop F6c; 120 s before it). A verdict that lands inside the hold is the call's
+ * answer; after it the worker ends its turn, its attempt is parked, and bit wakes the same
+ * session with the verdict. Claude Code's 300 s no-progress limit is lifted by bit's own
+ * per-server `timeout` (a 268 s hold came back intact in F6b-1), and Pi's `node:http`
+ * transport imposes none (a 300 s hold is checked live in F6c's report).
  */
-export const REPORT_VERDICT_HOLD_MS = 120_000;
+export const REPORT_VERDICT_HOLD_MS = 300_000;
 
 /** The longest a report's short fields (claim, impact, limitations) may be. */
 export const REPORT_SHORT_FIELD_MAX_CHARS = 2_000;
@@ -188,9 +193,23 @@ export const IntentReportView = Schema.Struct({
         attemptId: Schema.String,
         number: Schema.Int,
         chainIndex: Schema.NullOr(Schema.Int),
+        /**
+         * How the verdict reached that attempt's worker (findings loop F6c): as the answer
+         * to its own `await_report_verdict` (`await`), as the first message of the parked
+         * session bit reopened (`wake`), or as the first message of a fresh worker
+         * (`fresh`). Absent for a report settled before F6c, which a hand-off named.
+         */
+        by: Schema.optionalKey(Schema.Literals(["await", "wake", "fresh"])),
       }),
     ),
   ),
+  /**
+   * Its verdict is still owed to a worker (findings loop F6c): nobody has been told, and
+   * the next worker on the intent — the parked one bit wakes, or the one the operator
+   * starts — gets it with its first message. Absent once delivered, and for a report
+   * settled before F6c.
+   */
+  verdictOwed: Schema.optionalKey(Schema.Literal(true)),
   /** The reviewer's or the operator's notes, or the triager's reason. */
   notes: Schema.NullOr(Schema.String),
   decidedBy: Schema.NullOr(
@@ -233,30 +252,36 @@ export const ReportDecisionView = Schema.Struct({
 });
 export type ReportDecisionView = typeof ReportDecisionView.Type;
 
-/** The worker's one-line notice when a verdict lands while it is not waiting. */
-export const reportVerdictNotice = (reportId: string): string =>
-  `The verdict for report ${reportId} is ready; call await_report_verdict.`;
-
 /**
- * One line of the next worker's hand-off for a report its predecessor had sent back
- * (findings loop F6b-2, F6b-1's hand-off gap): which report, who returned or dismissed it,
- * and the notes or the reason, on one line — so the next worker does not submit the same
- * report again.
+ * A verdict as bit words it for the worker it is owed to (findings loop F6c): who gave it
+ * and which of the session's returns or dismissals it is — "returned by the reviewer ·
+ * return 2 of 3", "accepted by the operator · stored as F-6". One wording for the wake
+ * message, the goal page and the transcript.
  */
-export const sentBackReportLine = (report: {
-  readonly reportId: string;
-  readonly state: "returned" | "dismissed";
+export const reportVerdictWords = (report: {
+  readonly verdict: "accepted" | "returned" | "dismissed";
   readonly decidedBy: "triager" | "reviewer" | "operator" | null;
-  readonly notes: string | null;
+  readonly findingId: string | null;
+  /** Which return or dismissal of its worker session it is; null when it has no number. */
+  readonly count: number | null;
 }): string => {
   const who =
     report.decidedBy === "operator"
       ? "the operator"
-      : report.state === "dismissed"
+      : report.verdict === "dismissed"
         ? "the triager"
         : "the reviewer";
-  const why = (report.notes ?? "").replace(/\s+/gu, " ").trim();
-  return `Report ${report.reportId} was ${report.state} by ${who}${why === "" ? "" : `: ${why}`}`;
+  const numbered =
+    report.count === null || report.verdict === "accepted"
+      ? ""
+      : report.verdict === "returned"
+        ? ` · return ${String(report.count)} of ${String(MAX_REPORT_RETURNS)}`
+        : ` · dismissal ${String(report.count)} of ${String(MAX_REPORT_DISMISSALS)}`;
+  const stored =
+    report.verdict === "accepted" && report.findingId !== null
+      ? ` · stored as ${report.findingId}`
+      : "";
+  return `${report.verdict} by ${who}${numbered}${stored}`;
 };
 
 /** One run of the triager or the reviewer on a report, as its read-only page shows it. */

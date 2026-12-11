@@ -17,6 +17,7 @@
   import {
     hasUnknownOutcome,
     intentStatusLabel,
+    parkedLabel,
     reconciledLine,
     recoveryWords,
     unknownOutcomeLine,
@@ -272,13 +273,23 @@
               app.showIntent(change.intentId);
             }}
           >
-            <span class={["status", change.status]}>
-              <span
-                class={["mark", change.status === "claimed" && "pulse"]}
-                aria-hidden="true">{MARK[change.status]}</span
-              >
-              {intentStatusLabel(change.status)}
-            </span>
+            {#if change.parked !== undefined}
+              <!-- Its worker is parked on a report (findings loop F6c): claimed, and
+                   nothing of it runs — the Intents tab's words, a pause for a mark, no
+                   pulse. It wraps: the words are longer than a status. -->
+              <span class="status parked" data-parked={change.parked.with}>
+                <span class="mark" aria-hidden="true">‖</span>
+                {parkedLabel(change.parked)}
+              </span>
+            {:else}
+              <span class={["status", change.status]}>
+                <span
+                  class={["mark", change.status === "claimed" && "pulse"]}
+                  aria-hidden="true">{MARK[change.status]}</span
+                >
+                {intentStatusLabel(change.status)}
+              </span>
+            {/if}
             <span class="question">{change.question}</span>
             <time
               class="when"
@@ -454,6 +465,13 @@
   }
   .status.claimed .mark {
     color: var(--state-fg-info);
+  }
+  .status.parked {
+    white-space: normal;
+  }
+  .status.parked .mark {
+    flex: none;
+    color: var(--state-fg-warning);
   }
   .status.completed_positive .mark {
     color: var(--state-fg-success);

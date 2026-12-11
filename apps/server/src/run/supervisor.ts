@@ -101,7 +101,6 @@ import {
   factChangeLines,
   factLines,
   type GivenFact,
-  sentBackReportLine,
   shownToolName,
 } from "@bit/contracts";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -158,6 +157,7 @@ import * as identifier from "../persistence/identifier";
 import {
   definitionOfWorker,
   operatorScope,
+  parkedClaimWords,
   type AttemptConstraintsInput,
   type AttemptRow,
   type AttemptTerminalStatus,
@@ -170,6 +170,8 @@ import {
 } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import type { HandoffRecord } from "../persistence/workerChainStore";
+import { sentBackCounts } from "../persistence/reportStore";
+import { verdictAnswerOf } from "./reportReviewApi";
 import { LEAVE_KINDS } from "../persistence/goalLoopStore";
 import { TRIAGE_HOLD_KIND } from "../persistence/triageStore";
 import {
@@ -185,8 +187,6 @@ import {
   attemptStopMessage,
   constraintNoticeBubble,
   constraintsChangedMessage,
-  reportNoticeLine,
-  reportVerdictNoticeMessage,
   factNoticeBubble,
   workerFactsChangedMessage,
   endAttemptReminderMessage,
@@ -199,6 +199,8 @@ import {
   renderScopeBlock,
   resumeAfterPauseBriefText,
   resumedSessionMessage,
+  reportVerdictBlock,
+  type ReportVerdictTold,
   withIntentKind,
   afterCompactionMessage,
   CONTESTED_NOW_HEADING,
@@ -682,6 +684,12 @@ interface Dispatch extends RunInput {
   /** Why a reopen Resume tried fell back to a fresh session (bug-forge C4), for its card. */
   readonly reopenRefused?: string | undefined;
   /**
+   * The reports whose verdicts `task` carries (findings loop F6c): marked delivered once the
+   * harness has taken that message — not before, so a start that never prompts leaves them
+   * owed.
+   */
+  readonly verdictsTold?: readonly string[] | undefined;
+  /**
    * The worker skills chosen for its intent, by name (findings loop F3): what its session is
    * handed beside bit's own, at its start and at a reopen alike.
    */
@@ -860,6 +868,48 @@ export interface Placement {
   readonly targetFolder?: boolean | undefined;
 }
 
+/** What a wake of a parked worker came to (findings loop F6c, `RunSupervisor.wake`). */
+export type WakeOutcome =
+  "woken" | "released" | "no_place" | "waiting" | "not_due";
+
+/** One verdict bit owes an intent's worker, worded, and the session that submitted it. */
+type OwedVerdict = ReportVerdictTold & { readonly sessionAttemptId: string };
+
+/**
+ * The verdicts bit owes an intent's worker (findings loop F6c), worded as
+ * `await_report_verdict` words them — the same count and the same next step, whichever way
+ * a verdict reaches a worker.
+ */
+const verdictsOwed = (store: ObservationStore["Service"], intentId: string) =>
+  Effect.gen(function* () {
+    const owed = yield* store.owedWakesOfIntent(intentId);
+    if (owed.length === 0) return [] as readonly OwedVerdict[];
+    const reports = yield* store.reportsOfIntent(intentId);
+    const counts = sentBackCounts(reports);
+    return owed.flatMap((wake): OwedVerdict[] => {
+      const report = reports.find((each) => each.reportId === wake.reportId);
+      if (report === undefined) return [];
+      const sentBack = counts.get(report.reportId);
+      const answer = verdictAnswerOf(
+        report,
+        report.state === "dismissed" ? (sentBack?.ofSession ?? 0) : 0,
+        sentBack?.count ?? null,
+      );
+      return [
+        {
+          reportId: report.reportId,
+          verdict: wake.verdict,
+          decidedBy: report.decidedBy,
+          notes: answer.notes,
+          findingId: answer.findingId,
+          count: answer.count,
+          next: answer.next,
+          sessionAttemptId: report.sessionAttemptId,
+        },
+      ];
+    });
+  });
+
 /** What Resume in another worker… needs (goal-loop slice 5a). */
 export interface ResumeInput extends Placement {
   readonly targetId: string;
@@ -967,20 +1017,6 @@ export class RunSupervisor extends Context.Service<
       change: FactChange,
     ) => Effect.Effect<number>;
     /**
-     * Tells a running worker, in one line, that the verdict on its report is in (findings
-     * loop F6b-1) — never the verdict, which reaches it only as `await_report_verdict`'s
-     * answer. Delivered as a steer is, preemptive, under the attempt's lock, to the attempt
-     * running the report's harness session (its own, or the one a Resume carried it into).
-     * Answers whether it was taken. Never fails.
-     */
-    readonly tellReportVerdict: (input: {
-      readonly targetId: string;
-      readonly intentId: string;
-      readonly attemptId: string;
-      readonly harnessSessionId: string | null;
-      readonly reportId: string;
-    }) => Effect.Effect<boolean>;
-    /**
      * A goal-agent session's message into a running attempt of its own goal (goal-loop
      * slice 6a, `message_worker`): the steer's delivery — preemptive, under the attempt's
      * lock — then recorded with the session. A critical one arrives here only once the
@@ -1027,6 +1063,46 @@ export class RunSupervisor extends Context.Service<
     readonly resumeChains: (
       targets: readonly ({ readonly targetId: string } & Placement)[],
     ) => Effect.Effect<number>;
+    /**
+     * Delivers the verdict an intent's **parked** worker is owed (findings loop F6c): a
+     * continuing attempt takes the claim from the parked one and reopens its harness
+     * session, its first message carrying the verdict, the notes in full and the next step.
+     * A session that cannot be reopened falls back to a fresh worker on the intent, told
+     * the same — except after an acceptance, which completes the intent with no worker.
+     *
+     * - `woken`: an attempt started, in the reopened session or a fresh one.
+     * - `released`: nothing could start; the claim was let go by the chain's own rules
+     *   (the intent completed on its accepted report, or went back to open for the
+     *   operator, the verdict still owed to whoever runs it next).
+     * - `no_place`: the target runs as many attempts as it may. The worker stays parked.
+     * - `waiting`: its goal is not running, the chain is busy, or the start was refused
+     *   for a reason that is not the worker's. The worker stays parked; the next check
+     *   tries again.
+     * - `not_due`: the intent's worker is not parked, or is owed nothing.
+     *
+     * A wake takes a place under the target's cap like any start. Never fails.
+     */
+    readonly wake: (
+      place: {
+        readonly targetId: string;
+        readonly intentId: string;
+      } & Placement,
+    ) => Effect.Effect<WakeOutcome>;
+    /**
+     * Stop worker… on a **parked** attempt (findings loop F6c): nothing of it runs, so
+     * there is no fiber to interrupt. The stop is recorded on its row as the operator's,
+     * and its chain's step releases the claim by a stop's own rules: the review goes on,
+     * an acceptance still completes the intent, and a return or a dismissal waits on the
+     * goal page for the worker the operator starts next. `undefined` when the attempt is
+     * not a parked one of this target — {@link stop} answers for everything else.
+     */
+    readonly stopParked: (
+      input: {
+        readonly targetId: string;
+        readonly attemptId: string;
+        readonly reason?: string | undefined;
+      } & Placement,
+    ) => Effect.Effect<RunStopped | undefined>;
     /**
      * A positive of this intent was checked or decided (findings loop F4): if the intent
      * was held open for it and nothing of it is unchecked any more, its claim goes back to
@@ -1205,7 +1281,6 @@ export class RunSupervisor extends Context.Service<
       // No harness, so no worker runs here: nobody to tell.
       tellConstraintChange: () => Effect.succeed(0),
       tellFactChange: () => Effect.succeed(0),
-      tellReportVerdict: () => Effect.succeed(false),
       goalMessage: (input) =>
         Effect.fail(
           new AttemptSteerRefused({
@@ -1224,6 +1299,9 @@ export class RunSupervisor extends Context.Service<
       resumeChains: () => Effect.succeed(0),
       // No chain is driven without a harness: an intent held open by triage stays held.
       afterTriage: () => Effect.void,
+      // Nor is anyone woken: a parked worker stays parked.
+      wake: () => Effect.succeed("waiting" as const),
+      stopParked: () => Effect.succeed(undefined),
       plannerStop: (input) =>
         Effect.fail(
           new AttemptStopRefused({
@@ -3146,7 +3224,9 @@ const make = Effect.fnUntraced(function* (options?: {
         state: "missing",
         summary: null,
         reason:
-          "its session is no longer open here: the server restarted after the attempt ended",
+          attempt.parked_at !== null
+            ? "its session was ended when it was parked on its report, so no summary could be asked"
+            : "its session is no longer open here: the server restarted after the attempt ended",
       };
     }
     const template = {
@@ -3357,26 +3437,10 @@ const make = Effect.fnUntraced(function* (options?: {
       scope: "session",
       self: `attempt ${String(number === 0 ? attempts.length : number)}`,
     });
-    /*
-     * Its worker's reports that were sent back (findings loop F6b-2, F6b-1's hand-off gap):
-     * returned or dismissed, one thin line each, so the next worker does not submit the
-     * same report again. Said where the dismissed positives are, after the summary.
-     */
-    const sentBack = yield* Effect.orElseSucceed(
-      store.sentBackReportsOfSession(attempt.id),
-      () => [],
-    );
-    const notes = [
-      ...dismissed.map((each) => lateDismissalLine(each)),
-      ...sentBack.map((report) =>
-        sentBackReportLine({
-          reportId: report.reportId,
-          state: report.state === "dismissed" ? "dismissed" : "returned",
-          decidedBy: report.decidedBy,
-          notes: report.verdictReason,
-        }),
-      ),
-    ];
+    // A report of its worker that was sent back is not said here any more (findings loop
+    // F6c): the verdict bit owes on it reaches the next worker in its first message, in
+    // full ({@link verdictsOwed}), whether or not it is handed anything else.
+    const notes = dismissed.map((each) => lateDismissalLine(each));
     const dismissedNote = notes.length === 0 ? undefined : notes.join("\n");
     const ownSummary =
       attempt.stopped_by === "planner" && attempt.stop_message !== null
@@ -3867,6 +3931,23 @@ const make = Effect.fnUntraced(function* (options?: {
             yield* catchUpFacts(entry, input.factsSent);
           }),
         );
+        // The verdicts its opening carried have reached a worker (findings loop F6c): the
+        // wakes are delivered — to the session bit reopened, or to a fresh worker. A mark
+        // that fails leaves them owed, and the worker is told again rather than never.
+        if (input.verdictsTold !== undefined)
+          yield* store
+            .markWakesDelivered(input.verdictsTold, {
+              attemptId: ids.attemptId,
+              by: input.reopen === undefined ? "fresh" : "wake",
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  "a delivered verdict could not be marked delivered; its worker may be told it again",
+                  { attemptId: ids.attemptId, cause },
+                ),
+              ),
+            );
         // Whether its one end_attempt reminder went out (bug-forge C3).
         let reminded = false;
         yield* Deferred.succeed(gate, started_);
@@ -3935,7 +4016,18 @@ const make = Effect.fnUntraced(function* (options?: {
                 );
                 const failed =
                   said._tag === "Success" && said.success.outcome === "failed";
-                if (row !== undefined && row.end_at === null && !failed) {
+                // Nor while a report of its intent holds it (findings loop F6c): its turn
+                // ended to wait for the verdict, end_attempt would be refused, and its
+                // chain's step parks it.
+                const holding = yield* store
+                  .reportHoldingIntent(ids.intentId)
+                  .pipe(Effect.orElseSucceed(() => undefined));
+                if (
+                  row !== undefined &&
+                  row.end_at === null &&
+                  !failed &&
+                  holding === undefined
+                ) {
                   // The target's wording for it (bug-forge E); when it is sent stays bit's.
                   const reminder = yield* briefText(
                     store,
@@ -4173,6 +4265,21 @@ const make = Effect.fnUntraced(function* (options?: {
        */
       readonly reopenLineage?:
         | readonly { readonly row: AttemptRow; readonly number: number }[]
+        | undefined;
+      /**
+       * This start wakes a parked worker with the verdict it is owed (findings loop F6c):
+       * it reopens {@link reopenFrom}'s session as it stands — the attempt ended its turn to
+       * wait, so nothing about how it ended bars the reopen.
+       *
+       * `reopenOnly`: the verdict is an acceptance, which leaves a fresh worker nothing to
+       * do. A session that cannot be reopened then refuses the start, and `said.noReopen`
+       * carries why, so the caller can tell it from any other refusal.
+       */
+      readonly wake?:
+        | {
+            readonly reopenOnly: boolean;
+            readonly said: { noReopen?: string };
+          }
         | undefined;
     },
   ) {
@@ -4487,6 +4594,22 @@ const make = Effect.fnUntraced(function* (options?: {
               detail: asked.detail,
             },
           );
+        } else if (from !== undefined && start.wake !== undefined) {
+          // A wake that would run as another worker, definition or instance than the one
+          // parked (its pill or the goal's default changed meanwhile): said as a refusal
+          // to reopen, since the session is one this start cannot carry on.
+          reopenRefused =
+            from.harness_session_id === null
+              ? "the parked attempt recorded no harness session"
+              : "the worker would now run on another harness instance or as another definition than the session was opened with";
+        }
+        if (start.wake?.reopenOnly === true && reopen === undefined) {
+          start.wake.said.noReopen =
+            reopenRefused ?? "its session could not be reopened";
+          return yield* new RunRefused({
+            reason: "harness_not_ready",
+            detail: `the parked worker's session could not be reopened (${start.wake.said.noReopen}); nothing was started`,
+          });
         }
         // The worker's thinking level, when the operator chose no options of their own.
         const modelOptions =
@@ -4664,6 +4787,46 @@ const make = Effect.fnUntraced(function* (options?: {
                   store.pendingReportOf(told.row.id),
                 ),
               ).pipe(Effect.orElseSucceed(() => undefined));
+        /*
+         * The verdicts bit owes this intent's worker (findings loop F6c), in full, in the
+         * first message of whichever worker starts on it: the parked session bit reopens
+         * (its own reports), or a fresh worker — the fallback when that session would not
+         * reopen, a Resume in another worker, a Run after a stop. One place, so a verdict
+         * can never be lost between two workers. A read that fails tells none, and they
+         * stay owed.
+         */
+        const owed = yield* Effect.scoped(
+          Effect.flatMap(stores.open(input.targetId), (store) =>
+            verdictsOwed(store, claim.intentId),
+          ),
+        ).pipe(Effect.orElseSucceed(() => [] as readonly OwedVerdict[]));
+        // The attempt that opened the reopened session: its reports are this session's own.
+        const sessionOpener =
+          reopen === undefined || from === undefined
+            ? undefined
+            : ((start.reopenLineage ?? []).at(-1)?.row.id ?? from.id);
+        const ownVerdicts = owed.filter(
+          (each) => each.sessionAttemptId === sessionOpener,
+        );
+        const othersVerdicts = owed.filter(
+          (each) => each.sessionAttemptId !== sessionOpener,
+        );
+        const verdictText = [
+          ...(ownVerdicts.length === 0
+            ? []
+            : [reportVerdictBlock(ownVerdicts, { own: true })]),
+          ...(othersVerdicts.length === 0
+            ? []
+            : [
+                reportVerdictBlock(othersVerdicts, {
+                  own: false,
+                  because:
+                    start.wake !== undefined && reopen === undefined
+                      ? `Its session could not be reopened (${reopenRefused ?? "no reason was given"}), so you are told in its place.`
+                      : "No worker was waiting for the verdict, so you are told in its place.",
+                }),
+              ]),
+        ].join("\n\n");
         // A reopened session is told what changed, in the brief's own words (bug-forge C4);
         // any other start gets the trigger pointing at its task.
         const task =
@@ -4678,6 +4841,7 @@ const make = Effect.fnUntraced(function* (options?: {
                   told.row.uncertain_call === null
                     ? []
                     : told.row.uncertain_call.split("\n"),
+                verdicts: verdictText,
               })
             : taskReadyMessage(
                 start.handoff === undefined
@@ -4685,6 +4849,8 @@ const make = Effect.fnUntraced(function* (options?: {
                   : start.afterPause === true
                     ? "worker-resume"
                     : "worker-handoff",
+                undefined,
+                verdictText,
               );
         /*
          * The facts this attempt is told (findings loop F2), in its system prompt so a
@@ -4703,7 +4869,10 @@ const make = Effect.fnUntraced(function* (options?: {
          */
         const carriesOn =
           start.continuation?.replacesAttemptId ??
-          (start.mode._tag === "continue" ? start.resumedFrom : undefined);
+          // A wake carries its parked attempt on, though the claim is handed over (F6c).
+          (start.mode._tag === "continue" || start.wake !== undefined
+            ? start.resumedFrom
+            : undefined);
         const toldNone =
           reopen !== undefined &&
           from !== undefined &&
@@ -4851,6 +5020,9 @@ const make = Effect.fnUntraced(function* (options?: {
             : { replaces: start.continuation.replacesAttemptId }),
           ...(reopen === undefined ? {} : { reopen }),
           ...(reopenRefused === undefined ? {} : { reopenRefused }),
+          ...(owed.length === 0
+            ? {}
+            : { verdictsTold: owed.map((each) => each.reportId) }),
         };
         const ids = {
           goalId: claim.goalId,
@@ -5056,6 +5228,12 @@ const make = Effect.fnUntraced(function* (options?: {
     placement: Placement,
     /** Whether the operator stopped the finishing attempt (fix 2, L-2). */
     stopRequested: () => boolean = () => false,
+    /**
+     * Why the parked attempt that holds the intent cannot be woken (findings loop F6c):
+     * neither its session nor a fresh worker could start. It is not parked again — its
+     * claim is released for the operator.
+     */
+    unwakeable?: string,
   ): Effect.Effect<void, unknown> =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -5097,6 +5275,54 @@ const make = Effect.fnUntraced(function* (options?: {
             : undefined;
 
         /*
+         * P. **Parked** (findings loop F6c). Its turn ended while a report of the intent is
+         *    still with the triager, the reviewer or — its review failed — the operator, or
+         *    is settled with its verdict not yet delivered: the worker is not done, it is
+         *    waiting. Its session is ended, so nothing of the harness runs, and **the
+         *    intent stays claimed by it**, exactly as a chain attempt holds it between two
+         *    workers. No summary is asked and no next worker starts. The verdict's wake
+         *    ({@link wake}) hands the claim to a continuing attempt that reopens this
+         *    session with the verdict as its first message.
+         *
+         *    Not an attempt its worker ended (`end_attempt` is refused while its own report
+         *    is in flight, so an end means the report is another worker's), not one the
+         *    operator stopped — a stop releases the claim, below — and not under a goal
+         *    that has ended, where nothing is woken again. Those keep the hold below: the
+         *    review goes on, and an acceptance still completes the intent.
+         */
+        const holding = yield* store.reportHoldingIntent(intentId);
+        if (
+          holding !== undefined &&
+          unwakeable === undefined &&
+          ended === undefined &&
+          attempt.stopped_at === null &&
+          !stopRequested()
+        ) {
+          const goal = yield* store.loadGoal(intent.goalId);
+          if (goal?.status === "running" || goal?.status === "paused") {
+            yield* endAttemptSession(attempt);
+            const parked = yield* store.parkAttempt({
+              intentId,
+              attemptId: attempt.id,
+              reportId: holding.reportId,
+              withOperator: holding.withOperator,
+              decided: holding.decided,
+            });
+            if (parked)
+              yield* Effect.logInfo(
+                "a worker is parked while its report is in flight; its intent stays claimed",
+                {
+                  intentId,
+                  attemptId: attempt.id,
+                  reportId: holding.reportId,
+                  state: holding.state,
+                },
+              );
+            return;
+          }
+        }
+
+        /*
          * 0. A positive nobody has checked yet holds the intent open (findings loop F4): an
          *    outcome is not recorded while a claim of this intent is still with the triager
          *    (running) or could not be checked (triage pending). The attempt's session is
@@ -5127,6 +5353,8 @@ const make = Effect.fnUntraced(function* (options?: {
             attempt.status === "succeeded" &&
             attempt.stopped_at === null &&
             attempt.wind_down_at === null &&
+            // A parked attempt's session was ended when it was parked (F6c).
+            attempt.parked_at === null &&
             !stopRequested()
           ) {
             yield* store.recordHandoff(attempt.id, {
@@ -5315,6 +5543,34 @@ const make = Effect.fnUntraced(function* (options?: {
                   failed: coverage.failed,
                 },
           );
+          return;
+        }
+
+        /*
+         * 1a. A parked attempt that could not be woken (findings loop F6c): its session
+         *     would not reopen and no fresh worker could start either. An accepted report
+         *     has completed the intent above. Any other verdict is left for the operator:
+         *     the claim is released as a stop releases it, the verdict stays owed, and the
+         *     worker the operator starts next gets it with its first message.
+         */
+        if (unwakeable !== undefined) {
+          yield* store.recordHandoff(attempt.id, {
+            state: "not_asked",
+            summary: null,
+            reason: `it was parked on its report and could not be woken (${unwakeable}); the next worker reads the attempt itself`,
+          });
+          yield* endAttemptSession(attempt);
+          yield* store.endChain({
+            intentId,
+            heldBy: attempt.id,
+            status: "open",
+            kind: "intent.chain.paused",
+            payload: {
+              why: `its worker was parked on its report and could not be woken with the verdict (${unwakeable})`,
+              status: attempt.status,
+              unwakeable: true,
+            },
+          });
           return;
         }
 
@@ -6134,6 +6390,27 @@ const make = Effect.fnUntraced(function* (options?: {
           detail: handoverDetail(input.intentId),
         });
       }
+      // Held by a parked worker (findings loop F6c): said as Run says it.
+      const holder =
+        intent.status === "claimed" && intent.claimedByAttemptId !== null
+          ? yield* Effect.scoped(
+              Effect.flatMap(stores.open(input.targetId), (store) =>
+                store.loadAttempt(
+                  intent.claimedByAttemptId ?? "",
+                  input.targetId,
+                ),
+              ),
+            ).pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+      if (
+        holder !== undefined &&
+        holder.parked_at !== null &&
+        holder.status !== "running"
+      )
+        return yield* new RunRefused({
+          reason: "intent_not_open",
+          detail: `intent ${input.intentId} cannot be resumed in another worker: ${parkedClaimWords(holder.id)}`,
+        });
       return yield* new RunRefused({
         reason: "intent_not_open",
         detail: `intent ${input.intentId} is ${intent.status}; Resume in another worker… continues an open intent whose worker was stopped or ended uncertain`,
@@ -6779,66 +7056,9 @@ const make = Effect.fnUntraced(function* (options?: {
    * A message bit put into a running attempt's session, on the live stream (bug-forge C3):
    * the bubble a watched worker transcript draws. Published only, never stored.
    */
-  const tellReportVerdict: RunSupervisor["Service"]["tellReportVerdict"] = (
-    input,
-  ) =>
-    Effect.gen(function* () {
-      const held = [...supervised.values()].find(
-        (each) =>
-          each.targetId === input.targetId &&
-          each.intentId === input.intentId &&
-          (each.attemptId === input.attemptId ||
-            (input.harnessSessionId !== null &&
-              each.harnessSessionId === input.harnessSessionId)),
-      );
-      if (held === undefined) return false;
-      // One id per report: a notice sent twice is dropped by the harness.
-      const messageId = derivedMessageId(
-        `${held.attemptId}/report`,
-        input.reportId,
-      );
-      return yield* held.lock.withPermit(
-        Effect.gen(function* () {
-          if (held.ending || held.runOver || !held.started) return false;
-          if (yield* endRecorded(held)) return false;
-          const accepted = yield* Effect.result(
-            held.harness.prompt(
-              held.harnessSessionId,
-              reportVerdictNoticeMessage(input.reportId),
-              { _tag: "steer", urgency: "preemptive", messageId },
-            ),
-          );
-          if (accepted._tag === "Failure") {
-            yield* Effect.logWarning(
-              "a harness would not take a report's verdict notice; the worker reads the verdict when it next waits for it, and its resume header says so",
-              {
-                attemptId: held.attemptId,
-                reportId: input.reportId,
-                detail: accepted.failure.message,
-              },
-            );
-            return false;
-          }
-          yield* publishSent(
-            held,
-            "reports",
-            reportNoticeLine(input.reportId),
-            messageId,
-          );
-          return true;
-        }),
-      );
-    });
-
   const publishSent = (
     held: Supervised,
-    sender:
-      | "operator"
-      | "goal_chat"
-      | "planner"
-      | "constraints"
-      | "facts"
-      | "reports",
+    sender: "operator" | "goal_chat" | "planner" | "constraints" | "facts",
     text: string,
     messageId: string,
   ): Effect.Effect<void> =>
@@ -6995,6 +7215,217 @@ const make = Effect.fnUntraced(function* (options?: {
           ),
         ),
       );
+
+  const wake: RunSupervisor["Service"]["wake"] = (place) =>
+    chainLock(place.intentId)
+      .withPermitsIfAvailable(1)(
+        Effect.gen(function* () {
+          const read = yield* Effect.scoped(
+            Effect.flatMap(stores.open(place.targetId), (store) =>
+              Effect.gen(function* () {
+                const intent = yield* store.intent(place.intentId);
+                if (
+                  intent === undefined ||
+                  intent.status !== "claimed" ||
+                  intent.claimedByAttemptId === null
+                )
+                  return undefined;
+                const parked = yield* store.loadAttempt(
+                  intent.claimedByAttemptId,
+                  place.targetId,
+                );
+                if (
+                  parked === undefined ||
+                  parked.status === "running" ||
+                  parked.parked_at === null
+                )
+                  return undefined;
+                const owed = yield* store.owedWakesOfIntent(place.intentId);
+                if (owed.length === 0) return undefined;
+                return {
+                  intent,
+                  parked,
+                  owed,
+                  goal: yield* store.loadGoal(intent.goalId),
+                  attempts: yield* store.attemptsForIntent(place.intentId),
+                  handoff: yield* handoffFrom(store, intent, parked),
+                };
+              }),
+            ),
+          );
+          if (read === undefined) return "not_due" as const;
+          // A paused goal starts nothing: the wake waits for it to run again.
+          if (read.goal?.status !== "running") return "waiting" as const;
+          const { parked, owed } = read;
+          const said: { noReopen?: string } = {};
+          const started = yield* Effect.result(
+            begin(
+              {
+                targetId: place.targetId,
+                intentId: place.intentId,
+                workspace: place.workspace,
+                title: place.title,
+                targetFolder: place.targetFolder,
+                startedAutomatically: true,
+              },
+              {
+                mode: {
+                  _tag: "handover",
+                  from: parked.id,
+                  index: parked.chain_index ?? 0,
+                },
+                // What a fresh worker is handed when the session will not reopen: the
+                // parked attempt was never asked for a summary — it was waiting.
+                handoff: {
+                  ...read.handoff,
+                  summaryMissing:
+                    read.handoff.summary === undefined
+                      ? "its worker was parked while its report was checked, so none was asked: read the attempt and its report"
+                      : read.handoff.summaryMissing,
+                },
+                resumedFrom: parked.id,
+                handBackTo: parked.id,
+                reopenFrom: parked,
+                reopenLineage: sessionLineage(parked, read.attempts),
+                wake: {
+                  // An acceptance leaves a fresh worker nothing to do.
+                  reopenOnly: owed.some((each) => each.verdict === "accepted"),
+                  said,
+                },
+              },
+            ),
+          );
+          if (started._tag === "Success") {
+            const reopened =
+              started.success.harnessSessionId === parked.harness_session_id;
+            yield* Effect.logInfo(
+              reopened
+                ? "a parked worker was woken with its verdict, in its own session"
+                : "a parked worker's session could not be reopened; a fresh worker was told its verdict",
+              {
+                intentId: place.intentId,
+                parkedAttemptId: parked.id,
+                attemptId: started.success.attemptId,
+                reports: owed.map((each) => each.reportId),
+              },
+            );
+            return "woken" as const;
+          }
+          const refusal = started.failure;
+          // Not the worker's: the target is full, the goal stopped running, the harness or
+          // the store did not answer. The claim went back to the parked attempt, and the
+          // next check tries again.
+          if (said.noReopen === undefined && !isWorkersOwnFailure(refusal)) {
+            yield* Effect.logInfo(
+              "a parked worker could not be woken now; it stays parked",
+              {
+                intentId: place.intentId,
+                parkedAttemptId: parked.id,
+                reason: refusal.reason,
+                detail: refusal.detail,
+              },
+            );
+            return refusal.reason === "target_at_capacity"
+              ? ("no_place" as const)
+              : ("waiting" as const);
+          }
+          // Neither its session nor a fresh worker could start: the chain lets the claim
+          // go — completed on an accepted report, or open for the operator.
+          yield* chainStep(
+            place.targetId,
+            place.intentId,
+            {
+              workspace: place.workspace,
+              title: place.title,
+              targetFolder: place.targetFolder,
+            },
+            () => false,
+            said.noReopen ?? refusal.detail,
+          );
+          return "released" as const;
+        }),
+      )
+      .pipe(
+        Effect.map((ran) => (Option.isSome(ran) ? ran.value : "waiting")),
+        Effect.catchCause((cause) =>
+          Effect.as(
+            Effect.logError(
+              "a parked worker's wake failed; it stays parked and the next check tries again",
+              { targetId: place.targetId, intentId: place.intentId, cause },
+            ),
+            "waiting" as const,
+          ),
+        ),
+      );
+
+  const stopParked: RunSupervisor["Service"]["stopParked"] = (input) =>
+    Effect.gen(function* () {
+      const row = yield* Effect.scoped(
+        Effect.flatMap(stores.open(input.targetId), (store) =>
+          store.loadAttempt(input.attemptId, input.targetId),
+        ),
+      );
+      if (
+        row === undefined ||
+        row.status === "running" ||
+        row.parked_at === null
+      )
+        return undefined;
+      const trimmed = input.reason?.trim() ?? "";
+      // Under the chain's lock, waited for: a wake that is starting takes the claim first,
+      // and this stop then finds the attempt no longer parked — Stop the woken worker.
+      return yield* chainLock(row.intent_id).withPermit(
+        Effect.gen(function* () {
+          const stopped = yield* Effect.scoped(
+            Effect.flatMap(stores.open(input.targetId), (store) =>
+              Effect.gen(function* () {
+                const done = yield* store.recordParkedStop(
+                  input.attemptId,
+                  trimmed === "" ? null : trimmed,
+                );
+                return done ? yield* store.intent(row.intent_id) : undefined;
+              }),
+            ),
+          );
+          if (stopped === undefined) return undefined;
+          yield* Effect.logInfo(
+            "the operator stopped a parked worker; its chain releases the claim",
+            { intentId: row.intent_id, attemptId: input.attemptId },
+          );
+          yield* chainStep(input.targetId, row.intent_id, {
+            workspace: input.workspace,
+            title: input.title,
+            targetFolder: input.targetFolder,
+          });
+          // Its place was none, but work may start now: the intent is open again.
+          yield* announce(signals, {
+            _tag: "runEnded",
+            targetId: input.targetId,
+            goalId: stopped.goalId,
+            intentId: row.intent_id,
+          });
+          return {
+            attemptId: input.attemptId,
+            targetId: input.targetId,
+            harnessSessionId: row.harness_session_id ?? "",
+            status: row.status as AttemptTerminalStatus,
+            credentialsRevoked: 0,
+            stoppedAt: Date.now(),
+          } satisfies RunStopped;
+        }),
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.as(
+          Effect.logError("a parked worker's stop failed", {
+            targetId: input.targetId,
+            attemptId: input.attemptId,
+            cause,
+          }),
+          undefined,
+        ),
+      ),
+    );
 
   const resumeChains: RunSupervisor["Service"]["resumeChains"] = Effect.fn(
     "RunSupervisor.resumeChains",
@@ -7547,6 +7978,46 @@ const make = Effect.fnUntraced(function* (options?: {
           yield* credentials.revokeAttempt(attemptId);
           ended += 1;
         }
+        /*
+         * A goal that **ended** wakes nobody again (findings loop F6c): its parked attempts
+         * end with it. Each one's chain step runs once more and — finding its goal ended —
+         * does not park it: a report still in review holds the intent open as it would
+         * for a worker that is gone, so its verdict is still recorded and an acceptance
+         * still completes the intent. A paused goal keeps them parked: the wake waits.
+         * (The step starts nothing under an ended goal, so it is given no placement.)
+         */
+        const parked = yield* Effect.scoped(
+          Effect.flatMap(stores.open(input.targetId), (store) =>
+            Effect.gen(function* () {
+              const goal = yield* store.loadGoal(input.goalId);
+              return goal === undefined ||
+                goal.status === "running" ||
+                goal.status === "paused"
+                ? []
+                : yield* store.parkedOfGoal(input.goalId);
+            }),
+          ),
+        ).pipe(Effect.orElseSucceed(() => []));
+        for (const each of parked)
+          yield* chainLock(each.intent_id)
+            .withPermit(
+              chainStep(input.targetId, each.intent_id, {
+                workspace: "",
+                title: "",
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logError(
+                  "a parked attempt could not be released at its goal's end",
+                  {
+                    intentId: each.intent_id,
+                    attemptId: each.attempt_id,
+                    cause,
+                  },
+                ),
+              ),
+            );
         // Every settled attempt's credential, whoever holds its session: idempotent.
         const attempts = yield* Effect.scoped(
           Effect.flatMap(stores.open(input.targetId), (store) =>
@@ -7575,12 +8046,13 @@ const make = Effect.fnUntraced(function* (options?: {
     steer,
     tellConstraintChange,
     tellFactChange,
-    tellReportVerdict,
     goalMessage,
     operatorMessage,
     untakenMessages,
     resumeChains,
     afterTriage,
+    wake,
+    stopParked,
     plannerStop,
     active: Effect.sync(() => {
       const runs = new Map<string, ActiveRun>();
@@ -7829,4 +8301,7 @@ const resumedStoryOf = (from: AttemptRow): ResumedSessionStory =>
       : "paused"
     : from.status === "uncertain"
       ? "outcome_unknown"
-      : "server_stopped";
+      : // Its turn ended to wait for a verdict, and bit parked it (findings loop F6c).
+        from.parked_at !== null && from.status !== "interrupted"
+        ? "parked"
+        : "server_stopped";

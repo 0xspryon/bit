@@ -2493,24 +2493,46 @@ const fleetHandlers = HttpApiBuilder.group(
           );
           return found?.settledAt ?? found?.claimedAt ?? undefined;
         }).pipe(Effect.orElseSucceed(() => undefined));
+        const parkedStop = Effect.flatMap(
+          fleet
+            .target(params.targetId)
+            .pipe(Effect.orElseSucceed(() => undefined)),
+          (row) =>
+            row === undefined
+              ? Effect.succeed(undefined)
+              : supervisor.stopParked({
+                  targetId: params.targetId,
+                  attemptId: params.attemptId,
+                  reason: payload?.reason,
+                  workspace: row.workspacePath ?? config.workspaceRoot,
+                  targetFolder: row.workspacePath !== undefined,
+                  title: `bit: ${row.name}`,
+                }),
+        );
         const stopped = yield* supervisor
           .stop(params.attemptId, payload?.reason)
           .pipe(
             Effect.catchTag("RunRefused", (refused) =>
               refused.reason !== "unknown_attempt"
                 ? Effect.fail(refused)
-                : Effect.flatMap(approvedAgentStop, (approvedAt) =>
-                    Effect.fail(
-                      approvedAt === undefined
-                        ? refused
-                        : new RunRefused({
-                            reason: "unknown_attempt",
-                            // The time is the browser's to say, in its own zone.
-                            detail:
-                              "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
-                            alreadyStoppedAtGoalAgentRequest: approvedAt,
-                          }),
-                    ),
+                : // Nothing runs under it, yet it may be a worker parked on its report
+                  // (findings loop F6c): its stop is recorded and its claim released.
+                  Effect.flatMap(parkedStop, (parked) =>
+                    parked !== undefined
+                      ? Effect.succeed(parked)
+                      : Effect.flatMap(approvedAgentStop, (approvedAt) =>
+                          Effect.fail(
+                            approvedAt === undefined
+                              ? refused
+                              : new RunRefused({
+                                  reason: "unknown_attempt",
+                                  // The time is the browser's to say, in its own zone.
+                                  detail:
+                                    "This worker was already stopped at the goal agent's request, with your approval. Nothing more was stopped, and your reason was not recorded.",
+                                  alreadyStoppedAtGoalAgentRequest: approvedAt,
+                                }),
+                          ),
+                        ),
                   ),
             ),
           );

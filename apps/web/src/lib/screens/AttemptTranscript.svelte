@@ -67,8 +67,11 @@
     reasonLabel,
     verdictLabel,
     whenText,
+    parkedWords,
+    PARKED_NO_START,
+    verdictsToldWords,
   } from "../goalFormat";
-  import { IconAngleLeft, IconEllipsisH, IconFlag } from "../icons";
+  import { IconAngleLeft, IconEllipsisH, IconFlag, IconPause } from "../icons";
   import { endConstraintWords } from "../constraintsText";
   import { applyPlace, pathOf, type Place } from "../place";
   import { routedInApp } from "../placeLink";
@@ -298,7 +301,10 @@
     return [
       ...(attempt.endedAt === null
         ? []
-        : [`ended ${clockLabel(attempt.endedAt)}`]),
+        : [
+            // A parked attempt's turn ended; the attempt waits (findings loop F6c).
+            `${attempt.parked === undefined ? "ended" : "turn ended"} ${clockLabel(attempt.endedAt)}`,
+          ]),
       ...(endedWhy === "" ? [] : [endedWhy]),
     ].join(" · ");
   });
@@ -315,8 +321,12 @@
           {
             id: "stop",
             label: "Stop worker…",
-            disabled: !running || ended !== undefined,
-            ...(running && ended === undefined
+            // A parked worker (findings loop F6c) is stopped as a running one is.
+            disabled: !(
+              (running && ended === undefined) ||
+              attempt.parked !== undefined
+            ),
+            ...((running && ended === undefined) || attempt.parked !== undefined
               ? {}
               : { title: "This attempt has ended." }),
           },
@@ -332,9 +342,11 @@
               : {
                   title: running
                     ? "It is still running."
-                    : goalRunning
-                      ? "Its intent has moved on: nothing waits on this attempt."
-                      : "The goal is not running.",
+                    : attempt.parked !== undefined
+                      ? PARKED_NO_START
+                      : goalRunning
+                        ? "Its intent has moved on: nothing waits on this attempt."
+                        : "The goal is not running.",
                 }),
           },
         ],
@@ -508,7 +520,9 @@
       sending: app.attemptSending,
       blocked,
       placeholder: over
-        ? "This attempt has ended"
+        ? attempt?.parked !== undefined
+          ? "This worker is parked: bit wakes it with its report's verdict"
+          : "This attempt has ended"
         : windingDown
           ? "This attempt is winding down"
           : `Message ${workerName}…`,
@@ -583,6 +597,32 @@
         intentId: intent.intentId,
       },
     };
+  });
+
+  /** The verdicts its first message carried (findings loop F6c): woken, or told fresh. */
+  let told = $derived(attempt?.verdictsTold ?? []);
+  /** Whose session a fresh start could not reopen: a parked worker's, or a paused one's. */
+  let startedFreshFrom = $derived(
+    (intent?.attemptList.find((each) => each.attemptId === attempt?.resumedFrom)
+      ?.parkedAt ?? null) !== null
+      ? "parked"
+      : "paused",
+  );
+  /**
+   * The line that closes a parked turn (F6c §9): the worker's turn ended to wait for its
+   * report's verdict, and bit parked the attempt. While it is parked the line says what it
+   * waits for; once woken or released, that it was parked, and what came next.
+   */
+  let parkedClose = $derived.by(() => {
+    if (attempt === undefined || (attempt.parkedAt ?? null) === null)
+      return undefined;
+    if (attempt.parked !== undefined)
+      return `Parked: ${parkedWords(attempt.parked, app.openGoalView?.status)}`;
+    if ((attempt.resumedAs ?? null) !== null)
+      return `This turn ended to wait for its report's verdict, and bit parked the attempt. bit woke the session with the verdict as attempt ${String(attempt.resumedAs?.number)}.`;
+    if (attempt.stop !== null)
+      return "This turn ended to wait for its report's verdict, and bit parked the attempt. You stopped it while it was parked.";
+    return "This turn ended to wait for its report's verdict, and bit parked the attempt. Its session was not reopened.";
   });
 
   /** The intent's row on the Intents tab, this attempt in view: the way back. */
@@ -848,6 +888,13 @@
   {/if}
   {#if group.key === session.groups.at(-1)?.key}
     {@render endCard()}
+    {#if parkedClose !== undefined && ended === undefined}
+      <!-- How a parked turn closed (findings loop F6c): a line of bit's, last. -->
+      <p class="parked-close" data-parked-close>
+        <IconPause width="10" height="10" aria-hidden="true" />
+        <span>{parkedClose}</span>
+      </p>
+    {/if}
   {/if}
 {/snippet}
 
@@ -974,11 +1021,21 @@
         }}>attempt {continued.number}</a
       >
       in the same session: its worker remembers that attempt's work.
+      {#if told.length > 0}
+        <!-- Woken with a verdict (findings loop F6c): why the session was reopened. -->
+        <span data-verdict-told>{verdictsToldWords(told)}</span>
+      {/if}
     </p>
   {:else if (attempt?.reopenRefused ?? null) !== null}
     <p class="continues started-fresh">
-      Started fresh: the paused session could not be reopened — {attempt?.reopenRefused}.
+      Started fresh: the {startedFreshFrom} session could not be reopened — {attempt?.reopenRefused}.
+      {#if told.length > 0}
+        <span data-verdict-told>{verdictsToldWords(told)}</span>
+      {/if}
     </p>
+  {:else if told.length > 0}
+    <!-- A fresh worker told a verdict nobody was waiting for (F6c). -->
+    <p class="continues" data-verdict-told>{verdictsToldWords(told)}</p>
   {/if}
   <div class="thread">
     {#key attemptId}
@@ -1005,6 +1062,23 @@
     border-bottom: 1px solid var(--border-muted);
     color: var(--text-muted);
     font-size: 12.5px;
+  }
+  /* A parked turn's closing line (findings loop F6c): bit's own, at the resume mark's weight. */
+  .parked-close {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 10px 0 0;
+    padding: 8px 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    line-height: 18px;
+  }
+  .parked-close :global(svg) {
+    flex: none;
+    color: var(--icon-muted);
   }
   .continues a {
     color: var(--text-base);

@@ -262,6 +262,101 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     },
   );
 
+  /**
+   * Parks a settled attempt on its intent (findings loop F6c): its turn ended while a
+   * report of the intent is in flight, or settled with its verdict undelivered. The intent
+   * stays claimed by it — as a chain attempt holds it between workers — and
+   * `intent.chain.parked` says so in the intent's history. Only an attempt that has
+   * settled and still holds the claim is parked, and only once: answers whether this call
+   * parked it.
+   */
+  const parkAttempt = Effect.fn("ObservationStore.parkAttempt")(
+    function* (input: {
+      readonly intentId: string;
+      readonly attemptId: string;
+      readonly reportId: string;
+      /** The report's review failed: it is with the operator, not the reviewer. */
+      readonly withOperator: boolean;
+      /** A verdict is already in: the wake is due at once. */
+      readonly decided: boolean;
+    }) {
+      const at = yield* Clock.currentTimeMillis;
+      return yield* transaction(
+        Effect.gen(function* () {
+          const row = yield* intentRow(input.intentId);
+          if (row === undefined) return false;
+          const parked = yield* inTx(sql<{
+            chain_index: number | null;
+          }>`UPDATE attempts SET parked_at = ${at}
+            WHERE id = ${input.attemptId} AND parked_at IS NULL
+              AND status <> 'running'
+              AND EXISTS (SELECT 1 FROM intents
+                WHERE intents.id = ${input.intentId} AND intents.status = 'claimed'
+                  AND intents.claimed_by_attempt_id = ${input.attemptId})
+            RETURNING chain_index`);
+          if (parked[0] === undefined) return false;
+          yield* event({
+            kind: "intent.chain.parked",
+            targetId: row.target_id,
+            intentId: input.intentId,
+            operation: "worker_chain",
+            payload: {
+              attemptId: input.attemptId,
+              index: parked[0].chain_index,
+              reportId: input.reportId,
+              withOperator: input.withOperator,
+              decided: input.decided,
+            },
+            at,
+          });
+          return true;
+        }),
+      );
+    },
+  );
+
+  /**
+   * The operator's Stop worker… on a **parked** attempt (F6c): nothing of it runs, so there
+   * is no fiber to interrupt — the stop is recorded on its row, as a running attempt's is,
+   * and its chain's step then releases the claim by the stop's own rules. Only for an
+   * attempt that is parked and still holds its intent's claim; the first stop wins.
+   * Answers whether this call recorded it.
+   */
+  const recordParkedStop = Effect.fn("ObservationStore.recordParkedStop")(
+    function* (attemptId: string, reason: string | null) {
+      const at = yield* Clock.currentTimeMillis;
+      const stopped = yield* query(sql<{ id: string }>`UPDATE attempts
+        SET stopped_at = ${at}, stop_reason = ${reason}, stopped_by = 'operator'
+        WHERE id = ${attemptId} AND status <> 'running' AND stopped_at IS NULL
+          AND parked_at IS NOT NULL
+          AND EXISTS (SELECT 1 FROM intents
+            WHERE intents.status = 'claimed'
+              AND intents.claimed_by_attempt_id = ${attemptId})
+        RETURNING id`);
+      return stopped.length > 0;
+    },
+  );
+
+  /**
+   * The attempts parked under a goal (F6c), with their intents: every attempt that still
+   * holds its intent's claim with `parked_at` set. What a goal's end releases.
+   */
+  const parkedOfGoal = Effect.fn("ObservationStore.parkedOfGoal")(function* (
+    goalId: string,
+  ) {
+    return yield* query(
+      sql<{
+        intent_id: string;
+        attempt_id: string;
+      }>`SELECT intents.id AS intent_id, attempts.id AS attempt_id
+        FROM intents
+        JOIN attempts ON attempts.id = intents.claimed_by_attempt_id
+        WHERE intents.goal_id = ${goalId} AND intents.status = 'claimed'
+          AND attempts.status <> 'running' AND attempts.parked_at IS NOT NULL
+        ORDER BY intents.id`,
+    );
+  });
+
   /** Records why an attempt failed for a technical reason. */
   const recordAttemptFailure = Effect.fn(
     "ObservationStore.recordAttemptFailure",
@@ -746,6 +841,9 @@ export const makeWorkerChainOperations = Effect.fnUntraced(function* (deps: {
     suggestWorker,
     recordHandoff,
     recordAttemptStop,
+    parkAttempt,
+    recordParkedStop,
+    parkedOfGoal,
     recordAttemptFailure,
     recordStartRefusal,
     handBackClaim,

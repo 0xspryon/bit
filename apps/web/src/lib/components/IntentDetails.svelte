@@ -55,6 +55,9 @@
     pillParts,
     recoveryWords,
     sideQuestMark,
+    parkedWords,
+    PARKED_NO_START,
+    verdictsToldWords,
     type AttemptRecovery,
   } from "../goalFormat";
   import {
@@ -349,6 +352,18 @@
     void applyPlace(app, transcriptPlace(attemptId, of ?? intent.intentId));
   };
 
+  /**
+   * Whose session a fresh start could not reopen (bug-forge C4, F6c): the parked worker's
+   * when the attempt it continues from was parked, else the paused one's.
+   */
+  const startedFreshFrom = (
+    attempt: IntentView["attemptList"][number],
+  ): "parked" | "paused" =>
+    (intent.attemptList.find((each) => each.attemptId === attempt.resumedFrom)
+      ?.parkedAt ?? null) !== null
+      ? "parked"
+      : "paused";
+
   /** What an attempt's ⋯ menu offers (H4g), View transcript first. */
   const attemptMenu = (
     attempt: IntentView["attemptList"][number],
@@ -356,7 +371,10 @@
     ...(attempt.startRefusal === null
       ? [{ id: "transcript", label: "View transcript" }]
       : []),
-    ...(attempt.status === "running" && goalOpen
+    // A parked worker (findings loop F6c) is stopped as a running one is: it holds the
+    // intent, and stopping it is how the intent is handed to another worker.
+    ...((attempt.status === "running" || attempt.parked !== undefined) &&
+    goalOpen
       ? [{ id: "stop", label: "Stop worker…" }]
       : []),
     ...(resumable?.attemptId === attempt.attemptId && goalRunning
@@ -465,7 +483,15 @@
       {@const holder = intent.attemptList.find(
         (attempt) => attempt.attemptId === intent.claimedByAttemptId,
       )}
-      {#if holder !== undefined}
+      {#if holder !== undefined && intent.parked !== undefined}
+        <!-- Its worker is parked (findings loop F6c): it holds the intent, and waits. -->
+        <span class="faint" data-parked-holder
+          >· held by Worker {(holder.chainIndex ?? 0) + 1}, parked {durationText(
+            intent.parked.since,
+            now,
+          )} ago</span
+        >
+      {:else if holder !== undefined}
         <span class="faint"
           >· claimed by Worker {(holder.chainIndex ?? 0) + 1}, {durationText(
             holder.startedAt,
@@ -776,7 +802,7 @@
           >
             <div class="attempt-row line">
               <span class="label mono">Attempt {attempt.number}</span>
-              <span class="chip-cell"
+              <span class={["chip-cell", chip.kind === "parked" && "wide"]}
                 ><AttemptChip label={chip.label} kind={chip.kind} /></span
               >
               <!-- Why its Inconclusive verdict is inconclusive (findings loop F1): its own
@@ -804,8 +830,9 @@
                   >Triage pending</span
                 >
               {/if}
-              {#if reportChip(attempt) !== undefined}
-                <!-- Where its newest report stands while it runs (F6b-2, A9b K3b/K3c). -->
+              {#if reportChip(attempt) !== undefined && attempt.parked === undefined}
+                <!-- Where its newest report stands while it runs (F6b-2, A9b K3b/K3c). A
+                     parked attempt's own chip already says who has the report (F6c). -->
                 <span
                   class={["triage-chip", reportChip(attempt)?.tone]}
                   data-report-chip>{reportChip(attempt)?.label}</span
@@ -925,10 +952,27 @@
                   worker, or Reopen the intent.
                 </p>
               {/if}
+              {#if attempt.parked !== undefined}
+                <!-- Parked on its report (findings loop F6c): what it waits for, and why
+                     nothing else can be started on the intent meanwhile. -->
+                <p class="quiet parked-line" data-parked={attempt.parked.with}>
+                  {parkedWords(attempt.parked, app.openGoalView?.status)}
+                  {goalRunning ? PARKED_NO_START : ""}
+                </p>
+              {/if}
+              {#if (attempt.verdictsTold ?? []).length > 0}
+                <!-- The verdict its first message carried (F6c): the parked session bit
+                     woke, or a fresh worker told in its place. -->
+                <p class="quiet verdict-told" data-verdict-told>
+                  {verdictsToldWords(attempt.verdictsTold ?? [])}
+                </p>
+              {/if}
               {#if (attempt.reopenRefused ?? null) !== null}
-                <!-- Resume could not reopen the paused session (bug-forge C4). -->
+                <!-- Resume could not reopen the paused session (bug-forge C4), or a wake
+                     the parked one (F6c). -->
                 <p class="quiet started-fresh">
-                  Started fresh: the paused session could not be reopened — {attempt.reopenRefused}.
+                  Started fresh: the {startedFreshFrom(attempt)} session could not
+                  be reopened — {attempt.reopenRefused}.
                 </p>
               {/if}
               {#if (attempt.resumedAs ?? null) !== null}
@@ -1079,6 +1123,7 @@
                     ? "The worker"
                     : `Worker ${String(attempt.chainIndex + 1)}`}
                   workerRunning={attempt.status === "running"}
+                  parkedOn={intent.parked?.reportId}
                   findingPlace={(findingId) => ({
                     kind: "finding",
                     targetId: app.viewTargetId,
@@ -1481,6 +1526,13 @@
     width: 150px;
     min-width: 0;
   }
+  /* A parked worker's chip says who has its report (findings loop F6c): its words are
+     longer than the column every other chip fits, so this one cell takes its own width
+     and is never cut — the worker and pill beside it give way. */
+  .chip-cell.wide {
+    flex: none;
+    width: auto;
+  }
   /*
    * Why an Inconclusive attempt is inconclusive (findings loop F1). It shrinks, but its
    * basis is its own width where the worker cell's is zero: the worker and pill give way
@@ -1697,6 +1749,9 @@
   }
   .what {
     flex: 1;
+    /* A line that names a report or an attempt holds an id with no place to break. */
+    min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--text-muted);
     text-wrap: pretty;
   }
@@ -1736,6 +1791,9 @@
     }
     .chip-cell {
       width: 134px;
+    }
+    .chip-cell.wide {
+      width: auto;
     }
     .time {
       width: 44px;

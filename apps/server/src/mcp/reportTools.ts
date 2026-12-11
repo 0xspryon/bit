@@ -119,7 +119,7 @@ export const AwaitReportVerdict = Tool.make("await_report_verdict", {
 
 /** What a worker is told after a receipt. */
 export const REPORT_RECEIVED_NEXT =
-  "A triager checks your marker results, then a reviewer checks the report against its proofs. Call await_report_verdict with this report_id now, and again while it answers still_reviewing.";
+  "A triager checks your marker results, then a reviewer checks the report against its proofs. Call await_report_verdict with this report_id now, once. If it answers still_reviewing, end your turn without calling end_attempt: bit parks your attempt and wakes this same session with the verdict.";
 
 const refusedOf = (
   failure:
