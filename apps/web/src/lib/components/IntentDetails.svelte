@@ -947,9 +947,13 @@
                   {recovery === undefined ? "" : recoveryWords(recovery)}
                 </p>
               {:else if attempt.status === "uncertain" && intent.attemptList.at(-1)?.attemptId === attempt.attemptId && (intent.status === "open" || intent.status === "claimed")}
+                <!-- Parked now (F6c fix 1, n6): neither Resume nor Reopen is open to it —
+                     the parked line below says what happens, and what Stop does. -->
                 <p class="quiet recovery-line" data-recovery="uncertain">
-                  bit could not learn how this attempt ended. Resume it with a
-                  worker, or Reopen the intent.
+                  bit could not learn how this attempt ended.{attempt.parked ===
+                  undefined
+                    ? " Resume it with a worker, or Reopen the intent."
+                    : ""}
                 </p>
               {/if}
               {#if attempt.parked !== undefined}

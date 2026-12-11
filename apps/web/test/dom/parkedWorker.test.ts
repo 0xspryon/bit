@@ -209,6 +209,36 @@ describe("a parked worker on the Intents tab (findings loop F6c)", () => {
     );
   });
 
+  test("a parked worker whose process died is not offered Resume or Reopen: both are refused while it is parked, and the parked line says what happens (F6c fix 1, n6)", async () => {
+    const parked = parkedOn();
+    await openIntent({
+      reports: [report()],
+      attempts: [
+        attempt({ status: "uncertain", parked, parkedAt: parked.since }),
+      ],
+      parked,
+    });
+    expect(
+      text(attemptRow("att_1")?.querySelector(".recovery-line") ?? null),
+    ).toBe("bit could not learn how this attempt ended.");
+    expect(
+      text(attemptRow("att_1")?.querySelector(".parked-line") ?? null),
+    ).toContain("bit wakes its session with the verdict.");
+  });
+
+  test("an attempt with an unknown end that is not parked is still offered Resume and Reopen", async () => {
+    await openIntent({
+      reports: [],
+      attempts: [attempt({ status: "uncertain" })],
+      status: "open",
+    });
+    expect(
+      text(attemptRow("att_1")?.querySelector(".recovery-line") ?? null),
+    ).toBe(
+      "bit could not learn how this attempt ended. Resume it with a worker, or Reopen the intent.",
+    );
+  });
+
   test("its review failed: the report is with you, and Accept or Return is what wakes the worker", async () => {
     const parked = parkedOn({ with: "operator" });
     await openIntent({
