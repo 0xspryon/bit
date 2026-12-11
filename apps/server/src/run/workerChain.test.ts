@@ -11334,6 +11334,55 @@ describe("a fact check or a verification is Positive by its end's result alone (
       }
     });
 
+    test("after its goal ended, an intent whose parked worker's report is then returned does not say nothing was recorded: its history names the report and the verdict nobody took up, and promises no next worker (F6c fix 1, n4)", async () => {
+      const world = newWorld();
+      try {
+        world.fake.knobs.reopenable = true;
+        const { intentId, started, reportId } = await reportUnderReview(world);
+        await release(world, started.harnessSessionId);
+        await parkedOf(world, intentId);
+        await onStore(world, (store) =>
+          Effect.asVoid(
+            store.endGoal(HOST, {
+              operationId: "op-end",
+              goalId: "goal-1",
+              status: "ended",
+              endedBy: "operator",
+              reason: "",
+            }),
+          ),
+        );
+        await world.run(
+          Effect.flatMap(RunSupervisor, (s) =>
+            s.endGoalSessions({ targetId: TARGET, goalId: "goal-1" }),
+          ),
+        );
+        await until(
+          () => intentOf(world, intentId),
+          (intent) => intent?.status !== "claimed",
+        );
+        // The review still records its verdict; nobody is left to wake.
+        await onStore(world, (store) =>
+          runReportStage(store, reportId, "review", "returned", RETURN_NOTES),
+        );
+        expect(await wakeOf(world, intentId)).toBe("not_due");
+        await afterTriage(world, intentId);
+        const kinds = await until(
+          () => chainKinds(world, intentId),
+          (found) => found.at(-1) !== "intent.chain.triage_pending",
+        );
+        expect(kinds.at(-1)).toBe("intent.chain.no_result");
+        const history = await historyOf(world, intentId);
+        expect(history).toContain(
+          `Its last worker ended with no outcome to derive: its report ${reportId} was returned, and no worker took the verdict up. It is open again.`,
+        );
+        expect(history.join("\n")).not.toContain("nothing was recorded");
+        expect(history.join("\n")).not.toContain("The next worker you start");
+      } finally {
+        await world.runtime.dispose();
+      }
+    });
+
     test("an intent that completed takes its report's verdict with it: after a Reopen the fresh worker's opening names no verdict of the earlier life (F6c fix 1, L1)", async () => {
       const world = newWorld();
       try {
