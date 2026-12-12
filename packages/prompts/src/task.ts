@@ -14,14 +14,22 @@
  */
 import { wrapBitMessage, type BitMessageKind } from "./tag";
 
-/** What bit's role protocol says about the task and the gate, for every task role. */
-export const TASK_PROTOCOL = `YOUR TASK
+/**
+ * What bit's role protocol says about the task and the gate. `shellAndFiles`: the role runs
+ * with full access on every harness, so it has a shell and file tools of its own, which the
+ * gate never holds back; a confined role (butler, challenger) is not told it has them
+ * (Follow-ups H review 1, R1-L2).
+ */
+export const taskProtocol = (shellAndFiles: boolean): string => `YOUR TASK
 
 bit holds your task: read it with bit_read_task. It returns your goal, your part of the
 graph, the briefing for this session, and a revision number. bit refuses your bit tools
 that write — recording, saving, sending — until you have read the task's current revision;
-reading tools and your own shell and file tools are never held back. When bit tells you a
+${shellAndFiles ? "reading tools and your own shell and file tools are" : "its reading tools are"} never held back. When bit tells you a
 new revision is out, call bit_read_task again before you write anything more.`;
+
+/** The task protocol of a role with full access: the worker, the main agent, the goal agent. */
+export const TASK_PROTOCOL = taskProtocol(true);
 
 /** The first message into a session whose task bit holds: a trigger, never the task itself. */
 export const taskReadyMessage = (
