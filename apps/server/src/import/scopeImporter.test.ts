@@ -29,6 +29,8 @@
  *   operator's review of an imported scope is the only control on it, and that review
  *   exists only because there is a real gap between the import and the first execution.
  */
+import { sessionPermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
@@ -249,7 +251,7 @@ interface Script {
     /** Whether the harness pre-approves its page fetch (Claude Code's `WebFetch`). */
     fetchesPages: boolean;
     /** What it may do beyond its bit tools: the importer keeps `preapproved` (slice 6b). */
-    permissions: string | undefined;
+    permissions: SessionPermissions | undefined;
     /** The model the session is opened on: a reopen after a switch opens on the new one. */
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
@@ -1376,7 +1378,9 @@ describe("nothing is started but the import", () => {
     // (Claude Code's `WebFetch`) whatever the operator's settings allow otherwise.
     expect(built.script.created[0]?.fetchesPages).toBe(true);
     // Unchanged by slice 6b: the importer keeps `dontAsk`.
-    expect(built.script.created[0]?.permissions).toBe("preapproved");
+    expect(built.script.created[0]?.permissions).toEqual(
+      sessionPermissions("importer"),
+    );
     await runtime.dispose();
   });
 

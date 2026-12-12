@@ -732,9 +732,12 @@ export const reportReviewLayer = (options?: {
               model,
               directory: directory.success,
               sessionId,
-              // Read-only on Claude Code: what the operator's settings pre-approve and the
-              // role's bit tools. Pi has no gate; its protocol's words hold it.
+              // Read-only on both harnesses: the role's bit tools and the proxy's read
+              // tools (on Pi, what their server marks read-only; Follow-ups H) — and, for the
+              // reviewer, the files bit just put in its folder, which on Pi is all its
+              // `read` reaches.
               permissions: sessionPermissions(role),
+              ...(stage === "review" ? { readsOwnFolder: true } : {}),
               systemPrompt: roleSystemPrompt(agent.success.persona, { role }),
               ...(thinking.options === undefined
                 ? {}

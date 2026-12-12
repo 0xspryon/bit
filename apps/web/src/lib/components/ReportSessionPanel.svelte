@@ -16,7 +16,6 @@
     type ReportSessionView,
   } from "@bit/contracts";
 
-  import { triagerUnconfinedWarning } from "@bit/prompts";
   import { untrack } from "svelte";
 
   import type { App } from "../app.svelte";
@@ -44,18 +43,6 @@
   const reviewAtOpen = untrack(() => app.reports.sessionStage === "review");
   /** The kind's own name, as the list's agent filter says it. */
   let kind = $derived(review ? "Report reviewer" : "Triager");
-  /** Said when the harness this check ran on does not confine it; absent on Claude Code. */
-  let unconfined = $derived(
-    view === undefined
-      ? undefined
-      : triagerUnconfinedWarning(
-          view.run.driver ??
-            app.harnesses.find(
-              (instance) => instance.instanceId === view.run.instanceId,
-            )?.driver,
-          review ? "report_reviewer" : "triager",
-        ),
-  );
 
   /** The verdict, in the agent's own word. */
   let verdict = $derived.by(() => {
@@ -220,11 +207,6 @@
     {/if}
   </header>
 
-  {#if unconfined !== undefined}
-    <p class="unconfined" role="note" data-warning="triager-unconfined">
-      {unconfined}
-    </p>
-  {/if}
   {#if app.reports.sessionDetail !== "" && view === undefined}
     <div class="check-notice">
       <Banner tone="danger">{app.reports.sessionDetail}</Banner>
@@ -320,14 +302,6 @@
     color: var(--text-muted);
     font: 400 12px/16px var(--font-sans);
     cursor: pointer;
-  }
-  .unconfined {
-    margin: 0;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--state-border-warning);
-    background: var(--state-bg-warning);
-    color: var(--text-base);
-    font: 400 12px/18px var(--font-sans);
   }
   .back:hover {
     background: var(--overlay-hover);

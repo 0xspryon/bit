@@ -36,7 +36,6 @@
     type HarnessInstanceView,
     type SettingsProblem,
   } from "@bit/contracts";
-  import { triagerUnconfinedWarning } from "@bit/prompts";
 
   import ModelPillPicker from "./ModelPillPicker.svelte";
   import WorkerDefinitionPicker from "./WorkerDefinitionPicker.svelte";
@@ -155,25 +154,6 @@
    */
   let reviewerSameModel = $derived(
     sameAsWorker(draft.reportReviewer.pill, "report_reviewer"),
-  );
-  /**
-   * The triager would run on a harness that does not confine it (F4 review 1, M1): a check
-   * is meant only to read, and on Pi nothing holds it to that. Said beside the pill, in
-   * full, whenever the pill — or bit's default for one that names nothing — resolves to
-   * such an instance. A warning, never a block: the operator may choose Pi for triage.
-   */
-  let triagerUnconfined = $derived(
-    triagerUnconfinedWarning(
-      resolvePill(draft.triager.pill, instances, "triager").instance?.driver,
-    ),
-  );
-  /** The same warning for the report reviewer, which is a check too (F6b-1). */
-  let reviewerUnconfined = $derived(
-    triagerUnconfinedWarning(
-      resolvePill(draft.reportReviewer.pill, instances, "report_reviewer")
-        .instance?.driver,
-      "report_reviewer",
-    ),
   );
   /**
    * The warnings to show. **One source**: the server's, which knows whether each harness is
@@ -670,26 +650,12 @@
           label="Triager harness, model and thinking"
           subject="The triager"
           note="Saved with these settings; it applies to the next positive a worker records."
-          warning={triagerSameModel || triagerUnconfined !== undefined}
+          warning={triagerSameModel}
           onchange={(next) =>
             edit({ triager: { ...draft.triager, pill: next } })}
         />
         {@render fieldProblems("triager")}
       </div>
-      <!--
-        Under the whole row, not inside the control column (F4 review 2, L1): in goal
-        defaults at tablet width that column is a 63 px strip, and this warning is the only
-        thing bit says about a triager that is not confined to reading.
-      -->
-      {#if triagerUnconfined !== undefined}
-        <p
-          class="field-warning row-warning"
-          role="status"
-          data-warning="triager-unconfined"
-        >
-          {triagerUnconfined}
-        </p>
-      {/if}
       {#if triagerSameModel}
         <p class="field-warning row-warning" role="status">
           Same model as the default worker — a check by the model that made the
@@ -727,21 +693,12 @@
           label="Report reviewer harness, model and thinking"
           subject="The report reviewer"
           note="Saved with these settings; it applies to the next review run."
-          warning={reviewerSameModel || reviewerUnconfined !== undefined}
+          warning={reviewerSameModel}
           onchange={(next) =>
             edit({ reportReviewer: { ...draft.reportReviewer, pill: next } })}
         />
         {@render fieldProblems("reportReviewer")}
       </div>
-      {#if reviewerUnconfined !== undefined}
-        <p
-          class="field-warning row-warning"
-          role="status"
-          data-warning="reviewer-unconfined"
-        >
-          {reviewerUnconfined}
-        </p>
-      {/if}
       {#if reviewerSameModel}
         <p
           class="field-warning row-warning"

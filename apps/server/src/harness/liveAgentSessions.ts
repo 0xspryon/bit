@@ -69,7 +69,7 @@ import {
   type ModelOptionSelection,
   type PromptRole,
 } from "@bit/contracts";
-import type { RolePermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 import {
   type Duration,
   Effect,
@@ -137,7 +137,7 @@ const createRoleSession = (
     /** See {@link OpenPlan.fetchesPages}. */
     readonly fetchesPages?: boolean | undefined;
     /** See {@link LiveSessionRole.permissions}. */
-    readonly permissions: RolePermissions;
+    readonly permissions: SessionPermissions;
     /** See {@link OpenPlan.systemPrompt}. */
     readonly systemPrompt?: string | undefined;
     /** See `AgentHarness.createSession`'s `skills`: the surface role's. */
@@ -252,7 +252,7 @@ export interface LiveSessionRole<Meta> {
    * `@bit/prompts`' `ROLE_PERMISSIONS` (slice 6b), handed to `createSession` as it is.
    * Fixed per surface, beside the endpoint and the credential it goes with.
    */
-  readonly permissions: RolePermissions;
+  readonly permissions: SessionPermissions;
   /**
    * The surface's role, which decides the skills its sessions are handed (thin briefing D6,
    * `BitSkills.forRole`): fixed per surface, beside its permissions.

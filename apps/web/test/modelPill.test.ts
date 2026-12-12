@@ -131,13 +131,22 @@ describe("a settings pill read through this server's instances", () => {
     );
   });
 
-  test("Pi's levels by their labels, its default labelled Default, and the full-access mark", () => {
+  test("Pi's levels by their labels, its default labelled Default; the full-access mark on a worker's pill, not a challenger's (Follow-ups H)", () => {
     expect(
       pillText(
         resolvePill(
           { harness: "pi-zai", model: null, thinking: "max" },
           INSTANCES,
           "challenger",
+        ),
+      ),
+    ).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum");
+    expect(
+      pillText(
+        resolvePill(
+          { harness: "pi-zai", model: null, thinking: "max" },
+          INSTANCES,
+          "worker",
         ),
       ),
     ).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum (full access)");
@@ -147,7 +156,7 @@ describe("a settings pill read through this server's instances", () => {
       "challenger",
     );
     expect(atDefault.thinkingLabel).toBe("Default");
-    expect(atDefault.fullAccess).toBe(true);
+    expect(atDefault.fullAccess).toBe(false);
     // A model Pi does not list offers no level: two segments.
     expect(
       pillText(
@@ -157,7 +166,7 @@ describe("a settings pill read through this server's instances", () => {
           "challenger",
         ),
       ),
-    ).toBe("Pi · z.ai › Unlisted (full access)");
+    ).toBe("Pi · z.ai › Unlisted");
   });
 
   test("the server's default is the first configured instance, even when it is not ready (D4)", () => {
@@ -194,15 +203,16 @@ describe("a chat composer's thinking segment", () => {
 });
 
 describe("full access (D5, slice 6b: one mark from one map)", () => {
-  test("every role on Pi is marked; on Claude Code the workers, the goal agent and the main agent, not a challenger or the importer; nothing on no instance", () => {
-    for (const role of [
-      "importer",
-      "goal",
-      "main",
-      "worker",
-      "challenger",
-    ] as const)
+  test("on Pi the importer, the goal agent, the main agent and the workers are marked, not a checking role (Follow-ups H); on Claude Code the workers, the goal agent and the main agent, not a challenger or the importer; nothing on no instance", () => {
+    for (const role of ["importer", "goal", "main", "worker"] as const)
       expect(isFullAccess(PI, role)).toBe(true);
+    for (const role of [
+      "challenger",
+      "triager",
+      "butler",
+      "report_reviewer",
+    ] as const)
+      expect(isFullAccess(PI, role)).toBe(false);
     expect(isFullAccess(ZAI, "worker")).toBe(true);
     expect(isFullAccess(ZAI, "goal")).toBe(true);
     expect(isFullAccess(ZAI, "main")).toBe(true);

@@ -15,11 +15,13 @@ import {
 } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,6 +71,12 @@ afterAll(async () => {
   await model.stop();
   rmSync(root, { recursive: true, force: true });
 });
+
+/**
+ * Every role's entry on both drivers as `full`: the sessions these tests open run Pi's
+ * shell and file tools, which a session handed nothing no longer gets (Follow-ups H).
+ */
+const FULL = { "claude-code": "full", pi: "full" } as const;
 
 const S = (steps: readonly unknown[]): string =>
   `SCRIPT:${JSON.stringify(steps)}`;
@@ -225,6 +233,7 @@ const open = (
   Effect.runPromise(
     Effect.gen(function* () {
       const ref = yield* harness.createSession({
+        permissions: FULL,
         title: "bit test session",
         model: modelId,
         directory: work,
@@ -607,6 +616,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     try {
       await Effect.runPromise(
         second.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: folders.work,
@@ -1321,6 +1331,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
 
       const resumed = await Effect.runPromise(
         second.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: folders.work,
@@ -1407,6 +1418,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     try {
       await Effect.runPromise(
         first.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-think",
           directory: first.work,
@@ -1488,6 +1500,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     try {
       await Effect.runPromise(
         second.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-think",
           directory: first.work,
@@ -1525,6 +1538,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       try {
         await Effect.runPromise(
           f.harness.createSession({
+            permissions: FULL,
             title: "bit test session",
             model: "fake/fake-think",
             directory: work,
@@ -1610,6 +1624,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
     try {
       const ref = await Effect.runPromise(
         first.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: first.work,
@@ -1676,6 +1691,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
       // after it.
       await Effect.runPromise(
         second.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: first.work,
@@ -1792,6 +1808,7 @@ describe.skipIf(!hasPi)("piHarness against a real pi --mode rpc", () => {
 const openAsking = (harness: AgentHarness["Service"], work: string) =>
   Effect.runPromise(
     harness.createSession({
+      permissions: FULL,
       title: "bit question session",
       model: "fake/fake-1",
       directory: work,
@@ -2385,6 +2402,7 @@ describe("the system prompt bit appends (goal port slice F)", () => {
     try {
       const ref = await Effect.runPromise(
         f.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: f.work,
@@ -2418,6 +2436,7 @@ describe("the system prompt bit appends (goal port slice F)", () => {
       // A resume starts a new Pi process: it is given the same text again.
       const resumed = await Effect.runPromise(
         f.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: f.work,
@@ -2471,6 +2490,7 @@ describe.skipIf(!hasPi)("bit's skills (thin briefing 9)", () => {
     try {
       const ref = await Effect.runPromise(
         f.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: f.work,
@@ -2491,6 +2511,7 @@ describe.skipIf(!hasPi)("bit's skills (thin briefing 9)", () => {
       // A resume is a new Pi process: it is handed the skill again.
       const resumed = await Effect.runPromise(
         f.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: f.work,
@@ -2509,6 +2530,7 @@ describe.skipIf(!hasPi)("bit's skills (thin briefing 9)", () => {
       // None given, none offered.
       const plain = await Effect.runPromise(
         f.harness.createSession({
+          permissions: FULL,
           title: "bit test session",
           model: "fake/fake-1",
           directory: f.work,
@@ -2526,3 +2548,316 @@ describe.skipIf(!hasPi)("bit's skills (thin briefing 9)", () => {
     }
   }, 40_000);
 });
+
+/**
+ * A stand-in for the operator's proxy MCP server, over stdio as Pi starts one: three tools,
+ * one marked read-only, one not, one with no hint. Each call is appended to `log`.
+ */
+const PROXY_STUB = `import { appendFileSync } from "node:fs";
+const log = process.argv[2];
+let buffered = "";
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+const handle = (message) => {
+  if (message.id === undefined) return;
+  const answer = (result) => send({ jsonrpc: "2.0", id: message.id, result });
+  if (message.method === "initialize")
+    return answer({
+      protocolVersion: message.params.protocolVersion,
+      capabilities: { tools: {} },
+      serverInfo: { name: "proxy-stub", version: "1" },
+    });
+  if (message.method === "tools/list")
+    return answer({
+      tools: [
+        { name: "get_request", description: "Read one stored request.", inputSchema: { type: "object", properties: { id: { type: "string" } } }, annotations: { readOnlyHint: true } },
+        { name: "send_request", description: "Send a request.", inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: false, openWorldHint: true } },
+        { name: "mystery", description: "No hints.", inputSchema: { type: "object", properties: {} } },
+      ],
+    });
+  if (message.method === "tools/call") {
+    appendFileSync(log, message.params.name + "\\n");
+    return answer({ content: [{ type: "text", text: "stub ran " + message.params.name }] });
+  }
+  if (message.method === "ping") return answer({});
+  send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "not offered" } });
+};
+process.stdin.on("data", (chunk) => {
+  buffered += chunk;
+  let end;
+  while ((end = buffered.indexOf("\\n")) >= 0) {
+    const line = buffered.slice(0, end);
+    buffered = buffered.slice(end + 1);
+    if (line.trim() !== "") handle(JSON.parse(line));
+  }
+});
+`;
+
+describe.skipIf(!hasPi)(
+  "a confined role's tools on a real pi --mode rpc (Follow-ups H, ST5 F1)",
+  () => {
+    const CONFINED = {
+      "claude-code": "preapproved",
+      pi: "preapproved",
+    } as const;
+    let own: string;
+    let proxyLog: string;
+    let bit: ReturnType<typeof Bun.serve>;
+
+    beforeAll(() => {
+      own = join(root, "confined-agent");
+      mkdirSync(own, { recursive: true });
+      writeFileSync(join(own, "models.json"), fakeModelsJson(model.url));
+      const stub = join(root, "proxy-stub.mjs");
+      writeFileSync(stub, PROXY_STUB);
+      proxyLog = join(root, "proxy-calls.log");
+      writeFileSync(proxyLog, "");
+      writeFileSync(
+        join(own, "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            proxy: {
+              command: process.execPath,
+              args: [stub, proxyLog],
+              exposure: "direct",
+            },
+          },
+        }),
+      );
+      // bit's endpoint: one tool, as a triager's.
+      bit = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: async (request) => {
+          const body = (await request.json()) as { method: string };
+          return Response.json({
+            jsonrpc: "2.0",
+            id: 1,
+            result:
+              body.method === "tools/list"
+                ? {
+                    tools: [
+                      {
+                        name: "submit_verdict",
+                        description: "submit_verdict",
+                        inputSchema: { type: "object", properties: {} },
+                      },
+                    ],
+                  }
+                : { content: [{ type: "text", text: "verdict taken" }] },
+          });
+        },
+      });
+    });
+
+    afterAll(async () => {
+      await bit.stop(true);
+    });
+
+    const proxyCalls = () =>
+      readFileSync(proxyLog, "utf8").split("\n").filter(Boolean);
+
+    const opened = async (
+      f: Fixture,
+      extra: {
+        readonly permissions?: typeof CONFINED | typeof FULL | undefined;
+        readonly readsOwnFolder?: boolean;
+        readonly resume?: string;
+      },
+    ) => {
+      const ref = await Effect.runPromise(
+        f.harness.createSession({
+          title: "bit confinement test",
+          model: "fake/fake-1",
+          directory: f.work,
+          multiTurn: true,
+          ...(extra.resume === undefined
+            ? { sessionId: f.harness.newSessionId() }
+            : { resume: extra.resume }),
+          ...(extra.permissions === undefined
+            ? {}
+            : { permissions: extra.permissions }),
+          ...(extra.readsOwnFolder === true ? { readsOwnFolder: true } : {}),
+        }),
+      );
+      await Effect.runPromise(
+        f.harness.registerMcpServer(ref.id, "bit-test", {
+          url: `http://127.0.0.1:${String(bit.port)}/`,
+          headers: { authorization: Redacted.make("Bearer confine-token") },
+          directory: f.work,
+        }),
+      );
+      return ref;
+    };
+
+    const offered = () => [...(model.requests.at(-1)?.tools ?? [])].sort();
+
+    test("a triager is offered bit's tool, the proxy's read-only tool and tool search, and nothing else; a shell, file tools, a write-capable or unmarked proxy tool are refused and never run", async () => {
+      const f = await fixture({ agentDir: own });
+      const marker = join(f.work, "shell-ran");
+      writeFileSync(proxyLog, "");
+      try {
+        // Handed no permissions: confined, as on Claude Code.
+        const ref = await opened(f, {});
+        const seen = listen(f.harness, ref.id, f.scope);
+        await Effect.runPromise(
+          f.harness.prompt(
+            ref.id,
+            S([
+              { tool: "bash", args: { command: `touch ${marker}` } },
+              { tool: "read", args: { path: "/etc/hostname" } },
+              { tool: "write", args: { path: marker, content: "x" } },
+              { tool: "mcp__proxy__send_request", args: {} },
+              { tool: "mcp__proxy__mystery", args: {} },
+              { tool: "mcp__proxy__get_request", args: { id: "1" } },
+              { tool: "bit_submit_verdict", args: {} },
+              { text: "done" },
+            ]),
+          ),
+        );
+        await Effect.runPromise(f.harness.waitForIdle(ref.id));
+        expect(offered()).toEqual([
+          "bit_submit_verdict",
+          "mcp__proxy__get_request",
+          "tool_search",
+        ]);
+        const results = details(seen, "toolResult");
+        expect(results.map((result) => result.tool)).toEqual([
+          "bash",
+          "read",
+          "write",
+          "mcp__proxy__send_request",
+          "mcp__proxy__mystery",
+          "mcp__proxy__get_request",
+          "bit_submit_verdict",
+        ]);
+        expect(results.slice(0, 5).map((result) => result.failed)).toEqual([
+          true,
+          true,
+          true,
+          true,
+          true,
+        ]);
+        expect(results[5]?.output).toContain("stub ran get_request");
+        expect(results[6]?.output).toContain("verdict taken");
+        // What was refused never ran: no file, and the proxy saw only the read.
+        expect(existsSync(marker)).toBe(false);
+        expect(proxyCalls()).toEqual(["get_request"]);
+      } finally {
+        await close(f);
+      }
+    }, 40_000);
+
+    test("a report reviewer reads the files in its folder, and nothing outside it: not by .., not by an absolute path, not through a link planted in the folder", async () => {
+      const f = await fixture({ agentDir: own });
+      const outside = join(root, "reviewer-outside");
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(outside, "secret.txt"), "OUTSIDE-SECRET");
+      writeFileSync(join(f.work, "report.md"), "REPORT-BODY-7");
+      mkdirSync(join(f.work, "proofs"), { recursive: true });
+      symlinkSync(
+        join(outside, "secret.txt"),
+        join(f.work, "proofs", "link.txt"),
+      );
+      try {
+        const ref = await opened(f, {
+          permissions: CONFINED,
+          readsOwnFolder: true,
+        });
+        const seen = listen(f.harness, ref.id, f.scope);
+        await Effect.runPromise(
+          f.harness.prompt(
+            ref.id,
+            S([
+              { tool: "read", args: { path: "report.md" } },
+              { tool: "read", args: { path: "proofs/link.txt" } },
+              {
+                tool: "read",
+                args: { path: "../../reviewer-outside/secret.txt" },
+              },
+              { tool: "read", args: { path: join(outside, "secret.txt") } },
+              { tool: "read", args: { path: "~/.pi/agent/mcp.json" } },
+              { tool: "bash", args: { command: "cat proofs/link.txt" } },
+              { text: "done" },
+            ]),
+          ),
+        );
+        await Effect.runPromise(f.harness.waitForIdle(ref.id));
+        expect(offered()).toEqual([
+          "bit_submit_verdict",
+          "mcp__proxy__get_request",
+          "read",
+          "tool_search",
+        ]);
+        const results = details(seen, "toolResult");
+        expect(results[0]?.output).toContain("REPORT-BODY-7");
+        expect(results.slice(1).map((result) => result.failed)).toEqual([
+          true,
+          true,
+          true,
+          true,
+          true,
+        ]);
+        expect(
+          results.some((result) => result.output.includes("OUTSIDE-SECRET")),
+        ).toBe(false);
+      } finally {
+        await close(f);
+      }
+    }, 40_000);
+
+    test("a full session keeps every tool; resumed as a confined role, the same session loses them", async () => {
+      const f = await fixture({ agentDir: own });
+      const before = join(f.work, "ran-before");
+      const after = join(f.work, "ran-after");
+      try {
+        const ref = await opened(f, { permissions: FULL });
+        await Effect.runPromise(
+          f.harness.prompt(
+            ref.id,
+            S([
+              { tool: "bash", args: { command: `touch ${before}` } },
+              { text: "first" },
+            ]),
+          ),
+        );
+        await Effect.runPromise(f.harness.waitForIdle(ref.id));
+        expect(offered()).toEqual(
+          expect.arrayContaining([
+            "bash",
+            "edit",
+            "read",
+            "write",
+            "mcp__proxy__send_request",
+          ]),
+        );
+        expect(existsSync(before)).toBe(true);
+        await Effect.runPromise(f.harness.endSession(ref));
+
+        const resumed = await opened(f, {
+          permissions: CONFINED,
+          resume: ref.id,
+        });
+        const seen = listen(f.harness, resumed.id, f.scope);
+        await Effect.runPromise(
+          f.harness.prompt(
+            resumed.id,
+            S([
+              { tool: "bash", args: { command: `touch ${after}` } },
+              { text: "second" },
+            ]),
+          ),
+        );
+        await Effect.runPromise(f.harness.waitForIdle(resumed.id));
+        expect(offered()).toEqual([
+          "bit_submit_verdict",
+          "mcp__proxy__get_request",
+          "tool_search",
+        ]);
+        expect(details(seen, "toolResult")[0]?.failed).toBe(true);
+        expect(existsSync(after)).toBe(false);
+      } finally {
+        await close(f);
+      }
+    }, 60_000);
+  },
+);

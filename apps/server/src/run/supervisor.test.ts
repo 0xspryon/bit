@@ -32,6 +32,8 @@
  * narration bus and the supervisor itself. The attempt rows these tests read are rows in
  * files on disk, which is why this suite is part of `test:persistence`.
  */
+import { sessionPermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 import { SessionTasks } from "../agent/sessionTasks";
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { seedTestAgents, testWorker } from "../agent/testAgents";
@@ -174,7 +176,7 @@ interface Recorder {
   /** What each `createSession` was handed of the model, after the supervisor resolved it. */
   readonly sessionOptions: (readonly ModelOptionSelection[] | undefined)[];
   /** The `permissions` each `createSession` was handed (slice 6b). */
-  readonly sessionPermissions: (string | undefined)[];
+  readonly sessionPermissions: (SessionPermissions | undefined)[];
   /** The `systemPrompt` each `createSession` was handed (goal port slice F). */
   readonly systemPrompts: (string | undefined)[];
   /** The directory each `createSession` was handed: its cwd (goal port W1). */
@@ -3637,7 +3639,7 @@ describe("the model options a run is dispatched with", () => {
       }).pipe(Effect.orDie),
     );
     await runtime.dispose();
-    expect(recorder.sessionPermissions).toEqual(["full"]);
+    expect(recorder.sessionPermissions).toEqual([sessionPermissions("worker")]);
     // And is handed the worker role's skills (thin briefing 9).
     expect(asked).toEqual(["worker"]);
     expect(recorder.skills).toEqual([["for-worker"]]);

@@ -88,7 +88,7 @@ import type {
   QuestionSettlement,
   SubagentView,
 } from "@bit/contracts";
-import type { RolePermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 import {
   Context,
   type Effect,
@@ -1389,15 +1389,26 @@ export class AgentHarness extends Context.Service<
        */
       readonly fetchesPages?: boolean | undefined;
       /**
-       * What the session may do beyond its bit tools: its role's entry in `@bit/prompts`'
+       * What the session may do beyond its bit tools: its role's entries in `@bit/prompts`'
        * `ROLE_PERMISSIONS` (goal-loop slice 6b), which is the one place that decides it — a
-       * caller passes its role's entry and decides nothing itself. Absent is `preapproved`.
+       * caller passes `sessionPermissions(role)` and decides nothing itself. Each driver
+       * reads its own entry. Absent is `preapproved` on both.
        *
        * **Claude Code**: `full` runs the session under `bypassPermissions`; `preapproved`
        * under `dontAsk`, where only the operator's settings and bit's own tools allow a call
-       * (`claudeCodeClient.ts`). **Pi**: nothing, since Pi has no permission gate (D5).
+       * (`claudeCodeClient.ts`). **Pi** (Follow-ups H): `preapproved` starts the session
+       * with only its bit tools, its MCP servers' read-only tools and Pi's tool search —
+       * and Pi's `read` inside {@link readsOwnFolder}'s folder and its skills' — which bit's
+       * extension holds on every call (`piClient.ts`); `full` with every tool Pi has.
        */
-      readonly permissions?: RolePermissions | undefined;
+      readonly permissions?: SessionPermissions | undefined;
+      /**
+       * Whether the session's role reads the files bit put in its folder (the report
+       * reviewer, F6b). **Pi**: a `preapproved` session is given Pi's `read`, refused for
+       * any path whose real location is outside that folder (or its skills'). **Claude
+       * Code**: nothing; its own rules decide what a `dontAsk` session reads.
+       */
+      readonly readsOwnFolder?: boolean | undefined;
       /**
        * Text appended to the harness's own system prompt (goal port slice F): the agent's
        * persona from its file, bit's role protocol and the line pointing at `bit_read_task`.

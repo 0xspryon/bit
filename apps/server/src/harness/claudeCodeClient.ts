@@ -5013,7 +5013,7 @@ export const claudeCodeHarness = (
           multiTurn: input.multiTurn === true,
           operatorQuestions: input.operatorQuestions === true,
           fetchesPages: input.fetchesPages === true,
-          permissions: input.permissions ?? "preapproved",
+          permissions: input.permissions?.["claude-code"] ?? "preapproved",
           systemPrompt: input.systemPrompt,
           skills: input.skills ?? [],
           resumed: input.resume !== undefined,

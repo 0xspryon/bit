@@ -52,8 +52,29 @@
  * what the model reads, written by bit (`questions.ts`), so its words are tested beside the
  * dock's. A dismissal is thrown, so Pi stores it as the call's error, which is how the
  * replay tells a dismissed question from one that was never answered.
+ *
+ * ## A confined session's tools (Follow-ups H, ST5 F1)
+ *
+ * Pi has no permission gate, so a role bit confines (`ROLE_PERMISSIONS.pi`) is started with
+ * Pi's own tool flags — no shell, no edit or write, no codemode (`piClient.ts`) — and
+ * `BIT_PI_CONFINE` names it a confined session, with the folders its `read` may reach. This
+ * then holds it on **every call**, whatever the flags let through, nested calls included:
+ *
+ * - bit's tools — the ones this extension registered — run;
+ * - an MCP tool (`mcp__<server>__<tool>`) runs only if its server marks it read-only
+ *   (`readOnlyHint`, which Pi reports from the server's own annotations). A missing hint
+ *   is "not read-only", as MCP defines it. bit names no proxy and no tool of one;
+ * - Pi's `tool_search`, which only declares tools, runs;
+ * - Pi's `read` runs only for a path whose real location — symlinks followed — is inside
+ *   one of the folders it was given, and then reads exactly the path that was checked;
+ * - anything else is refused, with a line saying so.
+ *
+ * At the start of every turn the session's declared tools are narrowed to the same set, so
+ * the model is not offered what would be refused: MCP tools arrive as their servers
+ * connect, after the flags were applied.
  */
-import { closeSync, readFileSync } from "node:fs";
+import { closeSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, resolve, sep } from "node:path";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 
@@ -85,8 +106,37 @@ interface PiToolContext {
   };
 }
 
+/** A tool as `pi.getAllTools()` describes it: the part this reads. */
+interface PiToolInfo {
+  readonly name: string;
+  readonly annotations?: { readonly readOnlyHint?: boolean };
+}
+
+/** A `tool_call` event: the part this reads, and the input it may rewrite. */
+interface PiToolCallEvent {
+  readonly toolName: string;
+  input: Record<string, unknown>;
+}
+
+/** What a `tool_call` handler answers to refuse the call. */
+interface PiBlock {
+  readonly block: true;
+  readonly reason: string;
+}
+
 /** The part of Pi's extension API this uses (`docs/extensions.md`, `pi.registerTool`). */
 interface PiExtensionApi {
+  on?(
+    event: "tool_call",
+    handler: (
+      event: PiToolCallEvent,
+      ctx: { readonly cwd?: string },
+    ) => PiBlock | undefined,
+  ): void;
+  on?(event: "turn_start", handler: () => void): void;
+  getAllTools?(): readonly PiToolInfo[];
+  getActiveTools?(): readonly string[];
+  setActiveTools?(names: readonly string[]): void;
   registerTool(definition: {
     name: string;
     label: string;
@@ -386,13 +436,167 @@ const registerQuestionTool = (pi: PiExtensionApi, key: string): void => {
   });
 };
 
+/** The variable that makes a session confined: JSON `{ "readRoots": ["/abs", …] }`. */
+const CONFINE_VARIABLE = "BIT_PI_CONFINE";
+
+/** Kept for a Pi `reload`, as the endpoint is. */
+const CONFINE_KEPT = Symbol.for("bit.piBitTools.confine");
+const confineHolder = globalThis as { [CONFINE_KEPT]?: Confinement };
+
+/** What a confined session may run beyond bit's tools; see the header. */
+export interface Confinement {
+  /** The real paths of the folders `read` may reach; empty: no `read` at all. */
+  readonly readRoots: readonly string[];
+}
+
+/** The confinement `BIT_PI_CONFINE` names; `undefined` when unset (a `full` session). */
+export const confinementOf = (
+  value: string | undefined,
+): Confinement | undefined => {
+  if (value === undefined) return undefined;
+  // Unreadable is still confined, with nothing to read: a confined session never runs wider.
+  try {
+    const parsed = JSON.parse(value) as { readRoots?: unknown };
+    const roots = Array.isArray(parsed.readRoots)
+      ? parsed.readRoots.filter(
+          (root): root is string =>
+            typeof root === "string" && isAbsolute(root),
+        )
+      : [];
+    return { readRoots: roots };
+  } catch {
+    return { readRoots: [] };
+  }
+};
+
+/** Pi's own: the spaces its path rules turn into a plain one (`utils/paths.js`). */
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/u;
+
+const realOf = (path: string): string | undefined => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+};
+
+const inside = (root: string, path: string): boolean =>
+  path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+
+/**
+ * Where a `read` of `asked` lands, when that is inside one of `roots`: the real path, which
+ * the call is then made to read; otherwise why not. A path Pi would rewrite by its own
+ * rules — a leading `@` or `~`, a `file://` URL, a Unicode space — is refused rather than
+ * second-guessed, so what is checked is what is read.
+ */
+export const checkedRead = (
+  asked: unknown,
+  cwd: string,
+  roots: readonly string[],
+):
+  | { readonly ok: true; readonly path: string }
+  | { readonly ok: false; readonly reason: string } => {
+  const refuse = (reason: string) => ({ ok: false as const, reason });
+  if (typeof asked !== "string" || asked.trim() === "")
+    return refuse("read needs a path.");
+  if (
+    asked.startsWith("@") ||
+    asked.startsWith("~") ||
+    asked.startsWith("file:") ||
+    UNICODE_SPACES.test(asked)
+  )
+    return refuse(
+      `${asked} is not a plain path: give the file's path relative to your folder, as the message lists it.`,
+    );
+  const real = realOf(isAbsolute(asked) ? resolve(asked) : resolve(cwd, asked));
+  const realRoots = roots.flatMap((root) => {
+    const found = realOf(root);
+    return found === undefined ? [] : [found];
+  });
+  if (
+    real === undefined ||
+    UNICODE_SPACES.test(real) ||
+    !realRoots.some((root) => inside(root, real))
+  )
+    return refuse(
+      `${asked} is not in your folder: this session reads only the files bit put there. Nothing was read.`,
+    );
+  return { ok: true, path: real };
+};
+
+/**
+ * Whether a confined session may run `name`, `read` aside: bit's own tools, Pi's tool search,
+ * and an MCP tool its server marks read-only.
+ */
+const allowedTool = (
+  name: string,
+  own: ReadonlySet<string>,
+  tools: readonly PiToolInfo[],
+): boolean =>
+  own.has(name) ||
+  name === "tool_search" ||
+  (name.startsWith("mcp__") &&
+    tools.find((tool) => tool.name === name)?.annotations?.readOnlyHint ===
+      true);
+
+/**
+ * Holds a confined session to its tools (see the header): a `tool_call` gate and, at each
+ * turn's start, the declared tools narrowed to the same set. Registered before anything
+ * that can fail, so a session whose bit tools did not load is still held.
+ */
+export const confine = (
+  pi: PiExtensionApi,
+  confinement: Confinement,
+  own: ReadonlySet<string>,
+): void => {
+  const tools = () => pi.getAllTools?.() ?? [];
+  const runs = (name: string): boolean =>
+    name === "read"
+      ? confinement.readRoots.length > 0
+      : allowedTool(name, own, tools());
+  pi.on?.("tool_call", (event, ctx) => {
+    if (event.toolName === "read" && confinement.readRoots.length > 0) {
+      const checked = checkedRead(
+        event.input.path,
+        ctx.cwd ?? process.cwd(),
+        confinement.readRoots,
+      );
+      if (!checked.ok) return { block: true, reason: checked.reason };
+      event.input.path = checked.path;
+      return undefined;
+    }
+    return runs(event.toolName)
+      ? undefined
+      : {
+          block: true,
+          reason: `${event.toolName} is not available to this session: bit runs it with its own tools, the proxy's read tools and nothing else. Nothing was run.`,
+        };
+  });
+  pi.on?.("turn_start", () => {
+    const active = pi.getActiveTools?.();
+    if (active === undefined) return;
+    const kept = active.filter(runs);
+    if (kept.length !== active.length) pi.setActiveTools?.(kept);
+  });
+};
+
 export default async function bitTools(pi: PiExtensionApi): Promise<void> {
+  const confined = confinementOf(process.env[CONFINE_VARIABLE]);
+  if (confined !== undefined) confineHolder[CONFINE_KEPT] = confined;
+  const confinement = confineHolder[CONFINE_KEPT];
+  // bit's own tools, by name, as they are registered below: the only ones a confined
+  // session's gate lets through unasked.
+  const own = new Set<string>();
+  if (confinement !== undefined) confine(pi, confinement, own);
   const givenKey = process.env.BIT_QUESTION_KEY;
   delete process.env.BIT_QUESTION_KEY;
   if (givenKey !== undefined && givenKey !== "")
     questionHolder[QUESTION_KEPT] = givenKey;
   const questionKey = questionHolder[QUESTION_KEPT];
-  if (questionKey !== undefined) registerQuestionTool(pi, questionKey);
+  if (questionKey !== undefined) {
+    registerQuestionTool(pi, questionKey);
+    own.add(QUESTION_TOOL);
+  }
 
   const token = readToken();
   const named = process.env.BIT_MCP_URL;
@@ -414,6 +618,7 @@ export default async function bitTools(pi: PiExtensionApi): Promise<void> {
   const listed = await rpc(url, bearer, "tools/list", {});
   const tools = (listed.tools ?? []) as readonly McpTool[];
   for (const tool of tools) {
+    own.add(`${PREFIX}_${tool.name}`);
     pi.registerTool({
       name: `${PREFIX}_${tool.name}`,
       label: tool.name,

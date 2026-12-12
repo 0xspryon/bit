@@ -273,6 +273,32 @@ describe("report-reviewer sessions on Agent sessions (findings loop F6b-2, A7 E9
     expect(text(panel)).toContain("Triager sessions can't be messaged");
   });
 
+  test("a report check that ran on Pi carries no not-confined warning: the reviewer and the triager are confined there too (Follow-ups H)", async () => {
+    const { fake } = await openSessions(() => ({
+      sessions: [REVIEW],
+      checks: 0,
+    }));
+    for (const stage of ["review", "triage"] as const) {
+      fake.onReportSession = (_b, targetId, runId) => {
+        const view = reportSessionView({ targetId, runId });
+        return ok({
+          ...view,
+          run: { ...view.run, stage, driver: "pi", instanceId: "pi-gone" },
+        });
+      };
+      click(document.querySelector(".rows .row-item a.row") as HTMLElement);
+      await settle();
+      await settle();
+      const panel = document.querySelector("[data-report-check]");
+      expect(panel === null ? "no panel" : "panel").toBe("panel");
+      expect(panel?.querySelector("[data-warning]")).toBeNull();
+      expect(text(panel)).not.toContain("not confined");
+      expect(text(panel)).not.toContain("running commands");
+      click(panel?.querySelector("button.back") as HTMLButtonElement);
+      await settle();
+    }
+  });
+
   test("a third return reads the same opened as in the list: return 3 of 3, stored anyway (F6b-2 review 1, L3)", async () => {
     const THIRD: AgentSessionView = {
       ...REVIEW,

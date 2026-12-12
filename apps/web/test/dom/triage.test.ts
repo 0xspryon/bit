@@ -898,7 +898,7 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     ).toBe("Triager | Report reviewer");
   });
 
-  test("a check that ran on Pi says it was not confined to reading: on its row's mark and under its session's header", async () => {
+  test("a check that ran on Pi carries no not-confined warning under its header, nor a full-access mark on its row: it is confined there too (Follow-ups H)", async () => {
     const PI = harnessInstance({
       instanceId: "pi-main",
       driver: "pi",
@@ -907,61 +907,34 @@ describe("check sessions on Agent sessions (A7 E9)", () => {
     });
     const { fake } = await openSessions(
       () => ({
+        // The server marks a session from the one map, which no longer marks a Pi check.
         sessions: [
-          { ...CHECK, harnessInstanceId: "pi-main", fullAccess: true },
-          { ...CHECK, key: "triager:trun_2", sessionId: "ses_tri_2" },
+          { ...CHECK, harnessInstanceId: "pi-main", fullAccess: false },
         ],
         checks: 0,
       }),
       [PI, harnessInstance()],
     );
-    const SENTENCE =
-      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.";
-    const rows = [...document.querySelectorAll(".rows .row-item")];
-    expect(rows.length).toBe(2);
-    // The Pi row's mark says the check's own sentence; the Claude Code row has no mark.
-    expect(
-      rows[0]
-        ?.querySelector(".access-live .full-access")
-        ?.getAttribute("title"),
-    ).toBe(SENTENCE);
-    expect(rows[1]?.querySelector(".full-access")).toBeNull();
-    fake.onTriageSession = (_b, targetId, runId) => {
-      const view = triageSessionView({ targetId, runId });
-      return ok({ ...view, run: { ...view.run, instanceId: "pi-main" } });
-    };
-    click(rows[0]?.querySelector("a.row") as HTMLElement);
-    await settle();
-    await settle();
-    expect(
-      text(
-        document.querySelector('.check [data-warning="triager-unconfined"]'),
-      ),
-    ).toBe(
-      `${SENTENCE} On a Claude Code instance it runs only what that instance's settings allow.`,
-    );
-  });
-
-  test("a Pi check whose instance is no longer configured still says it was not confined: the run recorded its driver (F4 review 2, N2)", async () => {
-    const { fake } = await openSessions(() => ({
-      sessions: [CHECK],
-      checks: 0,
-    }));
-    fake.onTriageSession = (_b, targetId, runId) => {
-      const view = triageSessionView({ targetId, runId });
-      // An instance the page's harness list does not hold, and the driver the run kept.
-      return ok({
-        ...view,
-        run: { ...view.run, instanceId: "pi-removed", driver: "pi" },
-      });
-    };
-    click(document.querySelector(".rows .row-item a.row") as HTMLElement);
-    await settle();
-    await settle();
-    expect(
-      text(
-        document.querySelector('.check [data-warning="triager-unconfined"]'),
-      ),
-    ).toContain("On Pi a check is not confined to reading");
+    const row = document.querySelector(".rows .row-item");
+    expect(row?.querySelector(".full-access")).toBeNull();
+    for (const driver of ["pi", "claude-code"]) {
+      fake.onTriageSession = (_b, targetId, runId) => {
+        const view = triageSessionView({ targetId, runId });
+        return ok({
+          ...view,
+          run: { ...view.run, instanceId: "pi-main", driver },
+        });
+      };
+      click(document.querySelector(".rows .row-item a.row") as HTMLElement);
+      await settle();
+      await settle();
+      const panel = document.querySelector(".check");
+      expect(panel?.getAttribute("data-run")).toBe("trun_1");
+      expect(panel?.querySelector("[data-warning]")).toBeNull();
+      expect(text(panel)).not.toContain("not confined");
+      expect(text(panel)).not.toContain("running commands");
+      click(panel?.querySelector("button.back") as HTMLButtonElement);
+      await settle();
+    }
   });
 });

@@ -111,7 +111,7 @@
     triagerDefault
       ? `bit's default for a check: the highest Haiku model this server has, else the highest GLM Flash, else the first model of the first harness — now ${resolved.harness} › ${resolved.model === "" ? "no model" : resolved.modelName}${resolved.thinkingLabel === undefined ? "" : ` › ${resolved.thinkingLabel}`}`
       : inherited && inherit !== undefined
-        ? `Same as ${inherit.from}: ${resolved.harness} › ${resolved.model === "" ? "no model" : resolved.modelName}${resolved.thinkingLabel === undefined ? "" : ` › ${resolved.thinkingLabel}`}${value.thinking === null ? "" : " (its own thinking level)"}. Pick a harness or a model to give it its own.${resolved.fullAccess ? ` · Full access: ${fullAccessExplanation(resolved.instance?.driver, role)}` : ""}`
+        ? `Same as ${inherit.from}: ${resolved.harness} › ${resolved.model === "" ? "no model" : resolved.modelName}${resolved.thinkingLabel === undefined ? "" : ` › ${resolved.thinkingLabel}`}${value.thinking === null ? "" : " (its own thinking level)"}. Pick a harness or a model to give it its own.${resolved.fullAccess ? ` · Full access: ${fullAccessExplanation(resolved.instance?.driver)}` : ""}`
         : [
             value.harness === null
               ? `Harness: the server's default, its first configured instance (${resolved.instance?.displayName ?? "none configured"})`
@@ -128,7 +128,7 @@
                 : `Thinking: ${resolved.thinkingLabel}`,
             ...(resolved.fullAccess
               ? [
-                  `Full access: ${fullAccessExplanation(resolved.instance?.driver, role)}`,
+                  `Full access: ${fullAccessExplanation(resolved.instance?.driver)}`,
                 ]
               : []),
           ].join(" · "),
@@ -205,7 +205,7 @@
       mark in the chip left the model's name a few pixels. It wraps under the chip when the
       row is narrower than both.
     -->
-    <FullAccessMark explain driver={resolved.instance?.driver} {role} />
+    <FullAccessMark explain driver={resolved.instance?.driver} />
   {/if}
 </span>
 

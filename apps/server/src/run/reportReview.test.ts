@@ -6,6 +6,8 @@
  * no verdict and the operator's decisions, a stage that cannot run, and what a stopped
  * server left: open runs, a report no check runs on, proofs not copied.
  */
+import { sessionPermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
@@ -389,7 +391,7 @@ const world = (options?: {
     created: [] as {
       sessionId: string;
       title: string;
-      permissions: string | undefined;
+      permissions: SessionPermissions | undefined;
       directory: string;
       files: string[];
     }[],
@@ -738,8 +740,10 @@ describe("a report's review, in the background of its receipt", () => {
         "http://bit.test/reviewer/mcp",
       ]);
       const [triage, reviewer] = each.recorder.created;
-      expect(triage?.permissions).toBe("preapproved");
-      expect(reviewer?.permissions).toBe("preapproved");
+      expect(triage?.permissions).toEqual(sessionPermissions("triager"));
+      expect(reviewer?.permissions).toEqual(
+        sessionPermissions("report_reviewer"),
+      );
       expect(triage?.files).toEqual([]);
       expect(reviewer?.files).toEqual(["report.md", "proofs/185.txt"]);
       expect(each.recorder.prompts[0]).toContain('kind="triage-claim"');

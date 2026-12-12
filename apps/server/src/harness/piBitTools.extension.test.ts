@@ -3,9 +3,25 @@
  * an endpoint and a credential. The rest — tools reaching bit, the bearer kept out of the
  * agent's shells — runs against a real `pi --mode rpc` in `piClient.test.ts`.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import bitTools from "./piBitTools.extension";
+import bitTools, {
+  checkedRead,
+  confine,
+  confinementOf,
+} from "./piBitTools.extension";
+
+const CONFINE_KEPT = Symbol.for("bit.piBitTools.confine");
 
 const KEPT = Symbol.for("bit.piBitTools.endpoint");
 const QUESTION_KEPT = Symbol.for("bit.piBitTools.questionKey");
@@ -232,5 +248,206 @@ describe("what a bit tool's answer is to the model", () => {
     } finally {
       await server.stop(true);
     }
+  });
+});
+
+describe("a confined session's read stays in its folder (Follow-ups H)", () => {
+  const base = mkdtempSync(join(tmpdir(), "bit-pi-confine-"));
+  const folder = join(base, "review");
+  const outside = join(base, "outside");
+  mkdirSync(join(folder, "proofs"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(folder, "report.md"), "# report");
+  writeFileSync(join(folder, "proofs", "req-1.txt"), "GET /");
+  writeFileSync(join(outside, "secret.txt"), "token");
+  // A link planted in the folder: to a file outside, and to the folder above.
+  symlinkSync(join(outside, "secret.txt"), join(folder, "proofs", "link.txt"));
+  symlinkSync(outside, join(folder, "up"));
+
+  afterAll(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  const read = (path: unknown) => checkedRead(path, folder, [folder]);
+
+  test("a file in the folder is read at its real path, relative or absolute", () => {
+    expect(read("report.md")).toEqual({
+      ok: true,
+      path: realpathSync(join(folder, "report.md")),
+    });
+    expect(read(join(folder, "proofs", "req-1.txt"))).toEqual({
+      ok: true,
+      path: realpathSync(join(folder, "proofs", "req-1.txt")),
+    });
+    expect(read("./proofs/../report.md").ok).toBe(true);
+  });
+
+  test("a path that leaves it — by .., by an absolute path, or by a link planted in it — is refused, and nothing is read", () => {
+    for (const path of [
+      "../outside/secret.txt",
+      "proofs/../../outside/secret.txt",
+      join(outside, "secret.txt"),
+      "/etc/passwd",
+      "proofs/link.txt",
+      "up/secret.txt",
+      "missing.md",
+    ]) {
+      const answer = read(path);
+      expect(answer.ok ? `read ${path}` : "refused").toBe("refused");
+      if (!answer.ok) expect(answer.reason).toContain("Nothing was read");
+    }
+  });
+
+  test("a path Pi would rewrite by its own rules is refused rather than guessed at: ~, @, file://, a Unicode space", () => {
+    for (const path of [
+      "~/.caido-mcp/tokens/x.json",
+      "~",
+      "@report.md",
+      `file://${join(folder, "report.md")}`,
+      "report .md",
+      "",
+      42,
+      undefined,
+    ]) {
+      const answer = read(path);
+      expect(answer.ok ? `read ${String(path)}` : "refused").toBe("refused");
+    }
+  });
+
+  test("the folder's own name may be a link: its real path is compared", () => {
+    const alias = join(base, "alias");
+    symlinkSync(folder, alias);
+    expect(checkedRead("report.md", alias, [alias]).ok).toBe(true);
+    expect(checkedRead("../outside/secret.txt", alias, [alias]).ok).toBe(false);
+  });
+
+  test("with no folder named, nothing is read", () => {
+    expect(checkedRead("report.md", folder, []).ok).toBe(false);
+  });
+});
+
+describe("what a confined session may run (Follow-ups H)", () => {
+  type Handler = (event: unknown, ctx: { cwd?: string }) => unknown;
+  const handlers = new Map<string, Handler>();
+  let active: string[] = [];
+  const all = [
+    { name: "read" },
+    { name: "bash" },
+    { name: "tool_search" },
+    { name: "codemode" },
+    {
+      name: "mcp__proxy__get_request",
+      annotations: { readOnlyHint: true },
+    },
+    {
+      name: "mcp__proxy__send_request",
+      annotations: { readOnlyHint: false },
+    },
+    // No hint: MCP's default, which is not read-only.
+    { name: "mcp__proxy__mystery" },
+    { name: "list_mcp_resources", annotations: { readOnlyHint: true } },
+  ];
+  const piWith = {
+    registerTool: () => {},
+    on: (event: string, handler: Handler) => {
+      handlers.set(event, handler);
+    },
+    getAllTools: () => all,
+    getActiveTools: () => active,
+    setActiveTools: (names: readonly string[]) => {
+      active = [...names];
+    },
+  };
+  const call = (toolName: string, input: Record<string, unknown> = {}) =>
+    handlers.get("tool_call")?.({ toolName, input }, { cwd: tmpdir() }) as
+      { block: true; reason: string } | undefined;
+
+  afterEach(() => {
+    handlers.clear();
+    delete process.env.BIT_PI_CONFINE;
+    delete (globalThis as { [CONFINE_KEPT]?: unknown })[CONFINE_KEPT];
+  });
+
+  test("bit's own tools, tool search and the MCP tools their server marks read-only run; a shell, codemode, a write-capable or unmarked MCP tool and Pi's resource tools are refused", () => {
+    confine(
+      piWith as never,
+      { readRoots: [] },
+      new Set(["bit_submit_verdict"]),
+    );
+    for (const runs of [
+      "bit_submit_verdict",
+      "tool_search",
+      "mcp__proxy__get_request",
+    ])
+      expect(call(runs)).toBeUndefined();
+    for (const refused of [
+      "bash",
+      "edit",
+      "write",
+      "codemode",
+      "mcp__proxy__send_request",
+      "mcp__proxy__mystery",
+      "list_mcp_resources",
+      "bit_not_registered",
+      "read",
+    ]) {
+      const answer = call(refused, { path: "x" });
+      expect(answer?.block ? "refused" : `ran ${refused}`).toBe("refused");
+      expect(answer?.reason).toContain("Nothing was run");
+    }
+  });
+
+  test("a read inside the folder runs and is pointed at the path that was checked; one outside is refused", () => {
+    const folder = mkdtempSync(join(tmpdir(), "bit-pi-confine-read-"));
+    try {
+      writeFileSync(join(folder, "report.md"), "# report");
+      confine(piWith as never, { readRoots: [folder] }, new Set());
+      const input: Record<string, unknown> = { path: "report.md" };
+      expect(
+        handlers.get("tool_call")?.(
+          { toolName: "read", input },
+          { cwd: folder },
+        ),
+      ).toBeUndefined();
+      expect(input.path).toBe(realpathSync(join(folder, "report.md")));
+      const outside = handlers.get("tool_call")?.(
+        { toolName: "read", input: { path: "/etc/hostname" } },
+        { cwd: folder },
+      ) as { block: true; reason: string } | undefined;
+      expect(outside?.block).toBe(true);
+      expect(outside?.reason).toContain("not in your folder");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("each turn's declared tools are narrowed to what would run", () => {
+    active = all.map((tool) => tool.name).concat("bit_submit_verdict");
+    confine(
+      piWith as never,
+      { readRoots: [] },
+      new Set(["bit_submit_verdict"]),
+    );
+    handlers.get("turn_start")?.({}, {});
+    expect(active.sort()).toEqual(
+      ["bit_submit_verdict", "mcp__proxy__get_request", "tool_search"].sort(),
+    );
+  });
+
+  test("BIT_PI_CONFINE makes the extension hold the session, before its bit tools load; an unreadable value is still confined, with nothing to read", async () => {
+    expect(confinementOf(undefined)).toBeUndefined();
+    expect(confinementOf('{"readRoots":["/a","rel",3]}')).toEqual({
+      readRoots: ["/a"],
+    });
+    expect(confinementOf("not json")).toEqual({ readRoots: [] });
+    process.env.BIT_PI_CONFINE = JSON.stringify({ readRoots: [] });
+    // No endpoint at all: the gate is still installed.
+    await bitTools(piWith as never);
+    expect(call("bash")?.block).toBe(true);
+  });
+
+  test("a full session (no BIT_PI_CONFINE) installs no gate", async () => {
+    await bitTools(piWith as never);
+    expect(handlers.size).toBe(0);
   });
 });

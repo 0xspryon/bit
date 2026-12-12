@@ -529,7 +529,9 @@ describe("starting a session", () => {
             directory: "/tmp/ws",
             sessionId,
             multiTurn: true,
-            ...(permissions === undefined ? {} : { permissions }),
+            ...(permissions === undefined
+              ? {}
+              : { permissions: { "claude-code": permissions, pi: "full" } }),
             ...(operatorQuestions ? { operatorQuestions: true } : {}),
           });
           yield* harness.registerMcpServer(sessionId, "bit-att_1", {
@@ -11191,7 +11193,7 @@ describe("a skill body's shell lines never run (F3 review 1, L1)", () => {
               // where a role gets any. None of it may decide the setting.
               multiTurn: role === "goal" || role === "importer",
               operatorQuestions: role === "goal" || role === "importer",
-              permissions,
+              permissions: { "claude-code": permissions, pi: "full" },
               skills:
                 role === "main" || role === "worker"
                   ? [

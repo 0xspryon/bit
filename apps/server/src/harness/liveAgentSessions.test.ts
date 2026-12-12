@@ -11,6 +11,7 @@
  * Real: the fleet layout and its role-directory check, the credential registry. Faked: the
  * harness, because what is under test is the seam around it.
  */
+import type { SessionPermissions } from "@bit/prompts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,7 +65,7 @@ interface Recorder {
   readonly created: {
     sessionId: string;
     multiTurn: boolean;
-    permissions?: string | undefined;
+    permissions?: SessionPermissions | undefined;
     /** The names of the skills it was handed, when it was handed any. */
     skills?: readonly string[];
   }[];
@@ -266,7 +267,7 @@ const withImporterSessions = async <A>(
         { endpoints: { urls: Effect.succeed(URLS) } },
         {
           endpoint: (urls) => urls.importerMcp,
-          permissions: "preapproved",
+          permissions: { "claude-code": "preapproved", pi: "full" },
           role: "importer",
           issue: (input) =>
             credentials.issueWithoutExpiry({
@@ -373,7 +374,11 @@ describe("opening an import session", () => {
     expect(outcome.result.answers).toEqual(["opened", "joined"]);
     // The surface's permissions reach the harness as they are (slice 6b).
     expect(recorder.created).toEqual([
-      { sessionId: "ses_1", multiTurn: true, permissions: "preapproved" },
+      {
+        sessionId: "ses_1",
+        multiTurn: true,
+        permissions: { "claude-code": "preapproved", pi: "full" },
+      },
     ]);
     expect(recorder.registrations).toHaveLength(1);
     expect(recorder.registrations[0]?.url).toBe(URLS.importerMcp);
@@ -425,7 +430,7 @@ describe("opening an import session", () => {
       {
         sessionId: "ses_1",
         multiTurn: true,
-        permissions: "preapproved",
+        permissions: { "claude-code": "preapproved", pi: "full" },
         skills: ["for-importer"],
       },
     ]);

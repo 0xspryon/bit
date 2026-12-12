@@ -366,7 +366,7 @@
              here in full, where the instance is chosen, since the mark sits in its row. -->
         <p class="models-notice access-notice" role="note">
           <span class="notice-head">Full access on {active.displayName}:</span>
-          {fullAccessExplanation(active.driver, role)}
+          {fullAccessExplanation(active.driver)}
         </p>
       {/if}
 

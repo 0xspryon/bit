@@ -296,8 +296,9 @@ export const TriageRunView = Schema.Struct({
   instanceId: Schema.NullOr(Schema.String),
   /**
    * The driver of the harness it ran on (`claude-code`, `pi`), as recorded when it started
-   * (F4 review 2, N2): the page's warning for an unconfined check reads this first, so a
-   * Pi check keeps its mark after its instance is removed. Absent for an older run.
+   * (F4 review 2, N2), so a run still says which harness it ran on after its instance is
+   * removed. The page no longer warns on it: a check is confined on both harnesses since
+   * Follow-ups H. Absent for an older run.
    */
   driver: Schema.optionalKey(Schema.String),
   model: Schema.NullOr(Schema.String),

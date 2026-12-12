@@ -10,10 +10,8 @@
    * harness; a harness that no longer holds the session leaves the verdict and the claim,
    * which bit keeps.
    *
-   * **"Read-only" is not said of the session** (F4 review 1, M1): the operator cannot
-   * message it, but whether the triager itself could only read is the harness's — true on
-   * Claude Code, not on Pi — so a session that ran on a harness that does not confine a
-   * check says so under its header, in the words goal settings uses beside the pill.
+   * The triager itself could only read on either harness (Follow-ups H confined Pi's as
+   * Claude Code's is), so the page no longer warns that one was not confined.
    */
   import {
     MAX_TRIAGE_DISMISSALS,
@@ -21,8 +19,6 @@
     type TriageSessionView,
     triageClaimName,
   } from "@bit/contracts";
-
-  import { triagerUnconfinedWarning } from "@bit/prompts";
 
   import type { App } from "../app.svelte";
   import { modelNameIn } from "../modelNames";
@@ -38,19 +34,6 @@
   let view = $derived<TriageSessionView | undefined>(app.triage.session);
   let runId = $derived(app.triage.sessionRunId);
   let running = $derived(view !== undefined && view.run.endedAt === null);
-  /** Said when the harness this check ran on does not confine it; absent on Claude Code. */
-  let unconfined = $derived(
-    view === undefined
-      ? undefined
-      : triagerUnconfinedWarning(
-          // The driver the run recorded (F4 review 2, N2), so a check on an instance
-          // that has since been removed still says it was not confined.
-          view.run.driver ??
-            app.harnesses.find(
-              (instance) => instance.instanceId === view.run.instanceId,
-            )?.driver,
-        ),
-  );
 
   /** The verdict, in the agent's own word. */
   let verdict = $derived.by(() => {
@@ -197,11 +180,6 @@
     {/if}
   </header>
 
-  {#if unconfined !== undefined}
-    <p class="unconfined" role="note" data-warning="triager-unconfined">
-      {unconfined}
-    </p>
-  {/if}
   {#if app.triage.sessionDetail !== "" && view === undefined}
     <div class="check-notice">
       <Banner tone="danger">{app.triage.sessionDetail}</Banner>
@@ -270,14 +248,6 @@
     color: var(--text-muted);
     font: 400 12px/16px var(--font-sans);
     cursor: pointer;
-  }
-  .unconfined {
-    margin: 0;
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--state-border-warning);
-    background: var(--state-bg-warning);
-    color: var(--text-base);
-    font: 400 12px/18px var(--font-sans);
   }
   .back:hover {
     background: var(--overlay-hover);
