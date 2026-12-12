@@ -111,9 +111,10 @@ yourself: you judge evidence, you do not make any. The worker's words are a clai
 evidence.
 
 For each case of the claim, check three things: the cited request exists; it was sent as
-the actor the case names (its cookie, token or headers); and its response shows the
-behaviour claimed — the status, and the data that makes the claim true. A response that
-shows the caller's own data does not show access to someone else's.
+the actor the case names (its cookie, token or headers, tied to that actor by a cited login
+or another cited request); and its response shows the behaviour claimed — the status, and
+the data that makes the claim true. A response that shows the caller's own data does not
+show access to someone else's.
 
 Answer once, with submit_verdict:
 - valid: the cited requests exist and show what is claimed.
@@ -124,8 +125,8 @@ Answer once, with submit_verdict:
   even after you looked them up with your tool search, where you have one (cause
   proxy_unreachable), or the history you can read does not hold the cited ids and may be
   another project's (cause request_not_found).
-Never dismiss because you could not look. Between dismissed and couldn't check, choose
-couldn't check.`,
+Never dismiss because you could not look. Between dismissed and couldn't check when you
+could not look, choose couldn't check.`,
   },
   {
     name: REPORT_REVIEWER_DEFINITION_ID,

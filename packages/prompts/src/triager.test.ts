@@ -14,6 +14,7 @@ import {
   PROXY_TOOLS_LOOKUP,
   REPORT_REVIEWER_PROTOCOL,
   RESULT_TRIAGE_RULES,
+  SUBMIT_REPORT_DESCRIPTION,
   SUBMIT_VERDICT_DESCRIPTION,
   TRIAGER_PROTOCOL,
   WORKER_CITATIONS_PROTOCOL,
@@ -204,6 +205,46 @@ describe("the proxy's tools are looked up before they are called gone (Follow-up
       BUILT_IN_AGENTS.find((agent) => agent.role === "triager")?.persona ?? "";
     expect(persona).toContain(
       "The proxy's tools fail, or are not there\n  even after you looked them up with your tool search, where you have one (cause\n  proxy_unreachable)",
+    );
+  });
+});
+
+describe("each session in the cited requests is tied to its account by what is cited (Follow-ups I, ST5b F1)", () => {
+  test("the worker is told to cite the login behind each session — not a replay of it — and that it may log in as often as its test needs", () => {
+    expect(WORKER_CITATIONS_PROTOCOL).toContain(
+      "Cite, too, what ties each session to its account: for every token, cookie or key your cited\nrequests carry, the login whose response issued it — never a replay of it, which issues\nanother — or a request made with it whose response names the account.",
+    );
+    expect(WORKER_CITATIONS_PROTOCOL).toContain(
+      "a session no cited request ties to its account is dismissed. Log in\nas often as your test needs; cite the login behind each session you rely on.",
+    );
+  });
+
+  test("submit_report's cited_requests asks for the logins too", () => {
+    expect(SUBMIT_REPORT_DESCRIPTION).toContain(
+      "cited_requests: the Caido ids of every request the report rests on, and for each\nsession they carry the login that issued it",
+    );
+  });
+
+  test("submit_verdict: an untied session is a dismissal, never proxy_unreachable; valid needs the tie", () => {
+    expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
+      "or no cited request ties a session the claim depends on to its\nactor;",
+    );
+    expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
+      "hide the session headers you need — never for a session the\ncited requests do not tie, which is a dismissal;",
+    );
+    expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
+      "'valid' when the cited proxy requests exist, show what is claimed, and tie\nthe session of each one the claim depends on to the actor it names",
+    );
+  });
+
+  test("the default persona ties the session by a cited request, and prefers couldn't check only when it could not look", () => {
+    const persona =
+      BUILT_IN_AGENTS.find((agent) => agent.role === "triager")?.persona ?? "";
+    expect(persona).toContain(
+      "tied to that actor by a cited login\nor another cited request",
+    );
+    expect(persona).toContain(
+      "Between dismissed and couldn't check when you\ncould not look, choose couldn't check.",
     );
   });
 });
