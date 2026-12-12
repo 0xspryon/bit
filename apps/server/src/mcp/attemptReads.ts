@@ -60,6 +60,7 @@ import {
   sessionSiblings,
   sliceAttemptOf,
 } from "../run/sessionSlices";
+import { inBrackets } from "../run/sentences";
 import { McpInvocation } from "./invocation";
 
 /**
@@ -552,7 +553,7 @@ export const attemptWire = (
   ...(row.reopen_refused === null
     ? {}
     : {
-        started_fresh: `the paused attempt's session could not be reopened (${neutraliseTag(row.reopen_refused)}), so this attempt started fresh from its handoff summary`,
+        started_fresh: `the paused attempt's session could not be reopened ${inBrackets(neutraliseTag(row.reopen_refused))}, so this attempt started fresh from its handoff summary`,
       }),
   folder: row.folder,
   // Its own commands, with bit's tag made inert like every other agent-written field.

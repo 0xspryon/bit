@@ -1444,7 +1444,7 @@ const intentViewOf = (
                   row.continues_attempt_id !== null
                     ? `, in the same session as ${resumedFromWords(row.continues_attempt_id)}`
                     : row.reopen_refused !== null
-                      ? `, in a fresh session: the ${attempts.find((other) => other.id === row.resumed_from)?.parked_at != null ? "parked" : "paused"} session could not be reopened (${row.reopen_refused})`
+                      ? `, in a fresh session: the ${attempts.find((other) => other.id === row.resumed_from)?.parked_at != null ? "parked" : "paused"} session could not be reopened ${inBrackets(row.reopen_refused)}`
                       : ""
                 }${
                   // F6c: the verdict bit woke it with, or told it in a parked worker's place.
