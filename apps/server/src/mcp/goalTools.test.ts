@@ -1832,6 +1832,27 @@ describe("a node read's line carries the start of its interpretation (Follow-ups
       lines.every((line) => !String(line["line"]).includes("X-Shop-Client")),
     ).toBe(true);
   });
+
+  test("a node read's lines do not repeat its path; an ancestor read's name the node each is on (D2)", async () => {
+    const node = await callGoal("read_node_observations", { path: OPERATION });
+    expect(node.data["path"]).toBe(OPERATION);
+    expect(
+      (node.data["observations"] as Array<Record<string, unknown>>).map(
+        (line) => "node" in line,
+      ),
+    ).toEqual([false, false]);
+    const above = await callGoal("read_ancestor_observations", {
+      path: OPERATION,
+    });
+    const lines = above.data["observations"] as Array<Record<string, unknown>>;
+    expect(
+      lines.map((line) => [
+        line["observation_id"],
+        line["node"],
+        line["interpretation"],
+      ]),
+    ).toEqual([[ids[2], HOST, "The host answers every path with JSON."]]);
+  });
 });
 
 describe("the goal agent reads the goals its goal reads (surface tree ST4 fix 1, RV-M1)", () => {

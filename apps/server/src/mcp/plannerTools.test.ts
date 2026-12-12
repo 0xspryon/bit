@@ -4821,7 +4821,9 @@ describe("the surface reads, and the nodes an intent names (surface tree ST2)", 
     const lines = whole.data["observations"] as Array<Record<string, unknown>>;
     expect(whole.data["cursor"]).toBe(lines[1]?.["sequence"]);
     for (const each of lines) {
-      expect(each["node"]).toBe(ORDERS);
+      // One node is read, and the answer names it once, as path (Follow-ups G, D2).
+      expect("node" in each).toBe(false);
+      expect(whole.data["path"]).toBe(ORDERS);
       // The briefing's own index line: the id, the outcome, the worker's result line.
       expect(String(each["line"])).toContain(String(each["observation_id"]));
       expect(String(each["line"])).toContain("positive");

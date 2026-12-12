@@ -136,8 +136,12 @@ export const NodeObservationLine = Schema.Struct({
   observation_id: Schema.String,
   /** Its place in the target's record; a cursor is one of these. */
   sequence: Schema.Int,
-  /** The node it is recorded on, by path: one of `nodes_read`. */
-  node: Schema.String,
+  /**
+   * The node it is recorded on, by path: one of `nodes_read`. An ancestor read's only: a
+   * node read reads one node, `path`, so every line would repeat it (Follow-ups G, D2 — the
+   * bytes the interpretation adds are partly paid by this).
+   */
+  node: Schema.optionalKey(Schema.String),
   /** The observation in one line, as the planner's briefing names it. */
   line: Schema.String,
   /**
@@ -594,7 +598,9 @@ export const surfaceReads = (
         observations: returned.map((row) => ({
           observation_id: row.observationId,
           sequence: row.sequence,
-          node: pathOf.get(row.nodeId) ?? found.node.path,
+          ...(input.ancestors
+            ? { node: pathOf.get(row.nodeId) ?? found.node.path }
+            : {}),
           line: reads.get(row.observationId)?.line ?? row.observationId,
           interpretation: reads.get(row.observationId)?.interpretation ?? "",
         })),
