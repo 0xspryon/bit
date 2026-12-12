@@ -4,10 +4,17 @@
  * agent's shells — runs against a real `pi --mode rpc` in `piClient.test.ts`.
  */
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
+  closeSync,
+  constants,
+  fstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
-  realpathSync,
+  openSync,
+  readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -269,17 +276,34 @@ describe("a confined session's read stays in its folder (Follow-ups H)", () => {
   });
 
   const read = (path: unknown) => checkedRead(path, folder, [folder]);
+  /** What a read that was let through reads, its file let go of after: as Pi's `read` would. */
+  const contentOf = (path: unknown): string => {
+    const answer = read(path);
+    if (!answer.ok) return `refused: ${answer.reason}`;
+    try {
+      return readFileSync(answer.path, "utf8");
+    } finally {
+      closeSync(answer.fd);
+    }
+  };
+  /** Whether a descriptor is still open in this process. */
+  const isOpen = (fd: number): boolean => {
+    try {
+      fstatSync(fd);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
-  test("a file in the folder is read at its real path, relative or absolute", () => {
-    expect(read("report.md")).toEqual({
-      ok: true,
-      path: realpathSync(join(folder, "report.md")),
-    });
-    expect(read(join(folder, "proofs", "req-1.txt"))).toEqual({
-      ok: true,
-      path: realpathSync(join(folder, "proofs", "req-1.txt")),
-    });
-    expect(read("./proofs/../report.md").ok).toBe(true);
+  test("a file in the folder is read through the descriptor that was checked, relative or absolute", () => {
+    const answer = read("report.md");
+    if (!answer.ok) throw new Error(answer.reason);
+    expect(answer.path).toBe(`/proc/self/fd/${answer.fd}`);
+    closeSync(answer.fd);
+    expect(contentOf("report.md")).toBe("# report");
+    expect(contentOf(join(folder, "proofs", "req-1.txt"))).toBe("GET /");
+    expect(contentOf("./proofs/../report.md")).toBe("# report");
   });
 
   test("a path that leaves it — by .., by an absolute path, or by a link planted in it — is refused, and nothing is read", () => {
@@ -295,6 +319,96 @@ describe("a confined session's read stays in its folder (Follow-ups H)", () => {
       const answer = read(path);
       expect(answer.ok ? `read ${path}` : "refused").toBe("refused");
       if (!answer.ok) expect(answer.reason).toContain("Nothing was read");
+    }
+  });
+
+  test("a hard link planted in the folder to a file outside is refused: the file has a second name (Follow-ups H review 1, R1-L1)", () => {
+    const hard = join(folder, "proofs", "hard.txt");
+    linkSync(join(outside, "secret.txt"), hard);
+    try {
+      expect(contentOf("proofs/hard.txt")).toBe(
+        "refused: proofs/hard.txt is a second name for a file bit did not put in your folder. Nothing was read.",
+      );
+    } finally {
+      rmSync(hard);
+    }
+  });
+
+  test("the name swapped for a link out after the check still reads the file that was checked (R1-L1, the reviewer's race)", () => {
+    const swapped = join(folder, "proofs", "swap.txt");
+    writeFileSync(swapped, "INSIDE");
+    const answer = read("proofs/swap.txt");
+    if (!answer.ok) throw new Error(answer.reason);
+    try {
+      // What the race did: between the check and Pi's read, the name now leads outside.
+      renameSync(swapped, join(base, "parked.txt"));
+      symlinkSync(join(outside, "secret.txt"), swapped);
+      expect(readFileSync(answer.path, "utf8")).toBe("INSIDE");
+    } finally {
+      closeSync(answer.fd);
+      rmSync(swapped);
+      rmSync(join(base, "parked.txt"));
+    }
+  });
+
+  test("a folder in the path swapped for a link out between the check and the open is caught by where the opened file is", () => {
+    const sub = join(folder, "moving");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "secret.txt"), "INSIDE");
+    // The check sees `moving/secret.txt` inside; just before the open, `moving` becomes a
+    // link to the folder outside, which holds a `secret.txt` of its own with one name.
+    const swapThenOpen = (real: string): number => {
+      renameSync(sub, join(base, "parked"));
+      symlinkSync(outside, sub);
+      return openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW);
+    };
+    try {
+      const answer = checkedRead(
+        "moving/secret.txt",
+        folder,
+        [folder],
+        swapThenOpen,
+      );
+      expect(answer.ok ? "read" : answer.reason).toBe(
+        "moving/secret.txt is not in your folder: this session reads only the files bit put there. Nothing was read.",
+      );
+    } finally {
+      rmSync(sub);
+      rmSync(join(base, "parked"), { recursive: true });
+    }
+  });
+
+  test("a folder, a FIFO and a file that is gone are not read", () => {
+    const fifo = join(folder, "proofs", "pipe");
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+    try {
+      for (const path of ["proofs", ".", "proofs/pipe", "gone.md"]) {
+        const answer = read(path);
+        expect(answer.ok ? `read ${path}` : "refused").toBe("refused");
+        if (!answer.ok) expect(answer.reason).toContain("Nothing was read");
+      }
+    } finally {
+      rmSync(fifo);
+    }
+  });
+
+  test("a read file is held open until its caller lets go", () => {
+    const answer = read("report.md");
+    if (!answer.ok) throw new Error(answer.reason);
+    expect(isOpen(answer.fd)).toBe(true);
+    closeSync(answer.fd);
+    expect(isOpen(answer.fd)).toBe(false);
+  });
+
+  test("a sibling folder whose name extends the folder's is not inside it (Follow-ups H review 1, R1-n3)", () => {
+    const sibling = `${folder}-evil`;
+    mkdirSync(sibling);
+    writeFileSync(join(sibling, "secret.txt"), "token");
+    try {
+      expect(read(join(sibling, "secret.txt")).ok).toBe(false);
+      expect(read("../review-evil/secret.txt").ok).toBe(false);
+    } finally {
+      rmSync(sibling, { recursive: true });
     }
   });
 
@@ -317,7 +431,9 @@ describe("a confined session's read stays in its folder (Follow-ups H)", () => {
   test("the folder's own name may be a link: its real path is compared", () => {
     const alias = join(base, "alias");
     symlinkSync(folder, alias);
-    expect(checkedRead("report.md", alias, [alias]).ok).toBe(true);
+    const answer = checkedRead("report.md", alias, [alias]);
+    expect(answer.ok).toBe(true);
+    if (answer.ok) closeSync(answer.fd);
     expect(checkedRead("../outside/secret.txt", alias, [alias]).ok).toBe(false);
   });
 
@@ -405,11 +521,26 @@ describe("what a confined session may run (Follow-ups H)", () => {
       const input: Record<string, unknown> = { path: "report.md" };
       expect(
         handlers.get("tool_call")?.(
-          { toolName: "read", input },
+          { toolName: "read", toolCallId: "call-1", input },
           { cwd: folder },
         ),
       ).toBeUndefined();
-      expect(input.path).toBe(realpathSync(join(folder, "report.md")));
+      // Pointed at the file that was checked, held open until the call's result.
+      expect(String(input.path)).toMatch(/^\/proc\/self\/fd\/\d+$/);
+      const fd = Number(String(input.path).split("/").at(-1));
+      expect(readFileSync(String(input.path), "utf8")).toBe("# report");
+      handlers.get("tool_result")?.({ toolCallId: "call-1" }, {});
+      expect(() => fstatSync(fd)).toThrow();
+      // One whose result never came is let go of at the next turn.
+      const again: Record<string, unknown> = { path: "report.md" };
+      handlers.get("tool_call")?.(
+        { toolName: "read", toolCallId: "call-2", input: again },
+        { cwd: folder },
+      );
+      const stranded = Number(String(again.path).split("/").at(-1));
+      expect(() => fstatSync(stranded)).not.toThrow();
+      handlers.get("turn_start")?.({}, {});
+      expect(() => fstatSync(stranded)).toThrow();
       const outside = handlers.get("tool_call")?.(
         { toolName: "read", input: { path: "/etc/hostname" } },
         { cwd: folder },

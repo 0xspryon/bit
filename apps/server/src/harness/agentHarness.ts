@@ -1405,7 +1405,8 @@ export class AgentHarness extends Context.Service<
       /**
        * Whether the session's role reads the files bit put in its folder (the report
        * reviewer, F6b). **Pi**: a `preapproved` session is given Pi's `read`, refused for
-       * any path whose real location is outside that folder (or its skills'). **Claude
+       * any file outside that folder (or its skills') or with a second name, and pinned to
+       * the file that was checked (`piBitTools.extension.ts`, `checkedRead`). **Claude
        * Code**: nothing; its own rules decide what a `dontAsk` session reads.
        */
       readonly readsOwnFolder?: boolean | undefined;
