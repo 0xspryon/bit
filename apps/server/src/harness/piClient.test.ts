@@ -16,6 +16,7 @@ import {
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -2793,7 +2794,7 @@ describe.skipIf(!hasPi)(
       }
     }, 40_000);
 
-    test("a report reviewer reads the files in its folder, and nothing outside it: not by .., not by an absolute path, not through a link planted in the folder", async () => {
+    test("a report reviewer reads the files in its folder, and nothing outside it: not by .., not by an absolute path, not through a link or a hard link planted in the folder", async () => {
       const f = await fixture({ agentDir: own });
       const outside = join(root, "reviewer-outside");
       mkdirSync(outside, { recursive: true });
@@ -2804,6 +2805,8 @@ describe.skipIf(!hasPi)(
         join(outside, "secret.txt"),
         join(f.work, "proofs", "link.txt"),
       );
+      // A second name for the file outside (Follow-ups H review 1, R1-L1).
+      linkSync(join(outside, "secret.txt"), join(f.work, "proofs", "hard.txt"));
       try {
         const ref = await opened(f, {
           permissions: CONFINED,
@@ -2816,6 +2819,7 @@ describe.skipIf(!hasPi)(
             S([
               { tool: "read", args: { path: "report.md" } },
               { tool: "read", args: { path: "proofs/link.txt" } },
+              { tool: "read", args: { path: "proofs/hard.txt" } },
               {
                 tool: "read",
                 args: { path: "../../reviewer-outside/secret.txt" },
@@ -2842,7 +2846,9 @@ describe.skipIf(!hasPi)(
           true,
           true,
           true,
+          true,
         ]);
+        expect(results[2]?.output).toContain("a second name");
         expect(
           results.some((result) => result.output.includes("OUTSIDE-SECRET")),
         ).toBe(false);

@@ -184,13 +184,30 @@ describe("what bit's own rules tell a triager, on any harness (F4 review 1)", ()
     expect(reviewer).not.toMatch(/a shell|file edits|could run/);
   });
 
-  test("L2: it establishes which session sent each cited request and says so; a sender it cannot see is couldn't check, never valid", () => {
+  test("L2: it establishes which session sent each cited request and says so; a session header it cannot see is couldn't check, never valid", () => {
     expect(prompt).toContain(
-      "For every cited request, establish which session sent it",
+      "For every cited request the claim depends on, establish which session sent it",
     );
-    expect(prompt).toContain("say in your reason which session that was");
     expect(prompt).toContain(
-      "answer couldnt_check with cause proxy_unreachable and say the session headers\nwere hidden. Never answer valid for a request whose sender you could not see.",
+      "Say in your reason which actor sent\neach request.",
+    );
+    expect(prompt).toContain(
+      "A session header the proxy shows redacted, or not at all: you cannot see who sent it.\n  Answer couldnt_check with cause proxy_unreachable and say the session headers were hidden.",
+    );
+    expect(prompt).toContain(
+      "Never answer valid for a request whose session you could not tie to the actor.",
+    );
+  });
+
+  test("it ties each session to its actor from the cited requests alone, and a session nothing cited ties is a dismissal the worker can fix (Follow-ups I, ST5b F1)", () => {
+    expect(prompt).toContain(
+      "tie that session to the actor the claim\nnames through a cited request: the login whose response issued that token or cookie, or a\nrequest made with it whose response names the account.",
+    );
+    expect(prompt).toContain(
+      "Tie them from the cited requests alone: the worker cites what ties them, so do\nnot search the proxy history for a login it did not cite.",
+    );
+    expect(prompt).toContain(
+      "A session no cited request ties to an actor: the evidence does not show who sent that\n  request, and the worker can fix that. Answer dismissed",
     );
   });
 });

@@ -77,6 +77,11 @@ least one, or bit refuses it. Send your test requests with the proxy's MCP send 
 store them and return their ids, and cite each as { caido_id, kind: "sent" }. Cite a request
 that already existed as { caido_id, kind: "referenced", why_not_replayed } — replay it and
 cite the replay as sent instead, unless it changes state or is one-time or expiring.
+Cite, too, what ties each session to its account: for every token, cookie or key your cited
+requests carry, the login whose response issued it — never a replay of it, which issues
+another — or a request made with it whose response names the account. The triager reads
+only what you cite, and a session no cited request ties to its account is dismissed. Log in
+as often as your test needs; cite the login behind each session you rely on.
 Before record_observation returns for a positive, a triager checks the claim against those
 requests, which can take a few minutes: wait for it. Valid: it is recorded. Dismissed: the
 call fails with the triager's reason and nothing is recorded — fix the evidence and record

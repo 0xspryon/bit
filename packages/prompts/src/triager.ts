@@ -46,6 +46,14 @@ import { neutraliseTag } from "./template";
  *   dismissed, naming the token, by one that saw them. So the triager is told to establish
  *   the sender of every cited request and to say it, and that a sender it cannot see is a
  *   couldn't-check, never a valid.
+ * - **Tied by what is cited** (Follow-ups I, ST5b F1). A worker that logs in again for
+ *   every command leaves a long proxy history; a Haiku triager read the first logins of it,
+ *   could not tie either token to an actor, and answered couldn't-check, which strands a
+ *   report for the operator. The worker now cites the login behind each session, and the
+ *   triager ties each session from the cited requests alone. A session nothing cited ties is
+ *   a gap in the worker's evidence that the worker can close, so it is a dismissal — sent
+ *   back to the worker, as any other — while a session header the proxy hides is still a
+ *   couldn't-check: no citation can show it.
  */
 export const TRIAGER_PROTOCOL = `HOW THIS SESSION WORKS
 
@@ -61,12 +69,19 @@ stored one, even with a tool that would let you. You judge stored evidence; you 
 
 ${PROXY_TOOLS_LOOKUP}
 
-For every cited request, establish which session sent it — its Cookie, Authorization or
-other session header, matched to the login or token that belongs to the actor the claim
-names — and say in your reason which session that was. If you cannot see who sent a request
-the claim depends on (the proxy shows those headers redacted, or not at all), the claim is
-not checked: answer couldnt_check with cause proxy_unreachable and say the session headers
-were hidden. Never answer valid for a request whose sender you could not see.
+For every cited request the claim depends on, establish which session sent it — its
+Cookie, Authorization or other session header — and tie that session to the actor the claim
+names through a cited request: the login whose response issued that token or cookie, or a
+request made with it whose response names the account. Say in your reason which actor sent
+each request. Tie them from the cited requests alone: the worker cites what ties them, so do
+not search the proxy history for a login it did not cite. A request sent with no session
+needs no tie.
+- A session no cited request ties to an actor: the evidence does not show who sent that
+  request, and the worker can fix that. Answer dismissed: name the request and say that no
+  cited request shows whose session it carries.
+- A session header the proxy shows redacted, or not at all: you cannot see who sent it.
+  Answer couldnt_check with cause proxy_unreachable and say the session headers were hidden.
+Never answer valid for a request whose session you could not tie to the actor.
 
 You judge the claim you were sent, exactly as it is written. Never propose another claim —
 a narrower one, a reworded one, "rescope it to …" — in any verdict: say what the cited
@@ -256,12 +271,14 @@ export const triageClaimMessage = (claim: TriageClaim): string =>
 export const SUBMIT_VERDICT_DESCRIPTION = [
   "Give your verdict on the one positive observation you were sent, once.",
   "",
-  "verdict is 'valid' when the cited proxy requests exist, were sent by the session the",
-  "claim names, and show what is claimed; 'dismissed' when the proxy clearly answers that a",
-  "cited request does not exist, or the requests clearly do not show what is claimed;",
-  "'couldnt_check' when you could not read the evidence, or could not see which session",
-  "sent a request the claim depends on. Never dismiss because you could not look, and never",
-  "answer valid for a request whose sender you could not see.",
+  "verdict is 'valid' when the cited proxy requests exist, show what is claimed, and tie",
+  "the session of each one the claim depends on to the actor it names (the cited login that",
+  "issued it, or a cited request made with it that names the account); 'dismissed' when the",
+  "proxy clearly answers that a cited request does not exist, the requests clearly do not",
+  "show what is claimed, or no cited request ties a session the claim depends on to its",
+  "actor; 'couldnt_check' when you could not read the evidence, or the proxy hides the",
+  "session headers. Never dismiss because you could not look, and never answer valid for a",
+  "request whose session you could not tie to the actor.",
   "",
   "reason is one or two sentences, and names the session that sent each cited request. For",
   "'dismissed' it is sent to the worker word for word: name the request and say what it",
@@ -270,7 +287,8 @@ export const SUBMIT_VERDICT_DESCRIPTION = [
   "",
   "cause goes with 'couldnt_check' only, and is then required: 'proxy_unreachable' when the",
   "proxy's tools fail, are still missing after you looked them up with your tool search",
-  "(where you have one), or hide the session headers you need;",
+  "(where you have one), or hide the session headers you need — never for a session the",
+  "cited requests do not tie, which is a dismissal;",
   "'request_not_found' when the history you can read does not hold the cited ids (it may be",
   "another project's). Leave it out with any other verdict.",
   "",

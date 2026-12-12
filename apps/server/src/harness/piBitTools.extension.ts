@@ -65,8 +65,8 @@
  *   (`readOnlyHint`, which Pi reports from the server's own annotations). A missing hint
  *   is "not read-only", as MCP defines it. bit names no proxy and no tool of one;
  * - Pi's `tool_search`, which only declares tools, runs;
- * - Pi's `read` runs only for a path whose real location — symlinks followed — is inside
- *   one of the folders it was given, and then reads exactly the path that was checked;
+ * - Pi's `read` runs only for a file inside one of the folders it was given, and then reads
+ *   exactly the file that was checked: see `checkedRead`;
  * - anything else is refused, with a line saying so.
  *
  * The model is not offered what would be refused, either. At the start of every turn the
@@ -77,7 +77,15 @@
  * taken out of the request's tool list. A name Pi has not registered is left alone — a
  * provider may spell tools its own way — and the gate still holds whatever is declared.
  */
-import { closeSync, readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -119,6 +127,7 @@ interface PiToolInfo {
 /** A `tool_call` event: the part this reads, and the input it may rewrite. */
 interface PiToolCallEvent {
   readonly toolName: string;
+  readonly toolCallId?: string;
   input: Record<string, unknown>;
 }
 
@@ -138,6 +147,10 @@ interface PiExtensionApi {
     ) => PiBlock | undefined,
   ): void;
   on?(event: "turn_start", handler: () => void): void;
+  on?(
+    event: "tool_result",
+    handler: (event: { readonly toolCallId?: string }) => undefined,
+  ): void;
   on?(
     event: "before_provider_request",
     handler: (event: { readonly payload: unknown }) => unknown,
@@ -488,18 +501,41 @@ const realOf = (path: string): string | undefined => {
 const inside = (root: string, path: string): boolean =>
   path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 
+/** Where a descriptor of this process is opened again: the file it holds, whatever its name now. */
+const pinnedPath = (fd: number): string => `/proc/self/fd/${fd}`;
+
 /**
- * Where a `read` of `asked` lands, when that is inside one of `roots`: the real path, which
- * the call is then made to read; otherwise why not. A path Pi would rewrite by its own
- * rules — a leading `@` or `~`, a `file://` URL, a Unicode space — is refused rather than
- * second-guessed, so what is checked is what is read.
+ * Opens the file a `read` of `asked` lands on, when that file is inside one of `roots`, and
+ * answers the path that reads **that file**: this process's own descriptor for it
+ * (`/proc/self/fd/<fd>`), which Pi's `read` opens again, so it reads the file that was
+ * checked even if the name is swapped for a link the moment after (Follow-ups H review 1,
+ * R1-L1: a path check alone read outside 7 times in 60). The caller closes `fd` once the
+ * read is done. Otherwise it answers why not, with nothing opened.
+ *
+ * What is checked is the opened file, not the string:
+ * - the path's real location — symlinks followed — must be inside a root, and is then opened
+ *   without following a link at its end;
+ * - the opened file must be a plain file with **one** name: a hard link planted in the folder
+ *   names a file outside under a name inside, which no path check can see;
+ * - where the kernel says the opened file is (`/proc/self/fd`) must still be inside a root: a
+ *   folder above it swapped for a link between the check and the open is caught here.
+ *
+ * A path Pi would rewrite by its own rules — a leading `@` or `~`, a `file://` URL, a Unicode
+ * space — is refused rather than second-guessed, so what is checked is what is read.
  */
 export const checkedRead = (
   asked: unknown,
   cwd: string,
   roots: readonly string[],
+  // Not blocking: a FIFO planted in the folder would otherwise hold the call open. A test
+  // passes its own, to swap a folder between the check and the open.
+  open: (real: string) => number = (real) =>
+    openSync(
+      real,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    ),
 ):
-  | { readonly ok: true; readonly path: string }
+  | { readonly ok: true; readonly path: string; readonly fd: number }
   | { readonly ok: false; readonly reason: string } => {
   const refuse = (reason: string) => ({ ok: false as const, reason });
   if (typeof asked !== "string" || asked.trim() === "")
@@ -513,20 +549,44 @@ export const checkedRead = (
     return refuse(
       `${asked} is not a plain path: give the file's path relative to your folder, as the message lists it.`,
     );
-  const real = realOf(isAbsolute(asked) ? resolve(asked) : resolve(cwd, asked));
+  const notInFolder = refuse(
+    `${asked} is not in your folder: this session reads only the files bit put there. Nothing was read.`,
+  );
   const realRoots = roots.flatMap((root) => {
     const found = realOf(root);
     return found === undefined ? [] : [found];
   });
-  if (
-    real === undefined ||
-    UNICODE_SPACES.test(real) ||
-    !realRoots.some((root) => inside(root, real))
-  )
-    return refuse(
-      `${asked} is not in your folder: this session reads only the files bit put there. Nothing was read.`,
-    );
-  return { ok: true, path: real };
+  const inFolder = (path: string | undefined): path is string =>
+    path !== undefined &&
+    !UNICODE_SPACES.test(path) &&
+    realRoots.some((root) => inside(root, path));
+  const real = realOf(isAbsolute(asked) ? resolve(asked) : resolve(cwd, asked));
+  if (!inFolder(real)) return notInFolder;
+  let fd: number;
+  try {
+    fd = open(real);
+  } catch {
+    return notInFolder;
+  }
+  const kept = ((): string | undefined => {
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile())
+        return `${asked} is not a file: give the path of a file in your folder. Nothing was read.`;
+      if (stat.nlink !== 1)
+        return `${asked} is a second name for a file bit did not put in your folder. Nothing was read.`;
+      return inFolder(readlinkSync(pinnedPath(fd)))
+        ? undefined
+        : notInFolder.reason;
+    } catch {
+      return notInFolder.reason;
+    }
+  })();
+  if (kept !== undefined) {
+    closeSync(fd);
+    return refuse(kept);
+  }
+  return { ok: true, path: pinnedPath(fd), fd };
 };
 
 /**
@@ -606,6 +666,16 @@ export const confine = (
     name === "read"
       ? confinement.readRoots.length > 0
       : allowedTool(name, own, tools());
+  // The files a `read` holds open until its result (see `checkedRead`), by call.
+  const held = new Map<string, number>();
+  const release = (fd: number | undefined): void => {
+    if (fd === undefined) return;
+    try {
+      closeSync(fd);
+    } catch {
+      // Already closed: nothing is held.
+    }
+  };
   pi.on?.("tool_call", (event, ctx) => {
     if (event.toolName === "read" && confinement.readRoots.length > 0) {
       const checked = checkedRead(
@@ -615,6 +685,9 @@ export const confine = (
       );
       if (!checked.ok) return { block: true, reason: checked.reason };
       event.input.path = checked.path;
+      const id = event.toolCallId ?? checked.path;
+      release(held.get(id));
+      held.set(id, checked.fd);
       return undefined;
     }
     return runs(event.toolName)
@@ -624,7 +697,17 @@ export const confine = (
           reason: `${event.toolName} is not available to this session: bit runs it with its own tools, the proxy's read tools and nothing else. Nothing was run.`,
         };
   });
+  pi.on?.("tool_result", (event) => {
+    const id = event.toolCallId;
+    if (id === undefined) return undefined;
+    release(held.get(id));
+    held.delete(id);
+    return undefined;
+  });
   pi.on?.("turn_start", () => {
+    // A read whose result never came (a call stopped before it ran) lets go of its file here.
+    for (const fd of held.values()) release(fd);
+    held.clear();
     const active = pi.getActiveTools?.();
     if (active === undefined) return;
     const kept = active.filter(runs);

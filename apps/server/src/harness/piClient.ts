@@ -302,7 +302,7 @@ export interface PiModelConfig {
 
 /**
  * What a confined Pi session may run beyond bit's tools (Follow-ups H): the folders Pi's
- * `read` may reach, compared by their real paths at every call. Empty: no `read`.
+ * `read` may reach, checked against the file each call opens. Empty: no `read`.
  */
 export interface PiConfinement {
   readonly readRoots: readonly string[];

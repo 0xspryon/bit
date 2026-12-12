@@ -588,8 +588,8 @@ export const unionAgentSessions = (
    * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent, each
    * challenger and its butler (surface tree ST3b-1) run in fresh sessions of their own, so each is a row — its round and role as
    * its name, its goal as the place it lives, and its "full access" mark from the one map
-   * (`ROLE_PERMISSIONS`: on Claude Code the main agent is marked and challengers are not; on
-   * Pi every role is).
+   * (`ROLE_PERMISSIONS`: on either harness the main agent is marked, and its challengers and
+   * butler are not).
    */
   const stages = (sources.stages ?? []).map((stage): AgentSessionRow => {
     const live = stage.status === "running" && stage.roundStatus === "running";

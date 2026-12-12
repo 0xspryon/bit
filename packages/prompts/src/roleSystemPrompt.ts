@@ -21,7 +21,8 @@ import { factsBlock, type FactsBlockInput } from "./facts";
 import { goalProtocolText } from "./catalogue";
 import type { GoalOpeningInput } from "./goalAgent";
 import { REPORT_REVIEWER_PROTOCOL } from "./reportReview";
-import { TASK_PROTOCOL } from "./task";
+import { ROLE_PERMISSIONS } from "./roles";
+import { taskProtocol } from "./task";
 import { TRIAGER_PROTOCOL } from "./triager";
 import {
   WORKER_ASSET_LINKS_PROTOCOL,
@@ -77,10 +78,15 @@ const joined = (parts: readonly string[]): string =>
  * opening message.
  */
 export const roleProtocolText = (input: RoleProtocolInput): string => {
+  // A shell and file tools are named only to a role that has them on every harness.
+  const task = (role: "worker" | "main" | "challenger" | "butler" | "goal") =>
+    taskProtocol(
+      Object.values(ROLE_PERMISSIONS).every((row) => row[role] === "full"),
+    );
   switch (input.role) {
     case "worker":
       return joined([
-        TASK_PROTOCOL,
+        task(input.role),
         WORKER_ASSET_LINKS_PROTOCOL,
         WORKER_CITATIONS_PROTOCOL,
         WORKER_END_PROTOCOL,
@@ -90,11 +96,11 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
     case "main":
     case "challenger":
     case "butler":
-      return joined([input.opening, TASK_PROTOCOL]);
+      return joined([input.opening, task(input.role)]);
     case "goal":
       return joined([
         goalProtocolText(input.opening, input.goal),
-        TASK_PROTOCOL,
+        task(input.role),
       ]);
     case "importer":
       return "";

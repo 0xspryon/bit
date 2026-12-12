@@ -11,6 +11,7 @@ import {
   TASK_POINTER,
   TASK_PROTOCOL,
   WORKER_ASSET_LINKS_PROTOCOL,
+  taskProtocol,
   agentPreview,
   goalProtocolText,
   roleProtocolText,
@@ -51,12 +52,14 @@ describe("roleSystemPrompt", () => {
   });
 
   test("a planner stage: the body, the stage's opening, the task protocol, the pointer", () => {
-    for (const role of ["main", "challenger"] as const) {
+    for (const [role, protocol] of [
+      ["main", TASK_PROTOCOL],
+      ["challenger", taskProtocol(false)],
+      ["butler", taskProtocol(false)],
+    ] as const) {
       const text = roleSystemPrompt(BODY, { role, opening: "STAGE OPENING." });
       expect(text).toBe(
-        [BODY, "STAGE OPENING.", TASK_PROTOCOL.trim(), TASK_POINTER].join(
-          "\n\n",
-        ),
+        [BODY, "STAGE OPENING.", protocol.trim(), TASK_POINTER].join("\n\n"),
       );
     }
     // No opening: no empty paragraph.
@@ -79,6 +82,26 @@ describe("roleSystemPrompt", () => {
     expect(`${order(text, pieces)} ${String(ascending(text, pieces))}`).toMatch(
       / true$/,
     );
+  });
+
+  test("only a role with full access on every harness is told its own shell and file tools are never held back (Follow-ups H review 1, R1-L2)", () => {
+    const told = (text: string) => text.includes("shell and file tools");
+    expect(
+      told(roleProtocolText({ role: "worker", facts: null })) &&
+        told(roleProtocolText({ role: "main", opening: "" })) &&
+        told(
+          roleProtocolText({
+            role: "goal",
+            opening: GOAL_OPENING,
+            goal: { goalId: "g-1", targetName: "shop", objective: "Coupons" },
+          }),
+        ),
+    ).toBe(true);
+    for (const role of ["challenger", "butler"] as const) {
+      const text = roleProtocolText({ role, opening: "" });
+      expect(text).toContain("its reading tools are never held back");
+      expect(/shell|file tools/u.test(text) ? text : "").toBe("");
+    }
   });
 
   test("the importer: the body alone — no protocol, and no pointer, since bit holds no task for it", () => {
@@ -117,10 +140,13 @@ describe("the preview's part 1 is the server's", () => {
     expect(agentPreview("goal", BODY).systemPrompt.roleRules).toContain(
       TASK_PROTOCOL.trim(),
     );
-    for (const role of ["main", "challenger"] as const)
+    for (const [role, protocol] of [
+      ["main", TASK_PROTOCOL],
+      ["challenger", taskProtocol(false)],
+    ] as const)
       expect(
         agentPreview(role, BODY).systemPrompt.roleRules.endsWith(
-          TASK_PROTOCOL.trim(),
+          protocol.trim(),
         ),
       ).toBe(true);
   });
