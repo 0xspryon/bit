@@ -37,7 +37,7 @@
  * ## Lines, not records
  *
  * An observation is returned as the one line the planner's briefing names it by
- * (`goalObservationLines`): outcome, actors, the worker's result line, its flow, what
+ * (`goalObservationReads`): outcome, actors, the worker's result line, its flow, what
  * supersedes it — and, beside it, the start of its interpretation (Follow-ups G, ST5b F2):
  * a result line reports a symptom ("400 unknown operation"), and what explains it is in
  * another observation's interpretation, which a worker that reads only lines never opened.
@@ -50,6 +50,7 @@
  * when it was recorded, which a merge, a split or a gRPC declaration has since changed.
  */
 import { isNullWord, optionalNone } from "@bit/contracts";
+import { neutraliseTag } from "@bit/prompts";
 import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
@@ -231,6 +232,10 @@ const READ_ANCESTOR_LINES = [
   "out to read every ancestor up to the host. nodes_read names the ancestors that were",
   "read; each line names the one it is recorded on. A host has no ancestor: nothing is",
   "returned.",
+  "",
+  "Each line is a summary, and interpretation beside it is the start of what the worker",
+  "who recorded it read into it — what a request needs, what a symptom means — cut at",
+  `${String(NODE_LINE_INTERPRETATION_MAX)} characters. read_observation(observation_id) gives one in full.`,
   "",
   "total, new_since_cursor, returned, cursor and next work as in read_node_observations",
   "— oldest first, and next names the call for the newer ones that remain — and this",
@@ -601,8 +606,14 @@ export const surfaceReads = (
           ...(input.ancestors
             ? { node: pathOf.get(row.nodeId) ?? found.node.path }
             : {}),
-          line: reads.get(row.observationId)?.line ?? row.observationId,
-          interpretation: reads.get(row.observationId)?.interpretation ?? "",
+          // Agent prose, so bit's tag is made inert in both, as read_observation does
+          // (`attemptReads.ts`; Follow-ups G review 1, R1-L2).
+          line: neutraliseTag(
+            reads.get(row.observationId)?.line ?? row.observationId,
+          ),
+          interpretation: neutraliseTag(
+            reads.get(row.observationId)?.interpretation ?? "",
+          ),
         })),
         ...(input.ancestors ? {} : { below: found.below }),
       };

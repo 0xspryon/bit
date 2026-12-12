@@ -149,6 +149,11 @@ describe("the same claim", () => {
 
   test("a claim prints on one line, cut at a word past 200 characters", () => {
     expect(oneLineClaim("one\n  two")).toBe("one two");
+    // Every line break JSON leaves unescaped collapses too: NEL, LS and PS (Follow-ups G
+    // review 1, R1-n1).
+    expect(
+      oneLineClaim("one\u0085two\u2028three\u2029four\r\nfive\u0085"),
+    ).toBe("one two three four five");
     const long = `${"word ".repeat(60)}end`;
     const line = oneLineClaim(long);
     expect(line.endsWith("…")).toBe(true);
