@@ -49,7 +49,7 @@ export const SubmitVerdictArgs = Schema.Struct({
   }),
   cause: optionalNoneWord(TriagerCause, {
     description:
-      "With couldnt_check only, and then required: proxy_unreachable (the proxy's tools fail, or are still missing after you looked them up with your tool search) or request_not_found.",
+      "With couldnt_check only, and then required: proxy_unreachable (the proxy's tools fail, or are still missing after you looked them up with your tool search, where you have one) or request_not_found.",
   }),
 });
 
