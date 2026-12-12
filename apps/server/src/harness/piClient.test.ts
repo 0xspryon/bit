@@ -41,7 +41,12 @@ import { renderSkill, type InstalledSkill } from "../skills/skillStore";
 import { InstanceId } from "./identity";
 import { QUESTION_DISMISSED_MESSAGE } from "./questions";
 import { fakeModelsJson, startFakeModel, type FakeModel } from "./piFakeModel";
-import { piHarness, type PiHarnessOptions } from "./piClient";
+import {
+  piConfinementArgs,
+  piConfinementOf,
+  piHarness,
+  type PiHarnessOptions,
+} from "./piClient";
 import { piSessionFolder, piSessionsRoot } from "./piSessionFiles";
 import { PI_THINKING_OPTION } from "./piThinking";
 import { processExitMessage } from "./processExit";
@@ -2547,6 +2552,47 @@ describe.skipIf(!hasPi)("bit's skills (thin briefing 9)", () => {
       await close(f);
     }
   }, 40_000);
+});
+
+describe("a confined role's Pi flags (Follow-ups H, ST5 F1)", () => {
+  const CHECK = { "claude-code": "preapproved", pi: "preapproved" } as const;
+  const skill = { skillDir: "/skills/for-triager" } as InstalledSkill;
+
+  test("a role Pi runs full has no confinement and no flags; any other, or none handed, is confined", () => {
+    // The importer's row: confined on Claude Code, full on Pi.
+    const importer = { "claude-code": "preapproved", pi: "full" } as const;
+    const full = piConfinementOf({ permissions: importer, directory: "/work" });
+    expect(full).toBeUndefined();
+    expect(piConfinementArgs(full)).toEqual([]);
+    expect(piConfinementOf({ directory: "/work" })).toEqual({ readRoots: [] });
+    expect(piConfinementOf({ permissions: CHECK, directory: "/work" })).toEqual(
+      { readRoots: [] },
+    );
+    // The reviewer reads its folder; a role's skills are read where they are installed.
+    expect(
+      piConfinementOf({
+        permissions: CHECK,
+        directory: "/work",
+        readsOwnFolder: true,
+        skills: [skill],
+      }),
+    ).toEqual({ readRoots: ["/work", "/skills/for-triager"] });
+  });
+
+  test("the allowlist names bit's tools, the MCP tools and tool search, read only with a folder to read; the floor takes out the shell, file and codemode tools whatever else is loaded", () => {
+    expect(piConfinementArgs({ readRoots: [] })).toEqual([
+      "--tools",
+      "bit_*,mcp__*,tool_search",
+      "--exclude-tools",
+      "bash,edit,write,powershell,grep,find,ls,codemode,read",
+    ]);
+    expect(piConfinementArgs({ readRoots: ["/work"] }, true)).toEqual([
+      "--tools",
+      "read,bit_*,ask_user_question,mcp__*,tool_search",
+      "--exclude-tools",
+      "bash,edit,write,powershell,grep,find,ls,codemode",
+    ]);
+  });
 });
 
 /**

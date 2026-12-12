@@ -392,6 +392,7 @@ const world = (options?: {
       sessionId: string;
       title: string;
       permissions: SessionPermissions | undefined;
+      readsOwnFolder: boolean | undefined;
       directory: string;
       files: string[];
     }[],
@@ -442,6 +443,7 @@ const world = (options?: {
           sessionId: id,
           title: input.title,
           permissions: input.permissions,
+          readsOwnFolder: input.readsOwnFolder,
           directory: input.directory,
           files,
         });
@@ -744,6 +746,9 @@ describe("a report's review, in the background of its receipt", () => {
       expect(reviewer?.permissions).toEqual(
         sessionPermissions("report_reviewer"),
       );
+      // Only the reviewer reads files, and only its folder's (Follow-ups H).
+      expect(triage?.readsOwnFolder).toBeUndefined();
+      expect(reviewer?.readsOwnFolder).toBe(true);
       expect(triage?.files).toEqual([]);
       expect(reviewer?.files).toEqual(["report.md", "proofs/185.txt"]);
       expect(each.recorder.prompts[0]).toContain('kind="triage-claim"');
