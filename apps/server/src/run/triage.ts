@@ -404,10 +404,9 @@ export const triageLayer = (options?: {
               model,
               directory: directory.success,
               sessionId,
-              // Read-only on Claude Code: only what the operator's settings pre-approve
-              // (the proxy MCP's read tools) and its one bit tool. The role decides. Pi
-              // ignores this — it has no gate — so a Pi triager is held only by its
-              // protocol's words, and the UI warns of it (`triagerUnconfinedWarning`).
+              // Read-only on both harnesses: its one bit tool and the proxy's read tools —
+              // on Claude Code what the operator's settings pre-approve, on Pi what their
+              // server marks read-only (Follow-ups H). The role decides.
               permissions: sessionPermissions("triager"),
               systemPrompt: roleSystemPrompt(agent.success.persona, {
                 role: "triager",

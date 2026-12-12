@@ -14,7 +14,7 @@ import { SqlClient } from "effect/sql";
 
 import {
   buildGoalBriefing,
-  goalObservationLines,
+  goalObservationReads,
 } from "../briefing/goalBriefing";
 import { SIDE_QUEST_RULE } from "@bit/prompts";
 import { LINKED_GOAL_LINE, readableObservations } from "../briefing/readable";
@@ -218,8 +218,13 @@ describe("what a reader reads", () => {
             (got) => got.rows.map((row) => row.observationId),
           );
         const lines = (goalId: string) =>
-          Effect.map(goalObservationLines(store, goalId), (map) =>
-            Object.fromEntries(map),
+          Effect.map(goalObservationReads(store, goalId), (map) =>
+            Object.fromEntries(
+              [...map].map(([observationId, read]) => [
+                observationId,
+                read.line,
+              ]),
+            ),
           );
         const result = {
           fromA,

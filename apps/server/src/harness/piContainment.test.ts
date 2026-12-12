@@ -114,6 +114,9 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/** Every role's entry on both drivers as `full`: these sessions run shells (Follow-ups H). */
+const FULL = { "claude-code": "full", pi: "full" } as const;
+
 const S = (steps: readonly unknown[]): string =>
   `SCRIPT:${JSON.stringify(steps)}`;
 
@@ -194,6 +197,7 @@ const until = async (
 const open = (harness: AgentHarness["Service"], work: string) =>
   Effect.runPromise(
     harness.createSession({
+      permissions: FULL,
       title: "bit scope test $HOME `x`",
       model: "fake/fake-1",
       directory: work,
@@ -354,6 +358,7 @@ describe.skipIf(!hasPi || skipScopes)(
           "const ref = await Effect.runPromise(harness.createSession({",
           '  title: "killed", model: "fake/fake-1", directory: work,',
           "  sessionId: harness.newSessionId(), multiTurn: true,",
+          '  permissions: { "claude-code": "full", pi: "full" },',
           "}));",
           "await Effect.runPromise(harness.prompt(ref.id, script));",
           "await Effect.runPromise(harness.waitForIdle(ref.id));",
@@ -409,6 +414,7 @@ describe.skipIf(!hasPi || skipScopes)(
         const sessionId = f.harness.newSessionId();
         await Effect.runPromise(
           f.harness.createSession({
+            permissions: FULL,
             title: "probe test",
             model: "fake/fake-think",
             directory: f.work,

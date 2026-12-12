@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber, Scheduler } from "effect";
 import { TestClock } from "effect/testing";
 
 import type {
@@ -136,6 +136,32 @@ describe("the guard of one service", () => {
       }),
     );
     expect(answers.filter((refused) => refused)).toHaveLength(1);
+  });
+
+  test("…and still one of two when the scheduler may switch fibres every few operations (Follow-ups G review 1, R1-L1)", async () => {
+    // A budget of 3 operations put the switch between the check of `asked` and its mark:
+    // both calls were refused in 40 of 40 trials before the mark moved above every yield.
+    // 1 and 2 hang the probe (a sleep among constant yields), so the smallest is 3.
+    for (const budget of [3, 4, 5, 8]) {
+      for (let trial = 0; trial < 5; trial += 1) {
+        const answers = await Effect.runPromise(
+          Effect.gen(function* () {
+            const lookups = makeProxyLookups();
+            const given = yield* Deferred.make<void>();
+            yield* lookups.watch(
+              "run-1",
+              Effect.as(Effect.sleep("2 millis"), [entry(reply)]),
+              given,
+            );
+            return yield* Effect.all(
+              [lookups.refuse("run-1"), lookups.refuse("run-1")],
+              { concurrency: "unbounded" },
+            );
+          }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget)),
+        );
+        expect(answers.filter((refused) => refused)).toHaveLength(1);
+      }
+    }
   });
 
   test("a read that does not answer is given 3 s, then the verdict is taken unread (n1, G2)", async () => {

@@ -84,7 +84,9 @@ export const oneLineClaim = (
   claim: string,
   max: number = CLAIM_LINE_MAX,
 ): string => {
-  const line = claim.replace(/\s+/gu, " ").trim();
+  // NEL (U+0085) too, which `\s` leaves out and JSON does not escape (Follow-ups G review
+  // 1, R1-n1).
+  const line = claim.replace(/[\s\u0085]+/gu, " ").trim();
   const points = Array.from(line);
   if (points.length <= max) return line;
   const cut = points.slice(0, max).join("");

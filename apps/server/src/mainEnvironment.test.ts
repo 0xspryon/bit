@@ -210,6 +210,8 @@ const KEPT_READS: Readonly<Record<string, string>> = {
     "harness/claudeTranscriptFile.ts only: where the stock Claude Code instance's CLI and the SDK's in-process readers keep transcripts, read by the SDK's own rule (the server's own value, else ~/.claude)",
   BIT_QUESTION_KEY:
     "harness/piBitTools.extension.ts only: runs inside Pi, and reads the question dialog key piClient.ts handed that Pi",
+  BIT_PI_CONFINE:
+    "harness/piBitTools.extension.ts only: runs inside Pi, and reads whether piClient.ts started that Pi as a confined role, and the folders its read may reach (Follow-ups H)",
   PROBE_ENV:
     "spike/toolCallLimitProbe.ts only: extra variables a hand-run probe gives the Claude Code CLI it starts (findings loop F4), never read by the server bun run dev starts",
   PROBE_SERVER_TIMEOUT:

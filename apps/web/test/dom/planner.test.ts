@@ -557,9 +557,10 @@ describe("the Planner tab (A9 H3, H3b)", () => {
     );
     expect(steps).toEqual([
       // What each ran on (else asked for), in the app's words: instance, model label,
-      // level label (goal port P3).
-      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default (full access) · done",
-      "Challenger 2 challenger-boundary Pi › GPT-5.6 Luna › Default (full access) · skipped after a failure",
+      // level label (goal port P3). A Pi challenger is confined as a Claude Code one is, so it
+      // carries no mark (Follow-ups H); the main agent runs with full access on either.
+      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default · done",
+      "Challenger 2 challenger-boundary Pi › GPT-5.6 Luna › Default · skipped after a failure",
       "Main agent main-agent Claude Code › Claude Opus 5 › High (full access) · done",
     ]);
     // The main agent is selected by default (the last stage, none running).
@@ -767,7 +768,8 @@ describe("a round's butler in the Planner tab (surface tree ST3b-1)", () => {
       // On Claude Code the butler runs with its tools pre-approved, not with full access:
       // its row carries no mark.
       "Butler butler Claude Code › Claude Opus 5 › Default · done",
-      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default (full access) · done",
+      // A Pi challenger is confined (Follow-ups H); a Pi main agent still has full access.
+      "Challenger 1 challenger Pi › GPT-5.6 Luna › Default · done",
       "Main agent main-agent Pi › GPT-5.6 Luna › Default (full access) · done",
     ]);
     // The chain's markers do not count the butler as an earlier stage.

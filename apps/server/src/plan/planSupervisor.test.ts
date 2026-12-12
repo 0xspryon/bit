@@ -32,6 +32,7 @@
  * these tests read are rows in a file on disk, which is why this suite is part of
  * `test:persistence`.
  */
+import type { SessionPermissions } from "@bit/prompts";
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -192,7 +193,7 @@ interface Recorder {
   /** The `parentSessionId` each `createSession` was handed, so lineage is checkable. */
   readonly parents: (string | undefined)[];
   /** The `permissions` each `createSession` was handed (slice 6b). */
-  readonly permissions: (string | undefined)[];
+  readonly permissions: (SessionPermissions | undefined)[];
   /** The names of the skills each `createSession` was handed (thin briefing 9). */
   readonly skills: (readonly string[] | undefined)[];
   /** The `systemPrompt` each `createSession` was handed: its persona and role protocol. */
@@ -3266,9 +3267,9 @@ describe("a round runs its chain", () => {
     expect(recorder.parents).toEqual([undefined, undefined, undefined]);
     // Challengers keep `dontAsk`; the main agent runs with full permissions (slice 6b).
     expect(recorder.permissions).toEqual([
-      "preapproved",
-      "preapproved",
-      "full",
+      sessionPermissions("challenger"),
+      sessionPermissions("challenger"),
+      sessionPermissions("main"),
     ]);
     // Each stage is handed its own role's skills (thin briefing 9), and the main agent
     // alone the planner skills the target offers (findings loop F3): no worker skill, none

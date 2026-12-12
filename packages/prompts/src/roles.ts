@@ -51,17 +51,17 @@
  *   `submit_verdict`: valid, dismissed or couldn't check. It reads the proxy through the
  *   harness's own MCP tooling; from bit it has that one tool, no task and no facts. Endpoint
  *   `triager/mcp`, credential `triager`, one per triage run, revoked when the run ends.
- *   **Confined to reading on Claude Code only**: what bit limits is its bit tools; what else
- *   it can run is the harness's ({@link ROLE_PERMISSIONS}), and Pi limits nothing
- *   ({@link triagerUnconfinedWarning}).
+ *   **Confined to reading on both harnesses** ({@link ROLE_PERMISSIONS}): on Claude Code by
+ *   `dontAsk` and the operator's settings, on Pi by the tools bit lets the session have
+ *   (Follow-ups H, ST5 F1).
  *
  * - `report_reviewer` — checks one report a worker submitted on a finding intent against its
  *   proofs (findings loop F6b), in a fresh session whose folder holds the report and the
  *   proofs bit copied there, and answers with `submit_verdict`: accepted, or returned with
  *   what is missing. It reads the proxy as the triager does, and from bit has
  *   `read_finding` and that one tool. Endpoint `reviewer/mcp`, credential `reviewer`, one
- *   per review run, revoked when the run ends. Confined to reading on Claude Code only, as
- *   the triager is.
+ *   per review run, revoked when the run ends. Confined to reading on both harnesses, as the
+ *   triager is; on Pi its one file tool reads nothing outside its folder.
  *
  * No role saves a fact (surface tree ST3b-2): `register_fact` is gone from the four roles
  * that had it, and only the operator writes one. A session that still names it is answered
@@ -278,9 +278,13 @@ export const ROLE_CALLER = {
  *
  * - `full` — every tool runs without asking. The UI marks it "full access" (one mark, one
  *   word, on sessions and on pills).
- * - `preapproved` — only what the operator's own Claude Code settings allow, plus the role's
- *   bit tools (and `WebFetch` for the importer); anything else is refused without a prompt
- *   (`dontAsk`).
+ * - `preapproved` — confined. **Claude Code**: only what the operator's own settings allow,
+ *   plus the role's bit tools (and `WebFetch` for the importer); anything else is refused
+ *   without a prompt (`dontAsk`). **Pi** (Follow-ups H): the role's bit tools, the tools of
+ *   the operator's MCP servers that their server marks read-only (`readOnlyHint`), Pi's tool
+ *   search, and — for a role that reads files — Pi's `read`, refused outside the folders the
+ *   session was given; no shell, no edit or write, no codemode. Set by Pi's own tool flags at
+ *   spawn and held by bit's extension on every call (`piClient.ts`).
  */
 export type RolePermissions = "full" | "preapproved";
 
@@ -301,9 +305,13 @@ export type PermissionDriver = "claude-code" | "pi";
  *   bypassProbe.ts`): the instance's settings deny rules and `PreToolUse` hooks still refuse
  *   a call; the session still reaches only its own role's bit tools, over a credential
  *   minted for that session and revoked when it ends.
- * - **Pi** has no permission gate (D5): its bash, edit and write tools always run, for every
- *   role. The map says so rather than pretending a challenger or the importer is limited
- *   there; its bit tools are still only the role's (the extension's credential).
+ * - **Pi** has no permission gate (D5), so bit confines a role by the tools it starts the
+ *   session with (Follow-ups H, ST5 F1: Pi triagers had read the operator's home, Caido's
+ *   token and other sessions' transcripts through their shell). The checks, the butler and
+ *   the challengers need no shell: they work through their bit tools and read the proxy.
+ *   The importer stays `full`: it reads the program's pages, and Pi has no page-reading tool
+ *   but its shell. The goal agent, the main agent and the workers stay `full`, as on Claude
+ *   Code.
  */
 export const ROLE_PERMISSIONS = {
   "claude-code": {
@@ -324,29 +332,39 @@ export const ROLE_PERMISSIONS = {
     report_reviewer: "preapproved",
   },
   pi: {
+    // Fetches the program's pages with its shell: Pi has no page-reading tool.
     importer: "full",
     goal: "full",
     main: "full",
     worker: "full",
-    challenger: "full",
-    // Not confined at all (F4 review 1, M1): a Pi triager can run commands and reach the
-    // target, and the UI says so wherever a triager is chosen or listed.
-    triager: "full",
-    butler: "full",
-    report_reviewer: "full",
+    // Drafts through its bit tools and reads the graph; no attempt folder to read.
+    challenger: "preapproved",
+    // Its one bit tool and the proxy's read tools; nothing else (Follow-ups H, ST5 F1).
+    triager: "preapproved",
+    // Steers, stops and resolves through its bit tools, as on Claude Code.
+    butler: "preapproved",
+    // Its two bit tools, the proxy's read tools, and Pi's read inside its own folder.
+    report_reviewer: "preapproved",
   },
 } as const satisfies Record<
   PermissionDriver,
   Record<PromptRole, RolePermissions>
 >;
 
+/** A role's entry on every driver: what a session is handed at `createSession`. */
+export type SessionPermissions = Readonly<
+  Record<PermissionDriver, RolePermissions>
+>;
+
 /**
- * What a role's session is handed at `createSession`: its Claude Code entry, since Claude
- * Code is the only driver with a permission mode for bit to set. Pi ignores it; what it runs
- * with is its own row of {@link ROLE_PERMISSIONS}.
+ * What a role's session is handed at `createSession`: its entry on every driver, of which
+ * each harness reads its own — Claude Code its permission mode, Pi the tools it starts the
+ * session with (Follow-ups H). The caller passes its role and decides nothing itself.
  */
-export const sessionPermissions = (role: PromptRole): RolePermissions =>
-  ROLE_PERMISSIONS["claude-code"][role];
+export const sessionPermissions = (role: PromptRole): SessionPermissions => ({
+  "claude-code": ROLE_PERMISSIONS["claude-code"][role],
+  pi: ROLE_PERMISSIONS.pi[role],
+});
 
 /**
  * Whether a role's session runs with full access on a driver: what the "full access" mark
@@ -361,54 +379,19 @@ export const runsWithFullAccess = (
     ? ROLE_PERMISSIONS[driver as PermissionDriver]
     : ROLE_PERMISSIONS["claude-code"])[role] === "full";
 
-/** The two roles whose sessions only check — they judge stored evidence and make none. */
-type CheckRole = "triager" | "report_reviewer";
-
-/**
- * What is true of a check on a harness that does not confine it (F4 review 1, M1), naming
- * the role that runs it: the triager, or the report reviewer (F6b-1). A check is meant to
- * judge stored evidence and make none; on Claude Code bit runs it under `dontAsk`, so it can
- * only read. Pi has no permission gate, so there the same session can run a shell and send
- * requests, and nothing of bit's stops it — measured live: a Pi triager ran shell commands
- * a Claude Code triager was refused.
- */
-const checkUnconfined = (role: CheckRole): string =>
-  `On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the ${role === "triager" ? "triager" : "report reviewer"} running commands or sending requests to the target.`;
-
 /**
  * What the "full access" mark means on one harness (slice 6c §7, goal port D1): said by the
  * mark's own disclosure, by keyboard and touch as well as on hover. Claude Code limits it
  * with the operator's own settings; Pi has nothing to limit it. A driver this server no
  * longer configures reads as Claude Code, as {@link runsWithFullAccess} does.
  *
- * For a **triager** or a **report reviewer** the mark means more than "it can run commands"
- * — a check is supposed only to read — so with `role` the sentence says that instead, naming
- * the role (F4 review 1, M1; F6b-1).
+ * No check is marked any more: the triager and the report reviewer are confined on both
+ * harnesses (Follow-ups H), so the warning that a Pi check was not (F4 review 1, M1) is gone.
  */
-export const fullAccessExplanation = (
-  driver: string | undefined,
-  role?: PromptRole,
-): string =>
-  (role === "triager" || role === "report_reviewer") &&
-  runsWithFullAccess(role, driver)
-    ? checkUnconfined(role)
-    : driver === "pi"
-      ? "Pi has no permission gate: it can run any command."
-      : "Can run any command; your own Claude Code deny rules and hooks still apply.";
-
-/**
- * The warning beside a triager's or report reviewer's pill, and on a check session that ran
- * there, when its harness does not confine it; `undefined` where it does. Decided by the one map
- * ({@link runsWithFullAccess}), so a driver added there with a gate needs no edit here. Not
- * a refusal: the operator may choose Pi for triage.
- */
-export const triagerUnconfinedWarning = (
-  driver: string | undefined,
-  role: CheckRole = "triager",
-): string | undefined =>
-  runsWithFullAccess(role, driver)
-    ? `${checkUnconfined(role)} On a Claude Code instance it runs only what that instance's settings allow.`
-    : undefined;
+export const fullAccessExplanation = (driver: string | undefined): string =>
+  driver === "pi"
+    ? "Pi has no permission gate: it can run any command."
+    : "Can run any command; your own Claude Code deny rules and hooks still apply.";
 
 /** What the "full access" mark says on hover where the harness is not known. */
 export const FULL_ACCESS_TITLE =

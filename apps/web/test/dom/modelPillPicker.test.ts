@@ -145,12 +145,18 @@ describe("a settings pill over two Claude Code instances and Pi", () => {
     expect(challenger.getAttribute("aria-label")).not.toContain("full access");
   });
 
-  test("Pi's levels by their labels, and the full-access mark in its words and its name", () => {
-    const chip = mount({
+  test("Pi's levels by their labels, and the full-access mark in its words and its name, on a role Pi runs full; none on a checking role (Follow-ups H)", () => {
+    const pill = {
       harness: "pi-zai",
       model: "zai/glm-5.3-flash",
       thinking: "max",
-    });
+    };
+    const confined = mount(pill, [], "challenger");
+    expect(
+      confined.closest(".pill-picker")?.querySelector(".full-access"),
+    ).toBeNull();
+    expect(confined.getAttribute("aria-label")).not.toContain("full access");
+    const chip = mount(pill, [], "goal");
     // The mark is beside the chip, not in it (P1 review, M1), and still in its name.
     expect(said(chip)).toBe("Pi · z.ai › GLM-5.3 Flash › Maximum");
     expect(

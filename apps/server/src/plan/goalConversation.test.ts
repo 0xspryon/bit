@@ -22,6 +22,8 @@
  * credential registry and the directory layout with its gate installer. Faked: the harness,
  * because what a model says is not what this file is about and a real one needs a login.
  */
+import { sessionPermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 import {
   seedEveryTargetsTestAgents,
   seedTestAgents,
@@ -146,7 +148,7 @@ interface Recorder {
     model: string;
     options: readonly ModelOptionSelection[] | undefined;
     /** What it may do beyond its bit tools (slice 6b). */
-    permissions: string | undefined;
+    permissions: SessionPermissions | undefined;
     /** Its system prompt: persona, role protocol, task pointer (goal port slice F). */
     systemPrompt: string | undefined;
   }[];
@@ -759,7 +761,9 @@ describe("the first message on a goal", () => {
     // message. On Claude Code a session closed when it idled could not take one.
     expect(first.recorder.created[0]?.multiTurn).toBe(true);
     // The goal agent runs with full permissions (slice 6b).
-    expect(first.recorder.created[0]?.permissions).toBe("full");
+    expect(first.recorder.created[0]?.permissions).toEqual(
+      sessionPermissions("goal"),
+    );
 
     // The **goal** endpoint, which is the line that decides the tool list: each endpoint
     // refuses a grant whose tag is not its role, so a goal credential at the planner URL

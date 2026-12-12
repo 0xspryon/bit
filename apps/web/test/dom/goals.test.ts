@@ -1213,14 +1213,11 @@ describe("a goal's Settings tab (H6)", () => {
       ),
     ).toEqual([
       // bit's default for a triager resolves to Pi on this server (no Haiku, no GLM
-      // Flash: the first model of the first instance), and on Pi a check is not confined
-      // to reading: said in full beside the pill (F4 review 1, M1).
-      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
+      // Flash: the first model of the first instance). A Pi check is confined to reading
+      // since Follow-ups H, so nothing says it is not (it did since F4 review 1, M1).
       "Same model as the default worker — a check by the model that made the claim adds little.",
-      // The report reviewer's default is the triager's, so it is on Pi too, and its own
-      // row says so, naming the reviewer (F6b-1).
-      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the report reviewer running commands or sending requests to the target. On a Claude Code instance it runs only what that instance's settings allow.",
-      // And it is on the default worker's model, so it is warned too (F6b-2, A15 S3).
+      // The report reviewer's default is the triager's, on the default worker's model, so
+      // it is warned of that (F6b-2, A15 S3), and of nothing else.
       "Same model as the default worker — a review by the model that wrote the report adds little.",
     ]);
     // The section says what both checks are and what they default to (A15 S1).
@@ -1230,14 +1227,18 @@ describe("a goal's Settings tab (H6)", () => {
       // On a goal's own settings it also says when a change applies, once (A15 S2).
       "Every positive is checked before it counts. Both run inside the worker's submission, each in a fresh session. By default both use the highest Haiku model available, else the highest GLM Flash, else the first model of your first instance. Applies to the next submission; one being checked keeps the agents it started with.",
     );
-    // The pill's own full-access mark says the check's sentence, not the harness's.
-    expect(
-      section
-        ?.querySelector(".pill-picker .full-access")
-        ?.getAttribute("title"),
-    ).toBe(
-      "On Pi a check is not confined to reading: Pi has no permission gate, so bit cannot stop the triager running commands or sending requests to the target.",
+    // A Pi check carries no full-access mark (Follow-ups H) …
+    expect(section?.querySelector(".pill-picker .full-access")).toBeNull();
+    expect(text(section ?? document)).not.toContain("not confined");
+    // … while the default worker, which stays full on Pi, still does, in Pi's words.
+    const workers = [...document.querySelectorAll("section")].find(
+      (each) => text(each.querySelector("h2") ?? document) === "Workers",
     );
+    expect(
+      workers
+        ?.querySelector(".pill-picker .full-access")
+        ?.getAttribute("title") ?? "no mark",
+    ).toBe("Pi has no permission gate: it can run any command.");
     document
       .querySelector<HTMLInputElement>("#settings-plan-automatically")
       ?.click();
@@ -1507,99 +1508,44 @@ describe("a goal's Settings tab (H6)", () => {
     ).toBeNull();
   });
 
-  test("a triager on a Claude Code instance carries no not-confined warning; the same pill moved to Pi does (F4 review 1, M1)", async () => {
+  test("a triager and a report reviewer carry no not-confined warning and no full-access mark, on Claude Code and on Pi alike (Follow-ups H)", async () => {
     const result = await open([COUPON]);
-    const onClaudeCode: GoalSettings = {
+    const on = (harness: string): GoalSettings => ({
       ...builtInGoalSettings(),
       triager: {
         definitionId: "triager",
-        pill: { harness: "claude-code", model: null, thinking: null },
+        pill: { harness, model: null, thinking: null },
       },
-      // The section's other row (findings loop F6b-1), on Claude Code too: the section then
-      // carries no full-access mark of its own.
       reportReviewer: {
         definitionId: "report-reviewer",
-        pill: { harness: "claude-code", model: null, thinking: null },
+        pill: { harness, model: null, thinking: null },
       },
-    };
-    result.fake.onGoalSettings = (_b, _t, goalId) =>
-      ok(goalSettingsView({ goalId, settings: onClaudeCode }));
-    result.app.openGoal("goal_coupon", "settings");
-    await settle();
+    });
     const section = () =>
       document.querySelector("#settings-triage")?.closest("section");
-    expect(
-      section()?.querySelector('[data-warning="triager-unconfined"]'),
-    ).toBeNull();
-    expect(section()?.querySelector(".pill-picker .full-access")).toBeNull();
-    expect(text(section() ?? document)).not.toContain("not confined");
-
-    // The same goal with the pill on Pi: the warning is there, and Save is not held.
-    result.fake.onGoalSettings = (_b, _t, goalId) =>
-      ok(
-        goalSettingsView({
-          goalId,
-          version: 2,
-          settings: {
-            ...onClaudeCode,
-            triager: {
-              definitionId: "triager",
-              pill: { harness: "pi", model: null, thinking: null },
-            },
-          },
-        }),
-      );
-    result.app.openGoal("goal_coupon", "chat");
-    await settle();
-    result.app.openGoal("goal_coupon", "settings");
-    await settle();
-    expect(
-      section()?.querySelector('[data-warning="triager-unconfined"]')
-        ?.textContent ?? "",
-    ).toContain("On Pi a check is not confined to reading");
-    // Under the whole row, never inside the control column (F4 review 2, L1): at tablet
-    // width in goal defaults that column is too narrow to read a sentence in.
-    const warning = section()?.querySelector(
-      '[data-warning="triager-unconfined"]',
-    );
-    expect(warning?.closest(".control")).toBeNull();
-    expect(warning?.parentElement?.className).toContain("field");
-    expect(warning?.className).toContain("row-warning");
-    expect(text(document)).not.toContain("to fix before saving");
-  });
-
-  test("a report reviewer on Pi carries its own not-confined warning, naming the reviewer, under its row (F6b-1)", async () => {
-    const result = await open([COUPON]);
-    result.fake.onGoalSettings = (_b, _t, goalId) =>
-      ok(
-        goalSettingsView({
-          goalId,
-          settings: {
-            ...builtInGoalSettings(),
-            triager: {
-              definitionId: "triager",
-              pill: { harness: "claude-code", model: null, thinking: null },
-            },
-            reportReviewer: {
-              definitionId: "report-reviewer",
-              pill: { harness: "pi", model: null, thinking: null },
-            },
-          },
-        }),
-      );
-    result.app.openGoal("goal_coupon", "settings");
-    await settle();
-    const row = document.querySelector('[data-field="report-reviewer"]');
-    const warning = row?.querySelector('[data-warning="reviewer-unconfined"]');
-    expect(warning?.textContent ?? "").toContain(
-      "bit cannot stop the report reviewer running commands",
-    );
-    expect(warning?.closest(".control")).toBeNull();
-    // The triager, on Claude Code, says nothing of the kind.
-    expect(
-      document.querySelector('[data-warning="triager-unconfined"]'),
-    ).toBeNull();
-    expect(text(document)).not.toContain("to fix before saving");
+    let version = 1;
+    for (const harness of ["claude-code", "pi"]) {
+      result.fake.onGoalSettings = (_b, _t, goalId) =>
+        ok(goalSettingsView({ goalId, version, settings: on(harness) }));
+      version += 1;
+      result.app.openGoal("goal_coupon", "chat");
+      await settle();
+      result.app.openGoal("goal_coupon", "settings");
+      await settle();
+      const triage = section();
+      expect(triage === null || triage === undefined).toBe(false);
+      expect(
+        [
+          ...(triage?.querySelectorAll(
+            '[data-warning="triager-unconfined"], [data-warning="reviewer-unconfined"]',
+          ) ?? []),
+        ].length,
+      ).toBe(0);
+      expect(triage?.querySelector(".pill-picker .full-access")).toBeNull();
+      expect(text(triage ?? document)).not.toContain("not confined");
+      expect(text(triage ?? document)).not.toContain("running commands");
+      expect(text(document)).not.toContain("to fix before saving");
+    }
   });
 
   test("two agents on one model are both warned, in the warning colour's class", async () => {

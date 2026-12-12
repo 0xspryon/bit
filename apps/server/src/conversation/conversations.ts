@@ -113,7 +113,7 @@ import {
   transcriptQuestionId,
   type QuestionSubjectIds,
 } from "../harness/questions";
-import type { RolePermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 import type { HarnessResolver } from "../harness/resolver";
 import type { CredentialRefused, IssuedCredential } from "../mcp/credentials";
 import { turnStopped, turnStopRefusal } from "../harness/turnStop";
@@ -144,7 +144,7 @@ export interface ConversationRole {
   /** Which of the role endpoints a period's MCP registration points at. */
   readonly endpoint: (urls: WorkerUrls) => string;
   /** See `LiveSessionRole.permissions`: the owner's role's entry in `ROLE_PERMISSIONS`. */
-  readonly permissions: RolePermissions;
+  readonly permissions: SessionPermissions;
   /** See `LiveSessionRole.role`: the owner's role, which decides its sessions' skills. */
   readonly role: PromptRole;
   /** Mints one period's credential, in the session's own scope. */

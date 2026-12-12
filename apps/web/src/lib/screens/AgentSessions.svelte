@@ -272,15 +272,7 @@
           : session.definition}
       </span>
       <span class="access-slot access-live">
-        <!-- A check session's mark says what full access means for a check (F4 review 1,
-             M1): on Pi it is not confined to reading. -->
-        <FullAccessMark
-          explain
-          driver={driverOf(session)}
-          role={session.kind === "triager" || session.kind === "report_reviewer"
-            ? session.kind
-            : undefined}
-        />
+        <FullAccessMark explain driver={driverOf(session)} />
       </span>
     </span>
   </div>

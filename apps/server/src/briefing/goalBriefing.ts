@@ -854,32 +854,17 @@ export const observationLine = (entry: BriefedObservation): string => {
 };
 
 /**
- * Every observation of a goal as the briefing names it — one line each, by observation id
- * (surface tree ST2): what the node reads return, so an observation reads the same on its
- * node as in the planner's briefing, superseding and flows included. Nothing is `new` here:
- * a read's own cursor says what is new to its reader. Without the list's leading dash.
- */
-export const goalObservationLines = (
-  store: ObservationStore["Service"],
-  goalId: string,
-) =>
-  Effect.map(
-    goalObservationReads(store, goalId),
-    (reads) =>
-      new Map(
-        [...reads].map(([observationId, read]) => [observationId, read.line]),
-      ),
-  );
-
-/**
  * How much of an observation's interpretation a node read's line carries (Follow-ups G,
  * ST5b F2), in code points; longer ones are cut at a word with an ellipsis.
  */
 export const NODE_LINE_INTERPRETATION_MAX = 160;
 
 /**
- * {@link goalObservationLines}, each line with the start of its observation's
- * interpretation (Follow-ups G, ST5b F2): what a node read returns. A worker that reads only
+ * Every observation of a goal as the briefing names it — one line each, by observation id
+ * (surface tree ST2) — each with the start of its interpretation (Follow-ups G, ST5b F2):
+ * what the node reads return, so an observation reads the same on its node as in the
+ * planner's briefing, superseding and flows included. Nothing is `new` here: a read's own
+ * cursor says what is new to its reader. The line is without the list's leading dash. A worker that reads only
  * node lines never saw what an observation's worker read into it — K1's "it answers only
  * requests that carry the header X-Shop-Client: web" explained the "unknown operation" another
  * line reported, and Sonnet workers that read the node retried without it. The start of every

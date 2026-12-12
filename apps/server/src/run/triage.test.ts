@@ -9,7 +9,8 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { RESULT_TRIAGE_RULES } from "@bit/prompts";
+import { RESULT_TRIAGE_RULES, sessionPermissions } from "@bit/prompts";
+import type { SessionPermissions } from "@bit/prompts";
 
 import { TRIAGE_BUDGET_MS, type TriageUnavailable } from "./triageApi";
 import {
@@ -82,7 +83,7 @@ interface Recorder {
     readonly sessionId: string;
     readonly title: string;
     readonly model: string;
-    readonly permissions: string | undefined;
+    readonly permissions: SessionPermissions | undefined;
     readonly systemPrompt: string | undefined;
     readonly options: unknown;
   }[];
@@ -443,7 +444,7 @@ describe("a positive's triage, in its call", () => {
     // One session, read-only on Claude Code, with the role's own protocol and no task.
     expect(each.recorder.created).toHaveLength(1);
     const session = each.recorder.created[0];
-    expect(session?.permissions).toBe("preapproved");
+    expect(session?.permissions).toEqual(sessionPermissions("triager"));
     expect(session?.title).toBe(`Triage · ${triageId}`);
     expect(session?.systemPrompt).toContain("You are a triager of bit");
     expect(session?.systemPrompt).toContain("HOW THIS SESSION WORKS");

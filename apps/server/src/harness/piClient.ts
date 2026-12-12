@@ -89,6 +89,16 @@
  * bit adds nothing and names no proxy. It reads that file only to know whether any server
  * is registered at all ({@link AgentHarness.operatorMcpServers}, `operatorMcp.ts`).
  *
+ * ## A confined role's tools (Follow-ups H, ST5 F1)
+ *
+ * Pi has no permission gate, so a role `ROLE_PERMISSIONS.pi` confines — the checks, the
+ * butler, the challengers — is started with only some of Pi's tools ({@link
+ * piConfinementArgs}): bit's, the MCP tools, Pi's tool search, and `read` for a role that
+ * reads its own folder. No shell, no edit or write, no codemode. The extension then holds it
+ * on every call (`BIT_PI_CONFINE`): an MCP tool runs only if its server marks it read-only,
+ * and `read` only inside the folders named. Decided at every process start from the call
+ * that opened or resumed the session, so a resumed session runs with its resumer's role.
+ *
  * ## Messages into a running session
  *
  * Pi's two queues are bit's two urgencies (`docs/rpc-commands.md`, measured):
@@ -289,6 +299,79 @@ export interface PiModelConfig {
   readonly id: string;
   readonly label?: string | undefined;
 }
+
+/**
+ * What a confined Pi session may run beyond bit's tools (Follow-ups H): the folders Pi's
+ * `read` may reach, compared by their real paths at every call. Empty: no `read`.
+ */
+export interface PiConfinement {
+  readonly readRoots: readonly string[];
+}
+
+/**
+ * A session's confinement, from `createSession`'s Pi entry: `undefined` for `full`, and a
+ * confined one — the default, as Claude Code's is — otherwise. A role that reads its folder
+ * (the report reviewer) may read it and its skills' folders; another reads only its skills,
+ * which Pi opens with `read`, and with none reads nothing.
+ */
+export const piConfinementOf = (input: {
+  readonly permissions?: { readonly pi: "full" | "preapproved" } | undefined;
+  readonly readsOwnFolder?: boolean | undefined;
+  readonly directory: string;
+  readonly skills?: readonly InstalledSkill[] | undefined;
+}): PiConfinement | undefined =>
+  (input.permissions?.pi ?? "preapproved") === "full"
+    ? undefined
+    : {
+        readRoots: [
+          ...(input.readsOwnFolder === true ? [input.directory] : []),
+          ...(input.skills ?? []).map((skill) => skill.skillDir),
+        ],
+      };
+
+/**
+ * Pi's own tool flags for a confined session (Follow-ups H, ST5 F1), measured on Pi 1.8.0:
+ *
+ * - `--tools` is an allowlist: bit's tools (`bit_*`, which matches the extension's tools
+ *   though they register after an `await`), the MCP tools (`mcp__*`, which also leaves out
+ *   Pi's three MCP resource tools), Pi's `tool_search`, and `read` only with a folder to
+ *   read. The operator's `defaultTools` setting does not widen it, nor does another
+ *   extension's tool.
+ * - `--exclude-tools` then takes Pi's shell, file and codemode tools out whatever else
+ *   selected them: the floor, should the extension not load.
+ *
+ * Which MCP tools may run — those their server marks read-only — is the extension's to hold
+ * (`piBitTools.extension.ts`): Pi's flags cannot say it. `[]` for a `full` session.
+ */
+export const piConfinementArgs = (
+  confinement: PiConfinement | undefined,
+  operatorQuestions = false,
+): readonly string[] => {
+  if (confinement === undefined) return [];
+  const reads = confinement.readRoots.length > 0;
+  return [
+    "--tools",
+    [
+      ...(reads ? ["read"] : []),
+      "bit_*",
+      ...(operatorQuestions ? ["ask_user_question"] : []),
+      "mcp__*",
+      "tool_search",
+    ].join(","),
+    "--exclude-tools",
+    [
+      "bash",
+      "edit",
+      "write",
+      "powershell",
+      "grep",
+      "find",
+      "ls",
+      "codemode",
+      ...(reads ? [] : ["read"]),
+    ].join(","),
+  ];
+};
 
 export interface PiHarnessOptions {
   readonly instanceId?: InstanceId | undefined;
@@ -785,6 +868,11 @@ interface SessionRecord {
   thinking: PiThinkingLevel | undefined;
   /** From `createSession`: whether the process is offered bit's question tool. */
   readonly operatorQuestions: boolean;
+  /**
+   * From `createSession`'s `permissions` (Pi's entry): what a confined session may run, or
+   * `undefined` for a `full` one ({@link piConfinementArgs}, Follow-ups H).
+   */
+  readonly confinement: PiConfinement | undefined;
   /** The key bit's question dialogs carry in their title; see the header. */
   readonly questionKey: string;
   /** The questions this session's process is waiting on, by question id (its tool call). */
@@ -1493,6 +1581,8 @@ export const piHarness = (
             // bit's skills for the role (thin briefing D6), beside the operator's own; Pi
             // does not keep them in the session file, so a resume is given them again.
             ...record.skills.flatMap((skill) => ["--skill", skill.skillDir]),
+            // A confined role's tools (Follow-ups H): on a resume too, from this call's role.
+            ...piConfinementArgs(record.confinement, record.operatorQuestions),
             "-e",
             extensionPath,
           ];
@@ -1529,6 +1619,10 @@ export const piHarness = (
                 ...(record.operatorQuestions
                   ? { BIT_QUESTION_KEY: record.questionKey }
                   : {}),
+                // What the extension holds a confined session to, on every call.
+                ...(record.confinement === undefined
+                  ? {}
+                  : { BIT_PI_CONFINE: JSON.stringify(record.confinement) }),
               },
               stdio:
                 mcp === undefined
@@ -2004,6 +2098,7 @@ export const piHarness = (
           // As on Claude Code: only a conversation draws questions, and only one that says so.
           operatorQuestions:
             input.multiTurn === true && input.operatorQuestions === true,
+          confinement: piConfinementOf(input),
           questionKey: crypto.randomUUID(),
           questions: new Map(),
           mcp: undefined,
