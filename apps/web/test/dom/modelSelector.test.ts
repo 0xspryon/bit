@@ -217,10 +217,13 @@ describe("an instance's notice (follow-ups B, item 2)", () => {
     defaultModel: "claude-haiku-4-5",
     models: [{ id: "claude-haiku-4-5" }],
   };
-  const open = async (active: typeof stock | typeof pi) => {
+  const open = async (
+    active: typeof stock | typeof pi,
+    role: "challenger" | "worker" = "challenger",
+  ) => {
     mounted.push(
       mountInto(ModelSelector, {
-        role: "challenger",
+        role,
         instances: [stock, pi],
         active,
         model: active.defaultModel,
@@ -241,12 +244,14 @@ describe("an instance's notice (follow-ups B, item 2)", () => {
   };
 
   test("is marked on its row in the rail, and said in full over its models while it is picked", async () => {
-    await open(pi);
+    // Picked for a worker, which runs with full access on Pi.
+    await open(pi, "worker");
     const rows = [...document.querySelectorAll<HTMLElement>(".rail-row")].map(
       (row) => row.textContent?.replace(/\s+/g, " ").trim(),
     );
+    // A worker has full access on both harnesses, so both rows are marked.
     expect(rows).toEqual([
-      "C Claude Code default 2.1.310",
+      "C Claude Code default 2.1.310 full access",
       "P Pi · z.ai 1.5.2 full access See its notice",
     ]);
     expect(
@@ -264,6 +269,18 @@ describe("an instance's notice (follow-ups B, item 2)", () => {
     ).toBe(
       "Full access on Pi · z.ai: Pi has no permission gate: it can run any command.",
     );
+  });
+
+  test("picked for a challenger, which Pi confines (Follow-ups H), Pi carries its notice but no full-access mark or sentence", async () => {
+    await open(pi);
+    const rows = [...document.querySelectorAll<HTMLElement>(".rail-row")].map(
+      (row) => row.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(rows).toEqual([
+      "C Claude Code default 2.1.310",
+      "P Pi · z.ai 1.5.2 See its notice",
+    ]);
+    expect(document.querySelector(".access-notice")).toBeNull();
   });
 
   test("is not said over another instance's models", async () => {
