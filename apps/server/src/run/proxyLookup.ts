@@ -21,10 +21,12 @@
  * verdict of a run is taken. A messages read that fails or is slow never blocks a verdict:
  * the guard is a nudge, not a gate, and bit's own record of the call is the verdict itself.
  *
- * The run's one question is marked as asked **before** its messages are read, so two
- * `proxy_unreachable` calls of one run that arrive together cannot both be refused: the
- * second finds the question asked and is taken (Follow-ups F review 1, L1). A read that
- * fails or is slow spends that question too; the guard does not ask again.
+ * The run's one question is marked as asked in the same step that finds it unasked, before
+ * anything that can yield — the check of a taken verdict, then the read of its messages —
+ * so two `proxy_unreachable` calls of one run that arrive together cannot both be refused,
+ * even when the scheduler switches fibres between two operations: the second finds the
+ * question asked and is taken (Follow-ups F review 1, L1; Follow-ups G review 1, R1-L1). A
+ * read that fails or is slow spends that question too; the guard does not ask again.
  */
 import { Deferred, Duration, Effect, Option } from "effect";
 
@@ -92,9 +94,11 @@ export const makeProxyLookups = (): ProxyLookups => {
       Effect.gen(function* () {
         const run = runs.get(runId);
         if (run === undefined || run.asked) return false;
-        if (yield* Deferred.isDone(run.given)) return false;
-        // Marked before the read, which yields: a call that arrives meanwhile is taken.
+        // Marked before anything that can yield — the check of a taken verdict, then the
+        // read: the scheduler may switch fibres at any operation once a fibre's budget runs
+        // out, so a call that arrives meanwhile must already find the question asked.
         run.asked = true;
+        if (yield* Deferred.isDone(run.given)) return false;
         const messages = yield* run.read.pipe(
           Effect.timeoutOption(MESSAGES_READ_TIMEOUT),
           Effect.orElseSucceed(() => Option.none()),
