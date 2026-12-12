@@ -20,6 +20,11 @@
  * would read "triager failed" instead of the true "proxy unreachable". The second such
  * verdict of a run is taken. A messages read that fails or is slow never blocks a verdict:
  * the guard is a nudge, not a gate, and bit's own record of the call is the verdict itself.
+ *
+ * The run's one question is marked as asked **before** its messages are read, so two
+ * `proxy_unreachable` calls of one run that arrive together cannot both be refused: the
+ * second finds the question asked and is taken (Follow-ups F review 1, L1). A read that
+ * fails or is slow spends that question too; the guard does not ask again.
  */
 import { Deferred, Duration, Effect, Option } from "effect";
 
@@ -52,7 +57,8 @@ interface Watched {
   readonly read: Effect.Effect<readonly MessageEntry[], HarnessFailure>;
   /** Done once the run's verdict is taken: a later call is answered with it, not refused. */
   readonly given: Deferred.Deferred<void>;
-  refused: boolean;
+  /** The run's one question was asked: a later `proxy_unreachable` is never refused. */
+  asked: boolean;
 }
 
 /** The guard of one triage service: its open runs, by run id. */
@@ -76,7 +82,7 @@ export const makeProxyLookups = (): ProxyLookups => {
   return {
     watch: (runId, read, given) =>
       Effect.sync(() => {
-        runs.set(runId, { read, given, refused: false });
+        runs.set(runId, { read, given, asked: false });
       }),
     forget: (runId) =>
       Effect.sync(() => {
@@ -85,16 +91,15 @@ export const makeProxyLookups = (): ProxyLookups => {
     refuse: (runId) =>
       Effect.gen(function* () {
         const run = runs.get(runId);
-        if (run === undefined || run.refused) return false;
+        if (run === undefined || run.asked) return false;
         if (yield* Deferred.isDone(run.given)) return false;
+        // Marked before the read, which yields: a call that arrives meanwhile is taken.
+        run.asked = true;
         const messages = yield* run.read.pipe(
           Effect.timeoutOption(MESSAGES_READ_TIMEOUT),
           Effect.orElseSucceed(() => Option.none()),
         );
-        if (Option.isNone(messages) || madeOtherToolCall(messages.value))
-          return false;
-        run.refused = true;
-        return true;
+        return Option.isSome(messages) && !madeOtherToolCall(messages.value);
       }),
   };
 };

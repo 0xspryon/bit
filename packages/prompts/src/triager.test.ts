@@ -203,7 +203,7 @@ describe("the proxy's tools are looked up before they are called gone (Follow-up
     const persona =
       BUILT_IN_AGENTS.find((agent) => agent.role === "triager")?.persona ?? "";
     expect(persona).toContain(
-      "The proxy's tools fail, or are not there\n  even after you looked them up with your tool search (cause proxy_unreachable)",
+      "The proxy's tools fail, or are not there\n  even after you looked them up with your tool search, where you have one (cause\n  proxy_unreachable)",
     );
   });
 });

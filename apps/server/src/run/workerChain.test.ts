@@ -575,7 +575,8 @@ const fakeHarness = () => {
         if (held === undefined || knobs.forgotten.has(id))
           return {
             _tag: "unresumable" as const,
-            detail: `the scripted harness holds no session ${id}: its file is gone`,
+            // A harness's own sentence, with its full stop (Follow-ups F review 1, n3).
+            detail: `the scripted harness holds no session ${id}: its file is gone.`,
           };
         return {
           _tag: "resumable" as const,
@@ -8986,6 +8987,12 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
         expect(history.join("\n")).toContain(
           "in a fresh session: the paused session could not be reopened",
         );
+        // A refusal in brackets loses its own full stop (n3): never ".)".
+        expect(history.join("\n")).not.toContain(".)");
+        if (second === undefined) throw new Error("no second attempt");
+        const wire = attemptWire(second, 2, []);
+        expect(wire.started_fresh).toContain("could not be reopened (");
+        expect(wire.started_fresh).not.toContain(".)");
         await release(world, resumed.harnessSessionId);
       } finally {
         await world.runtime.dispose();

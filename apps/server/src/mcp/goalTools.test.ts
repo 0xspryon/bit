@@ -1746,6 +1746,115 @@ describe("the goal agent reads the surface tree (surface tree ST2)", () => {
   });
 });
 
+describe("a node read's line carries the start of its interpretation (Follow-ups G, ST5b F2)", () => {
+  const HOST = "explained.test:8080";
+  const OPERATION = `POST ${HOST}/graphql`;
+  // A precondition stated in the second sentence, past the result line's symptom, as K1's was.
+  const EXPLAINING = `The mutation exists and works for the owner. It answers only requests that carry the header X-Shop-Client: web; without it the lab answers 400 "unknown operation", which reads as if the mutation did not exist. Send the header on every request.`;
+  const ids: string[] = [];
+
+  beforeAll(async () => {
+    await readStore((store) =>
+      Effect.gen(function* () {
+        yield* store.seedAttempt({
+          targetId: TARGET,
+          goalId: GOAL,
+          goal: "Determine whether authentication rate limits can be bypassed.",
+          intentId: "intent-explained",
+          question: "Can a customer refund an order?",
+          attemptId: "attempt-explained",
+          workerId: ATTEMPT.workerId,
+          harnessInstanceId: "pi",
+          providerId: "openai",
+          modelId: "gpt-5.6-sol",
+          modelOptions: null,
+          harnessSessionId: "ses_explained",
+        });
+        const caller = {
+          ...ATTEMPT,
+          callerScope: `${TARGET}/attempt-explained`,
+          intentId: "intent-explained",
+          attemptId: "attempt-explained",
+          harnessSessionId: "ses_explained",
+        };
+        for (const [n, interpretation, asset] of [
+          [
+            "symptom",
+            "Either the mutation is missing or\nsomething about the request is.",
+            { url: `http://${HOST}/graphql`, method: "POST" },
+          ],
+          [
+            "explaining",
+            EXPLAINING,
+            { url: `http://${HOST}/graphql`, method: "POST" },
+          ],
+          [
+            "host",
+            "The host answers every path with JSON.",
+            { url: `http://${HOST}` },
+          ],
+        ] as const) {
+          const observation = yield* store.recordObservation(
+            caller,
+            multiCaseInput({
+              operationId: `op-explained-${n}`,
+              outcome: "negative",
+              interpretation,
+              assets: [{ ...asset, relation: "tested" }],
+            }),
+          );
+          ids.push(observation.observationId);
+        }
+      }),
+    );
+  });
+
+  test("each line has it on one line, whole when short, cut at a word past 160 characters with an ellipsis; the briefing's line is unchanged", async () => {
+    const node = await callGoal("read_node_observations", { path: OPERATION });
+    expect(node.isError ? node.text : "read").toBe("read");
+    const lines = node.data["observations"] as Array<Record<string, unknown>>;
+    expect(lines.map((line) => line["observation_id"])).toEqual(
+      ids.slice(0, 2),
+    );
+    const [symptom, explaining] = lines.map((line) =>
+      String(line["interpretation"]),
+    );
+    expect(symptom).toBe(
+      "Either the mutation is missing or something about the request is.",
+    );
+    // What explains the symptom is in the read itself, not only behind read_observation.
+    expect(explaining).toContain("carry the header X-Shop-Client: web");
+    expect(explaining?.endsWith("…")).toBe(true);
+    expect(Array.from(explaining ?? "").length).toBeLessThanOrEqual(161);
+    expect(EXPLAINING.startsWith((explaining ?? "").slice(0, -1))).toBe(true);
+    // The line itself is the briefing's, as before: no interpretation in it.
+    expect(
+      lines.every((line) => !String(line["line"]).includes("X-Shop-Client")),
+    ).toBe(true);
+  });
+
+  test("a node read's lines do not repeat its path; an ancestor read's name the node each is on (D2)", async () => {
+    const node = await callGoal("read_node_observations", { path: OPERATION });
+    expect(node.data["path"]).toBe(OPERATION);
+    expect(
+      (node.data["observations"] as Array<Record<string, unknown>>).map(
+        (line) => "node" in line,
+      ),
+    ).toEqual([false, false]);
+    const above = await callGoal("read_ancestor_observations", {
+      path: OPERATION,
+    });
+    const lines = above.data["observations"] as Array<Record<string, unknown>>;
+    expect(
+      lines.map((line) => [
+        line["observation_id"],
+        line["node"],
+        line["interpretation"],
+      ]),
+    ).toEqual([[ids[2], HOST, "The host answers every path with JSON."]]);
+  });
+});
+
 describe("the goal agent reads the goals its goal reads (surface tree ST4 fix 1, RV-M1)", () => {
   const SOURCE = "goal-linked-source";
   const LINKED_ASSET = {

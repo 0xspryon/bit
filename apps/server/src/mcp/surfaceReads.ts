@@ -38,7 +38,10 @@
  *
  * An observation is returned as the one line the planner's briefing names it by
  * (`goalObservationLines`): outcome, actors, the worker's result line, its flow, what
- * supersedes it. `read_observation(observation_id)` gives one in full.
+ * supersedes it — and, beside it, the start of its interpretation (Follow-ups G, ST5b F2):
+ * a result line reports a symptom ("400 unknown operation"), and what explains it is in
+ * another observation's interpretation, which a worker that reads only lines never opened.
+ * `read_observation(observation_id)` gives one in full.
  *
  * ## The tree, never an event
  *
@@ -51,8 +54,9 @@ import { Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 
 import {
+  NODE_LINE_INTERPRETATION_MAX,
   STRUCTURE_MAX_LINES,
-  goalObservationLines,
+  goalObservationReads,
   structureListing,
   structurePage,
 } from "../briefing/goalBriefing";
@@ -132,10 +136,19 @@ export const NodeObservationLine = Schema.Struct({
   observation_id: Schema.String,
   /** Its place in the target's record; a cursor is one of these. */
   sequence: Schema.Int,
-  /** The node it is recorded on, by path: one of `nodes_read`. */
-  node: Schema.String,
+  /**
+   * The node it is recorded on, by path: one of `nodes_read`. An ancestor read's only: a
+   * node read reads one node, `path`, so every line would repeat it (Follow-ups G, D2 — the
+   * bytes the interpretation adds are partly paid by this).
+   */
+  node: Schema.optionalKey(Schema.String),
   /** The observation in one line, as the planner's briefing names it. */
   line: Schema.String,
+  /**
+   * The start of its interpretation — what the worker who recorded it read into it — on one
+   * line, cut at a word past 160 characters with an ellipsis (Follow-ups G, ST5b F2).
+   */
+  interpretation: Schema.String,
 });
 
 export const NodeObservationsOutcome = Schema.Struct({
@@ -199,7 +212,9 @@ const READ_NODE_LINES = [
   "This tool takes path and since. It has no depth, and one that is sent is not read:",
   "it reads one node. read_ancestor_observations is the read with a depth.",
   "",
-  "Each line is a summary. read_observation(observation_id) gives one in full: read it",
+  "Each line is a summary, and interpretation beside it is the start of what the worker",
+  "who recorded it read into it — what a request needs, what a symptom means — cut at",
+  `${String(NODE_LINE_INTERPRETATION_MAX)} characters. read_observation(observation_id) gives one in full: read it`,
   "before you build on it or contradict it.",
   "",
   LINKED_GOAL_LINE,
@@ -514,7 +529,7 @@ export const surfaceReads = (
         "to read every ancestor up to the host",
       );
       const scope = yield* scopeOf(stores, caller);
-      const { found, lines } = yield* onStore(stores, scope.targetId, (store) =>
+      const { found, reads } = yield* onStore(stores, scope.targetId, (store) =>
         Effect.gen(function* () {
           const found = yield* store.nodeObservations({
             goalId: scope.goalId,
@@ -524,10 +539,13 @@ export const surfaceReads = (
           });
           return {
             found,
-            lines:
+            reads:
               found.rows.length === 0
-                ? new Map<string, string>()
-                : yield* goalObservationLines(store, scope.goalId),
+                ? new Map<
+                    string,
+                    { readonly line: string; readonly interpretation: string }
+                  >()
+                : yield* goalObservationReads(store, scope.goalId),
           };
         }),
       );
@@ -580,8 +598,11 @@ export const surfaceReads = (
         observations: returned.map((row) => ({
           observation_id: row.observationId,
           sequence: row.sequence,
-          node: pathOf.get(row.nodeId) ?? found.node.path,
-          line: lines.get(row.observationId) ?? row.observationId,
+          ...(input.ancestors
+            ? { node: pathOf.get(row.nodeId) ?? found.node.path }
+            : {}),
+          line: reads.get(row.observationId)?.line ?? row.observationId,
+          interpretation: reads.get(row.observationId)?.interpretation ?? "",
         })),
         ...(input.ancestors ? {} : { below: found.below }),
       };
