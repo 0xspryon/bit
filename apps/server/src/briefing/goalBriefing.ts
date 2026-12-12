@@ -863,13 +863,52 @@ export const goalObservationLines = (
   store: ObservationStore["Service"],
   goalId: string,
 ) =>
+  Effect.map(
+    goalObservationReads(store, goalId),
+    (reads) =>
+      new Map(
+        [...reads].map(([observationId, read]) => [observationId, read.line]),
+      ),
+  );
+
+/**
+ * How much of an observation's interpretation a node read's line carries (Follow-ups G,
+ * ST5b F2), in code points; longer ones are cut at a word with an ellipsis.
+ */
+export const NODE_LINE_INTERPRETATION_MAX = 160;
+
+/**
+ * {@link goalObservationLines}, each line with the start of its observation's
+ * interpretation (Follow-ups G, ST5b F2): what a node read returns. A worker that reads only
+ * node lines never saw what an observation's worker read into it — K1's "it answers only
+ * requests that carry the header X-Shop-Client: web" explained the "unknown operation" another
+ * line reported, and Sonnet workers that read the node retried without it. The start of every
+ * interpretation, cut at {@link NODE_LINE_INTERPRETATION_MAX}, on one line; the briefing's own
+ * lines are unchanged.
+ */
+export const goalObservationReads = (
+  store: ObservationStore["Service"],
+  goalId: string,
+) =>
   Effect.gen(function* () {
     // With the goals it reads (surface tree ST4), superseding judged over that set.
-    const { index } = yield* readableIndex(store, goalId);
+    const { index, readable } = yield* readableIndex(store, goalId);
+    const interpretations = new Map(
+      readable.observations.map((observation) => [
+        observation.observationId,
+        observation.interpretation,
+      ]),
+    );
     return new Map(
       index.map((entry) => [
         entry.observationId,
-        observationLine(entry).slice(2),
+        {
+          line: observationLine(entry).slice(2),
+          interpretation: oneLineClaim(
+            interpretations.get(entry.observationId) ?? "",
+            NODE_LINE_INTERPRETATION_MAX,
+          ),
+        },
       ]),
     );
   });
