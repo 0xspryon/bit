@@ -4,7 +4,8 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { Deferred, Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 
 import type {
   HarnessFailure,
@@ -51,6 +52,17 @@ describe("what counts as having looked", () => {
     ).toBe(true);
     expect(madeOtherToolCall([entry(call("caido_list_requests"))])).toBe(true);
     expect(madeOtherToolCall([entry(call(undefined))])).toBe(true);
+  });
+
+  test("a look in an earlier entry counts, though the newest entry holds only submit_verdict (n1, G1)", () => {
+    // Claude Code's ToolSearch is a message of its own, before the verdict call.
+    expect(
+      madeOtherToolCall([
+        entry(call("ToolSearch")),
+        entry(reply),
+        entry(call("mcp__bit-trun_1__submit_verdict")),
+      ]),
+    ).toBe(true);
   });
 });
 
@@ -113,6 +125,34 @@ describe("the guard of one service", () => {
         (lookups) => Effect.all([lookups.refuse("run-1")]),
       ),
     ).toEqual([false]);
+  });
+
+  test("two proxy_unreachable calls of one never-looked run that arrive together: one is refused, the other taken (L1)", async () => {
+    // The read yields, so both calls are inside it at once.
+    const slow = Effect.as(Effect.sleep("50 millis"), [entry(reply)]);
+    const answers = await run(slow, (lookups) =>
+      Effect.all([lookups.refuse("run-1"), lookups.refuse("run-1")], {
+        concurrency: "unbounded",
+      }),
+    );
+    expect(answers.filter((refused) => refused)).toHaveLength(1);
+  });
+
+  test("a read that does not answer is given 3 s, then the verdict is taken unread (n1, G2)", async () => {
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const lookups = makeProxyLookups();
+        const given = yield* Deferred.make<void>();
+        yield* lookups.watch("run-1", Effect.never, given);
+        const fiber = yield* Effect.forkChild(lookups.refuse("run-1"));
+        yield* TestClock.adjust("2999 millis");
+        const before = fiber.pollUnsafe();
+        yield* TestClock.adjust("1 millis");
+        return { before, answer: yield* Fiber.join(fiber) };
+      }).pipe(Effect.provide(TestClock.layer())),
+    );
+    expect(outcome.before).toBeUndefined();
+    expect(outcome.answer).toBe(false);
   });
 
   test("a run it does not watch, or no longer does, is not refused", async () => {

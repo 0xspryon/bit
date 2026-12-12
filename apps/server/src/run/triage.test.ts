@@ -25,6 +25,7 @@ import {
 
 import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import type { MessageEntry } from "../harness/agentHarness";
+import { HarnessTransportError } from "../harness/errors";
 import type { OperatorMcpServers } from "../harness/operatorMcp";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
@@ -139,7 +140,20 @@ const world = (options?: {
   };
   const harness = stubHarness({
     operatorMcpServers: Effect.sync(() => registration.current),
-    messages: () => Effect.succeed(options?.messages ?? []),
+    // Only a session this harness created has messages, as with a real harness: a guard
+    // that read another session id would find none (Follow-ups F review 1, n1, G6).
+    messages: (sessionId) =>
+      recorder.created.some((created) => created.sessionId === sessionId)
+        ? Effect.succeed(options?.messages ?? [])
+        : Effect.fail(
+            new HarnessTransportError({
+              operation: "session.messages",
+              status: 404,
+              tag: undefined,
+              detail: `no session ${sessionId}`,
+              cause: undefined,
+            }),
+          ),
     createSession: (input) =>
       Effect.sync(() => {
         const id = input.sessionId ?? "ses_none";
