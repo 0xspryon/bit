@@ -434,6 +434,78 @@ describe("what a confined session may run (Follow-ups H)", () => {
     );
   });
 
+  test("each request to the model is narrowed too, for a tool registered after the turn began: a registered tool that would be refused is taken out, in each provider's shape; a name Pi did not register is left; nothing to take out sends it as it was", () => {
+    confine(
+      piWith as never,
+      { readRoots: [] },
+      new Set(["bit_submit_verdict"]),
+    );
+    const narrow = (payload: unknown) =>
+      handlers.get("before_provider_request")?.({ payload }, {});
+    // Chat Completions (z.ai, OpenAI-compatible): `function.name`.
+    const completions = {
+      model: "glm",
+      tools: [
+        { type: "function", function: { name: "bit_submit_verdict" } },
+        { type: "function", function: { name: "mcp__proxy__get_request" } },
+        { type: "function", function: { name: "mcp__proxy__send_request" } },
+        { type: "function", function: { name: "bash" } },
+        { type: "function", function: { name: "tool_search" } },
+      ],
+    };
+    expect(
+      JSON.stringify(
+        (narrow(completions) as typeof completions).tools.map(
+          (tool) => tool.function.name,
+        ),
+      ),
+    ).toBe(
+      JSON.stringify([
+        "bit_submit_verdict",
+        "mcp__proxy__get_request",
+        "tool_search",
+      ]),
+    );
+    expect((narrow(completions) as typeof completions).model).toBe("glm");
+    // Anthropic and OpenAI Responses: `name`. A provider's own spelling, unregistered, stays.
+    const named = {
+      tools: [
+        { name: "mcp__proxy__mystery" },
+        { name: "Read" },
+        { name: "mcp__proxy__get_request" },
+      ],
+    };
+    expect(
+      JSON.stringify(
+        (narrow(named) as typeof named).tools.map((tool) => tool.name),
+      ),
+    ).toBe(JSON.stringify(["Read", "mcp__proxy__get_request"]));
+    // Gemini: declarations inside one entry.
+    const gemini = {
+      tools: [
+        {
+          functionDeclarations: [
+            { name: "codemode" },
+            { name: "mcp__proxy__get_request" },
+          ],
+        },
+      ],
+    };
+    expect(JSON.stringify(narrow(gemini))).toBe(
+      JSON.stringify({
+        tools: [
+          { functionDeclarations: [{ name: "mcp__proxy__get_request" }] },
+        ],
+      }),
+    );
+    // Nothing refused, no tool list, not an object: Pi sends it unchanged.
+    expect(
+      narrow({ tools: [{ name: "mcp__proxy__get_request" }] }),
+    ).toBeUndefined();
+    expect(narrow({ messages: [] })).toBeUndefined();
+    expect(narrow("raw")).toBeUndefined();
+  });
+
   test("BIT_PI_CONFINE makes the extension hold the session, before its bit tools load; an unreadable value is still confined, with nothing to read", async () => {
     expect(confinementOf(undefined)).toBeUndefined();
     expect(confinementOf('{"readRoots":["/a","rel",3]}')).toEqual({

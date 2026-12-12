@@ -69,9 +69,13 @@
  *   one of the folders it was given, and then reads exactly the path that was checked;
  * - anything else is refused, with a line saying so.
  *
- * At the start of every turn the session's declared tools are narrowed to the same set, so
- * the model is not offered what would be refused: MCP tools arrive as their servers
- * connect, after the flags were applied.
+ * The model is not offered what would be refused, either. At the start of every turn the
+ * session's declared tools are narrowed to the same set; and since an MCP server that
+ * connects late registers its tools after that (measured with the Caido MCP server, whose
+ * write tools were still declared on the first request), every request to the model is
+ * narrowed too, just before it is sent: a tool Pi has registered that would be refused is
+ * taken out of the request's tool list. A name Pi has not registered is left alone — a
+ * provider may spell tools its own way — and the gate still holds whatever is declared.
  */
 import { closeSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
@@ -134,6 +138,10 @@ interface PiExtensionApi {
     ) => PiBlock | undefined,
   ): void;
   on?(event: "turn_start", handler: () => void): void;
+  on?(
+    event: "before_provider_request",
+    handler: (event: { readonly payload: unknown }) => unknown,
+  ): void;
   getAllTools?(): readonly PiToolInfo[];
   getActiveTools?(): readonly string[];
   setActiveTools?(names: readonly string[]): void;
@@ -539,9 +547,56 @@ const allowedTool = (
     tools.find((tool) => tool.name === name)?.annotations?.readOnlyHint ===
       true);
 
+/** A tool entry's name in a provider request: `name` (Anthropic, OpenAI Responses) or `function.name` (Chat Completions). */
+const entryName = (entry: unknown): string | undefined => {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  const named = entry as { name?: unknown; function?: { name?: unknown } };
+  if (typeof named.name === "string") return named.name;
+  return typeof named.function?.name === "string"
+    ? named.function.name
+    : undefined;
+};
+
+/**
+ * A provider request with the tools taken out that Pi has registered and `runs` refuses, or
+ * `undefined` when there is nothing to take out (Pi then sends the payload as it was). Reads
+ * a top-level `tools` list, and a Gemini-style entry's `functionDeclarations`. Any other
+ * shape is left as it is: the gate still refuses the call.
+ */
+export const narrowedRequest = (
+  payload: unknown,
+  registered: ReadonlySet<string>,
+  runs: (name: string) => boolean,
+): unknown => {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const tools = (payload as { tools?: unknown }).tools;
+  if (!Array.isArray(tools)) return undefined;
+  const refused = (name: string | undefined): boolean =>
+    name !== undefined && registered.has(name) && !runs(name);
+  let changed = false;
+  const kept = tools.flatMap((entry: unknown) => {
+    const declarations = (entry as { functionDeclarations?: unknown } | null)
+      ?.functionDeclarations;
+    if (Array.isArray(declarations)) {
+      const left = declarations.filter(
+        (declaration: unknown) => !refused(entryName(declaration)),
+      );
+      if (left.length === declarations.length) return [entry];
+      changed = true;
+      return left.length === 0
+        ? []
+        : [{ ...(entry as object), functionDeclarations: left }];
+    }
+    if (!refused(entryName(entry))) return [entry];
+    changed = true;
+    return [];
+  });
+  return changed ? { ...(payload as object), tools: kept } : undefined;
+};
+
 /**
  * Holds a confined session to its tools (see the header): a `tool_call` gate and, at each
- * turn's start, the declared tools narrowed to the same set. Registered before anything
+ * turn's start and in each request to the model, the declared tools narrowed to the same set. Registered before anything
  * that can fail, so a session whose bit tools did not load is still held.
  */
 export const confine = (
@@ -578,6 +633,13 @@ export const confine = (
     const kept = active.filter(runs);
     if (kept.length !== active.length) pi.setActiveTools?.(kept);
   });
+  pi.on?.("before_provider_request", (event) =>
+    narrowedRequest(
+      event.payload,
+      new Set(tools().map((tool) => tool.name)),
+      runs,
+    ),
+  );
 };
 
 export default async function bitTools(pi: PiExtensionApi): Promise<void> {
