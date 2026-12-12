@@ -444,9 +444,6 @@ const registerQuestionTool = (pi: PiExtensionApi, key: string): void => {
   });
 };
 
-/** The variable that makes a session confined: JSON `{ "readRoots": ["/abs", …] }`. */
-const CONFINE_VARIABLE = "BIT_PI_CONFINE";
-
 /** Kept for a Pi `reload`, as the endpoint is. */
 const CONFINE_KEPT = Symbol.for("bit.piBitTools.confine");
 const confineHolder = globalThis as { [CONFINE_KEPT]?: Confinement };
@@ -643,7 +640,10 @@ export const confine = (
 };
 
 export default async function bitTools(pi: PiExtensionApi): Promise<void> {
-  const confined = confinementOf(process.env[CONFINE_VARIABLE]);
+  // `BIT_PI_CONFINE` makes the session confined: JSON `{ "readRoots": ["/abs", …] }`.
+  // Read by name, as every variable bit reads is, and taken out once read.
+  const confined = confinementOf(process.env.BIT_PI_CONFINE);
+  delete process.env.BIT_PI_CONFINE;
   if (confined !== undefined) confineHolder[CONFINE_KEPT] = confined;
   const confinement = confineHolder[CONFINE_KEPT];
   // bit's own tools, by name, as they are registered below: the only ones a confined

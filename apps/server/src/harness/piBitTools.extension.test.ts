@@ -516,6 +516,8 @@ describe("what a confined session may run (Follow-ups H)", () => {
     // No endpoint at all: the gate is still installed.
     await bitTools(piWith as never);
     expect(call("bash")?.block).toBe(true);
+    // Taken out once read, so the shells and servers Pi starts do not inherit it.
+    expect(process.env.BIT_PI_CONFINE).toBeUndefined();
   });
 
   test("a full session (no BIT_PI_CONFINE) installs no gate", async () => {

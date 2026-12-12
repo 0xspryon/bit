@@ -822,7 +822,10 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
     pending: false,
   });
 
-  test("a Pi check whose instance left the instances file is still marked full access; a Claude Code one is not", () => {
+  // A check is confined on both harnesses since Follow-ups H (ST5 F1), so no check is marked,
+  // whether its driver was recorded or looked up. A Pi check that ran before Follow-ups H reads
+  // the same: its run records no permission, only its driver (finding H7 of that round).
+  test("a check is not marked full access on either harness, whether its run recorded its driver or its instance is looked up, and after its instance left the instances file (Follow-ups H)", () => {
     const rows = unionAgentSessions(
       sources({
         // Neither instance is configured any more: the lookup knows no driver.
@@ -840,9 +843,19 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
       }),
     ).rows.filter((row) => row.kind === "triager");
     expect(rows.map((row) => [row.subjectId, row.fullAccess])).toEqual([
-      ["pi-gone", true],
+      ["pi-gone", false],
       ["cc-gone", false],
       ["before", false],
+    ]);
+    // Looked up, a configured Pi instance does not mark it either.
+    const looked = unionAgentSessions(
+      sources({
+        driverOf: () => "pi",
+        checks: [run({ runId: "pi-now", instanceId: "pi", driver: null })],
+      }),
+    ).rows.filter((row) => row.kind === "triager");
+    expect(looked.map((row) => [row.subjectId, row.fullAccess])).toEqual([
+      ["pi-now", false],
     ]);
   });
 
@@ -1035,7 +1048,7 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
   const driverOf = (id: string) =>
     id === "claude-code" ? "claude-code" : id === "pi-main" ? "pi" : undefined;
 
-  test("main agent and challengers are each a row with role, round, goal and instance; on Claude Code only the main agent is marked, on Pi every stage", () => {
+  test("main agent and challengers are each a row with role, round, goal and instance; only the main agent is marked, on Claude Code and on Pi: a Pi challenger is confined (Follow-ups H)", () => {
     const rows = unionAgentSessions(
       sources({
         driverOf,
@@ -1114,7 +1127,7 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
         "Round 3 · challenger 1",
         "Map auth",
         "pi-main",
-        true,
+        false,
       ],
     ]);
   });
@@ -1268,9 +1281,9 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9)", () => {
     });
   });
 
-  test("a reviewer on Pi carries the full-access mark; one on Claude Code does not", () => {
+  test("a reviewer carries no full-access mark on either harness: a Pi one is confined as a Claude Code one is (Follow-ups H)", () => {
     const rows = union();
-    expect(rows.find((row) => row.subjectId === "pi")?.fullAccess).toBe(true);
+    expect(rows.find((row) => row.subjectId === "pi")?.fullAccess).toBe(false);
     expect(rows.find((row) => row.subjectId === "rv1")?.fullAccess).toBe(false);
   });
 
