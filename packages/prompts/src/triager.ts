@@ -54,6 +54,13 @@ import { neutraliseTag } from "./template";
  *   a gap in the worker's evidence that the worker can close, so it is a dismissal — sent
  *   back to the worker, as any other — while a session header the proxy hides is still a
  *   couldn't-check: no citation can show it.
+ * - **A chain, and a session the worker was given** (Follow-ups J, R1-L1, R1-n3). "The login
+ *   that issued it" did not name a rotated session (issued by the response that rotated it)
+ *   or a fixation cookie (set before the login that makes it the account's), so both are
+ *   named here and in the worker's protocol in the same words. A session the worker did not
+ *   log in for — the operator's cookie, a login before the attempt — is tied by "a request
+ *   made with it whose response names the account", the clause this already accepts: the
+ *   worker is told to send one, and to look for the old login only when there is none.
  */
 export const TRIAGER_PROTOCOL = `HOW THIS SESSION WORKS
 
@@ -72,7 +79,9 @@ ${PROXY_TOOLS_LOOKUP}
 For every cited request the claim depends on, establish which session sent it — its
 Cookie, Authorization or other session header — and tie that session to the actor the claim
 names through a cited request: the login whose response issued that token or cookie, or a
-request made with it whose response names the account. Say in your reason which actor sent
+request made with it whose response names the account. A session rotated since its login is
+tied by that login and each cited response that rotated it, and a fixation cookie set before
+the login by the cited login it was sent with. Say in your reason which actor sent
 each request. Tie them from the cited requests alone: the worker cites what ties them, so do
 not search the proxy history for a login it did not cite. A request sent with no session
 needs no tie.

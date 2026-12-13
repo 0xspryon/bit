@@ -215,7 +215,7 @@ describe("each session in the cited requests is tied to its account by what is c
       "Cite, too, what ties each session to its account: for every token, cookie or key your cited\nrequests carry, the login whose response issued it — never a replay of it, which issues\nanother — or a request made with it whose response names the account.",
     );
     expect(WORKER_CITATIONS_PROTOCOL).toContain(
-      "a session no cited request ties to its account is dismissed. Log in\nas often as your test needs; cite the login behind each session you rely on.",
+      "a session no cited request ties to its account is dismissed.\nLog in as often as your test needs; cite the login behind each session you rely on.",
     );
   });
 
@@ -245,6 +245,33 @@ describe("each session in the cited requests is tied to its account by what is c
     );
     expect(persona).toContain(
       "Between dismissed and couldn't check when you\ncould not look, choose couldn't check.",
+    );
+  });
+});
+
+describe("a session the worker did not open, a rotated session and a fixation cookie are tied in the same words on both sides (Follow-ups J, R1-L1, R1-n3)", () => {
+  const triager = TRIAGER_PROTOCOL;
+
+  test("a session the worker did not log in for: one request with it that names the account, cited; the old login only if there is none, found among the responses", () => {
+    expect(WORKER_CITATIONS_PROTOCOL).toContain(
+      "For a session you did not log in\nfor — one the operator gave you, or from a login before your attempt — send one request\nwith it whose response names the account, such as its profile, and cite that; look for its\nold login only if no such request exists, and then search the responses for the value: the\nlogin whose response set it is the one to cite, not a request that sent it.",
+    );
+    // The triager accepts that tie in the worker's own words.
+    const tie = "a request made with it whose response names the account";
+    expect(WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ")).toContain(tie);
+    expect(triager.replace(/\s+/g, " ")).toContain(tie);
+    expect(SUBMIT_REPORT_DESCRIPTION.replace(/\s+/g, " ")).toContain(
+      `${tie}, which is how to tie a session you did not log in for`,
+    );
+  });
+
+  test("the login that issued it covers a chain: a rotated session by its login and each response that rotated it, a fixation cookie by the login it was sent with", () => {
+    const worker = WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ");
+    expect(worker).toContain(
+      "A session rotated since its login is tied by that login and each response that rotated it, and a fixation cookie set before the login by the login it was sent with.",
+    );
+    expect(triager.replace(/\s+/g, " ")).toContain(
+      "A session rotated since its login is tied by that login and each cited response that rotated it, and a fixation cookie set before the login by the cited login it was sent with.",
     );
   });
 });

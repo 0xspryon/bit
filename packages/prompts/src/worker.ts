@@ -79,9 +79,15 @@ that already existed as { caido_id, kind: "referenced", why_not_replayed } — r
 cite the replay as sent instead, unless it changes state or is one-time or expiring.
 Cite, too, what ties each session to its account: for every token, cookie or key your cited
 requests carry, the login whose response issued it — never a replay of it, which issues
-another — or a request made with it whose response names the account. The triager reads
-only what you cite, and a session no cited request ties to its account is dismissed. Log in
-as often as your test needs; cite the login behind each session you rely on.
+another — or a request made with it whose response names the account. A session rotated
+since its login is tied by that login and each response that rotated it, and a fixation
+cookie set before the login by the login it was sent with. For a session you did not log in
+for — one the operator gave you, or from a login before your attempt — send one request
+with it whose response names the account, such as its profile, and cite that; look for its
+old login only if no such request exists, and then search the responses for the value: the
+login whose response set it is the one to cite, not a request that sent it. The triager
+reads only what you cite, and a session no cited request ties to its account is dismissed.
+Log in as often as your test needs; cite the login behind each session you rely on.
 Before record_observation returns for a positive, a triager checks the claim against those
 requests, which can take a few minutes: wait for it. Valid: it is recorded. Dismissed: the
 call fails with the triager's reason and nothing is recorded — fix the evidence and record
