@@ -26,6 +26,7 @@ import bitTools, {
   checkedRead,
   confine,
   confinementOf,
+  openForRead,
 } from "./piBitTools.extension";
 
 const CONFINE_KEPT = Symbol.for("bit.piBitTools.confine");
@@ -400,6 +401,98 @@ describe("a confined session's read stays in its folder (Follow-ups H)", () => {
     expect(isOpen(answer.fd)).toBe(false);
   });
 
+  test("the file is checked on the descriptor that was opened, not on a second open of its name (Follow-ups J, R1-n1: R3)", () => {
+    const name = join(folder, "proofs", "turn.txt");
+    const moved = join(folder, "proofs", "turned.txt");
+    writeFileSync(name, "CHECKED");
+    // Opened, and then — before the checks — the name now holds a folder: a check that
+    // opened or read the name again would see the folder; the descriptor is the file.
+    const openThenSwap = (real: string): number => {
+      const fd = openForRead(real);
+      renameSync(name, moved);
+      mkdirSync(name);
+      return fd;
+    };
+    try {
+      const answer = checkedRead(
+        "proofs/turn.txt",
+        folder,
+        [folder],
+        openThenSwap,
+      );
+      if (!answer.ok) throw new Error(answer.reason);
+      try {
+        expect(readFileSync(answer.path, "utf8")).toBe("CHECKED");
+      } finally {
+        closeSync(answer.fd);
+      }
+    } finally {
+      rmSync(name, { recursive: true });
+      rmSync(moved);
+    }
+  });
+
+  test("every refusal after the open lets go of what it opened (Follow-ups J, R1-n1: R2)", () => {
+    const hard = join(folder, "proofs", "hard2.txt");
+    linkSync(join(outside, "secret.txt"), hard);
+    const fifo = join(folder, "proofs", "pipe2");
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+    const sub = join(folder, "moving2");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "secret.txt"), "INSIDE");
+    try {
+      const refusals: [string, (real: string) => number][] = [
+        ["proofs/hard2.txt", openForRead],
+        ["proofs", openForRead],
+        ["proofs/pipe2", openForRead],
+        [
+          "moving2/secret.txt",
+          (real) => {
+            renameSync(sub, join(base, "parked2"));
+            symlinkSync(outside, sub);
+            return openSync(real, constants.O_RDONLY);
+          },
+        ],
+      ];
+      for (const [path, open] of refusals) {
+        const opened: number[] = [];
+        const answer = checkedRead(path, folder, [folder], (real) => {
+          const fd = open(real);
+          opened.push(fd);
+          return fd;
+        });
+        expect(answer.ok ? `read ${path}` : "refused").toBe("refused");
+        expect(opened.length).toBe(1);
+        expect(
+          opened.map((fd) => `${path}: ${isOpen(fd) ? "held" : "let go"}`),
+        ).toEqual([`${path}: let go`]);
+      }
+    } finally {
+      rmSync(hard);
+      rmSync(fifo);
+      rmSync(sub);
+      rmSync(join(base, "parked2"), { recursive: true });
+    }
+  });
+
+  test("a name that is a link is not opened at all, even one leading inside: the open does not follow it (Follow-ups J, R1-n1: R1)", () => {
+    const link = join(folder, "proofs", "inside-link.txt");
+    symlinkSync(join(folder, "report.md"), link);
+    try {
+      let code = "opened";
+      try {
+        closeSync(openForRead(link));
+      } catch (error) {
+        code = String((error as { code?: unknown }).code);
+      }
+      expect(code).toBe("ELOOP");
+      const fd = openForRead(join(folder, "report.md"));
+      closeSync(fd);
+    } finally {
+      rmSync(link);
+    }
+  });
+
   test("a sibling folder whose name extends the folder's is not inside it (Follow-ups H review 1, R1-n3)", () => {
     const sibling = `${folder}-evil`;
     mkdirSync(sibling);
@@ -547,6 +640,31 @@ describe("what a confined session may run (Follow-ups H)", () => {
       ) as { block: true; reason: string } | undefined;
       expect(outside?.block).toBe(true);
       expect(outside?.reason).toContain("not in your folder");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("a second read under the same call id lets go of the first one's file (Follow-ups J, R1-n1: R6)", () => {
+    const folder = mkdtempSync(join(tmpdir(), "bit-pi-confine-rekey-"));
+    try {
+      writeFileSync(join(folder, "report.md"), "# report");
+      confine(piWith as never, { readRoots: [folder] }, new Set());
+      const readUnder = (toolCallId: string): number => {
+        const input: Record<string, unknown> = { path: "report.md" };
+        handlers.get("tool_call")?.(
+          { toolName: "read", toolCallId, input },
+          { cwd: folder },
+        );
+        return Number(String(input.path).split("/").at(-1));
+      };
+      const first = readUnder("same");
+      const second = readUnder("same");
+      expect(second).not.toBe(first);
+      expect(() => fstatSync(first)).toThrow();
+      expect(() => fstatSync(second)).not.toThrow();
+      handlers.get("tool_result")?.({ toolCallId: "same" }, {});
+      expect(() => fstatSync(second)).toThrow();
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

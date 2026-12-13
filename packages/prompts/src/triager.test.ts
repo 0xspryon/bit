@@ -22,6 +22,10 @@ import {
   type TriageClaim,
 } from "./index";
 
+/** Prompt text compared with spaces collapsed, where a paragraph was rewrapped (Follow-ups J). */
+const flat = (text: string): string => text.replace(/\s+/g, " ");
+const flatWorker = flat(WORKER_CITATIONS_PROTOCOL);
+
 const STATEMENT =
   "GET /api/limits documents a limit of 30 requests per minute, counted per account, and the lab enforces that limit.";
 const NARROWED =
@@ -211,11 +215,15 @@ describe("the proxy's tools are looked up before they are called gone (Follow-up
 
 describe("each session in the cited requests is tied to its account by what is cited (Follow-ups I, ST5b F1)", () => {
   test("the worker is told to cite the login behind each session — not a replay of it — and that it may log in as often as its test needs", () => {
-    expect(WORKER_CITATIONS_PROTOCOL).toContain(
-      "Cite, too, what ties each session to its account: for every token, cookie or key your cited\nrequests carry, the login whose response issued it — never a replay of it, which issues\nanother — or a request made with it whose response names the account.",
+    expect(flatWorker).toContain(
+      flat(
+        "Cite, too, what ties each session to its account: for every token, cookie or key your cited\nrequests carry, the login whose response issued it — never a replay of it, which issues\nanother — or a request made with it whose response names the signed-in account (an object's owner in a response names whose object was read, not who read it).",
+      ),
     );
-    expect(WORKER_CITATIONS_PROTOCOL).toContain(
-      "a session no cited request ties to its account is dismissed. Log in\nas often as your test needs; cite the login behind each session you rely on.",
+    expect(flatWorker).toContain(
+      flat(
+        "a session no cited request ties to its account is dismissed.\nLog in as often as your test needs; cite the login behind each session you rely on.",
+      ),
     );
   });
 
@@ -245,6 +253,36 @@ describe("each session in the cited requests is tied to its account by what is c
     );
     expect(persona).toContain(
       "Between dismissed and couldn't check when you\ncould not look, choose couldn't check.",
+    );
+  });
+});
+
+describe("a session the worker did not open, a rotated session and a fixation cookie are tied in the same words on both sides (Follow-ups J, R1-L1, R1-n3)", () => {
+  const triager = TRIAGER_PROTOCOL;
+
+  test("a session the worker did not log in for: one request with it that names the account, cited; the old login only if there is none, found among the responses", () => {
+    expect(flatWorker).toContain(
+      flat(
+        "For a session you did not log in\nfor — one the operator gave you, or from a login before your attempt — send one request\nwith it whose response names the signed-in account, such as its profile, and cite that; look for its\nold login only if no such request exists, and then search the responses for the value: the\nlogin whose response set it is the one to cite, not a request that sent it.",
+      ),
+    );
+    // The triager accepts that tie in the worker's own words.
+    const tie =
+      "a request made with it whose response names the signed-in account";
+    expect(WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ")).toContain(tie);
+    expect(triager.replace(/\s+/g, " ")).toContain(tie);
+    expect(SUBMIT_REPORT_DESCRIPTION.replace(/\s+/g, " ")).toContain(
+      `${tie}, which is how to tie a session you did not log in for`,
+    );
+  });
+
+  test("the login that issued it covers a chain: a rotated session by its login and each response that rotated it, a fixation cookie by the login it was sent with", () => {
+    const worker = WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ");
+    expect(worker).toContain(
+      "A session rotated since its login is tied by that login and each response that rotated it, and a fixation cookie set before the login by the login it was sent with.",
+    );
+    expect(triager.replace(/\s+/g, " ")).toContain(
+      "A session rotated since its login is tied by that login and each cited response that rotated it, and a fixation cookie set before the login by the cited login it was sent with.",
     );
   });
 });

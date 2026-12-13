@@ -54,6 +54,16 @@ import { neutraliseTag } from "./template";
  *   a gap in the worker's evidence that the worker can close, so it is a dismissal — sent
  *   back to the worker, as any other — while a session header the proxy hides is still a
  *   couldn't-check: no citation can show it.
+ * - **A chain, and a session the worker was given** (Follow-ups J, R1-L1, R1-n3). "The login
+ *   that issued it" did not name a rotated session (issued by the response that rotated it)
+ *   or a fixation cookie (set before the login that makes it the account's), so both are
+ *   named here and in the worker's protocol in the same words. A session the worker did not
+ *   log in for — the operator's cookie, a login before the attempt — is tied by "a request
+ *   made with it whose response names the signed-in account", the clause this already
+ *   accepted: the worker is told to send one, and to look for the old login only when there
+ *   is none. "The signed-in account", not "the account": live, a CC Haiku and a Pi flash
+ *   triager each read an order's `owner: bob` as naming the session's account and ruled an
+ *   untied control valid, so the triager is also told an object's owner ties nothing.
  */
 export const TRIAGER_PROTOCOL = `HOW THIS SESSION WORKS
 
@@ -69,13 +79,16 @@ stored one, even with a tool that would let you. You judge stored evidence; you 
 
 ${PROXY_TOOLS_LOOKUP}
 
-For every cited request the claim depends on, establish which session sent it — its
-Cookie, Authorization or other session header — and tie that session to the actor the claim
-names through a cited request: the login whose response issued that token or cookie, or a
-request made with it whose response names the account. Say in your reason which actor sent
-each request. Tie them from the cited requests alone: the worker cites what ties them, so do
-not search the proxy history for a login it did not cite. A request sent with no session
-needs no tie.
+For every cited request the claim depends on, establish which session sent it — its Cookie,
+Authorization or other session header — and tie that session to the actor the claim names
+through a cited request: the login whose response issued that token or cookie, or a request
+made with it whose response names the signed-in account. An object's owner in a response
+names whose object was read, not who read it, and ties nothing. A session rotated since its
+login is tied by that login and each cited response that rotated it, and a fixation cookie
+set before the login by the cited login it was sent with. Say in your reason which actor
+sent each request. Tie them from the cited requests alone: the worker cites what ties them,
+so do not search the proxy history for a login it did not cite. A request sent with no
+session needs no tie.
 - A session no cited request ties to an actor: the evidence does not show who sent that
   request, and the worker can fix that. Answer dismissed: name the request and say that no
   cited request shows whose session it carries.
@@ -273,8 +286,8 @@ export const SUBMIT_VERDICT_DESCRIPTION = [
   "",
   "verdict is 'valid' when the cited proxy requests exist, show what is claimed, and tie",
   "the session of each one the claim depends on to the actor it names (the cited login that",
-  "issued it, or a cited request made with it that names the account); 'dismissed' when the",
-  "proxy clearly answers that a cited request does not exist, the requests clearly do not",
+  "issued it, or a cited request made with it that names the signed-in account); 'dismissed'",
+  "when the proxy clearly answers that a cited request does not exist, the requests clearly do not",
   "show what is claimed, or no cited request ties a session the claim depends on to its",
   "actor; 'couldnt_check' when you could not read the evidence, or the proxy hides the",
   "session headers. Never dismiss because you could not look, and never answer valid for a",

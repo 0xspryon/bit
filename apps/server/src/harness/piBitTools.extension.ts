@@ -505,6 +505,22 @@ const inside = (root: string, path: string): boolean =>
 const pinnedPath = (fd: number): string => `/proc/self/fd/${fd}`;
 
 /**
+ * How a confined `read` opens the file it checked (Follow-ups J, R1-n1).
+ *
+ * - **Not through a link at the path's end**: the open fails instead. The `/proc/self/fd`
+ *   check in {@link checkedRead} would refuse a file outside reached that way, but only
+ *   after it was opened, and opening is itself an act on that file: a device or a FIFO
+ *   outside answers the open. With the flag, a name swapped for a link after the check opens
+ *   nothing outside at all.
+ * - **Not blocking**: a FIFO planted in the folder would otherwise hold the call open.
+ */
+export const openForRead = (real: string): number =>
+  openSync(
+    real,
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
+
+/**
  * Opens the file a `read` of `asked` lands on, when that file is inside one of `roots`, and
  * answers the path that reads **that file**: this process's own descriptor for it
  * (`/proc/self/fd/<fd>`), which Pi's `read` opens again, so it reads the file that was
@@ -527,13 +543,8 @@ export const checkedRead = (
   asked: unknown,
   cwd: string,
   roots: readonly string[],
-  // Not blocking: a FIFO planted in the folder would otherwise hold the call open. A test
-  // passes its own, to swap a folder between the check and the open.
-  open: (real: string) => number = (real) =>
-    openSync(
-      real,
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-    ),
+  // A test passes its own, to swap a name or a folder between the check and the open.
+  open: (real: string) => number = openForRead,
 ):
   | { readonly ok: true; readonly path: string; readonly fd: number }
   | { readonly ok: false; readonly reason: string } => {
