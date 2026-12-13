@@ -50,7 +50,7 @@ import { multiCaseInput, multiCaseWireArgs } from "../persistence/fixtures";
 import { ObservationStore, type TriageSettled } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { Triage, TriageUnavailable } from "../run/triageApi";
-import { PROXY_NOT_LOOKED_UP } from "../run/proxyLookup";
+import { PROXY_NOT_LOOKED_UP, type VerdictAsked } from "../run/proxyLookup";
 import { McpCredentials, type IssuedCredential } from "./credentials";
 import { McpCallCounter } from "./server";
 
@@ -99,6 +99,8 @@ let verdictsGiven: string[] = [];
 const notLookedUp = new Set<string>();
 /** Each run the endpoint asked that of, in order. */
 let lookupAsks: string[] = [];
+/** The verdict each of those asks named (Follow-ups K): a tool search counts for one only. */
+let lookupVerdicts: VerdictAsked[] = [];
 
 const standIn = Layer.effect(
   Triage,
@@ -131,9 +133,10 @@ const standIn = Layer.effect(
         Effect.sync(() => {
           verdictsGiven.push(runId);
         }),
-      proxyNotLookedUp: (runId) =>
+      proxyNotLookedUp: (runId, asked) =>
         Effect.sync(() => {
           lookupAsks.push(runId);
+          lookupVerdicts.push(asked);
           return notLookedUp.delete(runId);
         }),
       retriage: () => Effect.void,
@@ -806,6 +809,7 @@ describe("the triager's endpoint", () => {
     );
     verdictsGiven = [];
     lookupAsks = [];
+    lookupVerdicts = [];
     notLookedUp.add("trun_lookup");
     const refused = await call(triagerUrl, run.token, "submit_verdict", {
       observation_id: run.triageId,
@@ -831,6 +835,10 @@ describe("the triager's endpoint", () => {
     expect(taken.data["verdict"]).toBe("couldnt_check");
     expect(verdictsGiven).toEqual(["trun_lookup"]);
     expect(lookupAsks).toEqual(["trun_lookup", "trun_lookup"]);
+    expect(lookupVerdicts).toEqual([
+      { verdict: "couldnt_check", cause: "proxy_unreachable" },
+      { verdict: "couldnt_check", cause: "proxy_unreachable" },
+    ]);
   });
 
   test("every verdict asks, not only proxy_unreachable: a dismissed, a valid and a request_not_found from a session that never looked are each refused once with the one line, then taken (Follow-ups J, R1-L2)", async () => {
@@ -856,6 +864,7 @@ describe("the triager's endpoint", () => {
       );
       verdictsGiven = [];
       lookupAsks = [];
+      lookupVerdicts = [];
       notLookedUp.add(runId);
       const refused = await call(triagerUrl, run.token, "submit_verdict", {
         observation_id: run.triageId,
@@ -877,6 +886,9 @@ describe("the triager's endpoint", () => {
       expect(taken.data["verdict"]).toBe(each.verdict);
       expect(verdictsGiven).toEqual([runId]);
       expect(lookupAsks).toEqual([runId, runId]);
+      // The guard is told which verdict it is asked of (Follow-ups K).
+      const asked = { verdict: each.verdict, cause: each.cause };
+      expect(lookupVerdicts).toEqual([asked, asked]);
     }
   });
 });

@@ -47,6 +47,7 @@ import {
   TriageCuts,
   type LoopSignal,
 } from "./steering";
+import type { VerdictAsked } from "./proxyLookup";
 import { WorkerEndpoints } from "./supervisor";
 import { noProxyToolReason, Triage, triageLayer } from "./triage";
 
@@ -1538,7 +1539,14 @@ describe("what a stopped server left", () => {
 });
 
 describe("a proxy_unreachable from a triager that never looked for the proxy's tools (Follow-ups F, A)", () => {
-  const notLookedUp = async (each: ReturnType<typeof world>) => {
+  const unreachable: VerdictAsked = {
+    verdict: "couldnt_check",
+    cause: "proxy_unreachable",
+  };
+  const notLookedUp = async (
+    each: ReturnType<typeof world>,
+    asked: VerdictAsked = unreachable,
+  ) => {
     const bearer = each.recorder.registrations[0]?.bearer ?? "";
     return each.runtime.runPromise(
       Effect.gen(function* () {
@@ -1547,8 +1555,8 @@ describe("a proxy_unreachable from a triager that never looked for the proxy's t
           throw new Error("no triager grant");
         const triage = yield* Triage;
         return [
-          yield* triage.proxyNotLookedUp(grant.runId),
-          yield* triage.proxyNotLookedUp(grant.runId),
+          yield* triage.proxyNotLookedUp(grant.runId, asked),
+          yield* triage.proxyNotLookedUp(grant.runId, asked),
         ];
       }),
     );
@@ -1562,6 +1570,44 @@ describe("a proxy_unreachable from a triager that never looked for the proxy's t
     const running = each.check(triageId).catch(() => undefined);
     await eventually(() => each.recorder.registrations.length === 1);
     expect(await notLookedUp(each)).toEqual([true, false]);
+    await each.runtime.dispose();
+    await running;
+  });
+
+  const searched = () =>
+    world({
+      script: [{ _tag: "hang" }],
+      budgetMs: 10_000,
+      messages: [
+        {
+          type: "assistant",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolCall",
+              callId: "c1",
+              tool: "ToolSearch",
+              input: '{"query":"caido"}',
+            },
+          ],
+        },
+      ],
+    });
+
+  test("a session that only searched for its tools is refused a valid once: a tool search reads no evidence (Follow-ups K)", async () => {
+    const each = searched();
+    await each.ready;
+    const triageId = await each.begin("op-1");
+    // Ended by the runtime's disposal below, which interrupts it.
+    const running = each.check(triageId).catch(() => undefined);
+    await eventually(() => each.recorder.registrations.length === 1);
+    expect(await notLookedUp(each, { verdict: "valid", cause: null })).toEqual([
+      true,
+      false,
+    ]);
     await each.runtime.dispose();
     await running;
   });
