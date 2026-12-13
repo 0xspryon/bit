@@ -210,4 +210,8 @@ describe("what bit's own rules tell a triager, on any harness (F4 review 1)", ()
       "A session no cited request ties to an actor: the evidence does not show who sent that\n  request, and the worker can fix that. Answer dismissed",
     );
   });
+
+  test("a request sent with no session needs no tie, so a logged-out control is never dismissed for one (Follow-ups J, R1-n1: R5)", () => {
+    expect(prompt).toContain("A request sent with no session\nneeds no tie.");
+  });
 });
