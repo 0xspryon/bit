@@ -171,7 +171,7 @@ describe("a finding intent's reports on its row and under its attempt (findings 
     );
   });
 
-  test("a dismissed report of a worker that ended: the triager's reason, no chip, and no promise of a next worker — no worker has been told (F6b-2 review 1, M3)", async () => {
+  test("a dismissed report of a worker that ended: the triager's reason, no chip, and its verdict owed to the next worker (F6b-2 review 1, M3; F6c)", async () => {
     await openIntent(
       [
         report({
@@ -181,6 +181,7 @@ describe("a finding intent's reports on its row and under its attempt (findings 
           notes: "req 412 shows a 403.",
           decidedBy: "triager",
           toldAttempt: null,
+          verdictOwed: true,
         }),
       ],
       [attempt({ status: "succeeded", endedAt: AT + 90_000 })],
@@ -193,11 +194,11 @@ describe("a finding intent's reports on its row and under its attempt (findings 
     expect(
       text(record("rpt_1")?.querySelector('[data-part="note"]') ?? null),
     ).toBe(
-      "Worker 1 had ended, and no worker has been told it was dismissed. Reopen, or a new run, starts a fresh worker, which is not told either.",
+      "No worker has been told it was dismissed yet. The next worker you start on the intent — Run, Resume or Reopen — is told with its first message.",
     );
   });
 
-  test("a report the operator returned after its worker ended: no number, and the note names the attempt that was handed it — or says no worker was (F6b-2 review 1, M3, n5)", async () => {
+  test("a report the operator returned after its worker ended: no number, and the note names the attempt that was told it — or says it is owed (F6b-2 review 1, M3, n5; F6c)", async () => {
     const byOperator = (over: Partial<IntentReportView>) =>
       report({
         state: "returned",
@@ -206,9 +207,9 @@ describe("a finding intent's reports on its row and under its attempt (findings 
         decidedBy: "operator",
         ...over,
       });
-    // A one-worker intent: the Return completed it, and nobody is told.
+    // Nobody told yet: owed to the next worker.
     await openIntent(
-      [byOperator({ toldAttempt: null })],
+      [byOperator({ toldAttempt: null, verdictOwed: true })],
       [attempt({ status: "succeeded", endedAt: AT + 90_000 })],
     );
     expect(rowState()).toBe("report returned by you");
@@ -216,17 +217,21 @@ describe("a finding intent's reports on its row and under its attempt (findings 
     const note = () =>
       text(record("rpt_1")?.querySelector('[data-part="note"]') ?? null);
     expect(note()).toBe(
-      "Worker 1 had ended, and no worker has been told it was returned. Reopen, or a new run, starts a fresh worker, which is not told either.",
+      "No worker has been told it was returned yet. The next worker you start on the intent — Run, Resume or Reopen — is told with its first message.",
     );
-    expect(note()).not.toContain("the next worker is told");
     for (const each of mounted) each.destroy();
     mounted = [];
 
-    // The chain had another worker: its hand-off named the report.
+    // Its session was gone: a fresh worker was told with its first message.
     await openIntent(
       [
         byOperator({
-          toldAttempt: { attemptId: "attempt-2", number: 2, chainIndex: 1 },
+          toldAttempt: {
+            attemptId: "attempt-2",
+            number: 2,
+            chainIndex: 1,
+            by: "fresh",
+          },
         }),
       ],
       [
@@ -241,7 +246,7 @@ describe("a finding intent's reports on its row and under its attempt (findings 
       ],
     );
     expect(note()).toBe(
-      "Worker 1 had ended; the worker of attempt 2 was told it was returned, in its hand-off.",
+      "Worker 1's session was not there to be told; the worker of attempt 2 was told it was returned with its first message.",
     );
   });
 

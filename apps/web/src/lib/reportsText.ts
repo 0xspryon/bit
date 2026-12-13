@@ -187,8 +187,7 @@ export const acceptedByWords = (report: {
  * F6c). The verdict reaches a worker three ways — it read it itself (`await`), bit woke its
  * parked session with it (`wake`), or a fresh worker was told in its place (`fresh`) — and
  * until one has happened it is **owed**: the parked worker is woken with it, or the next
- * worker started on the intent gets it with its first message. A report settled before F6c
- * names the attempt whose hand-off said it, or nobody.
+ * worker started on the intent gets it with its first message.
  */
 const toldWords = (
   report: IntentReportView,
@@ -197,13 +196,10 @@ const toldWords = (
   parked: boolean,
 ): string => {
   const told = report.toldAttempt ?? null;
-  if (report.verdictOwed === true)
+  if (report.verdictOwed === true || told === null)
     return parked
       ? "The intent's parked worker has not been told yet: bit wakes its session with the verdict."
       : `No worker has been told it was ${how} yet. The next worker you start on the intent — Run, Resume or Reopen — is told with its first message.`;
-  // Settled before F6c, when no verdict was owed to anyone: as it read then.
-  if (told === null)
-    return `${worker} had ended, and no worker has been told it was ${how}. Reopen, or a new run, starts a fresh worker, which is not told either.`;
   const attempt = `attempt ${String(told.number)}`;
   switch (told.by) {
     case "await":
@@ -212,8 +208,6 @@ const toldWords = (
       return `bit woke ${worker}'s session with the verdict, as ${attempt}.`;
     case "fresh":
       return `${worker}'s session was not there to be told; the worker of ${attempt} was told it was ${how} with its first message.`;
-    default:
-      return `${worker} had ended; the worker of ${attempt} was told it was ${how}, in its hand-off.`;
   }
 };
 

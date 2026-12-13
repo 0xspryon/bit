@@ -11712,57 +11712,46 @@ describe("the goal page's report counts (F6b-2 review 1, L3, n5, n8)", () => {
     ]);
   });
 
-  test("a sent-back report names the attempt whose worker was handed it, and no other: only a hand-off tells a worker (F6b-2 review 1, M3)", () => {
-    const attempt = (
-      id: string,
-      chainRun: number,
-      chainIndex: number,
-      startedAt: number,
-      over: { resumed_from?: string; start_refusal?: string } = {},
-    ) => ({
-      id,
-      chain_run: chainRun,
-      chain_index: chainIndex,
-      resumed_from: over.resumed_from ?? null,
-      start_refusal: over.start_refusal ?? null,
-      started_at: startedAt,
-    });
-    // Returned at 11, after its worker (att_1) had ended.
+  test("a sent-back report names the attempt its verdict was delivered to, and is owed until then (F6c; Follow-ups K)", () => {
+    const attempts = [
+      { id: "att_1", chain_index: 0 },
+      { id: "att_2", chain_index: 1 },
+    ];
     const returned = [stored("R-1", "att_1", 5, "returned", { settledAt: 11 })];
-    const told = (attempts: ReturnType<typeof attempt>[]) =>
-      intentReportViews(returned, attempts)[0]?.toldAttempt;
-    // A one-worker intent: nobody after it.
-    expect(told([attempt("att_1", 1, 0, 1)])).toBeNull();
-    // A fresh run — Run this intent, or the first after Reopen — is a new chain run with
-    // no hand-off: its worker is told nothing.
-    expect(
-      told([attempt("att_1", 1, 0, 1), attempt("att_2", 2, 0, 20)]),
-    ).toBeNull();
-    // The chain moved on to its next worker: that hand-off names the report. A worker
-    // that could not start was handed nothing.
-    expect(
-      told([
-        attempt("att_1", 1, 0, 1),
-        attempt("att_2", 1, 1, 12, { start_refusal: "its harness is down" }),
-        attempt("att_3", 1, 2, 13),
-      ]),
-    ).toEqual({ attemptId: "att_3", number: 3, chainIndex: 2 });
-    // Resume in another worker… from its attempt: the same hand-off.
-    expect(
-      told([
-        attempt("att_1", 1, 0, 1),
-        attempt("att_2", 2, 0, 20, { resumed_from: "att_1" }),
-      ]),
-    ).toEqual({ attemptId: "att_2", number: 2, chainIndex: 0 });
-    // Handed over before the report was sent back, it was not told of it.
-    expect(
-      told([attempt("att_1", 1, 0, 1), attempt("att_2", 1, 1, 9)]),
-    ).toBeNull();
-    // A report that was not sent back carries no such field at all.
-    expect(
-      "toldAttempt" in
-        (intentReportViews([stored("R-2", "att_1", 5, "reviewing")])[0] ?? {}),
-    ).toBe(false);
+    const view = (wakes: Parameters<typeof intentReportViews>[2]) => {
+      const each = intentReportViews(returned, attempts, wakes)[0];
+      return { told: each?.toldAttempt, owed: each?.verdictOwed };
+    };
+    const wake = (
+      deliveredTo: string | null,
+      deliveredBy: "await" | "wake" | "fresh" | null,
+    ) => [
+      {
+        reportId: "R-1",
+        verdict: "returned" as const,
+        deliveredTo,
+        deliveredBy,
+      },
+    ];
+    // Owed: no worker has been told yet.
+    expect(view(wake(null, null))).toEqual({ told: null, owed: true });
+    // Told: the attempt it reached, and how.
+    expect(view(wake("att_2", "fresh"))).toEqual({
+      told: { attemptId: "att_2", number: 2, chainIndex: 1, by: "fresh" },
+      owed: undefined,
+    });
+    expect(view(wake("att_1", "await")).told).toEqual({
+      attemptId: "att_1",
+      number: 1,
+      chainIndex: 0,
+      by: "await",
+    });
+    // A report that was not sent back carries neither field.
+    const reviewing = intentReportViews([
+      stored("R-2", "att_1", 5, "reviewing"),
+    ])[0];
+    expect("toldAttempt" in (reviewing ?? {})).toBe(false);
+    expect("verdictOwed" in (reviewing ?? {})).toBe(false);
   });
 });
 
