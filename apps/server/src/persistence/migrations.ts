@@ -3862,6 +3862,19 @@ const reportWakes = statements(
 );
 
 /**
+ * `0056`: **drops `report_submissions.notice_sent_at`** (Follow-ups K, F6c's "remove next" 1).
+ *
+ * `0054` kept when bit sent a worker the one-line verdict notice instead of an
+ * `await_report_verdict` answer. F6c replaced the notice with the wake (`report_wakes`), and
+ * nothing has written the column since. Nothing references it (no index, key, view or
+ * CHECK), so SQLite drops it in place, as `0049` and `0051` dropped theirs; every other row
+ * and column is untouched. `told_at` stays.
+ */
+const dropReportNoticeSentAt = statements(
+  `ALTER TABLE report_submissions DROP COLUMN notice_sent_at`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3935,6 +3948,7 @@ export const MIGRATIONS: Record<
   "0053_report_reviewer_role": reportReviewerRole,
   "0054_report_pipeline": reportPipeline,
   "0055_report_wakes": reportWakes,
+  "0056_drop_report_notice_sent_at": dropReportNoticeSentAt,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

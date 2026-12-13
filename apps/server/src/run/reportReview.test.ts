@@ -859,8 +859,7 @@ describe("a report's review, in the background of its receipt", () => {
         withOperator: false,
       });
       const row = await each.inStore((store) => store.report(receipt.reportId));
-      // Nothing was sent to the worker: no notice is recorded, and it is not told yet.
-      expect(row?.noticeSentAt).toBeNull();
+      // Nothing was sent to the worker: it is not told yet.
       expect(row?.toldAt).toBeNull();
       const answer = await each.awaited(receipt.reportId);
       expect(answer.answer).toBe("accepted");
