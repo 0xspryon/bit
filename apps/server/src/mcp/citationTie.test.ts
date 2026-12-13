@@ -12,7 +12,7 @@ describe("record_observation's requests", () => {
     expect(RECORD_OBSERVATION_DESCRIPTION).toContain(
       [
         "Cite as well, for each session those requests carry, the login that issued it (or a",
-        "request made with it whose response names the account, which is how to tie a session",
+        "request made with it whose response names the signed-in account, which is how to tie a session",
         "you did not log in for): the triager reads only what you cite, and dismisses a session",
         "no cited request ties to its account.",
       ].join("\n"),

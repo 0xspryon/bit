@@ -168,6 +168,8 @@ describe("a check is confined on both harnesses, so no full-access mark is drawn
 });
 
 describe("what bit's own rules tell a triager, on any harness (F4 review 1)", () => {
+  /** Line breaks moved when Follow-ups J rewrapped the paragraph: compared with spaces collapsed. */
+  const flat = (text: string): string => text.replace(/\s+/g, " ");
   const prompt = roleSystemPrompt("persona", { role: "triager" });
 
   test("M1: it never runs a command or sends a request, and is not told it could (Follow-ups H)", () => {
@@ -185,33 +187,51 @@ describe("what bit's own rules tell a triager, on any harness (F4 review 1)", ()
   });
 
   test("L2: it establishes which session sent each cited request and says so; a session header it cannot see is couldn't check, never valid", () => {
-    expect(prompt).toContain(
-      "For every cited request the claim depends on, establish which session sent it",
+    expect(flat(prompt)).toContain(
+      flat(
+        "For every cited request the claim depends on, establish which session sent it",
+      ),
     );
-    expect(prompt).toContain(
-      "Say in your reason which actor sent\neach request.",
+    expect(flat(prompt)).toContain(
+      flat("Say in your reason which actor sent\neach request."),
     );
-    expect(prompt).toContain(
-      "A session header the proxy shows redacted, or not at all: you cannot see who sent it.\n  Answer couldnt_check with cause proxy_unreachable and say the session headers were hidden.",
+    expect(flat(prompt)).toContain(
+      flat(
+        "A session header the proxy shows redacted, or not at all: you cannot see who sent it.\n  Answer couldnt_check with cause proxy_unreachable and say the session headers were hidden.",
+      ),
     );
-    expect(prompt).toContain(
-      "Never answer valid for a request whose session you could not tie to the actor.",
+    expect(flat(prompt)).toContain(
+      flat(
+        "Never answer valid for a request whose session you could not tie to the actor.",
+      ),
     );
   });
 
   test("it ties each session to its actor from the cited requests alone, and a session nothing cited ties is a dismissal the worker can fix (Follow-ups I, ST5b F1)", () => {
-    expect(prompt).toContain(
-      "tie that session to the actor the claim\nnames through a cited request: the login whose response issued that token or cookie, or a\nrequest made with it whose response names the account.",
+    expect(flat(prompt)).toContain(
+      flat(
+        "tie that session to the actor the claim\nnames through a cited request: the login whose response issued that token or cookie, or a\nrequest made with it whose response names the signed-in account.",
+      ),
     );
-    expect(prompt).toContain(
-      "Tie them from the cited requests alone: the worker cites what ties them, so do\nnot search the proxy history for a login it did not cite.",
+    // An order's owner field is not that tie (Follow-ups J, seen live on CC Haiku and Pi flash).
+    expect(flat(prompt)).toContain(
+      "An object's owner in a response names whose object was read, not who read it, and ties nothing.",
     );
-    expect(prompt).toContain(
-      "A session no cited request ties to an actor: the evidence does not show who sent that\n  request, and the worker can fix that. Answer dismissed",
+    expect(flat(prompt)).toContain(
+      flat(
+        "Tie them from the cited requests alone: the worker cites what ties them, so do\nnot search the proxy history for a login it did not cite.",
+      ),
+    );
+    expect(flat(prompt)).toContain(
+      flat(
+        "A session no cited request ties to an actor: the evidence does not show who sent that\n  request, and the worker can fix that. Answer dismissed",
+      ),
     );
   });
 
   test("a request sent with no session needs no tie, so a logged-out control is never dismissed for one (Follow-ups J, R1-n1: R5)", () => {
-    expect(prompt).toContain("A request sent with no session\nneeds no tie.");
+    expect(flat(prompt)).toContain(
+      flat("A request sent with no session\nneeds no tie."),
+    );
   });
 });

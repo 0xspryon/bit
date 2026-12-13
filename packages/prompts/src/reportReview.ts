@@ -199,7 +199,7 @@ export const SUBMIT_REPORT_DESCRIPTION = [
   "requests that show it.",
   "cited_requests: the Caido ids of every request the report rests on, and for each",
   "session they carry the login that issued it (or a request made with it whose response",
-  "names the account, which is how to tie a session you did not log in for): the triager",
+  "names the signed-in account, which is how to tie a session you did not log in for): the triager",
   "reads only what you cite.",
   "report_body: the report itself, in Markdown: what you did, step by step, naming each",
   "request and each proof file.",
