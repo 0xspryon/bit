@@ -156,12 +156,6 @@ export const attemptUserEntries = (
         );
         continue;
       }
-      // A report's verdict notice (findings loop F6b-1): one line of bit's own (F6b-2, A12
-      // W7), as the live stream draws it.
-      if (piece.messageKind === "report-verdict-notice") {
-        push(entry, piece.framing.trim(), { as: "bit" }, keep);
-        continue;
-      }
       const line = senderMessageOf(piece.framing);
       if (line !== undefined) {
         push(

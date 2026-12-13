@@ -10,10 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type {
-  GivenInconclusiveReason,
-  ObservationAssetInput,
-} from "@bit/contracts";
+import type { InconclusiveReason, ObservationAssetInput } from "@bit/contracts";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
@@ -133,7 +130,7 @@ const observe = (
   assets: readonly ObservationAssetInput[],
   untestedDimensions: readonly string[] = [],
   /** Why an inconclusive one is inconclusive (findings loop F1); the fixture's `other` if none. */
-  inconclusiveReason?: GivenInconclusiveReason,
+  inconclusiveReason?: InconclusiveReason,
 ) =>
   Effect.map(
     store.recordObservation(

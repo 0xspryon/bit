@@ -31,7 +31,6 @@
 import { Schema } from "effect";
 import {
   INCONCLUSIVE_REASON_PARAMETER,
-  GivenInconclusiveReason,
   InconclusiveReason,
 } from "./inconclusiveReason";
 import { nullableWord, optionalNone, optionalNoneWord } from "./none";
@@ -461,7 +460,7 @@ const recordObservationInputFields = {
    * absent (`optionalNoneWord`); the pairing is held by the store's write, which answers with a
    * sentence, not here (see `inconclusiveReason.ts`).
    */
-  inconclusiveReason: optionalNoneWord(GivenInconclusiveReason, {
+  inconclusiveReason: optionalNoneWord(InconclusiveReason, {
     description: INCONCLUSIVE_REASON_PARAMETER,
   }),
   /**

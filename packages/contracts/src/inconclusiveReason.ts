@@ -27,7 +27,7 @@ import { Schema } from "effect";
  * provide an account, set the state up another way, fix the tooling, give it more time,
  * get better evidence for a claim the triager would not accept).
  */
-export const GivenInconclusiveReason = Schema.Literals([
+export const InconclusiveReason = Schema.Literals([
   "rate_limited",
   "missing_account",
   "precondition_unreachable",
@@ -40,32 +40,11 @@ export const GivenInconclusiveReason = Schema.Literals([
   "constraint_prohibited",
   "other",
 ]);
-export type GivenInconclusiveReason = typeof GivenInconclusiveReason.Type;
-
-/**
- * The reasons a stored row may carry that no tool accepts any more.
- *
- * `report_with_operator` (findings loop F6b-2; **retired in F6c**): a worker whose report
- * could not be reviewed used to end its attempt with it. It no longer ends at all — it is
- * parked and woken with the operator's decision — so nothing produces this reason now. It
- * is still read, so a row stored before F6c decodes and shows as it did.
- */
-export const RETIRED_INCONCLUSIVE_REASONS = ["report_with_operator"] as const;
-
-/**
- * Every reason a stored result may carry: the ones a worker may give
- * ({@link GivenInconclusiveReason}, what `record_observation` and `end_attempt` accept and
- * advertise), then the retired ones.
- */
-export const InconclusiveReason = Schema.Literals([
-  ...GivenInconclusiveReason.literals,
-  ...RETIRED_INCONCLUSIVE_REASONS,
-]);
 export type InconclusiveReason = typeof InconclusiveReason.Type;
 
 /** Every reason a worker may give, in order: what the tools and the briefs list. */
 export const INCONCLUSIVE_REASONS: readonly InconclusiveReason[] =
-  GivenInconclusiveReason.literals;
+  InconclusiveReason.literals;
 
 /** What each reason means, as the tools' descriptions and refusals say it. */
 export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
@@ -83,8 +62,6 @@ export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
   triage_dismissed:
     "the triager dismissed this claim as a positive three times: the stored requests do not show it",
   constraint_prohibited: "an approved constraint forbids what the test needs",
-  report_with_operator:
-    "the worker's report on a finding intent could not be reviewed and waited for the operator's decision (given before F6c only)",
   other: "none of the above; the free text must say what",
 };
 
@@ -99,7 +76,6 @@ export const INCONCLUSIVE_REASON_LABELS: Readonly<
   out_of_time: "Out of time",
   triage_dismissed: "Triage dismissed",
   constraint_prohibited: "Constraint prohibited",
-  report_with_operator: "Report with the operator",
   other: "Other",
 };
 

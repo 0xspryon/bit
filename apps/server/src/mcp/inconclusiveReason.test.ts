@@ -22,13 +22,11 @@ import { join } from "node:path";
 import {
   EndAttemptInput,
   EndAttemptInputWire,
-  GivenInconclusiveReason,
   INCONCLUSIVE_REASONS,
   INCONCLUSIVE_REASON_LABELS,
   INCONCLUSIVE_REASON_MEANINGS,
   InconclusiveReason,
   Observation,
-  RETIRED_INCONCLUSIVE_REASONS,
   RecordObservationInput,
   RecordObservationInputWire,
   inconclusiveReasonLines,
@@ -80,31 +78,25 @@ const REASONS = [
   "constraint_prohibited",
   "other",
 ] as const;
-/**
- * Given before F6c by a worker whose report could not be reviewed; nothing gives it now —
- * that worker is parked and woken with the operator's decision. A stored row still has it.
- */
-const RETIRED = "report_with_operator";
-
 describe("the inconclusive reasons (contract)", () => {
-  test("the list is the eight reasons a worker may give, in order; the retired one decodes for a stored row and no tool takes it (F6c); nothing else decodes", () => {
+  test("the list is the eight reasons a worker may give, in order; F6c's retired report_with_operator is gone, rewritten to other by 0057 (Follow-ups K); nothing else decodes", () => {
     expect(INCONCLUSIVE_REASONS).toEqual([...REASONS]);
-    expect(RETIRED_INCONCLUSIVE_REASONS).toEqual([RETIRED]);
     const decode = Schema.decodeUnknownResult(InconclusiveReason);
-    const given = Schema.decodeUnknownResult(GivenInconclusiveReason);
-    for (const reason of REASONS) {
-      expect(decode(reason)._tag).toBe("Success");
-      expect(given(reason)._tag).toBe("Success");
-    }
-    expect(decode(RETIRED)._tag).toBe("Success");
-    expect(given(RETIRED)._tag).toBe("Failure");
-    for (const other of ["triage-dismissed", "rate-limited", "", "null", 7])
+    for (const reason of REASONS) expect(decode(reason)._tag).toBe("Success");
+    for (const other of [
+      "report_with_operator",
+      "triage-dismissed",
+      "rate-limited",
+      "",
+      "null",
+      7,
+    ])
       expect(decode(other)._tag).toBe("Failure");
   });
 
   test("each reason has a meaning and a label, and prints as one line", () => {
     expect(Object.keys(INCONCLUSIVE_REASON_MEANINGS).sort()).toEqual(
-      [...REASONS, RETIRED].sort(),
+      [...REASONS].sort(),
     );
     expect(INCONCLUSIVE_REASON_LABELS).toEqual({
       rate_limited: "Rate-limited",
@@ -114,7 +106,6 @@ describe("the inconclusive reasons (contract)", () => {
       out_of_time: "Out of time",
       triage_dismissed: "Triage dismissed",
       constraint_prohibited: "Constraint prohibited",
-      report_with_operator: "Report with the operator",
       other: "Other",
     });
     expect(inconclusiveReasonLines()).toEqual([

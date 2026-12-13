@@ -79,10 +79,6 @@ export const ReportAwaitAnswer = Schema.Literals([
   "returned",
   "dismissed",
   "still_reviewing",
-  // No longer answered (findings loop F6c): a report whose review failed answers
-  // `still_reviewing` like any other without a verdict, its worker parks and is woken with
-  // the operator's decision. Kept so a transcript recorded before F6c still decodes.
-  "with_operator",
 ]);
 export type ReportAwaitAnswer = typeof ReportAwaitAnswer.Type;
 

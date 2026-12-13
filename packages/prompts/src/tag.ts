@@ -76,7 +76,9 @@ export const BIT_MESSAGE_KINDS = [
   "constraints-changed",
   // The one report a report reviewer checks (findings loop F6b): its session's only message.
   "report-review",
-  // A worker's report has a verdict and the worker was not waiting for it (F6b).
+  // F6b's verdict notice. Nothing sends it since F6c; kept because bit replays pre-F6c
+  // transcripts from the harness's store, where no migration reaches, and an unknown kind
+  // would draw bit's line as the operator's words.
   "report-verdict-notice",
 ] as const;
 export type BitMessageKind = (typeof BIT_MESSAGE_KINDS)[number];

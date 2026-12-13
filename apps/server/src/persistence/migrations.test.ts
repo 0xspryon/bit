@@ -1488,6 +1488,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [54, "report_pipeline"],
       [55, "report_wakes"],
       [56, "drop_report_notice_sent_at"],
+      [57, "retire_report_with_operator"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -6247,6 +6248,111 @@ describe("0056: a report's notice column is dropped (Follow-ups K)", () => {
     ]);
     expect(after.columns).not.toContain("notice_sent_at");
     expect(after.columns).toContain("told_at");
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0057: F6b-2's report_with_operator reason becomes other (Follow-ups K)", () => {
+  test("upgrading a 0056 database rewrites the retired reason on attempts and observations, keeps their free text and every other reason, and leaves the immutable event as it was", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 57,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO intents (id, goal_id, target_id, question, created_at,
+            kind, status)
+          VALUES ('i-1', 'g-1', 't', 'Question?', 1, 'finding', 'completed_inconclusive')`;
+        yield* sql`INSERT INTO attempts (id, intent_id, target_id, worker_id,
+            provider_id, model_id, status, started_at, end_at, end_verdict, end_reason,
+            end_inconclusive_reason)
+          VALUES ('a-op', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 1, 5, 'inconclusive',
+                  'Report rpt_1 waits for the operator.', 'report_with_operator'),
+                 ('a-time', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 2, 6, 'inconclusive',
+                  'Ran out.', 'out_of_time'),
+                 ('a-neg', 'i-1', 't', 'w', 'p', 'm', 'succeeded', 3, 7, 'negative',
+                  'Nothing.', NULL)`;
+        for (const [id, sequence, reason] of [
+          ["o-op", 1, "report_with_operator"],
+          ["o-time", 2, "rate_limited"],
+        ] as const)
+          yield* sql`INSERT INTO observations (id, sequence, record_format, target_id,
+                intent_id, attempt_id, harness_session_id, worker_id, tested_claim,
+                outcome, interpretation, limitations, untested_dimensions, recorded_at,
+                setup, cases, inconclusive_reason)
+              VALUES (${id}, ${sequence}, 'case_based', 't', 'i-1', 'a-op', 's', 'w',
+                'claim', 'inconclusive', 'Report rpt_1 waits for the operator.', '[]',
+                '[]', 35, 'setup', '[]', ${reason})`;
+        yield* sql`INSERT INTO events (id, sequence, target_id, kind, payload,
+            operation, subject_id, recorded_at)
+          VALUES ('evt_000001', 1, 't', 'intent.attempt_ended',
+                  '{"verdict":"inconclusive","inconclusiveReason":"report_with_operator"}',
+                  'end_attempt', 'i-1', 5)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        return {
+          attempts: yield* sql<{
+            id: string;
+            end_reason: string | null;
+            end_inconclusive_reason: string | null;
+          }>`SELECT id, end_reason, end_inconclusive_reason FROM attempts
+              ORDER BY started_at`,
+          observations: yield* sql<{
+            id: string;
+            interpretation: string;
+            inconclusive_reason: string | null;
+          }>`SELECT id, interpretation, inconclusive_reason FROM observations
+              ORDER BY sequence`,
+          events: yield* sql<{ payload: string }>`SELECT payload FROM events`,
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    expect(after.attempts).toEqual([
+      {
+        id: "a-op",
+        end_reason: "Report rpt_1 waits for the operator.",
+        end_inconclusive_reason: "other",
+      },
+      {
+        id: "a-time",
+        end_reason: "Ran out.",
+        end_inconclusive_reason: "out_of_time",
+      },
+      { id: "a-neg", end_reason: "Nothing.", end_inconclusive_reason: null },
+    ]);
+    expect(after.observations).toEqual([
+      {
+        id: "o-op",
+        interpretation: "Report rpt_1 waits for the operator.",
+        inconclusive_reason: "other",
+      },
+      {
+        id: "o-time",
+        interpretation: "Report rpt_1 waits for the operator.",
+        inconclusive_reason: "rate_limited",
+      },
+    ]);
+    expect(after.events).toEqual([
+      {
+        payload:
+          '{"verdict":"inconclusive","inconclusiveReason":"report_with_operator"}',
+      },
+    ]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

@@ -233,17 +233,6 @@ export const reportToolRow = (
         tone: "success",
       };
     }
-    // Answered only before F6c: a failed review now answers still_reviewing, and the
-    // worker is parked. An old transcript's row keeps what it was told then.
-    case "with_operator":
-      return {
-        title: `${about} is with the operator · its check could not be completed`,
-        answer:
-          "Your part is done: end the attempt Inconclusive, report with the operator.",
-        quote: null,
-        tone: "warning",
-      };
-
     default:
       return {
         title: `Waited for the verdict on ${about}`,

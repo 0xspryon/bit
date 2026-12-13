@@ -25,7 +25,6 @@
 import { Schema } from "effect";
 import {
   INCONCLUSIVE_REASON_PARAMETER,
-  GivenInconclusiveReason,
   InconclusiveReason,
 } from "./inconclusiveReason";
 import {
@@ -71,7 +70,7 @@ export const EndAttemptInput = Schema.Struct({
    * refused with any other verdict and with none. Absent, null and the word "null" all
    * read as absent (`optionalNoneWord`).
    */
-  inconclusiveReason: optionalNoneWord(GivenInconclusiveReason, {
+  inconclusiveReason: optionalNoneWord(InconclusiveReason, {
     description: INCONCLUSIVE_REASON_PARAMETER,
   }),
   /**

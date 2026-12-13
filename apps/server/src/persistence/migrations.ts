@@ -3875,6 +3875,26 @@ const dropReportNoticeSentAt = statements(
 );
 
 /**
+ * `0057`: **`report_with_operator` becomes `other`** (Follow-ups K, F6c's "remove next" 3).
+ *
+ * F6b-2 had a worker whose report could not be reviewed end Inconclusive with the reason
+ * `report_with_operator`, told to say in its own reason that the report waits for the
+ * operator. F6c retired the end — that worker is parked — and with it the reason, which no
+ * tool has accepted since. No reason replaced it: the stored end now reads as `other`, "none
+ * of the above; the free text must say what", and its free text (`attempts.end_reason`, an
+ * observation's own text) still says what. The rows: `attempts.end_inconclusive_reason` and
+ * `observations.inconclusive_reason`, the two columns the contract's `InconclusiveReason`
+ * decodes. `events` payloads keep the old word — events are immutable (`0001`'s trigger) —
+ * and their readers take any value, naming no reason for one they do not know.
+ */
+const retireReportWithOperator = statements(
+  `UPDATE attempts SET end_inconclusive_reason = 'other'
+     WHERE end_inconclusive_reason = 'report_with_operator'`,
+  `UPDATE observations SET inconclusive_reason = 'other'
+     WHERE inconclusive_reason = 'report_with_operator'`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3949,6 +3969,7 @@ export const MIGRATIONS: Record<
   "0054_report_pipeline": reportPipeline,
   "0055_report_wakes": reportWakes,
   "0056_drop_report_notice_sent_at": dropReportNoticeSentAt,
+  "0057_retire_report_with_operator": retireReportWithOperator,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

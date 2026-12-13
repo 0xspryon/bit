@@ -19,7 +19,7 @@ import {
   builtInGoalSettings,
   intentHeldWords,
   RunRefused,
-  type GivenInconclusiveReason,
+  type InconclusiveReason,
 } from "@bit/contracts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -6695,7 +6695,7 @@ const endIt = (
      * inconclusive end names `out_of_time`, so a test about something else stays valid;
      * `null` sends none, for the tests of the pairing rule.
      */
-    readonly inconclusiveReason?: GivenInconclusiveReason | null;
+    readonly inconclusiveReason?: InconclusiveReason | null;
     readonly reason?: string;
     readonly handoffSummary?: string | null;
     /** The constraint a `constraint_prohibited` end cites (surface tree ST3b-2). */
