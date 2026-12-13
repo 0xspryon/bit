@@ -62,6 +62,8 @@ const awaited: string[] = [];
 const reviewVerdicts: string[] = [];
 const triageVerdicts: string[] = [];
 const reviewLookups: string[] = [];
+/** The report runs whose session made no call but bit's own: each refused once. */
+const reviewNotLookedUp = new Set<string>();
 
 const standIn = Layer.succeed(
   ReportReview,
@@ -93,7 +95,7 @@ const standIn = Layer.succeed(
     proxyNotLookedUp: (runId) =>
       Effect.sync(() => {
         reviewLookups.push(runId);
-        return reviewLookups.length === 1;
+        return reviewNotLookedUp.delete(runId);
       }),
   }),
 );
@@ -470,7 +472,7 @@ describe("the report reviewer's endpoint", () => {
   });
 });
 
-describe("a report triager's proxy_unreachable (Follow-ups F, A)", () => {
+describe("a report triager's verdict from a session that never looked (Follow-ups F, A; Follow-ups J, R1-L2)", () => {
   test("is put to the review service, not the triage service: refused with the one line when it never looked, taken the next time", async () => {
     // rpt_a back to waiting for its triage, its earlier runs closed: the last test of the
     // file, so nothing after it reads the report.
@@ -483,6 +485,8 @@ describe("a report triager's proxy_unreachable (Follow-ups F, A)", () => {
       "rpt_a",
     );
     await openRun("rrun_lookup", "rpt_a", "triage");
+    reviewLookups.length = 0;
+    reviewNotLookedUp.add("rrun_lookup");
     const token = await runtime.runPromise(
       Effect.flatMap(McpCredentials, (credentials) =>
         credentials.issue({
@@ -517,5 +521,53 @@ describe("a report triager's proxy_unreachable (Follow-ups F, A)", () => {
     expect(taken.isError).toBe(false);
     expect(taken.data).toMatchObject({ verdict: "couldnt_check" });
     expect(reviewLookups).toEqual(["rrun_lookup", "rrun_lookup"]);
+  });
+  test("a dismissal from a session that never looked is refused the same way: an untied session is no reason to dismiss unread (Follow-ups J, R1-L2)", async () => {
+    raw(
+      `UPDATE report_runs SET ended_at = 1 WHERE report_id = ? AND ended_at IS NULL`,
+      "rpt_a",
+    );
+    raw(
+      `UPDATE report_submissions SET state = 'received' WHERE id = ?`,
+      "rpt_a",
+    );
+    await openRun("rrun_lookup_dismissed", "rpt_a", "triage");
+    reviewLookups.length = 0;
+    reviewNotLookedUp.add("rrun_lookup_dismissed");
+    const token = await runtime.runPromise(
+      Effect.flatMap(McpCredentials, (credentials) =>
+        credentials.issue({
+          _tag: "triager",
+          targetId: TARGET,
+          triageId: "rpt_a",
+          runId: "rrun_lookup_dismissed",
+        }),
+      ).pipe(
+        Scope.provide(grants),
+        Effect.map((issued) => Redacted.value(issued.token)),
+      ),
+    );
+    const dismissal = {
+      observation_id: "rpt_a",
+      verdict: "dismissed",
+      reason: "no cited request ties sid=9f2 to the second account",
+    };
+    const refused = await call(triagerUrl, token, "submit_verdict", dismissal);
+    expect(refused.isError).toBe(true);
+    expect(refused.data["detail"]).toBe(PROXY_NOT_LOOKED_UP);
+    expect(
+      (
+        await onStore((observations) =>
+          observations.reportRun("rrun_lookup_dismissed"),
+        )
+      )?.verdict ?? null,
+    ).toBeNull();
+    const taken = await call(triagerUrl, token, "submit_verdict", dismissal);
+    expect(taken.isError).toBe(false);
+    expect(taken.data).toMatchObject({ verdict: "dismissed" });
+    expect(reviewLookups).toEqual([
+      "rrun_lookup_dismissed",
+      "rrun_lookup_dismissed",
+    ]);
   });
 });

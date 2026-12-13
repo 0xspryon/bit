@@ -833,23 +833,50 @@ describe("the triager's endpoint", () => {
     expect(lookupAsks).toEqual(["trun_lookup", "trun_lookup"]);
   });
 
-  test("only proxy_unreachable asks: request_not_found and every other verdict are taken without asking (Follow-ups F, A)", async () => {
-    const run = await openRun(
-      "SAVE10 redeems on a closed account.",
-      "op-endpoint-lookup-other",
-      "trun_lookup_other",
-    );
-    lookupAsks = [];
-    notLookedUp.add("trun_lookup_other");
-    const taken = await call(triagerUrl, run.token, "submit_verdict", {
-      observation_id: run.triageId,
-      verdict: "couldnt_check",
-      reason: "5010 is not in this project's history",
-      cause: "request_not_found",
-    });
-    expect(taken.isError).toBe(false);
-    expect(taken.data["verdict"]).toBe("couldnt_check");
-    expect(lookupAsks).toEqual([]);
-    notLookedUp.delete("trun_lookup_other");
+  test("every verdict asks, not only proxy_unreachable: a dismissed, a valid and a request_not_found from a session that never looked are each refused once with the one line, then taken (Follow-ups J, R1-L2)", async () => {
+    const cases = [
+      {
+        verdict: "dismissed",
+        reason: "no cited request ties sid=9f2 to the second account",
+        cause: null,
+      },
+      { verdict: "valid", reason: "5010 shows the redemption", cause: null },
+      {
+        verdict: "couldnt_check",
+        reason: "5010 is not in this project's history",
+        cause: "request_not_found",
+      },
+    ] as const;
+    for (const [index, each] of cases.entries()) {
+      const runId = `trun_lookup_${each.verdict}_${index}`;
+      const run = await openRun(
+        `SAVE10 redeems on closed account ${index}.`,
+        `op-endpoint-lookup-${index}`,
+        runId,
+      );
+      verdictsGiven = [];
+      lookupAsks = [];
+      notLookedUp.add(runId);
+      const refused = await call(triagerUrl, run.token, "submit_verdict", {
+        observation_id: run.triageId,
+        ...each,
+      });
+      expect(`${each.verdict}: ${String(refused.data["detail"])}`).toBe(
+        `${each.verdict}: ${PROXY_NOT_LOOKED_UP}`,
+      );
+      expect(verdictsGiven).toEqual([]);
+      expect(
+        (await onStore((observations) => observations.triageRun(runId)))
+          ?.verdict ?? null,
+      ).toBeNull();
+      const taken = await call(triagerUrl, run.token, "submit_verdict", {
+        observation_id: run.triageId,
+        ...each,
+      });
+      expect(taken.isError).toBe(false);
+      expect(taken.data["verdict"]).toBe(each.verdict);
+      expect(verdictsGiven).toEqual([runId]);
+      expect(lookupAsks).toEqual([runId, runId]);
+    }
   });
 });

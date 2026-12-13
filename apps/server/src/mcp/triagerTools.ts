@@ -132,24 +132,19 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
           // A report's triage (findings loop F6b-1): the same session, tool and verdicts,
           // written onto the report's run. Its claim id is the report's.
           const forReport = caller.triageId.startsWith(REPORT_ID_PREFIX);
-          // "The proxy's tools are gone" from a session that never looked for them is
-          // refused once (Follow-ups F, A; `run/proxyLookup.ts`).
+          // A verdict — any verdict — from a session that read nothing is refused once
+          // (Follow-ups F, A; Follow-ups J, R1-L2; `run/proxyLookup.ts`).
+          const notLookedUp = forReport
+            ? Option.map(review, (each) => each.proxyNotLookedUp)
+            : Option.map(triage, (each) => each.proxyNotLookedUp);
           if (
-            input.verdict === "couldnt_check" &&
-            input.cause === "proxy_unreachable"
-          ) {
-            const notLookedUp = forReport
-              ? Option.map(review, (each) => each.proxyNotLookedUp)
-              : Option.map(triage, (each) => each.proxyNotLookedUp);
-            if (
-              Option.isSome(notLookedUp) &&
-              (yield* notLookedUp.value(caller.runId))
-            )
-              return yield* new SubmitVerdictRefused({
-                reason: "invalid",
-                detail: PROXY_NOT_LOOKED_UP,
-              });
-          }
+            Option.isSome(notLookedUp) &&
+            (yield* notLookedUp.value(caller.runId))
+          )
+            return yield* new SubmitVerdictRefused({
+              reason: "invalid",
+              detail: PROXY_NOT_LOOKED_UP,
+            });
           const taken: {
             readonly verdict: typeof input.verdict;
             readonly replayed: boolean;

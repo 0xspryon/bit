@@ -1,5 +1,6 @@
 /**
- * A triager that never looked for the proxy's tools may not say they are gone (Follow-ups F, A).
+ * A triager that never looked at the evidence may not give a verdict on it, once (Follow-ups F,
+ * A; Follow-ups J, R1-L2).
  *
  * Claude Code lists MCP tools such as the proxy's by name only, behind its tool search, until
  * they are searched for. Seen live (ST5b F1): a Haiku report triager answered
@@ -21,9 +22,21 @@
  * verdict of a run is taken. A messages read that fails or is slow never blocks a verdict:
  * the guard is a nudge, not a gate, and bit's own record of the call is the verdict itself.
  *
+ * **Every verdict, not only `proxy_unreachable`** (Follow-ups J, R1-L2). Follow-ups I made
+ * an untied session a *dismissal* — "no cited request ties this session to its actor" — and
+ * a triager that read nothing can say that as easily as "the tools are gone": a lazy
+ * dismissal of valid work, sent back to the worker as if it were a judgement, and after
+ * three of them the worker drops a true claim. A `valid` from a session that read nothing
+ * is worse still: an unchecked claim recorded as checked, which a report then rests on.
+ * And `request_not_found` says the history was read and the ids were not there. So the
+ * first verdict of a run, of any kind, from a session that made no call but bit's own is
+ * refused once; the rules below are unchanged. A session that did look is asked too — one
+ * messages read, at most {@link MESSAGES_READ_TIMEOUT}, on each run's first verdict — and is
+ * taken at once.
+ *
  * The run's one question is marked as asked in the same step that finds it unasked, before
  * anything that can yield — the check of a taken verdict, then the read of its messages —
- * so two `proxy_unreachable` calls of one run that arrive together cannot both be refused,
+ * so two verdict calls of one run that arrive together cannot both be refused,
  * even when the scheduler switches fibres between two operations: the second finds the
  * question asked and is taken (Follow-ups F review 1, L1; Follow-ups G review 1, R1-L1). A
  * read that fails or is slow spends that question too; the guard does not ask again.
@@ -37,7 +50,7 @@ const MESSAGES_READ_TIMEOUT = Duration.seconds(3);
 
 /** The one line a refused triager reads, as `submit_verdict`'s refusal detail. */
 export const PROXY_NOT_LOOKED_UP =
-  "you have made no call to the proxy's tools in this session, so no verdict was taken. If they are not in your tool list, look them up with your tool search, if you have one, then read the cited requests; answer couldnt_check with cause proxy_unreachable only if they are still missing or fail";
+  "you have made no call to the proxy's tools in this session, so no verdict was taken: every verdict rests on the cited requests as the proxy stores them. If the proxy's tools are not in your tool list, look them up with your tool search, if you have one, then read the cited requests and answer again; answer couldnt_check with cause proxy_unreachable only if they are still missing or fail";
 
 /** bit's own tool on a triager's endpoint: a call to it is not a look at the proxy. */
 const OWN_TOOL = "submit_verdict";
@@ -59,7 +72,7 @@ interface Watched {
   readonly read: Effect.Effect<readonly MessageEntry[], HarnessFailure>;
   /** Done once the run's verdict is taken: a later call is answered with it, not refused. */
   readonly given: Deferred.Deferred<void>;
-  /** The run's one question was asked: a later `proxy_unreachable` is never refused. */
+  /** The run's one question was asked: a later verdict is never refused. */
   asked: boolean;
 }
 
@@ -73,8 +86,8 @@ export interface ProxyLookups {
   ) => Effect.Effect<void>;
   readonly forget: (runId: string) => Effect.Effect<void>;
   /**
-   * Whether this run's `proxy_unreachable` is to be refused now: its first, from a session
-   * that made no call but bit's own, before any verdict of the run was taken.
+   * Whether this run's verdict is to be refused now: its first verdict call, of any kind,
+   * from a session that made no call but bit's own, before any verdict of the run was taken.
    */
   readonly refuse: (runId: string) => Effect.Effect<boolean>;
 }
