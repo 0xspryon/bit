@@ -302,7 +302,7 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
     expect(said).not.toContain("Ran 2 commands");
   });
 
-  test("a dismissal is the triager's, n of 3; a review that failed leaves it with the operator", async () => {
+  test("a dismissal is the triager's, n of 3; a review that failed answers still_reviewing, and the worker ends its turn (F6c)", async () => {
     await arrived({
       items: [
         call(1, "await_report_verdict", { report_id: "rpt_12" }, "c-w1"),
@@ -326,7 +326,7 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
           "c-w2",
           verdict({
             report_id: "rpt_14",
-            verdict: "with_operator",
+            verdict: "still_reviewing",
             state: "review_failed",
           }),
         ),
@@ -334,7 +334,7 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
     });
     expect(reportRows()).toEqual([
       "rpt_12 dismissed by the triager · 2 of 3 await_report_verdict",
-      "rpt_14 is with the operator · its check could not be completed await_report_verdict",
+      "Waited for the verdict on rpt_14 await_report_verdict",
     ]);
     expect(
       page()
@@ -344,7 +344,7 @@ describe("a finding intent's report in the worker transcript (A12 W7)", () => {
         ?.textContent?.trim(),
     ).toBe("req-5011 shows a 403.");
     expect(thread()).toContain(
-      "→ Your part is done: end the attempt Inconclusive, report with the operator.",
+      "→ Still reviewing. The worker ends its turn here; bit wakes this session with the verdict.",
     );
   });
 
@@ -565,18 +565,18 @@ describe("end_attempt on a finding intent (A12 W8)", () => {
         ...ended({
           verdict: "inconclusive",
           result: "inconclusive",
-          inconclusiveReason: "report_with_operator",
-          reason: "Report rpt_14 waits for the operator.",
-          summary: "The report is with the operator.",
+          inconclusiveReason: "tooling_failure",
+          reason: "The proxy dropped every request.",
+          summary: "Caido stopped answering after request 40.",
         }),
         result: "inconclusive",
       },
     });
     expect(card()).toContain(
-      "Result ? Inconclusive Reason ? Report with the operator Report rpt_14 waits for the operator.",
+      "Result ? Inconclusive Reason ? Tooling failure The proxy dropped every request.",
     );
     expect(card()).toContain(
-      "Handoff summary · for the next worker The report is with the operator.",
+      "Handoff summary · for the next worker Caido stopped answering after request 40.",
     );
   });
 });

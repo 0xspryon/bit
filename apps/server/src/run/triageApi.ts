@@ -9,6 +9,7 @@ import type { TriageTrigger } from "@bit/contracts";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import type { TriageSettled } from "../persistence/store";
+import type { VerdictAsked } from "./proxyLookup";
 
 /** How long one run of the triager may take before the claim is recorded pending. */
 export const TRIAGE_BUDGET_MS = 240_000;
@@ -50,11 +51,14 @@ export class Triage extends Context.Service<
     readonly verdictGiven: (runId: string) => Effect.Effect<void>;
     /**
      * Whether a triager's verdict is to be refused: the run's first verdict call, of any
-     * kind, from a session that made no tool call but bit's own (Follow-ups F, A;
-     * Follow-ups J, R1-L2; `proxyLookup.ts`). Never fails: a session it cannot read is not
-     * refused.
+     * kind, from a session that made no tool call but bit's own — nor, but for
+     * `proxy_unreachable`, its harness's tool search (Follow-ups F, A; Follow-ups J, R1-L2;
+     * Follow-ups K; `proxyLookup.ts`). Never fails: a session it cannot read is not refused.
      */
-    readonly proxyNotLookedUp: (runId: string) => Effect.Effect<boolean>;
+    readonly proxyNotLookedUp: (
+      runId: string,
+      asked: VerdictAsked,
+    ) => Effect.Effect<boolean>;
     /**
      * Checks a pending claim again from its stored evidence, in the background: the
      * operator's Re-triage, or the one automatic re-triage at startup. Answers once the

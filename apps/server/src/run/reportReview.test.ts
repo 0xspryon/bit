@@ -64,6 +64,7 @@ import {
   reportReviewLayer,
   STILL_REVIEWING_NEXT,
 } from "./reportReview";
+import type { VerdictAsked } from "./proxyLookup";
 import { LoopSignals } from "./steering";
 import { WorkerEndpoints } from "./supervisor";
 
@@ -858,8 +859,7 @@ describe("a report's review, in the background of its receipt", () => {
         withOperator: false,
       });
       const row = await each.inStore((store) => store.report(receipt.reportId));
-      // Nothing was sent to the worker: no notice is recorded, and it is not told yet.
-      expect(row?.noticeSentAt).toBeNull();
+      // Nothing was sent to the worker: it is not told yet.
       expect(row?.toldAt).toBeNull();
       const answer = await each.awaited(receipt.reportId);
       expect(answer.answer).toBe("accepted");
@@ -1289,7 +1289,13 @@ describe("what a stopped server left (F6b-1 recovery)", () => {
 });
 
 describe("a report triager's proxy_unreachable when it never looked for the proxy's tools (Follow-ups F, A)", () => {
-  const twice = async (each: ReturnType<typeof world>) => {
+  const twice = async (
+    each: ReturnType<typeof world>,
+    asked: VerdictAsked = {
+      verdict: "couldnt_check",
+      cause: "proxy_unreachable",
+    },
+  ) => {
     const bearer = [...each.bearers.values()][0] ?? "";
     return each.runtime.runPromise(
       Effect.gen(function* () {
@@ -1298,8 +1304,8 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
           throw new Error("no triager grant");
         const review = yield* ReportReview;
         return [
-          yield* review.proxyNotLookedUp(grant.runId),
-          yield* review.proxyNotLookedUp(grant.runId),
+          yield* review.proxyNotLookedUp(grant.runId, asked),
+          yield* review.proxyNotLookedUp(grant.runId, asked),
         ];
       }),
     );
@@ -1333,6 +1339,47 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
       expect(await twice(each)).toEqual([true, false]);
     } finally {
       await each.runtime.dispose();
+    }
+  });
+
+  test("one that only ran its harness's tool search is refused a valid once, and not a proxy_unreachable (Follow-ups K)", async () => {
+    const searched = () =>
+      world({
+        scripts: [{ _tag: "hang" }],
+        messages: [
+          {
+            type: "assistant",
+            text: "",
+            error: undefined,
+            model: undefined,
+            at: undefined,
+            parts: [
+              {
+                _tag: "toolCall",
+                callId: "c1",
+                tool: "tool_search",
+                input: '{"query":"caido"}',
+              },
+            ],
+          },
+        ],
+      });
+    for (const [asked, answers] of [
+      [{ verdict: "valid", cause: null }, [true, false]],
+      [
+        { verdict: "couldnt_check", cause: "proxy_unreachable" },
+        [false, false],
+      ],
+    ] as const) {
+      const each = searched();
+      try {
+        await each.ready;
+        await each.submitted(each.report("op-1"));
+        await eventually(() => each.bearers.size === 1);
+        expect(await twice(each, asked)).toEqual([...answers]);
+      } finally {
+        await each.runtime.dispose();
+      }
     }
   });
 

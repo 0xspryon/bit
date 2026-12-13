@@ -23,6 +23,7 @@ import type {
   StoredReport,
 } from "../persistence/reportStore";
 import type { AttemptCaller } from "../persistence/store";
+import type { VerdictAsked } from "./proxyLookup";
 
 /** The folder name a worker exports its proofs into, inside its attempt folder. */
 export const PROOFS_FOLDER = "proofs";
@@ -161,11 +162,14 @@ export class ReportReview extends Context.Service<
     readonly verdictGiven: (runId: string) => Effect.Effect<void>;
     /**
      * Whether a triager's verdict is to be refused: the run's first verdict call, of any
-     * kind, from a session that made no tool call but bit's own (Follow-ups F, A;
-     * Follow-ups J, R1-L2; `proxyLookup.ts`). Never fails: a session it cannot read is not
-     * refused.
+     * kind, from a session that made no tool call but bit's own — nor, but for
+     * `proxy_unreachable`, its harness's tool search (Follow-ups F, A; Follow-ups J, R1-L2;
+     * Follow-ups K; `proxyLookup.ts`). Never fails: a session it cannot read is not refused.
      */
-    readonly proxyNotLookedUp: (runId: string) => Effect.Effect<boolean>;
+    readonly proxyNotLookedUp: (
+      runId: string,
+      asked: VerdictAsked,
+    ) => Effect.Effect<boolean>;
     /** The operator's Re-run, Accept or Return on a report whose review failed. */
     readonly decide: (
       targetId: string,

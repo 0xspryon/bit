@@ -132,14 +132,18 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
           // A report's triage (findings loop F6b-1): the same session, tool and verdicts,
           // written onto the report's run. Its claim id is the report's.
           const forReport = caller.triageId.startsWith(REPORT_ID_PREFIX);
-          // A verdict — any verdict — from a session that read nothing is refused once
-          // (Follow-ups F, A; Follow-ups J, R1-L2; `run/proxyLookup.ts`).
+          // A verdict — any verdict — from a session that read nothing is refused once; a
+          // tool search reads nothing but for `proxy_unreachable` (Follow-ups F, A;
+          // Follow-ups J, R1-L2; Follow-ups K; `run/proxyLookup.ts`).
           const notLookedUp = forReport
             ? Option.map(review, (each) => each.proxyNotLookedUp)
             : Option.map(triage, (each) => each.proxyNotLookedUp);
           if (
             Option.isSome(notLookedUp) &&
-            (yield* notLookedUp.value(caller.runId))
+            (yield* notLookedUp.value(caller.runId, {
+              verdict: input.verdict,
+              cause: input.cause ?? null,
+            }))
           )
             return yield* new SubmitVerdictRefused({
               reason: "invalid",

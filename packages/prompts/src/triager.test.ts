@@ -245,6 +245,12 @@ describe("each session in the cited requests is tied to its account by what is c
     );
   });
 
+  test("submit_verdict ties a session by a request that names the signed-in account, not just an account (fuj R1-n2)", () => {
+    expect(flat(SUBMIT_VERDICT_DESCRIPTION)).toContain(
+      "a cited request made with it that names the signed-in account",
+    );
+  });
+
   test("the default persona ties the session by a cited request, and prefers couldn't check only when it could not look", () => {
     const persona =
       BUILT_IN_AGENTS.find((agent) => agent.role === "triager")?.persona ?? "";

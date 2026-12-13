@@ -1,6 +1,6 @@
 /**
- * The proxy-lookup guard (Follow-ups F, A): which sessions are refused a `proxy_unreachable`,
- * and that each is refused once at most.
+ * The proxy-lookup guard (Follow-ups F, A; Follow-ups J, R1-L2; Follow-ups K): which sessions
+ * are refused a verdict, and that each is refused once at most.
  */
 import { describe, expect, test } from "bun:test";
 
@@ -13,7 +13,12 @@ import type {
   MessagePart,
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
-import { madeOtherToolCall, makeProxyLookups } from "./proxyLookup";
+import {
+  madeOtherToolCall,
+  makeProxyLookups,
+  searchCounts,
+  type VerdictAsked,
+} from "./proxyLookup";
 
 const call = (tool: string | undefined): MessagePart => ({
   _tag: "toolCall",
@@ -33,36 +38,84 @@ const entry = (...parts: MessagePart[]): MessageEntry => ({
 
 const reply: MessagePart = { _tag: "reply", text: "Checking." };
 
+const unreachable: VerdictAsked = {
+  verdict: "couldnt_check",
+  cause: "proxy_unreachable",
+};
+const valid: VerdictAsked = { verdict: "valid", cause: null };
+
 describe("what counts as having looked", () => {
   test("no tool call at all, or only bit's own submit_verdict under any harness's spelling, is not a look", () => {
-    expect(madeOtherToolCall([])).toBe(false);
-    expect(madeOtherToolCall([entry(reply)])).toBe(false);
+    expect(madeOtherToolCall([], true)).toBe(false);
+    expect(madeOtherToolCall([entry(reply)], true)).toBe(false);
     expect(
-      madeOtherToolCall([
-        entry(call("mcp__bit-trun_1__submit_verdict")),
-        entry(call("submit_verdict")),
-      ]),
+      madeOtherToolCall(
+        [
+          entry(call("mcp__bit-trun_1__submit_verdict")),
+          entry(call("submit_verdict")),
+        ],
+        true,
+      ),
     ).toBe(false);
   });
 
   test("a tool search, a proxy read, or a call the harness did not name is", () => {
-    expect(madeOtherToolCall([entry(call("ToolSearch"))])).toBe(true);
+    expect(madeOtherToolCall([entry(call("ToolSearch"))], true)).toBe(true);
     expect(
-      madeOtherToolCall([entry(reply, call("mcp__caido__caido_get_request"))]),
+      madeOtherToolCall(
+        [entry(reply, call("mcp__caido__caido_get_request"))],
+        true,
+      ),
     ).toBe(true);
-    expect(madeOtherToolCall([entry(call("caido_list_requests"))])).toBe(true);
-    expect(madeOtherToolCall([entry(call(undefined))])).toBe(true);
+    expect(madeOtherToolCall([entry(call("caido_list_requests"))], true)).toBe(
+      true,
+    );
+    expect(madeOtherToolCall([entry(call(undefined))], true)).toBe(true);
   });
 
   test("a look in an earlier entry counts, though the newest entry holds only submit_verdict (n1, G1)", () => {
     // Claude Code's ToolSearch is a message of its own, before the verdict call.
     expect(
-      madeOtherToolCall([
-        entry(call("ToolSearch")),
-        entry(reply),
-        entry(call("mcp__bit-trun_1__submit_verdict")),
-      ]),
+      madeOtherToolCall(
+        [
+          entry(call("ToolSearch")),
+          entry(reply),
+          entry(call("mcp__bit-trun_1__submit_verdict")),
+        ],
+        true,
+      ),
     ).toBe(true);
+  });
+});
+
+describe("a tool search counts only for proxy_unreachable (Follow-ups K, fuj R1-L1)", () => {
+  test("Claude Code's ToolSearch and Pi's tool_search are no look for any verdict but proxy_unreachable", () => {
+    for (const tool of ["ToolSearch", "tool_search"]) {
+      expect(madeOtherToolCall([entry(call(tool))], false)).toBe(false);
+      expect(madeOtherToolCall([entry(call(tool))], true)).toBe(true);
+    }
+  });
+
+  test("a proxy read, or a call the harness did not name, is a look either way", () => {
+    expect(
+      madeOtherToolCall(
+        [
+          entry(call("ToolSearch")),
+          entry(call("mcp__caido__caido_get_request")),
+        ],
+        false,
+      ),
+    ).toBe(true);
+    expect(madeOtherToolCall([entry(call(undefined))], false)).toBe(true);
+  });
+
+  test("only couldnt_check with proxy_unreachable lets the search count", () => {
+    expect(searchCounts(unreachable)).toBe(true);
+    expect(searchCounts(valid)).toBe(false);
+    expect(searchCounts({ verdict: "dismissed", cause: null })).toBe(false);
+    expect(
+      searchCounts({ verdict: "couldnt_check", cause: "request_not_found" }),
+    ).toBe(false);
   });
 });
 
@@ -86,7 +139,10 @@ describe("the guard of one service", () => {
   test("a session that never looked is refused once; the second proxy_unreachable of the run is taken", async () => {
     expect(
       await run(Effect.succeed([entry(reply)]), (lookups) =>
-        Effect.all([lookups.refuse("run-1"), lookups.refuse("run-1")]),
+        Effect.all([
+          lookups.refuse("run-1", unreachable),
+          lookups.refuse("run-1", unreachable),
+        ]),
       ),
     ).toEqual([true, false]);
   });
@@ -94,7 +150,30 @@ describe("the guard of one service", () => {
   test("a session that looked is never refused", async () => {
     expect(
       await run(Effect.succeed([entry(call("ToolSearch"))]), (lookups) =>
-        Effect.all([lookups.refuse("run-1"), lookups.refuse("run-1")]),
+        Effect.all([
+          lookups.refuse("run-1", unreachable),
+          lookups.refuse("run-1", unreachable),
+        ]),
+      ),
+    ).toEqual([false, false]);
+  });
+
+  test("a session that only searched is refused a valid once, and never a proxy_unreachable (Follow-ups K)", async () => {
+    const searched = Effect.succeed([entry(call("ToolSearch"))]);
+    expect(
+      await run(searched, (lookups) =>
+        Effect.all([
+          lookups.refuse("run-1", valid),
+          lookups.refuse("run-1", valid),
+        ]),
+      ),
+    ).toEqual([true, false]);
+    expect(
+      await run(searched, (lookups) =>
+        Effect.all([
+          lookups.refuse("run-1", unreachable),
+          lookups.refuse("run-1", valid),
+        ]),
       ),
     ).toEqual([false, false]);
   });
@@ -104,7 +183,7 @@ describe("the guard of one service", () => {
       await run(Effect.succeed([]), (lookups, given) =>
         Effect.andThen(
           Deferred.succeed(given, undefined),
-          Effect.all([lookups.refuse("run-1")]),
+          Effect.all([lookups.refuse("run-1", unreachable)]),
         ),
       ),
     ).toEqual([false]);
@@ -122,7 +201,7 @@ describe("the guard of one service", () => {
             cause: undefined,
           }),
         ),
-        (lookups) => Effect.all([lookups.refuse("run-1")]),
+        (lookups) => Effect.all([lookups.refuse("run-1", unreachable)]),
       ),
     ).toEqual([false]);
   });
@@ -131,9 +210,15 @@ describe("the guard of one service", () => {
     // The read yields, so both calls are inside it at once.
     const slow = Effect.as(Effect.sleep("50 millis"), [entry(reply)]);
     const answers = await run(slow, (lookups) =>
-      Effect.all([lookups.refuse("run-1"), lookups.refuse("run-1")], {
-        concurrency: "unbounded",
-      }),
+      Effect.all(
+        [
+          lookups.refuse("run-1", unreachable),
+          lookups.refuse("run-1", unreachable),
+        ],
+        {
+          concurrency: "unbounded",
+        },
+      ),
     );
     expect(answers.filter((refused) => refused)).toHaveLength(1);
   });
@@ -154,7 +239,10 @@ describe("the guard of one service", () => {
               given,
             );
             return yield* Effect.all(
-              [lookups.refuse("run-1"), lookups.refuse("run-1")],
+              [
+                lookups.refuse("run-1", unreachable),
+                lookups.refuse("run-1", unreachable),
+              ],
               { concurrency: "unbounded" },
             );
           }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, budget)),
@@ -170,7 +258,9 @@ describe("the guard of one service", () => {
         const lookups = makeProxyLookups();
         const given = yield* Deferred.make<void>();
         yield* lookups.watch("run-1", Effect.never, given);
-        const fiber = yield* Effect.forkChild(lookups.refuse("run-1"));
+        const fiber = yield* Effect.forkChild(
+          lookups.refuse("run-1", unreachable),
+        );
         yield* TestClock.adjust("2999 millis");
         const before = fiber.pollUnsafe();
         yield* TestClock.adjust("1 millis");
@@ -185,9 +275,9 @@ describe("the guard of one service", () => {
     expect(
       await run(Effect.succeed([]), (lookups) =>
         Effect.gen(function* () {
-          const other = yield* lookups.refuse("run-2");
+          const other = yield* lookups.refuse("run-2", unreachable);
           yield* lookups.forget("run-1");
-          return [other, yield* lookups.refuse("run-1")];
+          return [other, yield* lookups.refuse("run-1", unreachable)];
         }),
       ),
     ).toEqual([false, false]);

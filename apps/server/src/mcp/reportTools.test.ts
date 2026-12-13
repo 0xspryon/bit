@@ -33,7 +33,7 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { ReportReview, noReportReview } from "../run/reportReviewApi";
 import { Triage, noTriage } from "../run/triageApi";
-import { PROXY_NOT_LOOKED_UP } from "../run/proxyLookup";
+import { PROXY_NOT_LOOKED_UP, type VerdictAsked } from "../run/proxyLookup";
 import { McpCredentials } from "./credentials";
 import { McpCallCounter } from "./server";
 
@@ -62,6 +62,8 @@ const awaited: string[] = [];
 const reviewVerdicts: string[] = [];
 const triageVerdicts: string[] = [];
 const reviewLookups: string[] = [];
+/** The verdict each of those asks named (Follow-ups K). */
+const reviewAsked: VerdictAsked[] = [];
 /** The report runs whose session made no call but bit's own: each refused once. */
 const reviewNotLookedUp = new Set<string>();
 
@@ -92,9 +94,10 @@ const standIn = Layer.succeed(
         reviewVerdicts.push(runId);
       }),
     // Follow-ups F, A: a report triager's guard is asked of the review service.
-    proxyNotLookedUp: (runId) =>
+    proxyNotLookedUp: (runId, asked) =>
       Effect.sync(() => {
         reviewLookups.push(runId);
+        reviewAsked.push(asked);
         return reviewNotLookedUp.delete(runId);
       }),
   }),
@@ -568,6 +571,56 @@ describe("a report triager's verdict from a session that never looked (Follow-up
     expect(reviewLookups).toEqual([
       "rrun_lookup_dismissed",
       "rrun_lookup_dismissed",
+    ]);
+  });
+  test("a valid from a session that never looked is refused the same way, and the guard is told it is a valid (fuj R1-n2; Follow-ups K)", async () => {
+    raw(
+      `UPDATE report_runs SET ended_at = 1 WHERE report_id = ? AND ended_at IS NULL`,
+      "rpt_a",
+    );
+    raw(
+      `UPDATE report_submissions SET state = 'received' WHERE id = ?`,
+      "rpt_a",
+    );
+    await openRun("rrun_lookup_valid", "rpt_a", "triage");
+    reviewLookups.length = 0;
+    reviewAsked.length = 0;
+    reviewNotLookedUp.add("rrun_lookup_valid");
+    const token = await runtime.runPromise(
+      Effect.flatMap(McpCredentials, (credentials) =>
+        credentials.issue({
+          _tag: "triager",
+          targetId: TARGET,
+          triageId: "rpt_a",
+          runId: "rrun_lookup_valid",
+        }),
+      ).pipe(
+        Scope.provide(grants),
+        Effect.map((issued) => Redacted.value(issued.token)),
+      ),
+    );
+    const verdict = {
+      observation_id: "rpt_a",
+      verdict: "valid",
+      reason: "185 shows invoice 2 to the second account",
+    };
+    const refused = await call(triagerUrl, token, "submit_verdict", verdict);
+    expect(refused.isError).toBe(true);
+    expect(refused.data["detail"]).toBe(PROXY_NOT_LOOKED_UP);
+    expect(
+      (
+        await onStore((observations) =>
+          observations.reportRun("rrun_lookup_valid"),
+        )
+      )?.verdict ?? null,
+    ).toBeNull();
+    const taken = await call(triagerUrl, token, "submit_verdict", verdict);
+    expect(taken.isError).toBe(false);
+    expect(taken.data).toMatchObject({ verdict: "valid" });
+    expect(reviewLookups).toEqual(["rrun_lookup_valid", "rrun_lookup_valid"]);
+    expect(reviewAsked).toEqual([
+      { verdict: "valid", cause: null },
+      { verdict: "valid", cause: null },
     ]);
   });
 });

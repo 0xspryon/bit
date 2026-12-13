@@ -10,7 +10,8 @@
  *
  * So the first such verdict from a session that made **no tool call but bit's own** is
  * refused, once, with a line telling it to look its proxy tools up first. What counts as
- * looking is any other call — a tool search, a proxy read, anything — read from the
+ * looking is any other call — a proxy read, anything, and a tool search only where the rule
+ * below allows it — read from the
  * session's own messages ({@link AgentHarness.messages}), which is the one view of the
  * session both triage services already hold while its verdict call is in flight. The guard
  * is harness-neutral: a Pi triager whose proxy tools are listed outright passes it as soon
@@ -34,6 +35,15 @@
  * messages read, at most {@link MESSAGES_READ_TIMEOUT}, on each run's first verdict — and is
  * taken at once.
  *
+ * **A tool search is a look only for `proxy_unreachable`** (Follow-ups K, fuj R1-L1). The
+ * harness's own tool search — Claude Code's `ToolSearch`, Pi's `tool_search` — lists tools and
+ * reads no evidence. Nearly every Claude Code triager calls it first, because the proxy's tools
+ * are deferred, so counting it let a triager that searched and then answered `valid` or
+ * `dismissed` unread through. For those, and for `request_not_found`, which says the history
+ * was read, it no longer counts. For `proxy_unreachable` it still does: a triager that searched
+ * and found nothing may say so. Only the harnesses' tool names appear here; bit's code names no
+ * proxy tool.
+ *
  * The run's one question is marked as asked in the same step that finds it unasked, before
  * anything that can yield — the check of a taken verdict, then the read of its messages —
  * so two verdict calls of one run that arrive together cannot both be refused,
@@ -41,6 +51,7 @@
  * question asked and is taken (Follow-ups F review 1, L1; Follow-ups G review 1, R1-L1). A
  * read that fails or is slow spends that question too; the guard does not ask again.
  */
+import type { TriagerCause, TriageVerdict } from "@bit/contracts";
 import { Deferred, Duration, Effect, Option } from "effect";
 
 import type { HarnessFailure, MessageEntry } from "../harness/agentHarness";
@@ -55,16 +66,42 @@ export const PROXY_NOT_LOOKED_UP =
 /** bit's own tool on a triager's endpoint: a call to it is not a look at the proxy. */
 const OWN_TOOL = "submit_verdict";
 
+/** The harnesses' own tool search: Claude Code's `ToolSearch`, Pi's `tool_search`. */
+const HARNESS_TOOL_SEARCH: ReadonlySet<string> = new Set([
+  "ToolSearch",
+  "tool_search",
+]);
+
+/** What a verdict call answers, as far as the guard asks. */
+export interface VerdictAsked {
+  readonly verdict: TriageVerdict;
+  readonly cause: TriagerCause | null;
+}
+
 /**
- * Whether a session's messages hold a tool call other than bit's own. A call the harness did
- * not name counts: it was a call, and refusing on a missing name would be the guard's error.
+ * Whether a tool search counts as having looked, for this verdict: only for
+ * `proxy_unreachable`, which a triager that searched and found nothing may give. Every other
+ * verdict rests on the cited requests as read.
  */
-export const madeOtherToolCall = (messages: readonly MessageEntry[]): boolean =>
+export const searchCounts = (asked: VerdictAsked): boolean =>
+  asked.verdict === "couldnt_check" && asked.cause === "proxy_unreachable";
+
+/**
+ * Whether a session's messages hold a tool call other than bit's own — and other than the
+ * harness's tool search, unless `search` says it counts. A call the harness did not name
+ * counts: it was a call, and refusing on a missing name would be the guard's error.
+ */
+export const madeOtherToolCall = (
+  messages: readonly MessageEntry[],
+  search: boolean,
+): boolean =>
   messages.some((entry) =>
     entry.parts.some(
       (part) =>
         part._tag === "toolCall" &&
-        (part.tool === undefined || !part.tool.endsWith(OWN_TOOL)),
+        (part.tool === undefined ||
+          (!part.tool.endsWith(OWN_TOOL) &&
+            (search || !HARNESS_TOOL_SEARCH.has(part.tool)))),
     ),
   );
 
@@ -87,9 +124,13 @@ export interface ProxyLookups {
   readonly forget: (runId: string) => Effect.Effect<void>;
   /**
    * Whether this run's verdict is to be refused now: its first verdict call, of any kind,
-   * from a session that made no call but bit's own, before any verdict of the run was taken.
+   * from a session that made no call but bit's own (and, but for `proxy_unreachable`, its
+   * harness's tool search), before any verdict of the run was taken.
    */
-  readonly refuse: (runId: string) => Effect.Effect<boolean>;
+  readonly refuse: (
+    runId: string,
+    asked: VerdictAsked,
+  ) => Effect.Effect<boolean>;
 }
 
 export const makeProxyLookups = (): ProxyLookups => {
@@ -103,7 +144,7 @@ export const makeProxyLookups = (): ProxyLookups => {
       Effect.sync(() => {
         runs.delete(runId);
       }),
-    refuse: (runId) =>
+    refuse: (runId, asked) =>
       Effect.gen(function* () {
         const run = runs.get(runId);
         if (run === undefined || run.asked) return false;
@@ -116,7 +157,10 @@ export const makeProxyLookups = (): ProxyLookups => {
           Effect.timeoutOption(MESSAGES_READ_TIMEOUT),
           Effect.orElseSucceed(() => Option.none()),
         );
-        return Option.isSome(messages) && !madeOtherToolCall(messages.value);
+        return (
+          Option.isSome(messages) &&
+          !madeOtherToolCall(messages.value, searchCounts(asked))
+        );
       }),
   };
 };

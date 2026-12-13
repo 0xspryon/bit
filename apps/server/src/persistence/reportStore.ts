@@ -210,7 +210,6 @@ export interface StoredReport {
   readonly findingId: string | null;
   readonly settledAt: number | null;
   readonly toldAt: number | null;
-  readonly noticeSentAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -435,7 +434,6 @@ interface ReportRow {
   readonly finding_id: string | null;
   readonly settled_at: number | null;
   readonly told_at: number | null;
-  readonly notice_sent_at: number | null;
   readonly created_at: number;
   readonly updated_at: number;
 }
@@ -467,7 +465,6 @@ const reportOf = (row: ReportRow): StoredReport => ({
   findingId: row.finding_id,
   settledAt: row.settled_at,
   toldAt: row.told_at,
-  noticeSentAt: row.notice_sent_at,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });

@@ -70,54 +70,8 @@ import { inBrackets } from "../run/sentences";
 
 type Store = ObservationStore["Service"];
 
-/** What {@link handedTo} reads of an attempt. */
-type HandedAttempt = Pick<
-  AttemptRow,
-  | "id"
-  | "chain_run"
-  | "chain_index"
-  | "resumed_from"
-  | "start_refusal"
-  | "started_at"
->;
-
-/**
- * The attempt whose worker was handed a sent-back report, or null when no worker has been
- * (F6b-2 review 1, M3): what the goal page may say of "the next worker".
- *
- * A hand-off names the returned and dismissed reports of the session it comes from
- * (`handoffFrom` in the supervisor), and only a hand-off does: the chain moving on to its
- * next worker, or Resume in another worker… . A fresh run — Run this intent, or the first
- * one after Reopen — gets no hand-off, so its worker is told nothing, and the page must not
- * promise that it is.
- */
-const handedTo = (
-  report: Pick<StoredReport, "attemptId" | "settledAt" | "updatedAt">,
-  attempts: readonly HandedAttempt[],
-): NonNullable<IntentReportView["toldAttempt"]> | null => {
-  const at = attempts.findIndex((row) => row.id === report.attemptId);
-  const from = attempts[at];
-  if (from === undefined) return null;
-  const sentBackAt = report.settledAt ?? report.updatedAt;
-  for (let index = at + 1; index < attempts.length; index += 1) {
-    const later = attempts[index];
-    if (later === undefined || later.start_refusal !== null) continue;
-    const handed =
-      later.resumed_from === from.id ||
-      (later.resumed_from === null &&
-        from.chain_run !== null &&
-        later.chain_run === from.chain_run &&
-        (later.chain_index ?? 0) > (from.chain_index ?? 0));
-    // Handed before the report was sent back, it was not told of it.
-    if (handed && later.started_at >= sentBackAt)
-      return {
-        attemptId: later.id,
-        number: index + 1,
-        chainIndex: later.chain_index,
-      };
-  }
-  return null;
-};
+/** What a report's view reads of an attempt: where it stands in the intent's list. */
+type ToldAttempt = Pick<AttemptRow, "id" | "chain_index">;
 
 /**
  * An intent's reports as the goal page carries them (findings loop F6b-2, A9b K3–K3c), in
@@ -127,8 +81,8 @@ const handedTo = (
  */
 export const intentReportViews = (
   reports: readonly StoredReport[],
-  /** The intent's attempts, oldest first: who was handed a sent-back report. */
-  attempts: readonly HandedAttempt[] = [],
+  /** The intent's attempts, oldest first: which one was told a sent-back report. */
+  attempts: readonly ToldAttempt[] = [],
   /** The verdicts bit owed or owes on them (findings loop F6c). */
   wakes: readonly ReportWake[] = [],
 ): IntentReportView[] => {
@@ -142,8 +96,7 @@ export const intentReportViews = (
     /*
      * Who was told (F6c): the attempt the verdict's wake was delivered to — its own
      * worker's wait, the parked session bit reopened, or a fresh worker — or nobody yet,
-     * and then it is owed to the intent's next worker. A report settled before F6c has no
-     * wake, and reads as it did: by the hand-off that named it.
+     * and then it is owed to the intent's next worker.
      */
     const wake = wakes.find((each) => each.reportId === report.reportId);
     const toldAt =
@@ -151,21 +104,17 @@ export const intentReportViews = (
         ? -1
         : attempts.findIndex((row) => row.id === wake.deliveredTo);
     const told =
-      wake === undefined
-        ? handedTo(report, attempts)
-        : wake.deliveredTo === null || wake.deliveredBy === null
-          ? null
-          : {
-              attemptId: wake.deliveredTo,
-              number: toldAt + 1,
-              chainIndex: attempts[toldAt]?.chain_index ?? null,
-              by: wake.deliveredBy,
-            };
+      wake?.deliveredTo == null || wake.deliveredBy === null
+        ? null
+        : {
+            attemptId: wake.deliveredTo,
+            number: toldAt + 1,
+            chainIndex: attempts[toldAt]?.chain_index ?? null,
+            by: wake.deliveredBy,
+          };
     return {
       ...(sentBack ? { toldAttempt: told } : {}),
-      ...(sentBack && wake !== undefined && wake.deliveredTo === null
-        ? { verdictOwed: true as const }
-        : {}),
+      ...(sentBack && told === null ? { verdictOwed: true as const } : {}),
       reportId: report.reportId,
       attemptId: report.attemptId,
       state: report.state,
