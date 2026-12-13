@@ -78,6 +78,20 @@ The ones most often set: `HUNT_ROOT` (the fleet directory, default `.runtime/hun
 startup reconciliation). There is no in-memory mode: the layout is a filesystem
 guarantee, and an in-memory fleet would be a different thing wearing the same name.
 
+### The proxy's MCP
+
+bit registers no proxy and never talks to one. Workers send their test requests, and
+triagers read the cited ones, through the proxy MCP server you register with each harness
+instance. A triager ties each cited request to an account by its session headers, so
+**those headers must reach it unredacted**. If your proxy's MCP redacts session headers
+(`Cookie`, `Authorization`, `Set-Cookie`), every claim that rests on an account comes back
+_Couldn't check · no proxy access_, and its report waits for you.
+
+Caido's MCP is the example: it shows them only with `CAIDO_ALLOW_SENSITIVE_HEADERS=1`. bit
+puts that variable in the environment of every MCP server a harness starts, unless you
+export another value. An MCP server you run yourself, such as one served over HTTP, never
+sees it and must set it itself.
+
 ## Persistence
 
 ```

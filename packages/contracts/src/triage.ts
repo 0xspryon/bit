@@ -159,7 +159,8 @@ export type TriagerCause = typeof TriagerCause.Type;
 /** Each cause as a chip says it. */
 export const TRIAGE_CAUSE_LABELS: Readonly<Record<TriageCause, string>> = {
   // Either way in (Follow-ups E review 1, M1-2): no proxy MCP server registered for the
-  // triager's instance — no triager starts — or one registered that did not answer.
+  // triager's instance — no triager starts — or one registered that did not answer, or hid
+  // the session headers a claim's account is told by (Follow-ups J, F-I4).
   proxy_unreachable: "No proxy access",
   request_not_found: "Cited request not found",
   timed_out: "Timed out",
@@ -169,7 +170,7 @@ export const TRIAGE_CAUSE_LABELS: Readonly<Record<TriageCause, string>> = {
 /** Each cause as the card's first sentence says it. */
 export const TRIAGE_CAUSE_SENTENCES: Readonly<Record<TriageCause, string>> = {
   proxy_unreachable:
-    "Could not be checked: the triager had no proxy access — no proxy MCP server is registered for its instance, or the one registered did not answer.",
+    "Could not be checked: the triager had no proxy access — no proxy MCP server is registered for its instance, or the one registered did not answer or hid the session headers.",
   request_not_found:
     "Could not be checked: a cited request is not in the proxy's history.",
   timed_out: "Could not be checked: the triager timed out.",

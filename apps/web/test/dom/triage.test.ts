@@ -378,7 +378,7 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
     );
     // The worker that recorded it has ended: the sentence says nothing waits on it.
     expect(text(card()?.querySelector(".why") ?? null)).toBe(
-      "Could not be checked: the triager had no proxy access — no proxy MCP server is registered for its instance, or the one registered did not answer. The worker has finished. Re-triage, or decide yourself.",
+      "Could not be checked: the triager had no proxy access — no proxy MCP server is registered for its instance, or the one registered did not answer or hid the session headers. The worker has finished. Re-triage, or decide yourself.",
     );
     expect(text(card()?.querySelector(".claim") ?? null)).toBe(
       "Account A can read account B's invoice by its id.",
