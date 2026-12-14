@@ -1342,51 +1342,18 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
     }
   });
 
-  test("one that only ran its harness's tool search is refused a valid once, and not a proxy_unreachable (Follow-ups K)", async () => {
-    const searched = () =>
-      world({
-        scripts: [{ _tag: "hang" }],
-        messages: [
-          {
-            type: "assistant",
-            text: "",
-            error: undefined,
-            model: undefined,
-            at: undefined,
-            parts: [
-              {
-                _tag: "toolCall",
-                callId: "c1",
-                tool: "tool_search",
-                input: '{"query":"caido"}',
-              },
-            ],
-          },
-        ],
-      });
-    for (const [asked, answers] of [
-      [{ verdict: "valid", cause: null }, [true, false]],
-      [
-        { verdict: "couldnt_check", cause: "proxy_unreachable" },
-        [false, false],
-      ],
-    ] as const) {
-      const each = searched();
-      try {
-        await each.ready;
-        await each.submitted(each.report("op-1"));
-        await eventually(() => each.bearers.size === 1);
-        expect(await twice(each, asked)).toEqual([...answers]);
-      } finally {
-        await each.runtime.dispose();
-      }
-    }
-  });
-
-  test("one that read a request through the proxy is not refused", async () => {
-    const each = world({
+  /** A check whose session holds these calls, each answered as given. */
+  const session = (
+    ...calls: readonly {
+      readonly tool: string;
+      readonly input: string;
+      readonly output?: string;
+      readonly failed?: boolean;
+    }[]
+  ) =>
+    world({
       scripts: [{ _tag: "hang" }],
-      messages: [
+      messages: calls.flatMap((call, index) => [
         {
           type: "assistant",
           text: "",
@@ -1395,22 +1362,90 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
           at: undefined,
           parts: [
             {
-              _tag: "toolCall",
-              callId: "c1",
-              tool: "mcp__caido__caido_get_request",
-              input: '{"id":"185"}',
+              _tag: "toolCall" as const,
+              callId: `c${String(index)}`,
+              tool: call.tool,
+              input: call.input,
             },
           ],
         },
-      ],
+        {
+          type: "user",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolResult" as const,
+              callId: `c${String(index)}`,
+              tool: undefined,
+              output: call.output ?? "{}",
+              failed: call.failed ?? false,
+            },
+          ],
+        },
+      ]),
     });
+
+  const asks = async (each: ReturnType<typeof world>, asked?: VerdictAsked) => {
     try {
       await each.ready;
       await each.submitted(each.report("op-1"));
       await eventually(() => each.bearers.size === 1);
-      expect(await twice(each)).toEqual([false, false]);
+      return await twice(each, asked);
     } finally {
       await each.runtime.dispose();
     }
+  };
+
+  const valid: VerdictAsked = { verdict: "valid", cause: null };
+
+  test("one that only ran its harness's tool search is refused a valid once, and not a proxy_unreachable (Follow-ups K)", async () => {
+    const search = { tool: "tool_search", input: '{"query":"caido"}' };
+    expect(await asks(session(search), valid)).toEqual([true, false]);
+    expect(await asks(session(search))).toEqual([false, false]);
+  });
+
+  test("one that read the report's cited request through the proxy is not refused", async () => {
+    // The report cites 185.
+    expect(
+      await asks(
+        session({
+          tool: "mcp__caido__caido_get_request",
+          input: '{"ids":["185"]}',
+        }),
+        valid,
+      ),
+    ).toEqual([false, false]);
+  });
+
+  test("one that read only its own folder, or whose proxy read was denied, is refused a valid once (Follow-ups L, F-K2)", async () => {
+    // Claude Code's Read of report.md and of a proof named for the request is no look:
+    // neither is an MCP tool, and the proof's name does not carry 185 as a token.
+    expect(
+      await asks(
+        session(
+          { tool: "Read", input: '{"file_path":"report.md"}' },
+          {
+            tool: "Read",
+            input: '{"file_path":"proofs/185.txt"}',
+            output: "GET /invoices/2 (185)",
+          },
+        ),
+        valid,
+      ),
+    ).toEqual([true, false]);
+    expect(
+      await asks(
+        session({
+          tool: "mcp__caido__caido_get_request",
+          input: '{"ids":["185"]}',
+          output: "Permission denied",
+          failed: true,
+        }),
+        valid,
+      ),
+    ).toEqual([true, false]);
   });
 });
