@@ -305,7 +305,7 @@ export const AgentSessionView = Schema.Struct({
       verdict: Schema.NullOr(TriageVerdict),
       /** Why the claim was left unchecked, for a run without a `valid` or `dismissed`. */
       cause: Schema.NullOr(TriageCause),
-      /** Which dismissal of the claim this was (1–3), for one dismissed in its call. */
+      /** Which dismissal in its attempt this was (1–3), for one dismissed in its call. */
       dismissal: Schema.NullOr(Schema.Int),
       /** Which run of the claim this is, and how many it has had: "run 2 of 3". */
       run: Schema.Int,

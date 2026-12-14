@@ -114,7 +114,7 @@ describe("the inconclusive reasons (contract)", () => {
       "  precondition_unreachable — the state the test needs could not be set up or reached",
       "  tooling_failure — a tool, proxy or the environment failed; nothing was learned about the target",
       "  out_of_time — the attempt ended before the test could finish",
-      "  triage_dismissed — the triager dismissed this claim as a positive three times: the stored requests do not show it",
+      "  triage_dismissed — the triager dismissed the attempt's positives three times: the stored requests do not show them",
       "  constraint_prohibited — an approved constraint forbids what the test needs",
       "  other — none of the above; the free text must say what",
     ]);

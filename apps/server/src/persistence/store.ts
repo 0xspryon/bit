@@ -36,6 +36,7 @@
 import {
   MAX_TRIAGE_DISMISSALS,
   RecordObservationInput as RecordObservationInputSchema,
+  RESULT_CLAIM_KEY_PREFIX,
   TRIAGE_STRIKES_REFUSAL,
   TRIAGE_VALID_DETAIL,
   resultClaimKey,
@@ -4852,9 +4853,15 @@ const makeStore = Effect.fnUntraced(function* () {
   });
 
   /**
-   * The attempt a dismissal counts under, and its count for one claim: the attempt that
-   * opened the harness session — an attempt that reopened it (`continues_attempt_id`)
-   * counts onto the same row, so the count survives a Resume. Transaction-local.
+   * The attempt a dismissal counts under, and its count: the attempt that opened the
+   * harness session — an attempt that reopened it (`continues_attempt_id`) counts onto the
+   * same rows, so the count survives a Resume. Transaction-local.
+   *
+   * A result's count is its own key's. An observation's is the sum over **every**
+   * observation key of the attempt (Follow-ups L, fui R1-p1): what a positive is about is
+   * the attempt's intent, and a reworded claim is the same claim more often than not, so a
+   * count per wording let a worker start again at "1 of 3" by rewording. The rows stay per
+   * wording, so the sum also counts what an attempt was dismissed before this rule.
    */
   const dismissalCount = Effect.fnUntraced(function* (
     attemptId: string,
@@ -4862,12 +4869,18 @@ const makeStore = Effect.fnUntraced(function* () {
   ) {
     const chain = yield* sessionAttempts(attemptId);
     const root = chain.at(-1) ?? attemptId;
-    const counts = yield* sql<{
-      count: number;
-    }>`SELECT count FROM triage_dismissals
-        WHERE attempt_id = ${root} AND claim_key = ${claimKey}`.pipe(
-      Effect.mapError(asDatabaseError("transaction")),
-    );
+    const counts = yield* (
+      claimKey.startsWith(RESULT_CLAIM_KEY_PREFIX)
+        ? sql<{
+            count: number;
+          }>`SELECT count FROM triage_dismissals
+              WHERE attempt_id = ${root} AND claim_key = ${claimKey}`
+        : sql<{
+            count: number;
+          }>`SELECT coalesce(sum(count), 0) AS count FROM triage_dismissals
+              WHERE attempt_id = ${root}
+                AND substr(claim_key, 1, ${RESULT_CLAIM_KEY_PREFIX.length}) <> ${RESULT_CLAIM_KEY_PREFIX}`
+    ).pipe(Effect.mapError(asDatabaseError("transaction")));
     return { root, chain, count: Number(counts[0]?.count ?? 0) };
   });
 

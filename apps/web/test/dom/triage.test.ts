@@ -615,21 +615,86 @@ describe("an attempt's triage records (A9b K7)", () => {
           `${each.getAttribute("data-status") ?? ""}|${text(each.querySelector(".n"))}|${text(each.querySelector(".verdict"))}|${text(each.querySelector(".of"))}|${text(each.querySelector(".reason"))}`,
       ),
     ).toEqual([
-      "dismissed|1|Triage · dismissed|1 of 3|Triager: Request 6204 was sent with bob's own session.",
-      "dismissed|2|Triage · dismissed|2 of 3|Triager: The response body is alice's own invoice.",
+      "dismissed|1|Triage · dismissed|1 of 3 in this attempt|Triager: Request 6204 was sent with bob's own session.",
+      "dismissed|2|Triage · dismissed|2 of 3 in this attempt|Triager: The response body is alice's own invoice.",
       "pending|3|Triage · pending · no proxy access||Triager: The proxy MCP did not answer.",
     ]);
     expect(
       [...(records?.querySelectorAll(".next") ?? [])].map((each) => text(each)),
     ).toEqual([
-      "Worker 1 fixed its evidence and resubmitted.",
-      "Worker 1 fixed its evidence and resubmitted.",
+      // Reworded each time: bit cannot say the worker fixed anything (Follow-ups L, fui R1-p1).
+      "Worker 1 then sent a claim worded differently.",
+      "Worker 1 then sent a claim worded differently.",
     ]);
     expect(text(records?.querySelector(".rule") ?? null)).toBe(
-      "A worker may fix its evidence up to 3 times. After a third dismissal the worker records it as Inconclusive · triage dismissed and carries on.",
+      "A worker may have up to 3 positives dismissed in one attempt, however each claim is worded. After a third dismissal the worker records the claim as Inconclusive · triage dismissed and carries on.",
     );
     // Open, since there is something to read: a dismissal, and a pending one.
     expect((records as HTMLDetailsElement).open).toBe(true);
+  });
+
+  test("the same claim sent again says so, and whether it cited the same requests; a result's dismissal is counted apart (Follow-ups L, fui R1-p1)", async () => {
+    const SAME = triageView({
+      ...DISMISSED_1,
+      triageId: "tri_11",
+      testedClaim: "Alice can read Bob's invoice.",
+    });
+    const SAME_AGAIN = triageView({
+      ...SAME,
+      triageId: "tri_12",
+      dismissal: 2,
+      testedClaim: "alice can read bob's  invoice",
+    });
+    const OTHER_REQUESTS = triageView({
+      ...SAME,
+      triageId: "tri_13",
+      status: "valid",
+      dismissal: null,
+      requests: [{ caidoId: "7001", kind: "sent", whyNotReplayed: null }],
+    });
+    const RESULT = triageView({
+      ...DISMISSED_1,
+      triageId: "tri_14",
+      subject: "result",
+      dismissal: 1,
+    });
+    await openGoal("int_1", (fake) => {
+      fake.onIntents = () =>
+        ok({
+          intents: [
+            intentView({
+              intentId: "int_1",
+              question: "Can one tenant read another's invoice?",
+              status: "open",
+              attempts: 1,
+              attemptList: [
+                attempt({
+                  triage: [SAME, SAME_AGAIN, OTHER_REQUESTS, RESULT],
+                }),
+              ],
+            }),
+            CHECKING,
+          ],
+        });
+    });
+    const records = document.querySelector(
+      'li[data-attempt="att_1"] [data-triage-records]',
+    );
+    expect(
+      [...(records?.querySelectorAll(".record .of") ?? [])].map((each) =>
+        text(each),
+      ),
+    ).toEqual([
+      "1 of 3 in this attempt",
+      "2 of 3 in this attempt",
+      "1 of 3 for the result",
+    ]);
+    expect(
+      [...(records?.querySelectorAll(".next") ?? [])].map((each) => text(each)),
+    ).toEqual([
+      "Worker 1 sent this claim again, citing the same requests.",
+      "Worker 1 sent this claim again, citing other requests.",
+    ]);
   });
 
   test("a dismissed positive is under its attempt and not among the observations, which show the cited requests and the triage state", async () => {

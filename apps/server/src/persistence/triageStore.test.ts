@@ -157,12 +157,20 @@ const eventKinds = (store: Store, prefix: string) =>
   );
 
 /** A claim begun, as `started`. */
-const begin = (store: Store, caller: AttemptCaller, operationId: string) =>
-  Effect.map(store.beginTriage(caller, positive(operationId)), (begun) => {
-    if (begun._tag !== "started")
-      throw new Error(`expected a started claim, got ${begun._tag}`);
-    return begun.triageId;
-  });
+const begin = (
+  store: Store,
+  caller: AttemptCaller,
+  operationId: string,
+  over: Record<string, unknown> = {},
+) =>
+  Effect.map(
+    store.beginTriage(caller, positive(operationId, over)),
+    (begun) => {
+      if (begun._tag !== "started")
+        throw new Error(`expected a started claim, got ${begun._tag}`);
+      return begun.triageId;
+    },
+  );
 
 describe("a positive's claim is persisted as triage running, and nothing else", () => {
   test("no observation, no observation sequence and no observation.recorded: only the claim's row and its own event", async () => {
@@ -413,39 +421,46 @@ describe("what a running claim's triage comes to, written once", () => {
     expect(read.unchecked).toEqual([]);
   });
 
-  test("the third dismissal of one claim is the last: a fourth positive for it is refused outright, and another claim is not", async () => {
+  test("the third dismissal in an attempt is the last, however each claim was worded: a fourth positive is refused outright; the next attempt starts again (Follow-ups L, fui R1-p1)", async () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
         yield* seed(store, "att-1");
+        yield* seed(store, "att-2");
         const caller = callerFor("att-1");
         const dismissals: number[] = [];
-        for (const operationId of ["op-1", "op-2", "op-3"]) {
-          const triageId = yield* begin(store, caller, operationId);
+        // One claim, then reworded, then another: each its own key, all one count.
+        for (const [operationId, testedClaim] of [
+          ["op-1", positive("x").testedClaim],
+          ["op-2", "Alice reads Bob's invoice 5010 with her own session."],
+          ["op-3", "A different claim entirely."],
+        ] as const) {
+          const triageId = yield* begin(store, caller, operationId, {
+            testedClaim,
+          });
           const settled = yield* store.settleTriage(triageId, {
             status: "dismissed",
             reason: `no (${operationId})`,
           });
           if (settled._tag === "dismissed") dismissals.push(settled.dismissal);
         }
-        // The same claim, reworded only in case and punctuation: the same key.
         const fourth = yield* refusalOf(
           store.beginTriage(
             caller,
-            positive("op-4", {
-              testedClaim: positive("x").testedClaim.toUpperCase(),
-            }),
+            positive("op-4", { testedClaim: "Yet another wording." }),
           ),
         );
-        const other = yield* store.beginTriage(
-          caller,
-          positive("op-5", { testedClaim: "A different claim entirely." }),
+        const nextAttempt = yield* store.beginTriage(
+          callerFor("att-2"),
+          positive("op-5"),
         );
         return {
           dismissals,
           fourth,
-          other: other._tag,
-          claims: (yield* store.triagesForAttempt("att-1")).length,
+          nextAttempt: nextAttempt._tag,
+          claims: (yield* store.triagesForAttempt("att-1")).map(
+            (claim) => claim.dismissal,
+          ),
         };
       }),
     );
@@ -455,9 +470,9 @@ describe("what a running claim's triage comes to, written once", () => {
       reason: "invalid",
       detail: TRIAGE_STRIKES_REFUSAL,
     });
-    expect(read.other).toBe("started");
-    // Three dismissed and the other claim: the refused fourth wrote nothing.
-    expect(read.claims).toBe(4);
+    expect(read.nextAttempt).toBe("started");
+    // Three dismissed: the refused fourth wrote nothing.
+    expect(read.claims).toEqual([1, 2, 3]);
   });
 
   test("the count survives a Resume: an attempt that reopened the session counts onto the attempt that opened it", async () => {
