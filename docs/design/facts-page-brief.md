@@ -32,7 +32,7 @@ The properties that drive the design:
 2. **Agents save facts freely; the operator approves them here.** An agent's `register_fact` call
    saves the fact immediately as **pending** and returns at once — nothing waits on the operator.
    A pending fact is shown to no worker or goal agent, including the one that saved it. The
-   **planner** sees pending facts marked *unconfirmed* and may create an exploration intent to check
+   **planner** sees pending facts marked _unconfirmed_ and may create an exploration intent to check
    one; a positive result the triager rules valid approves the fact automatically and links it to
    that intent. A negative or inconclusive check leaves it pending. Otherwise a fact reaches agents
    when the operator approves it on this page.
@@ -76,8 +76,8 @@ In rough priority order:
 ### Declining
 
 The proposing agent is usually gone by the time the operator reviews, so a decline reason is not a
-message to that agent. Its value is that the operator often declines *because they know the true
-fact*: "I measured 20 req/s" is a decline reason and a fact at the same moment. Offer a second action,
+message to that agent. Its value is that the operator often declines _because they know the true
+fact_: "I measured 20 req/s" is a decline reason and a fact at the same moment. Offer a second action,
 **Decline and write a fact…**, that opens the New fact composer with the reason pre-filled — never
 a checkbox, and never create it silently, since many reasons ("too vague", "that's a finding, not a fact") are
 not facts. Declined facts leave the page; the decline is recorded in the Event log. **No declined

@@ -104,7 +104,7 @@ Agreed when it is built:
   the existing SQLite file and driver. No embedding model, no network call per statement, and a
   match you can explain.
 - **No LadybugDB.** If vectors are ever justified, the direction is `sqlite-vec` in the existing
-  database or libSQL/Turso as a *second* store for the corpus only. Facts, attempts, observations
+  database or libSQL/Turso as a _second_ store for the corpus only. Facts, attempts, observations
   and goals do not move.
 - The honest risk that motivated keeping it simple: a silent retrieval miss is indistinguishable
   from "there is nothing recorded about this", and an agent cannot tell those apart.
@@ -140,11 +140,11 @@ retest workflow as an open spike.
 ## 5. Loose ends from the findings loop (2026-11-30)
 
 - **When an inconclusive verification intent closes.** In v1 the finding's verification state stays
-  *inconclusive* and the planner closes the intent by hand. v2: a rule (N inconclusive attempts, or a
+  _inconclusive_ and the planner closes the intent by hand. v2: a rule (N inconclusive attempts, or a
   typed reason that makes more attempts pointless).
 - **A fact that changes while it is being checked.** In v1 a positive fact check approves the fact as
   it stands. v2: record the wording the check ran against; if the operator edited or decided the fact
-  meanwhile, store the result and show *checked an older wording* instead of auto-approving.
+  meanwhile, store the result and show _checked an older wording_ instead of auto-approving.
 - **Read-gate state after a compaction.** The post-compaction message (plan PC) does not tell a
   worker which linked intents it has already read. v2: add it as a contributor, so a compacted
   worker neither re-reads everything nor assumes reads it never made.
@@ -163,7 +163,6 @@ If native compaction is good enough on both harnesses, **retire the injection**:
 contributors, the `after-compaction` brief and the setting, and keep only bit's own reactions (the
 marker, the count, the handoff rule). If it is good enough on one harness only, make the default
 depend on the harness instead.
-
 
 ## 7. Surface tree loose ends (2026-12-02)
 
@@ -189,7 +188,7 @@ observations pulled per node). Idea stage, no plan yet.
   migration that re-hangs existing gRPC assets and their observation rows. Rare in practice; noted
   in `packages/contracts/src/surface.ts` and at the gRPC case of `operationIdentityOf`.
 - **Many hosts: wildcard scopes (ST2 review 3, R1).** The surface tree and its two listings (the
-  briefing's *API structure* and `read_surface`) were designed around a target with one host, or a
+  briefing's _API structure_ and `read_surface`) were designed around a target with one host, or a
   few. A wildcard scope (`*.example.com`) can give a target hundreds of hosts, and the 150-line cut
   keeps every host, every node an unfinished intent names, and their ancestors, before anything
   else, **outside the cap**. Measured on `7b41103d`: 400 hosts give a 401-line section (16.4 KB) in
@@ -208,12 +207,12 @@ observations pulled per node). Idea stage, no plan yet.
     hosts an intent names needs its own rule.
   - **Planning across hosts:** an intent names nodes on one target; the same weakness on fifty
     sibling hosts is fifty nodes. Whether an intent can name a host pattern is open.
-  Since ST3a (2026-12-03) the listings fall back to hosts only from **76 hosts** that have anything under
-  them, not 150 (ST3a review 1, F2); when built, let hosts that lead to an intent or observation take their
-  line first, and consider moving a collapsed level's count onto its node's own line (S1), which halves
-  what a level costs.
-  When built, page `depth 0` (the host level) with ST3a's `after` cursor (1,000 hosts are 35 KB today).
-  Written up at `STRUCTURE_MAX_LINES` in `apps/server/src/briefing/goalBriefing.ts`.
+    Since ST3a (2026-12-03) the listings fall back to hosts only from **76 hosts** that have anything under
+    them, not 150 (ST3a review 1, F2); when built, let hosts that lead to an intent or observation take their
+    line first, and consider moving a collapsed level's count onto its node's own line (S1), which halves
+    what a level costs.
+    When built, page `depth 0` (the host level) with ST3a's `after` cursor (1,000 hosts are 35 KB today).
+    Written up at `STRUCTURE_MAX_LINES` in `apps/server/src/briefing/goalBriefing.ts`.
 
 ## 8. Verification intents (was findings-loop F7; moved to v2 on 2026-12-02)
 

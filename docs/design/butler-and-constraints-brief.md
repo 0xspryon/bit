@@ -54,15 +54,15 @@ The implementer's open points:
 1. The provenance line prints a raw model id ("worker claude-haiku-4-5") when the model has no label.
 2. Retire and Delete dialogs print each blocked intent's whole question; long ones make the dialog tall.
    Cut, clamp, or expandable?
-3. After the last waiting rule is approved the page stays on the empty *Waiting for you* tab.
-4. *Waiting for you 0* is shown when nothing waits — show the tab at all?
+3. After the last waiting rule is approved the page stays on the empty _Waiting for you_ tab.
+4. _Waiting for you 0_ is shown when nothing waits — show the tab at all?
 5. The "N more are with their goal's butler" aside on the Approved tab: place and wording.
 6. The duplicate card's side-by-side layout stacks at 768 px.
 7. The node field's choice list (whole target first, then up to eight matching paths) and its empty
    state.
 8. On the attempt page, the end panel's "Blocked by "…" · Constraints" line.
 
-Also from ST3b-2's review (N2): an *Edit and approve* in progress disappears without a word when another
+Also from ST3b-2's review (N2): an _Edit and approve_ in progress disappears without a word when another
 tab approves the same rule first (the card goes in about a second; the typed words are lost). What should
 the operator see?
 
@@ -80,9 +80,9 @@ one-line meta.
 ## 6. To design before it is built: Stop butler
 
 The operator decided (2026-12-03) that a hung butler gets a **stop of its own**, not a time limit:
-*Stop butler* ends the butler's stage only; the round carries on to its creative stages as a round whose
-butler did not finish. *Stop round* stays as it is. ST3c builds it on the running Butler step with a one-line confirmation, as a placeholder. Where does *Stop butler* live — on the running
-Butler step, beside *Stop round*, or both — and how does a confirmation (if any) say that the round goes
+_Stop butler_ ends the butler's stage only; the round carries on to its creative stages as a round whose
+butler did not finish. _Stop round_ stays as it is. ST3c builds it on the running Butler step with a one-line confirmation, as a placeholder. Where does _Stop butler_ live — on the running
+Butler step, beside _Stop round_, or both — and how does a confirmation (if any) say that the round goes
 on?
 
 ## 7. Next, for ST4: the node picker
@@ -97,7 +97,7 @@ time allows.
 
 ST4 is built; review these as they are (screenshots in `bit_evidence/surface-st4/shots/`):
 
-1. **The contradicted mark** on a fact: an agent's reason can run four lines and is shown whole. *Keep as is*
+1. **The contradicted mark** on a fact: an agent's reason can run four lines and is shown whole. _Keep as is_
    sits at the right at 1280 px and wraps under the hint at 768 px.
 2. **Node headings** on the Facts page: the mono path plus "· and everything under it"; "Whole target" in the
    same style.

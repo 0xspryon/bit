@@ -35,9 +35,9 @@ candidate — see §3).
 
 1. **Scan what has been found** on this target: 0–30 findings, typically under ten.
 2. **See what needs them.** Three things do, and they should be findable without opening each row:
-   - the reviewer flagged the report *needs your attention*;
+   - the reviewer flagged the report _needs your attention_;
    - the report is stale;
-   - the last verification came back *not reproduced* or *inconclusive*.
+   - the last verification came back _not reproduced_ or _inconclusive_.
 3. **Open a finding** (the finding page).
 4. **Tell withdrawn findings from live ones.** Withdrawn findings stay on the page — agents still
    see them, so the operator must too — but out of the way.
@@ -67,10 +67,10 @@ No actions on the row beyond opening it. Withdraw and Verify live on the finding
 
 ## 6. Copy that has to be right
 
-- **Stale** must not read as "invalid". Suggested: *"Report is behind the finding (written from
-  revision 2, finding is at 4)."*
+- **Stale** must not read as "invalid". Suggested: _"Report is behind the finding (written from
+  revision 2, finding is at 4)."_
 - **Not reproduced** must not read as "fixed". A failed reproduction can mean a changed test
-  condition. Suggested: *"Not reproduced on 30 Nov"* — never "Fixed".
+  condition. Suggested: _"Not reproduced on 30 Nov"_ — never "Fixed".
 - **Withdrawn** shows the operator's reason on hover or in the row's second line.
 
 ## 7. Constraints

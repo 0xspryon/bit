@@ -73,12 +73,12 @@ Target settings gains a **Skills** tab beside Agents. Same header row (folder pa
 ## 7. Copy that has to be right
 
 - The page should teach the "one procedure per skill" rule where a new operator will see it — the
-  empty state and a line under the Worker group heading. Suggested: *"One testable procedure per
+  empty state and a line under the Worker group heading. Suggested: _"One testable procedure per
   skill. The planner picks which of these each intent's workers get, from the name and description
-  alone."*
-- Not offered, role mismatch: *"In `skills/worker/` but its header says `agent_role: planner`. Move
-  the folder or change the header."*
-- File missing: *"Named by 2 open intents. Their workers run without it."*
+  alone."_
+- Not offered, role mismatch: _"In `skills/worker/` but its header says `agent_role: planner`. Move
+  the folder or change the header."_
+- File missing: _"Named by 2 open intents. Their workers run without it."_
 
 ## 8. Constraints
 
