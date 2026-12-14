@@ -74,6 +74,7 @@ import {
 import {
   reportReviewMessage,
   reportTriageMessage,
+  permissionsOn,
   roleSystemPrompt,
   sessionPermissions,
   type ReportCheckInput,
@@ -643,6 +644,8 @@ export const reportReviewLayer = (options?: {
               harnessSessionId: sessionId,
               instanceId: harness.instance.instanceId,
               driver: harness.instance.driver,
+              // What its session is started with below (Follow-ups L, fuh R1-L3).
+              permissions: permissionsOn(role, harness.instance.driver),
               providerId: provenance.providerId,
               modelId: provenance.modelId,
               model,

@@ -12262,6 +12262,7 @@ const makeStore = Effect.fnUntraced(function* () {
     definition_id: Schema.String,
     harness_session_id: Schema.String,
     harness_instance_id: Schema.NullOr(Schema.String),
+    permissions: Schema.NullOr(Schema.String),
     provider_id: Schema.NullOr(Schema.String),
     model_id: Schema.NullOr(Schema.String),
     status: Schema.String,
@@ -12290,6 +12291,7 @@ const makeStore = Effect.fnUntraced(function* () {
                    s.definition_id AS definition_id,
                    s.harness_session_id AS harness_session_id,
                    s.harness_instance_id AS harness_instance_id,
+                   s.permissions AS permissions,
                    s.provider_id AS provider_id, s.model_id AS model_id,
                    s.status AS status, s.started_at AS started_at,
                    s.ended_at AS ended_at,
@@ -12315,6 +12317,7 @@ const makeStore = Effect.fnUntraced(function* () {
                  page.definition_id AS definition_id,
                  page.harness_session_id AS harness_session_id,
                  page.harness_instance_id AS harness_instance_id,
+                 page.permissions AS permissions,
                  page.provider_id AS provider_id, page.model_id AS model_id,
                  page.status AS status, page.started_at AS started_at,
                  page.ended_at AS ended_at, page.round_status AS round_status,
@@ -12349,6 +12352,7 @@ const makeStore = Effect.fnUntraced(function* () {
       definitionId: row.definition_id,
       harnessSessionId: row.harness_session_id,
       harnessInstanceId: row.harness_instance_id,
+      permissions: row.permissions,
       model:
         row.provider_id === null || row.model_id === null
           ? null
@@ -15280,6 +15284,11 @@ export interface StoredStageSession {
   readonly definitionId: string;
   readonly harnessSessionId: string;
   readonly harnessInstanceId: string | null;
+  /**
+   * What the stage's session ran with: its role's `ROLE_PERMISSIONS` entry on its driver,
+   * recorded at its start (Follow-ups L, migration 0058). Null for a stage from before.
+   */
+  readonly permissions: string | null;
   /** `provider/model`, or null when the stage recorded none. */
   readonly model: string | null;
   /** The same two halves apart, for Agent sessions' spelling (`chosenModel`). */

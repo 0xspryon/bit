@@ -1489,6 +1489,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [55, "report_wakes"],
       [56, "drop_report_notice_sent_at"],
       [57, "retire_report_with_operator"],
+      [58, "session_permissions"],
     ]);
     expect(read.goals).toEqual([
       {
@@ -5047,7 +5048,15 @@ describe("0041: a round's butler stage (surface tree ST3b-1)", () => {
     expect(old.butler).toBe("Failure");
     expect(old.rows.length).toBe(3);
 
-    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    // Through 0057: 0058 adds a column to these rows (Follow-ups L).
+    const through0057 = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 58,
+      ),
+    );
+    expect(
+      (await runChain(path, SqliteMigrator.fromRecord(through0057)))._tag,
+    ).toBe("Success");
     const after = await withSql(path, (sql) =>
       Effect.gen(function* () {
         const kept = yield* stageRows(sql);
@@ -6353,6 +6362,72 @@ describe("0057: F6b-2's report_with_operator reason becomes other (Follow-ups K)
           '{"verdict":"inconclusive","inconclusiveReason":"report_with_operator"}',
       },
     ]);
+    expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
+    expect(after.keys).toEqual([]);
+  });
+});
+
+describe("0058: what a check or a planner stage ran with (Follow-ups L, fuh R1-L3)", () => {
+  test("upgrading a 0057 database adds a nullable permissions column to the three tables, leaves every row's value null, and checks what it may hold", async () => {
+    const path = newDatabasePath();
+    const before = Object.fromEntries(
+      Object.entries(MIGRATIONS).filter(
+        ([key]) => Number(key.slice(0, 4)) < 58,
+      ),
+    );
+    expect((await runChain(path, SqliteMigrator.fromRecord(before)))._tag).toBe(
+      "Success",
+    );
+    await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO goals (id, target_id, title, created_at)
+          VALUES ('g-1', 't', 'Goal', 1)`;
+        yield* sql`INSERT INTO planner_rounds (id, goal_id, target_id, status,
+            started_at_sequence, budget, started_at)
+          VALUES ('r-1', 'g-1', 't', 'settled', 0, 5, 1)`;
+        yield* sql`INSERT INTO round_stages (round_id, stage, kind, definition_id,
+            brief, status, harness_session_id, harness_instance_id, started_at)
+          VALUES ('r-1', 1, 'challenger', 'challenger', 'b', 'done', 's-1', 'pi', 1)`;
+      }),
+    );
+    expect((await runChain(path, migrationLoader))._tag).toBe("Success");
+    const after = await withSql(path, (sql) =>
+      Effect.gen(function* () {
+        const columns = (table: string) =>
+          sql.unsafe<{ name: string; type: string; notnull: number }>(
+            `PRAGMA table_info(${table})`,
+          );
+        const bad = yield* Effect.result(
+          sql`UPDATE round_stages SET permissions = 'everything'
+              WHERE round_id = 'r-1'`,
+        );
+        yield* sql`UPDATE round_stages SET permissions = 'reads'
+            WHERE round_id = 'r-1'`;
+        return {
+          triage: (yield* columns("triage_runs")).find(
+            (column) => column.name === "permissions",
+          ),
+          report: (yield* columns("report_runs")).find(
+            (column) => column.name === "permissions",
+          ),
+          stage: (yield* columns("round_stages")).find(
+            (column) => column.name === "permissions",
+          ),
+          bad: bad._tag,
+          stages: yield* sql<{
+            permissions: string | null;
+          }>`SELECT permissions FROM round_stages`,
+          integrity: yield* sql<{
+            integrity_check: string;
+          }>`PRAGMA integrity_check`,
+          keys: yield* sql.unsafe("PRAGMA foreign_key_check"),
+        };
+      }),
+    );
+    for (const column of [after.triage, after.report, after.stage])
+      expect(column).toMatchObject({ type: "TEXT", notnull: 0 });
+    expect(after.bad).toBe("Failure");
+    expect(after.stages).toEqual([{ permissions: "reads" }]);
     expect(after.integrity).toEqual([{ integrity_check: "ok" }]);
     expect(after.keys).toEqual([]);
   });

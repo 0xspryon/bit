@@ -386,10 +386,48 @@ export const sessionPermissions = (role: PromptRole): SessionPermissions => ({
 export const runsWithFullAccess = (
   role: PromptRole,
   driver: string | undefined,
-): boolean =>
+): boolean => permissionsOn(role, driver) === "full";
+
+/**
+ * A role's entry on one driver, as a session of it is started there: what a run records of
+ * what it ran with (Follow-ups L). A driver the map does not name reads as Claude Code's
+ * row, as {@link runsWithFullAccess} does.
+ */
+export const permissionsOn = (
+  role: PromptRole,
+  driver: string | undefined,
+): RolePermissions =>
   (driver !== undefined && Object.hasOwn(ROLE_PERMISSIONS, driver)
     ? ROLE_PERMISSIONS[driver as PermissionDriver]
-    : ROLE_PERMISSIONS["claude-code"])[role] === "full";
+    : ROLE_PERMISSIONS["claude-code"])[role];
+
+/**
+ * When Pi's checking roles, butler and challengers were first confined: the merge of
+ * Follow-ups H onto develop (d7111c11, 2026-12-12 18:37:25 +01:00). Until then every Pi role
+ * ran with full access (the map's Pi row was `full` throughout). A session of one of them
+ * that a server running that code started later was confined; one started before was not.
+ * A run of Follow-ups H's own branch before the merge reads as full, which errs towards the
+ * mark.
+ */
+export const PI_CHECKS_CONFINED_AT = Date.UTC(2026, 11, 12, 17, 37, 25);
+
+/**
+ * Whether a session that already ran did so with full access (Follow-ups L, fuh R1-L3):
+ * what its row recorded at its start, when it did (`permissions`); for a row from before
+ * that was recorded, the map as it stood when the session started — every Pi role full
+ * before {@link PI_CHECKS_CONFINED_AT}, and today's map after it. Today's map alone would
+ * mark a Pi check that ran with a shell as confined.
+ */
+export const ranWithFullAccess = (
+  role: PromptRole,
+  driver: string | undefined,
+  run: { readonly permissions: string | null; readonly startedAt: number },
+): boolean =>
+  run.permissions !== null
+    ? run.permissions === "full"
+    : driver === "pi" && run.startedAt < PI_CHECKS_CONFINED_AT
+      ? true
+      : runsWithFullAccess(role, driver);
 
 /**
  * What the "full access" mark means on one harness (slice 6c §7, goal port D1): said by the

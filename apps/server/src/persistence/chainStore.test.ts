@@ -306,6 +306,7 @@ describe("a round's stages", () => {
           message: "its inbox",
           givenDrafts: 0,
           givenSuggestions: 0,
+          permissions: "reads",
         });
         yield* store.finishStage("r3", BUTLER_STAGE, "done", null);
         return {
@@ -332,8 +333,12 @@ describe("a round's stages", () => {
       requested: { harness: "claude-code", model: "haiku", thinking: null },
     });
     expect(
-      read.sessions.map((each) => [each.harnessSessionId, each.role]),
-    ).toEqual([["ses_butler", "butler"]]);
+      read.sessions.map((each) => [
+        each.harnessSessionId,
+        each.role,
+        each.permissions,
+      ]),
+    ).toEqual([["ses_butler", "butler", "reads"]]);
     expect(read.message).toBe("its inbox");
   });
 });

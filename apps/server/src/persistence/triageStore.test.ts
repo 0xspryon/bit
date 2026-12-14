@@ -132,6 +132,7 @@ const startRun = (
   triageId: string,
   runId: string,
   trigger: "call" | "restart" | "operator" = "call",
+  permissions?: string,
 ) =>
   store.startTriageRun({
     runId,
@@ -141,6 +142,7 @@ const startRun = (
     harnessSessionId: `ses_${runId}`,
     instanceId: "cc-main",
     driver: "claude-code",
+    permissions,
     providerId: "anthropic",
     modelId: "claude-haiku-4-5",
     model: "claude-haiku-4-5",
@@ -536,7 +538,7 @@ describe("a run of the triager, and its one verdict", () => {
       Effect.gen(function* () {
         yield* seed(store, "att-1");
         const triageId = yield* begin(store, callerFor("att-1"), "op-1");
-        const run = yield* startRun(store, triageId, "trun_1");
+        const run = yield* startRun(store, triageId, "trun_1", "call", "reads");
         const second = yield* refusalOf(startRun(store, triageId, "trun_2"));
         const caller = triager(triageId, "trun_1");
         const wrongId = yield* refusalOf(
@@ -625,6 +627,7 @@ describe("a run of the triager, and its one verdict", () => {
       reason: "5010 shows the caller's own data.",
       instanceId: "cc-main",
       driver: "claude-code",
+      permissions: "reads",
       model: "claude-haiku-4-5",
       thinking: "low",
       trigger: "call",
@@ -667,6 +670,8 @@ describe("a run of the triager, and its one verdict", () => {
     );
     expect(read.late).toBe("run_closed");
     expect(read.run).toMatchObject({
+      // Started without what it would run with: NULL, read by the dated rule (Follow-ups L).
+      permissions: null,
       verdict: null,
       cause: "timed_out",
       reason: "no verdict within 240 seconds",

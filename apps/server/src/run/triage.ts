@@ -76,6 +76,7 @@ import {
   type TriageVerdict,
 } from "@bit/contracts";
 import {
+  permissionsOn,
   roleSystemPrompt,
   sessionPermissions,
   triageClaimMessage,
@@ -347,6 +348,8 @@ export const triageLayer = (options?: {
               harnessSessionId: sessionId,
               instanceId: harness.instance.instanceId,
               driver: harness.instance.driver,
+              // What its session is started with below (Follow-ups L, fuh R1-L3).
+              permissions: permissionsOn("triager", harness.instance.driver),
               providerId: provenance.providerId,
               modelId: provenance.modelId,
               model,
