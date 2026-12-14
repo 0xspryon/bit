@@ -280,13 +280,19 @@ export const ROLE_CALLER = {
  *   word, on sessions and on pills).
  * - `preapproved` — confined. **Claude Code**: only what the operator's own settings allow,
  *   plus the role's bit tools (and `WebFetch` for the importer); anything else is refused
- *   without a prompt (`dontAsk`). **Pi** (Follow-ups H): the role's bit tools, the tools of
- *   the operator's MCP servers that their server marks read-only (`readOnlyHint`), Pi's tool
- *   search, and — for a role that reads files — Pi's `read`, refused outside the folders the
- *   session was given; no shell, no edit or write, no codemode. Set by Pi's own tool flags at
- *   spawn and held by bit's extension on every call (`piClient.ts`).
+ *   without a prompt (`dontAsk`). That still runs `Read` and the shell commands Claude Code
+ *   judges read-only (`ls`, `cat`, `echo`). **Pi** (Follow-ups H): the role's bit tools, the
+ *   tools of the operator's MCP servers that their server marks read-only (`readOnlyHint`),
+ *   Pi's tool search, and — for a role that reads files — Pi's `read`, refused outside the
+ *   folders the session was given; no shell, no edit or write, no codemode. Set by Pi's own
+ *   tool flags at spawn and held by bit's extension on every call (`piClient.ts`).
+ * - `reads` — confined with no shell and no tool that writes a file (Follow-ups L). **Claude
+ *   Code**: `preapproved`'s `dontAsk`, and of Claude Code's own tools only its tool search —
+ *   and `Read` for a role that reads the files bit put in its folder (the report reviewer) —
+ *   by an allowlist, so a tool a later CLI adds is not offered either. **Pi**: what
+ *   `preapproved` is there, which has neither already.
  */
-export type RolePermissions = "full" | "preapproved";
+export type RolePermissions = "full" | "preapproved" | "reads";
 
 /** The harness drivers the map names; the same spellings as an instance's `driver`. */
 export type PermissionDriver = "claude-code" | "pi";
@@ -298,9 +304,14 @@ export type PermissionDriver = "claude-code" | "pi";
  *   workers (built-in and custom), the goal agent and the planner's main agent run
  *   `bypassPermissions` — they have to send requests to a target, write files and run long
  *   commands, and under `dontAsk` with the operator's settings they could only read.
- *   Challengers, the importer and the triager keep `dontAsk` with their pre-approved set:
- *   a triager runs only what the operator's own settings allow — where the proxy MCP's read
- *   tools belong — plus `submit_verdict`, so it cannot send a request. What `full`
+ *   The importer keeps `dontAsk` with its pre-approved set (`WebFetch` reads its pages).
+ *   The checks, the butler and the challengers are `reads` (Follow-ups L): `dontAsk` with no
+ *   shell and no file-writing tool, as on Pi. A triager runs only what the operator's own
+ *   settings allow — where the proxy MCP's read tools belong — plus `submit_verdict`, so it
+ *   cannot send a request; it keeps Claude Code's tool search, which is how it finds the
+ *   proxy's tools. The report reviewer keeps `Read` too, for its folder. The butler and the
+ *   challengers keep the tool search only: their work is bit's tools, which are always
+ *   loaded, and a tool search lets them find one the operator's settings add. What `full`
  *   does not loosen, measured on the CLI of SDK 0.3.310 (`apps/server/src/spike/
  *   bypassProbe.ts`): the instance's settings deny rules and `PreToolUse` hooks still refuse
  *   a call; the session still reaches only its own role's bit tools, over a credential
@@ -319,17 +330,18 @@ export const ROLE_PERMISSIONS = {
     goal: "full",
     main: "full",
     worker: "full",
-    challenger: "preapproved",
-    // Confined to reading here, and only here (findings loop F4): it runs what the
-    // operator's settings pre-approve — the proxy MCP's read tools — and its one bit tool.
-    // A rule the operator adds to those settings widens it.
-    triager: "preapproved",
+    // Drafts through its bit tools and reads the graph: no shell (Follow-ups L).
+    challenger: "reads",
+    // Confined to reading (findings loop F4): it runs what the operator's settings
+    // pre-approve — the proxy MCP's read tools — its one bit tool and the tool search; no
+    // shell since Follow-ups L. A rule the operator adds to those settings widens it.
+    triager: "reads",
     // Housekeeping needs no shell (surface tree ST3b-1): it steers, stops and resolves
     // through its bit tools, like a challenger drafts through its own.
-    butler: "preapproved",
-    // Read-only like the triager (findings loop F6b): its folder's files, the proxy's read
-    // tools the operator's settings pre-approve, and its two bit tools.
-    report_reviewer: "preapproved",
+    butler: "reads",
+    // Read-only like the triager (findings loop F6b): its folder's files with `Read`, the
+    // proxy's read tools the operator's settings pre-approve, and its two bit tools.
+    report_reviewer: "reads",
   },
   pi: {
     // Fetches the program's pages with its shell: Pi has no page-reading tool.
