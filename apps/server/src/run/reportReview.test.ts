@@ -1407,6 +1407,16 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
     expect(await asks(session(search))).toEqual([false, false]);
   });
 
+  test("a valid sent with the cause proxy_unreachable from a session that only searched is refused once, as a valid (fuk R1-n1)", async () => {
+    // reportStore would take this valid and drop its cause, so the guard is what stops it.
+    expect(
+      await asks(session({ tool: "tool_search", input: '{"query":"caido"}' }), {
+        verdict: "valid",
+        cause: "proxy_unreachable",
+      }),
+    ).toEqual([true, false]);
+  });
+
   test("one that read the report's cited request through the proxy is not refused", async () => {
     // The report cites 185.
     expect(

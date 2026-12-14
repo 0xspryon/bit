@@ -228,6 +228,18 @@ describe("a tool search counts only for proxy_unreachable (Follow-ups K, fuj R1-
     ).toBe(false);
   });
 
+  test("a valid that carries the cause proxy_unreachable is a valid: the search is no look for it (fuk R1-n1)", () => {
+    // A rule that read only the cause would take this valid unread. On the report path
+    // reportStore drops a cause that is not couldnt_check's and takes the valid.
+    const validWithCause: VerdictAsked = {
+      verdict: "valid",
+      cause: "proxy_unreachable",
+    };
+    expect(searchCounts(validWithCause)).toBe(false);
+    expect(looked(search(), validWithCause, CITED)).toBe(false);
+    expect(looked(read(["7"]), validWithCause, CITED)).toBe(false);
+  });
+
   test("only couldnt_check with proxy_unreachable lets the search count", () => {
     expect(searchCounts(unreachable)).toBe(true);
     expect(searchCounts(valid)).toBe(false);
