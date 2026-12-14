@@ -96,7 +96,9 @@ export const intentReportViews = (
     /*
      * Who was told (F6c): the attempt the verdict's wake was delivered to — its own
      * worker's wait, the parked session bit reopened, or a fresh worker — or nobody yet,
-     * and then it is owed to the intent's next worker.
+     * and then it is owed to the intent's next worker. A report with **no** wake row was
+     * sent back before bit kept one (pre-F6c): bit delivers only what `report_wakes`
+     * holds, so it is owed to nobody, and not said to be (Follow-ups L, fuk R1-n3).
      */
     const wake = wakes.find((each) => each.reportId === report.reportId);
     const toldAt =
@@ -114,7 +116,9 @@ export const intentReportViews = (
           };
     return {
       ...(sentBack ? { toldAttempt: told } : {}),
-      ...(sentBack && told === null ? { verdictOwed: true as const } : {}),
+      ...(sentBack && told === null && wake !== undefined
+        ? { verdictOwed: true as const }
+        : {}),
       reportId: report.reportId,
       attemptId: report.attemptId,
       state: report.state,

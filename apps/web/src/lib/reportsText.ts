@@ -196,6 +196,10 @@ const toldWords = (
   parked: boolean,
 ): string => {
   const told = report.toldAttempt ?? null;
+  // Sent back before bit recorded who was told (pre-F6c): bit tells no later worker
+  // (Follow-ups L, fuk R1-n3).
+  if (told === null && report.verdictOwed !== true)
+    return `bit has no record of a worker being told it was ${how}: it was sent back before bit kept one, and bit does not tell a later worker.`;
   if (report.verdictOwed === true || told === null)
     return parked
       ? "The intent's parked worker has not been told yet: bit wakes its session with the verdict."

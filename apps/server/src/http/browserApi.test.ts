@@ -11735,6 +11735,9 @@ describe("the goal page's report counts (F6b-2 review 1, L3, n5, n8)", () => {
     ];
     // Owed: no worker has been told yet.
     expect(view(wake(null, null))).toEqual({ told: null, owed: true });
+    // No wake row: sent back before F6c, and bit delivers only what report_wakes holds, so
+    // it is owed to nobody (Follow-ups L, fuk R1-n3).
+    expect(view([])).toEqual({ told: null, owed: undefined });
     // Told: the attempt it reached, and how.
     expect(view(wake("att_2", "fresh"))).toEqual({
       told: { attemptId: "att_2", number: 2, chainIndex: 1, by: "fresh" },
