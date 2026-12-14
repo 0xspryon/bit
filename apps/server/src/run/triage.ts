@@ -76,6 +76,7 @@ import {
   type TriageVerdict,
 } from "@bit/contracts";
 import {
+  permissionsOn,
   roleSystemPrompt,
   sessionPermissions,
   triageClaimMessage,
@@ -347,6 +348,8 @@ export const triageLayer = (options?: {
               harnessSessionId: sessionId,
               instanceId: harness.instance.instanceId,
               driver: harness.instance.driver,
+              // What its session is started with below (Follow-ups L, fuh R1-L3).
+              permissions: permissionsOn("triager", harness.instance.driver),
               providerId: provenance.providerId,
               modelId: provenance.modelId,
               model,
@@ -479,11 +482,6 @@ export const triageLayer = (options?: {
               verdicts.delete(runId);
             }),
           );
-          // Its messages, for a verdict from a session that never looked (Follow-ups F,
-          // A; Follow-ups J, R1-L2; `proxyLookup.ts`).
-          yield* lookups.watch(runId, harness.messages(session.id), given);
-          yield* Effect.addFinalizer(() => lookups.forget(runId));
-
           // 4. The one message: the claim, its conditions and the cited request ids.
           // A fact check's result is a result of a fixed statement (F5 review 1, F2): the
           // intent's own, read from the intent and sent word for word — never the
@@ -534,6 +532,16 @@ export const triageLayer = (options?: {
                   })),
                   requests: storedRequests(input),
                 };
+          // Its messages, for a verdict from a session that has not read the cited
+          // requests (Follow-ups F, A; Follow-ups J, R1-L2; Follow-ups L;
+          // `proxyLookup.ts`). Watched before its one message is sent.
+          yield* lookups.watch(
+            runId,
+            harness.messages(session.id),
+            given,
+            claim.requests.map((request) => request.caidoId),
+          );
+          yield* Effect.addFinalizer(() => lookups.forget(runId));
           const prompted = yield* Effect.result(
             harness.prompt(session.id, triageClaimMessage(claim)),
           );

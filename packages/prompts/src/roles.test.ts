@@ -13,20 +13,20 @@ import {
 } from "./index";
 
 describe("each role's permissions, per harness", () => {
-  test("on Claude Code, workers, the goal agent and the planner's main agent run with full permissions; challengers and the importer keep what they had, and the triager runs only what is pre-approved", () => {
+  test("on Claude Code, workers, the goal agent and the planner's main agent run with full permissions; the importer keeps what is pre-approved, and the checks, the butler and the challengers only read, with no shell (Follow-ups L)", () => {
     expect(ROLE_PERMISSIONS["claude-code"]).toEqual({
       importer: "preapproved",
       goal: "full",
       main: "full",
       worker: "full",
-      challenger: "preapproved",
+      challenger: "reads",
       // Confined to reading here (findings loop F4): it must never be able to send a
-      // request. Confined on Pi too since Follow-ups H.
-      triager: "preapproved",
+      // request. Confined on Pi too since Follow-ups H; no shell since Follow-ups L.
+      triager: "reads",
       // Housekeeping through bit's tools only (surface tree ST3b-1).
-      butler: "preapproved",
+      butler: "reads",
       // Read-only like the triager (findings loop F6b).
-      report_reviewer: "preapproved",
+      report_reviewer: "reads",
     });
   });
 
@@ -45,8 +45,15 @@ describe("each role's permissions, per harness", () => {
 
   test("every role Pi confines is one Claude Code confines: Pi is never stricter than the map says Claude Code is", () => {
     for (const role of ROLES)
-      if (ROLE_PERMISSIONS.pi[role.id] === "preapproved")
-        expect(ROLE_PERMISSIONS["claude-code"][role.id]).toBe("preapproved");
+      if (ROLE_PERMISSIONS.pi[role.id] !== "full")
+        expect(ROLE_PERMISSIONS["claude-code"][role.id]).not.toBe("full");
+  });
+
+  test("every role Pi starts without a shell has none on Claude Code either, but the importer, which reads its pages there with WebFetch (Follow-ups L)", () => {
+    for (const role of ROLES)
+      if (ROLE_PERMISSIONS.pi[role.id] !== "full")
+        expect(ROLE_PERMISSIONS["claude-code"][role.id]).toBe("reads");
+    expect(ROLE_PERMISSIONS["claude-code"].importer).toBe("preapproved");
   });
 
   test("every role in the list has an entry on every driver, and there are exactly two drivers", () => {

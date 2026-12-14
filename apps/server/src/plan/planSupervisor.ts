@@ -154,6 +154,7 @@ import {
 } from "../briefing/goalBriefing";
 import {
   STAGE_MESSAGE_KIND,
+  permissionsOn,
   sessionPermissions,
   stageMessageWithDrafts,
   renderScopeBlock,
@@ -1267,6 +1268,8 @@ const make = Effect.fnUntraced(function* (options?: {
         store.startStage(roundId, plan.stage, {
           harnessSessionId: sessionId,
           instanceId: harness.instance.instanceId,
+          // What its session is started with below (Follow-ups L, fuh R1-L3).
+          permissions: permissionsOn(plan.kind, harness.instance.driver),
           providerId: provenance.providerId,
           modelId: provenance.modelId,
           thinking: thinking.options?.[0]?.value ?? null,

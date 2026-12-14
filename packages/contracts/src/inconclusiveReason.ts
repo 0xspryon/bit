@@ -33,7 +33,8 @@ export const InconclusiveReason = Schema.Literals([
   "precondition_unreachable",
   "tooling_failure",
   "out_of_time",
-  // The triager dismissed the claim as a positive three times (findings loop F4).
+  // The triager dismissed the attempt's positives three times (findings loop F4; counted
+  // per attempt, however worded, since Follow-ups L).
   "triage_dismissed",
   // An approved constraint forbids what the test needs (surface tree ST3b-2). On
   // `end_attempt` it travels with the constraint's id (`constraint_id`).
@@ -60,7 +61,7 @@ export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
     "a tool, proxy or the environment failed; nothing was learned about the target",
   out_of_time: "the attempt ended before the test could finish",
   triage_dismissed:
-    "the triager dismissed this claim as a positive three times: the stored requests do not show it",
+    "the triager dismissed the attempt's positives three times: the stored requests do not show them",
   constraint_prohibited: "an approved constraint forbids what the test needs",
   other: "none of the above; the free text must say what",
 };

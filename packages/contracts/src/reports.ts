@@ -178,8 +178,9 @@ export const IntentReportView = Schema.Struct({
   count: Schema.NullOr(Schema.Int),
   /**
    * For a returned or a dismissed report: the attempt whose worker was told its verdict
-   * (findings loop F6c), or null while it is owed to the intent's next worker. Absent for
-   * any other report.
+   * (findings loop F6c), or null — while it is owed to the intent's next worker
+   * ({@link verdictOwed}), or when bit holds no record of its delivery because it was sent
+   * back before F6c (no `verdictOwed`; Follow-ups L). Absent for any other report.
    */
   toldAttempt: Schema.optional(
     Schema.NullOr(
@@ -200,7 +201,8 @@ export const IntentReportView = Schema.Struct({
   /**
    * Its verdict is still owed to a worker (findings loop F6c): nobody has been told, and
    * the next worker on the intent — the parked one bit wakes, or the one the operator
-   * starts — gets it with its first message. Absent once delivered.
+   * starts — gets it with its first message. Absent once delivered, and for a report sent
+   * back before F6c, which bit never delivers (Follow-ups L, fuk R1-n3).
    */
   verdictOwed: Schema.optionalKey(Schema.Literal(true)),
   /** The reviewer's or the operator's notes, or the triager's reason. */

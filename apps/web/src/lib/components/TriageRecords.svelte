@@ -9,6 +9,7 @@
   import {
     MAX_TRIAGE_DISMISSALS,
     TRIAGE_CAUSE_LABELS,
+    triageClaimKey,
     type TriageView,
   } from "@bit/contracts";
 
@@ -22,7 +23,7 @@
   }: {
     claims: readonly TriageView[];
     now: number;
-    /** "Worker 2", for the standing line and the "fixed its evidence" words. */
+    /** "Worker 2", for the standing line and what it sent after a dismissal. */
     worker: string;
   } = $props();
 
@@ -66,6 +67,45 @@
   let dismissedByYou = $derived(
     last?.status === "dismissed" && last.decidedBy === "operator",
   );
+  /**
+   * Which dismissal it was, and of what (Follow-ups L, fui R1-p1): an attempt's positives
+   * are counted together however each claim is worded, its result apart.
+   */
+  const dismissalOf = (claim: TriageView, dismissal: number): string =>
+    `${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} ${
+      claim.subject === "result" ? "for the result" : "in this attempt"
+    }`;
+  /**
+   * What the worker sent after a dismissal it could answer: only what bit can tell. It
+   * once said "fixed its evidence and resubmitted" under a claim the worker had dropped
+   * (fui R1-p1); bit compares the wording and the cited requests, never what they show.
+   */
+  const sentNext = (
+    claim: TriageView,
+    next: TriageView | undefined,
+  ): string | null => {
+    if (
+      next === undefined ||
+      claim.status !== "dismissed" ||
+      claim.decidedBy === "operator" ||
+      claim.dismissal === null ||
+      claim.dismissal >= MAX_TRIAGE_DISMISSALS
+    )
+      return null;
+    if ((next.subject ?? "observation") !== (claim.subject ?? "observation"))
+      return null;
+    if (triageClaimKey(next.testedClaim) !== triageClaimKey(claim.testedClaim))
+      return `${worker} then sent a claim worded differently.`;
+    const ids = (each: TriageView): string =>
+      [...new Set(each.requests.map((request) => request.caidoId))]
+        .sort()
+        .join(" ");
+    return `${worker} sent this claim again, ${
+      ids(next) === ids(claim)
+        ? "citing the same requests"
+        : "citing other requests"
+    }.`;
+  };
   /** The model the triager ran on, from the claim's newest run. */
   const ranOn = (claim: TriageView): string => {
     const run = claim.runs.at(-1);
@@ -83,6 +123,7 @@
   <summary><IconAngleRight width="10" height="10" /> {summary}</summary>
   <ol class="records">
     {#each claims as claim, index (claim.triageId)}
+      {@const next = sentNext(claim, claims[index + 1])}
       <li
         class={["record", claim.status]}
         data-status={claim.status}
@@ -92,7 +133,7 @@
           <span class="n">{index + 1}</span>
           <span class="verdict">Triage · {word(claim)}</span>
           {#if claim.dismissal !== null}
-            <span class="of">{claim.dismissal} of {MAX_TRIAGE_DISMISSALS}</span>
+            <span class="of">{dismissalOf(claim, claim.dismissal)}</span>
           {/if}
           <span class="at"
             ><When at={claim.updatedAt} {now} />{ranOn(claim)}</span
@@ -112,8 +153,8 @@
               : ", "}<span class="mono">{request.caidoId}</span>
             ({request.kind}){/each}
         </p>
-        {#if claim.status === "dismissed" && claim.dismissal !== null && claim.dismissal < MAX_TRIAGE_DISMISSALS && index < claims.length - 1}
-          <p class="next">{worker} fixed its evidence and resubmitted.</p>
+        {#if next !== null}
+          <p class="next">{next}</p>
         {/if}
       </li>
     {/each}
@@ -126,9 +167,9 @@
     </p>
   {:else}
     <p class="rule" data-rule="triager">
-      A worker may fix its evidence up to {MAX_TRIAGE_DISMISSALS} times. After a third
-      dismissal the worker records it as Inconclusive · triage dismissed and carries
-      on.
+      A worker may have up to {MAX_TRIAGE_DISMISSALS} positives dismissed in one attempt,
+      however each claim is worded. After a third dismissal the worker records the
+      claim as Inconclusive · triage dismissed and carries on.
     </p>
   {/if}
 </details>

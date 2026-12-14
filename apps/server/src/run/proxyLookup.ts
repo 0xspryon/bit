@@ -8,14 +8,13 @@
  * this session" — having called nothing but `submit_verdict`. Its report then waited for the
  * operator on `review_failed` and the worker stayed parked.
  *
- * So the first such verdict from a session that made **no tool call but bit's own** is
- * refused, once, with a line telling it to look its proxy tools up first. What counts as
- * looking is any other call — a proxy read, anything, and a tool search only where the rule
- * below allows it — read from the
- * session's own messages ({@link AgentHarness.messages}), which is the one view of the
- * session both triage services already hold while its verdict call is in flight. The guard
- * is harness-neutral: a Pi triager whose proxy tools are listed outright passes it as soon
- * as it has read one request.
+ * So the first such verdict from a session that has not looked is refused, once, with a line
+ * telling it to look its proxy tools up and read the cited requests first. What counts as
+ * looking (the rules below) is read from the session's own messages
+ * ({@link AgentHarness.messages}), which is the one view of the session both triage services
+ * already hold while its verdict call is in flight. The guard is harness-neutral: a Pi
+ * triager whose proxy tools are listed outright passes it as soon as it has read the cited
+ * requests.
  *
  * **Once, not always.** A triager whose harness has no tool search and no proxy tool has
  * nothing to call; refused every time, its turn would end with no verdict and the claim
@@ -30,19 +29,38 @@
  * three of them the worker drops a true claim. A `valid` from a session that read nothing
  * is worse still: an unchecked claim recorded as checked, which a report then rests on.
  * And `request_not_found` says the history was read and the ids were not there. So the
- * first verdict of a run, of any kind, from a session that made no call but bit's own is
- * refused once; the rules below are unchanged. A session that did look is asked too — one
+ * first verdict of a run, of any kind, from a session that has not looked is refused once. A session that did look is asked too — one
  * messages read, at most {@link MESSAGES_READ_TIMEOUT}, on each run's first verdict — and is
  * taken at once.
  *
  * **A tool search is a look only for `proxy_unreachable`** (Follow-ups K, fuj R1-L1). The
  * harness's own tool search — Claude Code's `ToolSearch`, Pi's `tool_search` — lists tools and
- * reads no evidence. Nearly every Claude Code triager calls it first, because the proxy's tools
- * are deferred, so counting it let a triager that searched and then answered `valid` or
- * `dismissed` unread through. For those, and for `request_not_found`, which says the history
- * was read, it no longer counts. For `proxy_unreachable` it still does: a triager that searched
- * and found nothing may say so. Only the harnesses' tool names appear here; bit's code names no
- * proxy tool.
+ * reads no evidence. For `proxy_unreachable` it still counts: a triager that searched and found
+ * nothing may say so.
+ *
+ * **A look is a read of what was cited** (Follow-ups L, fuk R1-L1 and F-K2). Counting any call
+ * let through a call the harness refused (a Claude Code `dontAsk` denial, a Pi gate's refusal),
+ * a call that failed (an MCP error, a tool called with the wrong arguments), and a report
+ * triager's `Read` of its own folder; and after one refusal a single read of one cited request
+ * satisfied it. So for `valid`, `dismissed` and `request_not_found` a session has looked only
+ * if it made a **successful** call to an MCP tool that is not bit's own whose input or result
+ * carries a cited request's id, as a whole token (`12` is not in `123`):
+ * - `valid` and `dismissed` need **every** cited id. A `valid` says the cited requests show the
+ *   claim, which only a read of all of them can say; a dismissal sends true work back to the
+ *   worker, and three of them drop it. Measured over 583 verdict calls in Follow-ups C–K and
+ *   ST5's evidence: every one of the 83 `dismissed` answers made over MCP that were taken had
+ *   read every cited id already, and 2 of about 340 such `valid`s had read only some, so the
+ *   stricter rule refuses next to nothing an ordinary triager does.
+ * - `request_not_found` needs **one**: one cited id the proxy does not hold is that cause
+ *   whole, and the proxy answers a missing id in a successful result that names it.
+ * - A claim that cites no request needs one such successful call.
+ * - `proxy_unreachable` keeps its rule: any successful call but bit's own, a tool search
+ *   included.
+ * A refused, denied or failed call never counts, for any verdict: the harness marks each
+ * failed on its result ({@link MessagePart}'s `failed`), and a call with no result yet is not a
+ * success either. "Not bit's own" is read from the harnesses' own MCP naming
+ * (`mcp__<server>__<tool>` on both) and bit's server prefix, so a tool search is never a read;
+ * bit's code names no proxy tool.
  *
  * The run's one question is marked as asked in the same step that finds it unasked, before
  * anything that can yield — the check of a taken verdict, then the read of its messages —
@@ -51,26 +69,28 @@
  * question asked and is taken (Follow-ups F review 1, L1; Follow-ups G review 1, R1-L1). A
  * read that fails or is slow spends that question too; the guard does not ask again.
  */
-import type { TriagerCause, TriageVerdict } from "@bit/contracts";
+import {
+  BIT_MCP_SERVER_PREFIX,
+  type TriagerCause,
+  type TriageVerdict,
+} from "@bit/contracts";
 import { Deferred, Duration, Effect, Option } from "effect";
 
-import type { HarnessFailure, MessageEntry } from "../harness/agentHarness";
+import type {
+  HarnessFailure,
+  MessageEntry,
+  MessagePart,
+} from "../harness/agentHarness";
 
 /** How long a verdict call waits for the session's messages before it is taken unread. */
 const MESSAGES_READ_TIMEOUT = Duration.seconds(3);
 
 /** The one line a refused triager reads, as `submit_verdict`'s refusal detail. */
 export const PROXY_NOT_LOOKED_UP =
-  "you have made no call to the proxy's tools in this session, so no verdict was taken: every verdict rests on the cited requests as the proxy stores them. If the proxy's tools are not in your tool list, look them up with your tool search, if you have one, then read the cited requests and answer again; answer couldnt_check with cause proxy_unreachable only if they are still missing or fail";
+  "you have not read the cited requests with the proxy's tools in this session, so no verdict was taken: every verdict rests on the cited requests as the proxy stores them, and a call that was refused or failed reads nothing. If the proxy's tools are not in your tool list, look them up with your tool search, if you have one, then read every cited request and answer again; answer couldnt_check with cause proxy_unreachable only if they are still missing or fail";
 
 /** bit's own tool on a triager's endpoint: a call to it is not a look at the proxy. */
 const OWN_TOOL = "submit_verdict";
-
-/** The harnesses' own tool search: Claude Code's `ToolSearch`, Pi's `tool_search`. */
-const HARNESS_TOOL_SEARCH: ReadonlySet<string> = new Set([
-  "ToolSearch",
-  "tool_search",
-]);
 
 /** What a verdict call answers, as far as the guard asks. */
 export interface VerdictAsked {
@@ -86,27 +106,89 @@ export interface VerdictAsked {
 export const searchCounts = (asked: VerdictAsked): boolean =>
   asked.verdict === "couldnt_check" && asked.cause === "proxy_unreachable";
 
+/** Whether this verdict needs every cited id read, or one: see the module's doc. */
+export const readsEvery = (asked: VerdictAsked): boolean =>
+  asked.verdict === "valid" || asked.verdict === "dismissed";
+
+/** A call of the session that came back without failing: its tool, input and output. */
+interface Succeeded {
+  readonly tool: string | undefined;
+  readonly input: string;
+  readonly output: string;
+}
+
 /**
- * Whether a session's messages hold a tool call other than bit's own — and other than the
- * harness's tool search, unless `search` says it counts. A call the harness did not name
- * counts: it was a call, and refusing on a missing name would be the guard's error.
+ * The session's calls that succeeded: each `toolCall` whose `toolResult` came back and is
+ * not marked failed. A refusal, a denial and an error all read as a failed result on both
+ * harnesses; a call still waiting for its result has not succeeded.
  */
-export const madeOtherToolCall = (
+const succeededCalls = (
   messages: readonly MessageEntry[],
-  search: boolean,
-): boolean =>
-  messages.some((entry) =>
-    entry.parts.some(
-      (part) =>
-        part._tag === "toolCall" &&
-        (part.tool === undefined ||
-          (!part.tool.endsWith(OWN_TOOL) &&
-            (search || !HARNESS_TOOL_SEARCH.has(part.tool)))),
-    ),
-  );
+): readonly Succeeded[] => {
+  const parts = messages.flatMap((entry) => entry.parts);
+  const results = new Map<
+    string,
+    Extract<MessagePart, { _tag: "toolResult" }>
+  >();
+  for (const part of parts)
+    if (part._tag === "toolResult") results.set(part.callId, part);
+  return parts.flatMap((part) => {
+    if (part._tag !== "toolCall") return [];
+    const result = results.get(part.callId);
+    return result === undefined || result.failed
+      ? []
+      : [{ tool: part.tool, input: part.input, output: result.output }];
+  });
+};
+
+/** bit's own tool: `submit_verdict` under either harness's spelling. */
+const isOwn = (tool: string): boolean => tool.endsWith(OWN_TOOL);
+
+/**
+ * An MCP tool that is not bit's: `mcp__<server>__<tool>` on both harnesses, with a server
+ * bit did not register. A call the harness did not name may be one, and is judged by what
+ * it carries.
+ */
+const isOtherMcpTool = (tool: string | undefined): boolean =>
+  tool === undefined ||
+  (tool.startsWith("mcp__") &&
+    !tool.startsWith(`mcp__${BIT_MCP_SERVER_PREFIX}`));
+
+/**
+ * Whether `text` carries `id` as a whole token: not inside a longer id or number, so `12`
+ * is not in `123`, `412`, `12.5` or `req-12`, and is in `{"ids":["12"]}` or `id:12`.
+ */
+export const carriesId = (text: string, id: string): boolean => {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w.-])${escaped}(?![\\w.-])`).test(text);
+};
+
+/**
+ * Whether a session's messages show it looked, for this verdict on these cited ids (the
+ * module's doc has the rule).
+ */
+export const looked = (
+  messages: readonly MessageEntry[],
+  asked: VerdictAsked,
+  cited: readonly string[],
+): boolean => {
+  const calls = succeededCalls(messages);
+  if (searchCounts(asked))
+    return calls.some((call) => call.tool === undefined || !isOwn(call.tool));
+  const reads = calls.filter((call) => isOtherMcpTool(call.tool));
+  const ids = [...new Set(cited)];
+  if (ids.length === 0) return reads.length > 0;
+  const read = (id: string) =>
+    reads.some(
+      (call) => carriesId(call.input, id) || carriesId(call.output, id),
+    );
+  return readsEvery(asked) ? ids.every(read) : ids.some(read);
+};
 
 interface Watched {
   readonly read: Effect.Effect<readonly MessageEntry[], HarnessFailure>;
+  /** The ids of the requests the claim or report cites, as the triager was given them. */
+  readonly cited: readonly string[];
   /** Done once the run's verdict is taken: a later call is answered with it, not refused. */
   readonly given: Deferred.Deferred<void>;
   /** The run's one question was asked: a later verdict is never refused. */
@@ -115,17 +197,21 @@ interface Watched {
 
 /** The guard of one triage service: its open runs, by run id. */
 export interface ProxyLookups {
-  /** A run's session is open: its messages can be read until {@link forget}. */
+  /**
+   * A run's session is open: its messages can be read until {@link forget}, and what it
+   * reads is matched against the request ids its claim or report cites.
+   */
   readonly watch: (
     runId: string,
     read: Effect.Effect<readonly MessageEntry[], HarnessFailure>,
     given: Deferred.Deferred<void>,
+    cited: readonly string[],
   ) => Effect.Effect<void>;
   readonly forget: (runId: string) => Effect.Effect<void>;
   /**
    * Whether this run's verdict is to be refused now: its first verdict call, of any kind,
-   * from a session that made no call but bit's own (and, but for `proxy_unreachable`, its
-   * harness's tool search), before any verdict of the run was taken.
+   * from a session that has not looked as that verdict needs ({@link looked}), before any
+   * verdict of the run was taken.
    */
   readonly refuse: (
     runId: string,
@@ -136,9 +222,9 @@ export interface ProxyLookups {
 export const makeProxyLookups = (): ProxyLookups => {
   const runs = new Map<string, Watched>();
   return {
-    watch: (runId, read, given) =>
+    watch: (runId, read, given, cited) =>
       Effect.sync(() => {
-        runs.set(runId, { read, given, asked: false });
+        runs.set(runId, { read, cited, given, asked: false });
       }),
     forget: (runId) =>
       Effect.sync(() => {
@@ -158,8 +244,7 @@ export const makeProxyLookups = (): ProxyLookups => {
           Effect.orElseSucceed(() => Option.none()),
         );
         return (
-          Option.isSome(messages) &&
-          !madeOtherToolCall(messages.value, searchCounts(asked))
+          Option.isSome(messages) && !looked(messages.value, asked, run.cited)
         );
       }),
   };

@@ -74,6 +74,7 @@ import {
 import {
   reportReviewMessage,
   reportTriageMessage,
+  permissionsOn,
   roleSystemPrompt,
   sessionPermissions,
   type ReportCheckInput,
@@ -643,6 +644,8 @@ export const reportReviewLayer = (options?: {
               harnessSessionId: sessionId,
               instanceId: harness.instance.instanceId,
               driver: harness.instance.driver,
+              // What its session is started with below (Follow-ups L, fuh R1-L3).
+              permissions: permissionsOn(role, harness.instance.driver),
               providerId: provenance.providerId,
               modelId: provenance.modelId,
               model,
@@ -805,9 +808,15 @@ export const reportReviewLayer = (options?: {
               verdicts.delete(runId);
             }),
           );
-          // Its messages, for a verdict from a session that never looked (Follow-ups F,
-          // A; Follow-ups J, R1-L2; `proxyLookup.ts`).
-          yield* lookups.watch(runId, harness.messages(session.id), given);
+          // Its messages, for a verdict from a session that has not read the cited
+          // requests (Follow-ups F, A; Follow-ups J, R1-L2; Follow-ups L;
+          // `proxyLookup.ts`): the report's own, the ids its triager is given.
+          yield* lookups.watch(
+            runId,
+            harness.messages(session.id),
+            given,
+            report.citedRequests,
+          );
           yield* Effect.addFinalizer(() => lookups.forget(runId));
 
           // 4. The one message.

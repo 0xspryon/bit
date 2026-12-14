@@ -132,9 +132,10 @@ export const TriagerToolkitLayer = TriagerToolkit.toLayer(
           // A report's triage (findings loop F6b-1): the same session, tool and verdicts,
           // written onto the report's run. Its claim id is the report's.
           const forReport = caller.triageId.startsWith(REPORT_ID_PREFIX);
-          // A verdict — any verdict — from a session that read nothing is refused once; a
-          // tool search reads nothing but for `proxy_unreachable` (Follow-ups F, A;
-          // Follow-ups J, R1-L2; Follow-ups K; `run/proxyLookup.ts`).
+          // A verdict — any verdict — from a session that has not read the cited
+          // requests is refused once; for `proxy_unreachable` any successful call but
+          // bit's own will do (Follow-ups F, A; Follow-ups J, R1-L2; Follow-ups K;
+          // Follow-ups L; `run/proxyLookup.ts`).
           const notLookedUp = forReport
             ? Option.map(review, (each) => each.proxyNotLookedUp)
             : Option.map(triage, (each) => each.proxyNotLookedUp);

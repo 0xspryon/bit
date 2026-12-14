@@ -545,6 +545,8 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
     started: {
       readonly harnessSessionId: string;
       readonly instanceId: string;
+      /** What the session is started with (Follow-ups L). Absent: null, read as before 0058. */
+      readonly permissions?: string | null | undefined;
       readonly providerId: string;
       readonly modelId: string;
       readonly thinking: string | null;
@@ -560,6 +562,7 @@ export const makeChainOperations = Effect.fnUntraced(function* (deps: {
             SET status = 'running', started_at = ${now},
                 harness_session_id = ${started.harnessSessionId},
                 harness_instance_id = ${started.instanceId},
+                permissions = ${started.permissions ?? null},
                 provider_id = ${started.providerId}, model_id = ${started.modelId},
                 thinking = ${started.thinking}, message = ${started.message},
                 given_drafts = ${started.givenDrafts},

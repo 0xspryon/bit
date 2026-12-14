@@ -14,18 +14,41 @@ import type {
 } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
 import {
-  madeOtherToolCall,
+  carriesId,
+  looked,
   makeProxyLookups,
   searchCounts,
   type VerdictAsked,
 } from "./proxyLookup";
 
-const call = (tool: string | undefined): MessagePart => ({
-  _tag: "toolCall",
-  callId: `c-${tool ?? "unnamed"}`,
-  tool,
-  input: "{}",
-});
+let calls = 0;
+
+/** A call and its result: `failed` as the harness marks it, `output` what came back. */
+const answered = (
+  tool: string | undefined,
+  input = "{}",
+  result: { readonly output?: string; readonly failed?: boolean } | null = {},
+): MessageEntry[] => {
+  calls += 1;
+  const callId = `c${String(calls)}`;
+  return [
+    entry({ _tag: "toolCall", callId, tool, input }),
+    ...(result === null
+      ? []
+      : [
+          {
+            ...entry({
+              _tag: "toolResult",
+              callId,
+              tool: undefined,
+              output: result.output ?? "{}",
+              failed: result.failed ?? false,
+            }),
+            type: "user",
+          },
+        ]),
+  ];
+};
 
 const entry = (...parts: MessagePart[]): MessageEntry => ({
   type: "assistant",
@@ -43,79 +66,185 @@ const unreachable: VerdictAsked = {
   cause: "proxy_unreachable",
 };
 const valid: VerdictAsked = { verdict: "valid", cause: null };
+const dismissed: VerdictAsked = { verdict: "dismissed", cause: null };
+const notFound: VerdictAsked = {
+  verdict: "couldnt_check",
+  cause: "request_not_found",
+};
 
-describe("what counts as having looked", () => {
-  test("no tool call at all, or only bit's own submit_verdict under any harness's spelling, is not a look", () => {
-    expect(madeOtherToolCall([], true)).toBe(false);
-    expect(madeOtherToolCall([entry(reply)], true)).toBe(false);
-    expect(
-      madeOtherToolCall(
-        [
-          entry(call("mcp__bit-trun_1__submit_verdict")),
-          entry(call("submit_verdict")),
-        ],
+const GET = "mcp__caido__caido_get_request";
+const read = (ids: readonly string[]) => answered(GET, JSON.stringify({ ids }));
+const search = (tool = "ToolSearch") => answered(tool, '{"query":"caido"}');
+const CITED = ["12", "40"];
+
+describe("an id is carried as a whole token (Follow-ups L)", () => {
+  test("12 is in a JSON value, a query and a result, never inside a longer id or number", () => {
+    for (const text of [
+      '{"ids":["12"]}',
+      '{"id":12}',
+      "id:12 OR id:40",
+      '{"requests":[{"id":"12","error":"request not found"}]}',
+      "12",
+    ])
+      expect(carriesId(text, "12")).toBe(true);
+    for (const text of [
+      '{"ids":["123"]}',
+      '{"ids":["412"]}',
+      "id:12.5",
+      "req-12",
+      "a12",
+      "12_b",
+      "",
+    ])
+      expect(carriesId(text, "12")).toBe(false);
+  });
+
+  test("an id with characters a pattern reads is matched as written", () => {
+    expect(carriesId("x (1+2) y", "(1+2)")).toBe(true);
+    expect(carriesId("x 112 y", "1+2")).toBe(false);
+  });
+});
+
+describe("what counts as having looked (Follow-ups L, fuk R1-L1)", () => {
+  test("no call at all, or only bit's own submit_verdict under either harness's spelling, is no look for any verdict", () => {
+    for (const asked of [unreachable, valid, dismissed, notFound]) {
+      expect(looked([], asked, CITED)).toBe(false);
+      expect(looked([entry(reply)], asked, CITED)).toBe(false);
+      expect(
+        looked(
+          [
+            ...answered(
+              "mcp__bit-trun_1__submit_verdict",
+              '{"ids":["12","40"]}',
+            ),
+            ...answered("bit_submit_verdict", "12 40"),
+          ],
+          asked,
+          CITED,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("valid and dismissed need a successful proxy read of every cited id", () => {
+    for (const asked of [valid, dismissed]) {
+      expect(looked(read(["12", "40"]), asked, CITED)).toBe(true);
+      expect(looked([...read(["12"]), ...read(["40"])], asked, CITED)).toBe(
         true,
+      );
+      expect(looked(read(["12"]), asked, CITED)).toBe(false);
+      expect(looked(read(["120", "4"]), asked, CITED)).toBe(false);
+    }
+  });
+
+  test("an id the result carries counts as much as one the input carries", () => {
+    expect(
+      looked(
+        answered("mcp__caido__caido_list_requests", '{"query":"GET"}', {
+          output: '[{"id":"12"},{"id":"40"}]',
+        }),
+        valid,
+        CITED,
+      ),
+    ).toBe(true);
+  });
+
+  test("request_not_found needs one cited id asked for; the proxy's 'not found' answer is a success", () => {
+    expect(
+      looked(
+        answered(GET, '{"ids":["40"]}', {
+          output: '{"id":"40","error":"request not found"}',
+        }),
+        notFound,
+        CITED,
+      ),
+    ).toBe(true);
+    expect(looked(read(["7"]), notFound, CITED)).toBe(false);
+  });
+
+  test("a call the harness refused or denied, one that failed, or one still waiting for its result is no look", () => {
+    const denied = answered(GET, '{"ids":["12","40"]}', {
+      output:
+        "Permission to use mcp__caido__caido_get_request has been denied because Claude Code is running in don't ask mode.",
+      failed: true,
+    });
+    const failed = answered(GET, '{"id":"12"}', {
+      output: 'validating root: unexpected additional properties ["id"]',
+      failed: true,
+    });
+    const waiting = answered(GET, '{"ids":["12","40"]}', null);
+    for (const asked of [unreachable, valid, dismissed, notFound])
+      for (const messages of [denied, failed, waiting])
+        expect(looked(messages, asked, CITED)).toBe(false);
+  });
+
+  test("a tool that is not an MCP tool, or is bit's own, is no read, whatever it carries", () => {
+    for (const tool of ["Read", "Bash", "read", "ToolSearch", "tool_search"])
+      expect(looked(answered(tool, '{"ids":["12","40"]}'), valid, CITED)).toBe(
+        false,
+      );
+    expect(
+      looked(
+        answered("mcp__bit-rrun_1__read_report", '["12","40"]'),
+        valid,
+        CITED,
       ),
     ).toBe(false);
   });
 
-  test("a tool search, a proxy read, or a call the harness did not name is", () => {
-    expect(madeOtherToolCall([entry(call("ToolSearch"))], true)).toBe(true);
+  test("a call the harness did not name is judged by what it carries", () => {
     expect(
-      madeOtherToolCall(
-        [entry(reply, call("mcp__caido__caido_get_request"))],
-        true,
-      ),
+      looked(answered(undefined, '{"ids":["12","40"]}'), valid, CITED),
     ).toBe(true);
-    expect(madeOtherToolCall([entry(call("caido_list_requests"))], true)).toBe(
-      true,
-    );
-    expect(madeOtherToolCall([entry(call(undefined))], true)).toBe(true);
+    expect(looked(answered(undefined, "{}"), valid, CITED)).toBe(false);
   });
 
-  test("a look in an earlier entry counts, though the newest entry holds only submit_verdict (n1, G1)", () => {
-    // Claude Code's ToolSearch is a message of its own, before the verdict call.
-    expect(
-      madeOtherToolCall(
-        [
-          entry(call("ToolSearch")),
-          entry(reply),
-          entry(call("mcp__bit-trun_1__submit_verdict")),
-        ],
-        true,
-      ),
-    ).toBe(true);
+  test("a claim that cites nothing needs one successful proxy call", () => {
+    expect(looked(read(["5"]), valid, [])).toBe(true);
+    expect(looked(search(), valid, [])).toBe(false);
   });
 });
 
 describe("a tool search counts only for proxy_unreachable (Follow-ups K, fuj R1-L1)", () => {
   test("Claude Code's ToolSearch and Pi's tool_search are no look for any verdict but proxy_unreachable", () => {
     for (const tool of ["ToolSearch", "tool_search"]) {
-      expect(madeOtherToolCall([entry(call(tool))], false)).toBe(false);
-      expect(madeOtherToolCall([entry(call(tool))], true)).toBe(true);
+      expect(looked(search(tool), unreachable, CITED)).toBe(true);
+      for (const asked of [valid, dismissed, notFound])
+        expect(looked(search(tool), asked, CITED)).toBe(false);
     }
   });
 
-  test("a proxy read, or a call the harness did not name, is a look either way", () => {
+  test("for proxy_unreachable any successful call but bit's own counts, and a failed one does not", () => {
+    expect(looked(read(["7"]), unreachable, CITED)).toBe(true);
     expect(
-      madeOtherToolCall(
-        [
-          entry(call("ToolSearch")),
-          entry(call("mcp__caido__caido_get_request")),
-        ],
-        false,
-      ),
+      looked(answered("Read", '{"file_path":"report.md"}'), unreachable, CITED),
     ).toBe(true);
-    expect(madeOtherToolCall([entry(call(undefined))], false)).toBe(true);
+    expect(
+      looked(
+        answered(GET, '{"id":"12"}', { failed: true }),
+        unreachable,
+        CITED,
+      ),
+    ).toBe(false);
+  });
+
+  test("a valid that carries the cause proxy_unreachable is a valid: the search is no look for it (fuk R1-n1)", () => {
+    // A rule that read only the cause would take this valid unread. On the report path
+    // reportStore drops a cause that is not couldnt_check's and takes the valid.
+    const validWithCause: VerdictAsked = {
+      verdict: "valid",
+      cause: "proxy_unreachable",
+    };
+    expect(searchCounts(validWithCause)).toBe(false);
+    expect(looked(search(), validWithCause, CITED)).toBe(false);
+    expect(looked(read(["7"]), validWithCause, CITED)).toBe(false);
   });
 
   test("only couldnt_check with proxy_unreachable lets the search count", () => {
     expect(searchCounts(unreachable)).toBe(true);
     expect(searchCounts(valid)).toBe(false);
-    expect(searchCounts({ verdict: "dismissed", cause: null })).toBe(false);
-    expect(
-      searchCounts({ verdict: "couldnt_check", cause: "request_not_found" }),
-    ).toBe(false);
+    expect(searchCounts(dismissed)).toBe(false);
+    expect(searchCounts(notFound)).toBe(false);
   });
 });
 
@@ -131,7 +260,7 @@ describe("the guard of one service", () => {
       Effect.gen(function* () {
         const lookups = makeProxyLookups();
         const given = yield* Deferred.make<void>();
-        yield* lookups.watch("run-1", read, given);
+        yield* lookups.watch("run-1", read, given, CITED);
         return yield* body(lookups, given);
       }),
     );
@@ -149,7 +278,7 @@ describe("the guard of one service", () => {
 
   test("a session that looked is never refused", async () => {
     expect(
-      await run(Effect.succeed([entry(call("ToolSearch"))]), (lookups) =>
+      await run(Effect.succeed(search()), (lookups) =>
         Effect.all([
           lookups.refuse("run-1", unreachable),
           lookups.refuse("run-1", unreachable),
@@ -159,7 +288,7 @@ describe("the guard of one service", () => {
   });
 
   test("a session that only searched is refused a valid once, and never a proxy_unreachable (Follow-ups K)", async () => {
-    const searched = Effect.succeed([entry(call("ToolSearch"))]);
+    const searched = Effect.succeed(search());
     expect(
       await run(searched, (lookups) =>
         Effect.all([
@@ -237,6 +366,7 @@ describe("the guard of one service", () => {
               "run-1",
               Effect.as(Effect.sleep("2 millis"), [entry(reply)]),
               given,
+              CITED,
             );
             return yield* Effect.all(
               [
@@ -257,7 +387,7 @@ describe("the guard of one service", () => {
       Effect.gen(function* () {
         const lookups = makeProxyLookups();
         const given = yield* Deferred.make<void>();
-        yield* lookups.watch("run-1", Effect.never, given);
+        yield* lookups.watch("run-1", Effect.never, given, CITED);
         const fiber = yield* Effect.forkChild(
           lookups.refuse("run-1", unreachable),
         );

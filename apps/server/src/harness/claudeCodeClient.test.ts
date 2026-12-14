@@ -600,6 +600,57 @@ describe("starting a session", () => {
     });
   });
 
+  test("a reads session keeps dontAsk and is offered only the tool search of Claude Code's own tools, and Read only for a folder it reads; a preapproved one is offered all (Follow-ups L)", async () => {
+    const launch = (
+      permissions: "reads" | "preapproved",
+      readsOwnFolder: boolean,
+    ) => {
+      const sessionId = newClaudeCodeSessionId();
+      return withHarness({}, (harness, seen) =>
+        Effect.gen(function* () {
+          yield* harness.createSession({
+            title: "bit check: t",
+            model: "claude-haiku-5-5",
+            directory: "/tmp/ws",
+            sessionId,
+            permissions: { "claude-code": permissions, pi: "preapproved" },
+            ...(readsOwnFolder ? { readsOwnFolder: true } : {}),
+          });
+          yield* harness.registerMcpServer(sessionId, "bit-trun_1", {
+            url: "http://127.0.0.1:9/api/v1/mcp",
+            headers: { authorization: Redacted.make("Bearer x") },
+            directory: "/tmp/ws",
+          });
+          yield* harness.prompt(sessionId, "go");
+          const options = seen[0]?.options;
+          return {
+            mode: options?.permissionMode,
+            allowed: options?.allowedTools,
+            tools: options?.tools,
+          };
+        }),
+      );
+    };
+    // A triager, a butler, a challenger: no shell, no Read, no file writes.
+    expect(await launch("reads", false)).toEqual({
+      mode: "dontAsk",
+      allowed: ["mcp__bit-trun_1"],
+      tools: ["ToolSearch"],
+    });
+    // The report reviewer: Read for the files bit put in its folder.
+    expect(await launch("reads", true)).toEqual({
+      mode: "dontAsk",
+      allowed: ["mcp__bit-trun_1"],
+      tools: ["Read", "ToolSearch"],
+    });
+    // The importer: Claude Code's tools as the operator would have them.
+    expect(await launch("preapproved", false)).toEqual({
+      mode: "dontAsk",
+      allowed: ["mcp__bit-trun_1"],
+      tools: undefined,
+    });
+  });
+
   test("a conversation asks for partial messages, and a single-turn session does not", async () => {
     // Only a conversation — an importer's or a goal's — shows a block while it is being
     // written. Asked for per `query()`, so a worker's attempt does not pay for hundreds of

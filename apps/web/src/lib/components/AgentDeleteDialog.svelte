@@ -99,8 +99,8 @@
           <p class="text">
             <span class="mono">{plan.file}</span> is still in
             <span class="mono">{plan.folder}</span>, so bit does not delete
-            <span class="mono strong">{plan.name}</span>: bit never deletes or
-            edits a file. {AGENT_DELETE_DISABLED_HINT}
+            <span class="mono strong">{plan.name}</span>: bit never deletes a
+            file. {AGENT_DELETE_DISABLED_HINT}
           </p>
         {:else}
           <p class="text">

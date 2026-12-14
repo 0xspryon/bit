@@ -49,7 +49,7 @@ import {
 
 import { triageClaimName, type PromptRole } from "@bit/contracts";
 
-import { runsWithFullAccess } from "@bit/prompts";
+import { ranWithFullAccess, runsWithFullAccess } from "@bit/prompts";
 import type { NarrationSubject } from "../run/narration";
 import type {
   SessionProvenance,
@@ -325,6 +325,30 @@ export const unionAgentSessions = (
       instanceId === null ? undefined : sources.driverOf?.(instanceId),
     );
 
+  /**
+   * Whether a check or a stage that ran did so with full access (Follow-ups L, fuh R1-L3):
+   * what it recorded at its start, else the map as it stood then — never today's map
+   * alone, which would show a Pi check that ran with a shell as confined. Its driver is the
+   * one it recorded where it did, else its instance's.
+   */
+  const ranFull = (
+    role: PromptRole,
+    session: {
+      readonly driver?: string | null;
+      readonly instanceId: string | null;
+      readonly permissions: string | null;
+      readonly startedAt: number;
+    },
+  ) =>
+    ranWithFullAccess(
+      role,
+      session.driver ??
+        (session.instanceId === null
+          ? undefined
+          : sources.driverOf?.(session.instanceId)),
+      session,
+    );
+
   const goals = sources.goals.map((goal): AgentSessionRow => {
     // One row per goal-agent session (slice 6a); a row from before 0011 is keyed by its goal.
     const goalSessionId = goal.goalSessionId ?? goal.goalId;
@@ -587,9 +611,9 @@ export const unionAgentSessions = (
   /*
    * Each round's stage sessions (slice 6c §7, goal port D1): a round's main agent, each
    * challenger and its butler (surface tree ST3b-1) run in fresh sessions of their own, so each is a row — its round and role as
-   * its name, its goal as the place it lives, and its "full access" mark from the one map
-   * (`ROLE_PERMISSIONS`: on either harness the main agent is marked, and its challengers and
-   * butler are not).
+   * its name, its goal as the place it lives, and its "full access" mark from what it ran
+   * with (`ROLE_PERMISSIONS` at its start: on either harness the main agent is marked, and
+   * its challengers and butler are not since Follow-ups H).
    */
   const stages = (sources.stages ?? []).map((stage): AgentSessionRow => {
     const live = stage.status === "running" && stage.roundStatus === "running";
@@ -600,7 +624,11 @@ export const unionAgentSessions = (
     return {
       definition: definitionLabel(stage.definitionId),
       kind: "planner",
-      fullAccess: fullAccess(role, stage.harnessInstanceId),
+      fullAccess: ranFull(role, {
+        instanceId: stage.harnessInstanceId,
+        permissions: stage.permissions,
+        startedAt: stage.startedAt,
+      }),
       key: `stage:${stage.roundId}:${String(stage.stage)}`,
       sessionId: stage.harnessSessionId,
       // The session is the round's stage, and it lives under its goal: the name says which
@@ -653,12 +681,10 @@ export const unionAgentSessions = (
     return {
       definition: definitionLabel(run.definitionId ?? TRIAGER_DEFINITION_ID),
       kind: "triager",
-      // The driver its run recorded first (F4 review 2, N2): a Pi check keeps its mark
-      // after its instance is removed from the instances file.
-      fullAccess:
-        run.driver === null
-          ? fullAccess("triager", run.instanceId)
-          : runsWithFullAccess("triager", run.driver),
+      // What its run recorded (F4 review 2, N2; Follow-ups L): a Pi check keeps its mark
+      // after its instance is removed from the instances file, and one from before
+      // Follow-ups H keeps the full access it ran with.
+      fullAccess: ranFull("triager", run),
       key: `triage:${run.runId}`,
       sessionId: run.harnessSessionId ?? "",
       // A result is named as the result, never by the observation it rests on (L1).
@@ -728,10 +754,7 @@ export const unionAgentSessions = (
               : TRIAGER_DEFINITION_ID),
         ),
         kind: run.stage === "review" ? "report_reviewer" : "triager",
-        fullAccess:
-          run.driver === null
-            ? fullAccess(role, run.instanceId)
-            : runsWithFullAccess(role, run.driver),
+        fullAccess: ranFull(role, run),
         key: `report-run:${run.runId}`,
         sessionId: run.harnessSessionId ?? "",
         subject: `${run.stage === "review" ? "Report review" : "Triage"} · ${run.reportId}`,

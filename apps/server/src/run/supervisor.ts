@@ -7336,7 +7336,6 @@ const make = Effect.fnUntraced(function* (options?: {
                   intent,
                   parked,
                   owed,
-                  goal: yield* store.loadGoal(intent.goalId),
                   attempts: yield* store.attemptsForIntent(place.intentId),
                   handoff: yield* handoffFrom(store, intent, parked),
                 };
@@ -7344,8 +7343,12 @@ const make = Effect.fnUntraced(function* (options?: {
             ),
           );
           if (read === undefined) return "not_due" as const;
-          // A paused goal starts nothing: the wake waits for it to run again.
-          if (read.goal?.status !== "running") return "waiting" as const;
+          /*
+           * A paused goal starts nothing, and the wake waits for it to run again. Not
+           * checked here (F6c remove-next item 6, Follow-ups L): the goal loop gives a paused
+           * goal no places, and the hand-over claim — the first thing `begin` does — refuses
+           * it as `goal_not_active` ("… is paused"), which waits below and records nothing.
+           */
           const { parked, owed } = read;
           const said: { noReopen?: string } = {};
           const started = yield* Effect.result(

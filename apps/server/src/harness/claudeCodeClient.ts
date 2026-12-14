@@ -749,6 +749,11 @@ interface SessionRecord {
   readonly operatorQuestions: boolean;
   /** From `createSession`'s `fetchesPages`: whether `WebFetch` is pre-approved. */
   readonly fetchesPages: boolean;
+  /**
+   * From `createSession`'s `readsOwnFolder`: whether a `reads` session keeps `Read`, for the
+   * files bit put in its folder (the report reviewer; Follow-ups L).
+   */
+  readonly readsOwnFolder: boolean;
   /** From `createSession`'s `permissions` (its role's entry); absent there is `preapproved`. */
   readonly permissions: RolePermissions;
   /** From `createSession`'s `systemPrompt`: appended to Claude Code's own (slice F). */
@@ -5013,6 +5018,7 @@ export const claudeCodeHarness = (
           multiTurn: input.multiTurn === true,
           operatorQuestions: input.operatorQuestions === true,
           fetchesPages: input.fetchesPages === true,
+          readsOwnFolder: input.readsOwnFolder === true,
           permissions: input.permissions?.["claude-code"] ?? "preapproved",
           systemPrompt: input.systemPrompt,
           skills: input.skills ?? [],
@@ -6711,9 +6717,14 @@ const asksOperator = (record: {
  * The permission options of a session's `query()`, from its role's entry in
  * `@bit/prompts`' `ROLE_PERMISSIONS` (goal-loop slice 6b) — the only place they are set.
  *
- * - **`preapproved`** (challengers, the importer): `dontAsk` with {@link preapprovedTools}.
- *   A call the operator's settings and bit's own tools do not allow is refused without a
- *   prompt.
+ * - **`preapproved`** (the importer): `dontAsk` with {@link preapprovedTools}. A call the
+ *   operator's settings and bit's own tools do not allow is refused without a prompt.
+ * - **`reads`** (the checks, the butler, the challengers; Follow-ups L): the same, and of
+ *   Claude Code's own tools only {@link readsTools}, as an allowlist (`tools`). Under
+ *   `dontAsk` alone such a session still ran `Read` and the shell commands Claude Code judges
+ *   read-only (`ls`, `cat`, `echo`); a list of tools to take away would leave whatever a
+ *   later CLI adds, and taking `Bash` away offers `Glob` and `Grep` in its place (measured,
+ *   SDK 0.3.310: `bit_evidence/ful/probe/`).
  * - **`full`** (workers, the goal agent, the planner's main agent): `bypassPermissions`, which
  *   the SDK refuses without `allowDangerouslySkipPermissions`. No `allowedTools`: everything
  *   is allowed already.
@@ -6747,12 +6758,14 @@ export const permissionOptions = (record: {
   readonly operatorQuestions: boolean;
   readonly mcpServers: Record<string, unknown>;
   readonly fetchesPages: boolean;
+  readonly readsOwnFolder?: boolean;
 }): Pick<
   Options,
   | "permissionMode"
   | "allowDangerouslySkipPermissions"
   | "allowedTools"
   | "disallowedTools"
+  | "tools"
 > => {
   const planOff =
     record.permissions === "full" || asksOperator(record)
@@ -6767,9 +6780,26 @@ export const permissionOptions = (record: {
     : {
         permissionMode: "dontAsk",
         allowedTools: preapprovedTools(record),
+        ...(record.permissions === "reads"
+          ? { tools: readsTools(record.readsOwnFolder === true) }
+          : {}),
         ...planOff,
       };
 };
+
+/**
+ * The only Claude Code tools of its own a `reads` session is offered (Follow-ups L): its
+ * tool search, through which a triager finds the proxy's tools (Claude Code defers MCP
+ * tools behind it), and `Read` for a session that reads the files bit put in its folder.
+ * No shell, no file edits or writes, no sub-agents, no `Skill` (no bit skill is for these
+ * roles). MCP tools are not built-in and are not affected: bit's own and the proxy's stay
+ * as the operator's settings and {@link preapprovedTools} allow them. Measured (SDK
+ * 0.3.310): `tools: ["ToolSearch"]` offers `ToolSearch` and the MCP tools, nothing else.
+ */
+export const readsTools = (readsOwnFolder: boolean): string[] => [
+  ...(readsOwnFolder ? ["Read"] : []),
+  "ToolSearch",
+];
 
 /**
  * The tools a question session is not offered, though registering {@link refuseEveryPrompt}

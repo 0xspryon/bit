@@ -224,9 +224,12 @@ export const TriageTrigger = Schema.Literals([
 export type TriageTrigger = typeof TriageTrigger.Type;
 
 /**
- * How many times one attempt may have the same claim dismissed. On the last one the worker
- * is told to record the claim as inconclusive (`triage_dismissed`), and a further positive
- * for it is refused without a triage.
+ * How many of one attempt's positive observations the triager may dismiss, **however each
+ * is worded** (Follow-ups L, fui R1-p1). Counted per attempt — the attempt that opened its
+ * harness session, so the count survives a Resume — and not per claim text: a reworded
+ * claim was a fresh "1 of 3". On the last one the worker is told to record the claim as
+ * inconclusive (`triage_dismissed`), and a further positive in the attempt is refused
+ * without a triage. A result's dismissals are counted apart (`MAX_RESULT_DISMISSALS`).
  */
 export const MAX_TRIAGE_DISMISSALS = 3;
 
@@ -234,9 +237,10 @@ export const MAX_TRIAGE_DISMISSALS = 3;
 export const MAX_TRIAGE_REASON_CHARS = 2_000;
 
 /**
- * One claim's identity within an attempt, for counting its dismissals: the tested claim
- * with case, punctuation and spacing folded away. A claim reworded is another claim; the
- * count is a brake on resubmitting one claim, not proof that two wordings differ.
+ * One claim's identity within an attempt: the tested claim with case, punctuation and
+ * spacing folded away. Dismissals are kept under it, but an observation's are **counted**
+ * across all of its attempt's keys (Follow-ups L, fui R1-p1): a claim reworded is another
+ * key, never a fresh count. It holds letters, digits and spaces only.
  */
 export const triageClaimKey = (testedClaim: string): string =>
   testedClaim
@@ -245,6 +249,9 @@ export const triageClaimKey = (testedClaim: string): string =>
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
+/** What a result's claim key starts with ({@link resultClaimKey}); no observation's can. */
+export const RESULT_CLAIM_KEY_PREFIX = "result:";
+
 /**
  * A **result's** identity within an attempt, for counting its dismissals (F5 review 1, N4):
  * its own namespace, so an observation worded exactly as the result's claim never shares
@@ -252,7 +259,7 @@ export const triageClaimKey = (testedClaim: string): string =>
  * digits and spaces only, so no observation can spell this one.
  */
 export const resultClaimKey = (resultClaim: string): string =>
-  `result:${triageClaimKey(resultClaim)}`;
+  `${RESULT_CLAIM_KEY_PREFIX}${triageClaimKey(resultClaim)}`;
 
 /** What a worker is told when its positive was checked and stands. */
 export const TRIAGE_VALID_DETAIL =
@@ -269,18 +276,18 @@ export const triagePendingDetail = (cause: TriageCause): string =>
 
 /**
  * What a worker is told when the triager dismissed its positive: the reason, which
- * dismissal this is for the claim, and what to do next.
+ * dismissal this is in its attempt, and what to do next.
  */
 export const triageDismissedDetail = (
   reason: string,
   dismissal: number,
 ): string =>
   dismissal >= MAX_TRIAGE_DISMISSALS
-    ? `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} for this claim): ${reason} Do not record this claim as positive again in this attempt: record it as inconclusive with inconclusive_reason "triage_dismissed", say in limitations what the triager found missing, and carry on.`
-    : `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} for this claim): ${reason} If the claim still holds, fix the evidence — send or cite the requests that show it — and record it again under a new operation_id.`;
+    ? `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt): ${reason} Record no further positive in this attempt: record this claim as inconclusive with inconclusive_reason "triage_dismissed", say in limitations what the triager found missing, and carry on.`
+    : `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt, however each claim is worded): ${reason} If the claim still holds, fix the evidence — send or cite the requests that show it — and record it again under a new operation_id.`;
 
-/** What a worker is told when it records, as positive, a claim already dismissed three times. */
-export const TRIAGE_STRIKES_REFUSAL = `This claim was dismissed by the triager ${String(MAX_TRIAGE_DISMISSALS)} times in this attempt, so it was not sent again and nothing was recorded. Record it as inconclusive with inconclusive_reason "triage_dismissed", and carry on.`;
+/** What a worker is told when it records a positive after the attempt's third dismissal. */
+export const TRIAGE_STRIKES_REFUSAL = `The triager has dismissed ${String(MAX_TRIAGE_DISMISSALS)} of this attempt's positives, however each claim was worded, so this one was not sent and nothing was recorded. Record it as inconclusive with inconclusive_reason "triage_dismissed", and carry on.`;
 
 /** What `record_observation` says when a positive cites no request. */
 export const NO_CITED_REQUEST_REFUSAL =
@@ -340,7 +347,11 @@ export const TriageView = Schema.Struct({
   /** The triager's reason, or the operator's for a Dismiss. Untrusted text. */
   reason: Schema.NullOr(Schema.String),
   decidedBy: Schema.NullOr(TriageDecider),
-  /** Which dismissal of this claim in its attempt this was (1–3), for a dismissed one. */
+  /**
+   * Which dismissal in its attempt this was (1–3), for a dismissed one: of the attempt's
+   * observations, or of its result. Before Follow-ups L an observation's was counted per
+   * claim text, so an older record may say "1" for a reworded claim.
+   */
   dismissal: Schema.NullOr(Schema.Int),
   testedClaim: Schema.String,
   resultLine: Schema.String,

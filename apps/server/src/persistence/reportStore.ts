@@ -167,6 +167,11 @@ export interface StoredReportRun {
   readonly harnessSessionId: string | null;
   readonly instanceId: string | null;
   readonly driver: string | null;
+  /**
+   * What the session ran with: its role's `ROLE_PERMISSIONS` entry on its driver, recorded
+   * at its start (Follow-ups L, migration 0058). Null for a run from before the column.
+   */
+  readonly permissions: string | null;
   readonly providerId: string | null;
   readonly modelId: string | null;
   readonly model: string | null;
@@ -480,6 +485,7 @@ interface RunRow {
   readonly harness_session_id: string | null;
   readonly harness_instance_id: string | null;
   readonly driver: string | null;
+  readonly permissions: string | null;
   readonly provider_id: string | null;
   readonly model_id: string | null;
   readonly model: string | null;
@@ -502,6 +508,7 @@ const runOf = (row: RunRow): StoredReportRun => ({
   harnessSessionId: row.harness_session_id,
   instanceId: row.harness_instance_id,
   driver: row.driver,
+  permissions: row.permissions ?? null,
   providerId: row.provider_id,
   modelId: row.model_id,
   model: row.model,
@@ -1216,6 +1223,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
       readonly harnessSessionId: string | null;
       readonly instanceId: string | null;
       readonly driver: string | null;
+      /** What the session is started with (Follow-ups L). Absent: null, read as before 0058. */
+      readonly permissions?: string | null | undefined;
       readonly providerId: string | null;
       readonly modelId: string | null;
       readonly model: string | null;
@@ -1253,14 +1262,14 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
           const number = Number(numbers[0]?.n ?? 0) + 1;
           yield* sql`INSERT INTO report_runs (
               id, report_id, target_id, stage, number, trigger, definition_id,
-              harness_session_id, harness_instance_id, driver, provider_id, model_id,
-              model, thinking, started_at
+              harness_session_id, harness_instance_id, driver, permissions, provider_id,
+              model_id, model, thinking, started_at
             ) VALUES (
               ${input.runId}, ${input.reportId}, ${row.target_id}, ${input.stage},
               ${number}, ${input.trigger}, ${input.definitionId},
               ${input.harnessSessionId}, ${input.instanceId}, ${input.driver},
-              ${input.providerId}, ${input.modelId}, ${input.model}, ${input.thinking},
-              ${at}
+              ${input.permissions ?? null}, ${input.providerId}, ${input.modelId},
+              ${input.model}, ${input.thinking}, ${at}
             )`;
           if (row.state === "received") {
             yield* sql`UPDATE report_submissions

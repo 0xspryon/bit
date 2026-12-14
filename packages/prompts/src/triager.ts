@@ -36,8 +36,9 @@ import { neutraliseTag } from "./template";
  *   ({@link RESULT_TRIAGE_RULES}).
  *
  * - **Use nothing else on the target** (M1). A triager can only read on both harnesses: on
- *   Claude Code bit runs it under `dontAsk`, and on Pi it is started without a shell or file
- *   tools, with only the proxy tools their server marks read-only (Follow-ups H). The rule
+ *   Claude Code bit runs it under `dontAsk` with no shell or file tool (Follow-ups L), and
+ *   on Pi it is started without a shell or file tools, with only the proxy tools their
+ *   server marks read-only (Follow-ups H). The rule
  *   below is for whatever the operator's own settings add: it is not told it could run a
  *   command, which it cannot.
  * - **Who sent it** (L2). A claim about access is a claim about *whose* session sent a

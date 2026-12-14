@@ -198,6 +198,27 @@ describe("a finding intent's reports on its row and under its attempt (findings 
     );
   });
 
+  test("a sent-back report with no record of who was told (pre-F6c) says so, and promises no worker (Follow-ups L, fuk R1-n3)", async () => {
+    await openIntent(
+      [
+        report({
+          state: "dismissed",
+          stage: "triage",
+          count: 1,
+          notes: "req 412 shows a 403.",
+          decidedBy: "triager",
+          toldAttempt: null,
+        }),
+      ],
+      [attempt({ status: "succeeded", endedAt: AT + 90_000 })],
+    );
+    expect(
+      text(record("rpt_1")?.querySelector('[data-part="note"]') ?? null),
+    ).toBe(
+      "bit has no record of a worker being told it was dismissed: it was sent back before bit kept one, and bit does not tell a later worker.",
+    );
+  });
+
   test("a report the operator returned after its worker ended: no number, and the note names the attempt that was told it — or says it is owed (F6b-2 review 1, M3, n5; F6c)", async () => {
     const byOperator = (over: Partial<IntentReportView>) =>
       report({

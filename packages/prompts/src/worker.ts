@@ -92,8 +92,8 @@ Log in as often as your test needs; cite the login behind each session you rely 
 Before record_observation returns for a positive, a triager checks the claim against those
 requests, which can take a few minutes: wait for it. Valid: it is recorded. Dismissed: the
 call fails with the triager's reason and nothing is recorded — fix the evidence and record
-again under a new operation_id; after the third dismissal of one claim, record it as
-inconclusive with inconclusive_reason triage_dismissed. Not checkable right now: it is
+again under a new operation_id; after the third dismissal in your attempt, however each
+claim was worded, record it as inconclusive with inconclusive_reason triage_dismissed. Not checkable right now: it is
 recorded as awaiting a check, and you carry on. Other outcomes may cite requests too.
 
 ${PROXY_TOOLS_LOOKUP}`;

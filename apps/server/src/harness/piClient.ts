@@ -175,6 +175,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 import type { HarnessModelView, QuestionAnswers } from "@bit/contracts";
+import type { RolePermissions } from "@bit/prompts";
 import {
   Deferred,
   Duration,
@@ -315,7 +316,7 @@ export interface PiConfinement {
  * which Pi opens with `read`, and with none reads nothing.
  */
 export const piConfinementOf = (input: {
-  readonly permissions?: { readonly pi: "full" | "preapproved" } | undefined;
+  readonly permissions?: { readonly pi: RolePermissions } | undefined;
   readonly readsOwnFolder?: boolean | undefined;
   readonly directory: string;
   readonly skills?: readonly InstalledSkill[] | undefined;

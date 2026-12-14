@@ -16,6 +16,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -273,6 +274,41 @@ export const seedLaterDefaults = (
     } catch (cause) {
       if ((cause as { code?: string }).code !== "EEXIST") throw cause;
     }
+  }
+  return written;
+};
+
+/**
+ * Brings each of `files` up to bit's newer default text **only while the file still holds
+ * what bit seeded** (Follow-ups L, fui R1-n2): `asSeeded` is asked of the text read now, just
+ * before the write, so a file the operator edited is never written. The write goes to a
+ * temporary file beside it and is renamed over it, so a reader never sees half a file. A file
+ * that is gone is skipped. Answers the files written. Throws on any other filesystem failure;
+ * the caller says what it was.
+ */
+export const refreshSeededFiles = (
+  folder: string,
+  files: readonly {
+    readonly file: string;
+    readonly text: string;
+    readonly asSeeded: (text: string) => boolean;
+  }[],
+): readonly string[] => {
+  const written: string[] = [];
+  for (const { file, text, asSeeded } of files) {
+    const path = join(folder, file);
+    let now: string;
+    try {
+      now = readFileSync(path, "utf8");
+    } catch (cause) {
+      if ((cause as { code?: string }).code === "ENOENT") continue;
+      throw cause;
+    }
+    if (!asSeeded(now)) continue;
+    const temporary = join(folder, `.${file}.bit-refresh`);
+    writeFileSync(temporary, text);
+    renameSync(temporary, path);
+    written.push(file);
   }
   return written;
 };

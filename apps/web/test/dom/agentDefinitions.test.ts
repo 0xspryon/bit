@@ -362,7 +362,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
     );
     expect(said).toContain("boundary is not deleted");
     expect(said).toContain(
-      "boundary.md is still in /home/me/agents/agents, so bit does not delete boundary: bit never deletes or edits a file. Remove the file from the folder first. Delete is offered once bit sees the file missing.",
+      "boundary.md is still in /home/me/agents/agents, so bit does not delete boundary: bit never deletes a file. Remove the file from the folder first. Delete is offered once bit sees the file missing.",
     );
     expect(said).not.toContain("Refused");
   });
@@ -598,7 +598,7 @@ describe("Target settings › Agents (A10, bug-forge D)", () => {
       "true | Remove the file from the folder first. Delete is offered once bit sees the file missing.",
     ]);
     expect(text()).toContain(
-      "Read-only · bit never edits or deletes this file.",
+      "Read-only · bit never deletes this file, and edits it only to bring it up to bit's newer default while it is exactly as bit seeded it.",
     );
   });
 });

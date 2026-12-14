@@ -211,6 +211,7 @@ const run = (
       harnessSessionId: `ses_${runId}`,
       instanceId: "pi-main",
       driver: "pi",
+      permissions: "preapproved",
       providerId: "zai",
       modelId: "glm-5.3",
       model: "glm-5.3",
@@ -562,10 +563,15 @@ describe("the pipeline: each move", () => {
       findingId: "F-1",
     });
     expect(
-      read.runs.map((each) => [each.stage, each.number, each.verdict]),
+      read.runs.map((each) => [
+        each.stage,
+        each.number,
+        each.verdict,
+        each.permissions,
+      ]),
     ).toEqual([
-      ["triage", 1, "valid"],
-      ["review", 1, "accepted"],
+      ["triage", 1, "valid", "preapproved"],
+      ["review", 1, "accepted", "preapproved"],
     ]);
   });
 
@@ -1013,7 +1019,9 @@ describe("a run's verdict", () => {
         each.stageFailures,
       ]),
     ).toEqual([[read.reportId, "triaging", 0]]);
+    // Started without what it would run with: NULL, read by the dated rule (Follow-ups L).
     expect(read.runs[0]).toMatchObject({
+      permissions: null,
       cause: "server_stopped",
       reason: "The server stopped while the check ran.",
     });

@@ -1396,7 +1396,8 @@ export class AgentHarness extends Context.Service<
        *
        * **Claude Code**: `full` runs the session under `bypassPermissions`; `preapproved`
        * under `dontAsk`, where only the operator's settings and bit's own tools allow a call
-       * (`claudeCodeClient.ts`). **Pi** (Follow-ups H): `preapproved` starts the session
+       * (`claudeCodeClient.ts`); `reads` the same with no shell or file-writing tool of
+       * Claude Code's own (Follow-ups L). **Pi** (Follow-ups H): `preapproved` and `reads` start the session
        * with only its bit tools, its MCP servers' read-only tools and Pi's tool search —
        * and Pi's `read` inside {@link readsOwnFolder}'s folder and its skills' — which bit's
        * extension holds on every call (`piClient.ts`); `full` with every tool Pi has.
@@ -1407,7 +1408,8 @@ export class AgentHarness extends Context.Service<
        * reviewer, F6b). **Pi**: a `preapproved` session is given Pi's `read`, refused for
        * any file outside that folder (or its skills') or with a second name, and pinned to
        * the file that was checked (`piBitTools.extension.ts`, `checkedRead`). **Claude
-       * Code**: nothing; its own rules decide what a `dontAsk` session reads.
+       * Code**: a `reads` session keeps `Read` (Follow-ups L), which Claude Code's own rules
+       * do not hold to the folder; otherwise nothing.
        */
       readonly readsOwnFolder?: boolean | undefined;
       /**

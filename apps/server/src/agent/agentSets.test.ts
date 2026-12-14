@@ -25,8 +25,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { SEEDED_COMMENT } from "@bit/contracts";
-import { BUILT_IN_AGENTS, defaultAgentRevision } from "@bit/prompts";
+import { AGENT_SEEDED_COMMENT, SEEDED_COMMENT } from "@bit/contracts";
+import {
+  BUILT_IN_AGENTS,
+  agentFileText,
+  agentTextHash,
+  defaultAgentRevision,
+  seededAgentText,
+} from "@bit/prompts";
 import { Effect, Layer, ManagedRuntime } from "effect";
 
 import { FleetStore } from "../persistence/fleet";
@@ -157,7 +163,7 @@ describe("seeding", () => {
       "worker.md",
     ]);
     expect(readFileSync(join(folder, "agents", "worker.md"), "utf8")).toContain(
-      `# ${SEEDED_COMMENT}`,
+      `# ${AGENT_SEEDED_COMMENT}`,
     );
     expect(view.seeded).toEqual({ count: 8, at: view.loadedAt ?? -1 });
     expect(view.summary).toEqual({
@@ -584,7 +590,7 @@ describe("a scan", () => {
     expect(detail.path).toBe(
       join(w.work, "agent_definitions", "agents", "worker.md"),
     );
-    expect(detail.comments).toEqual([SEEDED_COMMENT]);
+    expect(detail.comments).toEqual([AGENT_SEEDED_COMMENT]);
     expect(detail.newerDefault).toBeNull();
     // As if an older bit seeded it: the file is an older default, edited since.
     const db = new Database(w.paths.huntFile("acme"));
@@ -807,6 +813,139 @@ describe("labels, the newer default, and the folder (fix 1, L3 and the nits)", (
     );
     expect(set.folder).toBe(folder);
     expect((await w.stored())?.folder).toBe(folder);
+    await w.runtime.dispose();
+  });
+});
+
+describe("a seeded default left as bit seeded it follows bit's newer default (Follow-ups L, fui R1-n2)", () => {
+  const spec = (name: string) => {
+    const agent = BUILT_IN_AGENTS.find((each) => each.name === name);
+    if (agent === undefined) throw new Error(`no built-in ${name}`);
+    return agent;
+  };
+  /** What an older bit seeded: an older persona, under the line agent files carried then. */
+  const olderSeed = (name: string, persona: string) =>
+    agentFileText({ ...spec(name), persona }, [SEEDED_COMMENT]);
+  /** As if an older bit had seeded each text into its name's file: the files, and their records. */
+  const seededByOlderBit = async (
+    w: Awaited<ReturnType<typeof world>>,
+    texts: Readonly<Record<string, string>>,
+    targetId = "acme",
+    agents = join(w.work, "agent_definitions", "agents"),
+  ) => {
+    for (const [name, text] of Object.entries(texts))
+      writeFileSync(join(agents, `${name}.md`), text);
+    await w.refresh(targetId);
+    const db = new Database(w.paths.huntFile(targetId));
+    for (const [name, text] of Object.entries(texts))
+      db.query(
+        "UPDATE agent_records SET seeded_revision = ? WHERE name = ?",
+      ).run(agentTextHash(text), name);
+    db.close();
+  };
+
+  test("the new line moves no default's revision: a file under either line hashes alike", () => {
+    const triager = spec("triager");
+    const today = seededAgentText(triager);
+    expect(today).toContain(`# ${AGENT_SEEDED_COMMENT}`);
+    expect(
+      agentTextHash(
+        today.replace(`# ${AGENT_SEEDED_COMMENT}`, `# ${SEEDED_COMMENT}`),
+      ),
+    ).toBe(defaultAgentRevision("triager") ?? "");
+  });
+
+  test("an unedited older triager is brought up to date at the next scan; an edited older worker is left alone and keeps bit's newer default in its view", async () => {
+    const w = await world(true);
+    await w.refresh();
+    const agents = join(w.work, "agent_definitions", "agents");
+    const oldTriager = olderSeed(
+      "triager",
+      "You check a worker's positive. Between dismissed and couldn't check, choose couldn't check.",
+    );
+    const oldWorker = olderSeed("worker", "You are an older worker.");
+    await seededByOlderBit(w, { triager: oldTriager, worker: oldWorker });
+    // …and then the operator edited the worker.
+    const editedWorker = `${oldWorker}\nMy own last line.\n`;
+    writeFileSync(join(agents, "worker.md"), editedWorker);
+    const before = await w.run((fleet, stores) =>
+      agentFolderView(fleet, stores, "acme"),
+    );
+    expect(
+      before.agents
+        .filter((agent) => ["triager", "worker"].includes(agent.name))
+        .map(row),
+    ).toEqual([
+      "triager:default:changed:loaded",
+      "worker:default:changed:loaded",
+    ]);
+
+    const view = await w.refresh();
+    expect(readFileSync(join(agents, "triager.md"), "utf8")).toBe(
+      seededAgentText(spec("triager")),
+    );
+    expect(readFileSync(join(agents, "worker.md"), "utf8")).toBe(editedWorker);
+    expect(readdirSync(agents).filter((name) => name.startsWith("."))).toEqual(
+      [],
+    );
+    expect(
+      view.agents
+        .filter((agent) => ["triager", "worker"].includes(agent.name))
+        .map(row),
+    ).toEqual([
+      "triager:default:changed:loaded",
+      "worker:edited:changed:loaded",
+    ]);
+    const records = await w.stored();
+    expect(
+      records?.agents.find((agent) => agent.name === "triager")?.seededRevision,
+    ).toBe(defaultAgentRevision("triager"));
+    // What runs is the new persona.
+    expect(
+      records?.agents.find((agent) => agent.name === "triager")?.persona.trim(),
+    ).toBe(spec("triager").persona.trim());
+    const triager = await w.run((fleet, stores) =>
+      agentDetail(fleet, stores, "acme", "triager"),
+    );
+    expect(triager.newerDefault).toBeNull();
+    expect(triager.comments).toEqual([AGENT_SEEDED_COMMENT]);
+    const worker = await w.run((fleet, stores) =>
+      agentDetail(fleet, stores, "acme", "worker"),
+    );
+    expect(worker.newerDefault).toBe(spec("worker").persona);
+
+    // Once: the next scan writes nothing and marks nothing.
+    const again = await w.refresh();
+    expect(
+      again.agents
+        .filter((agent) => ["triager", "worker"].includes(agent.name))
+        .map(row),
+    ).toEqual(["triager:default:-:loaded", "worker:edited:-:loaded"]);
+    expect(readFileSync(join(agents, "worker.md"), "utf8")).toBe(editedWorker);
+    await w.runtime.dispose();
+  });
+
+  test("a folder two targets share: one brings the file up to date, and the other then records today's revision", async () => {
+    const w = await world(true, ["acme", "beta"]);
+    const shared = join(w.root, "shared");
+    mkdirSync(shared);
+    for (const target of ["acme", "beta"])
+      await w.run((fleet, stores) =>
+        setAgentFolder(fleet, stores, target, shared),
+      );
+    const agents = join(shared, "agents");
+    const oldTriager = olderSeed("triager", "An older triager persona.");
+    await seededByOlderBit(w, { triager: oldTriager }, "acme", agents);
+    await seededByOlderBit(w, { triager: oldTriager }, "beta", agents);
+    await w.refresh("acme");
+    await w.refresh("beta");
+    expect(readFileSync(join(agents, "triager.md"), "utf8")).toBe(
+      seededAgentText(spec("triager")),
+    );
+    const beta = await w.stored("beta");
+    expect(
+      beta?.agents.find((agent) => agent.name === "triager")?.seededRevision,
+    ).toBe(defaultAgentRevision("triager"));
     await w.runtime.dispose();
   });
 });

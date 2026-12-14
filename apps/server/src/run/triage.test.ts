@@ -1574,11 +1574,19 @@ describe("a proxy_unreachable from a triager that never looked for the proxy's t
     await running;
   });
 
-  const searched = () =>
+  /** A session whose messages hold these calls, each answered (or not) as given. */
+  const session = (
+    ...calls: readonly {
+      readonly tool: string;
+      readonly input: string;
+      readonly output?: string;
+      readonly failed?: boolean;
+    }[]
+  ) =>
     world({
       script: [{ _tag: "hang" }],
       budgetMs: 10_000,
-      messages: [
+      messages: calls.flatMap((call, index) => [
         {
           type: "assistant",
           text: "",
@@ -1587,60 +1595,96 @@ describe("a proxy_unreachable from a triager that never looked for the proxy's t
           at: undefined,
           parts: [
             {
-              _tag: "toolCall",
-              callId: "c1",
-              tool: "ToolSearch",
-              input: '{"query":"caido"}',
+              _tag: "toolCall" as const,
+              callId: `c${String(index)}`,
+              tool: call.tool,
+              input: call.input,
             },
           ],
         },
-      ],
+        {
+          type: "user",
+          text: "",
+          error: undefined,
+          model: undefined,
+          at: undefined,
+          parts: [
+            {
+              _tag: "toolResult" as const,
+              callId: `c${String(index)}`,
+              tool: undefined,
+              output: call.output ?? "{}",
+              failed: call.failed ?? false,
+            },
+          ],
+        },
+      ]),
     });
 
-  test("a session that only searched for its tools is refused a valid once: a tool search reads no evidence (Follow-ups K)", async () => {
-    const each = searched();
+  const asks = async (
+    each: ReturnType<typeof world>,
+    asked: VerdictAsked = unreachable,
+  ) => {
     await each.ready;
     const triageId = await each.begin("op-1");
     // Ended by the runtime's disposal below, which interrupts it.
     const running = each.check(triageId).catch(() => undefined);
     await eventually(() => each.recorder.registrations.length === 1);
-    expect(await notLookedUp(each, { verdict: "valid", cause: null })).toEqual([
-      true,
-      false,
-    ]);
+    const answers = await notLookedUp(each, asked);
     await each.runtime.dispose();
     await running;
+    return answers;
+  };
+
+  const search = { tool: "ToolSearch", input: '{"query":"caido"}' };
+  const valid: VerdictAsked = { verdict: "valid", cause: null };
+
+  test("a session that only searched for its tools is refused a valid once: a tool search reads no evidence (Follow-ups K)", async () => {
+    expect(await asks(session(search), valid)).toEqual([true, false]);
   });
 
   test("a session that searched for its tools is not refused", async () => {
-    const each = world({
-      script: [{ _tag: "hang" }],
-      budgetMs: 10_000,
-      messages: [
-        {
-          type: "assistant",
-          text: "",
-          error: undefined,
-          model: undefined,
-          at: undefined,
-          parts: [
-            {
-              _tag: "toolCall",
-              callId: "c1",
-              tool: "ToolSearch",
-              input: '{"query":"caido"}',
-            },
-          ],
-        },
-      ],
+    expect(await asks(session(search))).toEqual([false, false]);
+  });
+
+  test("the claim's cited ids are what a look is read against: both read, a valid is taken; one, or another request, and it is refused once (Follow-ups L)", async () => {
+    // The claim cites 5010 (sent) and 4991 (referenced).
+    const read = (ids: readonly string[]) => ({
+      tool: "mcp__caido__caido_get_request",
+      input: JSON.stringify({ ids }),
     });
-    await each.ready;
-    const triageId = await each.begin("op-1");
-    // Ended by the runtime's disposal below, which interrupts it.
-    const running = each.check(triageId).catch(() => undefined);
-    await eventually(() => each.recorder.registrations.length === 1);
-    expect(await notLookedUp(each)).toEqual([false, false]);
-    await each.runtime.dispose();
-    await running;
+    expect(await asks(session(search, read(["5010", "4991"])), valid)).toEqual([
+      false,
+      false,
+    ]);
+    expect(await asks(session(read(["5010"])), valid)).toEqual([true, false]);
+    expect(await asks(session(read(["501", "49910"])), valid)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  test("a proxy read the harness refused, or that failed, is no look (Follow-ups L)", async () => {
+    const read = {
+      tool: "mcp__caido__caido_get_request",
+      input: '{"ids":["5010","4991"]}',
+    };
+    expect(
+      await asks(
+        session({
+          ...read,
+          output:
+            "Permission to use mcp__caido__caido_get_request has been denied because Claude Code is running in don't ask mode.",
+          failed: true,
+        }),
+        valid,
+      ),
+    ).toEqual([true, false]);
+    expect(
+      await asks(session({ ...read, failed: true }), {
+        verdict: "dismissed",
+        cause: null,
+      }),
+    ).toEqual([true, false]);
   });
 });

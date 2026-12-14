@@ -20,7 +20,15 @@
  * The triage service is a stand-in here that settles a claim as the test scripts it, through
  * the real store. The harness follows `mcp/inconclusiveReason.test.ts`.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -201,6 +209,17 @@ afterAll(async () => {
   await runtime.dispose();
 });
 
+/*
+ * Every test records under the one attempt, and an attempt's dismissals are counted
+ * together however each claim is worded (Follow-ups L, fui R1-p1): each test starts from
+ * none, as a fresh attempt would.
+ */
+beforeEach(() => {
+  const db = new Database(databaseFile);
+  db.run("DELETE FROM triage_dismissals");
+  db.close();
+});
+
 /* ── MCP over HTTP ────────────────────────────────────────────────────────── */
 
 let nextId = 1;
@@ -299,7 +318,7 @@ const record = (args: Record<string, unknown>) =>
 
 const CITED = [{ caido_id: "5010", kind: "sent" }];
 
-/** A positive with its own claim text, so each test's dismissal count is its own. */
+/** A positive with its own claim text. */
 const positive = (
   operation_id: string,
   claim: string,

@@ -8,6 +8,8 @@
  */
 import { describe, expect, test } from "bun:test";
 
+import { PI_CHECKS_CONFINED_AT } from "@bit/prompts";
+
 import {
   activeGroup,
   attemptOutcome,
@@ -18,6 +20,10 @@ import {
   type AgentSessionSources,
   type AgentSessionsPageQuery,
 } from "./agentSessions";
+
+/** A start before Follow-ups H confined Pi's checks, and one after (Follow-ups L). */
+const BEFORE_H = PI_CHECKS_CONFINED_AT - 60_000;
+const AFTER_H = PI_CHECKS_CONFINED_AT + 60_000;
 
 const GOAL = {
   goalId: "goal_1",
@@ -792,6 +798,8 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
     readonly runId: string;
     readonly instanceId: string | null;
     readonly driver: string | null;
+    readonly permissions?: string | null;
+    readonly startedAt?: number;
   }) => ({
     run: {
       runId: over.runId,
@@ -803,12 +811,13 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
       harnessSessionId: `ses_${over.runId}`,
       instanceId: over.instanceId,
       driver: over.driver,
+      permissions: over.permissions ?? null,
       providerId: null,
       modelId: null,
       model: "m",
       thinking: null,
-      startedAt: 1,
-      endedAt: 2,
+      startedAt: over.startedAt ?? AFTER_H,
+      endedAt: (over.startedAt ?? AFTER_H) + 1,
       verdict: "valid" as const,
       cause: null,
       reason: "ok",
@@ -822,9 +831,8 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
     pending: false,
   });
 
-  // A check is confined on both harnesses since Follow-ups H (ST5 F1), so no check is marked,
-  // whether its driver was recorded or looked up. A Pi check that ran before Follow-ups H reads
-  // the same: its run records no permission, only its driver (finding H7 of that round).
+  // A check is confined on both harnesses since Follow-ups H (ST5 F1), so no check that ran
+  // since is marked, whether its driver was recorded or looked up.
   test("a check is not marked full access on either harness, whether its run recorded its driver or its instance is looked up, and after its instance left the instances file (Follow-ups H)", () => {
     const rows = unionAgentSessions(
       sources({
@@ -857,6 +865,66 @@ describe("a check keeps the driver its run recorded (F4 review 2, N2)", () => {
     expect(looked.map((row) => [row.subjectId, row.fullAccess])).toEqual([
       ["pi-now", false],
     ]);
+  });
+
+  test("a check shows what it ran with: what its run recorded, else the map as it stood when it started — a Pi check from before Follow-ups H ran with full access (Follow-ups L, fuh R1-L3)", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf: () => "pi",
+        checks: [
+          // Recorded at its start: what it says, whatever the map says today.
+          run({
+            runId: "rec-full",
+            instanceId: "pi",
+            driver: "pi",
+            permissions: "full",
+          }),
+          run({
+            runId: "rec-reads",
+            instanceId: "cc",
+            driver: "claude-code",
+            permissions: "reads",
+          }),
+          // From before 0058: a Pi run before Follow-ups H had a shell; one after did not.
+          run({
+            runId: "pi-before-h",
+            instanceId: "pi",
+            driver: "pi",
+            startedAt: BEFORE_H,
+          }),
+          run({
+            runId: "pi-after-h",
+            instanceId: "pi",
+            driver: "pi",
+            startedAt: AFTER_H,
+          }),
+          // Its driver looked up, when the run did not record it.
+          run({
+            runId: "looked-before-h",
+            instanceId: "pi",
+            driver: null,
+            startedAt: BEFORE_H,
+          }),
+          // Claude Code's checks were never full.
+          run({
+            runId: "cc-before-h",
+            instanceId: "cc",
+            driver: "claude-code",
+            startedAt: BEFORE_H,
+          }),
+        ],
+      }),
+    ).rows.filter((row) => row.kind === "triager");
+    expect(
+      Object.fromEntries(rows.map((row) => [row.subjectId, row.fullAccess])),
+    ).toEqual({
+      "rec-full": true,
+      "rec-reads": false,
+      "pi-before-h": true,
+      "pi-after-h": false,
+      "looked-before-h": true,
+      "cc-before-h": false,
+    });
   });
 
   test("its row says result, never the id of the observation the result rests on; an observation's check is named by its observation", () => {
@@ -999,6 +1067,7 @@ describe("a worker's surface and every row's model spelling (bug-forge 7)", () =
             definitionId: "main-agent",
             harnessSessionId: "ses_main",
             harnessInstanceId: "claude-code",
+            permissions: null,
             model: "anthropic/claude-haiku-4-5",
             provenance: {
               providerId: "anthropic",
@@ -1036,11 +1105,12 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
     definitionId: "main-agent",
     harnessSessionId: "ses_main",
     harnessInstanceId: "claude-code",
+    permissions: null,
     model: "anthropic/claude-haiku-4-5",
     provenance: { providerId: "anthropic", modelId: "claude-haiku-4-5" },
     status: "done",
-    startedAt: 10,
-    endedAt: 20,
+    startedAt: AFTER_H,
+    endedAt: AFTER_H + 10,
     goalId: "g1",
     goalName: "Map auth",
     ...over,
@@ -1132,6 +1202,56 @@ describe("each round's stage sessions (slice 6c §7, goal port D1)", () => {
     ]);
   });
 
+  test("a stage shows what it ran with: a Pi challenger or butler from before Follow-ups H had full access; a recorded entry is read as recorded (Follow-ups L, fuh R1-L3)", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf,
+        stages: [
+          STAGE({
+            stage: 1,
+            role: "challenger",
+            harnessInstanceId: "pi-main",
+            harnessSessionId: "ses_pi_ch_old",
+            startedAt: BEFORE_H,
+          }),
+          STAGE({
+            roundId: "rnd_2",
+            stage: 3,
+            role: "butler",
+            harnessInstanceId: "pi-main",
+            harnessSessionId: "ses_pi_butler_old",
+            startedAt: BEFORE_H,
+          }),
+          STAGE({
+            roundId: "rnd_3",
+            stage: 1,
+            role: "challenger",
+            harnessInstanceId: "claude-code",
+            harnessSessionId: "ses_cc_ch_old",
+            startedAt: BEFORE_H,
+          }),
+          STAGE({
+            roundId: "rnd_4",
+            stage: 1,
+            role: "challenger",
+            harnessInstanceId: "pi-main",
+            harnessSessionId: "ses_pi_ch_rec",
+            permissions: "preapproved",
+            startedAt: BEFORE_H,
+          }),
+        ],
+      }),
+    ).rows;
+    expect(
+      Object.fromEntries(rows.map((row) => [row.sessionId, row.fullAccess])),
+    ).toEqual({
+      ses_pi_ch_old: true,
+      ses_pi_butler_old: true,
+      ses_cc_ch_old: false,
+      ses_pi_ch_rec: false,
+    });
+  });
+
   test("a running stage of a running round is live; a finished one says how it ended", () => {
     const rows = unionAgentSessions(
       sources({
@@ -1170,6 +1290,8 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9)", () => {
       "valid" | "dismissed" | "couldnt_check" | "accepted" | "returned" | null;
     readonly endedAt?: number | null;
     readonly driver?: string | null;
+    readonly permissions?: string | null;
+    readonly startedAt?: number;
     readonly reportState?:
       "accepted" | "returned" | "dismissed" | "reviewing" | "review_failed";
     readonly count?: number | null;
@@ -1185,12 +1307,13 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9)", () => {
       harnessSessionId: `ses_${over.runId}`,
       instanceId: "cc",
       driver: over.driver ?? "claude-code",
+      permissions: over.permissions ?? null,
       providerId: null,
       modelId: null,
       model: "claude-haiku-4-5",
       thinking: null,
-      startedAt: 10,
-      endedAt: over.endedAt === undefined ? 20 : over.endedAt,
+      startedAt: over.startedAt ?? AFTER_H,
+      endedAt: over.endedAt === undefined ? AFTER_H + 10 : over.endedAt,
       verdict: over.verdict,
       cause: null,
       reason: "why",
@@ -1285,6 +1408,40 @@ describe("check sessions on reports (findings loop F6b-2, A7 E9)", () => {
     const rows = union();
     expect(rows.find((row) => row.subjectId === "pi")?.fullAccess).toBe(false);
     expect(rows.find((row) => row.subjectId === "rv1")?.fullAccess).toBe(false);
+  });
+
+  test("a Pi report check from before Follow-ups H carries the mark it ran with; one that recorded its entry reads that (Follow-ups L, fuh R1-L3)", () => {
+    const rows = unionAgentSessions(
+      sources({
+        driverOf: () => undefined,
+        reportChecks: [
+          reportRun({
+            runId: "pi-old",
+            stage: "review",
+            verdict: "accepted",
+            driver: "pi",
+            startedAt: BEFORE_H,
+          }),
+          reportRun({
+            runId: "pi-rec",
+            stage: "triage",
+            verdict: "valid",
+            driver: "pi",
+            permissions: "preapproved",
+            startedAt: BEFORE_H,
+          }),
+          reportRun({
+            runId: "cc-old",
+            stage: "review",
+            verdict: "returned",
+            startedAt: BEFORE_H,
+          }),
+        ],
+      }),
+    ).rows;
+    expect(
+      Object.fromEntries(rows.map((row) => [row.subjectId, row.fullAccess])),
+    ).toEqual({ "pi-old": true, "pi-rec": false, "cc-old": false });
   });
 
   test("Hide checks hides them and counts them; choosing Report reviewer shows them whatever the toggle says", () => {

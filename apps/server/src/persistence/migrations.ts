@@ -3895,6 +3895,27 @@ const retireReportWithOperator = statements(
 );
 
 /**
+ * `0058`: **what a check or a planner stage ran with** (Follow-ups L, fuh R1-L3).
+ *
+ * The agent sessions list marks a session "full access" from `@bit/prompts`'
+ * `ROLE_PERMISSIONS`. Read from today's map, a Pi triage, report check, butler or challenger
+ * from before Follow-ups H — which ran with a shell — showed as confined. Each run and stage
+ * now records its role's entry on its driver at its start (`full`, `preapproved` or
+ * `reads`), and the list reads that. A row from before this migration keeps null: what it
+ * ran with is read from the map as it stood when it started (`ranWithFullAccess`), since a
+ * stage row does not say its driver and a run's driver alone does not say whether its server
+ * already ran Follow-ups H.
+ */
+const sessionPermissions = statements(
+  `ALTER TABLE triage_runs ADD COLUMN permissions TEXT
+     CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads'))`,
+  `ALTER TABLE report_runs ADD COLUMN permissions TEXT
+     CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads'))`,
+  `ALTER TABLE round_stages ADD COLUMN permissions TEXT
+     CHECK (permissions IS NULL OR permissions IN ('full', 'preapproved', 'reads'))`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3970,6 +3991,7 @@ export const MIGRATIONS: Record<
   "0055_report_wakes": reportWakes,
   "0056_drop_report_notice_sent_at": dropReportNoticeSentAt,
   "0057_retire_report_with_operator": retireReportWithOperator,
+  "0058_session_permissions": sessionPermissions,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */
