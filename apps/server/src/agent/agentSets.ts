@@ -17,7 +17,9 @@
  *    scan, not only the first — and records which revision of each default it wrote. A
  *    folder that already holds definitions is given only a default this build added later
  *    (the triager, findings loop F4), once, where no file of that name is there and the
- *    target has no record of it;
+ *    target has no record of it; and a default whose file is still exactly what bit seeded
+ *    (its hash is the recorded revision) is brought up to bit's newer default when that
+ *    moved on (Follow-ups L, fui R1-n2) — a file the operator edited never is;
  * 4. reads every `.md` file in `agents/` (top-level files of the old layout are ignored);
  * 5. copies each definition into its record in one transaction (`writeAgentScan`):
  *    `new` and `changed` marks against the scan before, `claimed_twice` for one two files now
@@ -31,7 +33,8 @@
  *
  * ## Writes
  *
- * bit writes to the folder **only to seed it**, and never deletes a file: Delete is offered
+ * bit writes to the folder **only to seed it, or to bring a seeded file it finds unedited
+ * up to its newer default**, and never deletes a file: Delete is offered
  * only once an agent's file is missing, so a folder several targets share is never touched by
  * another target's delete. Every filesystem step here runs outside any SQL transaction
  * (AGENTS.md): the files are written first, then the records.
@@ -42,7 +45,6 @@ import {
   AgentDeleteRefused,
   AgentFolderInvalid,
   AgentNotFound,
-  SEEDED_COMMENT,
   type AgentDeletePlan,
   type AgentDetailView,
   type AgentFolderView,
@@ -56,6 +58,7 @@ import {
   agentTextHash,
   builtInAgent,
   defaultAgentRevision,
+  isSeededAgentLine,
   seededAgentText,
   type AgentFileSpec,
 } from "@bit/prompts";
@@ -80,6 +83,7 @@ import {
   defaultAgentFolder,
   readAgentFolder,
   LATER_DEFAULT_NAMES,
+  refreshSeededFiles,
   seedAgentFolder,
   seedLaterDefaults,
   topLevelMarkdown,
@@ -280,8 +284,6 @@ export const agentFolderView = (
 
 /* ── The scan's pure part ────────────────────────────────────────────────────── */
 
-const SEEDED_LINE = `# ${SEEDED_COMMENT}`;
-
 /**
  * Every record a scan writes (this module's header, step 5), from the records held before
  * it and what it read. Pure, so a test can run it over any pair.
@@ -312,10 +314,12 @@ export const reconcileScan = (input: {
     // A file another target seeded (a shared folder), still bit's text: adopt the revision,
     // so this target can tell later when bit's default moves on.
     const current = defaultAgentRevision(agent.name);
+    // Also when its record holds an older revision: another target brought the file up to
+    // date (Follow-ups L), and it is bit's text of today.
     const adopted =
       current !== undefined &&
       textHash === current &&
-      agent.text.split(/\r?\n/).some((line) => line.trim() === SEEDED_LINE)
+      agent.text.split(/\r?\n/).some(isSeededAgentLine)
         ? current
         : undefined;
     written.push({
@@ -332,7 +336,7 @@ export const reconcileScan = (input: {
       state: "loaded",
       claimedBy: [],
       seededRevision:
-        seededNow.get(agent.name) ?? prior?.seededRevision ?? adopted ?? null,
+        seededNow.get(agent.name) ?? adopted ?? prior?.seededRevision ?? null,
     });
   }
   // Files that are in the folder but offer no agent: broken, unreadable, or a duplicate.
@@ -580,6 +584,39 @@ const scanAgentsFolder = (
                 ),
               );
         const seeded = [...firstSeed, ...later];
+        // A default still exactly as bit seeded it, while bit's default has moved on: brought
+        // up to date (Follow-ups L, fui R1-n2). One the operator edited is left as it is, and
+        // keeps "bit's default changed" in its read-only view.
+        const refreshing = new Map<string, string>();
+        const refreshed =
+          firstSeed.length > 0
+            ? []
+            : refreshSeededFiles(
+                agentsFolder,
+                (previous?.agents ?? []).flatMap((prior) => {
+                  const agent = builtInAgent(prior.name);
+                  const current = defaultAgentRevision(prior.name);
+                  const seededAs = prior.seededRevision;
+                  if (
+                    agent === undefined ||
+                    current === undefined ||
+                    seededAs === null ||
+                    seededAs === undefined ||
+                    seededAs === current ||
+                    (prior.state ?? "loaded") !== "loaded"
+                  )
+                    return [];
+                  refreshing.set(prior.file, prior.name);
+                  return [
+                    {
+                      file: prior.file,
+                      text: seededAgentText(agent),
+                      asSeeded: (text: string) =>
+                        agentTextHash(text) === seededAs,
+                    },
+                  ];
+                }),
+              );
         const extra = [
           ...customs,
           // An edited built-in that could not be seeded (the folder held files already).
@@ -605,9 +642,17 @@ const scanAgentsFolder = (
             const revision = defaultAgentRevision(file.name);
             if (revision !== undefined) seededNow.set(file.name, revision);
           }
+        for (const file of refreshed) {
+          const name = refreshing.get(file);
+          const revision =
+            name === undefined ? undefined : defaultAgentRevision(name);
+          if (name !== undefined && revision !== undefined)
+            seededNow.set(name, revision);
+        }
         return {
           _tag: "ok" as const,
           seeded,
+          refreshed,
           seededNow,
           exported,
           read: readAgentFolder(agentsFolder),
@@ -669,6 +714,7 @@ const scanAgentsFolder = (
       agents: records.length,
       problems: files.read.problems.length,
       seeded: files.seeded,
+      broughtUpToDate: files.refreshed,
       retiredWritten: files.exported,
     });
   });

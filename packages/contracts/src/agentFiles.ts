@@ -60,9 +60,20 @@ export const BRIEFS_SUBFOLDER = "briefs";
 /**
  * The comment line bit writes into each file it seeds (A10 T4/T5). "default" versus "edited"
  * ignores it, so an operator deleting it does not make a default file edited.
+ *
+ * Briefs are still seeded with it. Agent files were, until Follow-ups L: an agent file still
+ * carrying it is read exactly as one carrying {@link AGENT_SEEDED_COMMENT}.
  */
 export const SEEDED_COMMENT =
   "Seeded by bit. This file is yours: bit never edits it.";
+
+/**
+ * The comment line bit writes into each agent file it seeds (Follow-ups L, fui R1-n2): a file
+ * still exactly as bit seeded it is brought up to bit's newer default at a scan; one the
+ * operator edited is never written again. Ignored by the hashes, like {@link SEEDED_COMMENT}.
+ */
+export const AGENT_SEEDED_COMMENT =
+  "Seeded by bit. While you leave it as seeded, bit brings it up to its newer default; once you edit it, it is yours and bit never edits it.";
 
 /**
  * How a definition stands against bit's defaults (A10 T2): `default` — one of bit's default

@@ -538,7 +538,7 @@
     <footer class="foot">
       <span class="hint"
         ><IconPencil width="12" height="12" />{tab === "file"
-          ? "Read-only · bit never edits or deletes this file."
+          ? "Read-only · bit never deletes this file, and edits it only to bring it up to bit's newer default while it is exactly as bit seeded it."
           : `Preview is read-only. Edit ${agent.file} in your editor, then Refresh.`}</span
       >
       <CopyButton

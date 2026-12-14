@@ -2,8 +2,9 @@
  * bit's built-in agents, as the files a target's agent definitions folder is seeded with
  * (goal port slice F).
  *
- * A seeded file is the operator's from the moment it is written: bit never writes it again,
- * and the loaded set is read from the folder, never from here. These exist so that a quick
+ * A seeded file the operator edited is theirs: bit never writes it again. One still exactly as
+ * bit seeded it is brought up to bit's newer default at a scan (Follow-ups L, fui R1-n2). The
+ * loaded set is read from the folder, never from here. These exist so that a quick
  * test runs without setting up a folder of one's own. Each keeps the name bit's built-in
  * definition had, so a goal's settings made before files existed still name it.
  *
@@ -19,6 +20,7 @@ import {
   GOAL_AGENT_DEFINITION_ID,
   MAIN_AGENT_DEFINITION_ID,
   REPORT_REVIEWER_DEFINITION_ID,
+  AGENT_SEEDED_COMMENT,
   SEEDED_COMMENT,
   TRIAGER_DEFINITION_ID,
   WORKER_DEFINITION_ID,
@@ -206,10 +208,19 @@ export const agentFileText = (
 
 /** A default definition as bit seeds it: its file text with the `# Seeded by bit` line. */
 export const seededAgentText = (agent: AgentFileSpec): string =>
-  agentFileText(agent, [SEEDED_COMMENT]);
+  agentFileText(agent, [AGENT_SEEDED_COMMENT]);
 
-/** The line bit seeds, as it stands in a file. */
-const SEEDED_LINE = `# ${SEEDED_COMMENT}`;
+/**
+ * Whether a line of an agent file is the line bit seeds: today's, or the one agent files were
+ * seeded with before Follow-ups L ({@link SEEDED_COMMENT}). The hashes drop either, so the new
+ * wording moved no default's revision.
+ */
+export const isSeededAgentLine = (line: string): boolean => {
+  const trimmed = line.trim();
+  return (
+    trimmed === `# ${AGENT_SEEDED_COMMENT}` || trimmed === `# ${SEEDED_COMMENT}`
+  );
+};
 
 /**
  * A file's text as the hashes see it: no byte-order mark, `\n` line ends, no trailing blanks
@@ -220,7 +231,7 @@ export const normalisedAgentText = (text: string): string =>
   (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
     .replace(/\r\n/g, "\n")
     .split("\n")
-    .filter((line) => line.trim() !== SEEDED_LINE)
+    .filter((line) => !isSeededAgentLine(line))
     .map((line) => line.replace(/\s+$/, ""))
     .join("\n")
     .trim();
