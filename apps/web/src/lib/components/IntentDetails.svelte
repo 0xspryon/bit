@@ -40,6 +40,7 @@
   import {
     attemptChip,
     attemptStateLabel,
+    dimensionShort,
     durationText,
     intentActions,
     outcomeSentence,
@@ -243,6 +244,21 @@
   );
   let goalRunning = $derived(app.openGoalView?.status === "running");
   let outcome = $derived(outcomeSentence(intent));
+  /**
+   * The open question it answers (fun, R1-L7): its words and the node it is about, from the
+   * goal's observations; a question they no longer list reads by its address.
+   */
+  let answers = $derived.by(() => {
+    const address = intent.addressesDimension;
+    if (address === null) return undefined;
+    for (const observation of app.goalObservations) {
+      const found = observation.untestedDimensions.find(
+        (dimension) => dimension.address === address,
+      );
+      if (found !== undefined) return { text: found.text, about: found.about };
+    }
+    return { text: dimensionShort(address), about: undefined };
+  });
 
   /** The round that drafted it, by number, from the goal's rounds (H4: "Round 4 · Main agent"). */
   let generatedIn = $derived.by(() => {
@@ -513,6 +529,20 @@
           >{" "}{/if}
         <span class="mono node-path">{path}</span>
       {/each}
+    </p>
+  {/if}
+
+  {#if answers !== undefined}
+    <!-- The open question it answers, in the worker's words, and the node that question is
+         about (fun, R1-L7): the row's summary line gives the words way first, so a question
+         of real length leaves no room there for its node. -->
+    <p class="generated" data-intent-question>
+      <span class="faint">Answers</span>
+      <span class="question-text">{answers.text}</span>
+      {#if answers.about !== undefined}
+        <span class="faint">about</span>
+        <span class="mono node-path">{answers.about}</span>
+      {/if}
     </p>
   {/if}
 

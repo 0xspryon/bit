@@ -364,6 +364,20 @@ describe("a question's node is shown with it (fun, R1-L7)", () => {
     expect(text(anchor)).toBe(
       "obs_000005 · access rules · about GET app.acme.test:443/admin body: account",
     );
+    // A question of real length leaves the row's line no room for its node, so the expanded
+    // intent says both in full (fun, R1-L7, found in the live UI check).
+    app.intentExpanded = "i-dim";
+    await settle();
+    await settle();
+    expect(
+      text(
+        document.querySelector("#intent-details-i-dim [data-intent-question]"),
+      ),
+    ).toBe(
+      "Answers access rules about GET app.acme.test:443/admin body: account",
+    );
+    app.intentExpanded = "";
+    await settle();
     app.openIntentForm();
     await settle();
     const options = [
