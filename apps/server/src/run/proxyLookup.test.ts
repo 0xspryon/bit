@@ -352,6 +352,20 @@ describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be abse
         PI,
       ),
     ).toBe(false);
+    // A failed call counts whatever it asked for: a list that names no cited id (R1-L2).
+    expect(
+      looked(
+        [
+          offering(CAIDO),
+          ...answered("mcp__caido__caido_list_requests", '{"limit":5}', {
+            failed: true,
+          }),
+        ],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(true);
     // A failed shell call is no proxy call either.
     expect(
       looked(answered("bash", "{}", { failed: true }), unreachable, CITED, PI),

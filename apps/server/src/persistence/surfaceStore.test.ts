@@ -3713,6 +3713,54 @@ describe("members: what a request carried, as nodes (encv)", () => {
     expect(read.memberRows[0]?.n).toBe(7);
   });
 
+  test("a split takes a segment's sightings to its own node; a member a question is about stays where the question is, though no sighting is left on it", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-split-ref",
+            assets: [
+              {
+                url: `${BASE}/users/alice/cart?ref=abc`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: ref"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is ref an encoded id?", about: "query: ref" },
+            ],
+          }),
+        );
+        yield* endpoint(store, "GET", "/users/bob/cart");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+          name: "user",
+        });
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/users/{user}`,
+          segments: ["alice"],
+        });
+        return {
+          tree: (yield* treeLines(store)).filter((line) =>
+            line.includes("query: ref"),
+          ),
+          about: (yield* store.dimensionsForGoal("goal-1")).map(
+            (each) => each.about,
+          ),
+        };
+      }),
+    );
+    expect(read.tree).toEqual([
+      "GET shop.test:8080/users/alice/cart query: ref [member] 0/1",
+      "GET shop.test:8080/users/{user}/cart query: ref [member] 0/0",
+    ]);
+    expect(read.about).toEqual([
+      "GET shop.test:8080/users/{user}/cart query: ref",
+    ]);
+  });
+
   test("a member that does not read, one a host cannot carry, and an about that names nothing refuse the whole observation, naming why, and nothing is written", async () => {
     const read = await withSeeded((store, sql) =>
       Effect.gen(function* () {
