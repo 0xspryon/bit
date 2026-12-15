@@ -3822,3 +3822,64 @@ describe("members: what a request carried, as nodes (encv)", () => {
     expect(read).toMatchObject({ observations: 0, nodes: 0 });
   });
 });
+
+describe("a member a question is about is never pruned (fun, R1-L1)", () => {
+  test("a member left holding only a question after a merge and a split stays when a constraint on it is retired, and the retire succeeds", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-split-ref-m10",
+            assets: [
+              {
+                url: `${BASE}/users/alice/cart?ref=abc`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: ref"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is ref an encoded id?", about: "query: ref" },
+            ],
+          }),
+        );
+        yield* endpoint(store, "GET", "/users/bob/cart");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+          name: "user",
+        });
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/users/{user}`,
+          segments: ["alice"],
+        });
+        const rule = yield* store.writeConstraint(TARGET, {
+          nodePath: `GET ${HOST}/users/{user}/cart query: ref`,
+          kind: "policy",
+          rule: "Do not fuzz ref.",
+          why: null,
+        });
+        const retired = yield* Effect.result(
+          store.retireConstraint(TARGET, rule.id),
+        );
+        return {
+          retired: retired._tag,
+          tree: (yield* treeLines(store)).filter((line) =>
+            line.includes("query: ref"),
+          ),
+          about: (yield* store.dimensionsForGoal("goal-1")).map(
+            (each) => each.about,
+          ),
+        };
+      }),
+    );
+    expect(read.retired).toBe("Success");
+    expect(read.tree).toEqual([
+      "GET shop.test:8080/users/alice/cart query: ref [member] 0/1",
+      "GET shop.test:8080/users/{user}/cart query: ref [member] 0/0",
+    ]);
+    expect(read.about).toEqual([
+      "GET shop.test:8080/users/{user}/cart query: ref",
+    ]);
+  });
+});
