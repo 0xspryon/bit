@@ -238,7 +238,7 @@ export const memberKeyOf = (
     kind === "header" || kind === "response header" ? raw.toLowerCase() : raw;
   if (
     name === "" ||
-    [...name].some((char) => {
+    Array.from(name).some((char) => {
       const code = char.charCodeAt(0);
       return code <= 0x1f || code === 0x7f;
     })
@@ -247,7 +247,7 @@ export const memberKeyOf = (
       _tag: "refused",
       detail: `'${spelling}' names no ${kind}: the name after the colon is empty or holds a line break. ${MEMBER_SPELLING}`,
     };
-  if ([...name].length > MEMBER_NAME_MAX)
+  if (Array.from(name).length > MEMBER_NAME_MAX)
     return {
       _tag: "refused",
       detail: `'${spelling}' has a name longer than ${String(MEMBER_NAME_MAX)} characters. ${MEMBER_SPELLING}`,
@@ -446,6 +446,11 @@ export const SurfaceStructureNode = Schema.Struct({
    * recorded on this node **and** on one under it is in all three.
    */
   observationsUnder: Schema.Int,
+  /**
+   * The goal's untested dimensions about this node itself (fun, R1-n1): a member noticed on
+   * a `used` entry has no observation on it and may still have questions.
+   */
+  questions: Schema.Int,
   /** The goal's intents that name this node and are not finished. */
   intents: Schema.Int,
   /**

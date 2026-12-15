@@ -556,6 +556,19 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
            WHERE i.goal_id IN ${sql.in(goalIds)} AND n.relation = 'tested'`,
   });
 
+  /** How many untested dimensions of some goals' observations are about each node. */
+  const selectGoalNodeQuestions = SqlSchema.findAll({
+    Request: Schema.Array(Schema.String),
+    Result: Schema.Struct({ node_id: Schema.String, questions: Schema.Int }),
+    execute: (goalIds) =>
+      sql`SELECT d.node_id AS node_id, COUNT(*) AS questions
+            FROM observation_dimensions d
+            JOIN counted_observations o ON o.id = d.observation_id
+            JOIN intents i ON i.id = o.intent_id
+           WHERE i.goal_id IN ${sql.in(goalIds)} AND d.node_id IS NOT NULL
+           GROUP BY d.node_id`,
+  });
+
   /** The nodes a goal's intents name, with each intent's status, in each intent's order. */
   const selectGoalIntentNodes = SqlSchema.findAll({
     Request: Schema.String,
@@ -2029,6 +2042,12 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       set.add(row.observation_id);
       observationsOn.set(row.node_id, set);
     }
+    const questionsOn = new Map(
+      (yield* query(selectGoalNodeQuestions(readable))).map((row) => [
+        row.node_id,
+        row.questions,
+      ]),
+    );
     const intentsOn = new Map<string, Set<string>>();
     for (const row of yield* query(selectGoalIntentNodes(goalId))) {
       if (!LIVE_INTENT_STATUSES.has(row.status)) continue;
@@ -2064,6 +2083,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         observations: own.size,
         observationsBelow: 0,
         observationsUnder: 0,
+        questions: questionsOn.get(node.id) ?? 0,
         intents: naming.size,
         intentsBelow: 0,
       });

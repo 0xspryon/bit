@@ -1403,14 +1403,23 @@ export interface StructurePage extends StructureListing {
 const structureLineOf = (node: SurfaceStructureNode): string => {
   const parts = [
     node.path,
-    node.observationsBelow === 0
-      ? "no observations"
-      : node.observationsBelow === node.observations
-        ? observationsWord(node.observations)
-        : node.observations === 0
-          ? `no observations here, ${String(node.observationsBelow)} below`
-          : `${observationsWord(node.observations)} here, ${String(node.observationsBelow)} with those below`,
+    // A node with questions and nothing observed says the questions (fun, R1-n1).
+    ...(node.observationsBelow === 0 && node.questions > 0
+      ? []
+      : [
+          node.observationsBelow === 0
+            ? "no observations"
+            : node.observationsBelow === node.observations
+              ? observationsWord(node.observations)
+              : node.observations === 0
+                ? `no observations here, ${String(node.observationsBelow)} below`
+                : `${observationsWord(node.observations)} here, ${String(node.observationsBelow)} with those below`,
+        ]),
   ];
+  if (node.questions > 0)
+    parts.push(
+      `${String(node.questions)} question${node.questions === 1 ? "" : "s"}`,
+    );
   if (node.intents > 0)
     parts.push(
       `${String(node.intents)} intent${node.intents === 1 ? "" : "s"}`,

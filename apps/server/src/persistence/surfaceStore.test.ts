@@ -3981,3 +3981,39 @@ describe("the Assets screen's members (fun, R1-L7)", () => {
     ]);
   });
 });
+
+describe("a member with only questions on it (fun, R1-n1)", () => {
+  test("a member noticed on a used entry has its question counted in the goal's structure, with no observation on it", async () => {
+    const line = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-used-member-question",
+            assets: [
+              { url: `${BASE}/api/me`, method: "GET", relation: "tested" },
+              {
+                url: `${BASE}/login`,
+                method: "POST",
+                relation: "used",
+                members: ["cookie: session"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is session signed?", about: "cookie: session" },
+            ],
+          }),
+        );
+        return (yield* store.surfaceStructure("goal-1")).find(
+          (node) => node.path === `${HOST} cookie: session`,
+        );
+      }),
+    );
+    expect(line).toMatchObject({
+      level: "member",
+      observations: 0,
+      observationsBelow: 0,
+      questions: 1,
+    });
+  });
+});
