@@ -3936,6 +3936,24 @@ const identityRequests = statements(
 );
 
 /**
+ * `0060`: **what a question is about** (encv; operator, 2026-12-15).
+ *
+ * The surface tree's `member` level is built: a cookie, a header, a query, body, path or
+ * fragment parameter is a `surface_nodes` row of level `member` under its host or its
+ * operation. `surface_nodes.level` has no CHECK list, so it needs no change here.
+ *
+ * - `observation_dimensions.node_id` — the node an untested dimension is about, when its
+ *   worker named one: a member, or any node. Null on every dimension that names none and
+ *   every one stored before. A merge moves it with the node, and a node it is about is not
+ *   pruned.
+ */
+const dimensionNodes = statements(
+  `ALTER TABLE observation_dimensions ADD COLUMN node_id TEXT REFERENCES surface_nodes(id)`,
+  `CREATE INDEX observation_dimensions_by_node ON observation_dimensions (node_id)
+     WHERE node_id IS NOT NULL`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -4013,6 +4031,7 @@ export const MIGRATIONS: Record<
   "0057_retire_report_with_operator": retireReportWithOperator,
   "0058_session_permissions": sessionPermissions,
   "0059_identity_requests": identityRequests,
+  "0060_dimension_nodes": dimensionNodes,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

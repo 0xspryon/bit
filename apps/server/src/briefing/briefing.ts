@@ -257,6 +257,7 @@ export const openQuestionsOf = (
       {
         address: dimension.address,
         dimension: dimension.text,
+        ...(dimension.about === undefined ? {} : { about: dimension.about }),
         raisedBy: reference(raising),
         status: statusOf(addressers, scheduled),
         addressedBy: addressers,
@@ -652,12 +653,13 @@ export const renderOpenQuestions = (
         );
       continue;
     }
-    for (const question of group) {
+    for (const question of byAbout(group)) {
       const raised = question.raisedBy;
       const context = options.raisedByContext?.(raised.observationId);
       lines.push(
         ``,
         `- [${question.address}] ${question.dimension}`,
+        ...(question.about === undefined ? [] : [`  about ${question.about}`]),
         (context === undefined
           ? `  raised by ${raised.observationId} (sequence ${String(raised.sequence)}, outcome ${outcomeOf(raised)})`
           : `  raised by ${raised.observationId} · ${context}`) +
@@ -680,6 +682,32 @@ export const renderOpenQuestions = (
   if (total > questions.length)
     lines.push(``, leftOutLine(total - questions.length, "open question"));
   return lines;
+};
+
+/**
+ * One grouping's questions with those about one node together (encv), each run where its
+ * first question stood: a planner judges questions on one member side by side. A question
+ * about nothing named keeps its place.
+ */
+const byAbout = (
+  questions: readonly OpenQuestion[],
+): readonly OpenQuestion[] => {
+  const runs = new Map<string, OpenQuestion[]>();
+  const order: OpenQuestion[][] = [];
+  for (const question of questions) {
+    if (question.about === undefined) {
+      order.push([question]);
+      continue;
+    }
+    const run = runs.get(question.about);
+    if (run !== undefined) run.push(question);
+    else {
+      const fresh = [question];
+      runs.set(question.about, fresh);
+      order.push(fresh);
+    }
+  }
+  return order.flat();
 };
 
 /**
@@ -752,6 +780,7 @@ export const raisedDimensionLines = (
     lines.push(
       `  - ${ofGoal === undefined ? `[${question.address}] ` : ""}${question.dimension} — ${headings.get(question.status) ?? question.status}`,
     );
+    if (question.about !== undefined) lines.push(`    about ${question.about}`);
     for (const addresser of question.addressedBy)
       lines.push(
         `    addressed by ${addresser.observationId} (sequence ${String(addresser.sequence)}, outcome ${outcomeOf(addresser)})`,

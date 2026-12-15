@@ -76,8 +76,15 @@ import {
   RecordAssetResultWire,
   RecordObservationInputWire,
   RecordObservationResultWire,
+  MEMBER_KINDS,
+  dimensionAbout,
+  isMemberRefusal,
+  memberKeyOf,
+  type OpenQuestion,
+  type UntestedDimensionInput,
 } from "@bit/contracts";
 import { Effect, Option, PubSub, Schema } from "effect";
+import { openQuestionsOf } from "../briefing/briefing";
 import type { TreeChange } from "../persistence/surfaceStore";
 import { AttemptEnds, ConstraintNotices, FactNotices } from "../run/steering";
 import { Tool } from "effect/ai";
@@ -155,6 +162,13 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "Record limitations and untested_dimensions honestly \u2014 the next session relies on",
   "them to pick up what you did not cover. Each untested_dimension you record becomes",
   "an addressable open question with its own address, which later work can claim.",
+  "A dimension about one thing the request carried is { question, about }: about names",
+  "a member your assets entry lists (cookie: session) or a node's path, and the planner",
+  "sees the question with that node. When other work already asked about that node, or",
+  "about a member of the same name elsewhere on the target, the call is refused once",
+  "with 'known_questions', listing those questions: leave out each of yours that asks",
+  "the same thing, keep the new ones, and send the call again under the same",
+  "operation_id \u2014 it is then recorded as sent.",
   "",
   "If your briefing listed open questions and this observation takes one on, put its",
   "exact address in addresses_dimensions (for example obs_000003_attempt-x#u1). Nothing",
@@ -174,6 +188,11 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "the whole call and nothing is recorded. The result lists each asset linked, with",
   "created (recorded by this call) and scope_state. When no endpoint applies \u2014 a claim",
   "about a host or service as a whole \u2014 link the host: its url, no method.",
+  "When the observation is about something the request carried besides its url and",
+  "method, list it in that entry's members by kind and name: cookie: session,",
+  "header: x-tenant, query: state, body: user.id, path: id, fragment: access_token.",
+  "Each becomes a node of the target's surface tree (a cookie or header under the",
+  "host, the rest under the request's operation) that every sighting is linked to.",
   "",
   "List in requests the stored proxy requests this observation rests on, by the id the",
   "proxy's MCP tools returned: { caido_id, kind: 'sent' } for a request you sent in this",
@@ -300,10 +319,58 @@ export class RecordObservationRefused extends Schema.TaggedError<RecordObservati
       // A finding intent's worker has not read each intent it builds on (findings loop
       // F5): `detail` names the ones still unread.
       "intents_unread",
+      // Its dimensions are about a node other work already asked about (encv): `detail`
+      // lists those questions, once per call; the same call sent again is taken.
+      "known_questions",
     ]),
     detail: Schema.String,
   },
 ) {}
+
+/**
+ * What a dimension's `about` is matched on (encv): a member's key — the questions on any
+ * member of that name count, wherever it hangs — or, for any other node, its path.
+ */
+export const questionSubjectOf = (
+  about: string,
+): { readonly member?: string; readonly path: string } => {
+  const spelled = memberKeyOf(about);
+  if (!isMemberRefusal(spelled)) return { member: spelled.key, path: about };
+  const tail = new RegExp(` (${MEMBER_KINDS.join("|")}): (.+)$`, "iu").exec(
+    about,
+  );
+  if (tail !== null) {
+    const member = memberKeyOf(`${tail[1] ?? ""}: ${tail[2] ?? ""}`);
+    if (!isMemberRefusal(member)) return { member: member.key, path: about };
+  }
+  return { path: about };
+};
+
+/** How many known questions the once-per-call answer lists. */
+const KNOWN_QUESTIONS_SHOWN = 10;
+
+/**
+ * What `record_observation` answers, once, to dimensions about a node with questions
+ * already open on it (encv): those questions, and what to do with a duplicate.
+ */
+export const knownQuestionsDetail = (
+  questions: readonly OpenQuestion[],
+): string =>
+  [
+    "Nothing was recorded yet: your untested dimensions are about a node that other work already asked about — that node, or a member of the same name elsewhere on this target. Its open questions:",
+    ...questions
+      .slice(0, KNOWN_QUESTIONS_SHOWN)
+      .map(
+        (question) =>
+          `- [${question.address}] ${question.dimension} (about ${question.about ?? "?"}; ${question.status})`,
+      ),
+    ...(questions.length > KNOWN_QUESTIONS_SHOWN
+      ? [
+          `- … and ${String(questions.length - KNOWN_QUESTIONS_SHOWN)} more: list_open_questions is not yours to call, so judge by these.`,
+        ]
+      : []),
+    "For each dimension of yours that asks what one of these already asks, leave it out of untested_dimensions: one question is enough, and your observation still records what you saw on the member through its assets entry. Keep every dimension that asks something new. Then send the observation again under the same operation_id: this list is shown once per call, and that call is recorded as you send it.",
+  ].join("\n");
 
 export const RecordObservation = Tool.make("record_observation", {
   description: RECORD_OBSERVATION_DESCRIPTION,
@@ -913,6 +980,81 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
         return result as unknown as A;
       });
     /**
+     * The calls already shown the questions on what their dimensions are about (encv), by
+     * `<attempt> <operation_id>`: the same call sent again is taken as it is.
+     */
+    const shownQuestions = new Set<string>();
+    /**
+     * What `record_observation` says, once per call, to dimensions about a node that other
+     * work already asked about ({@link knownQuestionsDetail}), or undefined: the open
+     * questions of the worker's goal about that node — or, for a member, about any member
+     * of the same name in the target (`query: state` on two redirects) — raised by
+     * another attempt, when the call addresses none of them. A store that cannot be read
+     * shows nothing: the check is a nudge, never a gate.
+     */
+    const knownQuestions = (
+      caller: { readonly targetId: string } & (
+        | {
+            readonly _tag: "attempt";
+            readonly attemptId: string;
+            readonly intentId: string;
+          }
+        | { readonly _tag: Exclude<string, "attempt"> }
+      ),
+      input: {
+        readonly operationId: string;
+        readonly untestedDimensions: readonly UntestedDimensionInput[];
+      },
+    ): Effect.Effect<string | undefined> =>
+      Effect.gen(function* () {
+        if (caller._tag !== "attempt" || !("attemptId" in caller))
+          return undefined;
+        const subjects = input.untestedDimensions.flatMap((dimension) => {
+          const about = dimensionAbout(dimension);
+          return about === undefined ? [] : [questionSubjectOf(about)];
+        });
+        if (subjects.length === 0) return undefined;
+        const asked = `${caller.attemptId} ${input.operationId}`;
+        if (shownQuestions.has(asked)) return undefined;
+        const found = yield* withTargetStore(stores, caller.targetId, (store) =>
+          Effect.gen(function* () {
+            const own = yield* store.intent(caller.intentId);
+            if (own === undefined) return [];
+            const read = yield* Effect.all({
+              observations: store.observationsForGoal(own.goalId),
+              dimensions: store.dimensionsForGoal(own.goalId),
+              links: store.dimensionLinksForGoal(own.goalId),
+              schedules: store.dimensionSchedulesForGoal(own.goalId),
+            });
+            const ownAttempt = new Set(
+              read.observations
+                .filter(
+                  (each) => each.provenance.attemptId === caller.attemptId,
+                )
+                .map((each) => each.observationId),
+            );
+            return openQuestionsOf(
+              read.observations,
+              read.dimensions,
+              read.links,
+              read.schedules,
+            ).filter(
+              (question) =>
+                !ownAttempt.has(question.raisedBy.observationId) &&
+                question.about !== undefined &&
+                subjects.some((subject) =>
+                  subject.member === undefined
+                    ? question.about === subject.path
+                    : question.about?.endsWith(` ${subject.member}`) === true,
+                ),
+            );
+          }),
+        ).pipe(Effect.orElseSucceed(() => []));
+        if (found.length === 0) return undefined;
+        shownQuestions.add(asked);
+        return knownQuestionsDetail(found);
+      });
+    /**
      * A positive's `record_observation`: the claim is persisted as triage running, its
      * triage runs (or the one already in flight for this operation id is joined), and the
      * call answers what it came to — the recorded observation, or the dismissal as a
@@ -1186,23 +1328,39 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                           detail: identityProblem(input) ?? "",
                         }),
                       )
-                    : input.outcome === "positive" && Option.isSome(triage)
-                      ? triaged(triage.value, caller, input)
-                      : onWorkersStore(
-                          stores,
-                          {
-                            targetId: caller.targetId,
-                            tool: "record_observation",
-                            consequence: "this observation was NOT recorded",
-                            refuse: (refusal) =>
-                              new RecordObservationRefused(refusal),
-                          },
-                          (store) => store.recordObservation(caller, input),
-                        ).pipe(
-                          Effect.flatMap((written) =>
-                            told(caller.targetId, written),
-                          ),
+                    : // Questions already open on what its dimensions are about (encv),
+                      // shown once per call before a triager is spent on it.
+                      knownQuestions(caller, input).pipe(
+                        Effect.flatMap((shown) =>
+                          shown !== undefined
+                            ? Effect.fail(
+                                new RecordObservationRefused({
+                                  reason: "known_questions",
+                                  detail: shown,
+                                }),
+                              )
+                            : input.outcome === "positive" &&
+                                Option.isSome(triage)
+                              ? triaged(triage.value, caller, input)
+                              : onWorkersStore(
+                                  stores,
+                                  {
+                                    targetId: caller.targetId,
+                                    tool: "record_observation",
+                                    consequence:
+                                      "this observation was NOT recorded",
+                                    refuse: (refusal) =>
+                                      new RecordObservationRefused(refusal),
+                                  },
+                                  (store) =>
+                                    store.recordObservation(caller, input),
+                                ).pipe(
+                                  Effect.flatMap((written) =>
+                                    told(caller.targetId, written),
+                                  ),
+                                ),
                         ),
+                      ),
               (detail) =>
                 new RecordObservationRefused({ reason: "task_unread", detail }),
             ),

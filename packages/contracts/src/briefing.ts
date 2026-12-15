@@ -120,6 +120,11 @@ export const OpenQuestion = Schema.Struct({
   address: Schema.String,
   /** The recorded sentence, verbatim. */
   dimension: Schema.String,
+  /**
+   * The path of the surface node the worker said it is about (encv): a member such as
+   * `127.0.0.1:8080 cookie: session`, or any node. Absent for a question about nothing named.
+   */
+  about: Schema.optionalKey(Schema.String),
   /** The observation that recorded this dimension as untested. */
   raisedBy: ObservationReference,
   status: FollowUpStatus,

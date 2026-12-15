@@ -904,3 +904,58 @@ describe("an inconclusive outcome says why on every question line (findings loop
     );
   });
 });
+
+describe("a question about a node says which, and questions about one node stand together (encv)", () => {
+  const raiser = (observationId: string, sequence: number) => ({
+    observationId,
+    sequence,
+    outcome: "negative" as const,
+    includedInBriefing: true,
+  });
+  const question = (
+    address: string,
+    dimension: string,
+    sequence: number,
+    about?: string,
+  ) => ({
+    address,
+    dimension,
+    ...(about === undefined ? {} : { about }),
+    raisedBy: raiser(address.split("#")[0] ?? address, sequence),
+    status: "uninvestigated",
+    addressedBy: [],
+    scheduledBy: [],
+  });
+  const COOKIE = "shop.test:8080 cookie: session";
+  const questions = [
+    question("obs_1#u0", "Is the session cookie signed?", 1, COOKIE),
+    question("obs_2#u0", "Is the cart cached?", 2),
+    question(
+      "obs_3#u0",
+      "Does ref change the cart?",
+      3,
+      "GET shop.test:8080/cart query: ref",
+    ),
+    question("obs_4#u0", "Does the cookie hold a user id?", 4, COOKIE),
+  ] as unknown as readonly OpenQuestion[];
+
+  test("the about line follows the question, and the second question about the cookie moves up beside the first", () => {
+    const rendered = renderOpenQuestions(questions, { explain: false });
+    const at = (needle: string) =>
+      rendered.findIndex((line) => line.includes(needle));
+    expect(rendered[at("Is the session cookie signed?") + 1]).toBe(
+      `  about ${COOKIE}`,
+    );
+    expect(at("Does the cookie hold a user id?")).toBeLessThan(
+      at("Is the cart cached?"),
+    );
+    expect(at("Is the cart cached?")).toBeLessThan(
+      at("Does ref change the cart?"),
+    );
+    // A question about nothing named has no about line.
+    expect(rendered[at("Is the cart cached?") + 1]).not.toContain("about");
+    expect(raisedDimensionLines("obs_1", questions)).toContain(
+      `    about ${COOKIE}`,
+    );
+  });
+});

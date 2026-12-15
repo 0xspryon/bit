@@ -4,9 +4,34 @@
  *
  * ## The levels
  *
- * **host → transport → namespace… → operation.** (`member` — a GraphQL object field, a gRPC
- * message field, a REST parameter — is reserved and not built.) Raw assets stay the leaves:
- * an asset's identity is unchanged, and every asset hangs under exactly one node.
+ * **host → transport → namespace… → operation → member.** Raw assets stay the leaves of the
+ * levels above `member`: an asset's identity is unchanged, and every asset hangs under exactly
+ * one node.
+ *
+ * **Members** (encv): what a request carries besides its path and method, by name — a
+ * cookie, a header, a query, body or path parameter, a fragment parameter. A member is made
+ * by the observation that names it on one of its asset links, in that observation's
+ * transaction, and is an **address**: an observation's link, an untested dimension's `about`
+ * and an intent's `nodes` name it as they name any node. It is never a dedup key: every
+ * sighting stays its own observation.
+ *
+ * | Kind       | Hangs under                                        | Spelled             |
+ * | ---------- | -------------------------------------------------- | ------------------- |
+ * | `cookie`   | the host the request was sent to                   | `cookie: session`   |
+ * | `header`   | the host the request was sent to (name lowercased) | `header: x-tenant`  |
+ * | `query`    | the operation that carried it                      | `query: state`      |
+ * | `body`     | the operation (a nested JSON field by dots)        | `body: user.id`     |
+ * | `path`     | the operation (the template's name, or the part's) | `path: id`          |
+ * | `fragment` | the operation whose URL carried it                 | `fragment: token`   |
+ *
+ * A cookie and a header hang under the host, not the operation: they travel with every
+ * request to it, whichever operation it was. A cookie whose domain covers several hosts
+ * hangs under each host it was seen sent to; the open questions a worker is shown at record
+ * time join same-named members across the target ({@link memberKeyOf}), so the two are one
+ * question's address. A member below a REST operation moves with it when the operator
+ * merges or splits the path segment above it: a merge folds two same-named members into
+ * one, and a split takes the split-out assets' sightings to a copy of the member under the
+ * new literal.
  *
  * | Protocol  | What the nodes are                                                          |
  * | --------- | --------------------------------------------------------------------------- |
@@ -58,6 +83,9 @@
  *                                                            127.0.0.1:8443 grpc:/ (all native gRPC on the host)
  * gRPC under a prefix     <host>:<port><path> grpc:<key>     127.0.0.1:8080/api/grpc grpc:/acme.Orders/Get
  *                                                            127.0.0.1:8080/api/grpc grpc:/ (all gRPC served under /api/grpc)
+ * member                  <parent's path> <kind>: <name>     127.0.0.1:8080 cookie: session
+ *                                                            GET 127.0.0.1:8080/oauth/callback query: state
+ *                                                            POST 127.0.0.1:8080/graphql graphql:Mutation.login body: input.token
  * ```
  *
  * - `<host>` is the asset's normalised host, bracketed when it is an IPv6 literal, and the
@@ -119,14 +147,101 @@ export const AssetOperationInput = Schema.Struct({
 });
 export type AssetOperationInput = typeof AssetOperationInput.Type;
 
-/** A node's level. `member` is reserved and not built. */
+/** A node's level. */
 export const SurfaceLevel = Schema.Literals([
   "host",
   "transport",
   "namespace",
   "operation",
+  "member",
 ]);
 export type SurfaceLevel = typeof SurfaceLevel.Type;
+
+/* ── Members (encv) ──────────────────────────────────────────────────────── */
+
+/** What a request carries a member in. */
+export const MEMBER_KINDS = [
+  "cookie",
+  "header",
+  "query",
+  "body",
+  "path",
+  "fragment",
+] as const;
+export type MemberKind = (typeof MEMBER_KINDS)[number];
+
+/** Whether a member of this kind hangs under the host (a cookie, a header) or the operation. */
+export const memberHangsOnHost = (kind: MemberKind): boolean =>
+  kind === "cookie" || kind === "header";
+
+/** One member as bit keeps it: its kind, its name, and its key — the node's key, `cookie: session`. */
+export interface MemberIdentity {
+  readonly kind: MemberKind;
+  readonly name: string;
+  readonly key: string;
+}
+
+/** What a member spelling that does not read is answered with. */
+export interface MemberRefusal {
+  readonly _tag: "refused";
+  readonly detail: string;
+}
+
+/** The longest member name bit keeps. */
+const MEMBER_NAME_MAX = 200;
+
+/** The sentence every refused member spelling ends with: what a good one looks like. */
+export const MEMBER_SPELLING =
+  "A member is <kind>: <name>, the kind one of cookie, header, query, body, path or fragment: cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token";
+
+/**
+ * A member spelling (`cookie: session`, `Header:X-Tenant`) as bit keeps it, or why it does
+ * not read. The kind is case-insensitive and written lowercase; a header's name is
+ * lowercased (HTTP header names are case-insensitive); every other name is kept as written,
+ * trimmed. One space follows the colon in the key.
+ */
+export const memberKeyOf = (
+  spelling: string,
+): MemberIdentity | MemberRefusal => {
+  const colon = spelling.indexOf(":");
+  const kindWord = (colon === -1 ? spelling : spelling.slice(0, colon))
+    .trim()
+    .toLowerCase();
+  const kind = MEMBER_KINDS.find((each) => each === kindWord);
+  if (colon === -1 || kind === undefined)
+    return {
+      _tag: "refused",
+      detail: `'${spelling}' is not a member. ${MEMBER_SPELLING}`,
+    };
+  const raw = spelling.slice(colon + 1).trim();
+  const name = kind === "header" ? raw.toLowerCase() : raw;
+  if (
+    name === "" ||
+    [...name].some((char) => {
+      const code = char.charCodeAt(0);
+      return code <= 0x1f || code === 0x7f;
+    })
+  )
+    return {
+      _tag: "refused",
+      detail: `'${spelling}' names no ${kind}: the name after the colon is empty or holds a line break. ${MEMBER_SPELLING}`,
+    };
+  if ([...name].length > MEMBER_NAME_MAX)
+    return {
+      _tag: "refused",
+      detail: `'${spelling}' has a name longer than ${String(MEMBER_NAME_MAX)} characters. ${MEMBER_SPELLING}`,
+    };
+  return { kind, name, key: `${kind}: ${name}` };
+};
+
+/** Whether {@link memberKeyOf} refused. */
+export const isMemberRefusal = (
+  value: MemberIdentity | MemberRefusal,
+): value is MemberRefusal => "_tag" in value;
+
+/** What the `members` parameter of an asset link says. */
+export const ASSET_MEMBERS_DESCRIPTION =
+  "What this request carried that the observation is about, besides its url and method, by name: cookie: session, header: x-tenant, query: state, body: user.id (a nested JSON field by dots), path: id, fragment: access_token. Each becomes a node of the surface tree — a cookie or header under the host, any other under this entry's operation — which an untested dimension's about and an intent's nodes can name. A host link (no method) carries only cookies and headers. Leave it out when the observation is about the request as a whole.";
 
 /** One node of a chain, from the host down: what {@link surfaceNodePath} reads. */
 export interface SurfaceNodeStep {
@@ -221,9 +336,11 @@ export const surfaceNodePath = (chain: readonly SurfaceNodeStep[]): string => {
   let location = "";
   let method: string | undefined;
   let declared = "";
+  let member = "";
   let previous: SurfaceNodeStep | undefined;
   for (const step of chain) {
-    if (step.level === "host") location = step.key;
+    if (step.level === "member") member += ` ${step.key}`;
+    else if (step.level === "host") location = step.key;
     else if (step.protocol === "rest") {
       if (step.level === "namespace") location += step.key;
       else method = step.key;
@@ -231,7 +348,7 @@ export const surfaceNodePath = (chain: readonly SurfaceNodeStep[]): string => {
     else declared += `${separatorOf(step, previous)}${step.key}`;
     previous = step;
   }
-  return `${method === undefined ? "" : `${method} `}${location}${declared}`;
+  return `${method === undefined ? "" : `${method} `}${location}${declared}${member}`;
 };
 
 /**

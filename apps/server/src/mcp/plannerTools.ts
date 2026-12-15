@@ -1177,6 +1177,8 @@ export const PlannerQuestionWire = Schema.Struct({
   address: Schema.String,
   /** The sentence the worker wrote. */
   dimension: Schema.String,
+  /** The path of the node it is about (encv): what an intent taking it on names. */
+  about: Schema.optionalKey(Schema.String),
   status: FollowUpStatus,
   /** The observation that recorded it as untested. */
   raised_by_observation_id: Schema.String,
@@ -2286,6 +2288,7 @@ export const questionWire = (
 ): typeof PlannerQuestionWire.Type => ({
   address: question.address,
   dimension: question.dimension,
+  ...(question.about === undefined ? {} : { about: question.about }),
   status: question.status,
   raised_by_observation_id: question.raisedBy.observationId,
   addressed_by_observation_ids: question.addressedBy.map(
