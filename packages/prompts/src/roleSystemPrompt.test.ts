@@ -63,6 +63,8 @@ describe("roleSystemPrompt", () => {
       'add that request with relation "used"',
       '{ question, about: "cookie: session" }',
       "Return to your intent.",
+      "Before each record_observation, look back over what the responses you got set or returned",
+      "even those a script of yours handled for you",
     ])
       expect(text).toContain(needle);
   });

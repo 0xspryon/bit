@@ -94,7 +94,10 @@ note it and carry on:
    your observation does not list it), and add the question it leaves as an untested
    dimension about it, saying what you saw: { question, about: "cookie: session" }. One
    question per distinct thing.
-3. Return to your intent. A planner gives such a question an intent of its own.`;
+3. Return to your intent. A planner gives such a question an intent of its own.
+Before each record_observation, look back over what the responses you got set or returned —
+cookies, headers, tokens, ids, links — even those a script of yours handled for you: anything
+of that kind you have not noted yet goes into this observation the same way.`;
 
 /**
  * How a worker cites the stored proxy requests an observation rests on (findings loop F4).
