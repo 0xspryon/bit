@@ -117,7 +117,9 @@ A value looks encoded, hashed or signed: a long base64 or base64url string, thre
 dot-separated base64url parts (a JWT), a 32-, 40- or 64-character hex string, a value that
 differs between accounts or between logins. Such a value often holds something the
 application trusts — a user id, a role, an email, an expiry — and when it can be read and
-forged, it is a way to act as someone else.
+forged, it is a way to act as someone else. A cookie a script stored for you counts too:
+read the jar whole or the response's \`Set-Cookie\` headers, because a jar file marks an
+HttpOnly cookie with a leading \`#\` that a comment filter hides.
 
 - **Your intent is about something else:** take only the short look below, then return to
   your intent.

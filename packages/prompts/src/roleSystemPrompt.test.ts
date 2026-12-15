@@ -63,10 +63,18 @@ describe("roleSystemPrompt", () => {
       'add that request with relation "used"',
       '{ question, about: "cookie: session" }',
       "Return to your intent.",
+      // Restored after the fun measurement (F-N4): Opus 5.5 medium missed an HttpOnly session
+      // cookie its own script had stored, 0 of 2, without it.
+      "Before each record_observation, look back over what the responses you got set or returned",
+      "Set-Cookie headers",
+      "including what a script of yours handled for you",
     ])
       expect(text).toContain(needle);
-    // Generic (fun, R1-n5): the skill says which skill and how many calls.
-    for (const needle of ["decode-encoded-value", "three", "look back over"])
+    // Said once, here: the record_observation description does not repeat it.
+    expect(text.split("look back over").length).toBe(2);
+    // Generic (fun, R1-n5): the skill says which skill and how many calls; nothing names a
+    // tool's file format.
+    for (const needle of ["decode-encoded-value", "three", "#HttpOnly", "jar"])
       expect(text).not.toContain(needle);
   });
 

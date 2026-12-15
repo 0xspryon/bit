@@ -87,4 +87,10 @@ describe("decode-encoded-value (encv D6)", () => {
       expect(body).toContain(needle);
     expect(body).not.toContain("only if the facts allow guessing");
   });
+
+  test("a cookie a script stored counts too, read whole, not through a comment filter (fun, F-N4)", () => {
+    expect(body).toContain(
+      "A cookie a script stored for you counts too: read the jar whole or the response's `Set-Cookie` headers, because a jar file marks an HttpOnly cookie with a leading `#` that a comment filter hides.",
+    );
+  });
 });
