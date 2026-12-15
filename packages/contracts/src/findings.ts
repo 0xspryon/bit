@@ -25,6 +25,7 @@
  */
 import { Schema } from "effect";
 
+import { CitedIdentity } from "./reports";
 import { CONTESTED_MARK, TriageDecider } from "./triage";
 
 /** Who wrote a revision: bit itself for revision 1, the planner's main agent for an update. */
@@ -69,6 +70,11 @@ export const FindingReportView = Schema.Struct({
    */
   reportId: Schema.optionalKey(Schema.String),
   acceptedBy: Schema.optionalKey(Schema.Literals(["reviewer", "operator"])),
+  /**
+   * The identity requests the accepted report cites, and for whom (Follow-ups M; encv
+   * R1-n2): what its review session showed. Absent when it cites none.
+   */
+  identities: Schema.optionalKey(Schema.Array(CitedIdentity)),
 });
 export type FindingReportView = typeof FindingReportView.Type;
 

@@ -321,6 +321,10 @@ export const CitedIdentity = Schema.Struct({
 });
 export type CitedIdentity = typeof CitedIdentity.Type;
 
+/** A cited identity mark in words, as the report's pages show it: `identifies alice (alice)`. */
+export const citedIdentityWords = (mark: CitedIdentity): string =>
+  `identifies ${mark.actorId}${mark.account === null ? "" : ` (${mark.account})`}`;
+
 /** What a report check session was given: the report as the worker submitted it. */
 export const ReportCheckedView = Schema.Struct({
   reportId: Schema.String,

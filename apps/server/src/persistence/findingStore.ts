@@ -45,6 +45,7 @@ import { Clock, Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
 import { prefixed } from "./identifier";
+import { decodeIdentities } from "./reportStore";
 import { DatabaseError, asDatabaseError } from "./sql";
 
 /**
@@ -396,6 +397,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     proof_files: Schema.NullOr(Schema.String),
     cited_requests: Schema.NullOr(Schema.String),
     decided_by: Schema.NullOr(Schema.String),
+    identities: Schema.NullOr(Schema.String),
   });
   const proofsRowOf = SqlSchema.findOneOption({
     Request: Schema.Struct({
@@ -406,7 +408,8 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
     execute: ({ targetId, findingId }) =>
       sql`SELECT f.proofs_folder AS proofs_folder, f.proofs_copied_at AS proofs_copied_at,
                  f.source_report_id AS source_report_id, s.proof_files AS proof_files,
-                 s.cited_requests AS cited_requests, s.decided_by AS decided_by
+                 s.cited_requests AS cited_requests, s.decided_by AS decided_by,
+                 s.identities AS identities
             FROM findings AS f
             LEFT JOIN report_submissions AS s ON s.id = f.source_report_id
            WHERE f.target_id = ${targetId} AND f.id = ${findingId}`,
@@ -441,6 +444,7 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
       files: stringList(row.value.proof_files),
       cited: stringList(row.value.cited_requests),
       decidedBy: row.value.decided_by,
+      identities: decodeIdentities(row.value.identities),
     };
   });
 
@@ -558,6 +562,11 @@ export const makeFindingOperations = Effect.fnUntraced(function* (deps: {
           createdAt: report.value.created_at,
           ...(source?.reportId == null ? {} : { reportId: source.reportId }),
           ...(acceptedBy === undefined ? {} : { acceptedBy }),
+          // The identity requests the accepted report cites (encv R1-n2), as its review
+          // session showed them.
+          ...(source === undefined || source.identities.length === 0
+            ? {}
+            : { identities: source.identities }),
         };
     const view: FindingDetailView = {
       finding: summaryOf(row),

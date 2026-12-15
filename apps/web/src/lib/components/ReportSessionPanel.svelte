@@ -12,6 +12,7 @@
    */
   import {
     MAX_REPORT_DISMISSALS,
+    citedIdentityWords,
     type MarkerResultValue,
     type ReportSessionView,
   } from "@bit/contracts";
@@ -248,9 +249,7 @@
               <span class="mono req">{request}</span>
               {#each view.report.identities.filter((mark) => mark.caidoId === request) as mark (mark.actorId)}
                 <span class="req-why" data-identifies={mark.actorId}
-                  >identifies {mark.actorId}{mark.account === null
-                    ? ""
-                    : ` (${mark.account})`}</span
+                  >{citedIdentityWords(mark)}</span
                 >
               {/each}
             </li>
