@@ -33,7 +33,11 @@ import {
 import { TargetStores } from "../persistence/targetStores";
 import { ReportReview, noReportReview } from "../run/reportReviewApi";
 import { Triage, noTriage } from "../run/triageApi";
-import { PROXY_NOT_LOOKED_UP, type VerdictAsked } from "../run/proxyLookup";
+import {
+  PROXY_NOT_LOOKED_UP,
+  REPORT_NOT_READ,
+  type VerdictAsked,
+} from "../run/proxyLookup";
 import { McpCredentials } from "./credentials";
 import { McpCallCounter } from "./server";
 
@@ -621,6 +625,59 @@ describe("a report triager's verdict from a session that never looked (Follow-up
     expect(reviewAsked).toEqual([
       { verdict: "valid", cause: null },
       { verdict: "valid", cause: null },
+    ]);
+  });
+});
+
+describe("a report reviewer's verdict from a session that has not read report.md and the cited requests (Follow-ups M, item 4)", () => {
+  test("is put to the review service, refused once with its own line and nothing written, and taken the next time", async () => {
+    raw(
+      `UPDATE report_runs SET ended_at = 1 WHERE report_id = ? AND ended_at IS NULL`,
+      "rpt_a",
+    );
+    raw(
+      `UPDATE report_submissions SET state = 'reviewing' WHERE id = ?`,
+      "rpt_a",
+    );
+    await openRun("rrun_review_read", "rpt_a", "review");
+    reviewLookups.length = 0;
+    reviewAsked.length = 0;
+    reviewNotLookedUp.add("rrun_review_read");
+    const token = await runtime.runPromise(
+      Effect.flatMap(McpCredentials, (credentials) =>
+        credentials.issue({
+          _tag: "reviewer",
+          targetId: TARGET,
+          reportId: "rpt_a",
+          runId: "rrun_review_read",
+        }),
+      ).pipe(
+        Scope.provide(grants),
+        Effect.map((issued) => Redacted.value(issued.token)),
+      ),
+    );
+    const verdict = { report_id: "rpt_a", verdict: "accepted", notes: "" };
+    const refused = await call(reviewerUrl, token, "submit_verdict", verdict);
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("invalid");
+    expect(refused.data["detail"]).toBe(REPORT_NOT_READ);
+    expect(REPORT_NOT_READ).toStartWith(
+      "you have not read report.md and every cited request",
+    );
+    expect(
+      (
+        await onStore((observations) =>
+          observations.reportRun("rrun_review_read"),
+        )
+      )?.verdict ?? null,
+    ).toBeNull();
+    const taken = await call(reviewerUrl, token, "submit_verdict", verdict);
+    expect(taken.isError).toBe(false);
+    expect(taken.data).toMatchObject({ verdict: "accepted", replayed: false });
+    expect(reviewLookups).toEqual(["rrun_review_read", "rrun_review_read"]);
+    expect(reviewAsked).toEqual([
+      { verdict: "accepted", cause: null },
+      { verdict: "accepted", cause: null },
     ]);
   });
 });

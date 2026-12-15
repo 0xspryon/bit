@@ -17,6 +17,7 @@ import {
   carriesId,
   looked,
   makeProxyLookups,
+  readsEvery,
   searchCounts,
   type VerdictAsked,
 } from "./proxyLookup";
@@ -245,6 +246,57 @@ describe("a tool search counts only for proxy_unreachable (Follow-ups K, fuj R1-
     expect(searchCounts(valid)).toBe(false);
     expect(searchCounts(dismissed)).toBe(false);
     expect(searchCounts(notFound)).toBe(false);
+  });
+});
+
+describe("a report reviewer reads report.md and every cited request (Follow-ups M, item 4)", () => {
+  const accepted: VerdictAsked = { verdict: "accepted", cause: null };
+  const returned: VerdictAsked = { verdict: "returned", cause: null };
+  const REVIEW = { files: ["report.md"] };
+  const readReport = (
+    path = "/w/acme/reviews/rpt_1/report.md",
+    tool = "Read",
+  ) => answered(tool, JSON.stringify({ file_path: path }));
+
+  test("accepted and returned need every cited id read, as valid and dismissed do", () => {
+    for (const asked of [accepted, returned]) {
+      expect(readsEvery(asked)).toBe(true);
+      expect(
+        looked([...readReport(), ...read(["12"])], asked, CITED, REVIEW),
+      ).toBe(false);
+      expect(
+        looked([...readReport(), ...read(CITED)], asked, CITED, REVIEW),
+      ).toBe(true);
+    }
+  });
+
+  test("…and report.md read by a successful call of a tool that is not an MCP tool, named as a whole token", () => {
+    expect(looked(read(CITED), accepted, CITED, REVIEW)).toBe(false);
+    // Pi's read, by path.
+    expect(
+      looked(
+        [...answered("read", '{"path":"report.md"}'), ...read(CITED)],
+        accepted,
+        CITED,
+        REVIEW,
+      ),
+    ).toBe(true);
+    for (const miss of [
+      answered("Read", '{"file_path":"report.md"}', { failed: true }),
+      answered("Read", '{"file_path":"report.md"}', null),
+      readReport("/w/notreport.md"),
+      readReport("/w/report.md.bak"),
+      readReport("report.md", "mcp__files__read"),
+      readReport("report.md", "mcp__bit-reviewer__read_finding"),
+    ])
+      expect(looked([...miss, ...read(CITED)], returned, CITED, REVIEW)).toBe(
+        false,
+      );
+  });
+
+  test("a triage run names no file: what it is held to is unchanged", () => {
+    expect(looked(read(CITED), valid, CITED)).toBe(true);
+    expect(looked(read(CITED), valid, CITED, { files: [] })).toBe(true);
   });
 });
 

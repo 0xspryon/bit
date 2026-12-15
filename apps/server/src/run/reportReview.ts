@@ -810,12 +810,14 @@ export const reportReviewLayer = (options?: {
           );
           // Its messages, for a verdict from a session that has not read the cited
           // requests (Follow-ups F, A; Follow-ups J, R1-L2; Follow-ups L;
-          // `proxyLookup.ts`): the report's own, the ids its triager is given.
+          // `proxyLookup.ts`): the report's own, the ids its triager is given. The
+          // reviewer reads report.md too (Follow-ups M, item 4).
           yield* lookups.watch(
             runId,
             harness.messages(session.id),
             given,
             report.citedRequests,
+            { files: stage === "review" ? ["report.md"] : [] },
           );
           yield* Effect.addFinalizer(() => lookups.forget(runId));
 

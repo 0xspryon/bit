@@ -62,6 +62,13 @@
  * (`mcp__<server>__<tool>` on both) and bit's server prefix, so a tool search is never a read;
  * bit's code names no proxy tool.
  *
+ * **The report reviewer is asked too** (Follow-ups M, item 4). Its `submit_verdict` goes
+ * behind the same once-only guard: an `accepted` or a `returned` needs every cited id read, as
+ * `valid` and `dismissed` do, **and** `report.md` read — a successful call of a tool that is
+ * not an MCP tool (its file-reading tool) whose input names the file as a whole token. The
+ * proofs are not required: a report may have none, and which of them a claim rests on is the
+ * reviewer's to judge.
+ *
  * The run's one question is marked as asked in the same step that finds it unasked, before
  * anything that can yield — the check of a taken verdict, then the read of its messages —
  * so two verdict calls of one run that arrive together cannot both be refused,
@@ -71,6 +78,7 @@
  */
 import {
   BIT_MCP_SERVER_PREFIX,
+  type ReviewVerdict,
   type TriagerCause,
   type TriageVerdict,
 } from "@bit/contracts";
@@ -89,13 +97,28 @@ const MESSAGES_READ_TIMEOUT = Duration.seconds(3);
 export const PROXY_NOT_LOOKED_UP =
   "you have not read the cited requests with the proxy's tools in this session, so no verdict was taken: every verdict rests on the cited requests as the proxy stores them, and a call that was refused or failed reads nothing. If the proxy's tools are not in your tool list, look them up with your tool search, if you have one, then read every cited request and answer again; answer couldnt_check with cause proxy_unreachable only if they are still missing or fail";
 
+/**
+ * The one line a refused report reviewer reads (Follow-ups M, item 4): its verdict rests on
+ * the report and the cited requests, so it reads both first.
+ */
+export const REPORT_NOT_READ =
+  "you have not read report.md and every cited request in this session, so no verdict was taken: a verdict on a report rests on the report as bit copied it into your folder and on the cited requests as the proxy stores them, and a call that was refused or failed reads nothing. Read report.md with your file-reading tool and every cited request with the proxy's read tools (if they are not in your tool list, look them up with your tool search, if you have one), then answer again";
+
 /** bit's own tool on a triager's endpoint: a call to it is not a look at the proxy. */
 const OWN_TOOL = "submit_verdict";
 
 /** What a verdict call answers, as far as the guard asks. */
 export interface VerdictAsked {
-  readonly verdict: TriageVerdict;
+  readonly verdict: TriageVerdict | ReviewVerdict;
   readonly cause: TriagerCause | null;
+}
+
+/**
+ * What a run's session is held to beyond its cited ids: the files of its folder it must read
+ * (`report.md` for a report reviewer, Follow-ups M item 4).
+ */
+export interface LookScope {
+  readonly files?: readonly string[] | undefined;
 }
 
 /**
@@ -108,7 +131,10 @@ export const searchCounts = (asked: VerdictAsked): boolean =>
 
 /** Whether this verdict needs every cited id read, or one: see the module's doc. */
 export const readsEvery = (asked: VerdictAsked): boolean =>
-  asked.verdict === "valid" || asked.verdict === "dismissed";
+  asked.verdict === "valid" ||
+  asked.verdict === "dismissed" ||
+  asked.verdict === "accepted" ||
+  asked.verdict === "returned";
 
 /** A call of the session that came back without failing: its tool, input and output. */
 interface Succeeded {
@@ -171,10 +197,20 @@ export const looked = (
   messages: readonly MessageEntry[],
   asked: VerdictAsked,
   cited: readonly string[],
+  scope: LookScope = {},
 ): boolean => {
   const calls = succeededCalls(messages);
   if (searchCounts(asked))
     return calls.some((call) => call.tool === undefined || !isOwn(call.tool));
+  const files = scope.files ?? [];
+  const readFile = (file: string) =>
+    calls.some(
+      (call) =>
+        call.tool !== undefined &&
+        !call.tool.startsWith("mcp__") &&
+        carriesId(call.input, file),
+    );
+  if (!files.every(readFile)) return false;
   const reads = calls.filter((call) => isOtherMcpTool(call.tool));
   const ids = [...new Set(cited)];
   if (ids.length === 0) return reads.length > 0;
@@ -189,6 +225,8 @@ interface Watched {
   readonly read: Effect.Effect<readonly MessageEntry[], HarnessFailure>;
   /** The ids of the requests the claim or report cites, as the triager was given them. */
   readonly cited: readonly string[];
+  /** The files the run must read ({@link LookScope}). */
+  readonly scope: LookScope;
   /** Done once the run's verdict is taken: a later call is answered with it, not refused. */
   readonly given: Deferred.Deferred<void>;
   /** The run's one question was asked: a later verdict is never refused. */
@@ -206,6 +244,7 @@ export interface ProxyLookups {
     read: Effect.Effect<readonly MessageEntry[], HarnessFailure>,
     given: Deferred.Deferred<void>,
     cited: readonly string[],
+    scope?: LookScope,
   ) => Effect.Effect<void>;
   readonly forget: (runId: string) => Effect.Effect<void>;
   /**
@@ -222,9 +261,9 @@ export interface ProxyLookups {
 export const makeProxyLookups = (): ProxyLookups => {
   const runs = new Map<string, Watched>();
   return {
-    watch: (runId, read, given, cited) =>
+    watch: (runId, read, given, cited, scope = {}) =>
       Effect.sync(() => {
-        runs.set(runId, { read, cited, given, asked: false });
+        runs.set(runId, { read, cited, scope, given, asked: false });
       }),
     forget: (runId) =>
       Effect.sync(() => {
@@ -244,7 +283,8 @@ export const makeProxyLookups = (): ProxyLookups => {
           Effect.orElseSucceed(() => Option.none()),
         );
         return (
-          Option.isSome(messages) && !looked(messages.value, asked, run.cited)
+          Option.isSome(messages) &&
+          !looked(messages.value, asked, run.cited, run.scope)
         );
       }),
   };

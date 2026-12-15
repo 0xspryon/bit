@@ -161,11 +161,12 @@ export class ReportReview extends Context.Service<
     /** A checker called `submit_verdict`: its run reads the verdict now, not at turn end. */
     readonly verdictGiven: (runId: string) => Effect.Effect<void>;
     /**
-     * Whether a triager's verdict is to be refused: the run's first verdict call, of any
-     * kind, from a session that has not read the cited requests with a successful proxy
-     * call — or, for `proxy_unreachable`, made no successful call but bit's own
-     * (Follow-ups F, A; Follow-ups J, R1-L2; Follow-ups K; Follow-ups L; `proxyLookup.ts`).
-     * Never fails: a session it cannot read is not refused.
+     * Whether a triager's or a reviewer's verdict is to be refused: the run's first verdict
+     * call, of any kind, from a session that has not read the cited requests with a
+     * successful proxy call — or, for `proxy_unreachable`, made no successful call but bit's
+     * own — and, for the reviewer, report.md (Follow-ups F, A; Follow-ups J, R1-L2;
+     * Follow-ups K; Follow-ups L; Follow-ups M, item 4; `proxyLookup.ts`). Never fails: a
+     * session it cannot read is not refused.
      */
     readonly proxyNotLookedUp: (
       runId: string,
