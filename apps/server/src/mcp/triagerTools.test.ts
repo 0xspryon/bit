@@ -482,6 +482,68 @@ describe("record_observation: a positive cites what it rests on", () => {
     ).toBeUndefined();
   });
 
+  test("an actor logged out in one case and signed in in another has one account, and its mark identifies it (fun, R1-L2); accounts match whatever their case (fun, R1-L8, R9)", () => {
+    // The logged-out case first, so the mark's account is not read off it.
+    const loggedOutFirst = [
+      { actors: [{ id: "attacker", account: null }] },
+      { actors: [{ id: "attacker", account: "alice" }] },
+    ];
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: loggedOutFirst,
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBeUndefined();
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: [
+          ...loggedOutFirst,
+          { actors: [{ id: "owner", account: "alice" }] },
+        ],
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBeUndefined();
+    // A blank account is logged out too.
+    expect(
+      identityProblem({
+        outcome: "negative",
+        cases: [
+          { actors: [{ id: "attacker", account: " " }] },
+          { actors: [{ id: "attacker", account: "alice" }] },
+        ],
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBeUndefined();
+    // One account however it is cased: not ambiguous.
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: [
+          { actors: [{ id: "attacker", account: "Alice" }] },
+          { actors: [{ id: "attacker", account: "alice" }] },
+        ],
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBeUndefined();
+    // Logged out and two accounts is still two accounts.
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: [
+          ...loggedOutFirst,
+          { actors: [{ id: "attacker", account: "bob" }] },
+        ],
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBe(
+      ambiguousIdentityActorRefusal([
+        { id: "attacker", accounts: ["alice", "bob"] },
+      ]),
+    );
+  });
+
   test("a mark covers the account it identifies, not every case's actor of that id; an id that acts as two accounts cannot be marked (encv R1-L1)", () => {
     // Two cases, two different accounts behind one actor id: one mark cannot tie both.
     const twoAccounts = [

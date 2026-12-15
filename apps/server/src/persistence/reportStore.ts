@@ -42,6 +42,7 @@ import {
   REVIEW_NOTES_MAX_CHARS,
   type CitedIdentity,
   identityGaps,
+  markedAccount,
   reportNoIdentityRequestRefusal,
   type ReportMarkerResult,
   type ReportOperatorDecision,
@@ -1189,10 +1190,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
           marked.push({
             caidoId: row.caido_id,
             actorId: row.identifies,
-            account:
-              (actorsOf.get(row.id) ?? []).find(
-                (actor) => actor.id === row.identifies,
-              )?.account ?? null,
+            account: markedAccount(actorsOf.get(row.id) ?? [], row.identifies),
           });
         }
         const identities = marked.filter((mark) => citedSet.has(mark.caidoId));

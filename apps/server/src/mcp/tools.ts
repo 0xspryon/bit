@@ -69,6 +69,7 @@ import {
   ambiguousIdentityActorRefusal,
   ambiguousIdentityActors,
   identityGaps,
+  markedAccount,
   noIdentityRequestRefusal,
   triageDismissedDetail,
   unknownIdentityActorRefusal,
@@ -280,9 +281,7 @@ export const identityProblem = (input: {
           {
             caidoId: request.caidoId,
             actorId: request.identifies,
-            account:
-              actors.find((actor) => actor.id === request.identifies)
-                ?.account ?? null,
+            account: markedAccount(actors, request.identifies),
           },
         ],
   );

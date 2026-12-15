@@ -198,7 +198,9 @@ export const identityGaps = (
 /**
  * The actor ids that act as more than one account across a claim's cases (encv item 0,
  * R1-L1), each with those accounts: a mark on one of them cannot say which account its
- * request identifies. Null and blank accounts count as one, "none".
+ * request identifies. An unauthenticated case (a null or blank account) is not an account
+ * (fun, R1-L2): an actor that is alice in one case and logged out in another has one
+ * account, and its mark identifies alice.
  */
 export const ambiguousIdentityActors = (
   actors: readonly IdentityActor[],
@@ -208,10 +210,8 @@ export const ambiguousIdentityActors = (
     const accounts: string[] = [];
     for (const actor of actors) {
       if (actor.id !== id) continue;
-      const account =
-        actor.account === null || actor.account.trim() === ""
-          ? "none"
-          : actor.account.trim();
+      if (actor.account === null || actor.account.trim() === "") continue;
+      const account = actor.account.trim();
       if (
         !accounts.some((each) => each.toLowerCase() === account.toLowerCase())
       )
@@ -219,6 +219,22 @@ export const ambiguousIdentityActors = (
     }
     return accounts.length > 1 ? [{ id, accounts }] : [];
   });
+
+/**
+ * The account a mark on an actor id identifies: the first account that id acts as in the
+ * cases, its logged-out cases passed over (fun, R1-L2), or null when it has none. With no
+ * {@link ambiguousIdentityActors ambiguity} there is at most one.
+ */
+export const markedAccount = (
+  actors: readonly IdentityActor[],
+  actorId: string,
+): string | null =>
+  actors.find(
+    (actor) =>
+      actor.id === actorId &&
+      actor.account !== null &&
+      actor.account.trim() !== "",
+  )?.account ?? null;
 
 /** What `record_observation` says to a mark on an actor id that acts as several accounts. */
 export const ambiguousIdentityActorRefusal = (
