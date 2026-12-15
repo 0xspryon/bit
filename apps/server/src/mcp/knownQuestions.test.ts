@@ -344,6 +344,25 @@ describe("record_observation shows the known questions once per call (encv D2)",
     // Once per call: the same call again is recorded as sent.
     const again = await call("record_observation", asked, otherToken);
     expect(again.isError ? again.text : "recorded").toBe("recorded");
+    // Per call, not per attempt (fun, R1-L8, R3): the attempt's next call about the member
+    // is shown the list again.
+    const next = await call(
+      "record_observation",
+      observation(
+        "obs-other-next",
+        ["cookie: session"],
+        [
+          {
+            question: "Is the session cookie bound to the client's address?",
+            about: "cookie: session",
+          },
+        ],
+      ),
+      otherToken,
+    );
+    expect(next.isError ? String(next.data["reason"]) : "recorded").toBe(
+      "known_questions",
+    );
 
     // A question with no about, or about a node nobody asked about, is never stopped.
     const plain = await call(
