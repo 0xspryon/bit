@@ -59,3 +59,20 @@ describe("closing-a-draft (thin briefing 10)", () => {
       expect(await names(role)).not.toContain("closing-a-draft");
   });
 });
+
+describe("decode-encoded-value (encv D6)", () => {
+  const skill = BIT_SKILLS.find(
+    (entry) => entry.name === "decode-encoded-value",
+  );
+  const body = (skill?.body ?? "").replace(/\s+/g, " ");
+
+  test("an opaque value ends in no structure found, after three samples at most, with no generator attack", () => {
+    for (const needle of [
+      'Say "no structure found" after the steps above and stop',
+      "Three samples are enough",
+      "Do not try to recover a random generator's state or brute-force a seed or a clock",
+      "Never invent a structure.",
+    ])
+      expect(body).toContain(needle);
+  });
+});

@@ -11268,6 +11268,15 @@ describe("a finding's proofs and who accepted its report (findings loop F6b-2, A
                 ('F-2', 2, ?1, 'g-1', 'i-1', 20, 1, 20, 'rpt_2', ?3, NULL)`,
         [T, folder(), join(workspaceRoot, T, "findings", "F-2", "proofs")],
       );
+      // rpt_1 cites an identity request (encv R1-n2); rpt_2 none.
+      database.run(
+        `UPDATE report_submissions SET identities = ?1 WHERE id = 'rpt_1'`,
+        [
+          JSON.stringify([
+            { caidoId: "req-5012", actorId: "alice", account: "alice" },
+          ]),
+        ],
+      );
       database.run(
         `INSERT INTO finding_revisions (finding_id, revision, claim, observation_ids,
            evidence_ids, author, round_id, what_changed, created_at)
@@ -11292,7 +11301,13 @@ describe("a finding's proofs and who accepted its report (findings loop F6b-2, A
     const one = await findings("/F-1");
     expect(one.status).toBe(200);
     expect(one.body).toMatchObject({
-      report: { reportId: "rpt_1", acceptedBy: "operator" },
+      report: {
+        reportId: "rpt_1",
+        acceptedBy: "operator",
+        identities: [
+          { caidoId: "req-5012", actorId: "alice", account: "alice" },
+        ],
+      },
       proofs: {
         folder: folder(),
         state: "copied",
@@ -11311,6 +11326,7 @@ describe("a finding's proofs and who accepted its report (findings loop F6b-2, A
       report: { reportId: "rpt_2", acceptedBy: "reviewer" },
       proofs: { state: "not_copied" },
     });
+    expect(JSON.stringify(two.body)).not.toContain("identities");
   });
 
   test("a proof opens through its route; anything else the route is asked for is refused, 404", async () => {

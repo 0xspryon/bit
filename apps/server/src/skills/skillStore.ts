@@ -87,11 +87,10 @@ import {
   type PromptRole,
   type SkillRole,
 } from "@bit/contracts";
-import { ROLE_TOOLS } from "@bit/prompts";
 import { Context, Data, Effect, Layer, Option, Semaphore } from "effect";
 
 import { isTargetId } from "../persistence/fleet";
-import { BIT_SKILLS, type BitSkill } from "./catalogue";
+import { BIT_SKILLS, heldBy, type BitSkill } from "./catalogue";
 
 /** The list of skills bit manages, beside them. */
 export const MANIFEST_FILE = ".bit-skills.json";
@@ -202,12 +201,6 @@ export const renderSkill = (skill: SkillText): readonly RenderedFile[] => [
     text: `---\nname: ${skill.name}\ndescription: ${JSON.stringify(skill.description)}\n---\n\n${skill.body.endsWith("\n") ? skill.body : `${skill.body}\n`}`,
   },
 ];
-
-/** Whether a role holds every tool a skill is for. */
-const heldBy = (skill: BitSkill, role: PromptRole): boolean => {
-  const tools: readonly string[] = ROLE_TOOLS[role];
-  return skill.requiredTools.every((tool) => tools.includes(tool));
-};
 
 export class BitSkills extends Context.Service<
   BitSkills,

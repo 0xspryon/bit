@@ -250,11 +250,13 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
         Effect.flatMap(RunSupervisor, (s) => s.start(input(world, intentId))),
       );
       const fake = world.fake.session(paused.harnessSessionId);
+      // bit's own worker skill first (encv D6): every worker holds it.
       expect(fake.skills[0]?.map((each) => each.name)).toEqual([
+        "decode-encoded-value",
         "race-window",
         "idor-two-accounts",
       ]);
-      expect(fake.skills[0]?.[0]?.text).toContain(
+      expect(fake.skills[0]?.[1]?.text).toContain(
         "Send both requests at once.",
       );
       expect(await taskOf(world, paused.attemptId)).toContain(
@@ -278,11 +280,14 @@ describe("Resume reopens the paused attempt's harness session (bug-forge C4)", (
       const resumed = await resumedOk(world, intentId, paused.attemptId);
       expect(fake.reopens).toHaveLength(1);
       // The same names: the one still offered, with its text as it is now.
-      expect(fake.skills[1]?.map((each) => each.name)).toEqual(["race-window"]);
-      expect(fake.skills[1]?.[0]?.text).toContain(
+      expect(fake.skills[1]?.map((each) => each.name)).toEqual([
+        "decode-encoded-value",
+        "race-window",
+      ]);
+      expect(fake.skills[1]?.[1]?.text).toContain(
         "Send both requests within 5 ms.",
       );
-      expect(fake.skills[1]?.[0]?.text).not.toContain("at once");
+      expect(fake.skills[1]?.[1]?.text).not.toContain("at once");
       // Its brief names only what it can still open.
       const task = await taskOf(world, resumed.attemptId);
       expect(task).toContain(

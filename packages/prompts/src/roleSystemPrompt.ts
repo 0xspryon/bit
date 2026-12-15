@@ -26,6 +26,7 @@ import { taskProtocol } from "./task";
 import { TRIAGER_PROTOCOL } from "./triager";
 import {
   WORKER_ASSET_LINKS_PROTOCOL,
+  WORKER_NOTICED_PROTOCOL,
   WORKER_CITATIONS_PROTOCOL,
   WORKER_END_PROTOCOL,
 } from "./worker";
@@ -88,6 +89,7 @@ export const roleProtocolText = (input: RoleProtocolInput): string => {
       return joined([
         task(input.role),
         WORKER_ASSET_LINKS_PROTOCOL,
+        WORKER_NOTICED_PROTOCOL,
         WORKER_CITATIONS_PROTOCOL,
         WORKER_END_PROTOCOL,
         workerConstraintsBlock(input.constraints),

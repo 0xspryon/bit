@@ -70,6 +70,8 @@ CREATE INDEX intents_goal_status_idx ON intents(goal_id, status)
 CREATE INDEX observation_assets_asset_idx ON observation_assets(asset_id)
 ## index observation_dimension_links_dimension_idx (on observation_dimension_links)
 CREATE INDEX observation_dimension_links_dimension_idx ON observation_dimension_links(dimension_id)
+## index observation_dimensions_by_node (on observation_dimensions)
+CREATE INDEX observation_dimensions_by_node ON observation_dimensions (node_id) WHERE node_id IS NOT NULL
 ## index observation_nodes_by_asset (on observation_nodes)
 CREATE INDEX observation_nodes_by_asset ON observation_nodes (asset_id)
 ## index observation_nodes_by_node (on observation_nodes)
@@ -217,7 +219,7 @@ CREATE TABLE observation_assets ( observation_id TEXT NOT NULL REFERENCES observ
 ## table observation_dimension_links (on observation_dimension_links)
 CREATE TABLE observation_dimension_links ( observation_id TEXT NOT NULL REFERENCES observations(id), dimension_id TEXT NOT NULL REFERENCES observation_dimensions(id), address TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (observation_id, dimension_id) )
 ## table observation_dimensions (on observation_dimensions)
-CREATE TABLE observation_dimensions ( id TEXT PRIMARY KEY, observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (observation_id, position), CHECK (position >= 0) )
+CREATE TABLE observation_dimensions ( id TEXT PRIMARY KEY, observation_id TEXT NOT NULL REFERENCES observations(id), position INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, node_id TEXT REFERENCES surface_nodes(id), UNIQUE (observation_id, position), CHECK (position >= 0) )
 ## table observation_nodes (on observation_nodes)
 CREATE TABLE observation_nodes ( observation_id TEXT NOT NULL REFERENCES observations(id), node_id TEXT NOT NULL REFERENCES surface_nodes(id), relation TEXT NOT NULL CHECK (relation IN ('tested', 'used')), position INTEGER NOT NULL, asset_id TEXT NOT NULL REFERENCES assets(id), PRIMARY KEY (observation_id, node_id, asset_id, relation) )
 ## table observation_requests (on observation_requests)
@@ -750,6 +752,7 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
 ## columns observation_dimensions
   created_at INTEGER notnull=1 default=- pk=0
   id TEXT notnull=0 default=- pk=1
+  node_id TEXT notnull=0 default=- pk=0
   observation_id TEXT notnull=1 default=- pk=0
   position INTEGER notnull=1 default=- pk=0
   text TEXT notnull=1 default=- pk=0
@@ -1302,9 +1305,11 @@ CREATE VIEW counted_observations AS SELECT observations.* FROM observations WHER
   fk dimension_id -> observation_dimensions.id update=NO ACTION delete=NO ACTION match=NONE
   fk observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure observation_dimensions
+  index observation_dimensions_by_node unique=0 origin=c partial=1 cols=node_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_observation_dimensions_1 unique=1 origin=pk partial=0 cols=id/asc/BINARY/key|rowid/asc/BINARY/incl
   index sqlite_autoindex_observation_dimensions_2 unique=1 origin=u partial=0 cols=observation_id/asc/BINARY/key|position/asc/BINARY/key|rowid/asc/BINARY/incl
   fk observation_id -> observations.id update=NO ACTION delete=NO ACTION match=NONE
+  fk node_id -> surface_nodes.id update=NO ACTION delete=NO ACTION match=NONE
 ## structure observation_nodes
   index observation_nodes_by_asset unique=0 origin=c partial=0 cols=asset_id/asc/BINARY/key|rowid/asc/BINARY/incl
   index observation_nodes_by_node unique=0 origin=c partial=0 cols=node_id/asc/BINARY/key|rowid/asc/BINARY/incl

@@ -32,6 +32,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { refreshAgents } from "../agent/agentSets";
 import { FleetStore } from "../persistence/fleet";
 import { TargetStores } from "../persistence/targetStores";
+import { isBitWorkerSkill } from "./catalogue";
 import { operatorSkillRole, sessionSkills } from "./sessionSkills";
 import { MANIFEST_FILE, makeBitSkills } from "./skillStore";
 
@@ -111,14 +112,26 @@ const world = async (targets = ["acme"]) => {
   /** The scan: what the operator's Refresh runs. */
   const refresh = (targetId = "acme") =>
     run((fleet, stores) => refreshAgents(fleet, stores, targetId));
-  /** A session's start: the skills it is handed. */
-  const start = (
+  /** A session's start: every skill it is handed. */
+  const startAll = (
     role: PromptRole,
     workerSkills?: readonly string[],
     targetId = "acme",
   ) =>
     run((_fleet, stores) =>
       sessionSkills(bitSkills, stores, { role, targetId, workerSkills }),
+    );
+  /**
+   * A session's start without bit's own worker skills (encv D6), which every worker holds
+   * by tool: what the operator's skills add. Their own test is below.
+   */
+  const start = (
+    role: PromptRole,
+    workerSkills?: readonly string[],
+    targetId = "acme",
+  ) =>
+    startAll(role, workerSkills, targetId).then((skills) =>
+      skills.filter((each) => !isBitWorkerSkill(each.name)),
     );
   const managed = join(fleetRoot, "target-skills");
   return {
@@ -128,6 +141,7 @@ const world = async (targets = ["acme"]) => {
     workspace,
     skillsOf,
     write,
+    startAll,
     refresh,
     start,
   };
@@ -190,6 +204,30 @@ describe("who is handed which of the operator's skills", () => {
     expect(await at.start("worker")).toEqual([]);
     expect(await at.start("worker", [])).toEqual([]);
     expect(existsSync(join(at.managed, "acme", "worker"))).toBe(false);
+  });
+
+  test("every worker holds bit's own worker skills, whatever its intent chose; an intent that names one is handed it once, and the operator's it names beside it (encv D6)", async () => {
+    const at = await world();
+    at.write("worker", "race-window", "Send both at once.");
+    await at.refresh();
+    expect(names(await at.startAll("worker"))).toEqual([
+      "decode-encoded-value",
+    ]);
+    expect(
+      names(await at.startAll("worker", ["decode-encoded-value"])),
+    ).toEqual(["decode-encoded-value"]);
+    // Nothing of the target's is rendered for an intent that named only bit's own.
+    expect(existsSync(join(at.managed, "acme", "worker"))).toBe(false);
+    expect(
+      names(
+        await at.startAll("worker", ["decode-encoded-value", "race-window"]),
+      ),
+    ).toEqual(["decode-encoded-value", "race-window"]);
+    // No other role holds record_observation, so none is handed it.
+    for (const role of ["main", "challenger", "goal", "importer"] as const)
+      expect(names(await at.startAll(role))).not.toContain(
+        "decode-encoded-value",
+      );
   });
 
   test("a worker gets only the skills chosen for its intent, in the intent's order; an intent that chose none gives none", async () => {
@@ -386,24 +424,27 @@ describe("the managed copy a harness is handed", () => {
         names: ["../../escaped", "fine"],
       }),
     );
-    expect(names(handed)).toEqual(["fine"]);
+    // bit's own worker skill first (encv D6), then the operator's that renders.
+    expect(names(handed)).toEqual(["decode-encoded-value", "fine"]);
     expect(existsSync(join(at.fleetRoot, "escaped"))).toBe(false);
     expect(readdirSync(join(at.managed, "acme", "worker")).sort()).toEqual([
       MANIFEST_FILE,
       "fine",
     ]);
     // The first of two skills of one name is the one written.
-    expect(textOf(handed[0]!)).toContain("\nb\n");
+    expect(textOf(handed[1]!)).toContain("\nb\n");
     expect(
-      await Effect.runPromise(
-        bitSkills.forRole("worker", {
-          targetId: "../acme",
-          role: "worker",
-          offered: [fine],
-          names: ["fine"],
-        }),
+      names(
+        await Effect.runPromise(
+          bitSkills.forRole("worker", {
+            targetId: "../acme",
+            role: "worker",
+            offered: [fine],
+            names: ["fine"],
+          }),
+        ),
       ),
-    ).toEqual([]);
+    ).toEqual(["decode-encoded-value"]);
     expect(readdirSync(at.managed)).toEqual(["acme"]);
   });
 });

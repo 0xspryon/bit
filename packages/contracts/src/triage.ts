@@ -164,9 +164,11 @@ const sameAccount = (a: string, b: string): boolean =>
 /**
  * The authenticated actors of a claim no cited request is marked as the identity request
  * for (Follow-ups M; operator, 2026-12-15), each once, in the order the cases name them. An
- * actor is covered by a mark naming its id, or naming another actor of the same account:
- * one identity request ties a session, whatever id each case gave its actor. An actor with
- * no account was unauthenticated and needs none.
+ * actor is covered by a mark on the **account** it acts as: one identity request ties a
+ * session, whatever id each case gave its actor, and covers only the account it identifies
+ * (encv item 0, R1-L1) — a mark on `attacker` where `attacker` is alice does not cover a
+ * case whose `attacker` is bob. A mark whose account bit cannot tell (null) covers the actor
+ * id it names. An actor with no account was unauthenticated and needs none.
  *
  * One function for the observation and the report, so the two cannot come to disagree.
  */
@@ -179,10 +181,10 @@ export const identityGaps = (
     const account = actor.account;
     if (account === null || account.trim() === "") continue;
     if (
-      marks.some(
-        (mark) =>
-          mark.actorId === actor.id ||
-          (mark.account !== null && sameAccount(mark.account, account)),
+      marks.some((mark) =>
+        mark.account === null
+          ? mark.actorId === actor.id
+          : sameAccount(mark.account, account),
       )
     )
       continue;
@@ -192,6 +194,40 @@ export const identityGaps = (
   }
   return gaps;
 };
+
+/**
+ * The actor ids that act as more than one account across a claim's cases (encv item 0,
+ * R1-L1), each with those accounts: a mark on one of them cannot say which account its
+ * request identifies. Null and blank accounts count as one, "none".
+ */
+export const ambiguousIdentityActors = (
+  actors: readonly IdentityActor[],
+  ids: readonly string[],
+): readonly { readonly id: string; readonly accounts: readonly string[] }[] =>
+  ids.flatMap((id) => {
+    const accounts: string[] = [];
+    for (const actor of actors) {
+      if (actor.id !== id) continue;
+      const account =
+        actor.account === null || actor.account.trim() === ""
+          ? "none"
+          : actor.account.trim();
+      if (
+        !accounts.some((each) => each.toLowerCase() === account.toLowerCase())
+      )
+        accounts.push(account);
+    }
+    return accounts.length > 1 ? [{ id, accounts }] : [];
+  });
+
+/** What `record_observation` says to a mark on an actor id that acts as several accounts. */
+export const ambiguousIdentityActorRefusal = (
+  ambiguous: readonly {
+    readonly id: string;
+    readonly accounts: readonly string[];
+  }[],
+): string =>
+  `identifies names ${ambiguous.map((each) => `${each.id}, which acts as ${each.accounts.join(" and ")} in different cases`).join("; ")}, so bit cannot tell which account the marked request identifies, and nothing was recorded. An identity request ties one account: give the actor a different id in each case where it is a different account (for example ${ambiguous[0]?.id ?? "attacker"}_${ambiguous[0]?.accounts[0] ?? "a"}), and mark each identity request with the id of the actor whose session sent it. Then send the observation again under the same operation_id.`;
 
 const actorWords = (actors: readonly IdentityActor[]): string =>
   actors

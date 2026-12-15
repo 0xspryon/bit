@@ -18,7 +18,7 @@
  * handed by role and by intent (`sessionSkills.ts`); none of them may take a name used here.
  */
 import type { PromptRole } from "@bit/contracts";
-import type { RoleToolName } from "@bit/prompts";
+import { ROLE_TOOLS, type RoleToolName } from "@bit/prompts";
 
 export interface BitSkill {
   /**
@@ -93,4 +93,141 @@ is recorded by it. It credits you, and the operator can reopen it.
 `,
 };
 
-export const BIT_SKILLS: readonly BitSkill[] = [CLOSING_A_DRAFT];
+/**
+ * How to understand a value that looks encoded, hashed or signed (encv D6). Every worker holds
+ * `record_observation`, so every worker is handed it: a value like that turns up in any test,
+ * and the short section is what a worker whose intent is about something else reads. A
+ * planner names it in `worker_skills` for an intent that takes such a value on, so the
+ * worker's brief points at it (`BIT_WORKER_SKILLS`).
+ *
+ * It is a procedure for one kind of thing a worker notices, not a feature: bit stores what the
+ * worker records about the value as it stores any observation — a member of the surface tree
+ * and an untested dimension on it.
+ */
+const DECODE_ENCODED_VALUE: BitSkill = {
+  name: "decode-encoded-value",
+  description:
+    "Use when a cookie, header, parameter, field or id looks encoded, hashed or signed (base64, hex, a JWT, a fixed-length hash, an opaque token): the short look any worker takes on its way, and the full procedure when understanding that value is your intent.",
+  requiredTools: ["record_observation"],
+  body: `# Decoding an encoded value
+
+## When to use it
+
+A value looks encoded, hashed or signed: a long base64 or base64url string, three
+dot-separated base64url parts (a JWT), a 32-, 40- or 64-character hex string, a value that
+differs between accounts or between logins. Such a value often holds something the
+application trusts — a user id, a role, an email, an expiry — and when it can be read and
+forged, it is a way to act as someone else.
+
+- **Your intent is about something else:** take only the short look below, then return to
+  your intent.
+- **Your intent is to understand this value:** follow the whole procedure.
+
+## The short look (any worker, on the way)
+
+At most three tool calls on the value, all local: you send nothing to the target for it.
+
+1. Decode it once: \`printf %s 'VALUE' | base64 -d\` (for base64url first replace \`-\` with
+   \`+\` and \`_\` with \`/\`, and pad with \`=\` to a multiple of four), \`xxd -r -p\` for hex,
+   or URL-decoding. For a JWT, decode the first two parts.
+2. For a hex value of hash length (32 MD5, 40 SHA-1, 64 SHA-256), hash the two or three
+   obvious inputs you already hold for that account — its id, its email, the object's id —
+   and compare.
+3. Put what you saw in the observation you record for your intent: name the value's
+   member in the assets entry of the request that carried it (\`cookie: session\`,
+   \`query: ref\`, \`body: user.id\`; add that request with relation \`used\` if your
+   observation does not list it), and add an untested dimension about it that says what you
+   saw: \`{ question: "session is base64 JSON holding uid 7 for alice: is it trusted
+   unsigned?", about: "cookie: session" }\`. Quote the value in full: engagement credentials
+   are made for the audit, and bit keeps them as sent.
+
+Then return to your intent. If bit answers \`known_questions\`, someone already asked: drop
+your duplicate and send again as the answer says.
+
+## Before you start (the full procedure)
+
+- From the target's facts: the accounts you may use, the in-scope host, any rate limit, and
+  whether guessing secrets offline is allowed. Never use an account the facts do not list.
+- Read the observations your intent is anchored on and the question it addresses: they
+  name the member, where it was seen and what the short look found.
+- Collect samples: the value for each account you hold, and for one account twice (a new
+  login, or two requests in sequence). What changes between them, and what stays the same?
+
+## Steps
+
+1. **Identify the encoding.** Alphabet and length: base64 (\`+/=\`), base64url (\`-_\`), hex,
+   URL encoding, a JWT (\`xxx.yyy.zzz\`), a compressed blob (\`H4sI\` is gzip in base64, \`eJ\`
+   is zlib). Decode; when the result is itself encoded, decode again, layer by layer.
+2. **Structured blob** (JSON, key=value, a serialised object): find the field that names
+   the account or the object. Change that one field to another account you hold, re-encode
+   exactly as it was encoded (same layers, same padding), send one request with it, and
+   compare with that account's own response.
+3. **JWT.** Read the header and the claims: \`alg\`, \`kid\`, \`sub\`, \`exp\`, any id or role
+   claim.
+   - Send it once with the signature removed and once with \`alg: none\`. Accepted means it
+     is not verified.
+   - \`kid\` that looks like a path or a key name: note it, try nothing against files.
+   - For an HMAC \`alg\` (HS256/384/512), and only if the facts allow guessing secrets,
+     try a small wordlist **offline** against the token you hold: \`secret\`, \`changeme\`,
+     \`password\`, the application's name, an empty string, any secret the target's files or
+     responses expose. Never guess against the target.
+   - With a verified-signature bypass or the secret: swap the identifying claim for another
+     account you hold, send one request, compare.
+4. **Hash.** Match its length to MD5, SHA-1 or SHA-256. Hash the inputs you hold — id,
+   email, username, the object's id — plain, lowercased, and with the obvious formats
+   (\`email\`, \`id:email\`). Stop after those: if none matches, say the input is unknown. If
+   one matches, compute it for another account you hold and use it where the application
+   takes it.
+5. **Predictability.** Compare two values issued in sequence, or to two accounts: a
+   counter, a timestamp, a shared prefix that grows. Say whether the next one could be
+   guessed. Three samples are enough: when none of those shows, it cannot be guessed from
+   what a client sees. Do not try to recover a random generator's state or brute-force a
+   seed or a clock: that is not this skill.
+6. **Opaque.** Random-looking, different on every issue, no structure after decoding, no
+   hash of a known input. Say "no structure found" after the steps above and stop: that is
+   a result, not a failure. Never invent a structure.
+
+## What to record
+
+One observation per thing you established, citing the requests that show it: what the
+value encodes (or "no structure found"), how it is made where you know, and whether you
+could forge, swap or predict it — with the request sent with the altered value and the
+response that shows whose data came back. A value you could forge or swap to act as
+another account you hold is a positive: report it as your intent's end asks, and the
+planner follows it up with a finding intent.
+
+## Do not
+
+- Act as an account the operator does not hold, or try credentials against a login.
+- Guess or brute-force anything against the target: guessing is offline, on what you hold.
+- Send more than a few altered requests: one per hypothesis is the claim.
+`,
+};
+
+export const BIT_SKILLS: readonly BitSkill[] = [
+  CLOSING_A_DRAFT,
+  DECODE_ENCODED_VALUE,
+];
+
+/** Whether a role holds every tool a skill is for: who is handed it. */
+export const heldBy = (skill: BitSkill, role: PromptRole): boolean => {
+  const tools: readonly string[] = ROLE_TOOLS[role];
+  return skill.requiredTools.every((tool) => tools.includes(tool));
+};
+
+/**
+ * bit's own skills every worker is handed (encv D6), as the planner's WORKER SKILLS index
+ * lists them. A planner may name one in `worker_skills` like an operator's skill: the worker
+ * holds it anyway, and the name makes the worker's brief point at it.
+ */
+export const BIT_WORKER_SKILLS: readonly {
+  readonly name: string;
+  readonly description: string;
+}[] = BIT_SKILLS.filter((skill) => heldBy(skill, "worker")).map((skill) => ({
+  name: skill.name,
+  description: skill.description,
+}));
+
+/** Whether a name is one of {@link BIT_WORKER_SKILLS}. */
+export const isBitWorkerSkill = (name: string): boolean =>
+  BIT_WORKER_SKILLS.some((skill) => skill.name === name);

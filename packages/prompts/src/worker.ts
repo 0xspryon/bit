@@ -63,7 +63,41 @@ The key is the operation in its protocol's own form: graphql Query.orders; grpc
 resources/read <uri template> (order://{id}, never the one order you read) or
 prompts/get <prompt name>.
 List that endpoint once per operation you tested or used. Leave operation out for a plain
-HTTP endpoint. A key bit cannot read refuses the whole observation, like a URL it cannot read.`;
+HTTP endpoint. A key bit cannot read refuses the whole observation, like a URL it cannot read.
+When the observation is about something a request carried besides its URL and method — a
+cookie, a header, a query, body, path or fragment parameter — list it in that entry's
+members, by kind and name: { url, method, relation, members: ["cookie: session"] }; a nested
+JSON field is body: user.id. Each is a node of the target's surface tree (a cookie or header
+under the host, the rest under the request's operation), and every sighting of it is linked
+there. An untested dimension about one is { question, about: "cookie: session" }.`;
+
+/**
+ * What a worker does with something worth a look that its intent is not about (encv): it
+ * notes it — the member that carried it, and the question left open about that member, in
+ * the observation it records for its intent anyway — and returns to its intent. No
+ * observation of its own: it would need an outcome nobody tested, and a positive would
+ * spend a triage run on a note. Generic: a value that looks encoded is one
+ * example among several; how far a cursory look goes is the skills' (bit's own
+ * `decode-encoded-value` for a value). In the worker's system prompt beside the asset links.
+ */
+export const WORKER_NOTICED_PROTOCOL = `WHAT YOU NOTICE ON THE WAY
+
+Your intent comes first. When you meet something worth a look that your intent is not
+about — a value that looks encoded, hashed or signed (base64, hex, a JWT, an opaque id), a
+header or parameter that changes what the app does, an input it does not seem to check —
+note it and carry on:
+1. Look only briefly: as far as a skill for that kind of thing calls the short look (for
+   a value, bit's decode-encoded-value skill: at most three local tool calls). Never send a
+   modified or forged request your own intent does not need.
+2. Put it in the observation you record for your intent: name it in the members of the
+   assets entry of the request that carried it (add that request with relation "used" if
+   your observation does not list it), and add the question it leaves as an untested
+   dimension about it, saying what you saw: { question, about: "cookie: session" }. One
+   question per distinct thing.
+3. Return to your intent. A planner gives such a question an intent of its own.
+Before each record_observation, look back over what the responses you got set or returned —
+cookies, headers, tokens, ids, links — even those a script of yours handled for you: anything
+of that kind you have not noted yet goes into this observation the same way.`;
 
 /**
  * How a worker cites the stored proxy requests an observation rests on (findings loop F4).

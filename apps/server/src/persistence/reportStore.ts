@@ -400,7 +400,9 @@ const IdentitiesJson = Schema.fromJsonString(
   ),
 );
 /** A report's identities column; null (a report from before 0059) or unreadable is none. */
-const decodeIdentities = (value: string | null): readonly CitedIdentity[] => {
+export const decodeIdentities = (
+  value: string | null,
+): readonly CitedIdentity[] => {
   if (value === null) return [];
   const decoded = Schema.decodeUnknownOption(IdentitiesJson)(value);
   return Option.isSome(decoded) ? decoded.value : [];

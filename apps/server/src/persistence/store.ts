@@ -108,6 +108,13 @@ import {
   normaliseHost,
   normaliseScopeEntry,
   operationIdentityOf,
+  dimensionAbout,
+  dimensionText as untestedDimensionText,
+  isMemberRefusal,
+  memberHangsOnHost,
+  memberKeyOf,
+  surfaceHostKeyOf,
+  type MemberIdentity,
   parseDimensionAddress,
   scopeStateOf,
   type RejectIntentInput,
@@ -186,6 +193,7 @@ import {
   type ConstraintOperations,
 } from "./constraintStore";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
+import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import { makeReportOperations, type ReportOperations } from "./reportStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
@@ -2949,6 +2957,7 @@ const StoredDimensionRow = Schema.Struct({
   position: Schema.Int,
   text: Schema.String,
   created_at: Schema.Finite,
+  node_id: Schema.NullOr(Schema.String),
 });
 
 /**
@@ -2958,12 +2967,26 @@ const StoredDimensionRow = Schema.Struct({
  * storing it would be a second spelling of the same two columns. It is what a worker
  * copies, and the write boundary resolves it back to {@link StoredDimension.dimensionId}.
  */
+/**
+ * The host a node path is on (encv): its first word, or its second when the first is a
+ * method, up to the first `/` — `GET shop.test:80/cart query: ref` is on `shop.test:80`.
+ */
+export const pathHost = (path: string): string => {
+  const words = path.trim().split(/\s+/);
+  const first = words[0] ?? "";
+  const word =
+    /^[A-Z]+$/.test(first) && words.length > 1 ? (words[1] ?? "") : first;
+  return word.split("/")[0] ?? "";
+};
+
 export interface StoredDimension {
   readonly dimensionId: string;
   readonly observationId: string;
   readonly position: number;
   readonly text: string;
   readonly address: string;
+  /** The path of the node its worker said it is about (encv), when it named one. */
+  readonly about?: string | undefined;
 }
 
 /**
@@ -4437,6 +4460,33 @@ const makeStore = Effect.fnUntraced(function* () {
     // The assets it names, reduced to identities before anything is written (goal
     // port G1): one that cannot be read refuses the whole call.
     const assetLinks = yield* resolveObservationAssets(input.assets ?? []);
+    // What each dimension is about (encv), before anything is written and before a triage
+    // run is spent: a member its links name, or a node that exists. A path on a host this
+    // observation links may name a node its own write makes: that one is resolved after the
+    // write, in the same transaction, and a refusal there undoes it.
+    const named = assetLinks.flatMap((link) =>
+      link.members.map((each) => each.member.key),
+    );
+    const linkedHosts = new Set(
+      assetLinks.map((link) => surfaceHostKeyOf(link.identity)),
+    );
+    for (const [position, dimension] of input.untestedDimensions.entries()) {
+      const about = dimensionAbout(dimension);
+      if (about === undefined) continue;
+      const spelled = memberKeyOf(about);
+      if (!isMemberRefusal(spelled) && named.includes(spelled.key)) continue;
+      if (linkedHosts.has(pathHost(about))) continue;
+      const found = yield* surfaceOperations.dimensionNode({
+        targetId: worker.targetId,
+        about,
+        members: named.map((key) => ({ key, nodeId: "" })),
+      });
+      if ("refused" in found)
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: `untested_dimensions[${String(position)}].${found.refused}. Nothing was recorded: name a member in the asset entry that carried it, or fix the about, and send the observation again`,
+        });
+    }
     return { addressed, assetLinks };
   });
 
@@ -4493,7 +4543,7 @@ const makeStore = Effect.fnUntraced(function* () {
       ${input.inconclusiveReason ?? null}, ${input.resultLine},
       ${input.interpretation},
       ${JSON.stringify(input.limitations)},
-      ${JSON.stringify(input.untestedDimensions)},
+      ${JSON.stringify(input.untestedDimensions.map(untestedDimensionText))},
       ${recordedAt}, ${input.setup}, ${JSON.stringify(input.cases)},
       NULL, NULL, NULL,
       (SELECT facts_revision FROM attempts WHERE id = ${worker.attemptId})
@@ -4505,12 +4555,12 @@ const makeStore = Effect.fnUntraced(function* () {
     // column and these rows two views of one write rather than two records that
     // can drift. Position is the index in the submitted list, so the wire alias
     // the briefing prints resolves back to the row this loop created.
-    for (const [position, text] of input.untestedDimensions.entries()) {
+    for (const [position, dimension] of input.untestedDimensions.entries()) {
       yield* sql`INSERT INTO observation_dimensions (
         id, observation_id, position, text, created_at
       ) VALUES (
-        ${newDimensionId()}, ${observationId}, ${position}, ${text},
-        ${recordedAt}
+        ${newDimensionId()}, ${observationId}, ${position},
+        ${untestedDimensionText(dimension)}, ${recordedAt}
       )`.pipe(Effect.mapError(asDatabaseError("transaction")));
     }
 
@@ -4527,7 +4577,7 @@ const makeStore = Effect.fnUntraced(function* () {
 
     // Its asset links (goal port G1), after the observation row for the foreign
     // key: an asset not yet recorded is recorded here, with its discovery.
-    const { linked, treeChanges } = yield* linkObservationAssets(
+    const { linked, treeChanges, members } = yield* linkObservationAssets(
       { ...worker, _tag: "attempt", attemptFence: 0 },
       {
         observationId,
@@ -4536,6 +4586,26 @@ const makeStore = Effect.fnUntraced(function* () {
         recordedAt,
       },
     );
+
+    // The node each dimension is about (encv), now that its members are nodes.
+    for (const [position, dimension] of input.untestedDimensions.entries()) {
+      const about = dimensionAbout(dimension);
+      if (about === undefined) continue;
+      const found = yield* surfaceOperations.dimensionNode({
+        targetId: worker.targetId,
+        about,
+        members,
+      });
+      if ("refused" in found)
+        return yield* new MutationError({
+          reason: "invalid",
+          detail: `untested_dimensions[${String(position)}].${found.refused}. Nothing was recorded`,
+        });
+      yield* sql`UPDATE observation_dimensions SET node_id = ${found.nodeId}
+          WHERE observation_id = ${observationId} AND position = ${position}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+    }
 
     // The stored proxy requests it cites (findings loop F4), in the order given: plain
     // data, kept as sent.
@@ -6273,6 +6343,14 @@ const makeStore = Effect.fnUntraced(function* () {
      * `entry` is the index in `assets` that declared it, for a refusal to name.
      */
     readonly operations: readonly DeclaredOperation[];
+    /**
+     * The members its entries named (encv), each once, with the operation of the entry
+     * that named it (`<protocol>:<key>`), or none.
+     */
+    readonly members: readonly {
+      readonly member: MemberIdentity;
+      readonly operation: string | undefined;
+    }[];
   }
 
   /** One operation an asset link declared, with the `assets` entry that declared it. */
@@ -6311,6 +6389,10 @@ const makeStore = Effect.fnUntraced(function* () {
           readonly relation: ObservationAssetRelation;
           readonly identity: AssetIdentity;
           readonly operations: DeclaredOperation[];
+          readonly members: {
+            readonly member: MemberIdentity;
+            readonly operation: string | undefined;
+          }[];
         }
       >();
       // What each asset was declared as, under any relation: gRPC, and anything else.
@@ -6349,13 +6431,45 @@ const makeStore = Effect.fnUntraced(function* () {
             });
           }
         }
+        // Its members (encv), read as bit keeps them; a host carries only what travels with
+        // every request to it.
+        const members: MemberIdentity[] = [];
+        for (const spelling of entry.members ?? []) {
+          const member = memberKeyOf(spelling);
+          if (isMemberRefusal(member))
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `assets[${String(index)}].members: ${member.detail}. Nothing was recorded: fix or drop that member and send the observation again`,
+            });
+          if (identity.kind === "host" && !memberHangsOnHost(member.kind))
+            return yield* new MutationError({
+              reason: "invalid",
+              detail: `assets[${String(index)}].members: '${member.key}' is carried by one request, and this entry is a host (no method): a host carries only cookies and headers. Name it on the entry of the endpoint that carried it, with its method. Nothing was recorded`,
+            });
+          members.push(member);
+        }
         const key = `${entry.relation} ${identity.kind} ${identity.identity}`;
         const link = seen.get(key) ?? {
           url: entry.url,
           relation: entry.relation,
           identity,
           operations: [],
+          members: [],
         };
+        const carriedBy =
+          operation !== undefined && operation.steps.length > 0
+            ? `${operation.protocol}:${operation.key}`
+            : undefined;
+        for (const member of members)
+          if (
+            !link.members.some(
+              (each) =>
+                each.member.key === member.key &&
+                (memberHangsOnHost(member.kind) ||
+                  each.operation === carriedBy),
+            )
+          )
+            link.members.push({ member, operation: carriedBy });
         if (
           operation !== undefined &&
           operation.steps.length > 0 &&
@@ -6466,6 +6580,10 @@ const makeStore = Effect.fnUntraced(function* () {
         return {
           linked: [] as LinkedAssetResult[],
           treeChanges: [] as readonly TreeChange[],
+          members: [] as readonly {
+            readonly key: string;
+            readonly nodeId: string;
+          }[],
         };
       const assets = new Map<
         string,
@@ -6604,27 +6722,29 @@ const makeStore = Effect.fnUntraced(function* () {
       }
       // The nodes it is recorded on (surface tree ST1): each link's declared operations, or
       // the node its asset hangs on. In this transaction, like the links above.
-      const treeChanges = yield* surfaceOperations.linkObservationNodes({
-        targetId: worker.targetId,
-        observationId: input.observationId,
-        links: input.links.flatMap((link) => {
-          const asset = assets.get(
-            `${link.identity.kind} ${link.identity.identity}`,
-          );
-          return asset === undefined
-            ? []
-            : [
-                {
-                  assetId: asset.assetId,
-                  identity: link.identity,
-                  relation: link.relation,
-                  operations: link.operations,
-                },
-              ];
-        }),
-        at: input.recordedAt,
-      });
-      return { linked, treeChanges };
+      const { treeChanges, members } =
+        yield* surfaceOperations.linkObservationNodes({
+          targetId: worker.targetId,
+          observationId: input.observationId,
+          links: input.links.flatMap((link) => {
+            const asset = assets.get(
+              `${link.identity.kind} ${link.identity.identity}`,
+            );
+            return asset === undefined
+              ? []
+              : [
+                  {
+                    assetId: asset.assetId,
+                    identity: link.identity,
+                    relation: link.relation,
+                    operations: link.operations,
+                    members: link.members,
+                  },
+                ];
+          }),
+          at: input.recordedAt,
+        });
+      return { linked, treeChanges, members };
     });
 
   /**
@@ -7899,11 +8019,16 @@ const makeStore = Effect.fnUntraced(function* () {
       // Its worker skills (findings loop F3): names the target offers its workers now.
       const chosenSkills = [...new Set(promotion.workerSkills ?? [])];
       if (chosenSkills.length > 0) {
-        const offered = (yield* skillSetOperations.skillSet(
-          planner.targetId,
-        )).skills
-          .filter((skill) => skill.role === "worker" && skill.problem === null)
-          .map((skill) => skill.name ?? skill.folder);
+        // bit's own worker skills first (encv D6): every worker holds them, and naming one
+        // makes its brief point at it.
+        const offered = [
+          ...BIT_WORKER_SKILLS.map((skill) => skill.name),
+          ...(yield* skillSetOperations.skillSet(planner.targetId)).skills
+            .filter(
+              (skill) => skill.role === "worker" && skill.problem === null,
+            )
+            .map((skill) => skill.name ?? skill.folder),
+        ];
         const unknown = chosenSkills.filter((name) => !offered.includes(name));
         if (unknown.length > 0) {
           return yield* new ChainWriteRefused({
@@ -10579,12 +10704,38 @@ const makeStore = Effect.fnUntraced(function* () {
     }));
   });
 
+  /**
+   * Dimension rows as a briefing reads them, each with the path of the node it is about
+   * (encv), read as the tree stands now: a merge renames it.
+   */
+  const storedDimensions = (
+    rows: readonly (typeof StoredDimensionRow.Type)[],
+  ): Effect.Effect<readonly StoredDimension[], DatabaseError> =>
+    Effect.gen(function* () {
+      const paths = new Map<string, string>();
+      for (const nodeId of new Set(
+        rows.flatMap((row) => (row.node_id === null ? [] : [row.node_id])),
+      ))
+        paths.set(nodeId, yield* surfaceOperations.nodePath(nodeId));
+      return rows.map((row): StoredDimension => {
+        const about = row.node_id === null ? undefined : paths.get(row.node_id);
+        return {
+          dimensionId: row.id,
+          observationId: row.observation_id,
+          position: row.position,
+          text: row.text,
+          address: dimensionAddress(row.observation_id, row.position),
+          ...(about === undefined || about === "" ? {} : { about }),
+        };
+      });
+    });
+
   const selectDimensionsForIntent = SqlSchema.findAll({
     Request: Schema.String,
     Result: StoredDimensionRow,
     execute: (intentId) =>
       sql`SELECT dimensions.id, dimensions.observation_id, dimensions.position,
-            dimensions.text, dimensions.created_at
+            dimensions.text, dimensions.created_at, dimensions.node_id
           FROM observation_dimensions AS dimensions
           INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
@@ -10605,13 +10756,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const rows = yield* selectDimensionsForIntent(intentId).pipe(
         Effect.mapError(lift("observation_dimensions", `intent:${intentId}`)),
       );
-      return rows.map((row): StoredDimension => ({
-        dimensionId: row.id,
-        observationId: row.observation_id,
-        position: row.position,
-        text: row.text,
-        address: dimensionAddress(row.observation_id, row.position),
-      }));
+      return yield* storedDimensions(rows);
     },
   );
 
@@ -10783,7 +10928,7 @@ const makeStore = Effect.fnUntraced(function* () {
     Result: StoredDimensionRow,
     execute: (goalId) =>
       sql`SELECT dimensions.id, dimensions.observation_id, dimensions.position,
-            dimensions.text, dimensions.created_at
+            dimensions.text, dimensions.created_at, dimensions.node_id
           FROM observation_dimensions AS dimensions
           INNER JOIN counted_observations AS raising
             ON raising.id = dimensions.observation_id
@@ -10807,13 +10952,7 @@ const makeStore = Effect.fnUntraced(function* () {
       const rows = yield* selectDimensionsForGoal(goalId).pipe(
         Effect.mapError(lift("observation_dimensions", `goal:${goalId}`)),
       );
-      return rows.map((row): StoredDimension => ({
-        dimensionId: row.id,
-        observationId: row.observation_id,
-        position: row.position,
-        text: row.text,
-        address: dimensionAddress(row.observation_id, row.position),
-      }));
+      return yield* storedDimensions(rows);
     },
   );
 
@@ -15382,6 +15521,7 @@ export class ObservationStore extends Context.Service<
       SurfaceOperations,
       | "placeAsset"
       | "linkObservationNodes"
+      | "dimensionNode"
       | "declarationConflict"
       | "nodePath"
       | "releaseNode"

@@ -270,7 +270,7 @@ describe("a report reviewer reads report.md and every cited request (Follow-ups 
     }
   });
 
-  test("…and report.md read by a successful call of a tool that is not an MCP tool, named as a whole token", () => {
+  test("…and report.md read by a successful call of the harness's file-reading tool, named as a whole token", () => {
     expect(looked(read(CITED), accepted, CITED, REVIEW)).toBe(false);
     // Pi's read, by path.
     expect(
@@ -288,6 +288,11 @@ describe("a report reviewer reads report.md and every cited request (Follow-ups 
       readReport("/w/report.md.bak"),
       readReport("report.md", "mcp__files__read"),
       readReport("report.md", "mcp__bit-reviewer__read_finding"),
+      // A search or a glob that names the file has not read it (encv R1-n1).
+      answered("ToolSearch", '{"query":"read report.md"}'),
+      answered("tool_search", '{"query":"report.md"}'),
+      answered("Glob", '{"pattern":"report.md"}'),
+      answered("Grep", '{"pattern":"x","path":"report.md"}'),
     ])
       expect(looked([...miss, ...read(CITED)], returned, CITED, REVIEW)).toBe(
         false,
@@ -300,7 +305,7 @@ describe("a report reviewer reads report.md and every cited request (Follow-ups 
   });
 });
 
-describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be absent (Follow-ups M, item 5)", () => {
+describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be absent after a search (Follow-ups M, item 5; encv R1-M1, R1-L2)", () => {
   const PI = { driver: "pi" };
   const offering = (tools: readonly string[]): MessageEntry => ({
     ...entry(reply),
@@ -347,20 +352,72 @@ describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be abse
         PI,
       ),
     ).toBe(false);
+    // A failed call counts whatever it asked for: a list that names no cited id (R1-L2).
+    expect(
+      looked(
+        [
+          offering(CAIDO),
+          ...answered("mcp__caido__caido_list_requests", '{"limit":5}', {
+            failed: true,
+          }),
+        ],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(true);
     // A failed shell call is no proxy call either.
     expect(
       looked(answered("bash", "{}", { failed: true }), unreachable, CITED, PI),
     ).toBe(false);
   });
 
-  test("a read that succeeded is a look: the session may have found the session headers hidden", () => {
+  test("a successful call is a look only if it carries a cited id: a read of the claim, or a dead backend reported inside the result (R1-L2)", () => {
     expect(
       looked([offering(CAIDO), ...read(["12"])], unreachable, CITED, PI),
     ).toBe(true);
+    // A proxy that reports its dead backend inside a successful result still names the id.
+    expect(
+      looked(
+        [
+          offering(CAIDO),
+          ...answered(GET, "{}", {
+            output: '{"id":"40","error":"connection refused"}',
+          }),
+        ],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(true);
+    // A successful call that reads no cited request says nothing about the claim.
+    expect(
+      looked(
+        [
+          offering(CAIDO),
+          ...answered("mcp__caido__caido_list_requests", '{"limit":5}', {
+            output: '{"requests":[{"id":"7"}]}',
+          }),
+        ],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(false);
+    expect(
+      looked([offering(CAIDO), ...read(["123"])], unreachable, CITED, PI),
+    ).toBe(false);
   });
 
-  test("a session whose loadout offered no non-bit MCP tool at all may say so unread; with no loadout to read, it may not", () => {
+  test("no proxy tool offered counts only after an answered tool search that loaded none (R1-M1)", () => {
     const bare = ["tool_search", "mcp__bit-triager__submit_verdict"];
+    // Deferred or codemode: the proxy is offered by no loadout until searched for, so a
+    // session that never searched may not say it is unreachable.
+    expect(looked([offering(bare)], unreachable, CITED, PI)).toBe(false);
+    expect(looked([offering(bare), entry(reply)], unreachable, CITED, PI)).toBe(
+      false,
+    );
+    // It searched, and the search loaded nothing that is not bit's.
     expect(
       looked(
         [offering(bare), ...search("tool_search")],
@@ -369,10 +426,38 @@ describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be abse
         PI,
       ),
     ).toBe(true);
+    // A search that failed searched nothing.
+    expect(
+      looked(
+        [
+          offering(bare),
+          ...answered("tool_search", '{"query":"caido"}', { failed: true }),
+        ],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(false);
+    // The search loaded the proxy's tools: they were there to call.
+    expect(
+      looked(
+        [offering(bare), ...search("tool_search"), offering(CAIDO)],
+        unreachable,
+        CITED,
+        PI,
+      ),
+    ).toBe(false);
     // Offered once and narrowed away later is still offered: it was there to call.
     expect(
-      looked([offering(CAIDO), offering(bare)], unreachable, CITED, PI),
+      looked(
+        [offering(CAIDO), ...search("tool_search"), offering(bare)],
+        unreachable,
+        CITED,
+        PI,
+      ),
     ).toBe(false);
+    // With no loadout to read, the search is no proof that nothing was offered.
+    expect(looked(search("tool_search"), unreachable, CITED, PI)).toBe(false);
     expect(looked([entry(reply)], unreachable, CITED, PI)).toBe(false);
   });
 

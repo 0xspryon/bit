@@ -646,6 +646,8 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
       "— notes/summary.md 90 B",
     ]);
     expect(document.querySelector("[data-part='proofs-state']")).toBeNull();
+    // A report that cites no identity request lists none (encv R1-n2).
+    expect(document.querySelector("[data-part='identities']")).toBeNull();
     // The two blocks share one pair of columns, as Claim and Markers do.
     expect(
       document.querySelector("[data-part='report']")?.parentElement?.className,
@@ -653,6 +655,22 @@ describe("a Finding page's proofs and who accepted its report (findings loop F6b
     expect(
       document.querySelector("[data-part='proofs']")?.parentElement?.className,
     ).toContain("grid");
+  });
+
+  test("the accepted report lists the identity requests it cites, as its review session does (encv R1-n2)", async () => {
+    const base = withProofs();
+    await page({
+      report: {
+        ...(base.report as NonNullable<FindingDetailView["report"]>),
+        identities: [
+          { caidoId: "180", actorId: "alice", account: "alice" },
+          { caidoId: "174", actorId: "attacker", account: null },
+        ],
+      },
+    });
+    expect(text("[data-part='identities']")).toBe(
+      "Identity requests: 180 identifies alice (alice) · 174 identifies attacker",
+    );
   });
 
   test("a proof opens as captured on a click, and closes on another", async () => {

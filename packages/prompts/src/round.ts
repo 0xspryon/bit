@@ -127,8 +127,15 @@ export const RECORD_READING_RULES = `HOW TO READ THE RECORD
 4. Open questions: uninvestigated open questions are the first candidates for new
    directions: each is a gap a worker named and nobody has tested. To take one on, put
    its exact address (obs_…#uN) in addresses_dimensions — create_exploration_intent's
-   addresses_dimension, for an intent. Nothing is inferred from wording, and nothing
-   closes a question: its grouping says only what has been recorded against it.
+   addresses_dimension, for an intent. A question with an "about" line is about that
+   node — often a member, a cookie or parameter a worker noted on its way: an intent
+   that takes it on names that node among its nodes, and the worker skills that fit
+   it. Questions about one node are listed together: give each distinct question its
+   own intent, and none to one that asks what another there already asks. When the
+   round's limit cannot take every candidate, those that bear most directly on the
+   objective go first, and the rest wait for a later round. Nothing is inferred from
+   wording, and nothing closes a question: its grouping says only what has been
+   recorded against it.
 5. Intents: a completed outcome speaks to its thesis under the conditions tested,
    nothing wider; negative is not 'safe'. A rejected or planner-closed intent is not a
    test result. It closes that exact question, for the reason given. It does not rule
@@ -202,9 +209,9 @@ This target offers no worker skills: leave create_exploration_intent's worker_sk
 
 A worker skill is a written procedure a worker opens when it is about to do what the
 skill describes. For each intent you promote, pass the skills its test calls for in
-create_exploration_intent's worker_skills, by name, the most important first: its workers are handed
-exactly those and no others. Choose from the descriptions below; leave worker_skills
-out when none fits.
+create_exploration_intent's worker_skills, by name, the most important first: its brief
+points its workers at exactly those, and of the target's own they are handed no others.
+Choose from the descriptions below; leave worker_skills out when none fits.
 
 ${skills.map((skill) => `- ${skill.name} — ${skill.description}`).join("\n")}`;
 

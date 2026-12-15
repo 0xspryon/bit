@@ -140,8 +140,8 @@ describe("the main agent is shown the worker skills it may choose (findings loop
     // It says what the list is for, and what leaving it out means.
     for (const needle of [
       "create_exploration_intent's worker_skills",
-      "exactly those and no others",
-      "leave worker_skills\nout when none fits",
+      "points its workers at exactly those",
+      "leave worker_skills out when none fits",
     ])
       expect(opening).toContain(needle);
     // The index sits with the rest of what the main agent decides per intent, before the
@@ -231,6 +231,17 @@ describe("the rules for reading the record live in the role protocol (thin brief
       "Exclusions that cover more than\n   one intent are scope entries, shown in the Scope block.",
     ])
       expect(RECORD_READING_RULES).toContain(needle);
+  });
+
+  test("a question about a node: an intent that takes it on names that node and fitting worker skills, one intent per distinct question, and the objective ranks them when the limit is short (encv D5)", () => {
+    const rule = RECORD_READING_RULES.replace(/\s+/g, " ");
+    for (const needle of [
+      'A question with an "about" line is about that node',
+      "an intent that takes it on names that node among its nodes, and the worker skills that fit it",
+      "give each distinct question its own intent, and none to one that asks what another there already asks",
+      "those that bear most directly on the objective go first",
+    ])
+      expect(rule).toContain(needle);
   });
 
   test("no opening still describes Records, condensed lines or the coverage index", () => {

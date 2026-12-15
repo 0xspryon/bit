@@ -26,12 +26,15 @@
    *   with its size and the request it shows, opening as captured. A cited request id in
    *   the report highlights its proof row on hover and opens it on a click. A folder that
    *   was moved reads *proofs missing*, naming the path; its rows stay and do not open.
+   *   The identity requests the report cites are listed under it, as its review session
+   *   lists them (encv R1-n2).
    * - At 768 px every pair stacks in reading order (P10).
    *
    * Left out until they exist: Verify and verification (v2).
    */
   import {
     WITHDRAW_REASON_MAX_CHARS,
+    citedIdentityWords,
     findingContestedRequestWords,
     findingContestedRequests,
     type FindingRevisionView,
@@ -392,6 +395,19 @@
                         void findings.openProof(file.name);
                     }}>{piece.text}</button
                   >{/if}{/each}</pre>
+            {#if page.report.identities !== undefined}
+              <!-- The identity requests the report cites (Follow-ups M; encv R1-n2), in the
+                   words its review session shows them. -->
+              <p class="note" data-part="identities">
+                Identity requests: {#each page.report.identities as mark, index (`${mark.caidoId} ${mark.actorId}`)}{index ===
+                  0
+                    ? ""
+                    : " · "}<span class="mono">{mark.caidoId}</span>
+                  <span data-identifies={mark.actorId}
+                    >{citedIdentityWords(mark)}</span
+                  >{/each}
+              </p>
+            {/if}
             {#if page.report.reviewNotes !== null}
               <p class="note">Reviewer's notes: {page.report.reviewNotes}</p>
             {/if}

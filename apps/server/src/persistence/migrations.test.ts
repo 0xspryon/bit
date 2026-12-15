@@ -1491,6 +1491,7 @@ describe("0005: the goal loop's goal record (goal-loop's 0004, renumbered)", () 
       [57, "retire_report_with_operator"],
       [58, "session_permissions"],
       [59, "identity_requests"],
+      [60, "dimension_nodes"],
     ]);
     expect(read.goals).toEqual([
       {

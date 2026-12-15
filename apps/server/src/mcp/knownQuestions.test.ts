@@ -1,0 +1,348 @@
+/**
+ * The record-time list of known questions (encv D2), over real HTTP against a real SQLite
+ * file: a worker whose untested dimension is about a node another attempt of its goal
+ * already asked about — that node, or a member of the same name anywhere on the target — is
+ * shown those questions once per call, with nothing written, and its retry under the same
+ * operation id is recorded as sent. Its own attempt's questions are never shown to it.
+ *
+ * The harness follows `mcp/inconclusiveReason.test.ts`.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+
+import { ControlPlaneEndpoint } from "../http/controlPlane";
+import { multiCaseWireArgs } from "../persistence/fixtures";
+import { ObservationStore } from "../persistence/store";
+import { TargetStores } from "../persistence/targetStores";
+import { AttemptEnds } from "../run/steering";
+import { McpCredentials, type IssuedCredential } from "./credentials";
+import { McpCallCounter } from "./server";
+import { ASSET_MEMBERS_DESCRIPTION } from "@bit/contracts";
+
+import {
+  knownQuestionsDetail,
+  questionSubjectOf,
+  RECORD_OBSERVATION_DESCRIPTION,
+} from "./tools";
+
+const directory = mkdtempSync(join(tmpdir(), "bit-known-questions-"));
+const databaseFile = join(directory, "hunt.sqlite");
+
+const BINDING = {
+  _tag: "attempt",
+  targetId: "target-1",
+  intentId: "intent-1",
+  attemptId: "attempt-1",
+  harnessSessionId: "ses_test",
+  workerId: "worker-1",
+} as const;
+
+const OTHER = {
+  _tag: "attempt",
+  targetId: "target-1",
+  intentId: "intent-2",
+  attemptId: "attempt-2",
+  harnessSessionId: "ses_other",
+  workerId: "worker-2",
+} as const;
+
+class TestCredential extends Context.Service<
+  TestCredential,
+  IssuedCredential
+>()("test/KnownQuestionsCredential") {
+  static readonly layer = Layer.effect(
+    TestCredential,
+    Effect.flatMap(McpCredentials, (credentials) =>
+      credentials.issue({ ...BINDING, attemptFence: 0 }),
+    ),
+  );
+}
+
+/** The second attempt's: another worker of the same goal. */
+class OtherCredential extends Context.Service<
+  OtherCredential,
+  IssuedCredential
+>()("test/KnownQuestionsOtherCredential") {
+  static readonly layer = Layer.effect(
+    OtherCredential,
+    Effect.flatMap(McpCredentials, (credentials) =>
+      credentials.issue({ ...OTHER, attemptFence: 0 }),
+    ),
+  );
+}
+
+const hub = Layer.fresh(AttemptEnds.layer);
+
+const testLayer = Layer.unwrap(
+  Effect.map(AttemptEnds, (ends) =>
+    Layer.mergeAll(
+      ControlPlaneEndpoint.layer({
+        workers: Layer.succeed(AttemptEnds, ends),
+      }),
+      TestCredential.layer,
+      OtherCredential.layer,
+    ),
+  ),
+).pipe(
+  Layer.provideMerge(hub),
+  Layer.provideMerge(McpCredentials.layer),
+  Layer.provideMerge(McpCallCounter.layer),
+  Layer.provideMerge(
+    TargetStores.ofStore(BINDING.targetId).pipe(
+      Layer.provide(ObservationStore.layer(databaseFile)),
+    ),
+  ),
+  Layer.provideMerge(ObservationStore.layer(databaseFile)),
+);
+
+const runtime = ManagedRuntime.make(testLayer);
+
+let url = "";
+let token = "";
+let otherToken = "";
+
+beforeAll(async () => {
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      const store = yield* ObservationStore;
+      for (const binding of [BINDING, OTHER])
+        yield* store.seedAttempt({
+          ...binding,
+          goalId: "goal-1",
+          goal: "Carts are private.",
+          question: `Question of ${binding.intentId}.`,
+          harnessInstanceId: "claude-code",
+          providerId: "anthropic",
+          modelId: "claude-haiku-4-5",
+          modelOptions: null,
+        });
+      const endpoint = yield* ControlPlaneEndpoint;
+      url = endpoint.mcpUrl;
+      token = Redacted.value((yield* TestCredential).token);
+      otherToken = Redacted.value((yield* OtherCredential).token);
+    }),
+  );
+});
+
+afterAll(async () => {
+  await runtime.dispose();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+let nextId = 1;
+const PROTOCOL_VERSION = "2026-07-28";
+
+interface Answer {
+  readonly isError: boolean;
+  /** The first text block: an encoded result, a refusal, or the decoder's message. */
+  readonly text: string;
+  /** The text as JSON, when it is JSON: a result, or a refusal's `reason` and `detail`. */
+  readonly data: Record<string, unknown>;
+}
+
+const call = async (
+  name: "record_observation",
+  args: Record<string, unknown>,
+  bearer = token,
+): Promise<Answer> => {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": PROTOCOL_VERSION,
+      "mcp-method": "tools/call",
+      "mcp-name": name,
+      authorization: `Bearer ${bearer}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: nextId++,
+      method: "tools/call",
+      params: {
+        name,
+        arguments: args,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
+  });
+  const body = (await response.json()) as {
+    result?: {
+      content?: Array<{ text?: string }>;
+      structuredContent?: Record<string, unknown>;
+      isError?: boolean;
+    };
+    error?: { message?: string };
+  };
+  const text = body.error?.message ?? body.result?.content?.[0]?.text ?? "";
+  return {
+    isError: body.result?.isError === true || body.error !== undefined,
+    text,
+    data:
+      body.result?.structuredContent ??
+      (text.startsWith("{")
+        ? (JSON.parse(text) as Record<string, unknown>)
+        : {}),
+  };
+};
+
+const CART = "http://127.0.0.1:9/cart";
+
+/** A negative observation (no triage) about the cart, with the members and questions given. */
+const observation = (
+  operationId: string,
+  members: readonly string[],
+  untested: readonly unknown[],
+) =>
+  multiCaseWireArgs({
+    operation_id: operationId,
+    outcome: "negative",
+    requests: [],
+    assets: [
+      { url: CART, method: "GET", relation: "tested", members: [...members] },
+    ],
+    untested_dimensions: [...untested],
+  });
+
+describe("the subject of a question's about (encv D2)", () => {
+  test("a member's spelling, or the member at the end of a path, is the member; any other path is the node", () => {
+    expect(questionSubjectOf("Cookie: session")).toEqual({
+      member: "cookie: session",
+      path: "Cookie: session",
+    });
+    expect(questionSubjectOf("GET a.test:80/cart query: ref")).toEqual({
+      member: "query: ref",
+      path: "GET a.test:80/cart query: ref",
+    });
+    expect(questionSubjectOf("GET a.test:80/cart")).toEqual({
+      path: "GET a.test:80/cart",
+    });
+  });
+
+  test("the list names each question by address, text, node and status, at most ten, and says what to do", () => {
+    const detail = knownQuestionsDetail(
+      Array.from({ length: 12 }, (_, index) => ({
+        address: `obs_${String(index)}#u0`,
+        dimension: `Question ${String(index)}?`,
+        about: "127.0.0.1:9 cookie: session",
+        status: "uninvestigated" as const,
+        raisedBy: { observationId: `obs_${String(index)}`, position: 0 },
+      })) as never,
+    );
+    expect(detail).toContain(
+      "- [obs_0#u0] Question 0? (about 127.0.0.1:9 cookie: session; uninvestigated)",
+    );
+    expect(detail).not.toContain("Question 10?");
+    expect(detail).toContain("… and 2 more");
+    expect(detail).toContain(
+      "send the observation again under the same operation_id",
+    );
+  });
+});
+
+describe("record_observation shows the known questions once per call (encv D2)", () => {
+  test("another attempt's question about the same member is shown, nothing is written, and the retry is recorded; the first worker's own questions are never in its way", async () => {
+    const first = await call(
+      "record_observation",
+      observation(
+        "obs-first",
+        ["cookie: session"],
+        [
+          {
+            question: "Is the session cookie signed?",
+            about: "cookie: session",
+          },
+        ],
+      ),
+    );
+    expect(first.isError ? first.text : "recorded").toBe("recorded");
+    const address = `${String(first.data["observation_id"])}#u0`;
+
+    // Its own attempt's question is never in its way.
+    const own = await call(
+      "record_observation",
+      observation(
+        "obs-own",
+        ["cookie: session"],
+        [
+          {
+            question: "Does the cookie hold a user id?",
+            about: "cookie: session",
+          },
+        ],
+      ),
+    );
+    expect(own.isError ? own.text : "recorded").toBe("recorded");
+
+    const asked = observation(
+      "obs-other",
+      ["Cookie: session"],
+      [
+        {
+          question: "Is the session cookie forgeable?",
+          about: "cookie: session",
+        },
+        "Is the cart cached?",
+      ],
+    );
+    const shown = await call("record_observation", asked, otherToken);
+    expect(shown.isError).toBe(true);
+    expect(shown.data["reason"]).toBe("known_questions");
+    const detail = String(shown.data["detail"]);
+    expect(detail).toContain(
+      `- [${address}] Is the session cookie signed? (about 127.0.0.1:9 cookie: session; uninvestigated)`,
+    );
+    expect(detail).toContain("Does the cookie hold a user id?");
+    expect(
+      (
+        await runtime.runPromise(
+          Effect.flatMap(ObservationStore, (store) =>
+            store.observationsForIntent(OTHER.intentId),
+          ),
+        )
+      ).length,
+    ).toBe(0);
+    // Once per call: the same call again is recorded as sent.
+    const again = await call("record_observation", asked, otherToken);
+    expect(again.isError ? again.text : "recorded").toBe("recorded");
+
+    // A question with no about, or about a node nobody asked about, is never stopped.
+    const plain = await call(
+      "record_observation",
+      observation(
+        "obs-plain",
+        ["query: q"],
+        [
+          "Is search rate limited?",
+          { question: "Is q reflected?", about: "query: q" },
+        ],
+      ),
+      otherToken,
+    );
+    expect(plain.isError ? plain.text : "recorded").toBe("recorded");
+  });
+});
+
+describe("what a worker noticed on the way is named where it writes the call (encv D4)", () => {
+  test("record_observation's description and the members field ask for a noticed member and its question", () => {
+    const text = RECORD_OBSERVATION_DESCRIPTION.replace(/\s+/g, " ");
+    for (const needle of [
+      "Do the same for what you noticed on the way that your intent is not about",
+      "looks encoded, hashed or signed",
+      "untested_dimensions as { question, about } naming that member.",
+    ])
+      expect(text).toContain(needle);
+    for (const needle of [
+      "or that you noticed on the way though your intent is not about it",
+      "A noticed member gets its question in untested_dimensions, about naming it.",
+    ])
+      expect(ASSET_MEMBERS_DESCRIPTION).toContain(needle);
+  });
+});

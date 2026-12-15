@@ -11,7 +11,9 @@ import { join } from "node:path";
 
 import {
   isIdSegment,
+  isMemberRefusal,
   isOperationRefusal,
+  memberKeyOf,
   operationIdentityOf,
   pathSegments,
   resourceUriTemplateOf,
@@ -3532,5 +3534,291 @@ describe("twin templates and the sentence of a merge refusal (ST1 review 2, R2-2
     expect(read.detail).toBe(
       "These disagree about the segment '7': it is its own node at shop.test:8080/v/alice/o/7 and inside the template shop.test:8080/v/bob/o/{id}. Merged, it would be both. Make them agree first — split '7' out of shop.test:8080/v/bob/o/{id}, or merge shop.test:8080/v/alice/o/7 by itself, which makes it a template — then merge again. Nothing was changed.",
     );
+  });
+});
+
+describe("members: what a request carried, as nodes (encv)", () => {
+  test("a member's spelling: kind and name, a header's name in lower case, and a refusal that shows the grammar", () => {
+    expect(memberKeyOf("Cookie:  session ")).toEqual({
+      kind: "cookie",
+      name: "session",
+      key: "cookie: session",
+    });
+    expect(memberKeyOf("header: X-Tenant")).toMatchObject({
+      key: "header: x-tenant",
+    });
+    expect(memberKeyOf("query: State")).toMatchObject({ key: "query: State" });
+    expect(memberKeyOf("body: user.id")).toMatchObject({
+      key: "body: user.id",
+    });
+    for (const bad of ["session", "form: a", "cookie:", "cookie: a\nb"]) {
+      const refusal = memberKeyOf(bad);
+      expect(isMemberRefusal(refusal)).toBe(true);
+      if (isMemberRefusal(refusal)) expect(refusal.detail).toContain(bad);
+    }
+    expect(isMemberRefusal(memberKeyOf(`query: ${"a".repeat(201)}`))).toBe(
+      true,
+    );
+    // A member is the last step of its path, after the parent's.
+    expect(
+      surfaceNodePath([
+        { level: "host", protocol: null, key: HOST },
+        { level: "member", protocol: "rest", key: "cookie: session" },
+      ]),
+    ).toBe("shop.test:8080 cookie: session");
+    expect(
+      surfaceNodePath([
+        { level: "host", protocol: null, key: HOST },
+        { level: "namespace", protocol: "rest", key: "/cart" },
+        { level: "operation", protocol: "rest", key: "GET" },
+        { level: "member", protocol: "rest", key: "query: ref" },
+      ]),
+    ).toBe("GET shop.test:8080/cart query: ref");
+  });
+
+  test("a cookie or header hangs under the host and any other member under the operation that carried it; one name is one node across observations; the observation is recorded on each; a question's about names a member or a node, and follows a merge", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const first = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-members",
+            assets: [
+              {
+                url: `${BASE}/users/alice/cart?ref=abc`,
+                method: "GET",
+                relation: "tested",
+                members: ["cookie: session", "query: ref", "Header: X-Trace"],
+              },
+              {
+                url: `${BASE}/graphql`,
+                method: "POST",
+                relation: "used",
+                operation: { protocol: "graphql", key: "Query.me" },
+                members: ["body: variables.id"],
+              },
+              { url: BASE, relation: "used", members: ["cookie: session"] },
+            ],
+            untestedDimensions: [
+              {
+                question: "Is the session cookie signed?",
+                about: "cookie: session",
+              },
+              "Was the cart ever read across accounts?",
+              {
+                question: "Does ref change the cart shown?",
+                about: `GET ${HOST}/users/alice/cart`,
+              },
+            ],
+          }),
+        );
+        const second = yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-members-2",
+            assets: [
+              {
+                url: `${BASE}/users/bob/cart`,
+                method: "GET",
+                relation: "tested",
+                members: ["cookie: session", "query: ref"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is ref an encoded id?", about: "query: ref" },
+            ],
+          }),
+        );
+        const before = yield* treeLines(store);
+        const dimensionsBefore = yield* store.dimensionsForGoal("goal-1");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+          name: "user",
+        });
+        const after = yield* treeLines(store);
+        const dimensionsAfter = yield* store.dimensionsForGoal("goal-1");
+        const surface = yield* store.surfaceLinksForGoal("goal-1");
+        return {
+          first: first.observationId,
+          second: second.observationId,
+          before,
+          after,
+          dimensionsBefore: dimensionsBefore.map((each) => [
+            each.text,
+            each.about,
+          ]),
+          dimensionsAfter: dimensionsAfter.map((each) => [
+            each.text,
+            each.about,
+          ]),
+          operations: [...surface.operations.values()],
+          memberRows: yield* sql<{ n: number }>`SELECT COUNT(*) AS n
+              FROM observation_nodes JOIN surface_nodes ON surface_nodes.id = node_id
+              WHERE surface_nodes.level = 'member'`,
+        };
+      }),
+    );
+    expect(read.before).toEqual([
+      "shop.test:8080 [host] 1/1",
+      "shop.test:8080 cookie: session [member] 0/2",
+      "shop.test:8080 header: x-trace [member] 0/1",
+      "shop.test:8080/graphql [namespace] 0/0",
+      "POST shop.test:8080/graphql [transport] 1/0",
+      "POST shop.test:8080/graphql graphql:Query [namespace] 0/0",
+      "POST shop.test:8080/graphql graphql:Query.me [operation] 0/1",
+      "POST shop.test:8080/graphql graphql:Query.me body: variables.id [member] 0/1",
+      "shop.test:8080/users [namespace] 0/0",
+      "shop.test:8080/users/alice [namespace] 0/0",
+      "shop.test:8080/users/alice/cart [namespace] 0/0",
+      "GET shop.test:8080/users/alice/cart [operation] 1/1",
+      "GET shop.test:8080/users/alice/cart query: ref [member] 0/1",
+      "shop.test:8080/users/bob [namespace] 0/0",
+      "shop.test:8080/users/bob/cart [namespace] 0/0",
+      "GET shop.test:8080/users/bob/cart [operation] 1/1",
+      "GET shop.test:8080/users/bob/cart query: ref [member] 0/1",
+    ]);
+    expect(read.dimensionsBefore).toEqual([
+      ["Is the session cookie signed?", "shop.test:8080 cookie: session"],
+      ["Was the cart ever read across accounts?", undefined],
+      [
+        "Does ref change the cart shown?",
+        "GET shop.test:8080/users/alice/cart",
+      ],
+      ["Is ref an encoded id?", "GET shop.test:8080/users/bob/cart query: ref"],
+    ]);
+    // The merge folds the two operations' members into one, and the questions follow.
+    expect(read.after).toContain(
+      "GET shop.test:8080/users/{user}/cart query: ref [member] 0/2",
+    );
+    expect(
+      read.after.filter((line) => line.includes("query: ref")),
+    ).toHaveLength(1);
+    expect(read.dimensionsAfter).toEqual([
+      ["Is the session cookie signed?", "shop.test:8080 cookie: session"],
+      ["Was the cart ever read across accounts?", undefined],
+      [
+        "Does ref change the cart shown?",
+        "GET shop.test:8080/users/{user}/cart",
+      ],
+      [
+        "Is ref an encoded id?",
+        "GET shop.test:8080/users/{user}/cart query: ref",
+      ],
+    ]);
+    // A member is no operation the request declared: the flow shows only the GraphQL one.
+    expect(read.operations).toEqual([["graphql:Query.me"]]);
+    // One row per link that named a member: the first observation's cookie twice (the GET
+    // tested it, the host entry only used it), then ref, the header and the body field;
+    // the second's cookie and ref.
+    expect(read.memberRows[0]?.n).toBe(7);
+  });
+
+  test("a split takes a segment's sightings to its own node; a member a question is about stays where the question is, though no sighting is left on it", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-split-ref",
+            assets: [
+              {
+                url: `${BASE}/users/alice/cart?ref=abc`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: ref"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is ref an encoded id?", about: "query: ref" },
+            ],
+          }),
+        );
+        yield* endpoint(store, "GET", "/users/bob/cart");
+        yield* store.mergeSurfaceNodes(TARGET, {
+          paths: [`${HOST}/users/alice`, `${HOST}/users/bob`],
+          name: "user",
+        });
+        yield* store.splitSurfaceTemplate(TARGET, {
+          path: `${HOST}/users/{user}`,
+          segments: ["alice"],
+        });
+        return {
+          tree: (yield* treeLines(store)).filter((line) =>
+            line.includes("query: ref"),
+          ),
+          about: (yield* store.dimensionsForGoal("goal-1")).map(
+            (each) => each.about,
+          ),
+        };
+      }),
+    );
+    expect(read.tree).toEqual([
+      "GET shop.test:8080/users/alice/cart query: ref [member] 0/1",
+      "GET shop.test:8080/users/{user}/cart query: ref [member] 0/0",
+    ]);
+    expect(read.about).toEqual([
+      "GET shop.test:8080/users/{user}/cart query: ref",
+    ]);
+  });
+
+  test("a member that does not read, one a host cannot carry, and an about that names nothing refuse the whole observation, naming why, and nothing is written", async () => {
+    const read = await withSeeded((store, sql) =>
+      Effect.gen(function* () {
+        const send = (
+          operationId: string,
+          overrides: Partial<Parameters<typeof multiCaseInput>[0]>,
+        ) =>
+          refused(
+            store.recordObservation(
+              CALLER,
+              multiCaseInput({ operationId, ...overrides }),
+            ),
+          );
+        const spelling = yield* send("obs-spelling", {
+          assets: [
+            {
+              url: `${BASE}/a`,
+              method: "GET",
+              relation: "tested",
+              members: ["session"],
+            },
+          ],
+        });
+        const onHost = yield* send("obs-host", {
+          assets: [{ url: BASE, relation: "tested", members: ["query: ref"] }],
+        });
+        const about = yield* send("obs-about", {
+          assets: [
+            {
+              url: `${BASE}/a`,
+              method: "GET",
+              relation: "tested",
+              members: ["query: ref"],
+            },
+          ],
+          untestedDimensions: [
+            { question: "Is it signed?", about: "cookie: session" },
+          ],
+        });
+        return {
+          spelling,
+          onHost,
+          about,
+          observations: yield* count(sql, "observations"),
+          nodes: yield* count(sql, "surface_nodes"),
+        };
+      }),
+    );
+    expect(read.spelling.detail).toContain(
+      "assets[0].members: 'session' is not a member",
+    );
+    expect(read.onHost.detail).toContain(
+      "a host carries only cookies and headers",
+    );
+    expect(read.about.detail).toContain(
+      "about 'cookie: session' names neither a member",
+    );
+    expect(read.about.detail).toContain("query: ref");
+    expect(read).toMatchObject({ observations: 0, nodes: 0 });
   });
 });

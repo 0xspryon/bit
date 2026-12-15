@@ -34,7 +34,11 @@ import {
   InconclusiveReason,
 } from "./inconclusiveReason";
 import { nullableWord, optionalNone, optionalNoneWord } from "./none";
-import { ASSET_OPERATION_DESCRIPTION, AssetOperationInput } from "./surface";
+import {
+  ASSET_MEMBERS_DESCRIPTION,
+  ASSET_OPERATION_DESCRIPTION,
+  AssetOperationInput,
+} from "./surface";
 import {
   CitedRequest,
   CitedRequestWire,
@@ -356,8 +360,46 @@ export const ObservationAssetInput = Schema.Struct({
   operation: optionalNone(AssetOperationInput, {
     description: ASSET_OPERATION_DESCRIPTION,
   }),
+  /**
+   * What the request carried that the observation is about, by name (encv): each a member
+   * node of the surface tree ({@link memberKeyOf}). Absent, null and empty all mean none.
+   */
+  members: optionalNone(Schema.Array(Schema.String), {
+    description: ASSET_MEMBERS_DESCRIPTION,
+  }),
 });
 export type ObservationAssetInput = typeof ObservationAssetInput.Type;
+
+/**
+ * One untested dimension as a worker records it (encv): its sentence, or its sentence with
+ * the node it is about — a member this observation's assets name (`cookie: session`), or
+ * any node's path. A question about a node is listed with it, and a worker recording one
+ * about a member is shown the questions already on that member and on members of the same
+ * name.
+ */
+export const UntestedDimensionInput = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    question: Schema.String.annotate({
+      description: "The dimension no case covered, as one question.",
+    }),
+    about: Schema.String.annotate({
+      description:
+        "The node it is about: a member this observation's assets name, spelled as there (cookie: session, query: state), or a node's path.",
+    }),
+  }),
+]);
+export type UntestedDimensionInput = typeof UntestedDimensionInput.Type;
+
+/** A recorded dimension's sentence, whichever form it was sent in. */
+export const dimensionText = (dimension: UntestedDimensionInput): string =>
+  typeof dimension === "string" ? dimension : dimension.question;
+
+/** What a recorded dimension is about, or undefined for a plain sentence. */
+export const dimensionAbout = (
+  dimension: UntestedDimensionInput,
+): string | undefined =>
+  typeof dimension === "string" ? undefined : dimension.about;
 
 /**
  * One asset an observation is linked to, as a stored observation carries it (goal port G1).
@@ -488,9 +530,10 @@ const recordObservationInputFields = {
     "Limitations of this observation as a whole. Per-case limits belong on the case.",
   ),
   /** Dimensions deliberately not covered, which remain open for follow-up work. */
-  untestedDimensions: stringList(
-    "Dimensions no case covered, left open for follow-up.",
-  ),
+  untestedDimensions: Schema.Array(UntestedDimensionInput).annotate({
+    description:
+      "Dimensions no case covered, left open for follow-up: each a sentence, or { question, about } for one about a node — a member your assets name (cookie: session) or a node's path.",
+  }),
   /**
    * Addresses of earlier observations' untested dimensions that this observation
    * investigates. Explicit, never inferred: see {@link dimensionAddress}.

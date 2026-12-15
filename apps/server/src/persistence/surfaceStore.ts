@@ -56,13 +56,17 @@ import {
   INFERRED_TEMPLATE_KEY,
   OperationProtocol,
   SurfaceLevel,
+  isMemberRefusal,
   isTemplateKey,
   isTemplateName,
+  memberHangsOnHost,
+  memberKeyOf,
   pathSegments,
   segmentKeyOf,
   surfaceHostKeyOf,
   surfaceNodePath,
   type AssetIdentity,
+  type MemberIdentity,
   type ObservationAssetRelation,
   type OperationIdentity,
   type SurfaceNodeView,
@@ -144,6 +148,7 @@ type NodeRow = typeof NodeRow.Type;
 
 /** How far up a level is: a node asked for at two levels keeps the higher. */
 const LEVEL_RANK: Record<SurfaceLevel, number> = {
+  member: -1,
   namespace: 0,
   operation: 1,
   transport: 2,
@@ -422,7 +427,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
   });
 
   /**
-   * How much hangs on one node: a node with none of the first four is empty. `constraints`
+   * How much hangs on one node: a node with none of the first four is empty, and one an
+   * untested dimension is about (`dimensions`, encv) is not empty either. `constraints`
    * counts the live constraints on it — pending, waiting for the operator or approved
    * (surface tree ST3b-2; ST3c, L5): a rule is about a place, and the place stays while the
    * rule can still bind someone. A retired or rejected one does not hold it. `facts`
@@ -438,6 +444,7 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       constraints: Schema.Int,
       facts: Schema.Int,
       intents: Schema.Int,
+      dimensions: Schema.Int,
     }),
     execute: (nodeId) =>
       sql`SELECT
@@ -449,7 +456,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
                 AND status IN ('pending', 'operator_review', 'approved')) AS constraints,
             (SELECT COUNT(*) FROM facts WHERE node_id = ${nodeId}
                 AND status = 'approved') AS facts,
-            (SELECT COUNT(*) FROM intent_nodes WHERE node_id = ${nodeId}) AS intents`,
+            (SELECT COUNT(*) FROM intent_nodes WHERE node_id = ${nodeId}) AS intents,
+            (SELECT COUNT(*) FROM observation_dimensions WHERE node_id = ${nodeId})
+              AS dimensions`,
   });
 
   /**
@@ -866,7 +875,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           load.assets +
           load.observations +
           load.constraints +
-          load.facts >
+          load.facts +
+          load.dimensions >
         0
       )
         return;
@@ -1396,9 +1406,22 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       readonly identity: AssetIdentity;
       readonly relation: ObservationAssetRelation;
       readonly operations: readonly OperationIdentity[];
+      /**
+       * The members its entries named (encv), each with the operation of the entry that
+       * named it (`<protocol>:<key>`), or none: a cookie or a header hangs under the host,
+       * anything else under that operation's node, or the asset's own.
+       */
+      readonly members?:
+        | readonly {
+            readonly member: MemberIdentity;
+            readonly operation: string | undefined;
+          }[]
+        | undefined;
     }[];
     readonly at: number;
   }) {
+    /** The member nodes this observation named, in the order sent: what an `about` names. */
+    const members: { readonly key: string; readonly nodeId: string }[] = [];
     const first = !(yield* hasHost(input.targetId));
     /** The hosts of this observation's links, in the order sent: all, and the tested ones. */
     const hosts: string[] = [];
@@ -1424,6 +1447,48 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
           VALUES (${input.observationId}, ${placed.recordedOn}, ${link.relation},
                   ${position}, ${link.assetId})`);
         position += 1;
+        // Its members (encv): made where missing, and the observation recorded on each.
+        const declaredAs =
+          operation === undefined
+            ? undefined
+            : `${operation.protocol}:${operation.key}`;
+        for (const named of link.members ?? []) {
+          // One named on an entry of this asset that declared no operation hangs on the
+          // asset's own node, made once, with the first operation's placement.
+          const ownNode =
+            named.operation === undefined &&
+            declaredAs !== undefined &&
+            operation === declared[0];
+          if (named.operation !== declaredAs && !ownNode) continue;
+          const onHost = memberHangsOnHost(named.member.kind);
+          const parent = onHost
+            ? placed.hostNodeId
+            : ownNode
+              ? placed.nodeId
+              : placed.recordedOn;
+          const parentProtocol = onHost
+            ? null
+            : (yield* inTx(selectNode(parent))).pipe(
+                Option.map((node) => node.protocol),
+                Option.getOrNull,
+              );
+          const memberId = yield* ensureNode({
+            targetId: input.targetId,
+            parentId: parent,
+            level: "member",
+            key: named.member.key,
+            protocol: parentProtocol ?? "rest",
+            inferred: false,
+            at: input.at,
+          });
+          yield* inTx(sql`INSERT OR IGNORE INTO observation_nodes
+              (observation_id, node_id, relation, position, asset_id)
+            VALUES (${input.observationId}, ${memberId}, ${link.relation},
+                    ${position}, ${link.assetId})`);
+          position += 1;
+          if (!members.some((each) => each.nodeId === memberId))
+            members.push({ key: named.member.key, nodeId: memberId });
+        }
       }
     }
     // The observation that makes the target's first node says which hosts the target's
@@ -1433,7 +1498,41 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
       yield* nameFirstHosts(input.targetId, tested.length > 0 ? tested : hosts);
     // Constraints and facts that followed a gRPC re-declaration (ST3b-2 review 1, M1;
     // ST4): the caller tells them after its commit.
-    return treeChanges as readonly TreeChange[];
+    return {
+      treeChanges: treeChanges as readonly TreeChange[],
+      members: members as readonly {
+        readonly key: string;
+        readonly nodeId: string;
+      }[],
+    };
+  });
+
+  /**
+   * The node an untested dimension's `about` names (encv), in the caller's transaction: a
+   * member the observation's own links named, by its spelling (`cookie: session` — the
+   * first such node, in the order sent, when two operations carried one of that name), or
+   * else any node of the target, by its path. A refusal says what it may name.
+   */
+  const dimensionNode = Effect.fnUntraced(function* (input: {
+    readonly targetId: string;
+    readonly about: string;
+    readonly members: readonly {
+      readonly key: string;
+      readonly nodeId: string;
+    }[];
+  }) {
+    const spelled = memberKeyOf(input.about);
+    if (!isMemberRefusal(spelled)) {
+      const named = input.members.find((each) => each.key === spelled.key);
+      if (named !== undefined) return { nodeId: named.nodeId };
+    }
+    const tree = yield* loadTree(input.targetId);
+    const found = yield* Effect.result(nodeAt(tree, input.about));
+    if (found._tag === "Success") return { nodeId: found.success.id };
+    const keys = [...new Set(input.members.map((each) => each.key))];
+    return {
+      refused: `about '${input.about}' names neither a member this observation's assets name${keys.length === 0 ? " (they name none: list it in that asset entry's members)" : ` (they name ${keys.join(", ")})`} nor a node of the surface tree${found.failure.nearest.length === 0 ? "" : ` (the nearest: ${found.failure.nearest.join("; ")})`}`,
+    };
   });
 
   /* ── Reads ─────────────────────────────────────────────────────────────── */
@@ -1724,6 +1823,9 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
         const own = ownNode.get(row.asset_id);
         // A row on the asset's own node declared nothing.
         if (own === undefined || own === row.node_id) continue;
+        // A member the request carried is not an operation it declared (encv): the flow
+        // shows the request, and the member is its own node in the structure.
+        if (tree.nodes.get(row.node_id)?.level === "member") continue;
         const ownPath = tree.pathOf(own);
         const path = tree.pathOf(row.node_id);
         if (!path.startsWith(`${ownPath} `)) continue;
@@ -2135,6 +2237,11 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
              WHERE node_id = ${from}`,
       );
       yield* inTx(sql`DELETE FROM observation_nodes WHERE node_id = ${from}`);
+      // A question about the node is about the one that survives (encv).
+      yield* inTx(
+        sql`UPDATE observation_dimensions SET node_id = ${into}
+             WHERE node_id = ${from}`,
+      );
       yield* moveIntentRows(from, into);
       // Its live constraints sit on the node that survives (surface tree ST3b-2). Nothing
       // else changes for them — no revision, no steer: the place was renamed, not the rule.
@@ -2613,6 +2720,8 @@ export const makeSurfaceOperations = Effect.fnUntraced(function* (deps: {
     releaseNode,
     /** Writes the nodes one observation is recorded on; inside the caller's transaction. */
     linkObservationNodes,
+    /** The node an untested dimension is about; inside the caller's transaction. */
+    dimensionNode,
     surfaceTree,
     resolveSurfacePath,
     surfaceLinksForGoal,

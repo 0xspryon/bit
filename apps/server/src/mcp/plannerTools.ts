@@ -138,6 +138,7 @@ import type { ChannelRoundWriter } from "../persistence/plannerChannelsStore";
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
 import type { ObservationStore } from "../persistence/store";
 import { agentDefinitionsFor, workerChoiceProblem } from "../agent/promptTexts";
+import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 
 /* ── The refusal ─────────────────────────────────────────────────────────────── */
 
@@ -1177,6 +1178,8 @@ export const PlannerQuestionWire = Schema.Struct({
   address: Schema.String,
   /** The sentence the worker wrote. */
   dimension: Schema.String,
+  /** The path of the node it is about (encv): what an intent taking it on names. */
+  about: Schema.optionalKey(Schema.String),
   status: FollowUpStatus,
   /** The observation that recorded it as untested. */
   raised_by_observation_id: Schema.String,
@@ -2286,6 +2289,7 @@ export const questionWire = (
 ): typeof PlannerQuestionWire.Type => ({
   address: question.address,
   dimension: question.dimension,
+  ...(question.about === undefined ? {} : { about: question.about }),
   status: question.status,
   raised_by_observation_id: question.raisedBy.observationId,
   addressed_by_observation_ids: question.addressedBy.map(
@@ -2868,13 +2872,14 @@ export const PlannerToolkitLayer = PlannerToolkit.toLayer(
             caller.targetId,
             (store) => store.skillSet(caller.targetId),
           ).pipe(
-            Effect.map((set) =>
-              set.skills
+            Effect.map((set) => [
+              ...BIT_WORKER_SKILLS.map((skill) => skill.name),
+              ...set.skills
                 .filter(
                   (skill) => skill.role === "worker" && skill.problem === null,
                 )
                 .map((skill) => skill.name ?? skill.folder),
-            ),
+            ]),
           );
           return yield* refused(
             "worker_skills",

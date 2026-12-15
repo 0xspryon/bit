@@ -345,6 +345,11 @@ const claudeCodeEffortOf = (
 export const CLAUDE_CODE_MODELS: readonly HarnessModelView[] = [
   { id: CLAUDE_CODE_DEFAULT_MODEL, optionDescriptors: [CLAUDE_CODE_EFFORT] },
   { id: "claude-opus-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
+  // The 5.5 models take the same five levels. Without an entry here an instance that
+  // lists one keeps no descriptor, and a pill's thinking is dropped before the SDK.
+  { id: "claude-opus-5-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
+  { id: "claude-sonnet-5-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
+  { id: "claude-haiku-5-5", optionDescriptors: [CLAUDE_CODE_EFFORT] },
   // No descriptor on the 4-5 models: see {@link CLAUDE_CODE_EFFORT} on why that is a
   // written-down answer rather than an observed one.
   { id: "claude-sonnet-4-5" },
