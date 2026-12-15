@@ -5,6 +5,8 @@
  */
 import { describe, expect, test } from "bun:test";
 
+import { ObservationActor } from "@bit/contracts";
+
 import { RECORD_OBSERVATION_DESCRIPTION } from "./tools";
 
 describe("record_observation's requests", () => {
@@ -27,5 +29,16 @@ describe("record_observation's requests", () => {
     expect(RECORD_OBSERVATION_DESCRIPTION).not.toContain(
       "the login that issued it",
     );
+  });
+});
+
+describe("no text tells a worker to withhold an engagement credential (Follow-ups M, item 3)", () => {
+  test("record_observation and the actor's account field ask nothing withheld: session values may be quoted in full", () => {
+    expect(RECORD_OBSERVATION_DESCRIPTION).not.toMatch(
+      /never put a password|never a credential/i,
+    );
+    const account = JSON.stringify(ObservationActor.fields.account.ast);
+    expect(account).toContain("Account this actor acted as");
+    expect(account).not.toMatch(/never a credential/i);
   });
 });

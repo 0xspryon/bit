@@ -78,16 +78,16 @@ const stringList = (description: string) =>
  * `account` is `null` for an unauthenticated actor, and `role` is `null` when the role
  * is unknown or does not apply. Both are deliberately nullable rather than defaulted to
  * an empty string: "signed in as nobody" and "we did not record who" are different
- * facts, and a briefing has to be able to say which. No credential, token or password
- * ever belongs in here.
+ * facts, and a briefing has to be able to say which. `account` names the account; the
+ * session it sent with is in the cited requests, where a worker may quote it in full
+ * (engagement credentials are made for the audit: operator, 2026-12-15).
  */
 export const ObservationActor = Schema.Struct({
   /** Referenced by this case's actions. Unique within the case. */
   id: required("Short id for this actor, referenced by this case's actions."),
   // z.ai sends null as the word "null"; read back as null (operator, 2026-11-27).
   account: nullableWord(Schema.String, {
-    description:
-      "Account this actor acted as, or null when unauthenticated. Never a credential.",
+    description: "Account this actor acted as, or null when unauthenticated.",
   }),
   role: nullableWord(Schema.String, {
     description:
