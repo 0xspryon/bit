@@ -3916,6 +3916,26 @@ const sessionPermissions = statements(
 );
 
 /**
+ * `0059`: **identity requests** (Follow-ups M; operator, 2026-12-15).
+ *
+ * A session is tied to its account by an identity request: one request to the app's
+ * endpoint that names the signed-in account, sent with that session and cited. The worker
+ * marks it on the citation.
+ *
+ * - `observation_requests.identifies` — the actor (by its id in the observation's cases) a
+ *   cited request is the identity request for; null on every other citation and every one
+ *   stored before.
+ * - `report_submissions.identities` — what a report's cited requests identify, resolved
+ *   when it was submitted from its observations' marks: JSON `[{ caidoId, actorId,
+ *   account }]`. Null on a report submitted before.
+ */
+const identityRequests = statements(
+  `ALTER TABLE observation_requests ADD COLUMN identifies TEXT
+     CHECK (identifies IS NULL OR length(identifies) > 0)`,
+  `ALTER TABLE report_submissions ADD COLUMN identities TEXT`,
+);
+
+/**
  * The ordered chain. **Append only; never edit an applied entry.**
  *
  * The key's numeric prefix is the id the journal records, and the rest is its name, so
@@ -3992,6 +4012,7 @@ export const MIGRATIONS: Record<
   "0056_drop_report_notice_sent_at": dropReportNoticeSentAt,
   "0057_retire_report_with_operator": retireReportWithOperator,
   "0058_session_permissions": sessionPermissions,
+  "0059_identity_requests": identityRequests,
 };
 
 /** The migrator's loader over {@link MIGRATIONS}. */

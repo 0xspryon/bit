@@ -829,6 +829,7 @@ export const reportReviewLayer = (options?: {
             markers: context?.markers ?? new Map(),
             markerResults: report.markerResults,
             citedRequests: report.citedRequests,
+            identities: report.identities,
           };
           const message =
             stage === "triage"

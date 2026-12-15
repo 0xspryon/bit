@@ -3326,6 +3326,7 @@ const fleetHandlers = HttpApiBuilder.group(
             limitations: report.limitations,
             markerResults: report.markerResults,
             citedRequests: report.citedRequests,
+            identities: report.identities,
             proofFiles: report.proofFiles,
             findingId: report.findingId,
             count,

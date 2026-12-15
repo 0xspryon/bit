@@ -39,7 +39,9 @@ import {
   TRIAGE_STRIKES_REFUSAL,
   TRIAGE_VALID_DETAIL,
   triageDismissedDetail,
+  noIdentityRequestRefusal,
   triagePendingDetail,
+  unknownIdentityActorRefusal,
   type TriageCause,
 } from "@bit/contracts";
 import { ROLE_TOOLS } from "@bit/prompts";
@@ -61,6 +63,7 @@ import { Triage, TriageUnavailable } from "../run/triageApi";
 import { PROXY_NOT_LOOKED_UP, type VerdictAsked } from "../run/proxyLookup";
 import { McpCredentials, type IssuedCredential } from "./credentials";
 import { McpCallCounter } from "./server";
+import { identityProblem } from "./tools";
 
 const directory = mkdtempSync(join(tmpdir(), "bit-triager-tools-"));
 const databaseFile = join(directory, "hunt.sqlite");
@@ -317,9 +320,9 @@ const toolNames = async (url: string, token: string) => {
 const record = (args: Record<string, unknown>) =>
   call(workerUrl, workerToken, "record_observation", args);
 
-const CITED = [{ caido_id: "5010", kind: "sent" }];
+const CITED = [{ caido_id: "5010", kind: "sent", identifies: "fixed" }];
 /** The strikes test's own request: its three dismissals leave 5010's count alone. */
-const STRUCK = [{ caido_id: "5012", kind: "sent" }];
+const STRUCK = [{ caido_id: "5012", kind: "sent", identifies: "fixed" }];
 
 /** A positive with its own claim text. */
 const positive = (
@@ -400,6 +403,82 @@ describe("record_observation: a positive cites what it rests on", () => {
     ]);
     expect(cited?.triage).toBeUndefined();
   });
+
+  test("a positive with an authenticated actor and no cited request marked identifies for it is refused before any triager runs, saying what to send and cite (Follow-ups M, item 1)", async () => {
+    const before = checks;
+    const earlier = await stored();
+    const refused = await record(
+      positive("op-untied", "An untied claim.", {
+        requests: [{ caido_id: "5010", kind: "sent" }],
+      }),
+    );
+    expect(refused.isError).toBe(true);
+    expect(refused.data["reason"]).toBe("invalid");
+    expect(refused.data["detail"]).toBe(
+      noIdentityRequestRefusal([{ id: "fixed", account: "alice" }]),
+    );
+    for (const words of [
+      "identity endpoint",
+      "with that actor's session",
+      '"identifies": "fixed"',
+      "no_identity_endpoint",
+    ])
+      expect(String(refused.data["detail"])).toContain(words);
+    // A mark naming no actor of the cases is refused on any outcome.
+    const stray = await record(
+      multiCaseWireArgs({
+        operation_id: "op-stray-mark",
+        outcome: "negative",
+        requests: [{ caido_id: "5010", kind: "sent", identifies: "mallory" }],
+      }),
+    );
+    expect(stray.isError).toBe(true);
+    expect(stray.data["detail"]).toBe(
+      unknownIdentityActorRefusal(["mallory"], ["fixed"]),
+    );
+    expect(checks).toBe(before);
+    const { observations, triages } = await stored();
+    expect(observations).toHaveLength(earlier.observations.length);
+    expect(triages).toHaveLength(earlier.triages.length);
+  });
+
+  test("the rule reads every case's actors: one with no account needs none, one of another account needs its own (Follow-ups M, item 1)", () => {
+    const cases = [
+      {
+        actors: [
+          { id: "attacker", account: "bob" },
+          { id: "owner", account: "alice" },
+        ],
+      },
+      { actors: [{ id: "anon", account: null }] },
+    ];
+    const marked = (identifies: readonly string[]) => ({
+      outcome: "positive",
+      cases,
+      requests: identifies.map((actor, index) => ({
+        caidoId: String(7000 + index),
+        identifies: actor,
+      })),
+    });
+    expect(identityProblem(marked(["attacker", "owner"]))).toBeUndefined();
+    expect(identityProblem(marked(["attacker"]))).toBe(
+      noIdentityRequestRefusal([{ id: "owner", account: "alice" }]),
+    );
+    expect(identityProblem({ ...marked([]), outcome: "negative" })).toBe(
+      undefined,
+    );
+    // One identity request ties a session, whatever id another case gave its actor.
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: [
+          { actors: [{ id: "attacker", account: "bob" }] },
+          { actors: [{ id: "bob", account: "Bob" }] },
+        ],
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBeUndefined();
+  });
 });
 
 describe("record_observation: what the triage came to is the call's answer", () => {
@@ -427,7 +506,7 @@ describe("record_observation: what the triage came to is the call's answer", () 
     // Other input under that id is a conflict, not a second claim.
     const other = await record(
       positive("op-valid", "SAVE10 redeems twice on one order.", {
-        requests: [{ caido_id: "9999", kind: "sent" }],
+        requests: [{ caido_id: "9999", kind: "sent", identifies: "fixed" }],
       }),
     );
     expect(other.isError).toBe(true);
@@ -466,7 +545,7 @@ describe("record_observation: what the triage came to is the call's answer", () 
     const before = (await stored()).observations.length;
     // Its own request: the next test's three dismissals start from none.
     const args = positive("op-dismissed-1", claim, {
-      requests: [{ caido_id: "5011", kind: "sent" }],
+      requests: [{ caido_id: "5011", kind: "sent", identifies: "fixed" }],
     });
     const refused = await record(args);
     expect(refused.isError).toBe(true);
@@ -608,7 +687,7 @@ describe("what an agent reads of triage afterwards", () => {
       (each) => each["tested_claim"] === "SAVE10 redeems twice on one order.",
     );
     expect(valid?.["triage"]).toBe("triage: valid");
-    expect(valid?.["cited_requests"]).toBe("5010 (sent)");
+    expect(valid?.["cited_requests"]).toBe("5010 (sent, identifies fixed)");
     const pending = observations.find(
       (each) => each["tested_claim"] === "SAVE10 survives a cancelled order.",
     );
@@ -638,9 +717,9 @@ describe("what an agent reads of triage afterwards", () => {
     expect(
       dismissals.filter((line) => line.includes("SAVE10 stacks with itself.")),
     ).toEqual([
-      "dismissed (1 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 1. [cited: 5012 (sent)]",
-      "dismissed (2 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 2. [cited: 5012 (sent)]",
-      "dismissed (3 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 3. [cited: 5012 (sent)]",
+      "dismissed (1 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 1. [cited: 5012 (sent, identifies fixed)]",
+      "dismissed (2 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 2. [cited: 5012 (sent, identifies fixed)]",
+      "dismissed (3 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 3. [cited: 5012 (sent, identifies fixed)]",
     ]);
     // Nothing was dismissed after it was recorded yet: no attempt names one.
     const listed = await call(workerUrl, workerToken, "list_attempts", {});

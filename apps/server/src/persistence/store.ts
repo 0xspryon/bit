@@ -1814,6 +1814,9 @@ export const storedRequests = (
     caidoId: request.caidoId,
     kind: request.kind,
     whyNotReplayed: request.whyNotReplayed ?? null,
+    ...(request.identifies === undefined
+      ? {}
+      : { identifies: request.identifies }),
   }));
 
 /** What settling a claim reads of its row. */
@@ -4538,10 +4541,10 @@ const makeStore = Effect.fnUntraced(function* () {
     // data, kept as sent.
     for (const [position, request] of (input.requests ?? []).entries()) {
       yield* sql`INSERT INTO observation_requests (
-        observation_id, position, caido_id, kind, why_not_replayed
+        observation_id, position, caido_id, kind, why_not_replayed, identifies
       ) VALUES (
         ${observationId}, ${position}, ${request.caidoId}, ${request.kind},
-        ${request.whyNotReplayed ?? null}
+        ${request.whyNotReplayed ?? null}, ${request.identifies ?? null}
       )`.pipe(Effect.mapError(asDatabaseError("transaction")));
     }
 
@@ -5855,9 +5858,11 @@ const makeStore = Effect.fnUntraced(function* () {
                 caido_id: string;
                 kind: "sent" | "referenced";
                 why_not_replayed: string | null;
+                identifies: string | null;
               }>`SELECT observation_requests.caido_id AS caido_id,
                     observation_requests.kind AS kind,
-                    observation_requests.why_not_replayed AS why_not_replayed
+                    observation_requests.why_not_replayed AS why_not_replayed,
+                    observation_requests.identifies AS identifies
                   FROM observation_requests
                   JOIN counted_observations AS observations
                     ON observations.id = observation_requests.observation_id
@@ -5869,12 +5874,29 @@ const makeStore = Effect.fnUntraced(function* () {
               const seen = new Set<string>();
               const requests: StoredCitedRequest[] = [];
               for (const each of cited) {
-                if (seen.has(each.caido_id)) continue;
+                if (seen.has(each.caido_id)) {
+                  // One observation may cite as plain what another marks as an identity
+                  // request (Follow-ups M): the mark is kept.
+                  const at = requests.findIndex(
+                    (request) => request.caidoId === each.caido_id,
+                  );
+                  const known = requests[at];
+                  if (
+                    known !== undefined &&
+                    known.identifies === undefined &&
+                    each.identifies !== null
+                  )
+                    requests[at] = { ...known, identifies: each.identifies };
+                  continue;
+                }
                 seen.add(each.caido_id);
                 requests.push({
                   caidoId: each.caido_id,
                   kind: each.kind,
                   whyNotReplayed: each.why_not_replayed,
+                  ...(each.identifies === null
+                    ? {}
+                    : { identifies: each.identifies }),
                 });
               }
               if (requests.length === 0) {
@@ -10292,7 +10314,8 @@ const makeStore = Effect.fnUntraced(function* () {
         caido_id: string;
         kind: "sent" | "referenced";
         why_not_replayed: string | null;
-      }>`SELECT observation_id, caido_id, kind, why_not_replayed
+        identifies: string | null;
+      }>`SELECT observation_id, caido_id, kind, why_not_replayed, identifies
           FROM observation_requests
           WHERE observation_id IN ${sql.in(slice)}
           ORDER BY observation_id, position`.pipe(
@@ -10304,6 +10327,7 @@ const makeStore = Effect.fnUntraced(function* () {
           caidoId: row.caido_id,
           kind: row.kind,
           whyNotReplayed: row.why_not_replayed,
+          ...(row.identifies === null ? {} : { identifies: row.identifies }),
         });
         requests.set(row.observation_id, list);
       }

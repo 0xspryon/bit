@@ -18,7 +18,11 @@
  *
  * Browser-safe.
  */
-import { reportVerdictWords, type ReportMarkerResult } from "@bit/contracts";
+import {
+  reportVerdictWords,
+  type CitedIdentity,
+  type ReportMarkerResult,
+} from "@bit/contracts";
 
 import { PROXY_TOOLS_LOOKUP } from "./proxyTools";
 import { wrapBitMessage } from "./tag";
@@ -56,7 +60,30 @@ export interface ReportCheckInput {
   readonly markerResults: readonly ReportMarkerResult[];
   /** The Caido ids of every request the report cites. */
   readonly citedRequests: readonly string[];
+  /**
+   * Which cited requests are identity requests, and for whom (Follow-ups M): the worker's
+   * word, resolved from its observations' marks. Absent or empty: none is marked.
+   */
+  readonly identities?: readonly CitedIdentity[] | undefined;
 }
+
+/** One cited request as a check reads it: its id, and whose identity request it is. */
+const citedLine = (
+  id: string,
+  identities: readonly CitedIdentity[] | undefined,
+): string => {
+  const marks = (identities ?? []).filter((mark) => mark.caidoId === id);
+  return `- ${one(id)}${
+    marks.length === 0
+      ? ""
+      : ` — the identity request for ${marks
+          .map(
+            (mark) =>
+              `actor ${one(mark.actorId)}${mark.account === null ? "" : ` (account ${one(mark.account)})`}`,
+          )
+          .join(" and ")} (the worker's word)`
+  }`;
+};
 
 /**
  * The one message a triager is sent for a report (F6b): the claim and each marker's result
@@ -77,7 +104,7 @@ export const reportTriageMessage = (input: ReportCheckInput): string =>
       ...input.markerResults.map((each) => markerLine(each, input.markers)),
       "",
       "Cited proxy requests:",
-      ...input.citedRequests.map((id) => `- ${one(id)}`),
+      ...input.citedRequests.map((id) => citedLine(id, input.identities)),
       DATA_CLOSE,
       "",
       "Read the cited requests in the proxy, decide whether they show the marker results as given, and call submit_verdict once.",
@@ -153,7 +180,7 @@ export const reportReviewMessage = (input: ReportReviewInput): string =>
       ...input.markerResults.map((each) => markerLine(each, input.markers)),
       "",
       "Cited proxy requests:",
-      ...input.citedRequests.map((id) => `- ${one(id)}`),
+      ...input.citedRequests.map((id) => citedLine(id, input.identities)),
       DATA_CLOSE,
       ...(input.earlierReturns.length === 0
         ? []
@@ -198,9 +225,10 @@ export const SUBMIT_REPORT_DESCRIPTION = [
   "(observed | not_observed | not_checked), request_ids, note }: the Caido ids of the stored",
   "requests that show it.",
   "cited_requests: the Caido ids of every request the report rests on, and for each",
-  "session they carry the login that issued it (or a request made with it whose response",
-  "names the signed-in account, which is how to tie a session you did not log in for): the triager",
-  "reads only what you cite.",
+  "session the claim depends on its identity request — the request to the app's endpoint",
+  "that names the signed-in account, sent with that session, which your observation cited",
+  "with identifies: the triager reads only what you cite. A report is refused when an",
+  "actor with an account in its positives' cases has no cited identity request.",
   "report_body: the report itself, in Markdown: what you did, step by step, naming each",
   "request and each proof file.",
   "proof_paths: the proof files, relative to your attempt folder (proofs/…). Each must be a",

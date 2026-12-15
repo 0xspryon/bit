@@ -629,7 +629,7 @@ const world = (options?: {
           multiCaseInput({
             operationId: "op-obs",
             outcome: "positive",
-            requests: [{ caidoId: "185", kind: "sent" }],
+            requests: [{ caidoId: "185", kind: "sent", identifies: "fixed" }],
           }),
         ),
       );

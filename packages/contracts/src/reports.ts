@@ -309,6 +309,18 @@ export const ReportRunView = Schema.Struct({
 });
 export type ReportRunView = typeof ReportRunView.Type;
 
+/**
+ * A request a report cites that is an actor's identity request (Follow-ups M): resolved
+ * when the report was submitted, from the mark its observation gave the request, with the
+ * account that actor acts as in the observation's cases (null when bit cannot tell).
+ */
+export const CitedIdentity = Schema.Struct({
+  caidoId: Schema.String,
+  actorId: Schema.String,
+  account: Schema.NullOr(Schema.String),
+});
+export type CitedIdentity = typeof CitedIdentity.Type;
+
 /** What a report check session was given: the report as the worker submitted it. */
 export const ReportCheckedView = Schema.Struct({
   reportId: Schema.String,
@@ -321,6 +333,8 @@ export const ReportCheckedView = Schema.Struct({
   limitations: Schema.String,
   markerResults: Schema.Array(ReportMarkerResult),
   citedRequests: Schema.Array(Schema.String),
+  /** Which cited requests are identity requests, and for whom; empty before Follow-ups M. */
+  identities: Schema.Array(CitedIdentity),
   proofFiles: Schema.Array(Schema.String),
   /** The finding its acceptance stored, for an accepted report. */
   findingId: Schema.NullOr(Schema.String),

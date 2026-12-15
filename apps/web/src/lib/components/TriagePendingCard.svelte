@@ -97,6 +97,11 @@
         {#if request.whyNotReplayed !== null}
           <span class="not-replayed">{request.whyNotReplayed}</span>
         {/if}
+        {#if request.identifies !== undefined}
+          <span class="not-replayed" data-identifies={request.identifies}
+            >identifies {request.identifies}</span
+          >
+        {/if}
       </li>
     {/each}
   </ul>

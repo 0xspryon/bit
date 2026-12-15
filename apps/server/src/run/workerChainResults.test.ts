@@ -485,7 +485,7 @@ describe("a finding intent confirmed through its chain stores its finding (F6a r
             multiCaseInput({
               operationId: "obs-confirming",
               outcome: "positive",
-              requests: [{ caidoId: "185", kind: "sent" }],
+              requests: [{ caidoId: "185", kind: "sent", identifies: "fixed" }],
             }),
           );
           const receipt = yield* store.beginReport(

@@ -214,23 +214,34 @@ describe("the proxy's tools are looked up before they are called gone (Follow-up
 });
 
 describe("each session in the cited requests is tied to its account by what is cited (Follow-ups I, ST5b F1)", () => {
-  test("the worker is told to cite the login behind each session — not a replay of it — and that it may log in as often as its test needs", () => {
+  test("the worker is told to send and cite an identity request for each session, check its answer, and that a login ties no session (Follow-ups M, item 1)", () => {
     expect(flatWorker).toContain(
       flat(
-        "Cite, too, what ties each session to its account: for every token, cookie or key your cited\nrequests carry, the login whose response issued it — never a replay of it, which issues\nanother — or a request made with it whose response names the signed-in account (an object's owner in a response names whose object was read, not who read it).",
+        "Cite, too, the identity request for each session your claim depends on. For every actor\nof your cases with an account, send one request to the app's identity endpoint — the one\nthat names the signed-in account, such as /api/me or the profile page — with that actor's\nsession, right before or after the requests it ties so it carries the same session value,\nand cite it with identifies set to the actor's id",
       ),
     );
     expect(flatWorker).toContain(
       flat(
-        "a session no cited request ties to its account is dismissed.\nLog in as often as your test needs; cite the login behind each session you rely on.",
+        "Check that its answer names the account you think it does: if it names another,\nyou have mixed up your sessions, so fix that before you record.",
       ),
     );
+    expect(flatWorker).toContain(
+      "A login ties no session, and an object's owner in a response names whose object was read, not who read it.",
+    );
+    expect(flatWorker).toContain(
+      "inconclusive with inconclusive_reason no_identity_endpoint",
+    );
+    expect(flatWorker).toContain(
+      "a session no cited request ties to its account is dismissed. Log in as often as your test needs.",
+    );
+    expect(flatWorker).not.toContain("the login whose response issued it");
   });
 
-  test("submit_report's cited_requests asks for the logins too", () => {
+  test("submit_report's cited_requests asks for the identity requests too (Follow-ups M, item 1)", () => {
     expect(SUBMIT_REPORT_DESCRIPTION).toContain(
-      "cited_requests: the Caido ids of every request the report rests on, and for each\nsession they carry the login that issued it",
+      "cited_requests: the Caido ids of every request the report rests on, and for each\nsession the claim depends on its identity request",
     );
+    expect(SUBMIT_REPORT_DESCRIPTION).not.toContain("login");
   });
 
   test("submit_verdict: an untied session is a dismissal, never proxy_unreachable; valid needs the tie", () => {
@@ -263,32 +274,20 @@ describe("each session in the cited requests is tied to its account by what is c
   });
 });
 
-describe("a session the worker did not open, a rotated session and a fixation cookie are tied in the same words on both sides (Follow-ups J, R1-L1, R1-n3)", () => {
-  const triager = TRIAGER_PROTOCOL;
-
-  test("a session the worker did not log in for: one request with it that names the account, cited; the old login only if there is none, found among the responses", () => {
-    expect(flatWorker).toContain(
-      flat(
-        "For a session you did not log in\nfor — one the operator gave you, or from a login before your attempt — send one request\nwith it whose response names the signed-in account, such as its profile, and cite that; look for its\nold login only if no such request exists, and then search the responses for the value: the\nlogin whose response set it is the one to cite, not a request that sent it.",
-      ),
-    );
-    // The triager accepts that tie in the worker's own words.
-    const tie =
-      "a request made with it whose response names the signed-in account";
-    expect(WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ")).toContain(tie);
-    expect(triager.replace(/\s+/g, " ")).toContain(tie);
-    expect(SUBMIT_REPORT_DESCRIPTION.replace(/\s+/g, " ")).toContain(
-      `${tie}, which is how to tie a session you did not log in for`,
+describe("a session the worker did not open, a rotating or expiring session: one identity request per session value (Follow-ups M, item 1, replacing Follow-ups J, R1-L1, R1-n3)", () => {
+  test("every session, the operator's or the worker's own, is tied the same way: an identity request sent with it", () => {
+    const worker = WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ");
+    expect(worker).not.toContain("did not log in for");
+    expect(worker).toContain(
+      "with that actor's session, right before or after the requests it ties so it carries the same session value",
     );
   });
 
-  test("the login that issued it covers a chain: a rotated session by its login and each response that rotated it, a fixation cookie by the login it was sent with", () => {
+  test("a session that rotates or expires gets an identity request for each value relied on, with no chain of logins", () => {
     const worker = WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ");
     expect(worker).toContain(
-      "A session rotated since its login is tied by that login and each response that rotated it, and a fixation cookie set before the login by the login it was sent with.",
+      "A session that rotates or expires gets an identity request for each value you rely on.",
     );
-    expect(triager.replace(/\s+/g, " ")).toContain(
-      "A session rotated since its login is tied by that login and each cited response that rotated it, and a fixation cookie set before the login by the cited login it was sent with.",
-    );
+    expect(worker).not.toContain("rotated since its login");
   });
 });

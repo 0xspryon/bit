@@ -244,7 +244,16 @@
       {#if view.report.citedRequests.length > 0}
         <ul class="cited" aria-label="Cited requests">
           {#each view.report.citedRequests as request (request)}
-            <li><span class="mono req">{request}</span></li>
+            <li>
+              <span class="mono req">{request}</span>
+              {#each view.report.identities.filter((mark) => mark.caidoId === request) as mark (mark.actorId)}
+                <span class="req-why" data-identifies={mark.actorId}
+                  >identifies {mark.actorId}{mark.account === null
+                    ? ""
+                    : ` (${mark.account})`}</span
+                >
+              {/each}
+            </li>
           {/each}
         </ul>
       {/if}

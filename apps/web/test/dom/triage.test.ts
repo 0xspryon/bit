@@ -224,6 +224,13 @@ const OBSERVATION: GoalObservationView = {
       kind: "referenced",
       whyNotReplayed: "it deletes the invoice",
     },
+    // Its identity request (Follow-ups M): shown with the actor it ties.
+    {
+      caidoId: "6230",
+      kind: "sent",
+      whyNotReplayed: null,
+      identifies: "alice",
+    },
   ],
   triage: {
     triageId: "tri_3",
@@ -387,7 +394,11 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
       [...(card()?.querySelectorAll(".cited li") ?? [])].map((each) =>
         text(each),
       ),
-    ).toEqual(["6204 sent", "6120 referenced it deletes the invoice"]);
+    ).toEqual([
+      "6204 sent",
+      "6120 referenced it deletes the invoice",
+      "6230 sent identifies alice",
+    ]);
     expect(
       [...(card()?.querySelectorAll(".actions button") ?? [])].map((each) =>
         text(each),
@@ -706,7 +717,7 @@ describe("an attempt's triage records (A9b K7)", () => {
     expect(observations[0]).toContain("obs_000231_att_1");
     expect(observations[0]).toContain("Triage pending · no proxy access");
     expect(observations[0]).toContain(
-      "Cited requests: 6204 (sent), 6120 (referenced: it deletes the invoice)",
+      "Cited requests: 6204 (sent), 6120 (referenced: it deletes the invoice), 6230 (sent, identifies alice)",
     );
     expect(observations.join(" ")).not.toContain("first try");
   });

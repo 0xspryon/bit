@@ -40,6 +40,9 @@ import {
   REPORT_MAX_PROOFS,
   REPORT_SHORT_FIELD_MAX_CHARS,
   REVIEW_NOTES_MAX_CHARS,
+  type CitedIdentity,
+  identityGaps,
+  reportNoIdentityRequestRefusal,
   type ReportMarkerResult,
   type ReportOperatorDecision,
   type ReportReviewFailedView,
@@ -202,6 +205,8 @@ export interface StoredReport {
   readonly limitations: string;
   readonly markerResults: readonly ReportMarkerResult[];
   readonly citedRequests: readonly string[];
+  /** Which cited requests are identity requests, and for whom (Follow-ups M). */
+  readonly identities: readonly CitedIdentity[];
   readonly body: string;
   readonly proofFiles: readonly string[];
   readonly snapshotFolder: string;
@@ -385,6 +390,49 @@ const decodeList = (value: string): readonly string[] => {
   return Option.isSome(decoded) ? decoded.value : [];
 };
 
+const IdentitiesJson = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      caidoId: Schema.String,
+      actorId: Schema.String,
+      account: Schema.NullOr(Schema.String),
+    }),
+  ),
+);
+/** A report's identities column; null (a report from before 0059) or unreadable is none. */
+const decodeIdentities = (value: string | null): readonly CitedIdentity[] => {
+  if (value === null) return [];
+  const decoded = Schema.decodeUnknownOption(IdentitiesJson)(value);
+  return Option.isSome(decoded) ? decoded.value : [];
+};
+
+/** The actors of an observation's stored cases: id and account, nothing else. */
+const casesActors = (
+  cases: string | null,
+): readonly { readonly id: string; readonly account: string | null }[] => {
+  if (cases === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(cases);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((each: unknown) => {
+      const actors = (each as { actors?: unknown } | null)?.actors;
+      return Array.isArray(actors)
+        ? actors.flatMap((actor: unknown) => {
+            const { id, account } = (actor ?? {}) as {
+              id?: unknown;
+              account?: unknown;
+            };
+            return typeof id === "string"
+              ? [{ id, account: typeof account === "string" ? account : null }]
+              : [];
+          })
+        : [];
+    });
+  } catch {
+    return [];
+  }
+};
+
 const MarkerResultsJson = Schema.fromJsonString(
   Schema.Array(
     Schema.Struct({
@@ -426,6 +474,7 @@ interface ReportRow {
   readonly limitations: string;
   readonly marker_results: string;
   readonly cited_requests: string;
+  readonly identities: string | null;
   readonly body: string;
   readonly proof_files: string;
   readonly snapshot_folder: string;
@@ -457,6 +506,7 @@ const reportOf = (row: ReportRow): StoredReport => ({
   limitations: row.limitations,
   markerResults: decodeMarkerResults(row.marker_results),
   citedRequests: decodeList(row.cited_requests),
+  identities: decodeIdentities(row.identities),
   body: row.body,
   proofFiles: decodeList(row.proof_files),
   snapshotFolder: row.snapshot_folder,
@@ -1092,6 +1142,64 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
             "invalid",
             `a report confirms a positive observation, and you have recorded none that counts. ${NOT_RECORDED}: record the observation that shows the claim with record_observation first`,
           );
+        /*
+         * A session is tied by an identity request (Follow-ups M; operator, 2026-12-15).
+         * A report cites only requests its observations cite, and each observation's
+         * citations carry their marks, so the report's actors are those of the positives
+         * whose cited requests it cites, and its identity requests are the marked requests
+         * among the ones it cites. One rule with the observation's (`identityGaps`).
+         */
+        const evidence = yield* sql<{
+          id: string;
+          outcome: string;
+          cases: string | null;
+          caido_id: string;
+          identifies: string | null;
+        }>`SELECT o.id AS id, o.outcome AS outcome, o.cases AS cases,
+              r.caido_id AS caido_id, r.identifies AS identifies
+            FROM counted_observations AS o
+            JOIN observation_requests AS r ON r.observation_id = o.id
+           WHERE o.attempt_id IN ${sql.in(chain)}
+           ORDER BY o.sequence, r.position`;
+        const citedSet = new Set(cited);
+        const dependsOn = new Set(
+          evidence
+            .filter(
+              (row) => row.outcome === "positive" && citedSet.has(row.caido_id),
+            )
+            .map((row) => row.id),
+        );
+        const actorsOf = new Map(
+          evidence.map((row) => [row.id, casesActors(row.cases)] as const),
+        );
+        const actors = [...dependsOn].flatMap((id) => actorsOf.get(id) ?? []);
+        const marked: CitedIdentity[] = [];
+        for (const row of evidence) {
+          if (row.identifies === null) continue;
+          if (
+            marked.some(
+              (mark) =>
+                mark.caidoId === row.caido_id &&
+                mark.actorId === row.identifies,
+            )
+          )
+            continue;
+          marked.push({
+            caidoId: row.caido_id,
+            actorId: row.identifies,
+            account:
+              (actorsOf.get(row.id) ?? []).find(
+                (actor) => actor.id === row.identifies,
+              )?.account ?? null,
+          });
+        }
+        const identities = marked.filter((mark) => citedSet.has(mark.caidoId));
+        const gaps = identityGaps(actors, identities);
+        if (gaps.length > 0)
+          return yield* refuse(
+            "invalid",
+            reportNoIdentityRequestRefusal(gaps, marked),
+          );
 
         const inFlight = yield* sql<{
           id: string;
@@ -1147,8 +1255,8 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
         yield* sql`INSERT INTO report_submissions (
             id, target_id, goal_id, intent_id, attempt_id, session_attempt_id,
             harness_session_id, operation_key, operation_id, caller_scope, request_hash,
-            claim, impact, limitations, marker_results, cited_requests, body, proof_files,
-            snapshot_folder, state, stage, created_at, updated_at
+            claim, impact, limitations, marker_results, cited_requests, identities, body,
+            proof_files, snapshot_folder, state, stage, created_at, updated_at
           ) VALUES (
             ${prepared.reportId}, ${caller.targetId}, ${intent.goal_id},
             ${caller.intentId}, ${caller.attemptId}, ${sessionAttemptId},
@@ -1156,6 +1264,7 @@ export const makeReportOperations = Effect.fnUntraced(function* (deps: {
             ${caller.callerScope}, ${requestHash}, ${input.claim.trim()},
             ${input.impact.trim()}, ${input.limitations.trim()},
             ${JSON.stringify(input.markerResults)}, ${JSON.stringify(cited)},
+            ${JSON.stringify(identities)},
             ${input.reportBody}, ${JSON.stringify(prepared.proofFiles)},
             ${prepared.snapshotFolder}, 'received', 'triage', ${at}, ${at}
           )`;

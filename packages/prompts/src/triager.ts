@@ -235,6 +235,10 @@ const requestLine = (request: StoredCitedRequest): string =>
             ? ""
             : ` (${one(request.whyNotReplayed)})`
         }`
+  }${
+    request.identifies === undefined
+      ? ""
+      : `; the identity request for actor ${one(request.identifies)} (the worker's word)`
   }`;
 
 /** The claim as the block a triager reads between the DATA lines. */

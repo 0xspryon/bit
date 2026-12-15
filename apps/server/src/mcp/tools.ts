@@ -66,7 +66,10 @@ import {
   InconclusiveReason,
   inconclusiveReasonLines,
   NO_CITED_REQUEST_REFUSAL,
+  identityGaps,
+  noIdentityRequestRefusal,
   triageDismissedDetail,
+  unknownIdentityActorRefusal,
   RecordAssetInputWire,
   RecordAssetResultWire,
   RecordObservationInputWire,
@@ -175,10 +178,15 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "attempt, { caido_id, kind: 'referenced', why_not_replayed } for one that already",
   "existed and that you did not replay because it changes state or is one-time. A",
   "positive outcome must cite at least one, or nothing is recorded; other outcomes may.",
-  "Cite as well, for each session those requests carry, the login that issued it (or a",
-  "request made with it whose response names the signed-in account, which is how to tie a session",
-  "you did not log in for): the triager reads only what you cite, and dismisses a session",
-  "no cited request ties to its account.",
+  "Cite as well, for each session the claim depends on, its identity request: one",
+  "request to the app's endpoint that names the signed-in account (such as /api/me or",
+  "the profile page), sent with that session, whose answer you checked names the account",
+  "you think — if it names another, you mixed up your sessions; fix that first. Mark it",
+  "with identifies set to the actor's id from your cases. A positive is refused when an",
+  "actor with an account has no cited request marked identifies for it; an actor with no",
+  "account needs none. A login ties no session. With no identity endpoint in the app, the",
+  "claim is inconclusive with inconclusive_reason no_identity_endpoint. The triager reads",
+  "only what you cite, and dismisses a session no cited request ties to its account.",
   "",
   "A positive is checked by a triager against the requests it cites before this call",
   "returns, which can take a few minutes: wait for it. The result's triage says what it",
@@ -217,6 +225,55 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
  */
 export const NO_ASSET_LINK_REFUSAL =
   'record_observation needs at least one asset link in assets, and this call had none, so nothing was recorded. Link each endpoint your tested_claim is about as { "url": "http://host:port/path", "method": "GET", "relation": "tested" }, and a login or token request the test needed as { "url": …, "method": …, "relation": "used" }. When no endpoint applies — a claim about a host or a service as a whole — link the host: { "url": "http://host:port/", "relation": "tested" } with no method. Then send the observation again under the same operation_id.';
+
+/**
+ * What is wrong with an observation's identity requests (Follow-ups M; operator,
+ * 2026-12-15), or `undefined`: a mark naming no actor of its cases, on any outcome; and, on
+ * a positive, an authenticated actor no cited request is marked as the identity request for
+ * ({@link identityGaps}).
+ */
+export const identityProblem = (input: {
+  readonly outcome: string;
+  readonly cases: readonly {
+    readonly actors: readonly {
+      readonly id: string;
+      readonly account: string | null;
+    }[];
+  }[];
+  readonly requests?:
+    | readonly {
+        readonly caidoId: string;
+        readonly identifies?: string | undefined;
+      }[]
+    | undefined;
+}): string | undefined => {
+  const actors = input.cases.flatMap((each) => each.actors);
+  const ids = [...new Set(actors.map((actor) => actor.id))];
+  const marks = (input.requests ?? []).flatMap((request) =>
+    request.identifies === undefined
+      ? []
+      : [
+          {
+            caidoId: request.caidoId,
+            actorId: request.identifies,
+            account:
+              actors.find((actor) => actor.id === request.identifies)
+                ?.account ?? null,
+          },
+        ],
+  );
+  const unknown = [
+    ...new Set(
+      marks
+        .filter((mark) => !ids.includes(mark.actorId))
+        .map((mark) => mark.actorId),
+    ),
+  ];
+  if (unknown.length > 0) return unknownIdentityActorRefusal(unknown, ids);
+  if (input.outcome !== "positive") return undefined;
+  const gaps = identityGaps(actors, marks);
+  return gaps.length === 0 ? undefined : noIdentityRequestRefusal(gaps);
+};
 
 export class RecordObservationRefused extends Schema.TaggedError<RecordObservationRefused>()(
   "RecordObservationRefused",
@@ -1112,23 +1169,33 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                         detail: NO_CITED_REQUEST_REFUSAL,
                       }),
                     )
-                  : input.outcome === "positive" && Option.isSome(triage)
-                    ? triaged(triage.value, caller, input)
-                    : onWorkersStore(
-                        stores,
-                        {
-                          targetId: caller.targetId,
-                          tool: "record_observation",
-                          consequence: "this observation was NOT recorded",
-                          refuse: (refusal) =>
-                            new RecordObservationRefused(refusal),
-                        },
-                        (store) => store.recordObservation(caller, input),
-                      ).pipe(
-                        Effect.flatMap((written) =>
-                          told(caller.targetId, written),
+                  : // A session is tied by an identity request (Follow-ups M): a positive
+                    // names one for each authenticated actor of its cases, refused here
+                    // before a triager is spent on it.
+                    identityProblem(input) !== undefined
+                    ? Effect.fail(
+                        new RecordObservationRefused({
+                          reason: "invalid",
+                          detail: identityProblem(input) ?? "",
+                        }),
+                      )
+                    : input.outcome === "positive" && Option.isSome(triage)
+                      ? triaged(triage.value, caller, input)
+                      : onWorkersStore(
+                          stores,
+                          {
+                            targetId: caller.targetId,
+                            tool: "record_observation",
+                            consequence: "this observation was NOT recorded",
+                            refuse: (refusal) =>
+                              new RecordObservationRefused(refusal),
+                          },
+                          (store) => store.recordObservation(caller, input),
+                        ).pipe(
+                          Effect.flatMap((written) =>
+                            told(caller.targetId, written),
+                          ),
                         ),
-                      ),
               (detail) =>
                 new RecordObservationRefused({ reason: "task_unread", detail }),
             ),
