@@ -16,7 +16,7 @@ import { Context, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 
 import { ControlPlaneEndpoint } from "../http/controlPlane";
 import { multiCaseWireArgs } from "../persistence/fixtures";
-import { ObservationStore } from "../persistence/store";
+import { ObservationStore, operatorScope } from "../persistence/store";
 import { TargetStores } from "../persistence/targetStores";
 import { AttemptEnds } from "../run/steering";
 import { McpCredentials, type IssuedCredential } from "./credentials";
@@ -49,6 +49,28 @@ const OTHER = {
   harnessSessionId: "ses_other",
   workerId: "worker-2",
 } as const;
+
+/** The third attempt's: the worker of an intent made to take a question on (fun, R1-M1). */
+const THIRD = {
+  _tag: "attempt",
+  targetId: "target-1",
+  intentId: "intent-3",
+  attemptId: "attempt-3",
+  harnessSessionId: "ses_third",
+  workerId: "worker-3",
+} as const;
+
+class ThirdCredential extends Context.Service<
+  ThirdCredential,
+  IssuedCredential
+>()("test/KnownQuestionsThirdCredential") {
+  static readonly layer = Layer.effect(
+    ThirdCredential,
+    Effect.flatMap(McpCredentials, (credentials) =>
+      credentials.issue({ ...THIRD, attemptFence: 0 }),
+    ),
+  );
+}
 
 class TestCredential extends Context.Service<
   TestCredential,
@@ -85,6 +107,7 @@ const testLayer = Layer.unwrap(
       }),
       TestCredential.layer,
       OtherCredential.layer,
+      ThirdCredential.layer,
     ),
   ),
 ).pipe(
@@ -104,6 +127,7 @@ const runtime = ManagedRuntime.make(testLayer);
 let url = "";
 let token = "";
 let otherToken = "";
+let thirdToken = "";
 
 beforeAll(async () => {
   await runtime.runPromise(
@@ -124,6 +148,7 @@ beforeAll(async () => {
       url = endpoint.mcpUrl;
       token = Redacted.value((yield* TestCredential).token);
       otherToken = Redacted.value((yield* OtherCredential).token);
+      thirdToken = Redacted.value((yield* ThirdCredential).token);
     }),
   );
 });
@@ -327,6 +352,111 @@ describe("record_observation shows the known questions once per call (encv D2)",
       otherToken,
     );
     expect(plain.isError ? plain.text : "recorded").toBe("recorded");
+  });
+});
+
+describe("a question the call or its own intent takes on is not other work (fun, R1-M1)", () => {
+  test("a worker whose intent addresses a question is never shown it, whether or not its call names it; another attempt's question on the member still is", async () => {
+    const raised = await call(
+      "record_observation",
+      observation(
+        "obs-csrf",
+        ["cookie: csrf"],
+        [{ question: "What does csrf encode?", about: "cookie: csrf" }],
+      ),
+    );
+    expect(raised.isError ? raised.text : "recorded").toBe("recorded");
+    const raisedBy = String(raised.data["observation_id"]);
+    const address = `${raisedBy}#u0`;
+
+    // An intent made to take that question on, and its worker.
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const store = yield* ObservationStore;
+        yield* store.addIntent(
+          { callerScope: operatorScope("target-1"), targetId: "target-1" },
+          {
+            operationId: "op-intent-csrf",
+            goalId: "goal-1",
+            intentId: THIRD.intentId,
+            question: "What does csrf encode?",
+            anchorObservationIds: [raisedBy],
+            addressesDimension: address,
+          },
+        );
+        yield* store.seedAttempt({
+          ...THIRD,
+          goalId: "goal-1",
+          goal: "Carts are private.",
+          question: "What does csrf encode?",
+          harnessInstanceId: "claude-code",
+          providerId: "anthropic",
+          modelId: "claude-haiku-4-5",
+          modelOptions: null,
+        });
+      }),
+    );
+    const third = thirdToken;
+
+    // Its call names the question it takes on, with a follow-up about the same member.
+    const addressing = await call(
+      "record_observation",
+      {
+        ...observation(
+          "obs-csrf-decoded",
+          ["cookie: csrf"],
+          [
+            {
+              question: "Is csrf bound to the session?",
+              about: "cookie: csrf",
+            },
+          ],
+        ),
+        addresses_dimensions: [address],
+      },
+      third,
+    );
+    expect(addressing.isError ? addressing.text : "recorded").toBe("recorded");
+    // A later call of its own that names no address: its intent's question is still its own.
+    const unnamed = await call(
+      "record_observation",
+      observation(
+        "obs-csrf-again",
+        ["cookie: csrf"],
+        [{ question: "Does csrf change per login?", about: "cookie: csrf" }],
+      ),
+      third,
+    );
+    expect(unnamed.isError ? unnamed.text : "recorded").toBe("recorded");
+
+    // Another attempt's question on the member is other work, and is shown.
+    const other = observation(
+      "obs-csrf-enforced",
+      ["cookie: csrf"],
+      [{ question: "Is csrf enforced on writes?", about: "cookie: csrf" }],
+    );
+    const otherShown = await call("record_observation", other, otherToken);
+    expect(otherShown.data["reason"]).toBe("known_questions");
+    const otherAgain = await call("record_observation", other, otherToken);
+    expect(otherAgain.isError ? otherAgain.text : "recorded").toBe("recorded");
+    const shown = await call(
+      "record_observation",
+      {
+        ...observation(
+          "obs-csrf-third",
+          ["cookie: csrf"],
+          [{ question: "Is csrf checked on writes?", about: "cookie: csrf" }],
+        ),
+        addresses_dimensions: [address],
+      },
+      third,
+    );
+    expect(shown.data["reason"]).toBe("known_questions");
+    const detail = String(shown.data["detail"]);
+    expect(detail).toContain("Is csrf enforced on writes?");
+    expect(detail).not.toContain(`[${address}]`);
+    expect(detail).toContain("elsewhere in this goal");
+    expect(detail).toContain("Keep every dimension that asks something new.");
   });
 });
 

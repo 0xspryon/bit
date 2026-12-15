@@ -164,8 +164,8 @@ export const RECORD_OBSERVATION_DESCRIPTION = [
   "an addressable open question with its own address, which later work can claim.",
   "A dimension about one thing the request carried is { question, about }: about names",
   "a member your assets entry lists (cookie: session) or a node's path, and the planner",
-  "sees the question with that node. When other work already asked about that node, or",
-  "about a member of the same name elsewhere on the target, the call is refused once",
+  "sees the question with that node. When other work in this goal already asked about",
+  "that node, or about a member of the same name elsewhere, the call is refused once",
   "with 'known_questions', listing those questions: leave out each of yours that asks",
   "the same thing, keep the new ones, and send the call again under the same",
   "operation_id \u2014 it is then recorded as sent.",
@@ -350,6 +350,12 @@ export const questionSubjectOf = (
   return { path: about };
 };
 
+/**
+ * How many attempts' shown calls `record_observation` remembers at once (fun, R1-n3): far
+ * more than run at a time, so only an attempt long ended is forgotten.
+ */
+const SHOWN_QUESTIONS_ATTEMPTS = 256;
+
 /** How many known questions the once-per-call answer lists. */
 const KNOWN_QUESTIONS_SHOWN = 10;
 
@@ -361,7 +367,7 @@ export const knownQuestionsDetail = (
   questions: readonly OpenQuestion[],
 ): string =>
   [
-    "Nothing was recorded yet: your untested dimensions are about a node that other work already asked about — that node, or a member of the same name elsewhere on this target. Its open questions:",
+    "Nothing was recorded yet: your untested dimensions are about a node that other work already asked about — that node, or a member of the same name elsewhere in this goal. Its open questions:",
     ...questions
       .slice(0, KNOWN_QUESTIONS_SHOWN)
       .map(
@@ -985,15 +991,33 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       });
     /**
      * The calls already shown the questions on what their dimensions are about (encv), by
-     * `<attempt> <operation_id>`: the same call sent again is taken as it is.
+     * attempt, then operation_id: the same call sent again is taken as it is. Bounded
+     * (fun, R1-n3): an attempt's entry goes when its `end_attempt` commits, and past
+     * {@link SHOWN_QUESTIONS_ATTEMPTS} attempts the oldest goes too — one that ended
+     * without the call (stopped, recovered) is forgotten that way. Forgetting costs at most
+     * one more showing of a list, never a refusal that cannot be passed.
      */
-    const shownQuestions = new Set<string>();
+    const shownQuestions = new Map<string, Set<string>>();
+    const rememberShown = (attemptId: string, operationId: string): void => {
+      const calls = shownQuestions.get(attemptId) ?? new Set<string>();
+      calls.add(operationId);
+      // Re-inserted, so the map's order is the order attempts were last shown a list.
+      shownQuestions.delete(attemptId);
+      shownQuestions.set(attemptId, calls);
+      while (shownQuestions.size > SHOWN_QUESTIONS_ATTEMPTS) {
+        const oldest = shownQuestions.keys().next().value;
+        if (oldest === undefined) break;
+        shownQuestions.delete(oldest);
+      }
+    };
     /**
      * What `record_observation` says, once per call, to dimensions about a node that other
      * work already asked about ({@link knownQuestionsDetail}), or undefined: the open
      * questions of the worker's goal about that node — or, for a member, about any member
-     * of the same name in the target (`query: state` on two redirects) — raised by
-     * another attempt, when the call addresses none of them. A store that cannot be read
+     * of the same name in the goal (`query: state` on two redirects) — raised by
+     * another attempt. A question the call addresses, or the one the worker's own intent
+     * was made to address, is not other work and is never listed (fun, R1-M1): the list
+     * fires only on a question that duplicates someone else's. A store that cannot be read
      * shows nothing: the check is a nudge, never a gate.
      */
     const knownQuestions = (
@@ -1008,6 +1032,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
       input: {
         readonly operationId: string;
         readonly untestedDimensions: readonly UntestedDimensionInput[];
+        readonly addressesDimensions: readonly string[];
       },
     ): Effect.Effect<string | undefined> =>
       Effect.gen(function* () {
@@ -1018,8 +1043,10 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           return about === undefined ? [] : [questionSubjectOf(about)];
         });
         if (subjects.length === 0) return undefined;
-        const asked = `${caller.attemptId} ${input.operationId}`;
-        if (shownQuestions.has(asked)) return undefined;
+        if (
+          shownQuestions.get(caller.attemptId)?.has(input.operationId) === true
+        )
+          return undefined;
         const found = yield* withTargetStore(stores, caller.targetId, (store) =>
           Effect.gen(function* () {
             const own = yield* store.intent(caller.intentId);
@@ -1037,6 +1064,13 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
                 )
                 .map((each) => each.observationId),
             );
+            // What this call and its intent take on is the worker's own work.
+            const addressed = new Set([
+              ...input.addressesDimensions,
+              ...(own.addressesDimension === null
+                ? []
+                : [own.addressesDimension]),
+            ]);
             return openQuestionsOf(
               read.observations,
               read.dimensions,
@@ -1045,6 +1079,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
             ).filter(
               (question) =>
                 !ownAttempt.has(question.raisedBy.observationId) &&
+                !addressed.has(question.address) &&
                 question.about !== undefined &&
                 subjects.some((subject) =>
                   subject.member === undefined
@@ -1055,7 +1090,7 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           }),
         ).pipe(Effect.orElseSucceed(() => []));
         if (found.length === 0) return undefined;
-        shownQuestions.add(asked);
+        rememberShown(caller.attemptId, input.operationId);
         return knownQuestionsDetail(found);
       });
     /**
@@ -1617,6 +1652,8 @@ export const WorkerToolkitLayer = WorkerToolkit.toLayer(
           // grace (bug-forge C3 fix 2, M1). From here, not from the worker's narration, so an
           // end a Claude Code sub-agent made — whose frames the narration never carries — is
           // seen too. A replay committed nothing new: its first call already said so.
+          // Its calls shown known questions are forgotten with it (fun, R1-n3).
+          shownQuestions.delete(result.attemptId);
           if (!result.replayed && Option.isSome(ends))
             yield* PubSub.publish(ends.value.published, {
               targetId: caller.targetId,
