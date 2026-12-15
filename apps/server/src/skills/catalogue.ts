@@ -107,67 +107,98 @@ is recorded by it. It credits you, and the operator can reopen it.
 const DECODE_ENCODED_VALUE: BitSkill = {
   name: "decode-encoded-value",
   description:
-    "Use when a cookie, header, parameter or id looks encoded, hashed or signed (base64, JWT, hex, a fixed-length hash): how far to look when your intent is about something else, and how to work out what it holds and whether it can be forged when it is your intent.",
+    "Use when a cookie, header, parameter, field or id looks encoded, hashed or signed (base64, hex, a JWT, a fixed-length hash, an opaque token): the short look any worker takes on its way, and the full procedure when understanding that value is your intent.",
   requiredTools: ["record_observation"],
   body: `# Decoding an encoded value
 
-A value that looks encoded — a long base64 string, three dot-separated base64url parts, a
-32- or 40- or 64-character hex string, a value that changes with the account — often holds
-something the application trusts: a user id, a role, an email, an expiry. If it can be read
-and forged, it is a way to act as someone else.
+## When to use it
 
-## If your intent is about something else: the cursory look
+A value looks encoded, hashed or signed: a long base64 or base64url string, three
+dot-separated base64url parts (a JWT), a 32-, 40- or 64-character hex string, a value that
+differs between accounts or between logins. Such a value often holds something the
+application trusts — a user id, a role, an email, an expiry — and when it can be read and
+forged, it is a way to act as someone else.
 
-Spend at most a few minutes, and **send no request your intent does not need**.
+- **Your intent is about something else:** take only the short look below, then return to
+  your intent.
+- **Your intent is to understand this value:** follow the whole procedure.
 
-1. Decode it locally, without sending anything: a shell one-liner such as
-   \`printf %s 'VALUE' | base64 -d\` (add padding \`=\` to a base64url value; replace
-   \`-\` with \`+\` and \`_\` with \`/\`), or \`printf %s 'VALUE' | xxd -r -p\` for hex.
-2. Note what you can see: readable JSON, an id, an email, a role, a timestamp; a JWT's
-   header (\`alg\`) and claims; or nothing readable.
-3. For a hex value of hash length (32 md5, 40 sha1, 64 sha256), hash one or two values you
-   already hold for that account — its id, its email, its username — and compare. Do it
-   locally.
-4. Record one observation that names the value as a member in \`assets[].members\` (e.g.
-   \`cookie: session\`, \`query: ref\`) and puts what is still open as an untested dimension
-   \`{question, about}\`, \`about\` naming that member. Say what you saw: "base64 JSON holding
-   uid 7 for alice; is it trusted unsigned?" Quote the value itself in full: engagement
-   credentials are not secret from bit.
-5. Return to your intent. Forging, cracking and replaying are another intent's work.
+## The short look (any worker, on the way)
 
-If bit refuses the observation with \`known_questions\`, someone already asked it: drop yours
-and resend, as the refusal says.
+At most three tool calls on the value, all local: you send nothing to the target for it.
 
-## If the value is your intent: the full procedure
+1. Decode it once: \`printf %s 'VALUE' | base64 -d\` (for base64url first replace \`-\` with
+   \`+\` and \`_\` with \`/\`, and pad with \`=\` to a multiple of four), \`xxd -r -p\` for hex,
+   or URL-decoding. For a JWT, decode the first two parts.
+2. For a hex value of hash length (32 MD5, 40 SHA-1, 64 SHA-256), hash the two or three
+   obvious inputs you already hold for that account — its id, its email, the object's id —
+   and compare.
+3. Put what you saw in the observation you record for your intent: name the value's
+   member in the assets entry of the request that carried it (\`cookie: session\`,
+   \`query: ref\`, \`body: user.id\`; add that request with relation \`used\` if your
+   observation does not list it), and add an untested dimension about it that says what you
+   saw: \`{ question: "session is base64 JSON holding uid 7 for alice: is it trusted
+   unsigned?", about: "cookie: session" }\`. Quote the value in full: engagement credentials
+   are made for the audit, and bit keeps them as sent.
 
-1. **Collect samples.** The value for each account you hold, and for one account twice
-   (after a new login) if you can. What changes between them, and what stays?
-2. **Decode** each sample as above. Readable structure (JSON, key=value, a serialised object)
-   tells you which field identifies the account.
-3. **JWT** (\`xxx.yyy.zzz\`, header with \`alg\`):
-   - Read header and claims. Note \`alg\`, \`kid\`, \`sub\`, \`exp\`, any role or id claim.
-   - For an HMAC \`alg\` (HS256/384/512), try a small list of weak secrets **offline**
-     against the token you hold (\`secret\`, \`changeme\`, the application's name, an
-     empty string, any secret the target's files or responses expose). Never brute-force
-     against the target.
-   - If you find the secret, sign a token whose identifying claim names another account
-     **you hold**, send one request with it, and compare with that account's own response.
-   - Try \`alg: none\` and a token with its signature removed once each.
-4. **Unsigned structure** (base64 JSON, a plain id): change the identifying field to
-   another account you hold, re-encode exactly as it was encoded, send one request, compare.
-5. **Hash**: work out its input (step 3 of the cursory look) from values you hold. If it is
-   a hash of something guessable (an email, a sequential id), compute it for another account
-   you hold and use it where the application takes it.
-6. **Opaque**: random-looking, changes on every login, no structure, no hash of a known
-   value. Say so after the checks above and stop: that is a result, not a failure.
+Then return to your intent. If bit answers \`known_questions\`, someone already asked: drop
+your duplicate and send again as the answer says.
 
-Record what each check showed, with the requests it sent. A value you could forge to act as
-another account is a finding: report it as your intent's end asks.
+## Before you start (the full procedure)
 
-## Never
+- From the target's facts: the accounts you may use, the in-scope host, any rate limit, and
+  whether guessing secrets offline is allowed. Never use an account the facts do not list.
+- Read the observations your intent is anchored on and the question it addresses: they
+  name the member, where it was seen and what the short look found.
+- Collect samples: the value for each account you hold, and for one account twice (a new
+  login, or two requests in sequence). What changes between them, and what stays the same?
+
+## Steps
+
+1. **Identify the encoding.** Alphabet and length: base64 (\`+/=\`), base64url (\`-_\`), hex,
+   URL encoding, a JWT (\`xxx.yyy.zzz\`), a compressed blob (\`H4sI\` is gzip in base64, \`eJ\`
+   is zlib). Decode; when the result is itself encoded, decode again, layer by layer.
+2. **Structured blob** (JSON, key=value, a serialised object): find the field that names
+   the account or the object. Change that one field to another account you hold, re-encode
+   exactly as it was encoded (same layers, same padding), send one request with it, and
+   compare with that account's own response.
+3. **JWT.** Read the header and the claims: \`alg\`, \`kid\`, \`sub\`, \`exp\`, any id or role
+   claim.
+   - Send it once with the signature removed and once with \`alg: none\`. Accepted means it
+     is not verified.
+   - \`kid\` that looks like a path or a key name: note it, try nothing against files.
+   - For an HMAC \`alg\` (HS256/384/512), and only if the facts allow guessing secrets,
+     try a small wordlist **offline** against the token you hold: \`secret\`, \`changeme\`,
+     \`password\`, the application's name, an empty string, any secret the target's files or
+     responses expose. Never guess against the target.
+   - With a verified-signature bypass or the secret: swap the identifying claim for another
+     account you hold, send one request, compare.
+4. **Hash.** Match its length to MD5, SHA-1 or SHA-256. Hash the inputs you hold — id,
+   email, username, the object's id — plain, lowercased, and with the obvious formats
+   (\`email\`, \`id:email\`). Stop after those: if none matches, say the input is unknown. If
+   one matches, compute it for another account you hold and use it where the application
+   takes it.
+5. **Predictability.** Compare two values issued in sequence, or to two accounts: a
+   counter, a timestamp, a shared prefix that grows. Say whether the next one could be
+   guessed.
+6. **Opaque.** Random-looking, different on every issue, no structure after decoding, no
+   hash of a known input. Say "no structure found" after the steps above and stop: that is
+   a result, not a failure. Never invent a structure.
+
+## What to record
+
+One observation per thing you established, citing the requests that show it: what the
+value encodes (or "no structure found"), how it is made where you know, and whether you
+could forge, swap or predict it — with the request sent with the altered value and the
+response that shows whose data came back. A value you could forge or swap to act as
+another account you hold is a positive: report it as your intent's end asks, and the
+planner follows it up with a finding intent.
+
+## Do not
 
 - Act as an account the operator does not hold, or try credentials against a login.
-- Brute-force anything against the target: guessing is done offline, on what you hold.
+- Guess or brute-force anything against the target: guessing is offline, on what you hold.
+- Send more than a few altered requests: one per hypothesis is the claim.
 `,
 };
 
