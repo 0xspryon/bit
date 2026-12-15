@@ -180,7 +180,9 @@ your duplicate and send again as the answer says.
    takes it.
 5. **Predictability.** Compare two values issued in sequence, or to two accounts: a
    counter, a timestamp, a shared prefix that grows. Say whether the next one could be
-   guessed.
+   guessed. Three samples are enough: when none of those shows, it cannot be guessed from
+   what a client sees. Do not try to recover a random generator's state or brute-force a
+   seed or a clock: that is not this skill.
 6. **Opaque.** Random-looking, different on every issue, no structure after decoding, no
    hash of a known input. Say "no structure found" after the steps above and stop: that is
    a result, not a failure. Never invent a structure.
