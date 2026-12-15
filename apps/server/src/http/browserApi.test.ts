@@ -11304,7 +11304,9 @@ describe("a finding's proofs and who accepted its report (findings loop F6b-2, A
       report: {
         reportId: "rpt_1",
         acceptedBy: "operator",
-        identities: [{ caidoId: "req-5012", actorId: "alice", account: "alice" }],
+        identities: [
+          { caidoId: "req-5012", actorId: "alice", account: "alice" },
+        ],
       },
       proofs: {
         folder: folder(),

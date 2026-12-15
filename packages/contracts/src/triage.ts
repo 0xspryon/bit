@@ -212,7 +212,9 @@ export const ambiguousIdentityActors = (
         actor.account === null || actor.account.trim() === ""
           ? "none"
           : actor.account.trim();
-      if (!accounts.some((each) => each.toLowerCase() === account.toLowerCase()))
+      if (
+        !accounts.some((each) => each.toLowerCase() === account.toLowerCase())
+      )
         accounts.push(account);
     }
     return accounts.length > 1 ? [{ id, accounts }] : [];

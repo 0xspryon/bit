@@ -400,9 +400,9 @@ describe("on Pi, proxy_unreachable needs the proxy to have failed, or to be abse
     // Deferred or codemode: the proxy is offered by no loadout until searched for, so a
     // session that never searched may not say it is unreachable.
     expect(looked([offering(bare)], unreachable, CITED, PI)).toBe(false);
-    expect(
-      looked([offering(bare), entry(reply)], unreachable, CITED, PI),
-    ).toBe(false);
+    expect(looked([offering(bare), entry(reply)], unreachable, CITED, PI)).toBe(
+      false,
+    );
     // It searched, and the search loaded nothing that is not bit's.
     expect(
       looked(
