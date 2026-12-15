@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelOptionDescriptor } from "@bit/contracts";
 import { Effect } from "effect";
 
 import { AgentHarness } from "./agentHarness";
@@ -19,9 +20,13 @@ import {
 } from "./claudeCodeClient";
 import { thinkingOptions } from "./modelOptions";
 
-const levelsOf = (
-  descriptor: ReturnType<typeof claudeCodeEffortDescriptor>,
-): string =>
+/** What the CLI said of one model: its levels, "none", or "not named". */
+const said = (id: string, rows: readonly ModelInfo[]): string => {
+  const answer = claudeCodeEffortDescriptor(id, rows);
+  return answer === undefined ? "not named" : levelsOf(answer.descriptor);
+};
+
+const levelsOf = (descriptor: ModelOptionDescriptor | undefined): string =>
   descriptor === undefined
     ? "none"
     : `${descriptor.id} ${(descriptor.type === "select" ? descriptor.options : []).map((choice) => choice.id).join(",")}`;
@@ -61,22 +66,16 @@ const ROWS: readonly ModelInfo[] = [
 ];
 
 describe("the effort a model takes is the CLI's answer (fun, R1-L6)", () => {
-  test("by the row's value, the id an alias resolves to, or a dated spelling; none for a model without effort or one the CLI does not list", () => {
-    expect(levelsOf(claudeCodeEffortDescriptor("opus", ROWS))).toBe(
+  test("by the row's value, the id an alias resolves to, or a dated spelling; none for a model the CLI says takes none; nothing said of one it does not name", () => {
+    expect(said("opus", ROWS)).toBe("effort default,low,medium,high,xhigh,max");
+    expect(said("claude-opus-5-5", ROWS)).toBe(
       "effort default,low,medium,high,xhigh,max",
     );
-    expect(levelsOf(claudeCodeEffortDescriptor("claude-opus-5-5", ROWS))).toBe(
-      "effort default,low,medium,high,xhigh,max",
+    expect(said("claude-sonnet-4-6", ROWS)).toBe(
+      "effort default,low,medium,high,max",
     );
-    expect(
-      levelsOf(claudeCodeEffortDescriptor("claude-sonnet-4-6", ROWS)),
-    ).toBe("effort default,low,medium,high,max");
-    expect(levelsOf(claudeCodeEffortDescriptor("claude-haiku-4-5", ROWS))).toBe(
-      "none",
-    );
-    expect(levelsOf(claudeCodeEffortDescriptor("claude-opus-9", ROWS))).toBe(
-      "none",
-    );
+    expect(said("claude-haiku-4-5", ROWS)).toBe("none");
+    expect(said("claude-opus-9", ROWS)).toBe("not named");
   });
 
   test("without the CLI's answer, bit's written list still gives the 5.5 models their five levels", () => {
@@ -140,6 +139,10 @@ describe("an instance's catalogue carries the CLI's effort levels (fun, R1-L6)",
         { id: "opus" },
         { id: "claude-haiku-4-5" },
         { id: "claude-sonnet-4-6" },
+        // Not in the CLI's answer, as on a config folder no session has run in yet: the
+        // written list's answer stands, and a model in neither takes none.
+        { id: "claude-sonnet-5" },
+        { id: "claude-opus-9" },
       ],
       defaultModel: "opus",
     });
@@ -152,6 +155,8 @@ describe("an instance's catalogue carries the CLI's effort levels (fun, R1-L6)",
       "opus: effort default,low,medium,high,xhigh,max",
       "claude-haiku-4-5: none",
       "claude-sonnet-4-6: effort default,low,medium,high,max",
+      "claude-sonnet-5: effort default,low,medium,high,xhigh,max",
+      "claude-opus-9: none",
     ]);
     expect(built.instance.notice).toBeUndefined();
     expect(built.thinking("opus", "xhigh")).toEqual({

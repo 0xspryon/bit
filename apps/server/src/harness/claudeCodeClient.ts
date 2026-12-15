@@ -366,24 +366,34 @@ const EFFORT_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
 );
 
 /**
- * The effort descriptor one model id carries, by what the CLI itself said
- * (`supportedModels()`, fun R1-L6): the levels of the row that names it — by its value, the
- * id it resolves to (`opus` → `claude-opus-5-5`), or a dated spelling of it
- * (`claude-haiku-4-5-20251001`) — or none, when that row takes no effort or no row names it
- * (a model this CLI does not know is not one it would send an effort for). A level this
- * build does not know is left out, since it could not be sent.
+ * What the CLI itself said (`supportedModels()`, fun R1-L6) about the effort one model id
+ * takes: the levels of the row that names it — by its value, the id it resolves to (`opus` →
+ * `claude-opus-5-5`), or a dated spelling of it (`claude-haiku-4-5-20251001`) — or none,
+ * when that row takes no effort. A level this build does not know is left out, since it
+ * could not be sent.
+ *
+ * `undefined` when no row names the model: the CLI said nothing about it, which is not the
+ * same as "no effort". Measured on 2.1.346 (bit_evidence/fun/effort): a config folder no
+ * session has run in yet lists only its aliases (`default`, `opus`, `sonnet`, `haiku`,
+ * `fable`), and `claude-sonnet-5` and the rest appear only once a session there has fetched
+ * them — so a stock id missing from the answer keeps what bit's written list says.
  */
 export const claudeCodeEffortDescriptor = (
   id: string,
   rows: readonly ModelInfo[],
-): ModelOptionDescriptor | undefined => {
+): { readonly descriptor: ModelOptionDescriptor | undefined } | undefined => {
   const dated = (value: string): boolean =>
     value.startsWith(`${id}-`) && /^\d{8}$/u.test(value.slice(id.length + 1));
   const row =
     rows.find((each) => each.value === id) ??
     rows.find((each) => each.resolvedModel === id) ??
     rows.find((each) => dated(each.value));
-  if (row === undefined || row.supportsEffort !== true) return undefined;
+  if (row === undefined) return undefined;
+  return { descriptor: effortOfRow(row) };
+};
+
+const effortOfRow = (row: ModelInfo): ModelOptionDescriptor | undefined => {
+  if (row.supportsEffort !== true) return undefined;
   const levels = (row.supportedEffortLevels ?? []).filter(
     (level) => EFFORT_LABELS[level] !== undefined,
   );
@@ -4075,8 +4085,9 @@ export const claudeCodeHarness = (
        * Which models take an effort level, and which levels, as this instance's CLI says
        * (fun, R1-L6): read once here, with no model call. A model the CLI says takes none
        * gets no descriptor, so the settings refuse a level for it where the operator sets
-       * one. When the CLI cannot be asked, bit's written list stands and the instance says
-       * so on the picker.
+       * one. A model it does not name — a stock id a new config folder does not list yet —
+       * keeps bit's written answer. When the CLI cannot be asked, bit's written list stands
+       * and the instance says so on the picker.
        */
       const askModels = sdk.supportedModels;
       const probed =
@@ -4094,13 +4105,14 @@ export const claudeCodeHarness = (
             );
       const efforted = (model: HarnessModelView): HarnessModelView => {
         if (probed === undefined || Option.isNone(probed)) return model;
-        // The written descriptor gives way to what the CLI said.
+        const said = claudeCodeEffortDescriptor(model.id, probed.value);
+        // A model the CLI did not name keeps the written answer; one it named takes its.
+        if (said === undefined) return model;
         const { optionDescriptors: written, ...rest } = model;
         void written;
-        const effort = claudeCodeEffortDescriptor(model.id, probed.value);
-        return effort === undefined
+        return said.descriptor === undefined
           ? rest
-          : { ...rest, optionDescriptors: [effort] };
+          : { ...rest, optionDescriptors: [said.descriptor] };
       };
       const levelsNotice =
         probed !== undefined && Option.isNone(probed)
