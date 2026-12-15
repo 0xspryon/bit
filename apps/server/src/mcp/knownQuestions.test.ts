@@ -460,19 +460,16 @@ describe("a question the call or its own intent takes on is not other work (fun,
   });
 });
 
-describe("what a worker noticed on the way is named where it writes the call (encv D4)", () => {
-  test("record_observation's description and the members field ask for a noticed member and its question", () => {
+describe("what a worker noticed on the way is asked for once, in its protocol (fun, R1-L4)", () => {
+  test("record_observation's description and the members field say how to name a member, not the noticing ask", () => {
     const text = RECORD_OBSERVATION_DESCRIPTION.replace(/\s+/g, " ");
+    expect(text).toContain("list it in that entry's members by kind and name");
     for (const needle of [
-      "Do the same for what you noticed on the way that your intent is not about",
+      "noticed on the way",
       "looks encoded, hashed or signed",
-      "untested_dimensions as { question, about } naming that member.",
-    ])
-      expect(text).toContain(needle);
-    for (const needle of [
-      "or that you noticed on the way though your intent is not about it",
-      "A noticed member gets its question in untested_dimensions, about naming it.",
-    ])
-      expect(ASSET_MEMBERS_DESCRIPTION).toContain(needle);
+    ]) {
+      expect(text).not.toContain(needle);
+      expect(ASSET_MEMBERS_DESCRIPTION).not.toContain(needle);
+    }
   });
 });
