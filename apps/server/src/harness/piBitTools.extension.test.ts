@@ -683,6 +683,74 @@ describe("what a confined session may run (Follow-ups H)", () => {
     );
   });
 
+  test("a tool search names only the tools that would run: the rest are dropped from its text and details and taken off the active tools at once (Follow-ups M, item 6)", () => {
+    confine(
+      piWith as never,
+      { readRoots: [] },
+      new Set(["bit_submit_verdict"]),
+    );
+    // What Pi's tool_search answers after loading three matches into the active tools.
+    active = [
+      "bit_submit_verdict",
+      "tool_search",
+      "mcp__proxy__get_request",
+      "mcp__proxy__send_request",
+      "mcp__proxy__mystery",
+    ];
+    const searched = (loaded: readonly string[], extra = {}) => ({
+      toolCallId: "search-1",
+      toolName: "tool_search",
+      input: { query: "proxy" },
+      content: [
+        {
+          type: "text",
+          text: `Loaded ${String(loaded.length)} tools. They are available from your next call:\n${loaded.map((name) => `- ${name}: does ${name}`).join("\n")}`,
+        },
+      ],
+      details: { loaded },
+      isError: false,
+      ...extra,
+    });
+    const result = (event: unknown) =>
+      handlers.get("tool_result")?.(event, {}) as
+        | { content: { type: string; text: string }[]; details: unknown }
+        | undefined;
+
+    const narrowed = result(
+      searched([
+        "mcp__proxy__get_request",
+        "mcp__proxy__send_request",
+        "mcp__proxy__mystery",
+      ]),
+    );
+    expect(narrowed?.content[0]?.text).toBe(
+      "Loaded 1 tool. They are available from your next call:\n- mcp__proxy__get_request: does mcp__proxy__get_request",
+    );
+    expect(narrowed?.details).toEqual({ loaded: ["mcp__proxy__get_request"] });
+    expect([...active].sort()).toEqual(
+      ["bit_submit_verdict", "mcp__proxy__get_request", "tool_search"].sort(),
+    );
+
+    // Nothing kept reads as Pi's own answer to a search that matched nothing.
+    const none = result(searched(["mcp__proxy__send_request"]));
+    expect(none?.content[0]?.text).toBe("No matching tools found.");
+    expect(none?.details).toEqual({ loaded: [] });
+
+    // Everything kept, a search that found nothing, a failed search and another tool's
+    // result are left as Pi wrote them.
+    expect(result(searched(["mcp__proxy__get_request"]))).toBeUndefined();
+    expect(result(searched([]))).toBeUndefined();
+    expect(
+      result(searched(["mcp__proxy__send_request"], { isError: true })),
+    ).toBeUndefined();
+    expect(
+      result({
+        ...searched(["mcp__proxy__send_request"]),
+        toolName: "mcp__proxy__get_request",
+      }),
+    ).toBeUndefined();
+  });
+
   test("each request to the model is narrowed too, for a tool registered after the turn began: a registered tool that would be refused is taken out, in each provider's shape; a name Pi did not register is left; nothing to take out sends it as it was", () => {
     confine(
       piWith as never,

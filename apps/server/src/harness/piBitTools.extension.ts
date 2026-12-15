@@ -76,6 +76,8 @@
  * narrowed too, just before it is sent: a tool Pi has registered that would be refused is
  * taken out of the request's tool list. A name Pi has not registered is left alone — a
  * provider may spell tools its own way — and the gate still holds whatever is declared.
+ * Nor does a `tool_search` result name one (Follow-ups M, item 6): Pi's search loads every
+ * match, and its answer is narrowed to the tools kept, as `narrowedSearch` says.
  */
 import {
   closeSync,
@@ -137,6 +139,21 @@ interface PiBlock {
   readonly reason: string;
 }
 
+/** A `tool_result` event: the part this reads. */
+interface PiToolResultEvent {
+  readonly toolCallId?: string;
+  readonly toolName?: string;
+  readonly content?: readonly ToolContent[];
+  readonly details?: unknown;
+  readonly isError?: boolean;
+}
+
+/** What a `tool_result` handler answers to change the result the model reads. */
+interface PiToolResultChange {
+  readonly content: readonly ToolContent[];
+  readonly details: unknown;
+}
+
 /** The part of Pi's extension API this uses (`docs/extensions.md`, `pi.registerTool`). */
 interface PiExtensionApi {
   on?(
@@ -149,7 +166,7 @@ interface PiExtensionApi {
   on?(event: "turn_start", handler: () => void): void;
   on?(
     event: "tool_result",
-    handler: (event: { readonly toolCallId?: string }) => undefined,
+    handler: (event: PiToolResultEvent) => PiToolResultChange | undefined,
   ): void;
   on?(
     event: "before_provider_request",
@@ -663,8 +680,48 @@ export const narrowedRequest = (
 };
 
 /**
+ * A `tool_search` result with the tools taken out that `runs` refuses (Follow-ups M, item 6),
+ * or `undefined` when it loaded none of them (Pi then keeps the result as it was). Pi's search
+ * loads every match into the active tools and answers "Loaded N tools. They are available from
+ * your next call:" with a `- name: description` line each, and the names in `details.loaded`;
+ * a tool the gate refuses is narrowed out again before the next request, so a result that
+ * named it told the model of a tool it would never be offered. The text is rebuilt in the same
+ * words from the lines of the tools kept; with none kept it is Pi's own answer to a search
+ * that matched nothing.
+ */
+export const narrowedSearch = (
+  event: PiToolResultEvent,
+  runs: (name: string) => boolean,
+): PiToolResultChange | undefined => {
+  if (event.toolName !== "tool_search" || event.isError === true)
+    return undefined;
+  const details = event.details as { loaded?: unknown } | undefined;
+  const loaded = Array.isArray(details?.loaded)
+    ? details.loaded.filter((name): name is string => typeof name === "string")
+    : [];
+  const kept = loaded.filter(runs);
+  if (kept.length === loaded.length) return undefined;
+  const lines = (event.content ?? []).flatMap((part) =>
+    part.type === "text" && part.text !== undefined
+      ? part.text.split("\n")
+      : [],
+  );
+  const lineOf = (name: string): string =>
+    lines.find((line) => line.startsWith(`- ${name}:`)) ?? `- ${name}`;
+  const text =
+    kept.length === 0
+      ? "No matching tools found."
+      : `Loaded ${String(kept.length)} tool${kept.length === 1 ? "" : "s"}. They are available from your next call:\n${kept.map(lineOf).join("\n")}`;
+  return {
+    content: [{ type: "text", text }],
+    details: { ...(details as object), loaded: kept },
+  };
+};
+
+/**
  * Holds a confined session to its tools (see the header): a `tool_call` gate and, at each
- * turn's start and in each request to the model, the declared tools narrowed to the same set. Registered before anything
+ * turn's start, in each request to the model and in each `tool_search` result, the declared
+ * tools narrowed to the same set. Registered before anything
  * that can fail, so a session whose bit tools did not load is still held.
  */
 export const confine = (
@@ -710,10 +767,21 @@ export const confine = (
   });
   pi.on?.("tool_result", (event) => {
     const id = event.toolCallId;
-    if (id === undefined) return undefined;
-    release(held.get(id));
-    held.delete(id);
-    return undefined;
+    if (id !== undefined) {
+      release(held.get(id));
+      held.delete(id);
+    }
+    const searched = narrowedSearch(event, runs);
+    if (searched !== undefined) {
+      // What it loaded and the gate refuses is taken off the active tools now, not at the
+      // next turn, so the loadout Pi records never offers it.
+      const active = pi.getActiveTools?.();
+      if (active !== undefined) {
+        const left = active.filter(runs);
+        if (left.length !== active.length) pi.setActiveTools?.(left);
+      }
+    }
+    return searched;
   });
   pi.on?.("turn_start", () => {
     // A read whose result never came (a call stopped before it ran) lets go of its file here.
