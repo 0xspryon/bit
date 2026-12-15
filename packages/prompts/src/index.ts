@@ -31,6 +31,7 @@ export * from "./sideQuest";
 export * from "./channels";
 export * from "./sessionState";
 export * from "./worker";
+export * from "./sessionTie";
 export * from "./triager";
 export * from "./proxyTools";
 export * from "./reportReview";

@@ -18,6 +18,7 @@
 import type { StoredCitedRequest } from "@bit/contracts";
 
 import { PROXY_TOOLS_LOOKUP } from "./proxyTools";
+import { SESSION_TIE_RULE } from "./sessionTie";
 import { wrapBitMessage } from "./tag";
 import { neutraliseTag } from "./template";
 
@@ -50,21 +51,18 @@ import { neutraliseTag } from "./template";
  * - **Tied by what is cited** (Follow-ups I, ST5b F1). A worker that logs in again for
  *   every command leaves a long proxy history; a Haiku triager read the first logins of it,
  *   could not tie either token to an actor, and answered couldn't-check, which strands a
- *   report for the operator. The worker now cites the login behind each session, and the
- *   triager ties each session from the cited requests alone. A session nothing cited ties is
- *   a gap in the worker's evidence that the worker can close, so it is a dismissal — sent
- *   back to the worker, as any other — while a session header the proxy hides is still a
- *   couldn't-check: no citation can show it.
- * - **A chain, and a session the worker was given** (Follow-ups J, R1-L1, R1-n3). "The login
- *   that issued it" did not name a rotated session (issued by the response that rotated it)
- *   or a fixation cookie (set before the login that makes it the account's), so both are
- *   named here and in the worker's protocol in the same words. A session the worker did not
- *   log in for — the operator's cookie, a login before the attempt — is tied by "a request
- *   made with it whose response names the signed-in account", the clause this already
- *   accepted: the worker is told to send one, and to look for the old login only when there
- *   is none. "The signed-in account", not "the account": live, a CC Haiku and a Pi flash
- *   triager each read an order's `owner: bob` as naming the session's account and ruled an
- *   untied control valid, so the triager is also told an object's owner ties nothing.
+ *   report for the operator. The triager ties each session from the cited requests alone. A
+ *   session nothing cited ties is a gap in the worker's evidence that the worker can close,
+ *   so it is a dismissal — sent back to the worker, as any other — while a session header the
+ *   proxy hides is still a couldn't-check: no citation can show it.
+ * - **An identity request, and only where the claim depends on it** (Follow-ups M; operator,
+ *   2026-12-15). Logins tied a session until Follow-ups M, and were the weak half: an old
+ *   login was found 1 time in 5, an operator's cookie has none, and rotation made chains. A
+ *   session is now tied by one cited request to the app's identity endpoint sent with it,
+ *   and which sessions need a tie is {@link SESSION_TIE_RULE}, the one text both triage
+ *   stages and the report reviewer read. An object's owner still ties nothing: live, a CC
+ *   Haiku and a Pi flash triager each read an order's `owner: bob` as naming the session's
+ *   account (Follow-ups J).
  */
 export const TRIAGER_PROTOCOL = `HOW THIS SESSION WORKS
 
@@ -80,19 +78,14 @@ stored one, even with a tool that would let you. You judge stored evidence; you 
 
 ${PROXY_TOOLS_LOOKUP}
 
-For every cited request the claim depends on, establish which session sent it — its Cookie,
-Authorization or other session header — and tie that session to the actor the claim names
-through a cited request: the login whose response issued that token or cookie, or a request
-made with it whose response names the signed-in account. An object's owner in a response
-names whose object was read, not who read it, and ties nothing. A session rotated since its
-login is tied by that login and each cited response that rotated it, and a fixation cookie
-set before the login by the cited login it was sent with. Say in your reason which actor
-sent each request. Tie them from the cited requests alone: the worker cites what ties them,
-so do not search the proxy history for a login it did not cite. A request sent with no
-session needs no tie.
-- A session no cited request ties to an actor: the evidence does not show who sent that
-  request, and the worker can fix that. Answer dismissed: name the request and say that no
-  cited request shows whose session it carries.
+${SESSION_TIE_RULE}
+
+Say in your reason which actor sent each request the claim depends on.
+- A session the claim depends on that no cited request ties to its actor: the evidence does
+  not show who sent that request, and the worker can fix that. Answer dismissed: name the
+  request and say that no cited identity request shows whose session it carries.
+- A request a claim about no account depends on that carries credentials: answer dismissed,
+  and name the request and its session header.
 - A session header the proxy shows redacted, or not at all: you cannot see who sent it.
   Answer couldnt_check with cause proxy_unreachable and say the session headers were hidden.
 Never answer valid for a request whose session you could not tie to the actor.
@@ -290,13 +283,16 @@ export const SUBMIT_VERDICT_DESCRIPTION = [
   "Give your verdict on the one positive observation you were sent, once.",
   "",
   "verdict is 'valid' when the cited proxy requests exist, show what is claimed, and tie",
-  "the session of each one the claim depends on to the actor it names (the cited login that",
-  "issued it, or a cited request made with it that names the signed-in account); 'dismissed'",
-  "when the proxy clearly answers that a cited request does not exist, the requests clearly do not",
-  "show what is claimed, or no cited request ties a session the claim depends on to its",
-  "actor; 'couldnt_check' when you could not read the evidence, or the proxy hides the",
-  "session headers. Never dismiss because you could not look, and never answer valid for a",
-  "request whose session you could not tie to the actor.",
+  "the session of each one the claim depends on to the actor it names: a cited identity",
+  "request, sent with the same session value to the app's identity endpoint, whose response",
+  "names the signed-in account — never a login, an object's owner, or an endpoint that takes",
+  "the account from the request; a claim about no account needs requests that carry no",
+  "credentials. 'dismissed' when the proxy clearly answers that a cited request does not",
+  "exist, the requests clearly do not show what is claimed, no cited request ties a session",
+  "the claim depends on to its actor, or a request a claim about no account depends on",
+  "carries credentials; 'couldnt_check' when you could not read the evidence, or the proxy",
+  "hides the session headers. Never dismiss because you could not look, and never answer",
+  "valid for a request whose session you could not tie to the actor.",
   "",
   "reason is one or two sentences, and names the session that sent each cited request. For",
   "'dismissed' it is sent to the worker word for word: name the request and say what it",

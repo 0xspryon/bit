@@ -6,6 +6,7 @@ import {
   ROLE_PERMISSIONS,
   ROLE_TOOLS,
   ROLES,
+  SESSION_TIE_RULE,
   fullAccessExplanation,
   roleSystemPrompt,
   runsWithFullAccess,
@@ -196,11 +197,11 @@ describe("what bit's own rules tell a triager, on any harness (F4 review 1)", ()
   test("L2: it establishes which session sent each cited request and says so; a session header it cannot see is couldn't check, never valid", () => {
     expect(flat(prompt)).toContain(
       flat(
-        "For every cited request the claim depends on, establish which session sent it",
+        "For each session that needs one, read which session sent the request — its Cookie,\nAuthorization or other session header",
       ),
     );
     expect(flat(prompt)).toContain(
-      flat("Say in your reason which actor sent\neach request."),
+      "Say in your reason which actor sent each request the claim depends on.",
     );
     expect(flat(prompt)).toContain(
       flat(
@@ -214,31 +215,29 @@ describe("what bit's own rules tell a triager, on any harness (F4 review 1)", ()
     );
   });
 
-  test("it ties each session to its actor from the cited requests alone, and a session nothing cited ties is a dismissal the worker can fix (Follow-ups I, ST5b F1)", () => {
-    expect(flat(prompt)).toContain(
-      flat(
-        "tie that session to the actor the claim\nnames through a cited request: the login whose response issued that token or cookie, or a\nrequest made with it whose response names the signed-in account.",
-      ),
-    );
+  test("it ties each session the claim depends on from the cited requests alone, by its identity request, and an untied one is a dismissal the worker can fix (Follow-ups I, ST5b F1; Follow-ups M, item 2)", () => {
+    expect(prompt).toContain(SESSION_TIE_RULE);
     // An order's owner field is not that tie (Follow-ups J, seen live on CC Haiku and Pi flash).
     expect(flat(prompt)).toContain(
-      "An object's owner in a response names whose object was read, not who read it, and ties nothing.",
+      "neither does an object's owner in a response: it names whose object was read, not who read it.",
+    );
+    expect(flat(prompt)).toContain(
+      "Tie sessions from the cited requests alone; do not search the proxy history for what the worker did not cite.",
     );
     expect(flat(prompt)).toContain(
       flat(
-        "Tie them from the cited requests alone: the worker cites what ties them, so do\nnot search the proxy history for a login it did not cite.",
+        "A session the claim depends on that no cited request ties to its actor: the evidence does\n  not show who sent that request, and the worker can fix that. Answer dismissed",
       ),
     );
-    expect(flat(prompt)).toContain(
-      flat(
-        "A session no cited request ties to an actor: the evidence does not show who sent that\n  request, and the worker can fix that. Answer dismissed",
-      ),
-    );
+    expect(flat(prompt)).not.toContain("the login whose response issued");
   });
 
-  test("a request sent with no session needs no tie, so a logged-out control is never dismissed for one (Follow-ups J, R1-n1: R5)", () => {
+  test("a claim about no account has no session to tie: its requests are checked for carrying no credentials (Follow-ups J, R1-n1: R5; Follow-ups M, item 2)", () => {
     expect(flat(prompt)).toContain(
-      flat("A request sent with no session\nneeds no tie."),
+      "A claim about no account — anyone without a session can do it: there is no session to tie. Check instead that each request it depends on carries no credentials",
+    );
+    expect(flat(prompt)).toContain(
+      "A request a claim about no account depends on that carries credentials: answer dismissed",
     );
   });
 });

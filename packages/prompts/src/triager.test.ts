@@ -17,7 +17,9 @@ import {
   SUBMIT_REPORT_DESCRIPTION,
   SUBMIT_VERDICT_DESCRIPTION,
   TRIAGER_PROTOCOL,
+  SESSION_TIE_RULE,
   WORKER_CITATIONS_PROTOCOL,
+  reportTriageMessage,
   triageClaimMessage,
   type TriageClaim,
 } from "./index";
@@ -245,31 +247,96 @@ describe("each session in the cited requests is tied to its account by what is c
   });
 
   test("submit_verdict: an untied session is a dismissal, never proxy_unreachable; valid needs the tie", () => {
-    expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
-      "or no cited request ties a session the claim depends on to its\nactor;",
+    expect(flat(SUBMIT_VERDICT_DESCRIPTION)).toContain(
+      "no cited request ties a session the claim depends on to its actor",
     );
     expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
       "hide the session headers you need — never for a session the\ncited requests do not tie, which is a dismissal;",
     );
-    expect(SUBMIT_VERDICT_DESCRIPTION).toContain(
-      "'valid' when the cited proxy requests exist, show what is claimed, and tie\nthe session of each one the claim depends on to the actor it names",
-    );
-  });
-
-  test("submit_verdict ties a session by a request that names the signed-in account, not just an account (fuj R1-n2)", () => {
     expect(flat(SUBMIT_VERDICT_DESCRIPTION)).toContain(
-      "a cited request made with it that names the signed-in account",
+      "verdict is 'valid' when the cited proxy requests exist, show what is claimed, and tie the session of each one the claim depends on to the actor it names",
     );
   });
 
-  test("the default persona ties the session by a cited request, and prefers couldn't check only when it could not look", () => {
+  test("submit_verdict ties a session by a cited identity request, never a login, an owner or an account the request names (Follow-ups M, item 2)", () => {
+    const verdict = flat(SUBMIT_VERDICT_DESCRIPTION);
+    expect(verdict).toContain(
+      "a cited identity request, sent with the same session value to the app's identity endpoint, whose response names the signed-in account — never a login, an object's owner, or an endpoint that takes the account from the request",
+    );
+    expect(verdict).toContain(
+      "a claim about no account needs requests that carry no credentials",
+    );
+    expect(verdict).toContain(
+      "or a request a claim about no account depends on carries credentials",
+    );
+  });
+
+  test("the default persona ties the session by its cited identity request where the claim depends on it, and prefers couldn't check only when it could not look", () => {
     const persona =
       BUILT_IN_AGENTS.find((agent) => agent.role === "triager")?.persona ?? "";
-    expect(persona).toContain(
-      "tied to that actor by a cited login\nor another cited request",
+    expect(flat(persona)).toContain(
+      "when the claim depends on whose session sent it (its cookie, token or headers, tied to that actor by its cited identity request)",
     );
+    expect(persona).not.toContain("login");
     expect(persona).toContain(
       "Between dismissed and couldn't check when you\ncould not look, choose couldn't check.",
+    );
+  });
+});
+
+describe("one text says which sessions need a tie, for the observation triager, the report triager and the report reviewer (Follow-ups M, item 2)", () => {
+  const rule = flat(SESSION_TIE_RULE);
+
+  test("it is in both triage stages' system prompt and the reviewer's, word for word, and the report triage message points to it", () => {
+    expect(TRIAGER_PROTOCOL).toContain(SESSION_TIE_RULE);
+    expect(REPORT_REVIEWER_PROTOCOL).toContain(SESSION_TIE_RULE);
+    const message = reportTriageMessage({
+      reportId: "rpt_1",
+      claim: "B reads A's invoice.",
+      impact: "",
+      limitations: "",
+      markers: new Map(),
+      markerResults: [],
+      citedRequests: ["6204"],
+    });
+    expect(flat(message)).toContain(
+      "Which sessions need a tie, and how, is WHOSE SESSION SENT IT in your instructions, exactly as for an observation: only a session the claim's conclusion depends on, through its cited identity request. A cited request that only gives context needs none.",
+    );
+  });
+
+  test("a claim across accounts ties both sides; one account's claim ties its one session; context ties none", () => {
+    expect(rule).toContain(
+      "A claim across accounts — one account reads, changes or deletes another's object, or acts in another's tenant: both sides depend on it, the request of the account that acts and the owner's control. Each session needs its tie.",
+    );
+    expect(rule).toContain(
+      "A claim about one account — it does to its own object, or with its role, what it should not: that one session.",
+    );
+    expect(rule).toContain(
+      "A cited request that only gives context, such as a listing used to find an id: no tie.",
+    );
+  });
+
+  test("a claim about no account is checked for carrying no credentials", () => {
+    expect(rule).toContain(
+      "A claim about no account — anyone without a session can do it: there is no session to tie. Check instead that each request it depends on carries no credentials: no Cookie, Authorization or other session header. One that carries them does not show it.",
+    );
+  });
+
+  test("an identity request ties a session by the same value and the signed-in account; one that takes the account from the request ties nothing; logins and owners tie nothing", () => {
+    expect(rule).toContain(
+      "tie it through its identity request: a cited request sent with the same session value to the app's identity endpoint, whose response names the signed-in account.",
+    );
+    expect(rule).toContain(
+      "An identity request ties nothing when the endpoint takes the account from the request — a query parameter, a path segment, a body field or a header naming an account — rather than from the session alone.",
+    );
+    expect(rule).toContain(
+      "A login ties no session, and neither does an object's owner in a response: it names whose object was read, not who read it.",
+    );
+  });
+
+  test("the reviewer returns what the rule leaves untied", () => {
+    expect(flat(REPORT_REVIEWER_PROTOCOL)).toContain(
+      "A session the claim depends on that no cited request ties to its actor, or a request a claim about no account depends on that carries credentials, is a claim not supported: return it, naming the request.",
     );
   });
 });
