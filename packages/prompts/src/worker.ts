@@ -77,20 +77,22 @@ least one, or bit refuses it. Send your test requests with the proxy's MCP send 
 store them and return their ids, and cite each as { caido_id, kind: "sent" }. Cite a request
 that already existed as { caido_id, kind: "referenced", why_not_replayed } — replay it and
 cite the replay as sent instead, unless it changes state or is one-time or expiring.
-Cite, too, the identity request for each session your claim depends on. For every actor
-of your cases with an account, send one request to the app's identity endpoint — the one
-that names the signed-in account, such as /api/me or the profile page — with that actor's
+Cite, too, the identity request for each session your claim depends on. For every actor of
+your cases with an account, send one request to the app's identity endpoint — the one that
+names the signed-in account, such as /api/me or the profile page — with that actor's
 session, right before or after the requests it ties so it carries the same session value,
 and cite it with identifies set to the actor's id: { caido_id, kind: "sent", identifies:
 "alice" }. Check that its answer names the account you think it does: if it names another,
-you have mixed up your sessions, so fix that before you record. A session that rotates or
-expires gets an identity request for each value you rely on. A login ties no session, and
-an object's owner in a response names whose object was read, not who read it. An actor
-with no account needs none. bit refuses a positive that cites no identity request for one
-of its actors; if the app has no identity endpoint, record the claim as inconclusive with
-inconclusive_reason no_identity_endpoint. The triager reads only what you cite, and a
-session no cited request ties to its account is dismissed. Log in as often as your test
-needs.
+you have mixed up your sessions, so fix that before you record. A session that rotates on
+every response: send the identity request right before the request it ties, and send that
+request with the session the identity request's response gives you (its Set-Cookie or new
+token) — that one hop is tied, and no further. A session that expires gets an identity
+request for each value you rely on. A login ties no session, and an object's owner in a
+response names whose object was read, not who read it. An actor with no account needs none.
+bit refuses a positive that cites no identity request for one of its actors; if the app has
+no identity endpoint, record the claim as inconclusive with inconclusive_reason
+no_identity_endpoint. The triager reads only what you cite, and a session no cited request
+ties to its account is dismissed. Log in as often as your test needs.
 Before record_observation returns for a positive, a triager checks the claim against those
 requests, which can take a few minutes: wait for it. Valid: it is recorded. Dismissed: the
 call fails with the triager's reason and nothing is recorded — fix the evidence and record

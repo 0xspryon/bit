@@ -261,7 +261,10 @@ describe("each session in the cited requests is tied to its account by what is c
   test("submit_verdict ties a session by a cited identity request, never a login, an owner or an account the request names (Follow-ups M, item 2)", () => {
     const verdict = flat(SUBMIT_VERDICT_DESCRIPTION);
     expect(verdict).toContain(
-      "a cited identity request, sent with the same session value to the app's identity endpoint, whose response names the signed-in account — never a login, an object's owner, or an endpoint that takes the account from the request",
+      "a cited identity request, sent with the same session value to the app's identity endpoint, whose response names the signed-in account",
+    );
+    expect(verdict).toContain(
+      "— never a login, an object's owner, or an endpoint that takes the account from the request",
     );
     expect(verdict).toContain(
       "a claim about no account needs requests that carry no credentials",
@@ -350,11 +353,37 @@ describe("a session the worker did not open, a rotating or expiring session: one
     );
   });
 
-  test("a session that rotates or expires gets an identity request for each value relied on, with no chain of logins", () => {
+  test("a session that expires gets an identity request for each value relied on, with no chain of logins", () => {
     const worker = WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ");
     expect(worker).toContain(
-      "A session that rotates or expires gets an identity request for each value you rely on.",
+      "A session that expires gets an identity request for each value you rely on.",
     );
     expect(worker).not.toContain("rotated since its login");
+  });
+});
+
+describe("a session that rotates on every response is tied one hop from its identity request, and no further (Follow-ups M, item 8; F-M1)", () => {
+  const hop =
+    "A session that rotates is tied one hop further, and only one: when the identity request's own response sets a new session value, a request carrying that new value is tied to the account the response names. A value set by any other response — a later one, or the claimed request's own — ties nothing, and neither does a chain of them.";
+
+  test("the one text says it once, so both triage stages and the reviewer read the same hop", () => {
+    const rule = flat(SESSION_TIE_RULE);
+    expect(rule).toContain(hop);
+    expect(rule.split("one hop further").length - 1).toBe(1);
+    for (const prompt of [TRIAGER_PROTOCOL, REPORT_REVIEWER_PROTOCOL])
+      expect(flat(prompt)).toContain(hop);
+  });
+
+  test("submit_verdict names the one value the identity request's response sets", () => {
+    expect(flat(SUBMIT_VERDICT_DESCRIPTION)).toContain(
+      "whose response names the signed-in account (for a session that rotates, also the one value that response itself sets, and no further)",
+    );
+  });
+
+  test("the worker sends the identity request right before the request it ties and uses the session its response gives", () => {
+    const worker = WORKER_CITATIONS_PROTOCOL.replace(/\s+/g, " ");
+    expect(worker).toContain(
+      "A session that rotates on every response: send the identity request right before the request it ties, and send that request with the session the identity request's response gives you (its Set-Cookie or new token) — that one hop is tied, and no further.",
+    );
   });
 });
