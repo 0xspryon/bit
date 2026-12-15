@@ -39,6 +39,8 @@ import {
   TRIAGE_STRIKES_REFUSAL,
   TRIAGE_VALID_DETAIL,
   triageDismissedDetail,
+  ambiguousIdentityActorRefusal,
+  identityGaps,
   noIdentityRequestRefusal,
   triagePendingDetail,
   unknownIdentityActorRefusal,
@@ -478,6 +480,75 @@ describe("record_observation: a positive cites what it rests on", () => {
         requests: [{ caidoId: "7001", identifies: "attacker" }],
       }),
     ).toBeUndefined();
+  });
+
+  test("a mark covers the account it identifies, not every case's actor of that id; an id that acts as two accounts cannot be marked (encv R1-L1)", () => {
+    // Two cases, two different accounts behind one actor id: one mark cannot tie both.
+    const twoAccounts = [
+      { actors: [{ id: "attacker", account: "alice" }] },
+      { actors: [{ id: "attacker", account: "bob" }] },
+    ];
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: twoAccounts,
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBe(
+      ambiguousIdentityActorRefusal([
+        { id: "attacker", accounts: ["alice", "bob"] },
+      ]),
+    );
+    // Refused on any outcome, as a mark naming no actor is.
+    expect(
+      identityProblem({
+        outcome: "negative",
+        cases: twoAccounts,
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toContain("acts as alice and bob");
+    // Distinct ids, one identity request each: covered.
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: [
+          { actors: [{ id: "attacker_alice", account: "alice" }] },
+          { actors: [{ id: "attacker_bob", account: "bob" }] },
+        ],
+        requests: [
+          { caidoId: "7001", identifies: "attacker_alice" },
+          { caidoId: "7002", identifies: "attacker_bob" },
+        ],
+      }),
+    ).toBeUndefined();
+    // A mark on alice's actor does not cover bob's under another id.
+    expect(
+      identityProblem({
+        outcome: "positive",
+        cases: [
+          { actors: [{ id: "attacker", account: "alice" }] },
+          { actors: [{ id: "other", account: "bob" }] },
+        ],
+        requests: [{ caidoId: "7001", identifies: "attacker" }],
+      }),
+    ).toBe(noIdentityRequestRefusal([{ id: "other", account: "bob" }]));
+    // The report side: a mark whose account is known covers by account only.
+    expect(
+      identityGaps(
+        [
+          { id: "attacker", account: "alice" },
+          { id: "attacker", account: "bob" },
+        ],
+        [{ caidoId: "7001", actorId: "attacker", account: "alice" }],
+      ),
+    ).toEqual([{ id: "attacker", account: "bob" }]);
+    // One whose account bit cannot tell covers the id it names.
+    expect(
+      identityGaps(
+        [{ id: "attacker", account: "alice" }],
+        [{ caidoId: "7001", actorId: "attacker", account: null }],
+      ),
+    ).toEqual([]);
   });
 });
 

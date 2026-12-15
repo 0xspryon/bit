@@ -66,6 +66,8 @@ import {
   InconclusiveReason,
   inconclusiveReasonLines,
   NO_CITED_REQUEST_REFUSAL,
+  ambiguousIdentityActorRefusal,
+  ambiguousIdentityActors,
   identityGaps,
   noIdentityRequestRefusal,
   triageDismissedDetail,
@@ -228,7 +230,8 @@ export const NO_ASSET_LINK_REFUSAL =
 
 /**
  * What is wrong with an observation's identity requests (Follow-ups M; operator,
- * 2026-12-15), or `undefined`: a mark naming no actor of its cases, on any outcome; and, on
+ * 2026-12-15), or `undefined`: a mark naming no actor of its cases, or one naming an actor
+ * that acts as several accounts across them (encv R1-L1), on any outcome; and, on
  * a positive, an authenticated actor no cited request is marked as the identity request for
  * ({@link identityGaps}).
  */
@@ -270,6 +273,10 @@ export const identityProblem = (input: {
     ),
   ];
   if (unknown.length > 0) return unknownIdentityActorRefusal(unknown, ids);
+  const ambiguous = ambiguousIdentityActors(actors, [
+    ...new Set(marks.map((mark) => mark.actorId)),
+  ]);
+  if (ambiguous.length > 0) return ambiguousIdentityActorRefusal(ambiguous);
   if (input.outcome !== "positive") return undefined;
   const gaps = identityGaps(actors, marks);
   return gaps.length === 0 ? undefined : noIdentityRequestRefusal(gaps);
