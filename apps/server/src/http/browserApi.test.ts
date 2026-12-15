@@ -8125,7 +8125,7 @@ describe("a target's assets", () => {
     // "Nothing found yet" is a fact, and it is a different fact from "could not read".
     // Nothing was seeded here, so a resolver handing back `acme-corp`'s entry would show
     // three rows.
-    expect(response.body).toEqual({ assets: [] });
+    expect(response.body).toEqual({ assets: [], members: [] });
   });
 
   test("an unknown target is refused rather than answered empty", async () => {

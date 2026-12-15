@@ -1168,6 +1168,11 @@ export type ResumeIntentDraft = typeof ResumeIntentDraft.Type;
 export const ObservationDimensionView = Schema.Struct({
   address: Schema.String,
   text: Schema.String,
+  /**
+   * The node it is about (fun, R1-L7): a member's path (`shop.test:8080 cookie: session`)
+   * or any node's. Absent for a plain sentence.
+   */
+  about: Schema.optionalKey(Schema.String),
 });
 export type ObservationDimensionView = typeof ObservationDimensionView.Type;
 

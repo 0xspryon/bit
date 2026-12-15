@@ -1470,7 +1470,7 @@ export class FakeServer implements ServerClient {
    * is a fact a screen has to render differently from "not read yet".
    */
   onAssets: (baseUrl: string, targetId: string) => Answer<"assets"> = () =>
-    ok({ assets: [] });
+    ok({ assets: [], members: [] });
 
   /**
    * The scope read. Nothing authored, so `promptBlock` is null.

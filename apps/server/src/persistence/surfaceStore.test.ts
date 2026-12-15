@@ -3935,3 +3935,49 @@ describe("a member the response returned is not one the request carried (fun, R1
     ]);
   });
 });
+
+describe("the Assets screen's members (fun, R1-L7)", () => {
+  test("each member under its host or its operation's assets, with its observations and the questions about it", async () => {
+    const read = await withSeeded((store) =>
+      Effect.gen(function* () {
+        yield* store.recordObservation(
+          CALLER,
+          multiCaseInput({
+            operationId: "obs-asset-members",
+            assets: [
+              {
+                url: `${BASE}/api/me?ref=abc`,
+                method: "GET",
+                relation: "tested",
+                members: ["query: ref", "cookie: session"],
+              },
+            ],
+            untestedDimensions: [
+              { question: "Is ref an encoded id?", about: "query: ref" },
+              {
+                question: "Does session carry a role?",
+                about: "cookie: session",
+              },
+              "Is there a rate limit?",
+            ],
+          }),
+        );
+        const assets = yield* store.assetsWithScope(TARGET);
+        return {
+          members: yield* store.assetMembers(TARGET),
+          endpoint: assets.find((entry) => entry.asset.method === "GET")?.asset
+            .id,
+        };
+      }),
+    );
+    expect(
+      read.members.map(
+        (member) =>
+          `${member.on} ${member.hostKey} ${member.key} [${member.assetIds.join(",")}] ${String(member.observations)}/${String(member.questions)} ${member.path}`,
+      ),
+    ).toEqual([
+      "host shop.test:8080 cookie: session [] 1/1 shop.test:8080 cookie: session",
+      `operation shop.test:8080 query: ref [${read.endpoint ?? "?"}] 1/1 GET shop.test:8080/api/me query: ref`,
+    ]);
+  });
+});

@@ -308,3 +308,69 @@ describe("a row's dimension reads as its words (bug-forge C1 fix 1, L5)", () => 
     );
   });
 });
+
+describe("a question's node is shown with it (fun, R1-L7)", () => {
+  test("a row's dimension names the node it is about, and so does its choice in the New intent form", async () => {
+    const address = "obs_000005_att_1#u2";
+    const fake = new FakeServer();
+    const goal = goalView({ goalId: "goal_1", status: "running" });
+    fake.onGoals = () => ok({ goals: [goal] });
+    fake.onGoal = () => ok(goal);
+    fake.onIntents = () =>
+      ok({
+        intents: [
+          intentView({
+            intentId: "i-dim",
+            question: "Does the admin page accept an account from the body?",
+            anchoredTo: ["obs_000005_att_1"],
+            addressesDimension: address,
+          }),
+        ],
+      });
+    fake.onGoalObservations = () =>
+      ok({
+        observations: [
+          {
+            observationId: "obs_000005_att_1",
+            intentId: "i-other",
+            testedClaim: "The summary route checks the account.",
+            resultLine: null,
+            outcome: "negative",
+            untestedDimensions: [
+              { address: "obs_000005_att_1#u1", text: "rate limits" },
+              {
+                address,
+                text: "access rules",
+                about: "GET app.acme.test:443/admin body: account",
+              },
+            ],
+            attemptId: "att_1",
+            assets: [],
+          },
+        ],
+      });
+    const app = new App(fake, new FakeCountdown());
+    app.password = "correct-horse";
+    await app.connect();
+    app.openTarget("acme-corp");
+    await settle();
+    app.openGoal("goal_1", "intents");
+    await settle();
+    mounted.push(mountInto(Target, { app }));
+    await settle();
+    await settle();
+    await settle();
+    const anchor = document.querySelector('tr[data-intent="i-dim"] .anchor');
+    expect(text(anchor)).toBe(
+      "obs_000005 · access rules · about GET app.acme.test:443/admin body: account",
+    );
+    app.openIntentForm();
+    await settle();
+    const options = [
+      ...document.querySelectorAll("#intent-dimension option"),
+    ].map((option) => text(option));
+    expect(options.join(" | ")).toBe(
+      "None in particular | rate limits | access rules — about GET app.acme.test:443/admin body: account",
+    );
+  });
+});

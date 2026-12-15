@@ -36,6 +36,8 @@
     describeScopeEntry,
     describeScopeState,
     HOST_LABEL_REACH,
+    surfaceHostKeyOf,
+    type AssetMemberView,
     type AssetObservationView,
     type AssetView,
     type ScopeEntryView,
@@ -105,6 +107,37 @@
       .filter((part) => part !== "")
       .join(" · ");
   };
+
+  /**
+   * The member nodes under one host group (fun, R1-L7): the cookies and headers that hang
+   * on the host itself, matched by the host node's key of any of its rows.
+   */
+  const hostMembers = (rows: readonly AssetView[]): AssetMemberView[] => {
+    const keys = new Set(rows.map((asset) => surfaceHostKeyOf(asset)));
+    return app.assetMembers.filter(
+      (member) => member.on === "host" && keys.has(member.hostKey),
+    );
+  };
+
+  /** The member nodes under one endpoint row: those of the operation it hangs on. */
+  const rowMembers = (asset: AssetView): AssetMemberView[] =>
+    app.assetMembers.filter(
+      (member) =>
+        member.on === "operation" && member.assetIds.includes(asset.assetId),
+    );
+
+  /** "2 questions · 1 observation", or "nothing recorded on it" for neither. */
+  const memberCounts = (member: AssetMemberView): string =>
+    [
+      member.questions === 0
+        ? ""
+        : `${String(member.questions)} ${member.questions === 1 ? "question" : "questions"}`,
+      member.observations === 0
+        ? ""
+        : `${String(member.observations)} ${member.observations === 1 ? "observation" : "observations"}`,
+    ]
+      .filter((part) => part !== "")
+      .join(" · ") || "nothing recorded on it";
 
   /**
    * The entry field, so the empty state's buttons can reach it. `undefined` while the Add
@@ -445,6 +478,7 @@
 
         <div class="groups">
           {#each groups as group (group.host)}
+            {@const onHost = hostMembers(group.rows)}
             <section class="group">
               <header class={["host", chipOf(group.scope)]}>
                 <span class="host-name mono">{group.host}</span>
@@ -511,9 +545,13 @@
                   </Button>
                 {/if}
               </header>
+              {#if onHost.length > 0}
+                {@render members(onHost, "host-members")}
+              {/if}
 
               <ul class="rows">
                 {#each group.rows as asset (asset.assetId)}
+                  {@const onRow = rowMembers(asset)}
                   <li class="row">
                     <span class="what mono">{rowLabel(asset)}</span>
                     <span class="kind">{asset.kind}</span>
@@ -565,6 +603,9 @@
                              alone, not the host it sits under. -->
                         <span class="reach">{ASSET_LABEL_REACH}</span>
                       </span>
+                    {/if}
+                    {#if onRow.length > 0}
+                      {@render members(onRow, "")}
                     {/if}
                     {#if asset.observations.length > 0}
                       {@const all = allObservations.has(asset.assetId)}
@@ -1024,6 +1065,25 @@
   subject nothing covers is "not covered". There is deliberately no count of the assets
   affected and no promise of an undo, because no contract carries either.
 -->
+<!-- The member nodes on a host or an endpoint (fun, R1-L7): the named things its requests
+     carry or its responses return, each by the path a question's "about" names, with what
+     is recorded on it. The observations block's own layout. -->
+{#snippet members(list: readonly AssetMemberView[], extra: string)}
+  <div class={["observed", "members", extra]}>
+    <span class="observed-head"
+      >{list.length === 1 ? "1 member" : `${String(list.length)} members`}</span
+    >
+    <ul class="observed-list">
+      {#each list as member (member.path)}
+        <li class="observed-row">
+          <span class="obs mono" title={member.path}>{member.key}</span>
+          <span class="rel">{memberCounts(member)}</span>
+        </li>
+      {/each}
+    </ul>
+  </div>
+{/snippet}
+
 {#snippet removeConsequences(entry: ScopeEntryView)}
   <p class="lead">
     {#if entry.effect === "in"}
@@ -1281,6 +1341,10 @@
     gap: 4px;
     min-width: 0;
     font-size: 12px;
+  }
+  /* The members on a host: under its header, in from the edge as a row's are. */
+  .host-members {
+    padding: 4px 12px 0;
   }
   .observed-head,
   .observed-more {

@@ -15238,6 +15238,7 @@ const makeStore = Effect.fnUntraced(function* () {
     ...constraintOperations,
     surfaceNodeOrder: surfaceOperations.surfaceNodeOrder,
     surfaceTree: surfaceOperations.surfaceTree,
+    assetMembers: surfaceOperations.assetMembers,
     resolveSurfacePath: surfaceOperations.resolveSurfacePath,
     surfaceLinksForGoal: surfaceOperations.surfaceLinksForGoal,
     resolveSurfaceNodes: surfaceOperations.resolveSurfaceNodes,

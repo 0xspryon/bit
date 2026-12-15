@@ -3605,7 +3605,7 @@ const fleetHandlers = HttpApiBuilder.group(
         // `assetsWithScope` is the one read that implements the D5 ladder, and it already
         // filters to this target. A handler that read the assets and the scope separately
         // and joined them here would be a second implementation of the ladder.
-        const { assets, linked } = yield* withTargetStore(
+        const { assets, linked, members } = yield* withTargetStore(
           stores,
           row.targetId,
           (store) =>
@@ -3613,12 +3613,15 @@ const fleetHandlers = HttpApiBuilder.group(
               assets: store.assetsWithScope(row.targetId),
               // Each asset's observations (goal port G1).
               linked: store.assetObservations(row.targetId),
+              // The member nodes, under their host or operation (fun, R1-L7).
+              members: store.assetMembers(row.targetId),
             }),
         ).pipe(Effect.orDie);
         return {
           assets: assets.map((entry) =>
             assetView(entry.asset, entry.scope, linked.get(entry.asset.id)),
           ),
+          members,
         };
       }),
 
@@ -4931,7 +4934,21 @@ const fleetHandlers = HttpApiBuilder.group(
             const lists = yield* Effect.forEach(intents, (intent) =>
               store.observationsForIntent(intent.intentId),
             );
-            return lists.flat().sort((a, b) => a.sequence - b.sequence);
+            // The node each dimension is about (fun, R1-L7), by its address.
+            const about = new Map(
+              (yield* store.dimensionsForGoal(params.goalId)).flatMap(
+                (dimension) =>
+                  dimension.about === undefined
+                    ? []
+                    : [[dimension.address, dimension.about] as const],
+              ),
+            );
+            return {
+              observations: lists
+                .flat()
+                .sort((a, b) => a.sequence - b.sequence),
+              about,
+            };
           }),
         ).pipe(Effect.orDie);
         if (found === undefined) {
@@ -4942,28 +4959,34 @@ const fleetHandlers = HttpApiBuilder.group(
           });
         }
         return {
-          observations: found.map((observation): GoalObservationView => ({
-            observationId: observation.observationId,
-            intentId: observation.provenance.intentId,
-            testedClaim: observation.testedClaim,
-            resultLine: observation.resultLine,
-            outcome: observation.outcome,
-            ...(observation.inconclusiveReason === undefined
-              ? {}
-              : { inconclusiveReason: observation.inconclusiveReason }),
-            untestedDimensions: dimensionsOf(observation).map((entry) => ({
-              address: entry.address,
-              text: entry.dimension,
-            })),
-            attemptId: observation.provenance.attemptId,
-            assets: observation.assets ?? [],
-            ...((observation.requests ?? []).length === 0
-              ? {}
-              : { requests: observation.requests ?? [] }),
-            ...(observation.triage === undefined
-              ? {}
-              : { triage: observation.triage }),
-          })),
+          observations: found.observations.map(
+            (observation): GoalObservationView => ({
+              observationId: observation.observationId,
+              intentId: observation.provenance.intentId,
+              testedClaim: observation.testedClaim,
+              resultLine: observation.resultLine,
+              outcome: observation.outcome,
+              ...(observation.inconclusiveReason === undefined
+                ? {}
+                : { inconclusiveReason: observation.inconclusiveReason }),
+              untestedDimensions: dimensionsOf(observation).map((entry) => {
+                const about = found.about.get(entry.address);
+                return {
+                  address: entry.address,
+                  text: entry.dimension,
+                  ...(about === undefined ? {} : { about }),
+                };
+              }),
+              attemptId: observation.provenance.attemptId,
+              assets: observation.assets ?? [],
+              ...((observation.requests ?? []).length === 0
+                ? {}
+                : { requests: observation.requests ?? [] }),
+              ...(observation.triage === undefined
+                ? {}
+                : { triage: observation.triage }),
+            }),
+          ),
         };
       }),
 

@@ -36,6 +36,7 @@ import {
   MODEL_OPTION_DEFAULT_CHOICE,
   modelOptionDescriptors,
   SCOPE_IMPORT_MAX_LINKS,
+  type AssetMemberView,
   type AssetView,
   type RunStopped,
   type AttemptNarration,
@@ -1008,6 +1009,11 @@ export class App {
    * and never what was read.
    */
   assets = $state<AssetView[]>([]);
+  /**
+   * The open target's member nodes (fun, R1-L7), read with {@link assets} and kept with
+   * them: each lists under the host or the endpoint rows it hangs on.
+   */
+  assetMembers = $state<AssetMemberView[]>([]);
   /** Which target {@link assets} were read for. Empty until the first answer. */
   assetsTargetId = $state("");
   assetsState = $state<AssetsState>("idle");
@@ -2871,6 +2877,7 @@ export class App {
    */
   #clearEstate() {
     this.assets = [];
+    this.assetMembers = [];
     this.assetsTargetId = "";
     this.assetsState = "idle";
     this.assetsDetail = "";
@@ -3118,6 +3125,7 @@ export class App {
     if (this.viewTargetId !== id) return;
     if (this.assetsTargetId !== id) {
       this.assets = [];
+      this.assetMembers = [];
       this.assetsTargetId = id;
     }
     this.assetsState = "loading";
@@ -3144,6 +3152,7 @@ export class App {
       return;
     }
     this.assets = call.value.assets.map((asset) => ({ ...asset }));
+    this.assetMembers = [...call.value.members];
     this.assetsState = "ready";
   }
 
