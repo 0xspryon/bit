@@ -518,11 +518,24 @@ const pillProblems = (
   }
   if (pill.thinking === null) return [];
   const levels = model?.optionDescriptors?.[0]?.options.map((each) => each.id);
+  /*
+   * A stored pill whose level the model no longer offers (fun, R1-L6) — the harness now
+   * says otherwise, or a level was saved while it was down — is kept with a warning, as an
+   * instance taken out of the configuration is (D3): its runs go without a level, and the
+   * operator reads that where they set it, not in a server log. A level set in this save
+   * must be one the model offers.
+   */
+  const unchanged =
+    previous !== undefined && samePill(normalizedPill(previous), pill);
+  const kept = unchanged
+    ? `; it is kept, and runs on it go without a thinking level until it is changed`
+    : "";
   if (levels === undefined || levels.length === 0) {
     return [
       {
         path,
-        message: `${name} sets the thinking level ${quoted(pill.thinking)}, but ${quoted(modelId)} offers no thinking levels.`,
+        message: `${name} sets the thinking level ${quoted(pill.thinking)}, but ${quoted(modelId)} offers no thinking levels${kept}.`,
+        ...(unchanged ? { warning: true } : {}),
       },
     ];
   }
@@ -531,7 +544,8 @@ const pillProblems = (
     : [
         {
           path,
-          message: `${name} sets the thinking level ${quoted(pill.thinking)}, which ${quoted(modelId)} does not offer (it offers ${levels.slice(0, 8).join(", ")}${levels.length > 8 ? ", …" : ""}).`,
+          message: `${name} sets the thinking level ${quoted(pill.thinking)}, which ${quoted(modelId)} does not offer (it offers ${levels.slice(0, 8).join(", ")}${levels.length > 8 ? ", …" : ""})${kept}.`,
+          ...(unchanged ? { warning: true } : {}),
         },
       ];
 };

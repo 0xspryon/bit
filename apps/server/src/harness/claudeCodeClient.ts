@@ -133,6 +133,7 @@ import {
   type EffortLevel,
   type HookCallbackMatcher,
   type McpServerConfig,
+  type ModelInfo,
   type Options,
   type Query,
   type SDKMessage,
@@ -145,6 +146,7 @@ import {
   Deferred,
   Effect,
   Layer,
+  Option,
   Queue,
   Redacted,
   Semaphore,
@@ -355,6 +357,50 @@ export const CLAUDE_CODE_MODELS: readonly HarnessModelView[] = [
   { id: "claude-sonnet-4-5" },
   { id: "claude-haiku-4-5" },
 ];
+
+/** How long an instance's start waits for the CLI's model list. */
+const SUPPORTED_MODELS_TIMEOUT = Duration.seconds(20);
+
+const EFFORT_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
+  CLAUDE_CODE_EFFORT.options.map((choice) => [choice.id, choice.label]),
+);
+
+/**
+ * The effort descriptor one model id carries, by what the CLI itself said
+ * (`supportedModels()`, fun R1-L6): the levels of the row that names it — by its value, the
+ * id it resolves to (`opus` → `claude-opus-5-5`), or a dated spelling of it
+ * (`claude-haiku-4-5-20251001`) — or none, when that row takes no effort or no row names it
+ * (a model this CLI does not know is not one it would send an effort for). A level this
+ * build does not know is left out, since it could not be sent.
+ */
+export const claudeCodeEffortDescriptor = (
+  id: string,
+  rows: readonly ModelInfo[],
+): ModelOptionDescriptor | undefined => {
+  const dated = (value: string): boolean =>
+    value.startsWith(`${id}-`) && /^\d{8}$/u.test(value.slice(id.length + 1));
+  const row =
+    rows.find((each) => each.value === id) ??
+    rows.find((each) => each.resolvedModel === id) ??
+    rows.find((each) => dated(each.value));
+  if (row === undefined || row.supportsEffort !== true) return undefined;
+  const levels = (row.supportedEffortLevels ?? []).filter(
+    (level) => EFFORT_LABELS[level] !== undefined,
+  );
+  if (levels.length === 0) return undefined;
+  return {
+    ...CLAUDE_CODE_EFFORT,
+    options: [
+      ...CLAUDE_CODE_EFFORT.options.filter(
+        (choice) => choice.id === MODEL_OPTION_DEFAULT_CHOICE,
+      ),
+      ...levels.map((level) => ({
+        id: level,
+        label: EFFORT_LABELS[level] ?? level,
+      })),
+    ],
+  };
+};
 
 /**
  * The provider every Claude Code model runs on.
@@ -569,7 +615,49 @@ export interface ClaudeCodeSdk {
   readonly sessionDirectory?: (
     sessionId: string,
   ) => Promise<TranscriptDirectory>;
+  /**
+   * The models the CLI knows, with which take an effort level and which levels (fun, R1-L6):
+   * `supportedModels()` of a session that is started and never sent a message, so no model
+   * is called. Read once per instance, at its start ({@link claudeCodeEffortDescriptor}).
+   * Absent (a test's own SDK): bit's written list ({@link CLAUDE_CODE_MODELS}) says.
+   */
+  readonly supportedModels?: (
+    env: Record<string, string | undefined> | undefined,
+  ) => Promise<readonly ModelInfo[]>;
 }
+
+/**
+ * `supportedModels()` of a CLI started with a prompt stream that never yields: it answers
+ * the control request and is closed, and no message, so no model call, is ever sent. With
+ * the user's settings only (an instance's model mapping lives there), and bit's own settings
+ * out of its environment, as a session's.
+ */
+const sdkSupportedModels = async (
+  env: Record<string, string | undefined> | undefined,
+): Promise<readonly ModelInfo[]> => {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const silent: AsyncIterable<SDKUserMessage> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => held.then(() => ({ done: true as const, value: undefined })),
+    }),
+  };
+  const probe = sdkQuery({
+    prompt: silent,
+    options: {
+      env: agentEnvironment(env ?? process.env),
+      settingSources: ["user"],
+    },
+  });
+  try {
+    return await probe.supportedModels();
+  } finally {
+    release();
+    probe.close();
+  }
+};
 
 /** The real SDK. The default, and the only thing the server passes. */
 export const liveClaudeCodeSdk: ClaudeCodeSdk = {
@@ -590,6 +678,7 @@ export const liveClaudeCodeSdk: ClaudeCodeSdk = {
     sdkListSubagents(sessionId, dir === undefined ? {} : { dir }),
   sessionDirectory: (sessionId) =>
     Promise.resolve(transcriptDirectory(defaultClaudeConfigDir(), sessionId)),
+  supportedModels: sdkSupportedModels,
 };
 
 /** The main thread's block being streamed. See {@link SessionRecord.streamed}. */
@@ -3982,12 +4071,47 @@ export const claudeCodeHarness = (
        */
       const version = yield* sdkClaudeCodeVersion;
 
+      /*
+       * Which models take an effort level, and which levels, as this instance's CLI says
+       * (fun, R1-L6): read once here, with no model call. A model the CLI says takes none
+       * gets no descriptor, so the settings refuse a level for it where the operator sets
+       * one. When the CLI cannot be asked, bit's written list stands and the instance says
+       * so on the picker.
+       */
+      const askModels = sdk.supportedModels;
+      const probed =
+        askModels === undefined
+          ? undefined
+          : yield* Effect.tryPromise(() => askModels(instanceEnvironment)).pipe(
+              Effect.timeout(SUPPORTED_MODELS_TIMEOUT),
+              Effect.tapCause((cause) =>
+                Effect.logWarning(
+                  "Claude Code did not list its models; the thinking levels offered are bit's written list",
+                  { instanceId: options.instanceId, cause },
+                ),
+              ),
+              Effect.option,
+            );
+      const efforted = (model: HarnessModelView): HarnessModelView => {
+        if (probed === undefined || Option.isNone(probed)) return model;
+        // The written descriptor gives way to what the CLI said.
+        const { optionDescriptors: written, ...rest } = model;
+        void written;
+        const effort = claudeCodeEffortDescriptor(model.id, probed.value);
+        return effort === undefined
+          ? rest
+          : { ...rest, optionDescriptors: [effort] };
+      };
+      const levelsNotice =
+        probed !== undefined && Option.isNone(probed)
+          ? "Claude Code did not say which of its models take a thinking level, so the levels offered are bit's own list, which may be out of date."
+          : undefined;
       const listed: readonly HarnessModelView[] = [
         catalogue.find((model) => model.id === defaultModel) ?? {
           id: defaultModel,
         },
         ...catalogue.filter((model) => model.id !== defaultModel),
-      ];
+      ].map(efforted);
       const instance: HarnessInstance = {
         instanceId:
           options.instanceId ?? defaultInstanceIdForDriver(CLAUDE_CODE_DRIVER),
@@ -3999,6 +4123,7 @@ export const claudeCodeHarness = (
         // mean starting one per process just to ask.
         auth: "unknown",
         defaultModel,
+        ...(levelsNotice === undefined ? {} : { notice: levelsNotice }),
         // The default first and never twice, so a caller that configured its own default
         // gets a pickable list rather than one that omits the model it will actually use.
         // A getter, so a provider's name a session has since reported is on each read: an

@@ -1179,6 +1179,24 @@ describe("pills over the goal port's instances: two Claude Code instances and Pi
     ]);
   });
 
+  test("a stored level its model does not offer is kept with a warning the settings show, not dropped in a log (fun, R1-L6)", () => {
+    const stored = withGoalAgent({
+      harness: "pi-zai",
+      model: "zai/glm-unlisted",
+      thinking: "high",
+    });
+    const read = messages(stored, stored);
+    expect(read.problems).toEqual([]);
+    expect(read.warnings.map((warning) => warning.message)).toEqual([
+      "The goal agent sets the thinking level 'high', but 'zai/glm-unlisted' offers no thinking levels; it is kept, and runs on it go without a thinking level until it is changed.",
+    ]);
+    // Changed in this save, it is refused as before.
+    expect(
+      messages(stored, withGoalAgent({ ...stored.goalAgent, thinking: "low" }))
+        .problems.length,
+    ).toBe(1);
+  });
+
   test("the server's default is the first configured instance, and while it is down a choice on it is kept with a warning (D4)", () => {
     expect(defaultPillInstance(catalogue.instances)?.instanceId).toBe(
       "claude-code",
