@@ -438,7 +438,11 @@ const observe = (
           ...(outcome === "positive" || caidoId !== undefined
             ? {
                 requests: [
-                  { caidoId: caidoId ?? "5012", kind: "sent" as const },
+                  {
+                    caidoId: caidoId ?? "5012",
+                    kind: "sent" as const,
+                    identifies: "fixed",
+                  },
                 ],
               }
             : {}),
@@ -1706,7 +1710,7 @@ describe("an observation its own attempt's result check contests is marked, not 
       multiCaseWireArgs({
         operation_id: op("obs"),
         tested_claim: "The limits route documents 30 a minute, per account.",
-        requests: [{ caido_id: "185", kind: "sent" }],
+        requests: [{ caido_id: "185", kind: "sent", identifies: "fixed" }],
       }),
     );
     expect(recorded.isError).toBe(false);
@@ -1816,7 +1820,7 @@ describe("an observation its own attempt's result check contests is marked, not 
       multiCaseWireArgs({
         operation_id: op("obs"),
         tested_claim: "The 31st request in a minute answers 429.",
-        requests: [{ caido_id: "230", kind: "sent" }],
+        requests: [{ caido_id: "230", kind: "sent", identifies: "fixed" }],
       }),
     );
     const laterId = String(more.data["observation_id"]);
@@ -1861,7 +1865,7 @@ describe("an observation its own attempt's result check contests is marked, not 
         multiCaseWireArgs({
           operation_id: op("obs"),
           tested_claim: claim,
-          requests: [{ caido_id: "185", kind: "sent" }],
+          requests: [{ caido_id: "185", kind: "sent", identifies: "fixed" }],
         }),
       );
       expect(recorded.isError).toBe(false);
@@ -1977,7 +1981,7 @@ describe("the contested mark looks up the session's later attempts (F5 review 2,
         multiCaseWireArgs({
           operation_id: op("obs"),
           tested_claim: claim,
-          requests: [{ caido_id: "185", kind: "sent" }],
+          requests: [{ caido_id: "185", kind: "sent", identifies: "fixed" }],
         }),
       );
     // Attempt 1: a valid positive over request 185, then a pause.
@@ -2055,7 +2059,7 @@ describe("the contested mark looks up the session's later attempts (F5 review 2,
         multiCaseWireArgs({
           operation_id: op("obs"),
           tested_claim: claim,
-          requests: [{ caido_id: "185", kind: "sent" }],
+          requests: [{ caido_id: "185", kind: "sent", identifies: "fixed" }],
         }),
       );
       expect(recorded.isError).toBe(false);
@@ -2381,7 +2385,7 @@ describe("what the triage of a result is held to", () => {
       "record_observation",
       multiCaseWireArgs({
         operation_id: op("obs"),
-        requests: [{ caido_id: "5012", kind: "sent" }],
+        requests: [{ caido_id: "5012", kind: "sent", identifies: "fixed" }],
       }),
     );
     expect(recorded.isError).toBe(false);
@@ -2464,7 +2468,7 @@ describe("what the triage of a result is held to", () => {
       multiCaseWireArgs({
         operation_id: op("obs"),
         tested_claim: "The export held account B's rows.",
-        requests: [{ caido_id: "5012", kind: "sent" }],
+        requests: [{ caido_id: "5012", kind: "sent", identifies: "fixed" }],
       }),
     );
     expect(again.isError).toBe(false);
@@ -2499,7 +2503,7 @@ describe("what the triage of a result is held to", () => {
         multiCaseWireArgs({
           operation_id: op("obs"),
           tested_claim: `Fact check confirmed: ${statement}`,
-          requests: [{ caido_id: "5012", kind: "sent" }],
+          requests: [{ caido_id: "5012", kind: "sent", identifies: "fixed" }],
         }),
       );
       expect(String(dismissed.data["detail"])).toContain(
@@ -2541,7 +2545,7 @@ describe("what the triage of a result is held to", () => {
       "record_observation",
       multiCaseWireArgs({
         operation_id: op("obs"),
-        requests: [{ caido_id: "5012", kind: "sent" }],
+        requests: [{ caido_id: "5012", kind: "sent", identifies: "fixed" }],
       }),
     );
     script.push(pending);

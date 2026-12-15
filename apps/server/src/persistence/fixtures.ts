@@ -211,8 +211,12 @@ export const multiCaseWireArgs = (
   assets: [
     { url: "http://127.0.0.1:9/login", method: "POST", relation: "tested" },
   ],
-  // A positive must cite a stored request over MCP (findings loop F4): the one it sent.
-  requests: [{ caido_id: "5010", kind: "sent" }],
+  // A positive must cite a stored request over MCP (findings loop F4): the one it sent,
+  // and the identity request of its one actor with an account (Follow-ups M).
+  requests: [
+    { caido_id: "5010", kind: "sent" },
+    { caido_id: "5020", kind: "sent", identifies: "fixed" },
+  ],
   ...overrides,
 });
 

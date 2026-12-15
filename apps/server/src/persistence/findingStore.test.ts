@@ -124,9 +124,11 @@ const positive = (operationId: string, caidoIds: readonly string[]) =>
   multiCaseInput({
     operationId,
     outcome: "positive",
-    requests: caidoIds.map((caidoId) => ({
+    // The first is the identity request for the fixture's authenticated actor (Follow-ups M).
+    requests: caidoIds.map((caidoId, index) => ({
       caidoId,
       kind: "sent" as const,
+      ...(index === 0 ? { identifies: "fixed" } : {}),
     })),
   });
 

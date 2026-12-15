@@ -28,6 +28,7 @@ import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import type { MessageEntry } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
 import type { OperatorMcpServers } from "../harness/operatorMcp";
+import { PI_DRIVER, type DriverKind } from "../harness/identity";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
@@ -105,6 +106,8 @@ const world = (options?: {
   readonly registered?: OperatorMcpServers;
   /** What every triager session's messages hold (Follow-ups F, A): none by default. */
   readonly messages?: readonly MessageEntry[];
+  /** The instance's harness driver (Follow-ups M, item 5): the stub's own by default. */
+  readonly driver?: DriverKind;
 }) => {
   const scratch = mkdtempSync(join(tmpdir(), "bit-triage-"));
   scratches.push(scratch);
@@ -141,6 +144,10 @@ const world = (options?: {
     },
   };
   const harness = stubHarness({
+    instance:
+      options?.driver === undefined
+        ? STUB_INSTANCE
+        : { ...STUB_INSTANCE, driver: options.driver },
     operatorMcpServers: Effect.sync(() => registration.current),
     // Only a session this harness created has messages, as with a real harness: a guard
     // that read another session id would find none (Follow-ups F review 1, n1, G6).
@@ -1574,18 +1581,23 @@ describe("a proxy_unreachable from a triager that never looked for the proxy's t
     await running;
   });
 
+  interface Call {
+    readonly tool: string;
+    readonly input: string;
+    readonly output?: string;
+    readonly failed?: boolean;
+  }
   /** A session whose messages hold these calls, each answered (or not) as given. */
-  const session = (
-    ...calls: readonly {
-      readonly tool: string;
-      readonly input: string;
-      readonly output?: string;
-      readonly failed?: boolean;
-    }[]
+  const session = (...calls: readonly Call[]) => sessionOn(undefined, ...calls);
+  /** The same, on an instance of this harness driver (Follow-ups M, item 5). */
+  const sessionOn = (
+    driver: DriverKind | undefined,
+    ...calls: readonly Call[]
   ) =>
     world({
       script: [{ _tag: "hang" }],
       budgetMs: 10_000,
+      ...(driver === undefined ? {} : { driver }),
       messages: calls.flatMap((call, index) => [
         {
           type: "assistant",
@@ -1645,6 +1657,20 @@ describe("a proxy_unreachable from a triager that never looked for the proxy's t
 
   test("a session that searched for its tools is not refused", async () => {
     expect(await asks(session(search))).toEqual([false, false]);
+  });
+
+  test("on Pi a search is no look for proxy_unreachable: the run is watched with its instance's driver (Follow-ups M, item 5)", async () => {
+    expect(await asks(sessionOn(PI_DRIVER, search))).toEqual([true, false]);
+    // A proxy call that failed is the look Pi needs.
+    expect(
+      await asks(
+        sessionOn(PI_DRIVER, search, {
+          tool: "mcp__caido__caido_get_request",
+          input: '{"ids":["5010"]}',
+          failed: true,
+        }),
+      ),
+    ).toEqual([false, false]);
   });
 
   test("the claim's cited ids are what a look is read against: both read, a valid is taken; one, or another request, and it is refused once (Follow-ups L)", async () => {

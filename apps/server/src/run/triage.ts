@@ -540,6 +540,7 @@ export const triageLayer = (options?: {
             harness.messages(session.id),
             given,
             claim.requests.map((request) => request.caidoId),
+            { driver: harness.instance.driver },
           );
           yield* Effect.addFinalizer(() => lookups.forget(runId));
           const prompted = yield* Effect.result(

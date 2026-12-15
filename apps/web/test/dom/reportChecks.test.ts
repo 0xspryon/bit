@@ -199,6 +199,12 @@ describe("report-reviewer sessions on Agent sessions (findings loop F6b-2, A7 E9
         .map((each) => each.getAttribute("data-proof"))
         .join(","),
     ).toBe("export.txt,shots/b-invoice.png");
+    // A cited identity request shows the actor it ties (Follow-ups M).
+    expect(
+      [
+        ...(panel?.querySelectorAll('[aria-label="Cited requests"] li') ?? []),
+      ].map((each) => text(each)),
+    ).toEqual(["6204", "6210 identifies alice (alice@acme.test)"]);
     expect(
       [...(panel?.querySelectorAll(".markers li") ?? [])]
         .map((each) => text(each))

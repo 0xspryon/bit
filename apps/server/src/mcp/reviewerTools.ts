@@ -13,7 +13,8 @@
  * (`store.recordReportRunVerdict`); the report is moved by the review service once the run
  * has closed, which is told here that a verdict is in ({@link ReportReview.verdictGiven}).
  * A worker's or a triager's credential is refused `401` here before any tool list is
- * produced: no worker accepts its own report.
+ * produced: no worker accepts its own report. A verdict from a session that has not read
+ * report.md and every cited request is refused once, never twice (Follow-ups M, item 4).
  */
 import { REVIEW_NOTES_MAX_CHARS, ReviewVerdict } from "@bit/contracts";
 import { REVIEW_VERDICT_DESCRIPTION } from "@bit/prompts";
@@ -21,6 +22,7 @@ import { Effect, Option, Schema } from "effect";
 import { Tool } from "effect/ai";
 
 import { TargetStores, withTargetStore } from "../persistence/targetStores";
+import { REPORT_NOT_READ } from "../run/proxyLookup";
 import { ReportReview } from "../run/reportReviewApi";
 import { ReadFinding, readFindingHandler } from "./findingTools";
 import { McpInvocation } from "./invocation";
@@ -92,6 +94,19 @@ export const ReviewerToolkitLayer = ReviewerToolkit.toLayer(
               reason: "unauthorized",
               detail:
                 "submit_verdict here is the report reviewer's tool, and this credential is not a reviewer's; no verdict was taken",
+            });
+          // A verdict from a session that has not read report.md and every cited request
+          // is refused once (Follow-ups M, item 4; `run/proxyLookup.ts`).
+          if (
+            Option.isSome(review) &&
+            (yield* review.value.proxyNotLookedUp(caller.runId, {
+              verdict: input.verdict,
+              cause: null,
+            }))
+          )
+            return yield* new ReviewVerdictRefused({
+              reason: "invalid",
+              detail: REPORT_NOT_READ,
             });
           const taken = yield* withTargetStore(
             stores,

@@ -41,6 +41,7 @@ import { seedEveryTargetsTestAgents } from "../agent/testAgents";
 import type { MessageEntry } from "../harness/agentHarness";
 import { HarnessTransportError } from "../harness/errors";
 import type { OperatorMcpServers } from "../harness/operatorMcp";
+import { PI_DRIVER, type DriverKind } from "../harness/identity";
 import { STUB_INSTANCE, stubHarness } from "../harness/stubHarness";
 import { HarnessResolver } from "../harness/resolver";
 import { McpCredentials } from "../mcp/credentials";
@@ -380,6 +381,8 @@ const world = (options?: {
   readonly budgetMs?: number;
   /** What every checker session's messages hold (Follow-ups F, A): none by default. */
   readonly messages?: readonly MessageEntry[];
+  /** The instance's harness driver (Follow-ups M, item 5): the stub's own by default. */
+  readonly driver?: DriverKind;
 }) => {
   const root = scratch("bit-reports-");
   const fleetRoot = join(root, "fleet");
@@ -410,6 +413,10 @@ const world = (options?: {
     ) => Effect.Effect<void>;
   } = {};
   const harness = stubHarness({
+    instance:
+      options?.driver === undefined
+        ? STUB_INSTANCE
+        : { ...STUB_INSTANCE, driver: options.driver },
     // Only a session this harness created has messages, as with a real harness: a guard
     // that read another session id would find none (Follow-ups F review 1, n1, G6).
     messages: (sessionId) =>
@@ -629,7 +636,7 @@ const world = (options?: {
           multiCaseInput({
             operationId: "op-obs",
             outcome: "positive",
-            requests: [{ caidoId: "185", kind: "sent" }],
+            requests: [{ caidoId: "185", kind: "sent", identifies: "fixed" }],
           }),
         ),
       );
@@ -1342,51 +1349,52 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
     }
   });
 
+  interface Call {
+    readonly tool: string;
+    readonly input: string;
+    readonly output?: string;
+    readonly failed?: boolean;
+  }
+
   /** A check whose session holds these calls, each answered as given. */
-  const session = (
-    ...calls: readonly {
-      readonly tool: string;
-      readonly input: string;
-      readonly output?: string;
-      readonly failed?: boolean;
-    }[]
-  ) =>
-    world({
-      scripts: [{ _tag: "hang" }],
-      messages: calls.flatMap((call, index) => [
-        {
-          type: "assistant",
-          text: "",
-          error: undefined,
-          model: undefined,
-          at: undefined,
-          parts: [
-            {
-              _tag: "toolCall" as const,
-              callId: `c${String(index)}`,
-              tool: call.tool,
-              input: call.input,
-            },
-          ],
-        },
-        {
-          type: "user",
-          text: "",
-          error: undefined,
-          model: undefined,
-          at: undefined,
-          parts: [
-            {
-              _tag: "toolResult" as const,
-              callId: `c${String(index)}`,
-              tool: undefined,
-              output: call.output ?? "{}",
-              failed: call.failed ?? false,
-            },
-          ],
-        },
-      ]),
-    });
+  const session = (...calls: readonly Call[]) =>
+    world({ scripts: [{ _tag: "hang" }], messages: callMessages(calls) });
+
+  /** These calls as a session's messages, each answered as given. */
+  const callMessages = (calls: readonly Call[]): MessageEntry[] =>
+    calls.flatMap((call, index) => [
+      {
+        type: "assistant",
+        text: "",
+        error: undefined,
+        model: undefined,
+        at: undefined,
+        parts: [
+          {
+            _tag: "toolCall" as const,
+            callId: `c${String(index)}`,
+            tool: call.tool,
+            input: call.input,
+          },
+        ],
+      },
+      {
+        type: "user",
+        text: "",
+        error: undefined,
+        model: undefined,
+        at: undefined,
+        parts: [
+          {
+            _tag: "toolResult" as const,
+            callId: `c${String(index)}`,
+            tool: undefined,
+            output: call.output ?? "{}",
+            failed: call.failed ?? false,
+          },
+        ],
+      },
+    ]);
 
   const asks = async (each: ReturnType<typeof world>, asked?: VerdictAsked) => {
     try {
@@ -1405,6 +1413,19 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
     const search = { tool: "tool_search", input: '{"query":"caido"}' };
     expect(await asks(session(search), valid)).toEqual([true, false]);
     expect(await asks(session(search))).toEqual([false, false]);
+  });
+
+  test("on Pi a search is no look for proxy_unreachable: the run is watched with its instance's driver (Follow-ups M, item 5)", async () => {
+    const search = { tool: "tool_search", input: '{"query":"caido"}' };
+    expect(
+      await asks(
+        world({
+          scripts: [{ _tag: "hang" }],
+          messages: callMessages([search]),
+          driver: PI_DRIVER,
+        }),
+      ),
+    ).toEqual([true, false]);
   });
 
   test("a valid sent with the cause proxy_unreachable from a session that only searched is refused once, as a valid (fuk R1-n1)", async () => {
@@ -1428,6 +1449,53 @@ describe("a report triager's proxy_unreachable when it never looked for the prox
         valid,
       ),
     ).toEqual([false, false]);
+  });
+
+  test("the report reviewer: one that read the cited request but not report.md is refused once, as is one that read report.md alone; one that read both is not (Follow-ups M, item 4)", async () => {
+    const reviewer = async (
+      calls: readonly Call[],
+      verdict: "accepted" | "returned",
+    ) => {
+      // Triage answers valid; the review's session then hangs, holding its credential.
+      const each = world({
+        scripts: [
+          { _tag: "verdict", verdict: "valid", reason: "185 shows it." },
+          { _tag: "hang" },
+        ],
+        messages: callMessages(calls),
+      });
+      try {
+        await each.ready;
+        await each.submitted(each.report("op-1"));
+        await eventually(() => each.bearers.size === 2);
+        return await each.runtime.runPromise(
+          Effect.gen(function* () {
+            const credentials = yield* McpCredentials;
+            for (const bearer of each.bearers.values()) {
+              const grant = yield* credentials.resolve(bearer);
+              if (grant?._tag !== "reviewer") continue;
+              const review = yield* ReportReview;
+              const asked: VerdictAsked = { verdict, cause: null };
+              return [
+                yield* review.proxyNotLookedUp(grant.runId, asked),
+                yield* review.proxyNotLookedUp(grant.runId, asked),
+              ];
+            }
+            throw new Error("no reviewer grant");
+          }),
+        );
+      } finally {
+        await each.runtime.dispose();
+      }
+    };
+    const cited = {
+      tool: "mcp__caido__caido_get_request",
+      input: '{"ids":["185"]}',
+    };
+    const report = { tool: "Read", input: '{"file_path":"report.md"}' };
+    expect(await reviewer([cited], "accepted")).toEqual([true, false]);
+    expect(await reviewer([report], "returned")).toEqual([true, false]);
+    expect(await reviewer([report, cited], "accepted")).toEqual([false, false]);
   });
 
   test("one that read only its own folder, or whose proxy read was denied, is refused a valid once (Follow-ups L, F-K2)", async () => {

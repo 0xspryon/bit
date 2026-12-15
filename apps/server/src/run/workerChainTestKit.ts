@@ -1195,7 +1195,7 @@ export const citedPositive = async (world: World, attemptId: string) => {
       multiCaseInput({
         operationId: `obs-${attemptId}`,
         outcome: "positive",
-        requests: [{ caidoId: "185", kind: "sent" }],
+        requests: [{ caidoId: "185", kind: "sent", identifies: "fixed" }],
       }),
     ),
   );

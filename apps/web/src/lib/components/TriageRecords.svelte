@@ -68,12 +68,15 @@
     last?.status === "dismissed" && last.decidedBy === "operator",
   );
   /**
-   * Which dismissal it was, and of what (Follow-ups L, fui R1-p1): an attempt's positives
-   * are counted together however each claim is worded, its result apart.
+   * Which dismissal it was, and of what (Follow-ups L, fui R1-p1; Follow-ups M, ful
+   * R1-L1): an attempt's positives on any of the same requests are counted together
+   * however each claim is worded, its result apart.
    */
   const dismissalOf = (claim: TriageView, dismissal: number): string =>
     `${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} ${
-      claim.subject === "result" ? "for the result" : "in this attempt"
+      claim.subject === "result"
+        ? "for the result"
+        : "in this attempt on these requests"
     }`;
   /**
    * What the worker sent after a dismissal it could answer: only what bit can tell. It
@@ -167,9 +170,11 @@
     </p>
   {:else}
     <p class="rule" data-rule="triager">
-      A worker may have up to {MAX_TRIAGE_DISMISSALS} positives dismissed in one attempt,
-      however each claim is worded. After a third dismissal the worker records the
-      claim as Inconclusive · triage dismissed and carries on.
+      A worker may have up to {MAX_TRIAGE_DISMISSALS} positives dismissed in one attempt
+      on any of the same cited requests, however each claim is worded; a claim on
+      requests of its own, such as a separate control, has its own count. After a
+      third dismissal the worker records the claim as Inconclusive · triage dismissed
+      and carries on.
     </p>
   {/if}
 </details>

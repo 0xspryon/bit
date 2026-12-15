@@ -10,6 +10,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { reportNoIdentityRequestRefusal } from "@bit/contracts";
 import { Effect } from "effect";
 
 import { multiCaseInput } from "./fixtures";
@@ -140,7 +141,7 @@ const working = (
           operationId: `op-${attemptId}`,
           outcome: "positive",
           requests: [
-            { caidoId: "5010", kind: "sent" as const },
+            { caidoId: "5010", kind: "sent" as const, identifies: "fixed" },
             { caidoId: "5012", kind: "sent" as const },
           ],
         }),
@@ -440,6 +441,71 @@ describe("submit_report: what it refuses, writing nothing", () => {
     );
     expect(read.reason).toBe("invalid");
     expect(read.detail).toContain("you have recorded none that counts");
+  });
+
+  test("a positive it rests on whose authenticated actor has no cited identity request; the mark its observation made is named to cite (Follow-ups M, item 1)", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* working(store, path, "att-1", { positive: false });
+        yield* store.recordObservation(
+          callerFor("att-1"),
+          multiCaseInput({
+            operationId: "op-untied",
+            outcome: "positive",
+            requests: [
+              { caidoId: "5010", kind: "sent" as const },
+              { caidoId: "5012", kind: "sent" as const },
+            ],
+          }),
+        );
+        const untied = yield* refusalOf(submit(store, "att-1", "op-r1"));
+        // A later observation marks 6100 as fixed's identity request; the report cites
+        // only 5010 and 5012 and is told to add it.
+        yield* store.recordObservation(
+          callerFor("att-1"),
+          multiCaseInput({
+            operationId: "op-me",
+            outcome: "negative",
+            requests: [
+              { caidoId: "6100", kind: "sent" as const, identifies: "fixed" },
+            ],
+          }),
+        );
+        const uncited = yield* refusalOf(submit(store, "att-1", "op-r2"));
+        const cited = yield* refusalOf(
+          submit(store, "att-1", "op-r3", {
+            citedRequests: ["5010", "5012", "6100"],
+          }),
+        );
+        const stored = yield* rows<{ identities: string | null }>(
+          path,
+          `SELECT identities FROM report_submissions`,
+        );
+        return { untied, uncited, cited, stored };
+      }),
+    );
+    const gaps = [
+      { id: "fixed", account: "alice" },
+      { id: "rotated", account: "alice" },
+    ];
+    expect(read.untied).toEqual({
+      reason: "invalid",
+      detail: reportNoIdentityRequestRefusal(gaps, []),
+    });
+    expect(read.untied.detail).toContain("no_identity_endpoint");
+    expect(read.uncited.detail).toBe(
+      reportNoIdentityRequestRefusal(gaps, [
+        { caidoId: "6100", actorId: "fixed", account: "alice" },
+      ]),
+    );
+    expect(read.uncited.detail).toContain(
+      "Your observations marked request 6100 as identifying fixed: add it to cited_requests.",
+    );
+    expect(read.cited.reason).toBe("ok");
+    expect(read.stored.map((row) => row.identities)).toEqual([
+      JSON.stringify([{ caidoId: "6100", actorId: "fixed", account: "alice" }]),
+    ]);
   });
 
   test("a worker whose attempt ended, or whose fence moved, writes nothing", async () => {
@@ -1384,7 +1450,7 @@ describe("the verdict a worker is owed (findings loop F6c)", () => {
             operationId: "op-att-2",
             outcome: "positive",
             requests: [
-              { caidoId: "5010", kind: "sent" as const },
+              { caidoId: "5010", kind: "sent" as const, identifies: "fixed" },
               { caidoId: "5012", kind: "sent" as const },
             ],
           }),
@@ -1454,7 +1520,7 @@ describe("the verdict a worker is owed (findings loop F6c)", () => {
             operationId: "op-att-2",
             outcome: "positive",
             requests: [
-              { caidoId: "5010", kind: "sent" as const },
+              { caidoId: "5010", kind: "sent" as const, identifies: "fixed" },
               { caidoId: "5012", kind: "sent" as const },
             ],
           }),

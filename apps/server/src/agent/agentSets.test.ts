@@ -925,6 +925,36 @@ describe("a seeded default left as bit seeded it follows bit's newer default (Fo
     await w.runtime.dispose();
   });
 
+  test("an older default bit cannot read is skipped and left as it was; the rest of the scan goes on, a new custom file included (Follow-ups M, ful R1-L3)", async () => {
+    const w = await world(true);
+    await w.refresh();
+    const agents = join(w.work, "agent_definitions", "agents");
+    const oldTriager = olderSeed("triager", "An older triager persona.");
+    await seededByOlderBit(w, { triager: oldTriager });
+    const path = join(agents, "triager.md");
+    writeFileSync(join(agents, "extra.md"), file("extra", "worker", "EXTRA."));
+    chmodSync(path, 0o000);
+    try {
+      const view = await w.refresh();
+      expect(
+        view.agents
+          .filter((agent) => ["triager", "extra"].includes(agent.name))
+          .map(row)
+          .sort(),
+      ).toEqual([
+        "extra:custom:new:loaded",
+        "triager:default:-:file_not_offered",
+      ]);
+      expect(
+        readdirSync(agents).filter((name) => name.startsWith(".")),
+      ).toEqual([]);
+    } finally {
+      chmodSync(path, 0o644);
+    }
+    expect(readFileSync(path, "utf8")).toBe(oldTriager);
+    await w.runtime.dispose();
+  });
+
   test("a folder two targets share: one brings the file up to date, and the other then records today's revision", async () => {
     const w = await world(true, ["acme", "beta"]);
     const shared = join(w.root, "shared");

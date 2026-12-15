@@ -76,10 +76,12 @@ const REASONS = [
   "triage_dismissed",
   // What a constraint forbids (surface tree ST3b-2).
   "constraint_prohibited",
+  // An app with no identity endpoint (Follow-ups M).
+  "no_identity_endpoint",
   "other",
 ] as const;
 describe("the inconclusive reasons (contract)", () => {
-  test("the list is the eight reasons a worker may give, in order; F6c's retired report_with_operator is gone, rewritten to other by 0057 (Follow-ups K); nothing else decodes", () => {
+  test("the list is the nine reasons a worker may give, in order; F6c's retired report_with_operator is gone, rewritten to other by 0057 (Follow-ups K); nothing else decodes", () => {
     expect(INCONCLUSIVE_REASONS).toEqual([...REASONS]);
     const decode = Schema.decodeUnknownResult(InconclusiveReason);
     for (const reason of REASONS) expect(decode(reason)._tag).toBe("Success");
@@ -106,6 +108,7 @@ describe("the inconclusive reasons (contract)", () => {
       out_of_time: "Out of time",
       triage_dismissed: "Triage dismissed",
       constraint_prohibited: "Constraint prohibited",
+      no_identity_endpoint: "No identity endpoint",
       other: "Other",
     });
     expect(inconclusiveReasonLines()).toEqual([
@@ -116,6 +119,7 @@ describe("the inconclusive reasons (contract)", () => {
       "  out_of_time — the attempt ended before the test could finish",
       "  triage_dismissed — the triager dismissed the attempt's positives three times: the stored requests do not show them",
       "  constraint_prohibited — an approved constraint forbids what the test needs",
+      "  no_identity_endpoint — the app has no endpoint that names a session's signed-in account, so no session the claim depends on could be tied to its account",
       "  other — none of the above; the free text must say what",
     ]);
   });

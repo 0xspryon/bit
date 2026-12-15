@@ -588,9 +588,9 @@ const scanAgentsFolder = (
         // up to date (Follow-ups L, fui R1-n2). One the operator edited is left as it is, and
         // keeps "bit's default changed" in its read-only view.
         const refreshing = new Map<string, string>();
-        const refreshed =
+        const refresh =
           firstSeed.length > 0
-            ? []
+            ? { written: [], skipped: [] }
             : refreshSeededFiles(
                 agentsFolder,
                 (previous?.agents ?? []).flatMap((prior) => {
@@ -617,6 +617,7 @@ const scanAgentsFolder = (
                   ];
                 }),
               );
+        const refreshed = refresh.written;
         const extra = [
           ...customs,
           // An edited built-in that could not be seeded (the folder held files already).
@@ -653,6 +654,7 @@ const scanAgentsFolder = (
           _tag: "ok" as const,
           seeded,
           refreshed,
+          refreshSkipped: refresh.skipped,
           seededNow,
           exported,
           read: readAgentFolder(agentsFolder),
@@ -673,6 +675,13 @@ const scanAgentsFolder = (
       );
       return;
     }
+    // A seeded default bit could not bring up to date stays as it was (Follow-ups M, ful
+    // R1-L3); the rest of the scan goes on.
+    for (const skipped of files.refreshSkipped)
+      yield* Effect.logWarning(
+        "a seeded agent file could not be brought up to bit's newer default; it is left as it was",
+        { targetId, folder, file: skipped.file, detail: skipped.detail },
+      );
     if (retired.length > 0)
       yield* withTargetStore(stores, targetId, (store) =>
         store.markRetiredWritten(targetId, now),

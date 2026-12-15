@@ -92,6 +92,19 @@ const citedRequestFields = {
         "For a referenced request: why you did not replay it (it changes state, or it is one-time or expiring). Leave it out for a request you sent.",
     },
   ),
+  /**
+   * The actor this request is the **identity request** for (Follow-ups M; operator,
+   * 2026-12-15): a request to the app's identity endpoint, sent with that actor's session,
+   * whose response names the signed-in account. The actor's id from the cases. bit cannot
+   * see cookies; it can see that the worker said which request ties each session.
+   */
+  identifies: optionalNone(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+    {
+      description:
+        "For an identity request only: the id of the actor (from your cases) whose session sent it — a request to the app's endpoint that names the signed-in account, such as /api/me or the profile page, whose response you checked names that actor's account. Leave it out for any other request.",
+    },
+  ),
 };
 
 /** One request an observation cites. */
@@ -106,19 +119,129 @@ export const CitedRequestWire = Schema.Struct(citedRequestFields).pipe(
   }),
 );
 
-/** A cited request as stored and shown: the id, how it is cited and, when given, why. */
+/**
+ * A cited request as stored and shown: the id, how it is cited and, when given, why — and
+ * the actor it is the identity request for (Follow-ups M), absent on every other request
+ * and on every citation stored before.
+ */
 export const StoredCitedRequest = Schema.Struct({
   caidoId: Schema.String,
   kind: CitedRequestKind,
   whyNotReplayed: Schema.NullOr(Schema.String),
+  identifies: Schema.optionalKey(Schema.String),
 });
 export type StoredCitedRequest = typeof StoredCitedRequest.Type;
 
-/** One citation in a line: `5010 (sent)`, `4991 (referenced: it deletes the cart)`. */
+/**
+ * One citation in a line: `5010 (sent)`, `4991 (referenced: it deletes the cart)`,
+ * `5020 (sent, identifies alice)`.
+ */
 export const citedRequestWords = (request: StoredCitedRequest): string =>
   `${request.caidoId} (${request.kind}${
     request.whyNotReplayed === null ? "" : `: ${request.whyNotReplayed}`
-  })`;
+  }${request.identifies === undefined ? "" : `, identifies ${request.identifies}`})`;
+
+/* ── Identity requests (Follow-ups M) ──────────────────────────────────────────── */
+
+/** An actor of a claim's cases, as the identity rule reads it. */
+export interface IdentityActor {
+  readonly id: string;
+  /** Null: unauthenticated, which needs no identity request. */
+  readonly account: string | null;
+}
+
+/** A cited request marked as an actor's identity request, with that actor's account. */
+export interface IdentityMark {
+  readonly caidoId: string;
+  readonly actorId: string;
+  /** The account the marked actor acts as in the cases; null when bit cannot tell. */
+  readonly account: string | null;
+}
+
+const sameAccount = (a: string, b: string): boolean =>
+  a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * The authenticated actors of a claim no cited request is marked as the identity request
+ * for (Follow-ups M; operator, 2026-12-15), each once, in the order the cases name them. An
+ * actor is covered by a mark naming its id, or naming another actor of the same account:
+ * one identity request ties a session, whatever id each case gave its actor. An actor with
+ * no account was unauthenticated and needs none.
+ *
+ * One function for the observation and the report, so the two cannot come to disagree.
+ */
+export const identityGaps = (
+  actors: readonly IdentityActor[],
+  marks: readonly IdentityMark[],
+): readonly IdentityActor[] => {
+  const gaps: IdentityActor[] = [];
+  for (const actor of actors) {
+    const account = actor.account;
+    if (account === null || account.trim() === "") continue;
+    if (
+      marks.some(
+        (mark) =>
+          mark.actorId === actor.id ||
+          (mark.account !== null && sameAccount(mark.account, account)),
+      )
+    )
+      continue;
+    if (gaps.some((gap) => gap.id === actor.id && gap.account === account))
+      continue;
+    gaps.push(actor);
+  }
+  return gaps;
+};
+
+const actorWords = (actors: readonly IdentityActor[]): string =>
+  actors
+    .map((actor) => `${actor.id} (account ${actor.account ?? "none"})`)
+    .join(", ");
+
+/** How a worker sends and cites an identity request: one sentence, in every refusal. */
+const IDENTITY_REQUEST_HOW =
+  "For each, send one request to the app's identity endpoint — the one that names the signed-in account, such as /api/me or the profile page — with that actor's session, check that its response names that account (if it names another, you have mixed up your sessions: fix that first), and cite it in requests with identifies set to the actor's id";
+
+/**
+ * What `record_observation` says to a positive whose authenticated actors are not all
+ * covered by an identity request ({@link identityGaps}).
+ */
+export const noIdentityRequestRefusal = (
+  gaps: readonly IdentityActor[],
+): string =>
+  `This positive depends on ${actorWords(gaps)}, and no cited request is marked as the identity request for ${gaps.length === 1 ? "that actor" : "those actors"}, so nothing was recorded. ${IDENTITY_REQUEST_HOW}: { "caido_id": "<id>", "kind": "sent", "identifies": "${gaps[0]?.id ?? "<actor id>"}" }. An unauthenticated actor (account null) needs none. If the app has no such endpoint, record the claim as inconclusive with inconclusive_reason no_identity_endpoint. Then send the observation again under the same operation_id.`;
+
+/** What `record_observation` says to a mark naming no actor of its cases. */
+export const unknownIdentityActorRefusal = (
+  unknown: readonly string[],
+  known: readonly string[],
+): string =>
+  `identifies names ${unknown.join(", ")}, which is no actor of this observation's cases${known.length === 0 ? "" : ` (they are ${known.join(", ")})`}, so nothing was recorded. Set identifies to the id of the actor whose session sent that identity request, or leave it out. Then send the observation again under the same operation_id.`;
+
+/**
+ * What `submit_report` says to a report whose observations' authenticated actors are not
+ * all covered by a cited identity request. `marked` is what the worker's observations
+ * already marked for those actors, by actor: the ids to add to cited_requests.
+ */
+export const reportNoIdentityRequestRefusal = (
+  gaps: readonly IdentityActor[],
+  marked: readonly IdentityMark[],
+): string => {
+  const known = marked.filter((mark) =>
+    gaps.some(
+      (gap) =>
+        gap.id === mark.actorId ||
+        (mark.account !== null &&
+          gap.account !== null &&
+          sameAccount(mark.account, gap.account)),
+    ),
+  );
+  return `This report rests on positives whose cases name ${actorWords(gaps)}, and none of the requests it cites is an identity request for ${gaps.length === 1 ? "that actor" : "those actors"}, so nothing was recorded. ${
+    known.length > 0
+      ? `Your observations marked ${known.map((mark) => `request ${mark.caidoId} as identifying ${mark.actorId}`).join(", ")}: add ${known.length === 1 ? "it" : "them"} to cited_requests. `
+      : ""
+  }A report cites only requests your observations cite, and an observation's requests carry the identifies mark: ${IDENTITY_REQUEST_HOW.replace(/^For each, /u, "for an actor with none, ")}, in an observation, then cite it here. If the app has no such endpoint, end the attempt inconclusive with inconclusive_reason no_identity_endpoint.`;
+};
 
 /** Where a triaged claim stands. See this module's header. */
 export const TriageStatus = Schema.Literals([
@@ -276,18 +399,22 @@ export const triagePendingDetail = (cause: TriageCause): string =>
 
 /**
  * What a worker is told when the triager dismissed its positive: the reason, which
- * dismissal this is in its attempt, and what to do next.
+ * dismissal this is among its attempt's positives on any of the same requests (Follow-ups
+ * M, ful R1-L1), and what to do next.
  */
 export const triageDismissedDetail = (
   reason: string,
   dismissal: number,
 ): string =>
   dismissal >= MAX_TRIAGE_DISMISSALS
-    ? `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt): ${reason} Record no further positive in this attempt: record this claim as inconclusive with inconclusive_reason "triage_dismissed", say in limitations what the triager found missing, and carry on.`
-    : `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt, however each claim is worded): ${reason} If the claim still holds, fix the evidence — send or cite the requests that show it — and record it again under a new operation_id.`;
+    ? `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt on any of these requests): ${reason} Record no further positive on these requests: record this claim as inconclusive with inconclusive_reason "triage_dismissed", say in limitations what the triager found missing, and carry on.`
+    : `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt on any of these requests, however each claim is worded): ${reason} If the claim still holds, fix the evidence — send or cite the requests that show it — and record it again under a new operation_id.`;
 
-/** What a worker is told when it records a positive after the attempt's third dismissal. */
-export const TRIAGE_STRIKES_REFUSAL = `The triager has dismissed ${String(MAX_TRIAGE_DISMISSALS)} of this attempt's positives, however each claim was worded, so this one was not sent and nothing was recorded. Record it as inconclusive with inconclusive_reason "triage_dismissed", and carry on.`;
+/**
+ * What a worker is told when it records a positive whose cited requests overlap three
+ * dismissed positives of its attempt.
+ */
+export const TRIAGE_STRIKES_REFUSAL = `The triager has dismissed ${String(MAX_TRIAGE_DISMISSALS)} of this attempt's positives that cite any of the same requests, however each claim was worded, so this one was not sent and nothing was recorded. Record it as inconclusive with inconclusive_reason "triage_dismissed", and carry on. A positive on requests of its own, such as a separate control, has its own count.`;
 
 /** What `record_observation` says when a positive cites no request. */
 export const NO_CITED_REQUEST_REFUSAL =

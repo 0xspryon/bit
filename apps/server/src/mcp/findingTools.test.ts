@@ -103,7 +103,7 @@ const confirm = (intentId: string, attemptId: string, question: string) =>
         multiCaseInput({
           operationId: `op-${attemptId}`,
           outcome: "positive",
-          requests: [{ caidoId: "5010", kind: "sent" }],
+          requests: [{ caidoId: "5010", kind: "sent", identifies: "fixed" }],
         }),
       );
       // Confirmed only by an accepted report (findings loop F6b-1): its acceptance stores

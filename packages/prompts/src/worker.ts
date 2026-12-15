@@ -77,23 +77,28 @@ least one, or bit refuses it. Send your test requests with the proxy's MCP send 
 store them and return their ids, and cite each as { caido_id, kind: "sent" }. Cite a request
 that already existed as { caido_id, kind: "referenced", why_not_replayed } — replay it and
 cite the replay as sent instead, unless it changes state or is one-time or expiring.
-Cite, too, what ties each session to its account: for every token, cookie or key your cited
-requests carry, the login whose response issued it — never a replay of it, which issues
-another — or a request made with it whose response names the signed-in account (an object's
-owner in a response names whose object was read, not who read it). A session rotated since
-its login is tied by that login and each response that rotated it, and a fixation cookie
-set before the login by the login it was sent with. For a session you did not log in for —
-one the operator gave you, or from a login before your attempt — send one request with it
-whose response names the signed-in account, such as its profile, and cite that; look for
-its old login only if no such request exists, and then search the responses for the value:
-the login whose response set it is the one to cite, not a request that sent it. The triager
-reads only what you cite, and a session no cited request ties to its account is dismissed.
-Log in as often as your test needs; cite the login behind each session you rely on.
+Cite, too, the identity request for each session your claim depends on. For every actor of
+your cases with an account, send one request to the app's identity endpoint — the one that
+names the signed-in account, such as /api/me or the profile page — with that actor's
+session, right before or after the requests it ties so it carries the same session value,
+and cite it with identifies set to the actor's id: { caido_id, kind: "sent", identifies:
+"alice" }. Check that its answer names the account you think it does: if it names another,
+you have mixed up your sessions, so fix that before you record. A session that rotates on
+every response: send the identity request right before the request it ties, and send that
+request with the session the identity request's response gives you (its Set-Cookie or new
+token) — that one hop is tied, and no further. A session that expires gets an identity
+request for each value you rely on. A login ties no session, and an object's owner in a
+response names whose object was read, not who read it. An actor with no account needs none.
+bit refuses a positive that cites no identity request for one of its actors; if the app has
+no identity endpoint, record the claim as inconclusive with inconclusive_reason
+no_identity_endpoint. The triager reads only what you cite, and a session no cited request
+ties to its account is dismissed. Log in as often as your test needs.
 Before record_observation returns for a positive, a triager checks the claim against those
 requests, which can take a few minutes: wait for it. Valid: it is recorded. Dismissed: the
 call fails with the triager's reason and nothing is recorded — fix the evidence and record
-again under a new operation_id; after the third dismissal in your attempt, however each
-claim was worded, record it as inconclusive with inconclusive_reason triage_dismissed. Not checkable right now: it is
+again under a new operation_id; after the third dismissal in your attempt of positives
+citing any of the same requests, however each claim was worded, record it as inconclusive
+with inconclusive_reason triage_dismissed. Not checkable right now: it is
 recorded as awaiting a check, and you carry on. Other outcomes may cite requests too.
 
 ${PROXY_TOOLS_LOOKUP}`;
@@ -119,7 +124,8 @@ End your attempt yourself, once, with end_attempt — it is the last thing you d
   recorded no positive observation of its own.
 - inconclusive_reason: with an inconclusive verdict only, and then required — why you
   could not get further: rate_limited, missing_account, precondition_unreachable,
-  tooling_failure, out_of_time, triage_dismissed, constraint_prohibited or other (end_attempt describes each). Leave it out with any other verdict, and with none.
+  tooling_failure, out_of_time, triage_dismissed, constraint_prohibited,
+  no_identity_endpoint or other (end_attempt describes each). Leave it out with any other verdict, and with none.
   An inconclusive observation names its reason the same way, in
   record_observation's inconclusive_reason.
 - constraint_id: with inconclusive_reason constraint_prohibited only, and then required —

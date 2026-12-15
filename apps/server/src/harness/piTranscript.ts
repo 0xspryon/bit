@@ -142,11 +142,24 @@ const ToolResultMessage = Schema.Struct({
   timestamp: Schema.optionalKey(Schema.Number),
 });
 
+/**
+ * A `system` message, read only for the tool loadout it records (Follow-ups M, item 5): Pi
+ * writes one whenever the session's declared tools change — at start, and on every narrowing
+ * or `tool_search` load — with the names added and removed. Anything else on it is ignored.
+ */
+const NamedTool = Schema.Struct({ name: Schema.String });
+const LoadoutMessage = Schema.Struct({
+  role: Schema.Literal("system"),
+  toolsAdded: Schema.optionalKey(Schema.Array(NamedTool)),
+  toolsRemoved: Schema.optionalKey(Schema.Array(NamedTool)),
+});
+
 const decodeHeader = Schema.decodeUnknownResult(Header);
 const decodeEntry = Schema.decodeUnknownResult(Entry);
 const decodeUser = Schema.decodeUnknownResult(UserMessage);
 const decodeAssistant = Schema.decodeUnknownResult(AssistantMessage);
 const decodeToolResult = Schema.decodeUnknownResult(ToolResultMessage);
+const decodeLoadout = Schema.decodeUnknownResult(LoadoutMessage);
 
 /** One parsed session file: its header and its entries in append order. */
 export interface PiSessionFile {
@@ -384,6 +397,9 @@ export const piMessageEntries = (
       retried.add(entry.targetId);
   }
   const out: MessageEntry[] = [];
+  // The tools declared to the model, as Pi's loadout entries leave them; `undefined` until the
+  // first one (a session file from before Pi wrote them).
+  let offered: Set<string> | undefined;
   for (const entry of branch) {
     const endedAt = Date.parse(entry.timestamp);
     const stored = Number.isFinite(endedAt) ? endedAt : undefined;
@@ -400,6 +416,15 @@ export const piMessageEntries = (
       continue;
     }
     if (entry.type !== "message") continue;
+    const loadout = decodeLoadout(entry.message);
+    if (loadout._tag === "Success") {
+      const now = new Set(offered);
+      for (const tool of loadout.success.toolsRemoved ?? [])
+        now.delete(tool.name);
+      for (const tool of loadout.success.toolsAdded ?? []) now.add(tool.name);
+      offered = now;
+      continue;
+    }
     const user = decodeUser(entry.message);
     if (user._tag === "Success") {
       const words = contentText(user.success.content);
@@ -440,6 +465,7 @@ export const piMessageEntries = (
         model: piModelId(message.provider, message.model),
         at: message.timestamp ?? stored,
         ...(stored === undefined ? {} : { endedAt: stored }),
+        ...(offered === undefined ? {} : { offered: [...offered] }),
       });
       if (message.stopReason === "aborted") {
         out.push({

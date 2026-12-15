@@ -34,11 +34,15 @@ export const InconclusiveReason = Schema.Literals([
   "tooling_failure",
   "out_of_time",
   // The triager dismissed the attempt's positives three times (findings loop F4; counted
-  // per attempt, however worded, since Follow-ups L).
+  // per attempt over overlapping cited requests, however worded, since Follow-ups M).
   "triage_dismissed",
   // An approved constraint forbids what the test needs (surface tree ST3b-2). On
   // `end_attempt` it travels with the constraint's id (`constraint_id`).
   "constraint_prohibited",
+  // The app has no endpoint that names a session's signed-in account, so no session can be
+  // tied to its account (Follow-ups M; operator, 2026-12-15): the operator can answer with
+  // a fact naming one. No login fallback.
+  "no_identity_endpoint",
   "other",
 ]);
 export type InconclusiveReason = typeof InconclusiveReason.Type;
@@ -63,6 +67,8 @@ export const INCONCLUSIVE_REASON_MEANINGS: Readonly<
   triage_dismissed:
     "the triager dismissed the attempt's positives three times: the stored requests do not show them",
   constraint_prohibited: "an approved constraint forbids what the test needs",
+  no_identity_endpoint:
+    "the app has no endpoint that names a session's signed-in account, so no session the claim depends on could be tied to its account",
   other: "none of the above; the free text must say what",
 };
 
@@ -77,6 +83,7 @@ export const INCONCLUSIVE_REASON_LABELS: Readonly<
   out_of_time: "Out of time",
   triage_dismissed: "Triage dismissed",
   constraint_prohibited: "Constraint prohibited",
+  no_identity_endpoint: "No identity endpoint",
   other: "Other",
 };
 

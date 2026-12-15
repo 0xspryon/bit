@@ -117,7 +117,15 @@ const observe = (
           ? { inconclusiveReason: "rate_limited" as const }
           : {}),
         ...(outcome === "positive" || cite !== undefined
-          ? { requests: [{ caidoId: cite ?? "5012", kind: "sent" as const }] }
+          ? {
+              requests: [
+                {
+                  caidoId: cite ?? "5012",
+                  kind: "sent" as const,
+                  identifies: "fixed",
+                },
+              ],
+            }
           : {}),
       }),
     ),

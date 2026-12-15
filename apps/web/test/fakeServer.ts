@@ -1024,6 +1024,12 @@ export const triageView = (
       kind: "referenced",
       whyNotReplayed: "it deletes the invoice",
     },
+    {
+      caidoId: "6230",
+      kind: "sent",
+      whyNotReplayed: null,
+      identifies: "alice",
+    },
   ],
   runs: [],
   createdAt: 1_800_000_000_000,
@@ -1107,6 +1113,9 @@ export const reportSessionView = (input: {
       { marker: "M2", result: "not_checked", requestIds: [] },
     ],
     citedRequests: ["6204", "6210"],
+    identities: [
+      { caidoId: "6210", actorId: "alice", account: "alice@acme.test" },
+    ],
     proofFiles: ["export.txt", "shots/b-invoice.png"],
     findingId: null,
     count: 1,

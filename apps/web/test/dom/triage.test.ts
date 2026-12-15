@@ -224,6 +224,13 @@ const OBSERVATION: GoalObservationView = {
       kind: "referenced",
       whyNotReplayed: "it deletes the invoice",
     },
+    // Its identity request (Follow-ups M): shown with the actor it ties.
+    {
+      caidoId: "6230",
+      kind: "sent",
+      whyNotReplayed: null,
+      identifies: "alice",
+    },
   ],
   triage: {
     triageId: "tri_3",
@@ -387,7 +394,11 @@ describe("the triage-pending card on an intent (A9b K6)", () => {
       [...(card()?.querySelectorAll(".cited li") ?? [])].map((each) =>
         text(each),
       ),
-    ).toEqual(["6204 sent", "6120 referenced it deletes the invoice"]);
+    ).toEqual([
+      "6204 sent",
+      "6120 referenced it deletes the invoice",
+      "6230 sent identifies alice",
+    ]);
     expect(
       [...(card()?.querySelectorAll(".actions button") ?? [])].map((each) =>
         text(each),
@@ -615,8 +626,8 @@ describe("an attempt's triage records (A9b K7)", () => {
           `${each.getAttribute("data-status") ?? ""}|${text(each.querySelector(".n"))}|${text(each.querySelector(".verdict"))}|${text(each.querySelector(".of"))}|${text(each.querySelector(".reason"))}`,
       ),
     ).toEqual([
-      "dismissed|1|Triage · dismissed|1 of 3 in this attempt|Triager: Request 6204 was sent with bob's own session.",
-      "dismissed|2|Triage · dismissed|2 of 3 in this attempt|Triager: The response body is alice's own invoice.",
+      "dismissed|1|Triage · dismissed|1 of 3 in this attempt on these requests|Triager: Request 6204 was sent with bob's own session.",
+      "dismissed|2|Triage · dismissed|2 of 3 in this attempt on these requests|Triager: The response body is alice's own invoice.",
       "pending|3|Triage · pending · no proxy access||Triager: The proxy MCP did not answer.",
     ]);
     expect(
@@ -627,7 +638,7 @@ describe("an attempt's triage records (A9b K7)", () => {
       "Worker 1 then sent a claim worded differently.",
     ]);
     expect(text(records?.querySelector(".rule") ?? null)).toBe(
-      "A worker may have up to 3 positives dismissed in one attempt, however each claim is worded. After a third dismissal the worker records the claim as Inconclusive · triage dismissed and carries on.",
+      "A worker may have up to 3 positives dismissed in one attempt on any of the same cited requests, however each claim is worded; a claim on requests of its own, such as a separate control, has its own count. After a third dismissal the worker records the claim as Inconclusive · triage dismissed and carries on.",
     );
     // Open, since there is something to read: a dismissal, and a pending one.
     expect((records as HTMLDetailsElement).open).toBe(true);
@@ -685,8 +696,8 @@ describe("an attempt's triage records (A9b K7)", () => {
         text(each),
       ),
     ).toEqual([
-      "1 of 3 in this attempt",
-      "2 of 3 in this attempt",
+      "1 of 3 in this attempt on these requests",
+      "2 of 3 in this attempt on these requests",
       "1 of 3 for the result",
     ]);
     expect(
@@ -706,7 +717,7 @@ describe("an attempt's triage records (A9b K7)", () => {
     expect(observations[0]).toContain("obs_000231_att_1");
     expect(observations[0]).toContain("Triage pending · no proxy access");
     expect(observations[0]).toContain(
-      "Cited requests: 6204 (sent), 6120 (referenced: it deletes the invoice)",
+      "Cited requests: 6204 (sent), 6120 (referenced: it deletes the invoice), 6230 (sent, identifies alice)",
     );
     expect(observations.join(" ")).not.toContain("first try");
   });
