@@ -210,9 +210,10 @@ afterAll(async () => {
 });
 
 /*
- * Every test records under the one attempt, and an attempt's dismissals are counted
- * together however each claim is worded (Follow-ups L, fui R1-p1): each test starts from
- * none, as a fresh attempt would.
+ * Every test records under the one attempt. An attempt's dismissals on overlapping requests
+ * are counted together however each claim is worded (Follow-ups L, fui R1-p1; Follow-ups M,
+ * ful R1-L1), read from the dismissed rows, so a test that dismisses cites requests no other
+ * dismissing test cites; a result's count is reset here, as a fresh attempt would start.
  */
 beforeEach(() => {
   const db = new Database(databaseFile);
@@ -317,6 +318,8 @@ const record = (args: Record<string, unknown>) =>
   call(workerUrl, workerToken, "record_observation", args);
 
 const CITED = [{ caido_id: "5010", kind: "sent" }];
+/** The strikes test's own request: its three dismissals leave 5010's count alone. */
+const STRUCK = [{ caido_id: "5012", kind: "sent" }];
 
 /** A positive with its own claim text. */
 const positive = (
@@ -461,7 +464,10 @@ describe("record_observation: what the triage came to is the call's answer", () 
       reason: "5010 is the owner's own cart.",
     });
     const before = (await stored()).observations.length;
-    const args = positive("op-dismissed-1", claim);
+    // Its own request: the next test's three dismissals start from none.
+    const args = positive("op-dismissed-1", claim, {
+      requests: [{ caido_id: "5011", kind: "sent" }],
+    });
     const refused = await record(args);
     expect(refused.isError).toBe(true);
     expect(refused.data["reason"]).toBe("triage_dismissed");
@@ -494,7 +500,7 @@ describe("record_observation: what the triage came to is the call's answer", () 
         reason: `Not shown, try ${String(attempt)}.`,
       });
       const refused = await record(
-        positive(`op-strike-${String(attempt)}`, claim),
+        positive(`op-strike-${String(attempt)}`, claim, { requests: STRUCK }),
       );
       expect(refused.isError).toBe(true);
       expect(refused.data["reason"]).toBe("triage_dismissed");
@@ -511,7 +517,9 @@ describe("record_observation: what the triage came to is the call's answer", () 
     expect(details[2]).toContain("inconclusive");
     expect(details[2]).toContain("triage_dismissed");
     const checked = checks;
-    const fourth = await record(positive("op-strike-4", claim));
+    const fourth = await record(
+      positive("op-strike-4", claim, { requests: STRUCK }),
+    );
     expect(fourth.isError).toBe(true);
     expect(fourth.data["detail"]).toBe(TRIAGE_STRIKES_REFUSAL);
     expect(TRIAGE_STRIKES_REFUSAL).toContain("triage_dismissed");
@@ -523,7 +531,7 @@ describe("record_observation: what the triage came to is the call's answer", () 
         outcome: "inconclusive",
         inconclusive_reason: "triage_dismissed",
         tested_claim: claim,
-        requests: CITED,
+        requests: STRUCK,
       }),
     );
     expect(inconclusive.isError).toBe(false);
@@ -630,9 +638,9 @@ describe("what an agent reads of triage afterwards", () => {
     expect(
       dismissals.filter((line) => line.includes("SAVE10 stacks with itself.")),
     ).toEqual([
-      "dismissed (1 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 1. [cited: 5010 (sent)]",
-      "dismissed (2 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 2. [cited: 5010 (sent)]",
-      "dismissed (3 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 3. [cited: 5010 (sent)]",
+      "dismissed (1 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 1. [cited: 5012 (sent)]",
+      "dismissed (2 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 2. [cited: 5012 (sent)]",
+      "dismissed (3 of 3) by the triager: “SAVE10 stacks with itself.” — Not shown, try 3. [cited: 5012 (sent)]",
     ]);
     // Nothing was dismissed after it was recorded yet: no attempt names one.
     const listed = await call(workerUrl, workerToken, "list_attempts", {});

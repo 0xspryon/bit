@@ -18,6 +18,7 @@ import {
   readdirSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -283,8 +284,13 @@ export const seedLaterDefaults = (
  * what bit seeded** (Follow-ups L, fui R1-n2): `asSeeded` is asked of the text read now, just
  * before the write, so a file the operator edited is never written. The write goes to a
  * temporary file beside it and is renamed over it, so a reader never sees half a file. A file
- * that is gone is skipped. Answers the files written. Throws on any other filesystem failure;
- * the caller says what it was.
+ * that is gone is skipped.
+ *
+ * A file bit cannot read, write or rename is **skipped too** and the scan goes on (Follow-ups
+ * M, ful R1-L3): one unreadable older default once made the whole agents scan unusable — the
+ * last records kept and a new custom file not loaded — where before only that file was not
+ * offered. The file is left as it was, its temporary copy removed if one was written, and
+ * the caller logs `skipped`. Answers the files written and the ones skipped, with why.
  */
 export const refreshSeededFiles = (
   folder: string,
@@ -293,24 +299,43 @@ export const refreshSeededFiles = (
     readonly text: string;
     readonly asSeeded: (text: string) => boolean;
   }[],
-): readonly string[] => {
+): {
+  readonly written: readonly string[];
+  readonly skipped: readonly {
+    readonly file: string;
+    readonly detail: string;
+  }[];
+} => {
   const written: string[] = [];
+  const skipped: { file: string; detail: string }[] = [];
   for (const { file, text, asSeeded } of files) {
     const path = join(folder, file);
-    let now: string;
-    try {
-      now = readFileSync(path, "utf8");
-    } catch (cause) {
-      if ((cause as { code?: string }).code === "ENOENT") continue;
-      throw cause;
-    }
-    if (!asSeeded(now)) continue;
     const temporary = join(folder, `.${file}.bit-refresh`);
-    writeFileSync(temporary, text);
-    renameSync(temporary, path);
-    written.push(file);
+    let wroteTemporary = false;
+    try {
+      let now: string;
+      try {
+        now = readFileSync(path, "utf8");
+      } catch (cause) {
+        if ((cause as { code?: string }).code === "ENOENT") continue;
+        throw cause;
+      }
+      if (!asSeeded(now)) continue;
+      wroteTemporary = true;
+      writeFileSync(temporary, text);
+      renameSync(temporary, path);
+      written.push(file);
+    } catch (cause) {
+      skipped.push({ file, detail: String(cause) });
+      if (wroteTemporary)
+        try {
+          unlinkSync(temporary);
+        } catch {
+          // Never written, or renamed already: nothing is left behind.
+        }
+    }
   }
-  return written;
+  return { written, skipped };
 };
 
 /**

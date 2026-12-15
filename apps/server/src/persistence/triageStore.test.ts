@@ -421,7 +421,7 @@ describe("what a running claim's triage comes to, written once", () => {
     expect(read.unchecked).toEqual([]);
   });
 
-  test("the third dismissal in an attempt is the last, however each claim was worded: a fourth positive is refused outright; the next attempt starts again (Follow-ups L, fui R1-p1)", async () => {
+  test("the third dismissal in an attempt on the same requests is the last, however each claim was worded: a fourth positive on them is refused outright; the next attempt starts again (Follow-ups L, fui R1-p1)", async () => {
     const path = newDatabasePath();
     const read = await onStore(path, (store) =>
       Effect.gen(function* () {
@@ -429,7 +429,8 @@ describe("what a running claim's triage comes to, written once", () => {
         yield* seed(store, "att-2");
         const caller = callerFor("att-1");
         const dismissals: number[] = [];
-        // One claim, then reworded, then another: each its own key, all one count.
+        // One claim, then reworded, then another, all on the same requests: each its own
+        // key, all one count.
         for (const [operationId, testedClaim] of [
           ["op-1", positive("x").testedClaim],
           ["op-2", "Alice reads Bob's invoice 5010 with her own session."],
@@ -473,6 +474,70 @@ describe("what a running claim's triage comes to, written once", () => {
     expect(read.nextAttempt).toBe("started");
     // Three dismissed: the refused fourth wrote nothing.
     expect(read.claims).toEqual([1, 2, 3]);
+  });
+
+  test("a positive on requests of its own keeps its own count: only dismissals whose cited requests overlap the claim's count (Follow-ups M, ful R1-L1)", async () => {
+    const path = newDatabasePath();
+    const read = await onStore(path, (store) =>
+      Effect.gen(function* () {
+        yield* seed(store, "att-1");
+        const caller = callerFor("att-1");
+        const control = [{ caidoId: "6020", kind: "sent" as const }];
+        // Three controls, each on its own request, each dismissed once.
+        const dismissals: number[] = [];
+        for (const [operationId, id] of [
+          ["op-c1", "6020"],
+          ["op-c2", "6021"],
+          ["op-c3", "6022"],
+        ] as const) {
+          const triageId = yield* begin(store, caller, operationId, {
+            testedClaim: `Control ${id} is refused.`,
+            requests: [{ caidoId: id, kind: "sent" }],
+          });
+          const settled = yield* store.settleTriage(triageId, {
+            status: "dismissed",
+            reason: `no (${operationId})`,
+          });
+          if (settled._tag === "dismissed") dismissals.push(settled.dismissal);
+        }
+        // The main claim, on its own requests, is still checked: 1 of 3.
+        const main = yield* begin(store, caller, "op-main");
+        const first = yield* store.settleTriage(main, {
+          status: "dismissed",
+          reason: "no",
+        });
+        // A control reworded over 6020 again counts on 6020's dismissal: 2 of 3.
+        const again = yield* begin(store, caller, "op-c1b", {
+          testedClaim: "Control 6020 is refused, reworded.",
+          requests: control,
+        });
+        const second = yield* store.settleTriage(again, {
+          status: "dismissed",
+          reason: "still no",
+        });
+        // A claim citing 6020 and 6021 overlaps three dismissed claims: refused.
+        const both = yield* refusalOf(
+          store.beginTriage(
+            caller,
+            positive("op-both", {
+              testedClaim: "Both controls are refused.",
+              requests: [
+                { caidoId: "6020", kind: "sent" },
+                { caidoId: "6021", kind: "sent" },
+              ],
+            }),
+          ),
+        );
+        return { dismissals, first, second, both };
+      }),
+    );
+    expect(read.dismissals).toEqual([1, 1, 1]);
+    expect(read.first).toMatchObject({ _tag: "dismissed", dismissal: 1 });
+    expect(read.second).toMatchObject({ _tag: "dismissed", dismissal: 2 });
+    expect(read.both).toEqual({
+      reason: "invalid",
+      detail: TRIAGE_STRIKES_REFUSAL,
+    });
   });
 
   test("the count survives a Resume: an attempt that reopened the session counts onto the attempt that opened it", async () => {

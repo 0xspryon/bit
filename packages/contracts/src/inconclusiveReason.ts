@@ -34,7 +34,7 @@ export const InconclusiveReason = Schema.Literals([
   "tooling_failure",
   "out_of_time",
   // The triager dismissed the attempt's positives three times (findings loop F4; counted
-  // per attempt, however worded, since Follow-ups L).
+  // per attempt over overlapping cited requests, however worded, since Follow-ups M).
   "triage_dismissed",
   // An approved constraint forbids what the test needs (surface tree ST3b-2). On
   // `end_attempt` it travels with the constraint's id (`constraint_id`).

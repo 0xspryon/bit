@@ -276,18 +276,22 @@ export const triagePendingDetail = (cause: TriageCause): string =>
 
 /**
  * What a worker is told when the triager dismissed its positive: the reason, which
- * dismissal this is in its attempt, and what to do next.
+ * dismissal this is among its attempt's positives on any of the same requests (Follow-ups
+ * M, ful R1-L1), and what to do next.
  */
 export const triageDismissedDetail = (
   reason: string,
   dismissal: number,
 ): string =>
   dismissal >= MAX_TRIAGE_DISMISSALS
-    ? `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt): ${reason} Record no further positive in this attempt: record this claim as inconclusive with inconclusive_reason "triage_dismissed", say in limitations what the triager found missing, and carry on.`
-    : `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt, however each claim is worded): ${reason} If the claim still holds, fix the evidence — send or cite the requests that show it — and record it again under a new operation_id.`;
+    ? `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt on any of these requests): ${reason} Record no further positive on these requests: record this claim as inconclusive with inconclusive_reason "triage_dismissed", say in limitations what the triager found missing, and carry on.`
+    : `The triager dismissed this positive, and nothing was recorded (dismissal ${String(dismissal)} of ${String(MAX_TRIAGE_DISMISSALS)} in this attempt on any of these requests, however each claim is worded): ${reason} If the claim still holds, fix the evidence — send or cite the requests that show it — and record it again under a new operation_id.`;
 
-/** What a worker is told when it records a positive after the attempt's third dismissal. */
-export const TRIAGE_STRIKES_REFUSAL = `The triager has dismissed ${String(MAX_TRIAGE_DISMISSALS)} of this attempt's positives, however each claim was worded, so this one was not sent and nothing was recorded. Record it as inconclusive with inconclusive_reason "triage_dismissed", and carry on.`;
+/**
+ * What a worker is told when it records a positive whose cited requests overlap three
+ * dismissed positives of its attempt.
+ */
+export const TRIAGE_STRIKES_REFUSAL = `The triager has dismissed ${String(MAX_TRIAGE_DISMISSALS)} of this attempt's positives that cite any of the same requests, however each claim was worded, so this one was not sent and nothing was recorded. Record it as inconclusive with inconclusive_reason "triage_dismissed", and carry on. A positive on requests of its own, such as a separate control, has its own count.`;
 
 /** What `record_observation` says when a positive cites no request. */
 export const NO_CITED_REQUEST_REFUSAL =

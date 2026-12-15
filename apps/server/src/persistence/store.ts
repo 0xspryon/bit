@@ -4715,7 +4715,8 @@ const makeStore = Effect.fnUntraced(function* () {
    * claim the attempt's authority is checked, then everything a recorded observation is
    * held to ({@link checkedObservation}) — so a worker is told about a bad address or an
    * unreadable URL before a triager is spent on the claim — then the strikes rule: a claim
-   * dismissed {@link MAX_TRIAGE_DISMISSALS} times in this attempt is refused outright.
+   * whose cited requests overlap {@link MAX_TRIAGE_DISMISSALS} dismissed positives of this
+   * attempt is refused outright.
    */
   const beginTriage = Effect.fn("ObservationStore.beginTriage")(function* (
     caller: CallerContext,
@@ -4777,7 +4778,11 @@ const makeStore = Effect.fnUntraced(function* () {
           yield* refuseContradictingOperations(worker, input);
 
           const claimKey = triageClaimKey(input.testedClaim);
-          const counted = yield* dismissalCount(worker.attemptId, claimKey);
+          const counted = yield* dismissalCount(
+            worker.attemptId,
+            claimKey,
+            (input.requests ?? []).map((request) => request.caidoId),
+          );
           if (counted.count >= MAX_TRIAGE_DISMISSALS) {
             return yield* new MutationError({
               reason: "invalid",
@@ -4857,31 +4862,43 @@ const makeStore = Effect.fnUntraced(function* () {
    * harness session — an attempt that reopened it (`continues_attempt_id`) counts onto the
    * same rows, so the count survives a Resume. Transaction-local.
    *
-   * A result's count is its own key's. An observation's is the sum over **every**
-   * observation key of the attempt (Follow-ups L, fui R1-p1): what a positive is about is
-   * the attempt's intent, and a reworded claim is the same claim more often than not, so a
-   * count per wording let a worker start again at "1 of 3" by rewording. The rows stay per
-   * wording, so the sum also counts what an attempt was dismissed before this rule.
+   * A result's count is its own key's. An observation's counts the triager's dismissals of
+   * the session's positives whose cited requests **overlap** `cited` (Follow-ups M, ful
+   * R1-L1): a claim reworded over the same requests is the same claim, and a count per
+   * wording let a worker start again at "1 of 3" by rewording; but a worker records a
+   * control as a positive of its own, on its own requests, and a count over the whole
+   * attempt let the dismissals of other claims use up a later control's checks. bit
+   * compares ids, never what the requests show. Read from the dismissed rows themselves,
+   * which keep the requests they cited, so dismissals from before this rule count too.
    */
   const dismissalCount = Effect.fnUntraced(function* (
     attemptId: string,
     claimKey: string,
+    cited: readonly string[],
   ) {
     const chain = yield* sessionAttempts(attemptId);
     const root = chain.at(-1) ?? attemptId;
-    const counts = yield* (
-      claimKey.startsWith(RESULT_CLAIM_KEY_PREFIX)
-        ? sql<{
-            count: number;
-          }>`SELECT count FROM triage_dismissals
-              WHERE attempt_id = ${root} AND claim_key = ${claimKey}`
-        : sql<{
-            count: number;
-          }>`SELECT coalesce(sum(count), 0) AS count FROM triage_dismissals
-              WHERE attempt_id = ${root}
-                AND substr(claim_key, 1, ${RESULT_CLAIM_KEY_PREFIX.length}) <> ${RESULT_CLAIM_KEY_PREFIX}`
-    ).pipe(Effect.mapError(asDatabaseError("transaction")));
-    return { root, chain, count: Number(counts[0]?.count ?? 0) };
+    if (claimKey.startsWith(RESULT_CLAIM_KEY_PREFIX)) {
+      const counts = yield* sql<{
+        count: number;
+      }>`SELECT count FROM triage_dismissals
+          WHERE attempt_id = ${root} AND claim_key = ${claimKey}`.pipe(
+        Effect.mapError(asDatabaseError("transaction")),
+      );
+      return { root, chain, count: Number(counts[0]?.count ?? 0) };
+    }
+    const dismissed = yield* sql<{
+      requests: string;
+    }>`SELECT requests FROM observation_triage
+        WHERE attempt_id IN ${sql.in(chain)} AND subject = 'observation'
+          AND status = 'dismissed' AND dismissal IS NOT NULL`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    const ids = new Set(cited);
+    const count = dismissed.filter((row) =>
+      citedIdsOf(row.requests).some((id) => ids.has(id)),
+    ).length;
+    return { root, chain, count };
   });
 
   /**
@@ -4894,7 +4911,16 @@ const makeStore = Effect.fnUntraced(function* () {
     reason: string,
     at: number,
   ) {
-    const claim = yield* dismissalCount(row.attempt_id, row.claim_key);
+    const own = yield* sql<{
+      requests: string;
+    }>`SELECT requests FROM observation_triage WHERE id = ${row.id}`.pipe(
+      Effect.mapError(asDatabaseError("transaction")),
+    );
+    const claim = yield* dismissalCount(
+      row.attempt_id,
+      row.claim_key,
+      citedIdsOf(own[0]?.requests ?? "[]"),
+    );
     const dismissal = claim.count + 1;
     yield* sql`INSERT INTO triage_dismissals (attempt_id, claim_key, count)
         VALUES (${claim.root}, ${row.claim_key}, 1)
@@ -5860,7 +5886,11 @@ const makeStore = Effect.fnUntraced(function* () {
               const testedClaim = resultClaim(checked.facts, checked.result);
               // Its own namespace: an observation worded the same shares no count (N4).
               const claimKey = resultClaimKey(testedClaim);
-              const counted = yield* dismissalCount(worker.attemptId, claimKey);
+              const counted = yield* dismissalCount(
+                worker.attemptId,
+                claimKey,
+                [],
+              );
               if (counted.count >= MAX_RESULT_DISMISSALS) {
                 return yield* new MutationError({
                   reason: "invalid",
