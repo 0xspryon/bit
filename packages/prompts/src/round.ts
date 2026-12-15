@@ -202,9 +202,9 @@ This target offers no worker skills: leave create_exploration_intent's worker_sk
 
 A worker skill is a written procedure a worker opens when it is about to do what the
 skill describes. For each intent you promote, pass the skills its test calls for in
-create_exploration_intent's worker_skills, by name, the most important first: its workers are handed
-exactly those and no others. Choose from the descriptions below; leave worker_skills
-out when none fits.
+create_exploration_intent's worker_skills, by name, the most important first: its brief
+points its workers at exactly those, and of the target's own they are handed no others.
+Choose from the descriptions below; leave worker_skills out when none fits.
 
 ${skills.map((skill) => `- ${skill.name} — ${skill.description}`).join("\n")}`;
 

@@ -209,6 +209,7 @@ import {
 } from "../persistence/goalLoopStore";
 import { sessionSkills } from "../skills/sessionSkills";
 import { optionalBitSkills } from "../skills/skillStore";
+import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import { GoalCriticalActions } from "./criticalActions";
 
 /**
@@ -2430,9 +2431,11 @@ const make = Effect.fnUntraced(function* (options?: {
             later: briefText(store, input.targetId, "challenger-stage"),
             // The worker skills the target offers (findings loop F3). Guidance: a read
             // that fails plans without the index rather than refusing the round.
+            // bit's own worker skills lead the index (encv D6): every worker holds them.
             workerSkills: store.skillSet(input.targetId).pipe(
-              Effect.map((set) =>
-                set.skills.flatMap((skill): WorkerSkillLine[] =>
+              Effect.map((set): readonly WorkerSkillLine[] => [
+                ...BIT_WORKER_SKILLS,
+                ...set.skills.flatMap((skill): WorkerSkillLine[] =>
                   skill.role === "worker" &&
                   skill.problem === null &&
                   skill.name !== null &&
@@ -2440,14 +2443,14 @@ const make = Effect.fnUntraced(function* (options?: {
                     ? [{ name: skill.name, description: skill.description }]
                     : [],
                 ),
-              ),
+              ]),
               Effect.catch((cause) =>
                 Effect.as(
                   Effect.logWarning(
-                    "a target's worker skills could not be read; the round plans without their index",
+                    "a target's worker skills could not be read; the round plans with bit's own only",
                     { targetId: input.targetId, cause },
                   ),
-                  [] as readonly WorkerSkillLine[],
+                  BIT_WORKER_SKILLS,
                 ),
               ),
             ),

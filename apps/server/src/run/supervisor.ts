@@ -222,6 +222,7 @@ import { SessionTasks } from "../agent/sessionTasks";
 import { workerTask } from "../agent/taskContent";
 import { sessionSkills } from "../skills/sessionSkills";
 import { optionalBitSkills } from "../skills/skillStore";
+import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import {
   BIT_ENDED_TURN_TEXT,
   SERVER_STOPPED_TURN_TEXT,
@@ -4495,16 +4496,23 @@ const make = Effect.fnUntraced(function* (options?: {
                 ),
                 // The worker skills the target offers now (findings loop F3): the brief
                 // names only the intent's skills that are still there to open.
-                offeredSkills: Effect.orElseSucceed(
-                  Effect.map(store.skillSet(input.targetId), (set) =>
-                    set.skills
-                      .filter(
-                        (skill) =>
-                          skill.role === "worker" && skill.problem === null,
-                      )
-                      .map((skill) => skill.name),
+                // bit's own worker skills are always there (encv D6).
+                offeredSkills: Effect.map(
+                  Effect.orElseSucceed(
+                    Effect.map(store.skillSet(input.targetId), (set) =>
+                      set.skills
+                        .filter(
+                          (skill) =>
+                            skill.role === "worker" && skill.problem === null,
+                        )
+                        .map((skill) => skill.name),
+                    ),
+                    () => [] as readonly (string | null)[],
                   ),
-                  () => [] as readonly (string | null)[],
+                  (names): readonly (string | null)[] => [
+                    ...BIT_WORKER_SKILLS.map((skill) => skill.name),
+                    ...names,
+                  ],
                 ),
               }),
             ),

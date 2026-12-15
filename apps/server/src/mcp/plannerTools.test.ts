@@ -4232,7 +4232,7 @@ describe("create_exploration_intent chooses the worker skills an intent's worker
       const detail = String(refused.data["detail"]);
       expect(detail).toContain(`'${name}' is not a worker skill`);
       expect(detail).toContain(
-        "worker_skills may name: idor-two-accounts, race-window.",
+        "worker_skills may name: decode-encoded-value, idor-two-accounts, race-window.",
       );
       expect(detail).not.toContain("pick-a-thesis,");
       expect(detail).toContain("Nothing was created");
@@ -4338,22 +4338,29 @@ describe("create_exploration_intent chooses the worker skills an intent's worker
       const detail = String(refused.data["detail"]);
       expect(detail).toContain("worker_skills is a list of worker skill names");
       expect(detail).toContain(
-        "worker_skills may name: idor-two-accounts, race-window.",
+        "worker_skills may name: decode-encoded-value, idor-two-accounts, race-window.",
       );
       expect(detail).toContain("Nothing was created");
       expect(await intentCount()).toBe(before);
     },
   );
 
-  test("a target that offers no worker skill says so", async () => {
+  test("a target that offers no worker skill of its own still offers bit's own, and an intent may name one (encv D6)", async () => {
     await scanned([record("planner", "pick-a-thesis")]);
     const refused = await add("op-skills-none-offered", {
       worker_skills: ["race-window"],
     });
     expect(refused.data["reason"]).toBe("worker_skills");
     expect(String(refused.data["detail"])).toContain(
-      "It offers none: leave worker_skills out.",
+      "worker_skills may name: decode-encoded-value.",
     );
+    const added = await add("op-skills-bit-own", {
+      worker_skills: ["decode-encoded-value"],
+    });
+    expect(added.isError ? added.text : "accepted").toBe("accepted");
+    expect(await skillsOf(added.data["intent_id"])).toEqual([
+      "decode-encoded-value",
+    ]);
     await scanned(OFFERED);
   });
 

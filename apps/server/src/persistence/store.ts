@@ -193,6 +193,7 @@ import {
   type ConstraintOperations,
 } from "./constraintStore";
 import { INTENT_WORKER_PARKED_SQL } from "./parked";
+import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import { makeReportOperations, type ReportOperations } from "./reportStore";
 import { makeTriageOperations, type TriageOperations } from "./triageStore";
 import {
@@ -8018,11 +8019,16 @@ const makeStore = Effect.fnUntraced(function* () {
       // Its worker skills (findings loop F3): names the target offers its workers now.
       const chosenSkills = [...new Set(promotion.workerSkills ?? [])];
       if (chosenSkills.length > 0) {
-        const offered = (yield* skillSetOperations.skillSet(
-          planner.targetId,
-        )).skills
-          .filter((skill) => skill.role === "worker" && skill.problem === null)
-          .map((skill) => skill.name ?? skill.folder);
+        // bit's own worker skills first (encv D6): every worker holds them, and naming one
+        // makes its brief point at it.
+        const offered = [
+          ...BIT_WORKER_SKILLS.map((skill) => skill.name),
+          ...(yield* skillSetOperations.skillSet(planner.targetId)).skills
+            .filter(
+              (skill) => skill.role === "worker" && skill.problem === null,
+            )
+            .map((skill) => skill.name ?? skill.folder),
+        ];
         const unknown = chosenSkills.filter((name) => !offered.includes(name));
         if (unknown.length > 0) {
           return yield* new ChainWriteRefused({

@@ -90,6 +90,7 @@ import {
   type PlanInput,
   type PlanRefused,
 } from "./planSupervisor";
+import { BIT_WORKER_SKILLS } from "../skills/catalogue";
 import {
   builtInRoundMessage as assembleRoundPrompt,
   roundMessageOverhead as roundPromptOverhead,
@@ -1187,6 +1188,8 @@ describe("the prompt a round is opened with", () => {
       roundPromptOverhead({
         goalId: "goal_prompt",
         budget: 4,
+        // bit's own worker skills are always in the index (encv D6).
+        workerSkills: BIT_WORKER_SKILLS,
       }),
     );
 
@@ -1316,6 +1319,7 @@ describe("the prompt a round is opened with", () => {
         goalId: "goal_scope",
         budget: 4,
         scopeBlock,
+        workerSkills: BIT_WORKER_SKILLS,
       }),
     );
     // And the figure genuinely moved: an overhead computed without the block would now be

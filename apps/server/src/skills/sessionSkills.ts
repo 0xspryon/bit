@@ -21,6 +21,7 @@ import {
   withTargetStore,
   type TargetStores,
 } from "../persistence/targetStores";
+import { isBitWorkerSkill } from "./catalogue";
 import type { BitSkills, InstalledSkill } from "./skillStore";
 
 /** The operator's skills each role is handed, or `undefined` for a role that gets none. */
@@ -43,11 +44,12 @@ export const sessionSkills = (
 ): Effect.Effect<readonly InstalledSkill[]> =>
   Effect.gen(function* () {
     const kind = operatorSkillRole(input.role);
-    // A worker whose intent chose none is handed none: nothing to read or render.
-    if (
-      kind === undefined ||
-      (kind === "worker" && (input.workerSkills ?? []).length === 0)
-    )
+    // bit's own skills an intent named (encv D6) are among its role's already, by tool.
+    const named = (input.workerSkills ?? []).filter(
+      (name) => !isBitWorkerSkill(name),
+    );
+    // A worker whose intent chose none of the operator's is handed none of them.
+    if (kind === undefined || (kind === "worker" && named.length === 0))
       return yield* skills.forRole(input.role);
     const set = yield* Effect.result(
       withTargetStore(stores, input.targetId, (store) =>
@@ -79,9 +81,6 @@ export const sessionSkills = (
       targetId: input.targetId,
       role: kind,
       offered,
-      names:
-        kind === "planner"
-          ? offered.map((skill) => skill.name)
-          : (input.workerSkills ?? []),
+      names: kind === "planner" ? offered.map((skill) => skill.name) : named,
     });
   });

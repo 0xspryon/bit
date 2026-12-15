@@ -140,8 +140,8 @@ describe("the main agent is shown the worker skills it may choose (findings loop
     // It says what the list is for, and what leaving it out means.
     for (const needle of [
       "create_exploration_intent's worker_skills",
-      "exactly those and no others",
-      "leave worker_skills\nout when none fits",
+      "points its workers at exactly those",
+      "leave worker_skills out when none fits",
     ])
       expect(opening).toContain(needle);
     // The index sits with the rest of what the main agent decides per intent, before the
