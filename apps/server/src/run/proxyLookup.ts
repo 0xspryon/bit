@@ -64,23 +64,29 @@
  *
  * **The report reviewer is asked too** (Follow-ups M, item 4). Its `submit_verdict` goes
  * behind the same once-only guard: an `accepted` or a `returned` needs every cited id read, as
- * `valid` and `dismissed` do, **and** `report.md` read — a successful call of a tool that is
- * not an MCP tool (its file-reading tool) whose input names the file as a whole token. The
+ * `valid` and `dismissed` do, **and** `report.md` read — a successful call of the harness's
+ * file-reading tool (Claude Code's `Read`, Pi's `read`) whose input names the file as a whole
+ * token; a tool search or a glob that names it reads nothing (encv item 0, R1-n1). The
  * proofs are not required: a report may have none, and which of them a claim rests on is the
  * reviewer's to judge.
  *
- * **On Pi, `proxy_unreachable` needs the proxy to have failed** (Follow-ups M, item 5; F-K1).
- * Pi declares MCP tools outright and its `tool_search` loads only deferred ones, so a Pi
- * triager's search for the proxy always answers "No matching tools found." — and counted as a
- * look, it let a lazy `proxy_unreachable` through. On Pi that cause is a look only if a call to
- * an MCP tool that is not bit's came back failed, or the session was offered no such tool at
- * all, read from the loadout Pi records ({@link MessageEntry.offered}); with no loadout to
- * read, only the call counts. A call that succeeded is a look too: the session read the proxy,
- * and the cause's other meaning is session headers it found hidden. Claude Code keeps the rule above: it lists MCP tools by
- * name only until searched for, so there a search that found nothing is the true answer. bit
- * tells the two apart by the run's harness driver, which it chose when it started the
- * session (`claude-code` or `pi`), never by what a tool is called; and "not bit's" is the MCP
- * naming both harnesses use with bit's server prefix, so no proxy is named here either.
+ * **On Pi, `proxy_unreachable` needs the proxy to have failed** (Follow-ups M, item 5; F-K1;
+ * encv item 0, R1-M1 and R1-L2). Pi declares an MCP server's tools outright only when it is
+ * registered `direct`; under `deferred`, and under Pi's default `codemode`, they are declared
+ * once its `tool_search` loads them. On Pi that cause is a look only if
+ * - a call to an MCP tool that is not bit's came back **failed**, or came back carrying a cited
+ *   request's id (a proxy that reports a dead backend inside a successful result still names
+ *   the id it was asked for; a successful read that names no cited id says nothing about the
+ *   claim, and is no look); or
+ * - the session's `tool_search` was answered, and no loadout Pi recorded
+ *   ({@link MessageEntry.offered}) ever offered such a tool: the search had its chance to load
+ *   the proxy and did not. A loadout alone is not enough — an MCP server Pi defers is offered
+ *   by no loadout until it is searched for.
+ * With no loadout to read, only the call counts. Claude Code keeps the rule above: it lists MCP
+ * tools by name only until searched for, so there a search that found nothing is the true
+ * answer. bit tells the two apart by the run's harness driver, which it chose when it started
+ * the session (`claude-code` or `pi`), never by what a tool is called; and "not bit's" is the
+ * MCP naming both harnesses use with bit's server prefix, so no proxy is named here either.
  *
  * The run's one question is marked as asked in the same step that finds it unasked, before
  * anything that can yield — the check of a taken verdict, then the read of its messages —
@@ -199,6 +205,13 @@ const succeededCalls = (
 const isOwn = (tool: string): boolean => tool.endsWith(OWN_TOOL);
 
 /**
+ * The harness's own file-reading tool: Claude Code's `Read`, Pi's `read` — the one a
+ * reviewer's folder is read with (encv item 0, R1-n1). A tool search, a glob or a grep whose
+ * input names a file has not read it.
+ */
+const isFileRead = (tool: string): boolean => tool.toLowerCase() === "read";
+
+/**
  * An MCP tool that is not bit's: `mcp__<server>__<tool>` on both harnesses, with a server
  * bit did not register. A call the harness did not name may be one, and is judged by what
  * it carries.
@@ -228,7 +241,7 @@ export const looked = (
   scope: LookScope = {},
 ): boolean => {
   if (searchCounts(asked) && scope.driver === "pi")
-    return piUnreachable(messages);
+    return piUnreachable(messages, cited);
   const calls = succeededCalls(messages);
   if (searchCounts(asked))
     return calls.some((call) => call.tool === undefined || !isOwn(call.tool));
@@ -237,7 +250,7 @@ export const looked = (
     calls.some(
       (call) =>
         call.tool !== undefined &&
-        !call.tool.startsWith("mcp__") &&
+        isFileRead(call.tool) &&
         carriesId(call.input, file),
     );
   if (!files.every(readFile)) return false;
@@ -251,21 +264,40 @@ export const looked = (
   return readsEvery(asked) ? ids.every(read) : ids.some(read);
 };
 
+/** Pi's own tool search: what loads a deferred MCP server's tools into its loadout. */
+const PI_TOOL_SEARCH = "tool_search";
+
 /**
- * Whether a Pi session may say the proxy is unreachable (Follow-ups M, item 5): a call to an
- * MCP tool that is not bit's came back failed, or no loadout it recorded offered one. A
- * session with no recorded loadout is held to the failed call. A call to one that succeeded
- * counts as well: that session read the proxy, and may have found the session headers hidden,
- * which is the cause's other meaning.
+ * Whether a Pi session may say the proxy is unreachable (the module's doc has the rule): a call
+ * to an MCP tool that is not bit's came back failed or carrying a cited id, or an answered
+ * tool search left every loadout without one.
  */
-const piUnreachable = (messages: readonly MessageEntry[]): boolean => {
+const piUnreachable = (
+  messages: readonly MessageEntry[],
+  cited: readonly string[],
+): boolean => {
   const named = (tool: string | undefined): tool is string =>
     tool !== undefined && isOtherMcpTool(tool);
-  if (answeredCalls(messages).some((call) => named(call.tool))) return true;
+  const calls = answeredCalls(messages);
+  if (
+    calls.some(
+      (call) =>
+        named(call.tool) &&
+        (call.failed ||
+          cited.some(
+            (id) => carriesId(call.input, id) || carriesId(call.output, id),
+          )),
+    )
+  )
+    return true;
+  const searched = calls.some(
+    (call) => call.tool === PI_TOOL_SEARCH && !call.failed,
+  );
   const loadouts = messages.flatMap((entry) =>
     entry.offered === undefined ? [] : [entry.offered],
   );
   return (
+    searched &&
     loadouts.length > 0 &&
     !loadouts.some((tools) => tools.some((tool) => named(tool)))
   );
